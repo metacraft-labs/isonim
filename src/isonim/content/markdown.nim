@@ -256,6 +256,9 @@ type
     of bkTable:
       headers*: seq[string]
       rows*: seq[seq[string]]
+        ## The body rows. Each has exactly `headers.len` cells: a shorter
+        ## row is padded with empty cells and a longer one loses its excess
+        ## cells, as GFM specifies (see `fitTableRow`).
       headerSpans*: seq[seq[InlineSpan]]
         ## Each header cell parsed as inline content, as GFM specifies;
         ## parallels `headers` for every parsed table, maths on or off.
@@ -984,6 +987,16 @@ proc splitTableRow(line: string; math = false): seq[string] =
       cell.add s[i]
     inc i
   result.add cell.strip()
+
+proc fitTableRow(cells: seq[string]; columns: int): seq[string] =
+  ## A body row's cells fitted to the table's columns, as the GFM table
+  ## extension specifies (https://github.github.com/gfm/#tables-extension-,
+  ## example 204): the header row sets the number of columns, a row with
+  ## fewer cells is padded with empty cells and the excess cells of a longer
+  ## row are ignored. Every row then has one cell per header, so no cell is
+  ## left without a header and no header without a cell.
+  result = cells
+  result.setLen(columns)
 
 proc headingMarkerLevel(line: string): int =
   ## Returns the heading level (1-6) if `line` is `#`..`######` followed
@@ -1805,7 +1818,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
       i += 2
       var rows: seq[seq[string]] = @[]
       while i < lines.len and isTableRow(lines[i].strip()):
-        rows.add splitTableRow(lines[i], ctx.renderers.math != nil)
+        rows.add fitTableRow(splitTableRow(lines[i], ctx.renderers.math != nil), headers.len)
         inc i
       # A caption above the table wins; otherwise the paragraph after it is
       # the caption, as in Pandoc, whose table parser tries a leading caption
