@@ -351,7 +351,7 @@ suite "EAC-M6 exact admission and complete project context":
       check editor.chat.connectionState.val == "interrupted"
       editor.chat.inputText.val = "second"
       check not editor.sendAgentPrompt()
-      editor.chat.promptInFlight = false
+      editor.chat.endAgentTurn()
       check not editor.chat.promptInFlight
       check editor.sendAgentPrompt()
       editor.chat.inputText.val = "newer unsent draft"
@@ -410,7 +410,6 @@ suite "EAC-M6 exact admission and complete project context":
       check editor.chat.connectionState.val == $acsCompleted
       check editor.chat.messages.val.anyIt(it.kind == cmkAgent and "second reply" in it.text)
       dispose()
-
   test "actual HTML class tokens exclude inactive markup and decode attributes before relevance":
     let html = """<!doctype html><!-- <i class='flex'> -->
       <script>const fake="<i class='flex'>";</script>
