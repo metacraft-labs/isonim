@@ -410,6 +410,31 @@ suite "EAC-M6 exact admission and complete project context":
       check editor.chat.connectionState.val == $acsCompleted
       check editor.chat.messages.val.anyIt(it.kind == cmkAgent and "second reply" in it.text)
       dispose()
+
+  test "a turn ended while its session is created hears nothing from the creation":
+    # The client reads its error callback when the editor binding answers,
+    # which can be after the turn that asked for the session has ended.
+    createRoot do (dispose: proc()):
+      let editor = createEditorVM()
+      let client = fakeClient()
+      var bound: proc(ok: bool) {.closure.}
+      client.bindEditor = proc(done: proc(ok: bool) {.closure.}) = bound = done
+      editor.chat.configureAgentAdaptersWithClient(client, absAgentHarbor)
+      editor.chat.inputText.val = "first"
+      check editor.sendAgentPrompt()
+      check bound != nil
+      editor.chat.endAgentTurn()
+      check not editor.chat.promptInFlight
+      let before = editor.chat.messages.val
+      let beforeInput = editor.chat.inputText.val
+      let beforeState = editor.chat.connectionState.val
+      let beforeStatus = editor.chat.sessionStatus.val
+      bound(false)
+      check editor.chat.messages.val == before
+      check editor.chat.inputText.val == beforeInput
+      check editor.chat.connectionState.val == beforeState
+      check editor.chat.sessionStatus.val == beforeStatus
+      dispose()
   test "actual HTML class tokens exclude inactive markup and decode attributes before relevance":
     let html = """<!doctype html><!-- <i class='flex'> -->
       <script>const fake="<i class='flex'>";</script>

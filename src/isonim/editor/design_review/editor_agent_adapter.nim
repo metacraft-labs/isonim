@@ -193,17 +193,17 @@ proc configureAgentAdaptersWithClient*(chat: AgentChatVM;
   proc turnStream(turn: AgentTurn): ServiceStream[string] =
     ## One turn over the client's callbacks: session-on-demand (mint a
     ## session on the first prompt, then reuse it for the rest of the
-    ## editor's lifetime) and a non-blocking ``submitPrompt``.  When the
-    ## turn stops (ended, failed, replaced or disposed) the callbacks the
-    ## client had before it are put back.
+    ## editor's lifetime) and a non-blocking ``submitPrompt``.
+    ##
+    ## When the turn stops (ended, failed, replaced or disposed) its
+    ## callbacks stay on the client, silent, until the next turn installs
+    ## its own; the callbacks the client had before are not put back.  The
+    ## transport's events name no turn, so whatever arrives after a turn
+    ## has stopped (a second end, an error, a session-creation failure
+    ## reported late) is that turn's, and restoring the connection-level
+    ## callbacks would let it change the chat.
     fromCallbacks(proc(sink: Sink[string]): Uninstall =
-      let previous = (capturedClient.onUpdate, capturedClient.onEnd,
-        capturedClient.onInterrupted, capturedClient.onError,
-        capturedClient.onAdmitted)
-      result = proc() =
-        (capturedClient.onUpdate, capturedClient.onEnd,
-          capturedClient.onInterrupted, capturedClient.onError,
-          capturedClient.onAdmitted) = previous
+      result = nil # nothing to undo
       installAdapterCallbacks(capturedClient, capturedChat, sink)
       let submitted = turn.context.accumulatedEdits
       capturedClient.onAdmitted = sink.wrap(proc() =
