@@ -9,7 +9,7 @@ import std/[algorithm, hashes, json, math, options, sequtils, strutils, tables]
 from std/unicode import runeLen, runeSubStr
 import isonim/core/[signals, computation, batch]
 import isonim/viewmodel
-import isonim/services/[async_value, streams]
+import isonim/services/[async_value, streams, actions]
 import isonim/editor/types
 import isonim/editor/preview_zoom
 import isonim/editor/preview_fullscreen
@@ -579,8 +579,15 @@ type
       ## reads no source file. Nil: the connection states nothing, and Reset
       ## and Fill Delete are refused with that reason.
     sourceBindingMetadataHash*, sourceBindingMetadataSaved*: string
-    sourceBindingMetadataSaving*, sourceBindingMetadataSaveAgain*: bool
-    sourceBindingMetadataWaiters*: seq[proc(ok: bool; diagnostic: string) {.closure.}]
+    sourceBindingMetadataSaving*: bool
+    sourceBindingMetadataSaveAgain*: bool
+      ## A metadata save is waiting on ``sourceWriteLane`` for the write
+      ## that runs. Written beside the lane, which does not say whether an
+      ## action's run is waiting or running; read as a plain field by hosts
+      ## and tests, like ``sourceBindingMetadataSaving``.
+    sourceWriteLane*: Lane
+      ## The source project's writes (metadata saves, inspector edits,
+      ## builds) run on it one at a time, across the attaches of one model.
     sourceBindingMetadataDirty*: Signal[bool]
       ## Nil for hosts without the opt-in project sidecar consumer.
     sourceBindingMetadataSave*: proc(done: proc(ok: bool; diagnostic: string) {.closure.}) {.closure.}
