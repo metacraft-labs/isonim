@@ -5,13 +5,24 @@ when not defined(js): {.error: "Source browser bridge requires JS".}
 import std/[json, options, strutils]
 import nim_everywhere/async_compat
 import isonim/core/[signals, computation, owner, batch]
-import isonim/services/async_value
+import isonim/services/[async_value, actions, deferred]
 import isonim/editor/[viewmodels, workspace, source_catalog, control]
 
 type SourceCatalogService* = proc(): PlatformFuture[cstring] {.closure.}
   ## Reads the project's compiled catalog: the reply's JSON text; nil when
   ## the page has no source project; a reply with a `diagnostic` when the
   ## connection fails. It does not reject: a failure is a reply.
+
+type
+  SourceWrite = object
+    ## An inspector edit or a build, asked on the source project's write
+    ## lane: `write` sends it and calls `settled` when its reply has been
+    ## applied; `refused` answers an ask made while another write runs or a
+    ## metadata save waits.
+    write: proc(settled: proc()) {.closure.}
+    refused: proc() {.closure.}
+
+  MetadataSaved = tuple[ok: bool, diagnostic: string]
 
 proc fetchSourceCatalog*(): PlatformFuture[cstring] =
   ## The browser's catalog service: the editor server's catalog endpoint
@@ -111,7 +122,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
     if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceBindingMetadataSaved')) """, vm, """.sourceBindingMetadataSaved = [];
     if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceBindingMetadataSaving')) """, vm, """.sourceBindingMetadataSaving = false;
     if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceBindingMetadataSaveAgain')) """, vm, """.sourceBindingMetadataSaveAgain = false;
-    if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceBindingMetadataWaiters')) """, vm, """.sourceBindingMetadataWaiters = [];
+    if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceWriteLane')) """, vm, """.sourceWriteLane = null;
     if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'inspectorSourceRemovalRefusal')) """, vm, """.inspectorSourceRemovalRefusal = null;
   """].}
   vm.inspector.ensureBindingRevision()
@@ -122,8 +133,20 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
   if vm.sourceProjectMappingDispose != nil:
     vm.sourceProjectMappingDispose()
     vm.sourceProjectMappingDispose = nil
+    # Ending the earlier attach dropped its waiting save, if it had one.
+    vm.sourceBindingMetadataSaveAgain = false
   if inspectorEditing and vm.sourceBindingMetadataDirty == nil:
     vm.sourceBindingMetadataDirty = createSignal(false)
+  if vm.sourceWriteLane == nil:
+    # The model's own lane, kept by later attaches (a hot reload), so a
+    # write still in flight from an earlier attach holds back the next.
+    createDetachedRoot proc(dispose: proc()) = vm.sourceWriteLane = newLane()
+  # The writes of this attach, created in its root below: they end with it,
+  # and a write already running keeps the lane busy until it settles.
+  var saves: Action[bool, MetadataSaved]
+  var writes: Action[SourceWrite, bool]
+  proc metadataDirty(): bool =
+    vm.sourceBindingMetadataDirty != nil and vm.sourceBindingMetadataDirty.val
   # The first catalog read asks for this workspace's catalog until the
   # editor changes the project or its bindings itself, or opens a
   # workspace: from then on the replies of its own writes are newer, and
@@ -141,27 +164,36 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
     diagnostics.add WorkspaceEditDiagnostic(kind: wedWriteFailed, message: message,
       file: if metadata: bindingSidecarRelPath else: "")
     vm.workspaceEditDiagnostics.val = diagnostics
-  proc saveMetadata(done: proc(ok: bool; diagnostic: string) {.closure.})
   proc saveMetadata(done: proc(ok: bool; diagnostic: string) {.closure.}) =
-    if done != nil: vm.sourceBindingMetadataWaiters.add done
-    if vm.sourceProjectBuildInFlight or vm.sourceBindingMetadataSaving:
+    ## Save the live binding metadata. Asked while another write runs, it
+    ## waits for it; asked again while waiting, the one waiting save takes
+    ## the newest metadata (it collects it when it starts) and answers both.
+    batch proc() =
+      # Unsaved while it waits; the save clears it if nothing changed.
       vm.sourceBindingMetadataDirty.val = true
-      vm.sourceBindingMetadataSaveAgain = true
-      return
+      # Waiting until the save starts (`saveNow` clears it): at once when
+      # the lane is free, so it stays set only behind a running write. An
+      # ended action starts nothing, so nothing waits.
+      vm.sourceBindingMetadataSaveAgain = not saves.isDisposed
+      let outcome = saves.call(true)
+      if done != nil:
+        outcome.onComplete(proc(o: Outcome[MetadataSaved]) =
+            if o.kind == OutcomeKind.answered: done(o.value.ok, o.value.diagnostic)
+            else: done(false, "Binding metadata was not saved."),
+          proc(message: string) = done(false, message))
+  proc saveNow(settled: proc(ok: bool; diagnostic: string)) =
+    vm.sourceBindingMetadataSaveAgain = false
     let metadata = vm.collectWorkspaceBindingMetadata()
     let raw = bindingSidecarJson(metadata.bindings, metadata.history)
     if raw == vm.sourceBindingMetadataSaved:
       vm.sourceBindingMetadataDirty.val = false
-      vm.sourceBindingMetadataSaveAgain = false
       var failures: seq[WorkspaceEditDiagnostic] = @[]
       for diagnostic in vm.workspaceEditDiagnostics.val:
         if diagnostic.file != bindingSidecarRelPath: failures.add diagnostic
       vm.workspaceEditDiagnostics.val = failures
       vm.workspaceEditStage.val = if failures.len > 0: wesFailed
         elif vm.inspector.pendingSourceEdits.val.len > 0: wesDirty else: wesClean
-      let waiters = vm.sourceBindingMetadataWaiters
-      vm.sourceBindingMetadataWaiters = @[]
-      for callback in waiters: callback(true, "")
+      settled(true, "")
       return
     vm.sourceBindingMetadataDirty.val = true
     if not vm.workspacePermissions.val.writeSource or vm.sourceBindingMetadataHash.len == 0 or vm.controlSourceTransport == nil:
@@ -169,15 +201,12 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
         "This workspace is read-only for binding metadata changes."
         else: "Binding metadata connection unavailable."
       bindingFailure(diagnostic, metadata = true)
-      let waiters = vm.sourceBindingMetadataWaiters
-      vm.sourceBindingMetadataWaiters = @[]
-      for callback in waiters: callback(false, diagnostic)
+      settled(false, diagnostic)
       return
     var sourceFailures: seq[WorkspaceEditDiagnostic] = @[]
     for diagnostic in vm.workspaceEditDiagnostics.val:
       if diagnostic.file != bindingSidecarRelPath: sourceFailures.add diagnostic
     vm.sourceBindingMetadataSaving = true
-    vm.sourceBindingMetadataSaveAgain = false
     vm.workspaceEditStage.val = wesApplying
     withdrawCatalogRead()
     inc vm.sourceProjectOperationSerial
@@ -194,21 +223,23 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
         vm.sourceBindingMetadataHash = reply{"bindingHash"}.getStr()
         let latest = vm.collectWorkspaceBindingMetadata()
         vm.sourceBindingMetadataDirty.val = bindingSidecarJson(latest.bindings, latest.history) != raw
-        if vm.sourceBindingMetadataSaveAgain or vm.sourceBindingMetadataDirty.val:
+        if vm.sourceBindingMetadataDirty.val:
+          # Changed while this save ran: the next save takes it.
           saveMetadata(nil)
-          return
-        vm.workspaceEditDiagnostics.val = sourceFailures
-        vm.workspaceEditStage.val = if sourceFailures.len > 0: wesFailed
-          elif vm.inspector.pendingSourceEdits.val.len > 0: wesDirty else: wesClean
+        else:
+          vm.workspaceEditDiagnostics.val = sourceFailures
+          vm.workspaceEditStage.val = if sourceFailures.len > 0: wesFailed
+            elif vm.inspector.pendingSourceEdits.val.len > 0: wesDirty else: wesClean
       else:
         # Preserve live metadata as pending. Save retries the same guarded
         # consumer; a revision conflict requires reload rather than blind overwrite.
         bindingFailure("Binding metadata was not saved: " & reply{"diagnostic"}.getStr("Write failed."), metadata = true)
-      let waiters = vm.sourceBindingMetadataWaiters
-      vm.sourceBindingMetadataWaiters = @[]
-      for callback in waiters:
-        callback(reply{"ok"}.getBool(),
-          if not reply{"ok"}.getBool(): reply{"diagnostic"}.getStr("Binding metadata was not saved.") else: ""))
+      settled(reply{"ok"}.getBool(),
+        if not reply{"ok"}.getBool(): reply{"diagnostic"}.getStr("Binding metadata was not saved.") else: ""))
+  # An inspector edit or a build asked while another write runs, or while a
+  # metadata save waits, is refused (`refused`), never queued behind it.
+  proc runWrite(write: proc(settled: proc()) {.closure.}; refused: proc() {.closure.}) =
+    discard writes.call(SourceWrite(write: write, refused: refused))
   if inspectorEditing:
     vm.sourceBindingMetadataSave = saveMetadata
     vm.inspector.onBindingsChanged = proc() =
@@ -231,6 +262,22 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
   # later attach ends them, so the read of a replaced attach writes nothing.
   createDetachedRoot proc(dispose: proc()) =
     vm.sourceProjectMappingDispose = dispose
+    # A save's argument carries nothing: it collects the metadata when it
+    # starts, so the one that waits saves the newest.
+    saves = createAction(
+      proc(unused: bool): PlatformFuture[MetadataSaved] =
+        let saved = newDeferred[MetadataSaved]("bindings-save")
+        saveNow(proc(ok: bool; diagnostic: string) = saved.resolve((ok, diagnostic)))
+        saved.future,
+      lane = vm.sourceWriteLane, whenBusy = WhenBusy.coalesce)
+    writes = createAction(
+      proc(write: SourceWrite): PlatformFuture[bool] =
+        let settled = newDeferred[bool]("source write")
+        write.write(proc() = settled.resolve(true))
+        settled.future,
+      lane = vm.sourceWriteLane, whenBusy = WhenBusy.refuse,
+      onSettled = proc(write: SourceWrite; outcome: Outcome[bool]) =
+        if outcome.kind == OutcomeKind.refused: write.refused())
     discard createAsync(proc(): Option[string] = catalogQuestion.val,
       proc(workspace: Option[string]): PlatformFuture[cstring] = readCatalog(),
       onDone = proc(workspace: Option[string]; raw: cstring) =
@@ -339,15 +386,9 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
               changed = true
         if changed: vm.inspector.selectedElement.val = selected
 
-  proc transact(element: ElementRef; property, value, storyId, schemaKey: string;
+  proc transactNow(element: ElementRef; property, value, storyId, schemaKey: string;
       done: proc(ok: bool; diagnostic, sourceBefore, sourceAfter: string; unchanged: bool;
-        edit: JsonNode) {.closure.}; restoreLiteral = ""; restoreWrite: JsonNode = nil) =
-    if vm.sourceBindingMetadataSaving or (vm.sourceBindingMetadataDirty != nil and vm.sourceBindingMetadataDirty.val):
-      done(false, "Save the pending binding metadata before editing source.", "", "", false, nil)
-      return
-    if vm.sourceProjectBuildInFlight:
-      done(false, "Wait for the current source build to complete.", "", "", false, nil)
-      return
+        edit: JsonNode) {.closure.}; restoreLiteral: string; restoreWrite: JsonNode) =
     if not vm.workspacePermissions.val.writeSource:
       done(false, "This workspace is read-only for source changes.", "", "", false, nil)
       return
@@ -409,17 +450,28 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
           vm.workspaceEditDiagnostics.val = @[]
           done(true, "", reply{"sourceEdit", "before"}.getStr(), reply{"sourceEdit", "after"}.getStr(), unchanged,
             reply{"sourceEdit"})
-          if vm.sourceBindingMetadataSaveAgain: saveMetadata(nil)
         except CatchableError as error:
           vm.workspaceEditStage.val = wesFailed
           done(false, "Source catalog could not be applied: " & error.msg, "", "", false, nil)
-          if vm.sourceBindingMetadataSaveAgain: saveMetadata(nil)
       else:
         let diagnostic = reply{"diagnostic"}.getStr("Source edit failed.")
         vm.workspaceEditStage.val = wesFailed
         vm.workspaceEditDiagnostics.val = @[WorkspaceEditDiagnostic(kind: wedCompileFailed, message: diagnostic)]
-        done(false, diagnostic, "", "", false, nil)
-        if vm.sourceBindingMetadataSaveAgain: saveMetadata(nil))
+        done(false, diagnostic, "", "", false, nil))
+
+  proc transact(element: ElementRef; property, value, storyId, schemaKey: string;
+      done: proc(ok: bool; diagnostic, sourceBefore, sourceAfter: string; unchanged: bool;
+        edit: JsonNode) {.closure.}; restoreLiteral = ""; restoreWrite: JsonNode = nil) =
+    if metadataDirty():
+      done(false, "Save the pending binding metadata before editing source.", "", "", false, nil)
+      return
+    runWrite(proc(settled: proc()) =
+      transactNow(element, property, value, storyId, schemaKey,
+        proc(ok: bool; diagnostic, sourceBefore, sourceAfter: string; unchanged: bool; edit: JsonNode) =
+          settled()
+          done(ok, diagnostic, sourceBefore, sourceAfter, unchanged, edit),
+        restoreLiteral, restoreWrite),
+      proc() = done(false, "Wait for the current source build to complete.", "", "", false, nil))
 
   proc nativeReceipt(edit: JsonNode): SourceWriteReceipt =
     ## A removal's line receipt as the worker returned it (no file content:
@@ -630,11 +682,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
           vm.rehydratePropertyBindings(hydrated.variableBindings, hydrated.variableBindingHistory)
           let metadata = vm.collectWorkspaceBindingMetadata()
           vm.sourceBindingMetadataSaved = bindingSidecarJson(metadata.bindings, metadata.history)
-      vm.controlAsyncCommandAdapter = proc(request: JsonNode; done: proc(ok: bool; data: JsonNode) {.closure.}) =
-        if vm.sourceProjectBuildInFlight or vm.sourceBindingMetadataSaving or
-            (vm.sourceBindingMetadataDirty != nil and vm.sourceBindingMetadataDirty.val):
-          done(false, %* {"diagnostic": "Complete the pending project save before building."})
-          return
+      proc buildNow(request: JsonNode; done: proc(ok: bool; data: JsonNode) {.closure.}) =
         if vm.controlSourceTransport == nil:
           done(false, %* {"diagnostic": "Source transport unavailable."})
           return
@@ -659,8 +707,17 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
             vm.workspaceEditStage.val = wesFailed
             vm.workspaceEditDiagnostics.val = @[WorkspaceEditDiagnostic(kind: wedCompileFailed,
               message: data{"diagnostic"}.getStr("Project build failed."))]
-            done(false, data)
-          if vm.sourceBindingMetadataSaveAgain: saveMetadata(nil))
+            done(false, data))
+      vm.controlAsyncCommandAdapter = proc(request: JsonNode; done: proc(ok: bool; data: JsonNode) {.closure.}) =
+        let busy = proc() = done(false, %* {"diagnostic": "Complete the pending project save before building."})
+        if metadataDirty():
+          busy()
+          return
+        runWrite(proc(settled: proc()) =
+          buildNow(request, proc(ok: bool; data: JsonNode) =
+            settled()
+            done(ok, data)),
+          busy)
     except CatchableError as error:
       vm.workspaceEditStage.val = wesFailed
       vm.workspaceEditDiagnostics.val = @[WorkspaceEditDiagnostic(kind: wedMissingAdapter,

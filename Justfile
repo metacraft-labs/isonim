@@ -1757,6 +1757,8 @@ test-editor-source: isonim-review-build source-editor-build
     nim c -r tests/test_editor_workspace_refresh.nim
     nim js -d:nodejs --out:build/test_editor_workspace_refresh.js tests/test_editor_workspace_refresh.nim
     python3 tools/run_nim_js_test.py build/test_editor_workspace_refresh.js
+    nim js -d:nodejs --out:build/test_editor_source_write_lane.js tests/test_editor_source_write_lane.nim
+    python3 tools/run_nim_js_test.py build/test_editor_source_write_lane.js
     python3 tests/test_editor_source_project.py
     python3 tests/test_editor_native_acp_shutdown.py
     node tests/test_editor_source_gui.mjs
