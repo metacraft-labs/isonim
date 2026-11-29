@@ -266,9 +266,11 @@ type
       ## The value's own computation: a settle hook's error is reported as
       ## its error, so it reaches the handlers above the value.
     raised: ref AsyncValueError
-      ## The error `read` last raised for a failure, raised again while the
-      ## same failure is shown, so that the readers of one failed value
-      ## report one error object (an error boundary shows one fallback).
+      ## The error `read` raises for the failure shown, made at the first
+      ## such read and raised again by every later one, so that the readers
+      ## of one failure report one error object (an error boundary shows
+      ## one fallback). Cleared by each failure (`settleError`), so the next
+      ## failure, even with the same message, is an error of its own.
 
 proc never[T](a, b: T): bool = false
 
@@ -363,6 +365,7 @@ proc settleError[T](av: AsyncValue[T]; f: Flight; message: string;
   ## are told in the same batch.
   if not f.live: return
   f.finish()
+  av.raised = nil   # a new failure: `read` raises a new error for it
   var o = av.outcome.value
   o.settled = f.serial
   o.failed = true
@@ -772,7 +775,9 @@ proc read*[T](av: AsyncValue[T]): T =
   ## error. While the current question has failed it raises the failure,
   ## an `AsyncValueError` with the value's `error` as its message, which
   ## goes to the nearest error handler (an error boundary) and never shows
-  ## the loading fallback. Otherwise it returns `val`: the answer shown,
+  ## the loading fallback: one error object per failure, which every read of
+  ## that failure raises, and a new one for the next failure, even with the
+  ## same message. Otherwise it returns `val`: the answer shown,
   ## including the previous answer while a new question is `pending`, so
   ## asking again keeps the content visible; the placeholder while
   ## loading; `default(T)` while `idle`. Not yet a stable API.
@@ -787,9 +792,8 @@ proc read*[T](av: AsyncValue[T]): T =
       wait.waiting = proc(): bool = av.status == AsyncStatus.loading
       raise wait
   of AsyncStatus.failed:
-    let message = av.error
-    if av.raised == nil or av.raised.msg != message:
-      av.raised = newException(AsyncValueError, message)
+    if av.raised == nil:
+      av.raised = newException(AsyncValueError, av.error)
     raise av.raised
   else: discard
   av.val

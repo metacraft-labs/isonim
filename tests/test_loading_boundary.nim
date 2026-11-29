@@ -4,7 +4,8 @@
 ## boundary has no answer; the content shows once it has; a new question
 ## for an answer already shown keeps the content (no fallback is built);
 ## a failure goes to the enclosing error boundary, not to the loading
-## fallback; the inner of two nested boundaries takes its own waits; and
+## fallback, and each failure (even with the same message as the last)
+## reaches it as an error of its own, shared by its readers; the inner of two nested boundaries takes its own waits; and
 ## after the boundary is disposed nothing writes to the tree. Also: a read
 ## in the body itself (not in a computation) waits and the body is built
 ## again once the value answers; a read outside any boundary fails with
@@ -201,6 +202,58 @@ suite "loading boundary":
     ctx.step(10)
     check p.text == answerFor("b", 1)
     check errorFallbacks == 1
+    p.dispose()
+    av.dispose()
+
+  test "each failure reaches the error boundary as an error of its own":
+    # Two failures in a row with the same message are two failures: each
+    # shows the error boundary's fallback again. The readers of one failure
+    # share its error, so the boundary shows it once.
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    svc.failures["a"] = "no such page"
+    svc.failures["b"] = "no such page"
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val, svc.fetchOf)
+    let p = Probe(r: MockRenderer())
+    p.parent = p.r.createElement("div")
+    var caught: seq[ref CatchableError]
+    createRoot proc(d: proc()) =
+      p.dispose = d
+      errorBoundary(p.r, p.parent,
+        proc(): MockNode =
+          let box = p.r.createElement("section")
+          Loading(p.r, box,
+            proc(): MockNode =
+              let both = p.r.createElement("p")
+              p.r.appendChild(both, p.bound(proc(): string = av.read))
+              p.r.appendChild(both, p.bound(proc(): string = av.read))
+              both,
+            proc(): MockNode = p.label("loading"))
+          box,
+        proc(err: ref CatchableError): MockNode =
+          caught.add err
+          p.label("error " & $caught.len & ": " & err.msg))
+    ctx.step(10)
+    check caught.len == 1       # two readers, one failure: one fallback
+    check p.text == "error 1: no such page"
+    # A new question that fails with the same message.
+    q.val = "b"
+    ctx.step(10)
+    check av.status == AsyncStatus.failed
+    check caught.len == 2
+    check p.text == "error 2: no such page"
+    # The same question asked again, failing again.
+    av.refresh(pending = true)
+    ctx.step(10)
+    check caught.len == 3
+    check p.text == "error 3: no such page"
+    if caught.len == 3:
+      check caught[0] != caught[1]
+      check caught[1] != caught[2]
+      check caught[0] of AsyncValueError and caught[2] of AsyncValueError
     p.dispose()
     av.dispose()
 
