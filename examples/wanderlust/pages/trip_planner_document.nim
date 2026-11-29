@@ -6,41 +6,18 @@
 ## Day View page uses, so the preview shows the itinerary builder and the budget
 ## summary a user would see.
 ##
-## The document is self-contained HTML: no scripts, no external resources.
+## The document is self-contained HTML: no scripts, no external resources. It
+## is written with the `ui:` DSL in its string mode, which renders markup and
+## escapes text and attribute values. Outside a hydratable render (the editor
+## preview is not one) it carries no hydration keys, so the document is plain
+## HTML.
 
-import std/strutils
-
+import isonim/dsl/ui
+import isonim/ssr/escape
 import examples/wanderlust/components/viewmodels
 import examples/wanderlust/mock_data
 
-func htmlEscape(text: string): string =
-  text.multiReplace(("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"),
-    ("\"", "&quot;"))
-
-proc tripPlannerDocument*(): string =
-  ## The planner for the active trip: the day's itinerary builder (its slots,
-  ## booked or still to book, with prices) and the budget summary (the trip's
-  ## budget, what is spent, what remains, and the day's total).
-  let trip = activeTrip()
-  let activities = moroccoDay3Activities()
-  var dayTotal = 0
-  var slots = ""
-  for activity in activities:
-    dayTotal += activity.price
-    let state = if activity.isBooked: "Booked" else: "To book"
-    slots.add "<li class=\"slot\"><span class=\"time\">" &
-      htmlEscape(activity.time) & "</span><span class=\"name\">" &
-      htmlEscape(activity.name) & "</span><span class=\"where\">" &
-      htmlEscape(activity.location) & "</span><span class=\"state\">" &
-      state & "</span><span class=\"price\">$" & $activity.price &
-      "</span></li>\n"
-  let remaining = trip.totalBudget - trip.spentBudget
-  result = """<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Trip Planner</title>
-<style>
+const plannerStyles = "\n" & """
 body { margin: 0; padding: 24px; background: #F8FAFC; color: #111827;
   font: 14px/1.5 system-ui, sans-serif; }
 h1 { margin: 0; font-size: 24px; }
@@ -58,32 +35,52 @@ ol { margin: 0; padding: 0; list-style: none; }
 .price { text-align: right; font-variant-numeric: tabular-nums; }
 dl { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; margin: 0; }
 dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
-</style>
-</head>
-<body>
-<header>
-<h1>""" & htmlEscape(trip.name) & """</h1>
-<p class="meta">""" & htmlEscape(trip.destination) & " - " &
-    htmlEscape(trip.startDate) & " to " & htmlEscape(trip.endDate) & " - " &
-    $trip.travelerCount & """ travelers</p>
-</header>
-<main class="planner">
-<section class="itinerary" aria-label="Itinerary builder">
-<h2>Itinerary builder</h2>
-<p>Day 3 of """ & $trip.dayCount & """</p>
-<ol>
-""" & slots & """</ol>
-</section>
-<section class="budget" aria-label="Budget summary">
-<h2>Budget summary</h2>
-<dl>
-<dt>Trip budget</dt><dd>$""" & $trip.totalBudget & """</dd>
-<dt>Spent so far</dt><dd>$""" & $trip.spentBudget & """</dd>
-<dt>Remaining</dt><dd>$""" & $remaining & """</dd>
-<dt>Day 3 total</dt><dd>$""" & $dayTotal & """</dd>
-</dl>
-</section>
-</main>
-</body>
-</html>
 """
+  ## The document's stylesheet, inserted as it is (`raw`): a constant, not
+  ## data. It starts on the line after `<style>`.
+
+proc tripPlannerDocument*(): string =
+  ## The planner for the active trip: the day's itinerary builder (its slots,
+  ## booked or still to book, with prices) and the budget summary (the trip's
+  ## budget, what is spent, what remains, and the day's total).
+  let trip = activeTrip()
+  let activities = moroccoDay3Activities()
+  let dayTotal = activities.totalCostOf
+  let remaining = trip.totalBudget - trip.spentBudget
+  let summary = trip.destination & " - " & trip.startDate & " to " &
+    trip.endDate & " - " & $trip.travelerCount & " travelers"
+  let page = ui:
+    html(lang = "en"):
+      head:
+        meta(charset = "utf-8")
+        title: text "Trip Planner"
+        style: raw plannerStyles
+      body:
+        header:
+          h1: text trip.name
+          p(class = "meta"): text summary
+        main(class = "planner"):
+          section(class = "itinerary", `aria-label` = "Itinerary builder"):
+            h2: text "Itinerary builder"
+            p: text "Day 3 of " & $trip.dayCount
+            ol:
+              for activity in activities:
+                li(class = "slot"):
+                  span(class = "time"): text activity.time
+                  span(class = "name"): text activity.name
+                  span(class = "where"): text activity.location
+                  span(class = "state"):
+                    text(if activity.isBooked: "Booked" else: "To book")
+                  span(class = "price"): text "$" & $activity.price
+          section(class = "budget", `aria-label` = "Budget summary"):
+            h2: text "Budget summary"
+            dl:
+              dt: text "Trip budget"
+              dd: text "$" & $trip.totalBudget
+              dt: text "Spent so far"
+              dd: text "$" & $trip.spentBudget
+              dt: text "Remaining"
+              dd: text "$" & $remaining
+              dt: text "Day 3 total"
+              dd: text "$" & $dayTotal
+  "<!doctype html>" & page & "\n"

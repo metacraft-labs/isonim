@@ -5,8 +5,9 @@
 ## over the renderer, so nothing instantiated them until this file did: a
 ## framework change that broke them went unnoticed. This file renders every
 ## one of them and checks the text a user would read, checks the component
-## ViewModels' derived values and their ownership, and checks that the views
-## render what the ViewModels derive.
+## ViewModels' derived values and their ownership, checks that the views
+## render what the ViewModels derive, and checks the trip planner document
+## against the document it is known to produce (a golden file).
 ##
 ## Mocks: the views render on `MockRenderer` (`isonim/testing/mock_dom`),
 ## the framework's in-memory node tree. Only the display transport is
@@ -23,6 +24,7 @@ import examples/wanderlust/components/viewmodels
 import examples/wanderlust/components/views
 import examples/wanderlust/components/flow_previews
 import examples/wanderlust/pages/views as page_views
+import examples/wanderlust/pages/trip_planner_document
 import examples/wanderlust/mock_data
 
 proc allText(node: MockNode): string =
@@ -310,3 +312,35 @@ suite "wanderlust views and pages render from their ViewModels":
       dispose())
     check item.isDisposed
     check day.isDisposed
+
+const tripPlannerGolden = staticRead(
+  "fixtures/wanderlust_trip_planner_document.html")
+  ## The trip planner document as the module wrote it by string
+  ## concatenation, before it was written with the DSL, saved byte for byte.
+
+func inDslMarkupForm(html: string): string =
+  ## The golden document written as the DSL's string mode writes markup. Two
+  ## differences, neither visible in the page: the hand-written document put
+  ## a line break between adjacent tags (`>` newline `<`), which is
+  ## whitespace the browser drops between these block, list and grid
+  ## elements; and the DSL closes the void `meta` element as `<meta ... />`.
+  ## Line breaks inside the stylesheet are not between tags and stay.
+  html.replace(">\n<", "><").replace("<meta charset=\"utf-8\">",
+    "<meta charset=\"utf-8\" />")
+
+suite "wanderlust trip planner document":
+  test "the document is the golden document in the DSL's markup form":
+    check tripPlannerDocument() == tripPlannerGolden.inDslMarkupForm
+
+  test "the document has the golden document's content":
+    let doc = tripPlannerDocument()
+    check doc.inDslMarkupForm == tripPlannerGolden.inDslMarkupForm
+    check doc.startsWith("<!doctype html><html lang=\"en\">")
+    check doc.endsWith("</html>\n")
+    # What the editor preview's browser test reads in the iframe, the trip's
+    # escaped name, the day's total, and no hydration keys: the preview is
+    # not a hydratable render.
+    for part in ["Itinerary builder", "Budget summary", "Morocco Discovery",
+                 "Marrakech &amp; Sahara", "<dt>Day 3 total</dt><dd>$174</dd>"]:
+      check part in doc
+    check "data-hk" notin doc

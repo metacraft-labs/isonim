@@ -135,7 +135,8 @@ type
 # ===========================================================================
 
 # The derived values, each written once. The ViewModels' memos apply them,
-# and code that has plain data and no ViewModel can call them directly.
+# and code that has plain data and no ViewModel (the trip planner document)
+# calls them directly.
 
 func statusLabelOf*(status: TripStatus): string =
   ## The label of a trip's status badge.
