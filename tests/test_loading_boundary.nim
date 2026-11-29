@@ -1,0 +1,379 @@
+## The loading boundary (`isonim/core/loading`, the MockRenderer's
+## `Loading` in `isonim/testing/mock_loading`) over async values read with
+## `read`, under fake time: the fallback shows while a value read under the
+## boundary has no answer; the content shows once it has; a new question
+## for an answer already shown keeps the content (no fallback is built);
+## a failure goes to the enclosing error boundary, not to the loading
+## fallback; the inner of two nested boundaries takes its own waits; and
+## after the boundary is disposed nothing writes to the tree. Also: a read
+## in the body itself (not in a computation) waits and the body is built
+## again once the value answers; a read outside any boundary fails with
+## `NotReadyError`; `onError` handlers and error boundaries between the read
+## and the loading boundary pass the wait on; a declared placeholder is
+## shown rather than the fallback.
+##
+## MOCK POLICY (workspace rule: every mock justified in the header). Two
+## stand-ins. (1) One recording service (`helpers/async_recording_service`):
+## its futures are real `Deferred`s settled by timers on the nim-everywhere
+## clock, driven by `FakeAsyncContext` (on JS, futures that answer at the
+## next drain, see its header); it also scripts failures and latencies per
+## question, which is what these tests need to choose when each value
+## answers. (2) `MockRenderer`, the in-memory renderer the framework ships
+## for headless tests: the boundary's behaviour is what it puts in the tree,
+## and the tree is what the assertions read. The same scenarios run over the
+## web renderer in `tests/conformance`. The reactive core, the async value,
+## the error boundary and the loading boundary are the real ones.
+
+import std/[options, tables, unittest]
+
+import nim_everywhere
+import isonim/core/[signals, owner, computation, graph]
+import isonim/services/async_value
+import isonim/dsl/components
+import isonim/testing/[mock_dom, mock_loading]
+
+import helpers/async_recording_service
+
+type Probe = ref object
+  ## What a test watches: the boundary's place and how often each part
+  ## was built.
+  r: MockRenderer
+  parent: MockNode
+  fallbacks: int
+  bodies: int
+  dispose: proc()
+
+proc fetchOf(svc: RecordingService): proc(q: string): PlatformFuture[string] =
+  result = proc(q: string): PlatformFuture[string] = svc.fetch(q)
+
+proc label(p: Probe; text: string): MockNode =
+  result = p.r.createElement("span")
+  p.r.setTextContent(result, text)
+
+proc bound(p: Probe; read: proc(): string): MockNode =
+  ## A span whose text follows `read`, as a View's text binding does.
+  let node = p.r.createElement("span")
+  let r = p.r
+  createRenderEffect proc() =
+    r.setTextContent(node, read())
+  node
+
+proc mountLoading(av: AsyncValue[string]): Probe =
+  ## A root holding one loading boundary whose content shows `av.read`.
+  let p = Probe(r: MockRenderer())
+  p.parent = p.r.createElement("div")
+  createRoot proc(d: proc()) =
+    p.dispose = d
+    Loading(p.r, p.parent,
+      proc(): MockNode =
+        inc p.bodies
+        p.bound(proc(): string = av.read),
+      proc(): MockNode =
+        inc p.fallbacks
+        p.label("loading"))
+  p
+
+proc text(p: Probe): string = textContent(p.parent)
+
+suite "loading boundary":
+  test "the fallback shows while loading, the content once ready":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val, svc.fetchOf)
+    let p = mountLoading(av)
+    check p.text == "loading"
+    check p.fallbacks == 1
+    check p.bodies == 1
+    check p.parent.children.len == 1
+    ctx.step(10)
+    check p.text == answerFor("a", 1)
+    check p.parent.children.len == 1
+    check p.fallbacks == 1
+    # The content was built once and kept alive behind the fallback.
+    check p.bodies == 1
+    p.dispose()
+    av.dispose()
+
+  test "a re-ask of an answer already shown keeps the content":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val, svc.fetchOf)
+    let p = mountLoading(av)
+    ctx.step(10)
+    check p.text == answerFor("a", 1)
+    # A new question: pending, the old answer stays shown, no fallback.
+    q.val = "b"
+    check av.pending
+    check p.text == answerFor("a", 1)
+    check p.fallbacks == 1
+    ctx.step(10)
+    check p.text == answerFor("b", 1)
+    # A refresh that shows the wait: pending as well.
+    av.refresh(pending = true)
+    check av.pending
+    check p.text == answerFor("b", 1)
+    ctx.step(10)
+    check p.text == answerFor("b", 2)
+    # A quiet refresh: ready all along.
+    av.refresh()
+    check p.text == answerFor("b", 2)
+    ctx.step(10)
+    check p.text == answerFor("b", 3)
+    check p.fallbacks == 1
+    check p.bodies == 1
+    p.dispose()
+    av.dispose()
+
+  test "a first load after nothing was asked shows the fallback again":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let q = createSignal(some("a"))
+    let av = createAsync(proc(): Option[string] = q.val,
+      proc(question: Option[string]): PlatformFuture[string] =
+        svc.fetch(question.get))
+    let p = mountLoading(av)
+    ctx.step(10)
+    check p.text == answerFor("a", 1)
+    q.val = none(string)        # idle: nothing to wait for, default value
+    check p.text == ""
+    q.val = some("b")           # a first load again: no answer to keep
+    check av.loading
+    check p.text == "loading"
+    check p.fallbacks == 2
+    ctx.step(10)
+    check p.text == answerFor("b", 1)
+    p.dispose()
+    av.dispose()
+
+  test "a failure goes to the enclosing error boundary, not the fallback":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    svc.failures["a"] = "no such page"
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val, svc.fetchOf)
+    let p = Probe(r: MockRenderer())
+    p.parent = p.r.createElement("div")
+    var caught: seq[ref CatchableError]
+    var errorFallbacks = 0
+    createRoot proc(d: proc()) =
+      p.dispose = d
+      errorBoundary(p.r, p.parent,
+        proc(): MockNode =
+          let box = p.r.createElement("section")
+          Loading(p.r, box,
+            proc(): MockNode =
+              inc p.bodies
+              p.bound(proc(): string = av.read),
+            proc(): MockNode =
+              inc p.fallbacks
+              p.label("loading"))
+          box,
+        proc(err: ref CatchableError): MockNode =
+          inc errorFallbacks
+          caught.add err
+          p.label("error: " & err.msg))
+    check p.text == "loading"
+    check errorFallbacks == 0
+    ctx.step(10)
+    check av.status == AsyncStatus.failed
+    check p.text == "error: no such page"
+    check errorFallbacks == 1
+    check caught.len == 1
+    check caught[0] of AsyncValueError
+    check p.fallbacks == 1      # the loading fallback was not built again
+    # A new question recovers once it answers. While it waits, the failed
+    # reader has not yet run without failing, so the error stays shown (the
+    # error boundary's rule for coming back) and the wait goes to the
+    # loading boundary, which is inside the error boundary's content.
+    q.val = "b"
+    check av.loading
+    check p.text == "error: no such page"
+    ctx.step(10)
+    check p.text == answerFor("b", 1)
+    check errorFallbacks == 1
+    p.dispose()
+    av.dispose()
+
+  test "nested boundaries: the inner one takes its own waits":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let title = createAsync(proc(): string = "t",
+      proc(question: string): PlatformFuture[string] = svc.fetch(question),
+      known = proc(question: string): Option[string] = some("Title"))
+    let q = createSignal("body")
+    let body = createAsync(proc(): string = q.val, svc.fetchOf)
+    let p = Probe(r: MockRenderer())
+    p.parent = p.r.createElement("div")
+    var innerFallbacks = 0
+    createRoot proc(d: proc()) =
+      p.dispose = d
+      Loading(p.r, p.parent,
+        proc(): MockNode =
+          let box = p.r.createElement("article")
+          p.r.appendChild(box, p.bound(proc(): string = title.read & "|"))
+          Loading(p.r, box,
+            proc(): MockNode = p.bound(proc(): string = body.read),
+            proc(): MockNode =
+              inc innerFallbacks
+              p.label("inner loading"))
+          box,
+        proc(): MockNode =
+          inc p.fallbacks
+          p.label("outer loading"))
+    check p.text == "Title|inner loading"
+    check p.fallbacks == 0
+    check innerFallbacks == 1
+    ctx.step(10)
+    check p.text == "Title|" & answerFor("body", 1)
+    check p.fallbacks == 0
+    check innerFallbacks == 1
+    p.dispose()
+    title.dispose()
+    body.dispose()
+
+  test "after dispose, nothing writes to the tree":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val, svc.fetchOf)
+    let p = mountLoading(av)
+    check p.text == "loading"
+    let shown = p.parent.children[0]
+    p.dispose()
+    ctx.step(10)                # the answer arrives after the unmount
+    check av.ready
+    check p.parent.children.len == 1
+    check p.parent.children[0] == shown
+    check p.text == "loading"
+    check textContent(shown) == "loading"
+    q.val = "b"
+    ctx.step(10)
+    check p.text == "loading"
+    check p.bodies == 1
+    check p.fallbacks == 1
+    av.dispose()
+
+  test "a read in the body itself waits, and the body is built once it answers":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val, svc.fetchOf)
+    let p = Probe(r: MockRenderer())
+    p.parent = p.r.createElement("div")
+    createRoot proc(d: proc()) =
+      p.dispose = d
+      Loading(p.r, p.parent,
+        proc(): MockNode =
+          inc p.bodies
+          p.label("static " & av.read),     # read once, at construction
+        proc(): MockNode =
+          inc p.fallbacks
+          p.label("loading"))
+    check p.text == "loading"
+    check p.bodies == 1
+    ctx.step(10)
+    check p.text == "static " & answerFor("a", 1)
+    check p.bodies == 2
+    check p.fallbacks == 1
+    check p.parent.children.len == 1
+    # Built: a later question does not rebuild the body (its read was
+    # untracked) and shows no fallback.
+    q.val = "b"
+    ctx.step(10)
+    check p.bodies == 2
+    check p.fallbacks == 1
+    p.dispose()
+    av.dispose()
+
+  test "a read with no loading boundary above it fails":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let av = createAsync(proc(): string = "a", svc.fetchOf)
+    expect NotReadyError:
+      discard av.read
+    var stop: proc()
+    expect NotReadyError:
+      createRoot proc(d: proc()) =
+        stop = d
+        createEffect proc() =
+          discard av.read
+    stop()
+    ctx.step(10)
+    check av.read == answerFor("a", 1)
+    av.dispose()
+
+  test "onError and an error boundary inside the loading boundary pass the wait on":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val, svc.fetchOf)
+    let p = Probe(r: MockRenderer())
+    p.parent = p.r.createElement("div")
+    var handled: seq[ref CatchableError]
+    var errorFallbacks = 0
+    createRoot proc(d: proc()) =
+      p.dispose = d
+      Loading(p.r, p.parent,
+        proc(): MockNode =
+          let box = p.r.createElement("section")
+          errorBoundary(p.r, box,
+            proc(): MockNode =
+              # In a root of its own, so that `onError` does not replace
+              # the error boundary's handler on the body's root.
+              var node: MockNode
+              createRoot proc(d: proc()) =
+                onError proc(err: ref CatchableError) = handled.add err
+                node = p.bound(proc(): string = av.read)
+              node,
+            proc(err: ref CatchableError): MockNode =
+              inc errorFallbacks
+              p.label("error"))
+          box,
+        proc(): MockNode =
+          inc p.fallbacks
+          p.label("loading"))
+    check p.text == "loading"
+    check handled.len == 0
+    check errorFallbacks == 0
+    ctx.step(10)
+    check p.text == answerFor("a", 1)
+    check handled.len == 0
+    check errorFallbacks == 0
+    p.dispose()
+    av.dispose()
+
+  test "a declared placeholder is shown rather than the fallback":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let av = createAsync(proc(): string = "a", svc.fetchOf,
+                         placeholder = some("..."))
+    let p = mountLoading(av)
+    check av.loading
+    check p.text == "..."
+    check p.fallbacks == 0
+    ctx.step(10)
+    check p.text == answerFor("a", 1)
+    p.dispose()
+    av.dispose()

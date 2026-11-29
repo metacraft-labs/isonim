@@ -53,6 +53,7 @@ const
     "src/isonim/core/computation.nim",
     "src/isonim/core/batch.nim",
     "src/isonim/dsl/components.nim",
+    "src/isonim/core/loading.nim",
   ]
     ## The modules checked, relative to the repository root.
 
