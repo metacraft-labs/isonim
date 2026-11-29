@@ -16,7 +16,10 @@
 ## policies (refuse, coalesce, a waiting run dropped at disposal) begin,
 ## re-edit and revert guesses; a stream settles one from its hook; the
 ## overlay ends with its owner; an `onEnd` that raises is an error of the
-## graph.
+## graph. Scenarios 18 to 21 cover the defaults a caller overrides: the
+## overlay's timeout as the default of its guesses, `onTimeout` (keep the
+## guess, ask the base once more, or expire), `showWhileLoading`, and a
+## guess's own choice of the quiet refresh.
 ##
 ## Every scenario records, with a View effect, each value the overlay shows
 ## and asserts on those frames, so "in the same frame" and "never shown"
@@ -160,9 +163,13 @@ proc describe(o: Outcome[string]): string =
   of OutcomeKind.refused: "refused"
 
 proc newFx(ctx: FakeAsyncContext; readLatencyMs = 5;
-           refreshOnSuccess = true): Fx =
+           refreshOnSuccess = true; timeoutMs = DefaultConfirmTimeoutMs;
+           showWhileLoading = false): Fx =
   ## The base: the list `listId` names, read from the store; the overlay
-  ## over it, bound to the same question.
+  ## over it, bound to the same question, with the overlay's options. When
+  ## every option has the value the module documents as its default, the
+  ## overlay is made without them, so a scenario that overrides nothing runs
+  ## on the module's own defaults rather than on this helper's copy of them.
   let fx = Fx(ctx: ctx, store: newStore(), ends: new seq[string])
   fx.store.readLatencyMs = readLatencyMs
   fx.marks = newReadinessMarks()
@@ -175,8 +182,14 @@ proc newFx(ctx: FakeAsyncContext; readLatencyMs = 5;
       proc(list: string): PlatformFuture[Items] = fx.store.read(ctx, list),
       marks = fx.marks, element = "list",
       onDone = proc(list: string; value: Items) = inc fx.doneCount)
-    fx.o = createOverlay(fx.items, proc(): string = fx.listId.val,
-                         refreshOnSuccess = refreshOnSuccess)
+    if refreshOnSuccess and timeoutMs == DefaultConfirmTimeoutMs and
+        not showWhileLoading:
+      fx.o = createOverlay(fx.items, proc(): string = fx.listId.val)
+    else:
+      fx.o = createOverlay(fx.items, proc(): string = fx.listId.val,
+                           refreshOnSuccess = refreshOnSuccess,
+                           timeoutMs = timeoutMs,
+                           showWhileLoading = showWhileLoading)
   fx
 
 proc shown(fx: Fx): string = fx.o.value.join(",")
@@ -924,6 +937,314 @@ proc plainOverloads(s: Scenario) {.async.} =
            fx.store.reads.len == readsBefore, "no refresh, confirmed")
   fx.finish()
 
+# --------------------------------------------------------------------------
+# 18. The overlay's timeout is the default of its guesses.
+# --------------------------------------------------------------------------
+
+proc overlayTimeout(s: Scenario) {.async.} =
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  block defaults:
+    let fx = newFx(ctx)
+    s.expect(fx.o.confirmTimeoutMs == DefaultConfirmTimeoutMs,
+             "an overlay's default is DefaultConfirmTimeoutMs: " &
+             $fx.o.confirmTimeoutMs)
+    fx.finish()
+  block overridden:
+    let fx = newFx(ctx, timeoutMs = 50)
+    await ctx.stepAsync(5)
+    s.expect(fx.o.confirmTimeoutMs == 50, "the overlay's timeout: " &
+             $fx.o.confirmTimeoutMs)
+    var outcome = ""
+    let save = createAction(fx.store.writer,
+      guess = fx.o.guessing(appendOf, confirm = holds, onEnd = fx.ends.endLog))
+    fx.record()
+    save.call("b").onComplete(proc(o: Outcome[string]) = outcome = o.describe,
+                              proc(m: string) = outcome = "future failed")
+    await ctx.stepAsync(10)                   # b succeeds
+    let own = fx.o.guess(appendEdit("c"), confirm = holdsOf("c"),
+                         timeoutMs = 80, onEnd = fx.ends.endOf("c"))
+    let plain = fx.o.guess(appendEdit("d"), confirm = holdsOf("d"),
+                           onEnd = fx.ends.endOf("d"))
+    own.succeeded()
+    plain.succeeded()
+    await ctx.stepAsync(49)
+    s.expect(fx.shown == "a,b,c,d" and fx.ends[].len == 0,
+             "all three applied at 49 ms: " & fx.shown & " " & $fx.ends[])
+    await ctx.stepAsync(1)
+    s.expect(fx.shown == "a,c" and fx.ends[] == @["b: expired", "d: expired"],
+             "the overlay's 50 ms ends b (guessing) and d (guess): " &
+             fx.shown & " " & $fx.ends[])
+    await ctx.stepAsync(29)
+    s.expect(fx.shown == "a,c", "c's own 80 ms: still applied at 79 ms: " &
+             fx.shown)
+    await ctx.stepAsync(1)
+    s.expect(fx.shown == "a" and
+             fx.ends[] == @["b: expired", "d: expired", "c: expired"],
+             "c expires at its own 80 ms: " & fx.shown & " " & $fx.ends[])
+    s.expect(outcome == "answered saved:b", "the write answered: " & outcome)
+    save.dispose()
+    fx.finish()
+  block checked:
+    var raised = 0
+    var stop: proc()
+    createRoot proc(d: proc()) =
+      stop = d
+      let base = createSignal[Items](@[])
+      let av = createAsync(proc(): int = 1,
+        proc(x: int): PlatformFuture[Items] = newDeferred[Items]("r").future)
+      try: discard createOverlay(proc(): Items = base.val, timeoutMs = 0)
+      except ValueError: inc raised
+      try:
+        discard createOverlay(proc(): Items = base.val, proc(): int = 1,
+                              timeoutMs = 0)
+      except ValueError: inc raised
+      try: discard createOverlay(av, proc(): int = 1, timeoutMs = 0)
+      except ValueError: inc raised
+    s.expect(raised == 3, "an overlay's timeoutMs below 1 raises: " & $raised)
+    stop()
+
+# --------------------------------------------------------------------------
+# 19. What a timeout does: `onTimeout`.
+# --------------------------------------------------------------------------
+
+proc timeoutChoice(s: Scenario) {.async.} =
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  block keep:
+    let fx = newFx(ctx)
+    await ctx.stepAsync(5)
+    var calls: seq[int]
+    let g = fx.o.guess(appendEdit("b"), confirm = holdsOf("b"),
+      timeoutMs = 20, onEnd = fx.ends.endOf("b"),
+      onTimeout = proc(timeouts: int): AtTimeout =
+        calls.add timeouts
+        AtTimeout.keep)
+    fx.record()
+    g.succeeded()
+    await ctx.stepAsync(60)                   # three timeouts
+    s.expect(calls == @[1, 2, 3], "asked at every timeout, counted: " &
+             $calls)
+    s.expect(g.state == GuessState.confirming and fx.ends[].len == 0 and
+             fx.shown == "a,b", "kept, confirming: " & fx.shown)
+    s.expect(fx.frames == @["a,b|opt"], "never a frame without it: " &
+             $fx.frames)
+    fx.store.lists["L1"].add "b"
+    fx.items.refresh()
+    await ctx.stepAsync(5)
+    s.expect(fx.ends[] == @["b: confirmed"] and not fx.o.optimistic,
+             "confirmed later by the base: " & $fx.ends[])
+    await ctx.stepAsync(100)
+    s.expect(calls == @[1, 2, 3], "no timeout after the end: " & $calls)
+    fx.finish()
+  block refreshOnceConfirms:
+    let fx = newFx(ctx)
+    await ctx.stepAsync(5)
+    var hooks: seq[string]
+    let save = createAction(fx.store.writer,
+      guess = fx.o.guessing(appendOf, confirm = holds, timeoutMs = 50,
+        onEnd = fx.ends.endLog,
+        onTimeout = proc(item: string; timeouts: int): AtTimeout =
+          hooks.add item & " " & $timeouts
+          if timeouts == 1:
+            fx.items.refresh()
+            AtTimeout.keep
+          else:
+            AtTimeout.expire))
+    fx.record()
+    let start = fx.frames.len
+    discard save.call("b")                    # answers at 15, not recorded
+    await ctx.stepAsync(30)
+    fx.store.lists["L1"].add "b"              # the service records it late
+    let readsBefore = fx.store.reads.len
+    await ctx.stepAsync(30)                   # 65: the first timeout
+    s.expect(hooks == @["b 1"] and fx.store.reads.len == readsBefore + 1,
+             "the hook asked the base again: " & $hooks & " " &
+             $fx.store.reads)
+    s.expect(fx.o.liveGuesses == 1 and fx.ends[].len == 0, "kept")
+    await ctx.stepAsync(5)                    # the read answers
+    s.expect(fx.ends[] == @["b: confirmed"] and hooks == @["b 1"],
+             "that answer confirms it: " & $fx.ends[])
+    s.expect(fx.everyFrameSince(start, "b", 1),
+             "no frame shows b twice or not at all: " & $fx.frames)
+    save.dispose()
+    fx.finish()
+  block refreshOnceThenExpire:
+    let fx = newFx(ctx)
+    await ctx.stepAsync(5)
+    var hooks: seq[string]
+    let save = createAction(fx.store.writer,
+      guess = fx.o.guessing(appendOf, confirm = holds, timeoutMs = 50,
+        onEnd = fx.ends.endLog,
+        onTimeout = proc(item: string; timeouts: int): AtTimeout =
+          hooks.add item & " " & $timeouts
+          if timeouts == 1:
+            fx.items.refresh()
+            AtTimeout.keep
+          else:
+            AtTimeout.expire))
+    fx.record()
+    discard save.call("x")                    # answers at 15, never recorded
+    await ctx.stepAsync(10)
+    let readsBefore = fx.store.reads.len
+    await ctx.stepAsync(99)                   # 114: one ms before the second
+    s.expect(hooks == @["x 1"] and fx.shown == "a,x" and
+             fx.store.reads.len == readsBefore + 1,
+             "kept past the first timeout, one read: " & $hooks & " " &
+             fx.shown)
+    await ctx.stepAsync(1)                    # 115: the second timeout
+    s.expect(hooks == @["x 1", "x 2"] and fx.ends[] == @["x: expired"] and
+             fx.shown == "a",
+             "expired at the second: " & $hooks & " " & $fx.ends[])
+    s.expect(fx.store.reads.len == readsBefore + 1, "no further read")
+    save.dispose()
+    fx.finish()
+  block raising:
+    let fx = newFx(ctx)
+    await ctx.stepAsync(5)
+    var handled: seq[string]
+    var o: Overlay[Items]
+    var stop: proc()
+    runWithOwner(fx.owner, proc() =
+      createRoot proc(d: proc()) =
+        stop = d
+        onError proc(e: ref CatchableError) = handled.add e.msg
+        o = createOverlay(fx.items, proc(): string = fx.listId.val))
+    let g = o.guess(appendEdit("r"), confirm = holdsOf("r"), timeoutMs = 10,
+      onEnd = fx.ends.endOf("r"),
+      onTimeout = proc(timeouts: int): AtTimeout =
+        raise newException(ValueError, "timeout " & $timeouts))
+    g.succeeded()
+    await ctx.stepAsync(10)
+    s.expect(handled == @["timeout 1"], "the error reaches the handler: " &
+             $handled)
+    s.expect(g.state == GuessState.expired and fx.ends[] == @["r: expired"],
+             "and the guess expires, the default: " & $fx.ends[])
+    stop()
+    fx.finish()
+
+# --------------------------------------------------------------------------
+# 20. Shown over loading, when the overlay says so.
+# --------------------------------------------------------------------------
+
+proc showOverLoading(s: Scenario) {.async.} =
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  block hiddenByDefault:
+    let fx = newFx(ctx, readLatencyMs = 20)
+    fx.record()
+    s.expect(fx.items.loading, "loading, by default")
+    let g = fx.o.guess(appendEdit("b"), confirm = holdsOf("b"),
+                       onEnd = fx.ends.endOf("b"))
+    s.expect(fx.shown == "" and not fx.o.optimistic and
+             fx.o.liveGuesses == 1,
+             "by default hidden while loading, and live: " & fx.shown)
+    await ctx.stepAsync(20)
+    s.expect(fx.shown == "a,b" and fx.o.optimistic and
+             g.state == GuessState.waiting,
+             "shown with the first answer: " & fx.shown & " " & $g.state)
+    s.expect(fx.frames == @["|-", "a,b|opt"],
+             "never over the placeholder: " & $fx.frames)
+    g.revert()
+    fx.finish()
+  let fx = newFx(ctx, readLatencyMs = 20, showWhileLoading = true)
+  fx.record()
+  s.expect(fx.items.loading, "loading")
+  let g = fx.o.guess(appendEdit("b"), confirm = holdsOf("b"),
+                     onEnd = fx.ends.endOf("b"))
+  s.expect(fx.shown == "b" and fx.o.optimistic,
+           "applied over the placeholder while loading: " & fx.shown)
+  s.expect(fx.frames == @["|-", "b|opt"], "in the frame of the ask: " &
+           $fx.frames)
+  g.succeeded()
+  await ctx.stepAsync(20)
+  s.expect(fx.shown == "a,b" and fx.o.optimistic and
+           g.state == GuessState.confirming,
+           "over the first answer: " & fx.shown & " " & $g.state)
+  s.expect(fx.frames == @["|-", "b|opt", "a,b|opt"],
+           "no frame without it: " & $fx.frames)
+  fx.store.lists["L1"].add "b"
+  fx.items.refresh()
+  await ctx.stepAsync(20)
+  s.expect(fx.ends[] == @["b: confirmed"] and fx.shown == "a,b" and
+           not fx.o.optimistic,
+           "confirmed as without the option: " & fx.shown & " " & $fx.ends[])
+  fx.listId.val = "L2"                        # pending: L1's answer shown
+  let p = fx.o.guess(appendEdit("p"), onEnd = fx.ends.endOf("p"))
+  s.expect(fx.items.pending and fx.shown == "a,b" and not fx.o.optimistic,
+           "never over pending: " & fx.shown)
+  await ctx.stepAsync(20)
+  s.expect(fx.shown == "c,p" and fx.o.optimistic,
+           "applied over L2's answer: " & fx.shown)
+  p.revert()
+  fx.finish()
+
+# --------------------------------------------------------------------------
+# 21. A guess's own quiet refresh.
+# --------------------------------------------------------------------------
+
+proc guessRefresh(s: Scenario) {.async.} =
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  block optOut:
+    let fx = newFx(ctx)
+    await ctx.stepAsync(5)
+    s.expect(fx.o.refreshOnSuccess, "the overlay refreshes by default")
+    let readsBefore = fx.store.reads.len
+    let g = fx.o.guess(appendEdit("b"), refreshOnSuccess = false,
+                       onEnd = fx.ends.endOf("b"))
+    g.succeeded()
+    s.expect(g.state == GuessState.confirmed and
+             fx.store.reads.len == readsBefore,
+             "a guess that opts out is confirmed at once, no read: " &
+             $g.state & " " & $fx.store.reads)
+    let save = createAction(fx.store.writer,
+      guess = fx.o.guessing(appendOf, refreshOnSuccess = false,
+                            onEnd = fx.ends.endLog))
+    discard save.call("x")
+    await ctx.stepAsync(10)
+    s.expect(fx.ends[] == @["b: confirmed", "x: confirmed"] and
+             fx.store.reads.len == readsBefore,
+             "guessing too: " & $fx.ends[] & " " & $fx.store.reads)
+    save.dispose()
+    fx.finish()
+  block optIn:
+    let fx = newFx(ctx, refreshOnSuccess = false)
+    await ctx.stepAsync(5)
+    s.expect(not fx.o.refreshOnSuccess, "the overlay does not refresh")
+    fx.store.recordWrites = true
+    let save = createAction(fx.store.writer,
+      guess = fx.o.guessing(appendOf, refreshOnSuccess = true,
+                            onEnd = fx.ends.endLog))
+    let readsBefore = fx.store.reads.len
+    discard save.call("b")
+    await ctx.stepAsync(10)                   # the success: one read
+    s.expect(fx.store.reads.len == readsBefore + 1 and
+             fx.o.liveGuesses == 1 and fx.ends[].len == 0,
+             "a guess that opts in asks again and waits: " &
+             $fx.store.reads & " " & $fx.ends[])
+    await ctx.stepAsync(5)
+    s.expect(fx.ends[] == @["b: confirmed"] and fx.shown == "a,b",
+             "confirmed by that answer: " & $fx.ends[])
+    save.dispose()
+    fx.finish()
+  block plainBase:
+    var stop: proc()
+    var o: Overlay[Items]
+    createRoot proc(d: proc()) =
+      stop = d
+      let base = createSignal[Items](@["a"])
+      o = createOverlay(proc(): Items = base.val)
+    s.expect(not o.refreshOnSuccess, "a plain base has nothing to ask")
+    let g = o.guess(appendEdit("b"), refreshOnSuccess = true)
+    g.succeeded()
+    s.expect(g.state == GuessState.confirmed, "so it confirms at once")
+    stop()
+
 when defined(js):
   {.emit: "process.exitCode = 1;".}
 
@@ -968,6 +1289,14 @@ proc main() {.async.} =
     proc(s: Scenario): Future[void] = raisingOnEnd(s))
   await run("17. plain overloads, replace, refreshOnSuccess = false, the timeout check",
     proc(s: Scenario): Future[void] = plainOverloads(s))
+  await run("18. the overlay's timeout is every guess's default; a guess overrides it",
+    proc(s: Scenario): Future[void] = overlayTimeout(s))
+  await run("19. at the timeout, onTimeout keeps the guess, refreshes once more, or expires",
+    proc(s: Scenario): Future[void] = timeoutChoice(s))
+  await run("20. showWhileLoading shows a guess over loading, never over pending",
+    proc(s: Scenario): Future[void] = showOverLoading(s))
+  await run("21. a guess chooses its own quiet refresh on success",
+    proc(s: Scenario): Future[void] = guessRefresh(s))
   when defined(js):
     if ok:
       {.emit: "process.exitCode = 0;".}
