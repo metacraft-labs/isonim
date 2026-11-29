@@ -336,14 +336,35 @@ proc mountGradientContents*[R, E](r: R; panel: E; vm: EditorVM;
     unit: "deg", step: 1.0,
     shown: proc(): string =
       # An angle authored or typed in degrees is shown as written (`+45deg`),
-      # as a row shows its number; one in another unit (`0.25turn`), in the
-      # degrees the field edits.
-      let g = shown()
+      # as a row shows its number; one in turns or grads in the degrees the
+      # field edits, converted exactly and unrounded (`0.0009765625turn` ->
+      # `0.3515625deg`); one in radians, which has no exact decimal in
+      # degrees, as written (`gradientAngleFieldText`).
+      gradientAngleFieldText(shown()),
+    moveStart: proc(text: string): Option[TypedFieldNumber] =
+      # A step or a scrub turns the gradient by degrees from the exact angle
+      # the field's text holds, in whichever unit it is written: a step from
+      # `0.0009765625turn` moves 0.3515625 degrees, not the angle rounded,
+      # and a step from `0.25turn` turns it one degree, not one turn
+      # (editor spec "Numeric Inputs": steps are exact, and a conversion
+      # between the units shown and held is exact).
+      let typed = readTypedFieldNumber(text)
+      if typed.isNone: return
       var degrees = 0.0
-      if g.kind == cgkRadial: ""
-      elif g.angleText.len > 0 and g.angleText.toLowerAscii().endsWith("deg") and
-          cssAngleDegrees(g.angleText, degrees): g.angleText
-      else: compoundNumber(g.angle) & "deg",
+      let exact = angleInDegrees(typed.get.value, typed.get.unit, degrees)
+      if degrees.isNaN: return
+      # ``number`` is the start's exact decimal in degrees, or "" when it
+      # has none (radians, or more than 15 significant digits).
+      some(TypedFieldNumber(value: degrees,
+        number: (if exact: exactNumberText(degrees) else: ""), unit: "deg")),
+    movedText: proc(value: float; start: TypedFieldNumber): string =
+      # From an exact start the result is exact (``steppedNumber``); from an
+      # angle with no exact decimal in degrees (`2rad`, `1e-9rad`) it is
+      # written once, at the gradient's angle resolution of three decimal
+      # places, never as binary64 digits of the conversion.
+      if start.number.len == 0:
+        exactNumberText(roundToDecimals(value, angleResolution)) & "deg"
+      else: numberText(value, angleResolution) & "deg",
     commit: proc(text: string): bool =
       var degrees = 0.0
       if not cssAngleDegrees(text, degrees):

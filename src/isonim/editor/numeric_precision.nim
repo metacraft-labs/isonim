@@ -159,6 +159,61 @@ func exactNumberText*(value: float): string =
     if result.endsWith("."): result.setLen(result.len - 1)
   if value < 0.0: result = "-" & result
 
+func decimalDigits(value: float): tuple[digits: string, exponent: int] =
+  ## The shortest decimal of ``abs(value)`` as integer digits and a power of
+  ## ten: `0.0009765625` is ("9765625", -10), `120` is ("12", 1).
+  let text = exactNumberText(abs(value))
+  let dot = text.find('.')
+  var digits = if dot >= 0: text[0 ..< dot] & text[dot + 1 .. ^1] else: text
+  var exponent = if dot >= 0: -(text.len - dot - 1) else: 0
+  while digits.len > 1 and digits[0] == '0': digits = digits[1 .. ^1]
+  while digits.len > 1 and digits[^1] == '0':
+    digits.setLen(digits.len - 1)
+    inc exponent
+  (digits, exponent)
+
+func multipliedDigits(a, b: string): string =
+  ## The decimal product of two digit strings, schoolbook.
+  var cells = newSeq[int](a.len + b.len)
+  for i in countdown(a.len - 1, 0):
+    for j in countdown(b.len - 1, 0):
+      cells[i + j + 1] += (ord(a[i]) - ord('0')) * (ord(b[j]) - ord('0'))
+  for k in countdown(cells.len - 1, 1):
+    cells[k - 1] += cells[k] div 10
+    cells[k] = cells[k] mod 10
+  for cell in cells: result.add chr(ord('0') + cell)
+  var first = 0
+  while first < result.len - 1 and result[first] == '0': inc first
+  result = result[first .. ^1]
+
+func exactDecimalProduct*(a, b: float; product: var float): bool =
+  ## ``a`` times ``b`` as the exact decimal product of their shortest
+  ## decimals (`0.0009765625` x `360` is `0.3515625`, `0.1` x `360` is `36`,
+  ## not the binary64 product `36.00000000000001`), when that product has at
+  ## most `maxExactSignificantDigits` significant digits; false when it has
+  ## more (`0.333333333333333` x `360` is `119.99999999999988`, 17 digits,
+  ## which binary64 cannot hold, so no decimal would be exact). The product
+  ## is computed digit by digit, not in binary64. Editor spec "Numeric
+  ## Inputs": "A conversion between units the field shows and the units the
+  ## source holds is exact".
+  if not a.isFiniteNumber or not b.isFiniteNumber: return false
+  if a == 0.0 or b == 0.0:
+    product = 0.0
+    return true
+  let x = decimalDigits(a)
+  let y = decimalDigits(b)
+  var digits = multipliedDigits(x.digits, y.digits)
+  var exponent = x.exponent + y.exponent
+  while digits.len > 1 and digits[^1] == '0':
+    digits.setLen(digits.len - 1)
+    inc exponent
+  if digits.len > maxExactSignificantDigits: return false
+  try: product = parseFloat(digits & "e" & $exponent)
+  except ValueError: return false
+  if not product.isFiniteNumber: return false
+  if (a < 0.0) != (b < 0.0): product = -product
+  true
+
 func numberText*(value: float; resolution: int): string =
   ## ``value`` as written to source: exactly as authored when its shortest
   ## decimal has at most `maxExactSignificantDigits` significant digits;

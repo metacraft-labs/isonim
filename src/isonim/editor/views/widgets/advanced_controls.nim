@@ -23,6 +23,7 @@ from isonim/core/batch import untrack
 import isonim/core/nondet as nondet
 import isonim/dsl/ui
 import isonim/editor/types
+import isonim/editor/numeric_precision
 import isonim/editor/viewmodels
 import isonim/editor/views/view_lifecycle
 import ./property_commit
@@ -372,6 +373,15 @@ type
       ## Commits the value a step or a scrub moved to, which is written
       ## formatted (a gradient angle is then normalised, as before); nil
       ## commits it through ``commit``.
+    moveStart*: proc(text: string): Option[TypedFieldNumber] {.closure.}
+      ## The number a step or a scrub moves, read from the field's text, and
+      ## the unit it moves in; nil reads the text as typed, so the field steps
+      ## in the unit it shows (``readTypedFieldNumber``). The gradient angle
+      ## moves the exact degrees of an angle written in any unit.
+    movedText*: proc(value: float; start: TypedFieldNumber): string {.closure.}
+      ## The text of the value a step or a scrub moves to from ``start``
+      ## (what ``moveStart`` read), in ``start.unit``; nil writes it
+      ## formatted (``formatExactNumber``) with the unit.
     draft*: proc(text: string) {.closure.}
     reason*: proc(): string {.closure.}
     generation*: proc(): int {.closure.}
@@ -403,6 +413,38 @@ proc steppedFieldValue*(text, unit: string; delta: float;
   let stepped = stepTypedFieldNumber(text, delta, minimum, maximum)
   if stepped.isNone: return ""
   stepped.get.number & (if stepped.get.unit.len > 0: stepped.get.unit else: unit)
+
+proc movedFieldText(field: CompoundNumberField; value: float;
+    start: TypedFieldNumber): string =
+  ## The text a field shows and commits for the ``value`` a step or a scrub
+  ## moved it to from ``start``, in its unit (a bare number takes the
+  ## field's unit).
+  if field.movedText != nil: field.movedText(value, start)
+  else: numberFieldValue(formatExactNumber(value) & start.unit, field.unit)
+
+proc fieldMoveStart(field: CompoundNumberField;
+    text: string): Option[TypedFieldNumber] =
+  if field.moveStart != nil: field.moveStart(text)
+  else: readTypedFieldNumber(text)
+
+proc steppedFieldText*(field: CompoundNumberField; text: string;
+    delta: float): string =
+  ## ``text`` moved by one arrow step of ``delta`` as ``field`` steps it, or
+  ## "" when it is not a number or the step changes nothing. A field without
+  ## ``moveStart`` steps its number in the unit it shows
+  ## (``steppedFieldValue``); one with it steps the number ``moveStart``
+  ## reads (the gradient angle: its exact degrees), exact to the finer of
+  ## that number's precision and the step's, held within the bounds.
+  if field.moveStart == nil:
+    return steppedFieldValue(text, field.unit, delta, field.minimum,
+      field.maximum)
+  let start = field.moveStart(text)
+  if start.isNone: return ""
+  var next = steppedNumber(start.get.value, delta)
+  if field.minimum.isSome and next < field.minimum.get: next = field.minimum.get
+  if field.maximum.isSome and next > field.maximum.get: next = field.maximum.get
+  if next == start.get.value: return ""
+  movedFieldText(field, next, start.get)
 
 proc mountCompoundNumberField*[R, E](r: R; parent: E;
     field: CompoundNumberField): E =
@@ -438,7 +480,7 @@ proc mountCompoundNumberField*[R, E](r: R; parent: E;
   var startText = ""
   var startValue = NaN
   var scrubValue = NaN
-  var startUnit = ""
+  var startNumber: TypedFieldNumber
 
   proc resync() =
     r.setInputValue(inputEl, untrack(proc(): string = field.shown()))
@@ -505,8 +547,8 @@ proc mountCompoundNumberField*[R, E](r: R; parent: E;
       var size = if field.step > 0: field.step else: 1.0
       if advShift(ev): size *= 10.0
       elif advAlt(ev): size /= 10.0
-      let next = steppedFieldValue(r.inputValue(inputEl), field.unit,
-        if key == "ArrowUp": size else: -size, field.minimum, field.maximum)
+      let next = steppedFieldText(field, r.inputValue(inputEl),
+        if key == "ArrowUp": size else: -size)
       if next.len == 0: return
       r.setInputValue(inputEl, next)
       commitText(next, moved = true))
@@ -519,9 +561,9 @@ proc mountCompoundNumberField*[R, E](r: R; parent: E;
     scrubbing = false
     startX = x
     startText = untrack(proc(): string = field.shown())
-    let parsed = readTypedFieldNumber(startText)
+    let parsed = fieldMoveStart(field, startText)
     startValue = if parsed.isSome: parsed.get.value else: NaN
-    startUnit = if parsed.isSome: parsed.get.unit else: ""
+    startNumber = if parsed.isSome: parsed.get else: TypedFieldNumber()
     scrubValue = startValue
   proc scrubMove(x: float; shift, alt: bool) =
     if not pressed: return
@@ -543,7 +585,7 @@ proc mountCompoundNumberField*[R, E](r: R; parent: E;
     # precision. Until the value moves, the field keeps the start's own
     # spelling (`1.50px`).
     let text = if value == startValue: startText
-      else: numberFieldValue(formatExactNumber(value) & startUnit, field.unit)
+      else: movedFieldText(field, value, startNumber)
     r.setInputValue(inputEl, text)
     if field.draft != nil: field.draft(text)
   proc scrubEnd() =

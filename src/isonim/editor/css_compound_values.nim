@@ -187,19 +187,47 @@ func isCssLengthPercentage(text: string): bool =
   if not splitDimension(text, number, unit): return false
   unit == "%" or isCssLength(text)
 
+func angleInDegrees*(number: float; unit: string; degrees: var float): bool =
+  ## ``number`` ``unit`` (a CSS angle unit, any case) in degrees, and whether
+  ## that is exact: a turn or a grad is a decimal number of degrees
+  ## (`0.0009765625turn` is `0.3515625deg`, `0.1turn` is `36deg`, `50grad`
+  ## is `45deg`), converted as decimals rather than as their binary64
+  ## product (`numeric_precision.exactDecimalProduct`); a radian has no
+  ## exact decimal in degrees (`2rad` is the binary64 nearest
+  ## `114.5915590...`) unless it is zero, and neither has a product of more
+  ## than 15 significant digits. Editor spec "Numeric Inputs": "A
+  ## conversion between units the field shows and the units the source holds
+  ## is exact". False for a unit that is not an angle's; a bare number is
+  ## degrees.
+  case unit.toLowerAscii()
+  of "deg", "":
+    degrees = number
+    true
+  of "turn":
+    if exactDecimalProduct(number, 360.0, degrees): return true
+    degrees = number * 360.0
+    false
+  of "grad":
+    if exactDecimalProduct(number, 0.9, degrees): return true
+    degrees = number * 0.9
+    false
+  of "rad":
+    degrees = number * 180.0 / PI
+    number == 0.0
+  else:
+    degrees = NaN
+    false
+
 func cssAngleDegrees*(text: string; degrees: var float): bool =
   ## A CSS `<angle>` in degrees: `135deg`, `0.25turn`, `1.5708rad`,
-  ## `100grad`, and a bare `0`.
+  ## `100grad`, and a bare `0`. A turn or a grad is converted exactly where
+  ## its decimal product is short enough (`angleInDegrees`).
   var number = 0.0
   var unit = ""
   if not splitDimension(text, number, unit): return false
-  case unit
-  of "deg": degrees = number
-  of "turn": degrees = number * 360.0
-  of "rad": degrees = number * 180.0 / PI
-  of "grad": degrees = number * 0.9
-  of "": (if number == 0.0: degrees = 0.0 else: return false)
-  else: return false
+  if unit notin ["deg", "turn", "rad", "grad", ""]: return false
+  if unit.len == 0 and number != 0.0: return false
+  discard angleInDegrees(number, unit, degrees)
   true
 
 const computedFunctions = ["calc(", "min(", "max(", "clamp(", "env(", "attr("]
@@ -527,6 +555,35 @@ func stopPlacementRefusal*(gradient: CssGradient): string =
       " is positioned in a length, which the stop bar cannot place; edit " &
       "its stops as text in the row"
   ""
+
+func gradientAngleFieldText*(gradient: CssGradient): string =
+  ## What the gradient editor's angle field shows: the angle in the degrees
+  ## the field edits, exactly. An angle authored or typed in degrees, or a
+  ## bare zero, is shown as written (`+45deg`, `33.33333deg`, `1e1deg`,
+  ## `-0`); one in turns or grads converts exactly and is shown in degrees
+  ## unrounded (`0.0009765625turn` -> `0.3515625deg`, `1.5turn` -> `540deg`);
+  ## one that has no exact decimal in degrees (`2rad`) is shown as written,
+  ## since any degrees shown for it would be rounded. An angle the editor
+  ## computed, or a side keyword (`to right`), is shown as the gradient
+  ## writes it. Editor spec "Numeric Inputs": "A conversion between units the
+  ## field shows and the units the source holds is exact", and authored
+  ## digits are never rounded away. "" for a radial gradient, which has no
+  ## angle.
+  if gradient.kind == cgkRadial: return ""
+  let text = gradient.angleText.strip()
+  var number = 0.0
+  var unit = ""
+  if text.len > 0 and splitDimension(text, number, unit) and
+      (unit.len > 0 or number == 0.0):
+    var degrees = 0.0
+    case unit
+    of "deg", "": return text
+    of "turn", "grad", "rad":
+      if angleInDegrees(number, unit, degrees):
+        return exactNumberText(degrees) & "deg"
+      return text
+    else: discard
+  numberText(gradient.angle, angleResolution) & "deg"
 
 func gradientWithKind*(gradient: CssGradient; kind: CssGradientKind): CssGradient =
   ## The same stops as a ``kind`` gradient. A linear gradient keeps its

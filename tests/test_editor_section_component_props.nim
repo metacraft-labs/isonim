@@ -10,6 +10,7 @@ import isonim/core/[signals, computation, owner]
 import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/views/widgets/section_component_props
+import isonim/editor/views/widgets/property_row
 import isonim/testing/mock_dom
 
 proc findByAttr(node: MockNode; attr, value: string): MockNode =
@@ -267,4 +268,69 @@ suite "Phase G section_component_props":
         check row.attributes["data-property-row-kind"] == "numeric"
         check r.inputValue(findByAttr(row, "data-property-row-input", "true")) == field
         check chipText(findByAttr(row, "data-property-row-unit", "true")) == chip
+        dispose()
+
+  test "a unitless zero steps, scrubs and takes typed numbers in the property's unit":
+    # isonim-pm issue 2026-11-27-a-unitless-zero-cannot-be-stepped. Editor spec
+    # "Numeric Inputs" (the arrow keys step by 1, a scrub moves the value) and
+    # "Visual box model" (a bare number is pixels): a row seeded from an
+    # authored unitless zero of a length writes `1px`, of an angle `1deg`;
+    # a property that takes unitless numbers keeps a bare number.
+    proc chipText(n: MockNode): string =
+      if n == nil: return ""
+      if n.kind == mnkText: return n.text
+      for c in n.children: result.add chipText(c)
+    for (property, zero, gesture, written) in [
+        ("padding-top", "0", "step", "1px"), ("padding-top", "-0", "step", "1px"),
+        ("padding-top", "+0", "step", "1px"), ("padding-top", "0.0", "step", "1px"),
+        ("padding-top", "0e0", "step", "1px"), ("margin-left", "0", "down", "-1px"),
+        ("width", "0", "type", "5px"), ("padding-top", "0", "scrub", "8px"),
+        ("rotate", "0", "step", "1deg"), ("rotate", "-0", "scrub", "8deg"),
+        ("line-height", "0", "step", "1"), ("z-index", "0", "step", "1"),
+        ("rotate", "1", "down", "0deg"), ("transition-duration", "1", "down", "0s"),
+        ("padding-top", "1", "down", "0"),
+        ("z-index", "0e0", "type", "5")]:
+      checkpoint property & " " & zero & " " & gesture
+      createRoot do (dispose: proc()):
+        let r = MockRenderer()
+        let root = r.createElement("div")
+        let vm = createEditorVM()
+        var permissions = vm.workspacePermissions.val
+        permissions.writeSource = true
+        vm.workspacePermissions.val = permissions
+        vm.inspector.selectedElement.val = ElementRef(id: "card", tag: "div",
+          properties: @[PropertyInfo(name: property, value: zero,
+            authoredValue: zero, schemaKey: "Card." & property,
+            directStyleAllowed: true)])
+        var requests: seq[string]
+        vm.inspectorSourceCommit = proc(element: ElementRef; prop, value: string;
+            scope: SourceScopeChoiceKind; done: proc(ok: bool; diagnostic: string) {.closure.}) =
+          requests.add value
+          done(true, "")
+        mountSectionComponentProps[MockRenderer, MockNode](r, root, vm)
+        let row = findByAttr(root, "data-property-row-css-property", property)
+        require row != nil
+        check row.attributes["data-property-row-kind"] == "numeric"
+        let input = findByAttr(row, "data-property-row-input", "true")
+        check r.inputValue(input) == zero
+        case gesture
+        of "step", "down":
+          # As the browser's key handler steps a row (``numericStepText``).
+          r.setInputValue(input, numericStepText(r.inputValue(input),
+            if gesture == "down": -1.0 else: 1.0))
+          input.fireEvent("input")
+          input.fireEvent("change")
+        of "type":
+          r.setInputValue(input, "5")
+          input.fireEvent("change")
+        else:
+          let handle = findByAttr(row, "data-property-row-slot", "label-scrubber")
+          require handle != nil
+          for (event, x) in [("mousedown", 100.0), ("mousemove", 104.0), ("mouseup", 104.0)]:
+            fireEventWith(handle, event, MockEvent(`type`: event, clientX: x,
+              clientY: 100.0))
+        check requests == @[written]
+        check chipText(findByAttr(row, "data-property-row-message", "true")) == ""
+        check chipText(findByAttr(row, "data-property-row-unit", "true")) ==
+          written.strip(trailing = false, chars = {'0'..'9', '-'})
         dispose()

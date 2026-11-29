@@ -3102,3 +3102,113 @@ suite "a numeric row writes what was typed":
           fireEvent(findByAttr(root, "data-property-row-unit", "true"), "click")
           check commits[^1] == "7em"
         dispose()
+
+suite "a row holding a unitless zero":
+  test "a bare nonzero number takes the property's unit; a unitless property keeps it bare":
+    # isonim-pm issue 2026-11-27-a-unitless-zero-cannot-be-stepped. Editor spec
+    # "Numeric Inputs": the arrow keys step by 1 and a scrub moves the value;
+    # "Visual box model": a bare number is pixels. A chip that holds no unit
+    # (seeded by `padding-top: 0`) must not write the bare `1` the property
+    # refuses.
+    let noUnit = PropertyUnitOption(label: "", code: "")
+    for (property, step, gesture, written) in [
+        ("padding-top", 1.0, "step", "1px"), ("padding-top", -0.1, "step", "-0.1px"),
+        ("margin-top", 10.0, "step", "10px"), ("width", 1.0, "scrub", "4px"),
+        ("rotate", 1.0, "step", "1deg"), ("transition-duration", 1.0, "step", "1s"),
+        ("line-height", 1.0, "step", "1"), ("z-index", 1.0, "step", "1"),
+        ("opacity", 0.1, "step", "0.1"), ("line-height", 1.0, "scrub", "4")]:
+      checkpoint property & " " & gesture & " " & $step
+      createRoot proc(dispose: proc()) =
+        let value = createSignal(0.0)
+        let unit = createSignal(noUnit)
+        var seen: seq[string]
+        let cfg = propertyRowNumeric(name = "P", value = value, unit = unit,
+          units = @[noUnit], step = 1.0, wiring = InspectorRowWiring(
+            cssProperty: property, commitMessage: createSignal("")))
+        var row = cfg
+        row.onCommitValue = proc(v: string) = seen.add v
+        let (r, root) = mkRoot()
+        discard r.mountPropertyRow(root, row)
+        let input = findByAttr(root, "data-property-row-input", "true")
+        require input != nil
+        check r.inputValue(input) == "0"
+        if gesture == "step":
+          r.setInputValue(input, numericStepText(r.inputValue(input), step))
+          fireEvent(input, "change")
+        else:
+          let handle = findByAttr(root, "data-property-row-slot", "label-scrubber")
+          require handle != nil
+          for (event, x) in [("mousedown", 100.0), ("mousemove", 102.0), ("mouseup", 102.0)]:
+            fireEventWith(handle, event, MockEvent(`type`: event, clientX: x,
+              clientY: 100.0))
+        check seen == @[written]
+        # A bare zero typed back is written as typed, with no unit.
+        r.setInputValue(input, "0")
+        fireEvent(input, "change")
+        check seen.len == 2 and seen[^1] == "0" & written.strip(
+          trailing = false, chars = {'0'..'9', '-', '.'})
+        dispose()
+
+  test "a typed bare zero stays bare where the property takes one; a refused bare zero takes the unit":
+    # numstep review O4 (r1) and the step-to-zero question (Q2): a zero typed
+    # without a unit is kept as typed in a length; in a property that refuses
+    # a bare zero (an angle, a time) a step or a typed number landing on 0
+    # takes the property's unit, so no refused value is written.
+    let noUnit = PropertyUnitOption(label: "", code: "")
+    for (property, start, typed, written) in [
+        ("padding-top", 5.0, "0", "0"), ("padding-top", 5.0, "-0", "-0"),
+        ("margin-top", 2.0, "0e0", "0e0"), ("width", 1.0, "step-down", "0"),
+        ("rotate", 1.0, "step-down", "0deg"), ("rotate", 5.0, "0", "0deg"),
+        ("transition-duration", 1.0, "step-down", "0s"),
+        ("line-height", 1.0, "step-down", "0"), ("z-index", 3.0, "0", "0")]:
+      checkpoint property & " " & typed
+      createRoot proc(dispose: proc()) =
+        let value = createSignal(start)
+        let unit = createSignal(noUnit)
+        var seen: seq[string]
+        var row = propertyRowNumeric(name = "P", value = value, unit = unit,
+          units = @[noUnit], step = 1.0, wiring = InspectorRowWiring(
+            cssProperty: property, commitMessage: createSignal("")))
+        row.onCommitValue = proc(v: string) = seen.add v
+        let (r, root) = mkRoot()
+        discard r.mountPropertyRow(root, row)
+        let input = findByAttr(root, "data-property-row-input", "true")
+        require input != nil
+        r.setInputValue(input, if typed == "step-down":
+          numericStepText(r.inputValue(input), -1.0) else: typed)
+        fireEvent(input, "change")
+        check seen == @[written]
+        check textContent(findByAttr(root, "data-property-row-unit", "true")) ==
+          written.strip(trailing = false, chars = {'0'..'9', '-', '.', 'e'})
+        dispose()
+
+  test "a refused scrub from a unitless zero puts the chip back":
+    # numstep review O4 (r3). Editor spec "Planned interaction parity": a
+    # refused edit restores the control.
+    let noUnit = PropertyUnitOption(label: "", code: "")
+    createRoot proc(dispose: proc()) =
+      let value = createSignal(0.0)
+      let unit = createSignal(noUnit)
+      let rejected = createSignal(0)
+      var seen: seq[string]
+      var row = propertyRowNumeric(name = "P", value = value, unit = unit,
+        units = @[noUnit], step = 1.0, wiring = InspectorRowWiring(
+          cssProperty: "padding-top", commitRejected: rejected,
+          commitMessage: createSignal("")))
+      row.onCommitValue = proc(v: string) =
+        seen.add v
+        rejected.val = rejected.val + 1
+      let (r, root) = mkRoot()
+      discard r.mountPropertyRow(root, row)
+      let input = findByAttr(root, "data-property-row-input", "true")
+      let handle = findByAttr(root, "data-property-row-slot", "label-scrubber")
+      require input != nil and handle != nil
+      for (event, x) in [("mousedown", 100.0), ("mousemove", 102.0), ("mouseup", 102.0)]:
+        fireEventWith(handle, event, MockEvent(`type`: event, clientX: x,
+          clientY: 100.0))
+      check seen == @["4px"]
+      check value.val == 0.0
+      check unit.val.code == ""
+      check r.inputValue(input) == "0"
+      check textContent(findByAttr(root, "data-property-row-unit", "true")) == ""
+      dispose()

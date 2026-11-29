@@ -1326,6 +1326,94 @@ suite "compound number fields follow the property row's numeric rules":
         "linear-gradient(46deg, #3B82F6 1%, #22C55E 100%)"
       dispose()
 
+suite "a gradient angle steps from its exact value":
+  test "an angle in turns, grads or radians is shown exactly and steps by degrees":
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = editorVm(foundation)
+      let panel = renderInspectorPanel[MockRenderer, MockNode](r, vm)
+      let editor = panel.open(gradientProperty)
+      need(editor)
+      editor.labelled(gradientTypeLabel(cgkLinear)).fireEvent("click")
+      let angle = editor.labelled("Edit background-image gradient angle")
+      need(angle)
+      proc written(angleText: string): string =
+        "linear-gradient(" & angleText & ", #3B82F6 0%, #22C55E 100%)"
+      # The issue's case: shown unrounded, stepped from the exact value.
+      r.typeInto(angle, "1/1024turn")
+      check vm.value(gradientProperty) == written("0.0009765625turn")
+      check r.inputValue(angle) == "0.3515625deg"
+      angle.key("ArrowUp")
+      check vm.value(gradientProperty) == written("1.3515625deg")
+      check r.inputValue(angle) == "1.3515625deg"
+      # A radian has no exact decimal in degrees: shown as written; a step
+      # turns it one degree from the exact angle and is written once, at the
+      # gradient's resolution.
+      r.typeInto(angle, "2rad")
+      check r.inputValue(angle) == "2rad"
+      angle.key("ArrowUp")
+      check vm.value(gradientProperty) == written("115.592deg")
+      r.typeInto(angle, "-1rad")
+      check r.inputValue(angle) == "-1rad"
+      angle.key("ArrowDown")
+      check vm.value(gradientProperty) == written("301.704deg")
+      # A step from a turn turns it a degree, not a turn, and wraps.
+      r.typeInto(angle, "1.5turn")
+      check r.inputValue(angle) == "540deg"
+      angle.key("ArrowUp", shift = true)
+      check vm.value(gradientProperty) == written("190deg")
+      r.typeInto(angle, "33.33333grad")
+      check r.inputValue(angle) == "29.999997deg"
+      angle.key("ArrowDown")
+      check vm.value(gradientProperty) == written("28.999997deg")
+      # A scrub moves the exact degrees too: two degrees a pixel near the
+      # field, from 0.3515625.
+      r.typeInto(angle, "0.0009765625turn")
+      let scrub = findByAttr(editor, "data-compound-scrub",
+        "Edit background-image gradient angle")
+      need(scrub)
+      scrub.press(100)
+      scrub.move(103)
+      check r.inputValue(angle) == "6.3515625deg"
+      scrub.release(103)
+      check vm.value(gradientProperty) == written("6.3515625deg")
+      # From an angle with no exact decimal in degrees every result is
+      # written once at three places, a scrub's as a step's (numstep review
+      # Q1): `1e-9rad` scrubbed is `6deg`, not binary64 digits of the
+      # conversion; one whose degrees take 17 digits likewise.
+      r.typeInto(angle, "1e-9rad")
+      check r.inputValue(angle) == "1e-9rad"
+      scrub.press(100)
+      scrub.move(103)
+      check r.inputValue(angle) == "6deg"
+      scrub.release(103)
+      check vm.value(gradientProperty) == written("6deg")
+      r.typeInto(angle, "1e-9rad")
+      scrub.press(100)
+      scrub.move(97)
+      check r.inputValue(angle) == "-6deg"
+      scrub.release(97)
+      check vm.value(gradientProperty) == written("354deg")
+      r.typeInto(angle, "0.333333333333333turn")
+      check r.inputValue(angle) == "0.333333333333333turn"
+      angle.key("ArrowUp")
+      check vm.value(gradientProperty) == written("121deg")
+      # A zero in any spelling steps to a degree.
+      for zero in ["0", "-0", "+0", "0.0", "0e0"]:
+        checkpoint zero
+        r.typeInto(angle, "7deg")
+        r.typeInto(angle, zero)
+        check r.inputValue(angle) == zero & "deg"
+        angle.key("ArrowUp")
+        check vm.value(gradientProperty) == written("1deg")
+        r.typeInto(angle, zero)
+        angle.key("ArrowDown")
+        check vm.value(gradientProperty) == written("359deg")
+      check panel.message("data-gradient-message") == ""
+      dispose()
+
 suite "compound number field precision":
   ## Editor spec "Numeric Inputs": a typed value, an expression and a step
   ## are exact to their operands' precision, and authored digits are kept.
@@ -1360,6 +1448,44 @@ suite "compound number field precision":
     check steppedFieldValue("0px", "px", -1.0, some(0.0), none(float)) == ""
     check steppedFieldValue("100%", "%", 1.0, none(float), some(100.0)) == ""
     check steppedFieldValue("1e20px", "px", 1.0, none(float), none(float)) == ""
+
+  test "an angle in another unit converts to degrees exactly":
+    # Editor spec "Numeric Inputs": "A conversion between units the field
+    # shows and the units the source holds is exact", and authored digits
+    # finer than the step are never rounded away (isonim-pm issue
+    # 2026-11-25-the-gradient-angle-field-shows-a-non-degree-angle-rounded).
+    var degrees = 0.0
+    check cssAngleDegrees("0.0009765625turn", degrees) and degrees == 0.3515625
+    check cssAngleDegrees("0.1turn", degrees) and degrees == 36.0
+    check cssAngleDegrees("33.33333grad", degrees) and degrees == 29.999997
+    check cssAngleDegrees("0e0", degrees) and degrees == 0.0
+    check not cssAngleDegrees("1", degrees)
+    check angleInDegrees(0.25, "TURN", degrees) and degrees == 90.0
+    check not angleInDegrees(2.0, "rad", degrees)
+    check angleInDegrees(0.0, "rad", degrees) and degrees == 0.0
+    var product = 0.0
+    check exactDecimalProduct(0.1, 360.0, product) and product == 36.0
+    check exactDecimalProduct(1.23456789, 0.9, product) and product == 1.111111101
+    check not exactDecimalProduct(0.30000000000000004, 360.0, product)
+    # The bound is on the product's own digits (numstep review Q1, O2): 15
+    # significant digits are exact, 17 are not, whatever the factors have.
+    check exactDecimalProduct(1.23456789012345, 360.0, product) and
+      product == 444.444440444442
+    check not exactDecimalProduct(0.333333333333333, 360.0, product)
+    check exactDecimalProduct(-0.25, 360.0, product) and product == -90.0
+    proc fieldText(head: string): string =
+      let parsed = parseCssGradient("linear-gradient(" & head & ", red, blue)")
+      check parsed.ok
+      gradientAngleFieldText(parsed.gradient)
+    for (head, shown) in [("0.0009765625turn", "0.3515625deg"),
+        ("1.5turn", "540deg"), ("-1turn", "-360deg"), ("0.25TURN", "90deg"),
+        ("33.33333grad", "29.999997deg"), ("2rad", "2rad"), ("-1rad", "-1rad"),
+        ("0rad", "0deg"), ("+45deg", "+45deg"), ("33.33333deg", "33.33333deg"),
+        ("1e1deg", "1e1deg"), ("-0", "-0"), ("0e0", "0e0"), ("to right", "90deg"),
+        ("1.23456789012345turn", "444.444440444442deg"),
+        ("0.333333333333333turn", "0.333333333333333turn")]:
+      checkpoint head
+      check fieldText(head) == shown
 
   test "gradient and curve gestures keep authored digits and drop residue":
     # The angle control's press (45 degrees) and scrub (a degree per pixel)

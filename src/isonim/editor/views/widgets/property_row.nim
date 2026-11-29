@@ -705,6 +705,40 @@ proc typedUnitOption(cfg: PropertyRowConfig; unit: string):
     return (true, PropertyUnitOption(label: code, code: code))
   (false, PropertyUnitOption())
 
+proc bareNumberUnit(cfg: PropertyRowConfig): Option[PropertyUnitOption] =
+  ## The unit a bare nonzero number takes in a row whose chip holds no unit
+  ## although its property takes no unitless number: a unitless zero, which
+  ## CSS reads as a length or an angle (`padding-top: 0`, `rotate: 0`), seeds
+  ## such a chip. Pixels for a length, degrees for an angle, seconds for a
+  ## time: a step from `0` writes `1px`, not the `1` the property refuses
+  ## (editor spec "Numeric Inputs": the arrow keys step by 1; "Visual box
+  ## model": a bare number is pixels). None for a chip that holds a unit and
+  ## for a property that takes unitless numbers (`line-height`, `z-index`,
+  ## `opacity`), where a bare number stays a number.
+  if cfg.cssProperty.len == 0 or cfg.numericCssValue != nil: return
+  if currentUnitCode(cfg).len > 0: return
+  if unitAcceptedByProperty(cfg, ""): return
+  for code in ["px", "deg", "s"]:
+    if unitAcceptedByProperty(cfg, code):
+      let option = typedUnitOption(cfg, code)
+      if option.ok: return some(option.option)
+
+proc bareValueUnit(cfg: PropertyRowConfig; value: float):
+    Option[PropertyUnitOption] =
+  ## The unit a bare ``value`` takes in a row whose chip holds no unit
+  ## (``bareNumberUnit``): every nonzero value, and a zero too where the
+  ## property refuses a bare zero (`rotate: 0`, `transition-duration: 0`;
+  ## `1` stepped down writes `0deg`, not a `0` the validator refuses). A
+  ## zero in a length (`padding-top: 0`) stays bare, as typed.
+  let bare = bareNumberUnit(cfg)
+  if bare.isNone: return
+  if value != 0.0: return bare
+  let prop = PropertyInfo(name: cfg.cssProperty, directStyleAllowed: true)
+  if validateCssPropertyValue(prop, PropertyEditRequest(property: cfg.cssProperty,
+      newValue: "0", kind: pekCss), parseCssPropertyValue(cfg.cssProperty,
+      "0")).len > 0:
+    return bare
+
 proc measureAnchorRect*[E](node: E): tuple[x, y, w, h: float] =
   ## VBIND-M2: return ``node``'s bounding rectangle in DOCUMENT
   ## coordinates (viewport rect + ``window.scrollX/Y``) so a caller can
@@ -1076,11 +1110,19 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
     ## when it is not one expression with a unit the row admits.
     let parsed = parseNumericDimension(raw)
     if parsed.value.isNone: return
-    let unit = typedUnitOption(cfg, parsed.unit)
-    if not unit.ok: return
+    let typedUnit = typedUnitOption(cfg, parsed.unit)
+    if not typedUnit.ok: return
     var v = parsed.value.get
     if cfg.numericMin.isSome and v < cfg.numericMin.get: v = cfg.numericMin.get
     if cfg.numericMax.isSome and v > cfg.numericMax.get: v = cfg.numericMax.get
+    var unit = typedUnit
+    # A bare number in a row whose chip holds no unit, in a property that
+    # takes no plain number, takes that property's unit (``bareValueUnit``):
+    # a step from `0` writes `1px`. A bare zero stays as typed where the
+    # property takes a bare zero (a length).
+    if parsed.unit.len == 0:
+      let bare = bareValueUnit(cfg, v)
+      if bare.isSome: unit.option = bare.get
     # A number typed without arithmetic is kept as typed, sign, trailing
     # zeros and exponent included; arithmetic, and a value the bounds
     # changed, is written by its value. A typed unit keeps its spelling; no
@@ -1106,8 +1148,15 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       let shownText = numericText.val
       if shownText.len > 0: return shownText
       let spelled = written.val
-      let displayed = writtenNumberText(cfg, spelled, cfg.numericValue.val) &
-        writtenUnitText(cfg, spelled)
+      let value = cfg.numericValue.val
+      var unitText = writtenUnitText(cfg, spelled)
+      # A nonzero value in a row whose chip holds a unitless zero of a length
+      # or an angle (a scrub from `0`) is written in the property's unit
+      # (``bareNumberUnit``), never as a bare number the property refuses.
+      if unitText.len == 0:
+        let bare = bareValueUnit(cfg, value)
+        if bare.isSome: unitText = bare.get.code
+      let displayed = writtenNumberText(cfg, spelled, value) & unitText
       if cfg.numericCssValue != nil: cfg.numericCssValue(displayed) else: displayed
     of prkColor:
       cfg.colorValue.val
@@ -1557,10 +1606,17 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
           # edits. The signal updates live so the preview follows the
           # pointer; the source is written once, when the hand stops.
           if dragMoved:
+            # A scrub from a unitless zero of a length or an angle moves it
+            # into the property's unit, which the chip then shows
+            # (``bareNumberUnit``).
+            let priorUnit = cfg.numericUnit.val
+            let bare = bareValueUnit(cfg, cfg.numericValue.val)
+            if bare.isSome: cfg.numericUnit.val = bare.get
             commitValue(proc() =
               batch(proc() =
                 written.val = dragStartWritten
-                cfg.numericValue.val = dragStartValue)
+                cfg.numericValue.val = dragStartValue
+                cfg.numericUnit.val = priorUnit)
               r.setInputValue(inputNode, shown(dragStartValue)))
           else:
             # Back where it started: nothing is written, and the value keeps
