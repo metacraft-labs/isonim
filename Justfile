@@ -1090,6 +1090,16 @@ editor-build: editor-bake-briefs
     fi
     @echo "Built: build/editor/ — open build/editor/index.html"
 
+# The packaged editor example mounted without its in-page chat adapter, so its
+# chat uses the default daemon transport (the example's own adapter is
+# authoritative and never calls the agent API). Same assets as build/editor;
+# only editor.js differs. Served by the daemon cases of
+# tests/e2e_design_review_editor_chat.mjs.
+editor-daemon-chat-build: editor-build
+    mkdir -p build/editor-daemon-chat
+    cp -Rf build/editor/. build/editor-daemon-chat/
+    nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-daemon-chat/editor.js tests/helpers/editor_daemon_chat_browser.nim
+
 # REV-M2: Run the brief-tab VM and source-scan tests.
 test-design-review-brief-tab:
     nim c -r --path:src --path:. --path:../nim-everywhere/src --hints:off \
@@ -1100,9 +1110,12 @@ test-design-review-brief-tab:
 # Phase C — Editor AI sidebar wired to the daemon's /api/agent/*.
 # Runs the VM-level adapter tests, the JS-side compile smoke, and the
 # real-browser e2e harness that drives the daemon + editor bundle
-# through Playwright. The adapter tests also run in `test-c` (ORC, ARC,
-# refc) and `test-js` (Node); their context cases need the Tailwind table.
-test-design-review-editor-chat: _require-dev-chromium build-tailwind isonim-review-build fake-acp-agent-build editor-build
+# through Playwright: the packaged example must answer in the page with no
+# agent API request, and the daemon cases run on the same example mounted
+# without its adapter (`editor-daemon-chat-build`). The adapter tests also run
+# in `test-c` (ORC, ARC, refc) and `test-js` (Node); their context cases need
+# the Tailwind table.
+test-design-review-editor-chat: _require-dev-chromium build-tailwind isonim-review-build fake-acp-agent-build editor-daemon-chat-build
     nim c -r --path:. --path:src \
         --path:vendor/db_connector/src --path:vendor/chronicles \
         --path:vendor/serialization --path:vendor/json_serialization \

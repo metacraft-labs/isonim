@@ -1,5 +1,12 @@
 ## IsoNim Editor — browser demo entry point.
 ## Compiles to JS via `nim js` and mounts a project workspace.
+##
+## The example supplies its own in-page chat adapter, so the packaged editor's
+## chat answers inside the page and never calls the launcher's agent API: a
+## project's own adapter is authoritative over the daemon transport.
+## `mountDemoEditor(inPageChat = false)` mounts the same example without that
+## adapter, so its chat takes the editor's default daemon transport; the
+## design-review chat e2e serves that bundle (`just editor-daemon-chat-build`).
 
 when not defined(js):
   {.error: "The editor must be compiled with `nim js`".}
@@ -27,7 +34,10 @@ proc demoVectorSymbols(): seq[VectorSymbol] =
       tags: @["map", "place"], width: 24, height: 24)
   ]
 
-proc main() =
+proc mountDemoEditor*(inPageChat = true): EditorVM {.discardable.} =
+  ## Mount the Wanderlust example. With ``inPageChat`` the example's fake
+  ## in-page adapter answers the chat; without it no workspace adapter is
+  ## supplied and the browser installs the daemon-backed transport.
   let groups = wanderlust.buildWanderlustStoryboard()
   var editor: EditorVM
   let vectorSource = new(string)
@@ -35,7 +45,7 @@ proc main() =
   vectorSource[] = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M12 2l4 14-4-2-4 2 4-14z\" /></svg>"
   foundationSource[] = DemoFoundationInitialSource
   exposeDemoSource(DemoFoundationSource, foundationSource[])
-  let workspace = newEditorWorkspace(
+  var workspace = newEditorWorkspace(
     title = "Wanderlust",
     storyGroups = groups,
     canvasItems = wanderlust.wanderlustCanvasItems(groups),
@@ -112,6 +122,13 @@ proc main() =
       writeSource: true, createStory: false, createVariant: false,
       duplicate: false, delete: false),
     editAdapter = demoVectorEditAdapter(vectorSource, foundationSource))
+  if not inPageChat:
+    # No project adapter: the browser mount installs the daemon transport.
+    workspace.agentPromptAdapter = nil
+    workspace.agentCancelAdapter = nil
+    workspace.agentBackend = absUnconfigured
   editor = mountEditor(workspace)
+  editor
 
-main()
+when isMainModule:
+  mountDemoEditor()

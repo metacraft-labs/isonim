@@ -41,8 +41,15 @@ import assert from "node:assert/strict";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(__dirname, "..");
+// The packaged example supplies its own chat adapter, which is authoritative:
+// its chat answers in the page and never calls the agent API. The daemon cases
+// therefore run on the same example mounted without that adapter
+// (`just editor-daemon-chat-build`); one case checks the packaged bundle.
 const editorDir =
   process.env.ISONIM_CHAT_TEST_EDITOR_DIR ||
+  join(projectRoot, "build", "editor-daemon-chat");
+const packagedEditorDir =
+  process.env.ISONIM_CHAT_TEST_PACKAGED_EDITOR_DIR ||
   join(projectRoot, "build", "editor");
 const reviewBin = join(projectRoot, "build", "bin", "isonim-review");
 const fakeAcpBin = join(projectRoot, "build", "bin", "fake-acp-agent");
@@ -96,19 +103,21 @@ function skipIfPrereqsMissing(t) {
   if (!existsSync(reviewBin)) missing.push("build/bin/isonim-review");
   if (!existsSync(fakeAcpBin)) missing.push("build/bin/fake-acp-agent");
   if (!existsSync(join(editorDir, "editor.js")))
+    missing.push("build/editor-daemon-chat/editor.js");
+  if (!existsSync(join(packagedEditorDir, "editor.js")))
     missing.push("build/editor/editor.js");
   if (missing.length > 0) {
     t.skip(
       `Phase C e2e requires prerequisites: ${missing.join(", ")} — ` +
         "run `just isonim-review-build && just fake-acp-agent-build && " +
-        "just editor-build` to populate them.",
+        "just editor-daemon-chat-build` to populate them.",
     );
     return true;
   }
   return false;
 }
 
-async function startEditor(providerEnv = {}) {
+async function startEditor(providerEnv = {}, directory = editorDir) {
   const artifacts = mkdtempSync(join(tmpdir(), "isonim-http-chat-"));
   const config = join(artifacts, "review.toml");
   writeFileSync(
@@ -123,7 +132,7 @@ async function startEditor(providerEnv = {}) {
     [
       join(projectRoot, "tools/editor_server.py"),
       "--directory",
-      editorDir,
+      directory,
       "--project-root",
       artifacts,
       "--port",
@@ -423,6 +432,59 @@ async function openEditor(launcher, observeWire = false) {
     throw error;
   }
 }
+
+// A project's own chat adapter is authoritative: the packaged example answers
+// in the page, and the editor makes no agent API request for it even though
+// the launcher's daemon is running. Control: the daemon cases below get a
+// daemon reply from the same example without its adapter, so this case is not
+// passing merely because the daemon cannot be reached.
+test("e2e_packaged_editor_chat_answers_in_the_page_without_the_agent_api", async (t) => {
+  if (skipIfPrereqsMissing(t)) return;
+  let launcher;
+  try {
+    launcher = await startEditor({}, packagedEditorDir);
+    const { page, context } = await openEditor(launcher);
+    try {
+      const agentRequests = [];
+      page.on("request", (request) => {
+        const pathname = new URL(request.url()).pathname;
+        if (pathname.startsWith("/api/agent/"))
+          agentRequests.push(`${request.method()} ${pathname}`);
+      });
+      const input = page.locator("textarea[aria-label='Agent prompt']");
+      await input.waitFor({ state: "visible", timeout: 10_000 });
+      await input.fill("hello");
+      await page.locator("[aria-label='Send agent prompt']").click();
+      const panel = page.locator(".editor-chat[data-chat-local-id]");
+      const user = panel.locator(
+        '[data-chat-role="arUser"][data-chat-turn="1"] [data-chat-markdown="paragraph"]',
+      );
+      await user.waitFor({ state: "visible", timeout: 10_000 });
+      assert.deepEqual(await user.allTextContents(), ["hello"]);
+      const reply = panel.locator('[data-chat-role="arAssistant"]', {
+        hasText: "Fake adapter streamed response for 'hello'",
+      });
+      await reply.first().waitFor({ state: "visible", timeout: 10_000 });
+      // Give a stray daemon request time to be issued before checking none was.
+      await page.waitForTimeout(1000);
+      assert.deepEqual(agentRequests, []);
+      assert.equal(
+        await panel.getByText("M4_HTTP_HELLO_REPLY").count(),
+        0,
+        "the packaged example must not show the daemon provider's reply",
+      );
+    } finally {
+      await bounded(
+        context.close(),
+        30000,
+        "Owned editor context shutdown",
+        launcher.artifacts,
+      );
+    }
+  } finally {
+    await stopEditor(launcher);
+  }
+});
 
 test("e2e_editor_chat_panel_hello_streams_response_from_daemon", async (t) => {
   if (skipIfPrereqsMissing(t)) return;
