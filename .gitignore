@@ -181,6 +181,7 @@ tests/test_editor_real_preview
 tests/test_editor_release_gate
 tests/test_editor_streaming_preview
 tests/test_editor_workspace
+tests/test_wanderlust_example
 # REV-M7 gallery + API test binaries
 tests/test_design_review_gallery_vm
 tests/test_design_review_gallery_no_setstyle
