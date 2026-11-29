@@ -304,6 +304,13 @@ test-c: build-tailwind
     nim c -r --out:build/tests/test_loading_boundary_ssr tests/test_loading_boundary_ssr.nim
     nim c -r --mm:arc --out:build/tests/test_loading_boundary_ssr_arc tests/test_loading_boundary_ssr.nim
     nim c -r --mm:refc --out:build/tests/test_loading_boundary_ssr_refc tests/test_loading_boundary_ssr.nim
+    # The legacy API gate consumers run in their test lists: each rule on
+    # planted uses and clean code, a site scan's labels and skips, the
+    # anti-vacuity report, and that no runtime module imports it. C only:
+    # it reads files.
+    nim c -r --out:build/tests/test_legacy_api_gate tests/test_legacy_api_gate.nim
+    nim c -r --mm:arc --out:build/tests/test_legacy_api_gate_arc tests/test_legacy_api_gate.nim
+    nim c -r --mm:refc --out:build/tests/test_legacy_api_gate_refc tests/test_legacy_api_gate.nim
     # The private flush observation leaf, enabled: real graphs, nested
     # flushes and flushes that end in an error (`just test-internal-flush-observation` adds the
     # omission proof and the semantic inverses).

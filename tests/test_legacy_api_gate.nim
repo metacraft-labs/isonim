@@ -1,0 +1,188 @@
+## The legacy API gate (`isonim/testing/legacy_api_gate`), C target: each
+## rule fires on a planted use and stays quiet on clean code, a site scan
+## labels its findings and honours its roots and skips, and the anti-vacuity
+## report names every way a scan can read too little.
+##
+## The site-scan cases run over small trees written to a temporary
+## directory, on the real filesystem, rather than over a stubbed walker: the
+## walk, the skip rules and the relative labels are what is under test.
+
+import std/[os, strutils, unittest]
+import isonim/testing/legacy_api_gate
+
+proc rules(text: string; product = true): seq[string] =
+  for f in scanSource("x.nim", text, product): result.add f.rule
+
+suite "legacy_api_gate -- rule 1, the retired API":
+  test "every retired name is a finding":
+    for name in legacyNames:
+      checkpoint name
+      check rules("let r = " & name & "(fetchIt)", product = false) == @["legacy-api"]
+
+  test "one finding per line, however many names it has":
+    check rules("let r = createResource(x); startTransition(y)", false) == @["legacy-api"]
+
+  test "an import, from or include of a retired module":
+    for m in legacyModules:
+      checkpoint m
+      check rules("import " & m, false) == @["legacy-import"]
+      check rules("from " & m & " import nil", false) == @["legacy-import"]
+      check rules("include " & m, false) == @["legacy-import"]
+    check rules("import isonim/core/[signals]\nimport isonim/core/suspense", false) ==
+      @["legacy-import"]
+
+  test "a string naming the retired API is a use; a comment is not":
+    check rules("echo \"createResource\"", false) == @["legacy-api"]
+    check rules("# createResource was the old way", false).len == 0
+    check rules("discard 1 # useTransition", false).len == 0
+    check rules("let s = \"#\" & $createServerResource", false) == @["legacy-api"]
+
+  test "similar names and other modules are not":
+    check rules("let r = createAsync(fetchIt)", false).len == 0
+    check rules("let r = myCreateResourceLike(x)", false).len == 0
+    check rules("import isonim/services/async_value", false).len == 0
+    check rules("let p = \"isonim/core/suspense\"", false).len == 0
+
+suite "legacy_api_gate -- rule 2, hand-written async wiring":
+  test "a generation counter and its stale guard":
+    let counter = "proc onInput(d: var Debouncer): int =\n  inc d.gen\n  d.gen\n" &
+      "proc shouldFire(d: Debouncer; token: int): bool =\n  token == d.gen\n"
+    let found = scanSource("x.nim", counter, true)
+    check found.len == 2
+    check found[0].rule == "generation-counter"
+    check found[0].line == 2
+    check found[1].rule == "generation-guard"
+    check found[1].line == 5
+
+  test "every increment form":
+    check rules("vm.loadGeneration += 1") == @["generation-counter"]
+    check rules("epoch = epoch + 1") == @["generation-counter"]
+    check rules("inc(searchGen)") == @["generation-counter"]
+    check rules("inc vm.requestEpoch.val") == @["generation-counter"]
+    check rules("vm.fetchGen.val += 1") == @["generation-counter"]
+    check rules("generation = generation + 1") == @["generation-counter"]
+
+  test "a guard with != and a guard before the increment":
+    check rules("if token != gen: return\ninc gen") ==
+      @["generation-guard", "generation-counter"]
+
+  test "a counter that is never incremented guards nothing":
+    check rules("let gen = 3\nif token == gen: discard").len == 0
+    check rules("inc count\nif count == 2: discard").len == 0
+
+  test "hand-written loading flags":
+    check rules("let isLoading = createSignal(false)") == @["loading-flag"]
+    check rules("  state: createSignal(asIdle)") == @["loading-flag"]
+    check rules("let s = createSignal[AsyncState](asReady)") == @["loading-flag"]
+    for w in flagWords:
+      checkpoint w
+      check rules("let " & w & "Now = createSignal(false)") == @["loading-flag"]
+    check rules("let query = createSignal(\"\")").len == 0
+
+  test "phase enums, on one line or over several":
+    check rules("type\n  LoadPhase* = enum\n    lpIdle, lpLoading, lpReady\n") ==
+      @["phase-enum LoadPhase"]
+    check rules("type FetchStatus = enum fsIdle, fsFetching") == @["phase-enum FetchStatus"]
+    check rules("type\n  SaveStage = enum\n    ssIdle\n    ssAwaitingAck\n") ==
+      @["phase-enum SaveStage"]
+    for m in phaseMembers:
+      checkpoint m
+      check rules("type XState = enum xIdle, x_" & m).len == 1
+
+  test "a phase enum ends at its dedent":
+    check rules("type\n  ViewState = enum\n    vsOpen, vsClosed\nlet waiting = 1\n").len == 0
+
+  test "clean code, strings and comments stay quiet":
+    check rules("let gen = 3\nlet q = createSignal(\"\")").len == 0
+    check rules("type SearchMode* = enum smClient, smServer").len == 0
+    check rules("echo \"inc gen\"").len == 0
+    check rules("# inc d.gen").len == 0
+    check rules("let isLoading = 1 # createSignal(false)").len == 0
+
+  test "rule 2 is for product code only":
+    check rules("inc d.gen", product = false).len == 0
+    check rules("let isLoading = createSignal(false)", product = false).len == 0
+    check rules("type LoadPhase = enum lpLoading", product = false).len == 0
+
+  test "a finding prints as file:line: rule: text":
+    let f = scanSource("src/a.nim", "\n  inc d.gen  ", true)[0]
+    check $f == "src/a.nim:2: generation-counter: inc d.gen"
+
+suite "legacy_api_gate -- scanning a site":
+  let site = getTempDir() / ("isonim-legacy-api-gate-" & $getCurrentProcessId())
+  setup:
+    removeDir(site)
+    createDir(site / "src" / "core")
+    createDir(site / "src" / "vendor")
+    createDir(site / "tests")
+    writeFile(site / "src" / "main.nim", "let a = 1\n")
+    writeFile(site / "src" / "core" / "vm.nim", "inc vm.gen\n")
+    writeFile(site / "src" / "vendor" / "old.nim", "let r = createResource(x)\n")
+    writeFile(site / "src" / "notes.md", "createResource\n")
+    writeFile(site / "tests" / "t.nim", "inc d.gen\nimport isonim/core/transition\n")
+    writeFile(site / "tests" / "config.nims", "switch(\"path\", \"..\")\n")
+  teardown:
+    removeDir(site)
+
+  test "findings are labelled relative to the site, product rules per root":
+    let scan = scanSite(site, [ScanRoot(dir: "src", product: true),
+                               ScanRoot(dir: "tests", product: false)])
+    var got: seq[string]
+    for f in scan.findings: got.add $f
+    check got == @["src/core/vm.nim:1: generation-counter: inc vm.gen",
+                   "tests/t.nim:2: legacy-import: import isonim/core/transition"]
+    check "src/main.nim" in scan.files
+    check "tests/config.nims" in scan.files
+    check "src/notes.md" notin scan.files
+    check scan.coverageGaps.len == 0
+
+  test "vendored code is skipped by default, and only when asked":
+    let byDefault = scanSite(site, [ScanRoot(dir: "src", product: true)])
+    check "src/vendor/old.nim" notin byDefault.files
+    let noSkips = scanSite(site, [ScanRoot(dir: "src", product: true)], skipDirs = [])
+    check "src/vendor/old.nim" in noSkips.files
+    check noSkips.findings.len == 2
+
+  test "a skipped file is matched by identity":
+    let scan = scanSite(site, [ScanRoot(dir: "tests", product: false)],
+                        skipFiles = [site / "tests" / "t.nim"])
+    check scan.files == @["tests/config.nims"]
+    check scan.findings.len == 0
+
+  test "vacuity: too few files, a missing root, a required file not read":
+    let scan = scanSite(site,
+      [ScanRoot(dir: "src", product: true, minFiles: 3),
+       ScanRoot(dir: "site", product: true, minFiles: 1),
+       ScanRoot(dir: "docs", product: true)],
+      required = ["src/main.nim", "src/build.nim"])
+    check scan.coverageGaps == @[
+      "src: read 2 files, at least 3 required",
+      "site: directory missing, at least 1 files required",
+      "src/build.nim: required file not read"]
+
+  test "vacuity: a scan that reads nothing is a gap even with no minimum":
+    let scan = scanSite(site, [ScanRoot(dir: "docs", product: true)])
+    check scan.files.len == 0
+    check scan.coverageGaps == @["no file read: the scan proves nothing"]
+
+  test "vacuity: enough files and every required one is no gap":
+    let scan = scanSite(site, [ScanRoot(dir: "src", product: true, minFiles: 2)],
+                        required = ["src/main.nim", "src/core/vm.nim"])
+    check scan.coverageGaps.len == 0
+
+suite "legacy_api_gate -- it stays out of applications":
+  test "no module of IsoNim's runtime imports it":
+    let src = currentSourcePath().parentDir.parentDir / "src" / "isonim"
+    var importers: seq[string]
+    var read = 0
+    for path in walkDirRec(src, relative = true):
+      if not path.endsWith(".nim"): continue
+      inc read
+      if path.replace('\\', '/') == "testing/legacy_api_gate.nim": continue
+      for line in readFile(src / path).splitLines:
+        let s = line.strip
+        if (s.startsWith("import") or s.startsWith("from") or
+            s.startsWith("include")) and "legacy_api_gate" in s:
+          importers.add path
+    check read > 100
+    check importers.len == 0
