@@ -110,9 +110,13 @@ proc setErrorBox*(node: OwnerBase; box: ErrorBox) =
   node.contextTable[errorHandlerKey] = box
 
 proc errorBox*(handler: ErrorHandler): ErrorBox =
-  ## A box that passes errors to `handler` and ignores recoveries.
+  ## A box that passes errors to `handler` and ignores recoveries. A wait
+  ## (`NotReadyError`) is not an error: it goes on to the handlers above,
+  ## so a loading boundary there sees it.
   ErrorBox(handler: proc(err: ref CatchableError; source: ComputationBase) =
-    if err != nil: handler(err))
+    if err != nil:
+      if err of NotReadyError: raise err
+      handler(err))
 
 # Thread-local tracking context
 var Listener* {.threadvar.}: ComputationBase
@@ -254,3 +258,8 @@ proc unlinkRoot*(root: OwnerBase) =
         {.emit: [p, ".owned.length = ", last, ";"].}
       else:
         p.owned.setLen(last)
+
+# The wait the error handlers pass on (see `errorBox`). Declared at the end
+# of `types`, so that adding it left the generated names of the core's
+# other symbols unchanged; exported here, with the error handling.
+export types.NotReadyError

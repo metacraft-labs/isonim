@@ -231,7 +231,12 @@ proc errorBoundary*[R, N](
   ## does not take, or raises again, reaches the boundary. A failure does not
   ## stop the flush: the other computations still run. A service failure
   ## inside an async value is that value's `failed` state, not an error the
-  ## boundary sees.
+  ## boundary sees, unless the View reads the value with `read`, which
+  ## raises it. A wait for a value (`NotReadyError`, from `read` while the
+  ## value is loading) is not a failure: the boundary passes it on to a
+  ## loading boundary above (`isonim/core/loading`). Nor is it a recovery:
+  ## a computation that failed and then waits keeps the fallback shown
+  ## until it runs without failing.
   ##
   ## Coming back needs a recovery: if the only failing computation is
   ## disposed and replaced by one that succeeds, the fallback stays until
@@ -303,6 +308,11 @@ proc errorBoundary*[R, N](
       disposeBody = dispose
       setErrorBox(getOwner(), ErrorBox(
         handler: proc(err: ref CatchableError; source: ComputationBase) =
+          # A wait for a value (`NotReadyError`) is not a failure and not
+          # this boundary's: it goes on to a loading boundary above. It is
+          # not a recovery either: a computation that failed and now waits
+          # still counts as failing until it runs without failing.
+          if err != nil and err of NotReadyError: raise err
           # A computation disposed while it was failing never recovers, so
           # it no longer counts; nor does `source` once it has recovered.
           var i = 0

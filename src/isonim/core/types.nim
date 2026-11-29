@@ -14,3 +14,19 @@ type
   Accessor*[T] = proc(): T {.closure.}
   Setter*[T] = proc(value: T) {.closure.}
   EqualityFn*[T] = proc(prev, next: T): bool
+
+type
+  NotReadyError* = object of CatchableError
+    ## Raised by a read that needs a value that has not arrived yet (an
+    ## async value read with `read` while it is loading). It is a wait, not
+    ## a failure: a loading boundary above the read (`core/loading`) shows
+    ## its fallback for it, and the other error handlers (`onError`, an
+    ## effect's error arm, an error boundary) pass it on to the handlers
+    ## above them. With no loading boundary above the read it is an
+    ## ordinary unhandled error, so a read that needs a value cannot pass
+    ## unnoticed where nothing would show a fallback.
+    waiting*: proc(): bool
+      ## A tracked check that is true while the read would still wait, or
+      ## nil. A loading boundary whose body raised the wait while it was
+      ## being built calls it from a computation, so it builds the body
+      ## again once the value is no longer loading.
