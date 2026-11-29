@@ -56,6 +56,8 @@
 ## Generic over the node type, so a server renderer can use it with a
 ## string as the node (`isonim/ssr/loading`). Not yet a stable API.
 
+import std/typetraits
+
 import graph, owner, computation
 
 proc loadingBoundary*[N](body: proc(): N; fallback: proc(): N;
@@ -173,15 +175,32 @@ proc loadingBoundary*[N](body: proc(): N; fallback: proc(): N;
           retryWait = nil
           mount())
 
+proc sameNode[N](a, b: N): bool {.inline.} =
+  ## Whether `a` and `b` are the same node. A renderer's node type may be a
+  ## `distinct` handle without its own `==` (Cocoa's and UIKit's are a
+  ## distinct Objective-C object pointer), so the handles are compared as
+  ## their base type: a ref or a pointer, compared by identity.
+  when N is distinct:
+    distinctBase(N)(a) == distinctBase(N)(b)
+  else:
+    a == b
+
 proc placeIn*[R, N](renderer: R; parent: N): proc(node: N) =
   ## The `display` of `loadingBoundary` for a renderer with the usual tree
   ## operations: the first node is appended to `parent`, and each later one
   ## takes the place of the node shown before it (inserted before it, which
   ## is then removed), so the boundary keeps its place among its siblings.
+  ## A node taking its own place keeps it: displaying the node already shown
+  ## (for example a fallback that is the content node itself) changes
+  ## nothing.
   mixin appendChild, insertBefore, removeChild
   var shown: N
   var hasShown = false
   result = proc(node: N) =
+    if hasShown and sameNode(node, shown):
+      # Inserting a node before itself and then removing the reference
+      # would take the node out of the tree while `shown` still names it.
+      return
     if hasShown:
       renderer.insertBefore(parent, node, shown)
       renderer.removeChild(parent, shown)

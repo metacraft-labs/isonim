@@ -430,3 +430,80 @@ suite "loading boundary":
     check p.text == answerFor("a", 1)
     p.dispose()
     av.dispose()
+
+type
+  Slot = ref object
+  Handle = distinct Slot
+    ## A node handle without `==` of its own, as Cocoa's and UIKit's are
+    ## (there a distinct Objective-C object pointer; a distinct ref here,
+    ## so the test runs on the JS backend too).
+  HandleRenderer = ref object
+    ## Children of the one parent, in order.
+    children: seq[Slot]
+
+proc appendChild(r: HandleRenderer; parent, child: Handle) =
+  r.children.add Slot(child)
+
+proc insertBefore(r: HandleRenderer; parent, child, reference: Handle) =
+  # A node is in the tree at most once: inserting one that is already there
+  # moves it, as a view or DOM node does.
+  let was = r.children.find(Slot(child))
+  if was >= 0: r.children.delete(was)
+  let at = r.children.find(Slot(reference))
+  r.children.insert(Slot(child), if at < 0: r.children.len else: at)
+
+proc removeChild(r: HandleRenderer; parent, child: Handle) =
+  let at = r.children.find(Slot(child))
+  if at >= 0: r.children.delete(at)
+
+suite "placeIn":
+  ## `placeIn` is the `display` a renderer hands to `loadingBoundary`, and
+  ## any boundary-like code of a renderer or an application may use it too,
+  ## so it is checked on its own: a node taking its own place keeps it.
+  proc tags(parent: MockNode): seq[string] =
+    for c in parent.children: result.add c.tag
+
+  test "displaying the node already shown keeps it in its place":
+    let r = MockRenderer()
+    let parent = r.createElement("div")
+    r.appendChild(parent, r.createElement("i"))
+    let display = placeIn(r, parent)
+    display(r.createElement("span"))          # the first node is appended
+    r.appendChild(parent, r.createElement("b"))
+    check tags(parent) == @["i", "span", "b"]
+    let content = r.createElement("p")
+    display(content)
+    check tags(parent) == @["i", "p", "b"]
+    display(content)
+    check tags(parent) == @["i", "p", "b"]
+    check content.parent == parent
+    # The node still shown is the one in the tree, so the next display
+    # takes its place among the siblings rather than going after them.
+    let next = r.createElement("em")
+    display(next)
+    check tags(parent) == @["i", "em", "b"]
+    check content.parent.isNil
+
+  test "a fallback that is the content node itself is shown once":
+    # A boundary whose fallback and content are the same node: showing one
+    # after the other is that node taking its own place.
+    let r = MockRenderer()
+    let parent = r.createElement("div")
+    let display = placeIn(r, parent)
+    let same = r.createElement("span")
+    display(same)        # the fallback
+    display(same)        # the content, the very same node
+    check parent.children.len == 1 and parent.children[0] == same
+    check same.parent == parent
+
+  test "a node handle without == of its own is compared by identity":
+    let r = HandleRenderer()
+    let parent = Handle(Slot())
+    let a = Handle(Slot())
+    let b = Handle(Slot())
+    let display = placeIn(r, parent)
+    display(a)
+    display(a)
+    check r.children.len == 1 and r.children[0] == Slot(a)
+    display(b)
+    check r.children.len == 1 and r.children[0] == Slot(b)
