@@ -285,6 +285,14 @@ test-c: build-tailwind
     nim c -r tests/test_fan_out.nim
     nim c -r --mm:arc --out:build/tests/test_fan_out_arc tests/test_fan_out.nim
     nim c -r --mm:refc --out:build/tests/test_fan_out_refc tests/test_fan_out.nim
+    # The loading boundary: the fallback while a value read under it has no
+    # answer, the content kept while it is asked again, failures to the
+    # error boundary, nesting, disposal; then the conformance suite every
+    # renderer runs, here over MockRenderer.
+    nim c -r --out:build/tests/test_loading_boundary tests/test_loading_boundary.nim
+    nim c -r --mm:arc --out:build/tests/test_loading_boundary_arc tests/test_loading_boundary.nim
+    nim c -r --mm:refc --out:build/tests/test_loading_boundary_refc tests/test_loading_boundary.nim
+    nim c -r --out:build/tests/test_loading_boundary_conformance_mock tests/conformance/test_loading_boundary_conformance_mock.nim
     # The private flush observation leaf, enabled: real graphs, nested
     # flushes and flushes that end in an error (`just test-internal-flush-observation` adds the
     # omission proof and the semantic inverses).
@@ -471,6 +479,14 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_actions.js
     nim js -d:nodejs --out:build/test_fan_out.js tests/test_fan_out.nim
     python3 tools/run_nim_js_test.py build/test_fan_out.js
+    # The loading boundary (see test-c), and its conformance suite over
+    # MockRenderer and over the web renderer.
+    nim js -d:nodejs --out:build/test_loading_boundary.js tests/test_loading_boundary.nim
+    python3 tools/run_nim_js_test.py build/test_loading_boundary.js
+    nim js -d:nodejs --out:build/test_loading_boundary_conformance_mock.js tests/conformance/test_loading_boundary_conformance_mock.nim
+    python3 tools/run_nim_js_test.py build/test_loading_boundary_conformance_mock.js
+    nim js -d:nodejs --out:build/test_loading_boundary_conformance_web.js tests/conformance/test_loading_boundary_conformance_web.nim
+    python3 tools/run_nim_js_test.py build/test_loading_boundary_conformance_web.js
     # The timing checks with futures that answer after their latency
     # (asynchronous: promise callbacks run between fake-clock steps).
     nim js -d:nodejs --out:build/test_async_timing_js.js tests/test_async_timing_js.nim

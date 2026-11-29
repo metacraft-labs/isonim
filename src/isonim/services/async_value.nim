@@ -84,7 +84,8 @@
 ##   service call (or `known`) that raises a `CatchableError` fails the
 ##   question the same way. A failure is the value's state (and the settle
 ##   hook's `failed` outcome): it reaches no error handler and no error
-##   boundary. A `Defect` raised by the call is
+##   boundary, unless a View reads the value with `read`, which raises it
+##   (see *Loading boundaries*). A `Defect` raised by the call is
 ##   not a failure: it is a programming error and propagates.
 ## - *Placeholder.* An optional declared first value shown, flagged
 ##   `provisional`, while there is no answer. It is never reported as an
@@ -139,6 +140,14 @@
 ##   conversation it was sent at.
 ## - *Batches.* Inside a `batch`, the call for a new question starts when
 ##   the batch ends.
+## - *Loading boundaries* (`read`). A View under a loading boundary
+##   (`isonim/core/loading`, a renderer's `Loading`) reads the value with
+##   `read` instead of `val`: while there is nothing to show (`loading`,
+##   no answer, no placeholder) the read waits, and the boundary shows its
+##   fallback; while a new question is `pending` it returns the answer
+##   shown, so the content stays; a failure is raised as an
+##   `AsyncValueError`, for the nearest error boundary. `val` and the
+##   status accessors are unchanged by it.
 ## - *Ownership.* The value lives in a reactive root created under the
 ##   current owner, so it ends with that owner: created in a ViewModel's
 ##   constructor (`withViewModel`), it ends with the ViewModel. Ending it
@@ -197,6 +206,11 @@ type
     of OutcomeKind.interrupted, OutcomeKind.refused:
       discard
 
+  AsyncValueError* = object of CatchableError
+    ## The failure of an async value's current question, raised by `read`
+    ## (the message is the value's `error`), so that it reaches the nearest
+    ## error handler, such as an error boundary. Not yet a stable API.
+
   SettleHook[S, T] = proc(question: S; outcome: Outcome[T])
 
   Ask = object
@@ -251,6 +265,10 @@ type
     source: ComputationBase
       ## The value's own computation: a settle hook's error is reported as
       ## its error, so it reaches the handlers above the value.
+    raised: ref AsyncValueError
+      ## The error `read` last raised for a failure, raised again while the
+      ## same failure is shown, so that the readers of one failed value
+      ## report one error object (an error boundary shows one fallback).
 
 proc never[T](a, b: T): bool = false
 
@@ -744,6 +762,37 @@ proc val*[T](av: AsyncValue[T]): T =
   if av.shown.val: av.answer.val
   elif av.placeholder.isSome and not av.ask.val.idle: av.placeholder.get
   else: default(T)
+
+proc read*[T](av: AsyncValue[T]): T =
+  ## `val` for a View under a loading boundary (tracked; see
+  ## `isonim/core/loading`). While there is nothing to show (`loading`,
+  ## with no answer and no declared placeholder) it raises a wait,
+  ## `NotReadyError`, which the nearest loading boundary above the read
+  ## shows as its fallback; with no boundary above, it is an unhandled
+  ## error. While the current question has failed it raises the failure,
+  ## an `AsyncValueError` with the value's `error` as its message, which
+  ## goes to the nearest error handler (an error boundary) and never shows
+  ## the loading fallback. Otherwise it returns `val`: the answer shown,
+  ## including the previous answer while a new question is `pending`, so
+  ## asking again keeps the content visible; the placeholder while
+  ## loading; `default(T)` while `idle`. Not yet a stable API.
+  ##
+  ## Read it from a computation (a binding of the View, a memo, an effect):
+  ## a read that waits stops that computation there, and it runs again
+  ## when the value answers.
+  case av.status
+  of AsyncStatus.loading:
+    if av.placeholder.isNone:
+      let wait = newException(NotReadyError, "the value has no answer yet")
+      wait.waiting = proc(): bool = av.status == AsyncStatus.loading
+      raise wait
+  of AsyncStatus.failed:
+    let message = av.error
+    if av.raised == nil or av.raised.msg != message:
+      av.raised = newException(AsyncValueError, message)
+    raise av.raised
+  else: discard
+  av.val
 
 proc withVal*[T, R](av: AsyncValue[T]; read: proc(value: T): R): R =
   ## Calls `read` with what `val` would return, without copying it, and
