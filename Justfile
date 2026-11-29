@@ -756,6 +756,12 @@ test-delegated-clear:
 # ``db-health`` / ``serve`` so the binary now links against libpq at
 # runtime. The ``--path:vendor/db_connector/src`` switch keeps the
 # build hermetic against the vendored copy under ``vendor/``.
+#
+# ``--path:../isonim-cocoa/src``: on macOS isonim-render-serve's H.264
+# encoder adapter imports ``isonim_cocoa/appkit/capture_videotoolbox``, so
+# the build needs the isonim-cocoa sibling there. Off macOS that import is
+# compiled out and the path is never searched, so the switch is harmless
+# and needs no host guard.
 isonim-review-build:
     mkdir -p build/bin
     nim c -d:release \
@@ -765,6 +771,7 @@ isonim-review-build:
         --path:vendor/serialization \
         --path:vendor/json_serialization \
         --path:../isonim-render-serve/src \
+        --path:../isonim-cocoa/src \
         --path:../nim-everywhere/src \
         --path:../nim-faststreams \
         --path:../nim-stew \
