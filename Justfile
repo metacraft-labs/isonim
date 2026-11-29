@@ -430,6 +430,43 @@ test-c: build-tailwind
     # flag by design — a renderer may use it for any tree diff — and a
     # gate that needed the flag could not say so.
     nim c -r tests/test_native_reconciler.nim
+    # Suites that sat in no recipe (`tests/test_just_recipes_run_every_suite.nim`
+    # now fails when one does): the branded task UI over MockRenderer, the
+    # theme tokens, DSL templates, the faststreams SSR writer, and headless
+    # editor ViewModel and layout suites.
+    nim c -r --out:build/tests/test_branded_ui tests/test_branded_ui.nim
+    nim c -r --out:build/tests/test_theme tests/test_theme.nim
+    nim c -r --out:build/tests/test_dsl_templates tests/test_dsl_templates.nim
+    nim c -r -d:useFaststreams -d:isServer --out:build/tests/test_faststreams_ssr tests/test_faststreams_ssr.nim
+    nim c -r --out:build/tests/test_editor_allowed_platforms tests/test_editor_allowed_platforms.nim
+    nim c -r --out:build/tests/test_editor_choice_group_no_setstyle tests/test_editor_choice_group_no_setstyle.nim
+    nim c -r --out:build/tests/test_editor_chrome_layout tests/test_editor_chrome_layout.nim
+    nim c -r --out:build/tests/test_editor_in_pane_mode_row_removed tests/test_editor_in_pane_mode_row_removed.nim
+    nim c -r --out:build/tests/test_editor_no_document_html_for_non_web tests/test_editor_no_document_html_for_non_web.nim
+    nim c -r --out:build/tests/test_editor_page_layout_invariance tests/test_editor_page_layout_invariance.nim
+    nim c -r --out:build/tests/test_editor_preview_frame_source_label tests/test_editor_preview_frame_source_label.nim
+    nim c -r --out:build/tests/test_editor_preview_fullscreen tests/test_editor_preview_fullscreen.nim
+    nim c -r --out:build/tests/test_editor_preview_renderer_fell_back tests/test_editor_preview_renderer_fell_back.nim
+    nim c -r --out:build/tests/test_editor_preview_zoom tests/test_editor_preview_zoom.nim
+    nim c -r --out:build/tests/test_editor_section_collapse_vm tests/test_editor_section_collapse_vm.nim
+    nim c -r --out:build/tests/test_editor_section_export tests/test_editor_section_export.nim
+    nim c -r --out:build/tests/test_editor_spec_comment_vm tests/test_editor_spec_comment_vm.nim
+    nim c -r --out:build/tests/test_editor_spec_pane_edit_vm tests/test_editor_spec_pane_edit_vm.nim
+    nim c -r --out:build/tests/test_editor_spec_pane_vm tests/test_editor_spec_pane_vm.nim
+    nim c -r --out:build/tests/test_editor_spec_toolbar_vm tests/test_editor_spec_toolbar_vm.nim
+    nim c -r --out:build/tests/test_editor_status_bar_flow_vector tests/test_editor_status_bar_flow_vector.nim
+    nim c -r --out:build/tests/test_editor_surface_toggle_vm tests/test_editor_surface_toggle_vm.nim
+    nim c -r --out:build/tests/test_editor_variable_binding_e2e tests/test_editor_variable_binding_e2e.nim
+    nim c -r --out:build/tests/test_editor_variable_binding_inspector tests/test_editor_variable_binding_inspector.nim
+    nim c -r --out:build/tests/test_editor_variable_binding_persistence tests/test_editor_variable_binding_persistence.nim
+    nim c -r --out:build/tests/test_editor_variable_binding_vm tests/test_editor_variable_binding_vm.nim
+    nim c -r --out:build/tests/test_editor_variable_chip tests/test_editor_variable_chip.nim
+    nim c -r --out:build/tests/test_editor_variable_picker_vm tests/test_editor_variable_picker_vm.nim
+    nim c -r --out:build/tests/test_editor_vendor_dist_check tests/test_editor_vendor_dist_check.nim
+    nim c -r --out:build/tests/test_editor_viewport_resize_publisher tests/test_editor_viewport_resize_publisher.nim
+    # Every tests/test_*.nim is run by some recipe, or is listed with the
+    # reason it is not.
+    nim c -r --out:build/tests/test_just_recipes_run_every_suite tests/test_just_recipes_run_every_suite.nim
     bash tests/test_hx_s0_isonim_link_line_names_something_that_exists.sh
 
 # NH-M2 / NH-M3: native hot module reload, both gating configurations,
@@ -570,6 +607,16 @@ test-js: build-tailwind
     nim js -r --out:build/tests/test_static_image_meta.js --nimcache:build/nimcache/test_static_image_meta_js tests/test_static_image_meta.nim
     # The Web Worker target's message codec and build guard.
     nim js -r tests/test_web_worker.nim
+    # JS-only suites that sat in no recipe: custom elements, and the browser
+    # hot module reload runtime (component, parametric component).
+    nim js -d:nodejs --out:build/tests/test_custom_elements.js tests/test_custom_elements.nim
+    python3 tools/run_nim_js_test.py build/tests/test_custom_elements.js
+    nim js -d:nodejs --out:build/tests/test_hmr.js tests/test_hmr.nim
+    python3 tools/run_nim_js_test.py build/tests/test_hmr.js
+    nim js -d:nodejs --out:build/tests/test_hmr_component.js tests/test_hmr_component.nim
+    python3 tools/run_nim_js_test.py build/tests/test_hmr_component.js
+    nim js -d:nodejs --out:build/tests/test_hmr_component_parametric.js tests/test_hmr_component_parametric.nim
+    python3 tools/run_nim_js_test.py build/tests/test_hmr_component_parametric.js
 
 # Run only signal tests
 test-signals:
