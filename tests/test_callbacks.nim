@@ -6,21 +6,25 @@
 ## disposed reaches nothing; `Uninstall` runs exactly once on each of those
 ## three paths and never again; two flights in a row work on one client
 ## that keeps one callback set; an event that names no request reaches the
-## only flight installed (or, with none, the set the client had before);
-## `Uninstall` puts back the previous set, including when the completion
-## hook starts the next flight; a flight that settles while `install` runs
-## is undone when `install` returns; a producer that ends twice, or after a
-## cancel, is undone once; `install` raising fails the question, and a
-## callback it wrapped before raising reaches nothing; `Uninstall` runs
-## before the value hears an end or a failure.
+## only flight installed, and between flights the stopped flight's set,
+## which drops it; a stopped flight's set stays on the client, silent, until
+## the next flight installs its own (`Uninstall` does not put back the set
+## from before), also when the completion hook asks the next question,
+## which installs only after the stopped flight was undone; a flight that
+## settles while `install` runs is undone when `install` returns; a
+## producer that ends twice, or after a cancel, is undone once; `install`
+## raising fails the question, and a callback it wrapped before raising
+## reaches nothing; `Uninstall` runs before the value hears an end or a
+## failure.
 ##
 ## `createAsyncFromCallback` (one answer): the value is the answer itself,
 ## not a sequence of one chunk; the same three stop paths drop late
-## callbacks and run `Uninstall` once; a failure shows `failed`; a second
-## answer is dropped and undoes nothing again; a refresh asked while
-## `install` runs undoes the flight being installed, not the one the
-## refresh started; `install` raising fails the question and leaves no
-## flight behind: a callback it wrapped before raising reaches nothing;
+## callbacks and run `Uninstall` once, and the stopped flight's callbacks
+## stay on the client and drop what they are given; a failure shows
+## `failed`; a second answer is dropped and undoes nothing again; a refresh
+## asked while `install` runs undoes the flight being installed, not the
+## one the refresh started; `install` raising fails the question and leaves
+## no flight behind: a callback it wrapped before raising reaches nothing;
 ## `onSettled` is passed on (one outcome per question, none for a late
 ## callback). Its answer
 ## travels through a platform future, which on JS is a promise whose
@@ -67,6 +71,7 @@ type
     carried: seq[ClientCallbacks] ## The set each request's transport captured.
     installs: seq[string]
     uninstalls: seq[string]
+    order: seq[string]           ## Installs and uninstalls, interleaved.
     log: seq[string]             ## What reached a ViewModel or the base set.
 
 proc newFakeClient(): FakeClient =
@@ -92,11 +97,12 @@ proc installer(c: FakeClient): proc(q: string): ServiceStream[string] =
   ## The service call of the stream cases: one flight per question, its
   ## callbacks writing to the log (a ViewModel's own state) as well as to
   ## the sink, so a late call is visible even when the stream protocol
-  ## would ignore its chunk.
+  ## would ignore its chunk. Its `Uninstall` leaves the flight's set on the
+  ## client: wrapped, it drops whatever reaches it once the flight stopped.
   result = proc(q: string): ServiceStream[string] =
     fromCallbacks(proc(sink: Sink[string]): Uninstall =
       c.installs.add q
-      let previous = c.callbacks
+      c.order.add "install:" & q
       c.callbacks = ClientCallbacks(name: q,
         onUpdate: sink.wrap(proc(text: string) =
           c.log.add q & ":update:" & text
@@ -110,7 +116,7 @@ proc installer(c: FakeClient): proc(q: string): ServiceStream[string] =
       c.submit(q)
       result = proc() =
         c.uninstalls.add q
-        c.callbacks = previous)
+        c.order.add "uninstall:" & q)
 
 proc fireLate(c: FakeClient; request: string) =
   ## Every callback the transport of `request` captured, fired once.
@@ -118,6 +124,14 @@ proc fireLate(c: FakeClient; request: string) =
   cb.onUpdate("late")
   cb.onEnd("late")
   cb.onError("late")
+
+proc fireCurrent(c: FakeClient; text = "between") =
+  ## Every callback of the set the client holds now, fired once, as events
+  ## that name no request are.
+  let cb = c.callbacks
+  cb.onUpdate(text)
+  cb.onEnd(text)
+  cb.onError(text)
 
 suite "fromCallbacks":
   test "a callback after supersession reaches nothing; Uninstall runs once":
@@ -162,8 +176,10 @@ suite "fromCallbacks":
     check av.val == @["a1"]
     check c.log == @["a:update:a1", "a:end:stop"]
     check c.uninstalls == @["a"]
-    check c.callbacks.name == "base"
+    # The settled flight's set stays on the client, and drops what it gets.
+    check c.callbacks.name == "a"
     c.fireLate("a")
+    c.fireCurrent()
     ctx.step(5)
     check c.log == @["a:update:a1", "a:end:stop"]
     check av.val == @["a1"]
@@ -184,7 +200,9 @@ suite "fromCallbacks":
     check av.status == AsyncStatus.failed
     check av.error == "gone"
     check c.uninstalls == @["a"]
+    check c.callbacks.name == "a"
     c.fireLate("a")
+    c.fireCurrent()
     check c.log == @["a:error:gone"]
     check av.error == "gone"
     av.dispose()
@@ -207,8 +225,9 @@ suite "fromCallbacks":
     disposeOwner()
     check av.isDisposed
     check c.uninstalls == @["a"]
-    check c.callbacks.name == "base"
+    check c.callbacks.name == "a"
     c.fireLate("a")
+    c.fireCurrent()
     ctx.step(5)
     check c.log == @["a:update:a1"]
     q.val = "b"
@@ -236,7 +255,8 @@ suite "fromCallbacks":
     check av.done and av.val == @["b1", "b2"]
     check c.installs == @["a", "b"]
     check c.uninstalls == @["a", "b"]
-    check c.callbacks.name == "base"
+    check c.callbacks.name == "b"
+    c.fireCurrent()
     check c.log == @["a:update:a1", "a:end:stop", "b:update:b1",
                      "b:update:b2", "b:end:stop"]
     av.dispose()
@@ -259,13 +279,16 @@ suite "fromCallbacks":
     discard scheduleAt(5, proc() = c.callbacks.onEnd("stop"))
     ctx.step(5)
     check av.done
-    # No flight is installed now: the event reaches the client's own set.
+    # No flight is current now: the event reaches the stopped flight's
+    # set, which drops it, and never the set from before the first flight.
     c.callbacks.onUpdate("y")
-    check c.log == @["b:update:x", "b:end:stop", "base:update:y"]
+    c.callbacks.onError("y")
+    check c.log == @["b:update:x", "b:end:stop"]
     check av.val == @["x"]
+    check av.error == ""
     av.dispose()
 
-  test "Uninstall restores the client's previous callback set":
+  test "a stopped flight's set stays installed and silent until the next flight's":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
@@ -273,19 +296,24 @@ suite "fromCallbacks":
     let q = createSignal("a")
     let av = createAsyncStream(proc(): string = q.val, c.installer)
     check c.callbacks.name == "a"
-    q.val = "b"                     # superseded: "a" restores the base set,
-    check c.callbacks.name == "b"   # which "b" then replaces
-    c.callbacks.onEnd("stop")       # settled: back to the base set
-    check c.callbacks.name == "base"
+    q.val = "b"                     # superseded: "b" installs over "a"'s set
+    check c.callbacks.name == "b"
+    c.callbacks.onEnd("stop")       # settled: "b"'s set stays
+    check c.callbacks.name == "b"
     check av.done
+    c.fireCurrent()                 # between flights: dropped
+    check c.log == @["b:end:stop"]
+    check av.done and av.val.len == 0
     q.val = "c"
     check c.callbacks.name == "c"
-    av.dispose()                    # disposed: back to the base set
-    check c.callbacks.name == "base"
+    av.dispose()                    # disposed: "c"'s set stays, silent
+    check c.callbacks.name == "c"
+    c.fireCurrent()
+    check c.log == @["b:end:stop"]
     check c.installs == @["a", "b", "c"]
     check c.uninstalls == @["a", "b", "c"]
 
-  test "a completion hook that asks the next question installs over a restored set":
+  test "a completion hook that asks the next question installs after the undo":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
@@ -296,16 +324,18 @@ suite "fromCallbacks":
         if question == "a": q.val = "b")
     c.callbacks.onUpdate("a1")
     c.callbacks.onEnd("stop")
-    # "a" was undone before its end reached the value, so "b" saved the
-    # base set and holds the client now.
-    check c.installs == @["a", "b"]
-    check c.uninstalls == @["a"]
+    # "a" was undone before its end reached the value, so the hook's next
+    # question installed "b" after that, and "b"'s set holds the client.
+    check c.order == @["install:a", "uninstall:a", "install:b"]
     check c.callbacks.name == "b"
     c.callbacks.onUpdate("b1")
     check av.val == @["b1"]
     av.dispose()
-    check c.callbacks.name == "base"
-    check c.uninstalls == @["a", "b"]
+    check c.callbacks.name == "b"
+    c.fireCurrent()
+    check av.val == @["b1"]
+    check c.log == @["a:update:a1", "a:end:stop", "b:update:b1"]
+    check c.order == @["install:a", "uninstall:a", "install:b", "uninstall:b"]
 
   test "a flight that settles while install runs is undone when install returns":
     let ctx = newFakeAsyncContext()
@@ -483,10 +513,10 @@ type AnswerClient = ref object
 
 proc answerInstall(c: AnswerClient):
     proc(q: string; sink: AnswerSink[string]): Uninstall =
+  ## Its `Uninstall` leaves the flight's two callbacks on the client:
+  ## wrapped, they drop whatever reaches them once the flight stopped.
   result = proc(q: string; sink: AnswerSink[string]): Uninstall =
     c.installs.add q
-    let previous = c.onAnswer
-    let previousFailure = c.onFailure
     c.onAnswer = sink.wrap(proc(text: string) =
       c.log.add q & ":" & text
       sink.answer(text))
@@ -497,8 +527,6 @@ proc answerInstall(c: AnswerClient):
     c.failCarried.add c.onFailure
     result = proc() =
       c.uninstalls.add q
-      c.onAnswer = previous
-      c.onFailure = previousFailure
 
 proc oneAnswerIsTheValue(s: Scenario) {.async.} =
   let ctx = newFakeAsyncContext()
@@ -515,8 +543,11 @@ proc oneAnswerIsTheValue(s: Scenario) {.async.} =
   s.expect(av.ready and av.done, "ready after the answer: " & $av.status)
   s.expect(av.val == "hello", "the answer is the value: " & av.value)
   s.expect(c.uninstalls == @["a"], "undone once on the answer: " & $c.uninstalls)
-  s.expect(c.onAnswer == nil, "the previous (empty) callback is back")
+  s.expect(c.onAnswer != nil and c.onFailure != nil,
+           "the settled flight's callbacks stay on the client")
   c.carried[0]("again")
+  if c.onAnswer != nil: c.onAnswer("between")
+  if c.onFailure != nil: c.onFailure("between")
   await ctx.stepAsync(5)
   s.expect(av.val == "hello", "a second answer is dropped: " & av.value)
   s.expect(c.log == @["a:hello"], "nothing late reached the log: " & $c.log)
@@ -545,6 +576,13 @@ proc oneAnswerSuperseded(s: Scenario) {.async.} =
   await ctx.stepAsync(5)
   s.expect(av.ready and av.val == "b answer", "b answered: " & av.value)
   s.expect(c.uninstalls == @["a", "b"], "b undone once: " & $c.uninstalls)
+  # b's callbacks stay on the client, and drop what reaches them now.
+  s.expect(c.onAnswer != nil and c.onFailure != nil, "b's callbacks stay installed")
+  if c.onAnswer != nil: c.onAnswer("late b")
+  if c.onFailure != nil: c.onFailure("late b")
+  await ctx.stepAsync(5)
+  s.expect(av.ready and av.val == "b answer", "still b's answer: " & av.value)
+  s.expect(c.log == @["b:b answer"], "nothing late reached the log: " & $c.log)
   av.dispose()
   s.expect(c.uninstalls == @["a", "b"], "dispose undoes nothing again: " & $c.uninstalls)
 
@@ -561,7 +599,10 @@ proc oneAnswerDisposed(s: Scenario) {.async.} =
     av = createAsyncFromCallback(proc(): string = q.val, c.answerInstall)
   disposeOwner()
   s.expect(c.uninstalls == @["a"], "undone with its owner: " & $c.uninstalls)
+  s.expect(c.onAnswer != nil, "the disposed flight's callback stays installed")
   c.carried[0]("late")
+  if c.onAnswer != nil: c.onAnswer("between")
+  if c.onFailure != nil: c.onFailure("between")
   await ctx.stepAsync(5)
   s.expect(c.log.len == 0, "a callback after dispose reaches nothing: " & $c.log)
   s.expect(av.value == "", "nothing written after dispose: " & av.value)
@@ -579,7 +620,10 @@ proc oneAnswerFails(s: Scenario) {.async.} =
   s.expect(av.status == AsyncStatus.failed, "failed: " & $av.status)
   s.expect(av.error == "refused", "its message: " & av.error)
   s.expect(c.uninstalls == @["a"], "undone once on the failure: " & $c.uninstalls)
+  s.expect(c.onFailure != nil, "the failed flight's callbacks stay installed")
   c.carried[0]("late")
+  if c.onAnswer != nil: c.onAnswer("between")
+  if c.onFailure != nil: c.onFailure("between")
   await ctx.stepAsync(5)
   s.expect(av.status == AsyncStatus.failed, "a late answer is dropped: " & $av.status)
   s.expect(c.log == @["a:failed:refused"], "only the failure was heard: " & $c.log)

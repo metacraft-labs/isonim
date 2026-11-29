@@ -255,8 +255,9 @@ test-c:
     nim c -r --mm:arc --out:build/tests/test_async_fold_arc tests/test_async_fold.nim
     nim c -r --mm:refc --out:build/tests/test_async_fold_refc tests/test_async_fold.nim
     # Callback services adapted to async values (late callbacks dropped,
-    # Uninstall once, the previous callback set restored), and the editor's
-    # agent-turn callbacks expressed through the adapter.
+    # Uninstall once, a stopped flight's callbacks left installed and silent
+    # until the next flight's), and the editor's agent-turn callbacks
+    # expressed through the adapter.
     nim c -r tests/test_callbacks.nim
     nim c -r --mm:arc --out:build/tests/test_callbacks_arc tests/test_callbacks.nim
     nim c -r --mm:refc --out:build/tests/test_callbacks_refc tests/test_callbacks.nim

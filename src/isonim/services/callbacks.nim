@@ -11,20 +11,20 @@
 ##
 ## This module does that once. The author writes an `install` procedure that
 ## sets the callbacks for one request and starts it, and returns an
-## `Uninstall` procedure that undoes the setup:
+## `Uninstall` procedure that undoes what must end with the request, or nil
+## when nothing must:
 ##
 ## .. code-block:: nim
 ##   vm.reply = createAsyncStream(
 ##     proc(): string = vm.prompt.val,                 # the question
 ##     proc(prompt: string): ServiceStream[string] =
 ##       fromCallbacks(proc(sink: Sink[string]): Uninstall =
-##         let previous = client.callbacks             # one set per client
-##         client.callbacks = ClientCallbacks(
+##         client.callbacks = ClientCallbacks(         # one set per client
 ##           onUpdate: sink.wrap(proc(text: cstring) = sink.emit($text)),
 ##           onEnd: sink.wrap(proc() = sink.finish()),
 ##           onError: sink.wrap(proc(message: cstring) = sink.fail($message)))
 ##         client.submit(prompt)
-##         result = proc() = client.callbacks = previous))
+##         nil))     # the set stays, silent, until the next request's replaces it
 ##
 ## Each request is a *flight*. `install` runs when the flight starts. The
 ## flight stops being current when it is replaced (a new question, a
@@ -45,14 +45,19 @@
 ##   ViewModel does on hearing it, including starting the next flight on
 ##   the same client, happens after the previous setup was undone.
 ## - *One set per client.* A service that keeps one set of callbacks per
-##   client needs `Uninstall` to put back the set that was there before
-##   `install` replaced it. Two flights in a row on one client then work:
-##   the second installs over the restored set. An event that names no
-##   request reaches the callbacks installed at the time it fires, which
-##   belong to the only flight that is current, or to the restored set when
-##   none is. Restoring is correct only if flights on a client stop in the
-##   reverse order of their installs; an async value guarantees that by
-##   stopping the old flight before it starts the new one.
+##   client is left holding the stopped flight's set: `Uninstall` does not
+##   put back the set that was there before `install` replaced it. Those
+##   callbacks are wrapped, so they stay silent until the next flight
+##   installs its own over them. An event that names no request reaches the
+##   callbacks installed at the time it fires: the current flight's, or,
+##   between flights, the stopped flight's, which drop it. That is what
+##   makes an event the service still delivers for a stopped request (a
+##   second end, a late error) harmless. Putting the earlier set back would
+##   hand such an event to callbacks that cannot tell it belongs to a
+##   request that has stopped. The set a client held before the first
+##   flight therefore serves only the events before that flight. Use
+##   `Uninstall` for what must end with the flight: removing a listener
+##   that was added for it, stopping the service's work.
 ## - *What `wrap` covers.* `wrap` takes a callback with no result and zero
 ##   to three parameters, and returns a callback of the same type. A
 ##   callback that must return a value to the service cannot be dropped
@@ -93,10 +98,12 @@ import ./streams
 
 type
   Uninstall* = proc() {.closure.}
-    ## Undoes what `install` set up for one flight (restores the previous
-    ## callbacks, unsubscribes, stops the service's work when it can). Run
-    ## exactly once, when the flight stops being current. May be nil when
-    ## there is nothing to undo.
+    ## Undoes what must end with one flight (removes a listener added for
+    ## it, stops the service's work when it can). Run exactly once, when
+    ## the flight stops being current. May be nil when there is nothing to
+    ## undo. Callbacks the flight set on a client that keeps one set are
+    ## left in place: wrapped, they stay silent until the next flight
+    ## replaces them.
 
   Life = ref object
     ## Whether one flight is current, and its `Uninstall`. Shared by the

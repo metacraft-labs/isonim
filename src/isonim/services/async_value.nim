@@ -612,7 +612,10 @@ proc createAsyncStream*[S, C, A](input: proc(): S;
   ## that fails keeps its accumulator so far and shows `failed`. An `init`
   ## or `fold` that raises a `CatchableError` fails the question and stops
   ## the stream; what the fold changed before it raised stays shown, and
-  ## the readers hear it with the failure. Not yet a stable API.
+  ## the readers hear it with the failure. Not yet a stable API, and
+  ## unproven: little application code uses this form yet, and where it
+  ## was tried it did not make the code shorter, so its shape may still
+  ## change.
   ##
   ## Everything a View shows about the call belongs in the accumulator: a
   ## fact about the call (the request was admitted, a tool ran) is a chunk

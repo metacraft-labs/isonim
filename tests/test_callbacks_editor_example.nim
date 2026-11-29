@@ -13,7 +13,12 @@
 ## contains no comparison with a prompt number and no check of `closed`. The
 ## tests are the adapter's own cases for stale callbacks, made against this
 ## shape: a finished turn's transport, an interrupted turn's open transport,
-## a closed chat and a disposed one cannot change the chat any more.
+## a closed chat and a disposed one cannot change the chat any more. The
+## client's events name no turn, so a stopped turn leaves its callbacks on
+## the client, where they drop whatever still arrives for it, until the next
+## turn installs its own: nothing is put back when a turn stops, and an
+## event dispatched through the client's current set between two turns
+## changes nothing.
 ##
 ## MOCK POLICY (workspace rule: every mock justified in the header).
 ## `FakeAgentClient` stands in for the browser agent client, whose
@@ -80,9 +85,9 @@ proc installTurn(chat: Chat; client: FakeAgentClient; turn: Turn):
     ServiceStream[string] =
   ## One turn's callbacks. Compare `installAdapterCallbacks`: the same
   ## writes, without its four `if client.closed or ... promptGeneration ...:
-  ## return` lines.
+  ## return` lines. Nothing to undo: the turn's set stays on the client,
+  ## silent once the turn stopped, until the next turn replaces it.
   fromCallbacks(proc(sink: Sink[string]): Uninstall =
-    let previous = client.callbacks
     client.callbacks = AgentCallbacks(
       onUpdate: sink.wrap(proc(payload: cstring) =
         chat.addMessage("agent: " & $payload)),
@@ -109,7 +114,7 @@ proc installTurn(chat: Chat; client: FakeAgentClient; turn: Turn):
         sink.fail($message)))
     chat.connectionState.val = "streaming"
     client.submitPrompt(turn.prompt)
-    result = proc() = client.callbacks = previous)
+    nil)
 
 proc newChat(client: FakeAgentClient): Chat =
   let chat = Chat()
@@ -148,7 +153,7 @@ proc fireAll(cb: AgentCallbacks; text: cstring) =
   cb.onError(text)
 
 suite "the agent-turn callbacks through fromCallbacks":
-  test "a turn streams its reply and ends":
+  test "a turn streams its reply and ends; its later events change nothing":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
@@ -164,7 +169,16 @@ suite "the agent-turn callbacks through fromCallbacks":
     check chat.stopReason.val == "end_turn"
     check chat.connectionState.val == "completed"
     check not chat.inFlight
-    check client.callbacks.onUpdate == nil   # the client's set is restored
+    # The ended turn's set stays on the client and drops what it is given.
+    check client.callbacks.onUpdate != nil
+    chat.inputText.val = "unsent draft"
+    if client.callbacks.onUpdate != nil: client.callbacks.fireAll("late")
+    client.transports[0].fireAll("late")
+    check chat.messages.val == @["user: hello", "agent: Hi"]
+    check chat.stopReason.val == "end_turn"
+    check chat.connectionState.val == "completed"
+    check chat.inputText.val == "unsent draft"
+    check not chat.inFlight
     chat.disposeRoot()
 
   test "callbacks captured by a completed transport cannot change the newer turn":
@@ -229,7 +243,7 @@ suite "the agent-turn callbacks through fromCallbacks":
     check chat.inputText.val == ""
     chat.disposeRoot()
 
-  test "a disposed chat hears nothing more, and the client's set is restored":
+  test "a disposed chat hears nothing more, through its transport or the client's set":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
@@ -238,9 +252,11 @@ suite "the agent-turn callbacks through fromCallbacks":
     chat.send("one")
     check client.callbacks.onUpdate != nil
     chat.disposeRoot()
-    check client.callbacks.onUpdate == nil
+    check client.callbacks.onUpdate != nil   # the turn's set stays, silent
     let messages = chat.messages.value
     discard scheduleAt(5, proc() = client.transports[0].fireAll("late"))
+    discard scheduleAt(5, proc() =
+      if client.callbacks.onUpdate != nil: client.callbacks.fireAll("late"))
     ctx.step(5)
     check chat.messages.value == messages
     check chat.connectionState.value == "streaming"

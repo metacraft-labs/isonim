@@ -49,6 +49,12 @@
 ## `FakeAsyncContext` drives it in tests on every backend. Nothing in the
 ## reactive core or the renderers imports this module, so a page that does
 ## not use it carries none of its code. Not yet a stable API.
+##
+## *Unproven.* No application uses it yet, so its shape may still change.
+## It fits services whose calls return futures. Over a service that answers
+## through callbacks, each answer reaches the stream one future step after
+## the callback delivered it, which can be later than a screen that draws
+## from the callback expects.
 
 import nim_everywhere/async_compat
 
@@ -179,7 +185,8 @@ proc fanOut*[I, T](items: openArray[I];
   ## it; without it those calls run to their end, ignored.
   ##
   ## Known limits: chunks are in settle order, not item order; there is no
-  ## retry; a call is stopped only through `cancel`.
+  ## retry; a call is stopped only through `cancel`. Unproven: no
+  ## application uses it yet (see the module documentation).
   let data = @items
   result = newServiceStream[FanOutChunk[T]](
     proc(e: StreamEmitter[FanOutChunk[T]]) =

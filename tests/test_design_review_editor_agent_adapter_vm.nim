@@ -329,6 +329,47 @@ suite "EAC-M6 exact admission and complete project context":
       check not editor.chat.promptAdmitted
       dispose()
 
+  test "events after a turn has ended change nothing until the next prompt":
+    # A transport can still deliver for a turn after its terminal event: a
+    # second end, an error, an update or an interruption of the same turn.
+    # The turn is over; only the next prompt's events may change the chat.
+    # The client's events name no turn, so they reach the callbacks the
+    # client holds now, which are still the ended turn's.
+    createRoot do (dispose: proc()):
+      let editor = createEditorVM()
+      let client = fakeClient()
+      client.activeSessionId = "persistent-session"
+      editor.chat.configureAgentAdaptersWithClient(client, absAgentHarbor)
+      editor.chat.inputText.val = "first"
+      check editor.sendAgentPrompt()
+      client.onAdmitted()
+      emitSessionUpdate(client, "first reply", "persistent-session")
+      emitEnd(client, "end_turn")
+      check not editor.chat.promptInFlight
+      check editor.chat.connectionState.val == $acsCompleted
+      editor.chat.inputText.val = "unsent draft"
+      let before = editor.chat.messages.val
+      emitSessionUpdate(client, "late text", "persistent-session")
+      # The client calls its admission callback only when one is set.
+      if client.onAdmitted != nil: client.onAdmitted()
+      emitEnd(client, "error")
+      emitError(client, "late HTTP failure")
+      client.onInterrupted("late EOF")
+      check not editor.chat.promptInFlight
+      check editor.chat.inputText.val == "unsent draft"
+      check editor.chat.messages.val == before
+      check editor.chat.connectionState.val == $acsCompleted
+      check editor.chat.sessionStatus.val == asReady
+      check editor.chat.stopReason.val == "end_turn"
+      # The next prompt's own events still apply.
+      check editor.sendAgentPrompt()
+      emitSessionUpdate(client, "second reply", "persistent-session")
+      emitEnd(client, "end_turn")
+      check not editor.chat.promptInFlight
+      check editor.chat.connectionState.val == $acsCompleted
+      check editor.chat.messages.val.anyIt(it.kind == cmkAgent and "second reply" in it.text)
+      dispose()
+
   test "actual HTML class tokens exclude inactive markup and decode attributes before relevance":
     let html = """<!doctype html><!-- <i class='flex'> -->
       <script>const fake="<i class='flex'>";</script>
