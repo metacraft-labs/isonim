@@ -279,6 +279,12 @@ test-c: build-tailwind
     nim c -r tests/test_actions.nim
     nim c -r --mm:arc --out:build/tests/test_actions_arc tests/test_actions.nim
     nim c -r --mm:refc --out:build/tests/test_actions_refc tests/test_actions.nim
+    # Optimistic overlays: a guess shown in the frame of the ask, reverted
+    # in the frame that reports a failure, kept until the base confirms it
+    # or its timeout; stacking, question binding, policies, streams, owner.
+    nim c -r tests/test_action.nim
+    nim c -r --mm:arc --out:build/tests/test_action_arc tests/test_action.nim
+    nim c -r --mm:refc --out:build/tests/test_action_refc tests/test_action.nim
     # One answer built from many service calls: each outcome a chunk in
     # settle order with its item's index, failures as chunks, one finish,
     # cancel, empty input, and the concurrency limit.
@@ -482,6 +488,8 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_editor_layer_tree_payload.js
     nim js -d:nodejs --out:build/test_actions.js tests/test_actions.nim
     python3 tools/run_nim_js_test.py build/test_actions.js
+    nim js -d:nodejs --out:build/test_action.js tests/test_action.nim
+    python3 tools/run_nim_js_test.py build/test_action.js
     nim js -d:nodejs --out:build/test_fan_out.js tests/test_fan_out.nim
     python3 tools/run_nim_js_test.py build/test_fan_out.js
     # The loading boundary (see test-c), and its conformance suite over

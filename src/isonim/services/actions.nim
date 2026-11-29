@@ -90,8 +90,11 @@
 ##   and a later ask settles `interrupted`. A call to an action that has
 ##   ended settles `interrupted` at once.
 ## - *Not an optimistic update.* An action writes nothing to the
-##   ViewModel's values; showing a guess before the answer and reverting it
-##   on failure is left to the caller.
+##   ViewModel's values. To show a guess of a run's result before its
+##   answer, taken back if the run fails, make the action with the `guess`
+##   overload of `createAction` in `isonim/services/optimistic`. That
+##   overload is a separate instantiation of this module's machinery: an
+##   action made here carries none of its code.
 ##
 ## Asking a run from a reactive computation (an effect) is untracked: what
 ## `run` reads, and what the hook of a refused ask reads, does not become a
@@ -167,6 +170,7 @@ type
     arg: A
     askers: seq[Deferred[Outcome[R]]]
 
+
 proc isBusy(lane: Lane): bool =
   lane.running != nil or lane.waiting.len > 0
 
@@ -225,7 +229,36 @@ proc runHook[A, R](action: Action[A, R]; arg: A; outcome: Outcome[R]) =
     if action.source != nil: handleError(action.source, e)
     else: raise e
 
-proc finish[A, R](r: Run[A, R]; outcome: Outcome[R]) =
+type
+  GuessRun*[A] = object
+    ## The guess one run shows, as the action drives it. Made by the
+    ## `guessing` option of `isonim/services/optimistic`, not by hand.
+    settle*: proc(kind: OutcomeKind)
+      ## The run settled this way (`interrupted`: it was dropped before it
+      ## started). Called inside the batch that runs the settle hook, before
+      ## the hook.
+    reedit*: proc(arg: A)
+      ## A coalesced ask replaced the waiting run's argument with `arg`.
+      ## Must not read tracked state (it may be called from an effect).
+
+  Optimistic*[A] = object
+    ## How each run of an optimistic action shows a guess of its result
+    ## (the `guess` overload of `createAction` in
+    ## `isonim/services/optimistic`). Made by `guessing` there.
+    begin*: proc(arg: A): GuessRun[A]
+      ## A new run with `arg` was asked: show its guess. Called inside the
+      ## batch of the ask; must not read tracked state (it may be called
+      ## from an effect).
+
+  GuessedAction[A, R] = ref object of Action[A, R]
+    ## An action whose runs show guesses. Only the guessed instantiation of
+    ## the procedures below (`guessed = true`) makes or reads one.
+    guess: Optimistic[A]
+
+  GuessedRun[A, R] = ref object of Run[A, R]
+    guessRun: GuessRun[A]
+
+proc finish[A, R; guessed: static bool](r: Run[A, R]; outcome: Outcome[R]) =
   ## `r` has settled with `outcome`: update the state and run the hook in
   ## one batch, start the next waiting run, then tell every asker.
   if r.settled: return
@@ -239,6 +272,12 @@ proc finish[A, R](r: Run[A, R]; outcome: Outcome[R]) =
     batch proc() =
       action.updateInFlight()
       try:
+        when guessed:
+          # The run's guess first, in the batch of the hook, so a failed
+          # run's guess is gone in the frame the hook reports the error in.
+          # Settled even after the action ended: the guess belongs to its
+          # overlay.
+          GuessedRun[A, R](r).guessRun.settle(outcome.kind)
         if live: action.runHook(r.arg, outcome)
       finally:
         # The lane moves on even when the hook raised.
@@ -246,7 +285,7 @@ proc finish[A, R](r: Run[A, R]; outcome: Outcome[R]) =
   finally:
     for d in r.askers: d.resolve(outcome)
 
-proc startRun[A, R](base: RunBase) {.nimcall.} =
+proc startRun[A, R; guessed: static bool](base: RunBase) {.nimcall.} =
   ## Call the action's `run` for `base`, which the lane has just made its
   ## running run.
   let r = Run[A, R](base)
@@ -255,19 +294,22 @@ proc startRun[A, R](base: RunBase) {.nimcall.} =
   try:
     runWithOwner(action.owner, proc() = future = action.run(r.arg))
   except CatchableError as e:
-    r.finish(Outcome[R](kind: OutcomeKind.failed, error: e.msg))
+    finish[A, R, guessed](r, Outcome[R](kind: OutcomeKind.failed,
+                                        error: e.msg))
     return
   if future.isNil:
-    r.finish(Outcome[R](kind: OutcomeKind.failed,
+    finish[A, R, guessed](r, Outcome[R](kind: OutcomeKind.failed,
                         error: "the action returned no future"))
     return
   future.onComplete(
     proc(value: R) =
-      r.finish(Outcome[R](kind: OutcomeKind.answered, value: value)),
+      finish[A, R, guessed](r, Outcome[R](kind: OutcomeKind.answered,
+                                          value: value)),
     proc(message: string) =
-      r.finish(Outcome[R](kind: OutcomeKind.failed, error: message)))
+      finish[A, R, guessed](r, Outcome[R](kind: OutcomeKind.failed,
+                                          error: message)))
 
-proc dropRun[A, R](base: RunBase) {.nimcall.} =
+proc dropRun[A, R; guessed: static bool](base: RunBase) {.nimcall.} =
   ## A waiting run that will never start: its askers receive `interrupted`.
   let r = Run[A, R](base)
   if r.settled: return
@@ -276,6 +318,9 @@ proc dropRun[A, R](base: RunBase) {.nimcall.} =
   dec action.count
   action.updateInFlight()
   for d in r.askers: d.resolve(Outcome[R](kind: OutcomeKind.interrupted))
+  when guessed:
+    # It never started: its guess is reverted.
+    GuessedRun[A, R](r).guessRun.settle(OutcomeKind.interrupted)
 
 proc endAction[A, R](action: Action[A, R]) =
   ## The action's owner ended (or `dispose`): drop its waiting runs and
@@ -291,6 +336,22 @@ proc endAction[A, R](action: Action[A, R]) =
   lane.waiting = kept
   for r in dropped: r.dropFn(r)
   lane.updateBusy()
+
+
+template startAction(action: untyped): untyped =
+  ## The part of making an action shared by both kinds: its state, its root
+  ## under the current owner, its own computation and its end.
+  action.inFlightSignal = createSignal(false)
+  createRoot proc(dispose {.inject.}: proc()) =
+    action.disposeRoot = dispose
+    action.owner = getOwner()
+    # A computation of its own, so that a hook's error has a place in the
+    # graph from which the handlers above the action are found. It reads
+    # nothing and runs once.
+    createComputed proc() =
+      if action.source == nil: action.source = ComputationBase(getOwner())
+    onCleanup proc() = action.endAction()
+  action
 
 proc createAction*[A, R](run: proc(arg: A): PlatformFuture[R];
                          lane: Lane = nil;
@@ -311,17 +372,59 @@ proc createAction*[A, R](run: proc(arg: A): PlatformFuture[R];
   ## `Defect` propagates.
   let action = Action[A, R](lane: (if lane == nil: newLane() else: lane),
                             whenBusy: whenBusy, run: run, hook: onSettled)
-  action.inFlightSignal = createSignal(false)
-  createRoot proc(dispose: proc()) =
-    action.disposeRoot = dispose
-    action.owner = getOwner()
-    # A computation of its own, so that a hook's error has a place in the
-    # graph from which the handlers above the action are found. It reads
-    # nothing and runs once.
-    createComputed proc() =
-      if action.source == nil: action.source = ComputationBase(getOwner())
-    onCleanup proc() = action.endAction()
-  action
+  startAction(action)
+
+template ask(action, arg: untyped; guessed: static bool): untyped =
+  ## The body of `call`, for both kinds of action. With `guessed`, `action`
+  ## is a `GuessedAction` and every run it makes a `GuessedRun`. Its
+  ## locals are injected so that they keep their plain names: renamed, they
+  ## would lengthen the JS output of every action.
+  let d {.inject.} = newDeferred[Outcome[R]]("action outcome")
+  result = d.future
+  let lane {.inject.} = action.lane
+  if action.disposed or lane.ended:
+    d.resolve(Outcome[R](kind: OutcomeKind.interrupted))
+    return
+  if lane.isBusy:
+    case action.whenBusy
+    of WhenBusy.refuse:
+      let outcome {.inject.} = Outcome[R](kind: OutcomeKind.refused)
+      try:
+        # Untracked, like the rest of an ask: what the hook reads must not
+        # become a dependency of an effect that asked.
+        batch proc() = untrack(proc() = action.runHook(arg, outcome))
+      finally:
+        d.resolve(outcome)
+      return
+    of WhenBusy.coalesce:
+      for w {.inject.} in lane.waiting:
+        if w.action == ActionBase(action):
+          let r {.inject.} = Run[A, R](w)
+          r.arg = arg
+          r.askers.add d
+          when guessed:
+            # The waiting run's guess takes the new argument in its place.
+            GuessedRun[A, R](r).guessRun.reedit(arg)
+          return
+    of WhenBusy.queue:
+      discard
+  when guessed:
+    let r {.inject.} = GuessedRun[A, R](action: action, arg: arg, askers: @[d],
+                             startFn: startRun[A, R, true],
+                             dropFn: dropRun[A, R, true])
+  else:
+    let r {.inject.} = Run[A, R](action: action, arg: arg, askers: @[d],
+                      startFn: startRun[A, R, false],
+                      dropFn: dropRun[A, R, false])
+  inc action.count
+  lane.waiting.add r
+  batch proc() =
+    action.updateInFlight()
+    when guessed:
+      # The guess shows with `inFlight`, before the run starts, so a run
+      # that fails at once shows no frame of it.
+      r.guessRun = GuessedAction[A, R](action).guess.begin(arg)
+    untrack(proc() = lane.pump())
 
 proc call*[A, R](action: Action[A, R]; arg: A): PlatformFuture[Outcome[R]] =
   ## Ask for a run with `arg`. Returns a future of the outcome of the run
@@ -331,39 +434,7 @@ proc call*[A, R](action: Action[A, R]; arg: A): PlatformFuture[Outcome[R]] =
   ## no handler above the action is raised to the code that settled, see
   ## the module documentation). On an action that has ended, or whose lane
   ## has, the outcome is `interrupted` at once. Not yet a stable API.
-  let d = newDeferred[Outcome[R]]("action outcome")
-  result = d.future
-  let lane = action.lane
-  if action.disposed or lane.ended:
-    d.resolve(Outcome[R](kind: OutcomeKind.interrupted))
-    return
-  if lane.isBusy:
-    case action.whenBusy
-    of WhenBusy.refuse:
-      let outcome = Outcome[R](kind: OutcomeKind.refused)
-      try:
-        # Untracked, like the rest of an ask: what the hook reads must not
-        # become a dependency of an effect that asked.
-        batch proc() = untrack(proc() = action.runHook(arg, outcome))
-      finally:
-        d.resolve(outcome)
-      return
-    of WhenBusy.coalesce:
-      for w in lane.waiting:
-        if w.action == ActionBase(action):
-          let r = Run[A, R](w)
-          r.arg = arg
-          r.askers.add d
-          return
-    of WhenBusy.queue:
-      discard
-  let r = Run[A, R](action: action, arg: arg, askers: @[d],
-                    startFn: startRun[A, R], dropFn: dropRun[A, R])
-  inc action.count
-  lane.waiting.add r
-  batch proc() =
-    action.updateInFlight()
-    untrack(proc() = lane.pump())
+  ask(action, arg, false)
 
 proc inFlight*[A, R](action: Action[A, R]): bool =
   ## A run of `action` is running or waiting (tracked): true from the ask
@@ -390,3 +461,21 @@ proc dispose*[A, R](action: Action[A, R]) =
     # under ARC/ORC).
     action.disposeRoot()
     action.disposeRoot = nil
+
+
+proc createGuessedAction[A, R](run: proc(arg: A): PlatformFuture[R];
+                               lane: Lane; whenBusy: WhenBusy;
+                               onSettled: proc(arg: A; outcome: Outcome[R]);
+                               guess: Optimistic[A]): Action[A, R] =
+  ## An action whose runs show the guesses `guess` begins (see
+  ## `isonim/services/optimistic`, which is the only caller). It must be
+  ## asked with `callGuessed`, never with `call`.
+  let action = GuessedAction[A, R](
+    lane: (if lane == nil: newLane() else: lane), whenBusy: whenBusy,
+    run: run, hook: onSettled, guess: guess)
+  Action[A, R](startAction(action))
+
+proc callGuessed[A, R](action: Action[A, R]; arg: A):
+    PlatformFuture[Outcome[R]] =
+  ## `call` for an action made by `createGuessedAction`.
+  ask(action, arg, true)
