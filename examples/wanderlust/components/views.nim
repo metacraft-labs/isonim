@@ -109,15 +109,8 @@ proc renderTripCard*[R, E](r: R; trip: Trip): E =
     of tsCompleted: colorSuccess
     of tsCancelled: colorNeutral400
 
-  let statusLabel = case trip.status
-    of tsPlanning: "Planning"
-    of tsUpcoming: "Upcoming"
-    of tsActive: "In Progress"
-    of tsCompleted: "Completed"
-    of tsCancelled: "Cancelled"
-
-  let budgetPct = if trip.totalBudget > 0:
-    (trip.spentBudget * 100) div trip.totalBudget else: 0
+  let statusLabel = trip.status.statusLabelOf
+  let budgetPct = trip.budgetPercentOf
 
   ui(r):
     tdiv(width = "320px", border_radius = radiusLg & "px",

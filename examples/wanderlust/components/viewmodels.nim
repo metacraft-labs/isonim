@@ -128,6 +128,28 @@ type
     pastTrips*: Signal[seq[Trip]]
 
 # ===========================================================================
+# Derivations
+# ===========================================================================
+
+# The trip card's derived values, shared by `TripCardVM`'s memos and the
+# views that render a trip from plain data (`renderTripCard`), so the label
+# and the percentage are written once.
+
+func statusLabelOf*(status: TripStatus): string =
+  ## The label of a trip's status badge.
+  case status
+  of tsPlanning: "Planning"
+  of tsUpcoming: "Upcoming"
+  of tsActive: "In Progress"
+  of tsCompleted: "Completed"
+  of tsCancelled: "Cancelled"
+
+func budgetPercentOf*(trip: Trip): int =
+  ## The share of the budget spent, in whole percent (0 without a budget).
+  if trip.totalBudget > 0: (trip.spentBudget * 100) div trip.totalBudget
+  else: 0
+
+# ===========================================================================
 # Factory functions
 # ===========================================================================
 
@@ -158,15 +180,9 @@ proc createTripCardVM*(trip: Trip): TripCardVM =
       of tsCompleted: "Completed"
       of tsCancelled: "Cancelled")
     let budgetPercent = createMemo[int](proc(): int =
-      let t = tripSig.val
-      if t.totalBudget > 0: (t.spentBudget * 100) div t.totalBudget else: 0)
+      tripSig.val.budgetPercentOf)
     let statusLabel = createMemo[string](proc(): string =
-      case tripSig.val.status
-      of tsPlanning: "Planning"
-      of tsUpcoming: "Upcoming"
-      of tsActive: "In Progress"
-      of tsCompleted: "Completed"
-      of tsCancelled: "Cancelled")
+      tripSig.val.status.statusLabelOf)
     TripCardVM(trip: tripSig, daysUntil: daysUntil,
                 budgetPercent: budgetPercent, statusLabel: statusLabel)
 
