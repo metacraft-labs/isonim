@@ -17,10 +17,15 @@
 ##    `product = true`); this is the wiring an async value replaces:
 ##    - a generation counter, an identifier named `gen`, `generation` or
 ##      `epoch`, or ending in `Generation`, `Gen` or `Epoch`, that is
-##      incremented (`inc x.gen`, `x.gen += 1`, `gen = gen + 1`, `.val`
-##      forms included; rule `generation-counter`);
+##      incremented (`inc x.gen`, `x.gen.inc`, `x.gen += 1`,
+##      `gen = gen + 1`, `.val` forms included; rule `generation-counter`),
+##      in any statement of a line: after a `;`, and in a one-line body
+##      after a routine head (`proc bump() = inc gen`) or a block colon
+##      (`if stale: inc gen`);
 ##    - a stale guard, an `==` or `!=` comparison against such a counter
-##      (rule `generation-guard`);
+##      (rule `generation-guard`), in the file that increments it, or, for
+##      a counter that is an object field (`inc vm.loadGen`), in any
+##      product file of the site that reads that field (`t == vm.loadGen`);
 ##    - a hand-written loading flag, a `createSignal` whose name contains
 ##      one of `flagWords`, or one holding an `AsyncState` (rule
 ##      `loading-flag`);
@@ -146,32 +151,82 @@ proc counterOf(lhs: seq[string]): string =
   ## one before a trailing `.val` (a signal's value).
   if lhs[^1] == "val" and lhs.len > 1: lhs[^2] else: lhs[^1]
 
+proc isGenPath(path: seq[string]): string =
+  ## The counter `path` (an incremented expression's identifiers) names
+  ## when it is one, else "".
+  if path.len == 0: return ""
+  let name = counterOf(path)
+  if isGenName(name): name else: ""
+
+proc opensStatement(s: string; at: int): bool =
+  ## True when a statement can start at `at` in `s`, a single statement
+  ## (no `;`): at its start, or after the `=` that opens a routine's or a
+  ## lambda's one-line body, the `:` that opens a block's one-line body, or
+  ## an opening parenthesis (`(a; b)` statement lists).
+  var i = at - 1
+  while i >= 0 and s[i] in {' ', '\t'}: dec i
+  if i < 0: return true
+  case s[i]
+  of ':', '(': true
+  of '=':
+    # A lone `=`, not the end of `==`, `!=`, `<=`, `+=` or another operator.
+    i == 0 or s[i - 1] notin {'=', '!', '<', '>', '+', '-', '*', '/', '%',
+                              '&', '|', '^', '~', '@', '$', '.', ':'}
+  else: false
+
+proc incCounter(s: string): string =
+  ## The counter an `inc` call in `s` (one statement) increments, or "":
+  ## `inc x.gen`, `inc(x.gen)`, `inc x.gen, 2` where a statement can start
+  ## (see `opensStatement`), and the method-call form `x.gen.inc`,
+  ## `x.gen.inc()`, `x.gen.inc 2` anywhere. `.val` is skipped in both.
+  var at = s.find("inc")
+  while at >= 0:
+    let after = at + 3
+    let boundaryAfter = after >= s.len or s[after] notin IdentChars
+    let boundaryBefore = at == 0 or s[at - 1] notin IdentChars
+    if boundaryAfter and boundaryBefore:
+      if at > 0 and s[at - 1] == '.':
+        # `x.gen.inc`: the dotted path before the dot.
+        var b = at - 1
+        while b > 0 and s[b - 1] in IdentChars + {'.'}: dec b
+        let name = isGenPath(identifiers(s[b ..< at - 1]))
+        if name.len > 0: return name
+      elif after < s.len and s[after] in {' ', '\t', '('} and
+           opensStatement(s, at):
+        # `inc x.gen` / `inc(x.gen, 2)`: the dotted path that follows.
+        var b = after
+        while b < s.len and s[b] in {' ', '\t', '('}: inc b
+        var e = b
+        while e < s.len and s[e] in IdentChars + {'.'}: inc e
+        let name = isGenPath(identifiers(s[b ..< e]))
+        if name.len > 0: return name
+    at = s.find("inc", at + 3)
+  ""
+
 proc incrementedCounter(code: string): string =
-  ## The counter `code` increments (`inc x.gen`, `x.gen += 1`,
-  ## `gen = gen + 1`, `.val` forms included), or "".
-  let s = code.strip
-  if s.startsWith("inc ") or s.startsWith("inc(") or s.startsWith("inc\t"):
-    # The last identifier of the incremented path, before `.val`.
-    let path = s[3 .. ^1].strip(chars = {' ', '\t', '('})
-    var name = ""
-    for id in identifiers(path):
-      if id == "val": break
-      name = id
-    if name.len > 0 and isGenName(name): return name
-  if "+=" in s:
-    let lhs = identifiers(s.split("+=")[0])
-    let rhs = s.split("+=")[1].strip
-    if lhs.len > 0 and rhs.startsWith("1"):
-      let name = counterOf(lhs)
-      if isGenName(name): return name
-  let eq = s.find(" = ")
-  if eq > 0:
-    let lhs = identifiers(s[0 ..< eq])
-    let rhs = s[eq + 3 .. ^1].replace(" ", "")
-    if lhs.len > 0:
-      let name = counterOf(lhs)
-      if isGenName(name) and rhs.endsWith("+1") and name in identifiers(rhs):
+  ## The counter `code` increments (`inc x.gen`, `x.gen.inc`, `x.gen += 1`,
+  ## `gen = gen + 1`, `.val` forms included), or "". Every statement of the
+  ## line is read: those after a `;`, and a one-line body after a routine
+  ## head (`proc bump() = inc gen`) or a block colon (`if stale: inc gen`).
+  for part in code.split(';'):
+    let s = part.strip
+    let inced = incCounter(s)
+    if inced.len > 0: return inced
+    var at = s.find("+=")
+    while at >= 0:
+      if s[at + 2 .. ^1].strip.startsWith("1"):
+        let name = isGenPath(identifiers(s[0 ..< at]))
+        if name.len > 0: return name
+      at = s.find("+=", at + 2)
+    # `gen = gen + 1`: tried at every ` = `, since a routine head or a
+    # lambda (`proc bump() = gen = gen + 1`) puts other ` = ` before it.
+    var eq = s.find(" = ")
+    while eq > 0:
+      let name = isGenPath(identifiers(s[0 ..< eq]))
+      let rhs = s[eq + 3 .. ^1].replace(" ", "")
+      if name.len > 0 and rhs.endsWith("+1") and name in identifiers(rhs):
         return name
+      eq = s.find(" = ", eq + 3)
   ""
 
 proc comparesAgainst(code: string; counters: HashSet[string]): bool =
@@ -216,16 +271,70 @@ proc phaseEnumName(code: string): string =
     if name.endsWith(suffix): return name
   ""
 
-proc scanSource*(file, text: string; product: bool): seq[LegacyApiFinding] =
-  ## Every finding in `text`, the contents of `file` (used only to label the
-  ## findings). Rule family 1 always, family 2 when `product`. Findings are
-  ## in line order.
+proc fieldPathCounter(ids: seq[string]): string =
+  ## The counter an operand's identifiers name when it is read as an object
+  ## field (`vm.loadGen`, `vm.loadGen.val`), else "".
+  let at = if ids.len > 1 and ids[^1] == "val": ids.len - 2 else: ids.len - 1
+  if at >= 1 and isGenName(ids[at]): ids[at] else: ""
+
+proc isFieldUse(code, name: string): bool =
+  ## True when `code` reads `name` as an object field (`.name`).
+  var at = code.find(name)
+  while at >= 0:
+    let e = at + name.len
+    if at > 0 and code[at - 1] == '.' and (e >= code.len or code[e] notin IdentChars):
+      return true
+    at = code.find(name, e)
+  false
+
+proc comparesAgainstField(code: string; fields: HashSet[string]): bool =
+  ## True when `code` compares (== or !=) an operand that reads one of
+  ## `fields` as an object field (`t == vm.loadGen`), other than against
+  ## `nil`.
+  for op in ["==", "!="]:
+    var at = code.find(op)
+    while at >= 0:
+      # The operand before the operator, a dotted path (`x.gen`, `x.gen[]`).
+      var i = at - 1
+      while i >= 0 and code[i] in {' ', '\t'}: dec i
+      if i >= 1 and code[i] == ']' and code[i - 1] == '[': i -= 2
+      let e = i + 1
+      while i >= 0 and code[i] in IdentChars + {'.'}: dec i
+      let left = identifiers(code[i + 1 ..< e])
+      # The operand after it.
+      var b = at + 2
+      while b < code.len and code[b] in {' ', '\t'}: inc b
+      var j = b
+      while j < code.len and code[j] in IdentChars + {'.'}: inc j
+      let right = identifiers(code[b ..< j])
+      # A `nil` check reads a reference field that only shares the name.
+      if left != @["nil"] and right != @["nil"]:
+        for side in [left, right]:
+          let name = fieldPathCounter(side)
+          if name.len > 0 and name in fields: return true
+      at = code.find(op, at + 2)
+  false
+
+proc countersOf(text: string): HashSet[string] =
+  ## Every counter `text` increments.
+  for l in text.splitLines:
+    let c = incrementedCounter(stripComment(l, keepStrings = false))
+    if c.len > 0: result.incl c
+
+proc fieldCountersOf(text: string): HashSet[string] =
+  ## The counters `text` increments as object fields (`inc vm.loadGen`).
+  for l in text.splitLines:
+    let bare = stripComment(l, keepStrings = false)
+    let c = incrementedCounter(bare)
+    if c.len > 0 and isFieldUse(bare, c): result.incl c
+
+proc scanText(file, text: string; product: bool;
+              fields: HashSet[string]): seq[LegacyApiFinding] =
+  ## `scanSource`, with a stale guard also reported where it reads one of
+  ## `fields` (counter fields incremented in other files of the site).
   let lines = text.splitLines
   var counters = initHashSet[string]()
-  if product:
-    for l in lines:
-      let c = incrementedCounter(stripComment(l, keepStrings = false))
-      if c.len > 0: counters.incl c
+  if product: counters = countersOf(text)
   var phaseOpen = ""
   var phaseIndent = 0
   for i, l in lines:
@@ -245,7 +354,8 @@ proc scanSource*(file, text: string; product: bool): seq[LegacyApiFinding] =
     let bare = stripComment(l, keepStrings = false)
     if incrementedCounter(bare).len > 0:
       result.add LegacyApiFinding(file: file, line: n, rule: "generation-counter", text: l)
-    elif counters.len > 0 and comparesAgainst(bare, counters):
+    elif (counters.len > 0 and comparesAgainst(bare, counters)) or
+         (fields.len > 0 and comparesAgainstField(bare, fields)):
       result.add LegacyApiFinding(file: file, line: n, rule: "generation-guard", text: l)
     if isLoadingFlag(bare):
       result.add LegacyApiFinding(file: file, line: n, rule: "loading-flag", text: l)
@@ -271,6 +381,13 @@ proc scanSource*(file, text: string; product: bool): seq[LegacyApiFinding] =
           phaseOpen = ""
           break
 
+proc scanSource*(file, text: string; product: bool): seq[LegacyApiFinding] =
+  ## Every finding in `text`, the contents of `file` (used only to label the
+  ## findings). Rule family 1 always, family 2 when `product`. Findings are
+  ## in line order. A stale guard is reported against the counters `text`
+  ## itself increments; `scanSite` adds those of the other product files.
+  scanText(file, text, product, initHashSet[string]())
+
 proc isSkipped(path: string; skipFiles: openArray[string]): bool =
   for s in skipFiles:
     if fileExists(s) and sameFile(path, s): return true
@@ -289,6 +406,12 @@ proc scanSite*(siteRoot: string; roots: openArray[ScanRoot];
   ## `minFiles`, or holds fewer files than that; each of `required` (paths
   ## relative to `siteRoot`, `/`-separated, for example `src/main.nim`) that
   ## was not read; and a scan that read no file at all.
+  ##
+  ## A counter field incremented in one product file (`inc vm.loadGen`) is
+  ## a counter in all of them: a guard that reads it as a field
+  ## (`t == vm.loadGen`) is reported in any product file. A plain variable
+  ## of the same name in another file is not: only fields cross files.
+  var read: seq[tuple[rel, text: string; product: bool]]
   for root in roots:
     let dir = siteRoot / root.dir
     if not dirExists(dir):
@@ -306,11 +429,16 @@ proc scanSite*(siteRoot: string; roots: openArray[ScanRoot];
       if skip or isSkipped(dir / path, skipFiles): continue
       let rel = root.dir.replace('\\', '/') & "/" & parts.join("/")
       result.files.add rel
-      result.findings.add scanSource(rel, readFile(dir / path), root.product)
+      read.add (rel, readFile(dir / path), root.product)
       inc count
     if count < root.minFiles:
       result.coverageGaps.add root.dir & ": read " & $count &
         " files, at least " & $root.minFiles & " required"
+  var counters = initHashSet[string]()
+  for f in read:
+    if f.product: counters.incl fieldCountersOf(f.text)
+  for f in read:
+    result.findings.add scanText(f.rel, f.text, f.product, counters)
   for r in required:
     if r notin result.files:
       result.coverageGaps.add r & ": required file not read"

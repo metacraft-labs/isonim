@@ -62,6 +62,63 @@ suite "legacy_api_gate -- rule 2, hand-written async wiring":
     check rules("vm.fetchGen.val += 1") == @["generation-counter"]
     check rules("generation = generation + 1") == @["generation-counter"]
 
+  test "a counter incremented in a one-line body, and its guard":
+    let src = "var gripLoadGen = 0\n" &
+      "proc bumpGen() = inc gripLoadGen\n" &
+      "proc fresh(t: int): bool = t == gripLoadGen\n"
+    let found = scanSource("x.nim", src, true)
+    check found.len == 2
+    if found.len == 2:
+      check found[0].rule == "generation-counter"
+      check found[0].line == 2
+      check found[1].rule == "generation-guard"
+      check found[1].line == 3
+
+  test "every increment form after a routine head on the same line":
+    for head in ["proc bump() = ", "proc bump*(d: var D) {.inline.} = ",
+                 "func bump(d: var D) = ", "template bump() = ",
+                 "iterator ticks(d: var D): int = ", "method bump(d: D) = ",
+                 "d.onReload = proc () = "]:
+      for body in ["inc d.gen", "inc(d.gen)", "inc d.gen, 1", "d.gen.inc",
+                   "d.gen.inc()", "d.gen += 1", "d.gen = d.gen + 1",
+                   "inc d.loadGen.val", "d.loadGen.val.inc"]:
+        checkpoint head & body
+        check rules(head & body) == @["generation-counter"]
+
+  test "every increment form after a semicolon or a block colon":
+    for before in ["refresh(); ", "x = 2; ", "if stale: ", "else: ",
+                   "of akReload: ", "while true: ", "defer: ", "try: ",
+                   "(discard 1; ", "a += 2; "]:
+      for body in ["inc searchEpoch", "inc(searchEpoch)", "searchEpoch.inc",
+                   "searchEpoch += 1", "searchEpoch = searchEpoch + 1"]:
+        checkpoint before & body
+        check rules(before & body) == @["generation-counter"]
+    check rules("yield vm.pollGen; inc vm.pollGen") == @["generation-counter"]
+    check rules("inc gen, step") == @["generation-counter"]
+
+  test "an increment form inside a template or an iterator body":
+    let src = "template bump(vm: untyped) =\n  vm.gen.inc\n" &
+      "iterator polls(vm: var Vm): int =\n" &
+      "  while true: (yield vm.gen; inc vm.gen)\n" &
+      "proc fresh(vm: Vm; t: int): bool = t == vm.gen\n"
+    check rules(src) == @["generation-counter", "generation-counter",
+                          "generation-guard"]
+
+  test "an inc that is not an increment of a counter stays quiet":
+    check rules("proc inc(x: var Gen) = discard").len == 0
+    check rules("proc inc(gen: var int; by = 1) = gen = gen + by").len == 0
+    check rules("template inc(epoch: untyped) = discard").len == 0
+    check rules("proc incGen() = discard").len == 0
+    check rules("let step = inc\napply(gens, inc)").len == 0
+    check rules("proc bump() = inc count; count.inc").len == 0
+    check rules("let nextGen = gen + 1").len == 0
+    check rules("proc next(): int = gen + 1").len == 0
+    check rules("vm.incGen(); gen.increase(); gen.inc2()").len == 0
+    check rules("echo \"x; inc gen\"").len == 0
+    check rules("refresh() # ; inc gen").len == 0
+    check rules("if a == b: discard").len == 0
+    check rules("proc bump() = d.gen.inc", product = false).len == 0
+
   test "a guard with != and a guard before the increment":
     check rules("if token != gen: return\ninc gen") ==
       @["generation-guard", "generation-counter"]
@@ -148,6 +205,28 @@ suite "legacy_api_gate -- scanning a site":
                         skipFiles = [site / "tests" / "t.nim"])
     check scan.files == @["tests/config.nims"]
     check scan.findings.len == 0
+
+  test "a counter field incremented in one file guards in another":
+    createDir(site / "src" / "vm")
+    writeFile(site / "src" / "vm" / "model.nim",
+      "type Vm* = object\n  loadGen*: int\n" &
+      "proc reload*(vm: var Vm) = inc vm.loadGen\n")
+    writeFile(site / "src" / "vm" / "view.nim",
+      "proc fresh*(vm: Vm; t: int): bool =\n  t == vm.loadGen\n")
+    writeFile(site / "tests" / "t2.nim", "check t == vm.loadGen\n")
+    # A plain variable of the same name in another file is not that field.
+    writeFile(site / "src" / "vm" / "other.nim",
+      "proc first(loadGen: int): bool = loadGen == 0\n")
+    # Nor is a `nil` check of a reference field that shares the name.
+    writeFile(site / "src" / "vm" / "widget.nim",
+      "if field.loadGen != nil: field.loadGen.reset()\n")
+    let scan = scanSite(site, [ScanRoot(dir: "src", product: true),
+                               ScanRoot(dir: "tests", product: false)])
+    var got: seq[string]
+    for f in scan.findings: got.add $f
+    check "src/vm/model.nim:3: generation-counter: proc reload*(vm: var Vm) = inc vm.loadGen" in got
+    check "src/vm/view.nim:2: generation-guard: t == vm.loadGen" in got
+    check got.len == 4
 
   test "vacuity: too few files, a missing root, a required file not read":
     let scan = scanSite(site,
