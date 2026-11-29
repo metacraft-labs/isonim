@@ -20,6 +20,7 @@ import isonim/core/[owner, signals, computation]
 import isonim/testing/mock_dom
 import isonim/viewmodel
 
+import examples/wanderlust/foundations/tokens
 import examples/wanderlust/components/viewmodels
 import examples/wanderlust/components/views
 import examples/wanderlust/components/flow_previews
@@ -45,6 +46,13 @@ proc findByStyle(node: MockNode; prop, value: string): MockNode =
   for child in node.children:
     let found = findByStyle(child, prop, value)
     if found != nil: return found
+
+proc countByStyle(node: MockNode; prop, value: string): int =
+  ## How many nodes, this one and its descendants, have style `prop` `value`.
+  if node.kind == mnkElement and node.styles.getOrDefault(prop) == value:
+    result = 1
+  for child in node.children:
+    result += countByStyle(child, prop, value)
 
 template rendered(body: untyped): MockNode =
   ## Renders `body` (which uses `r`) inside a reactive root, disposed after.
@@ -87,7 +95,8 @@ suite "wanderlust component views render":
       renderActivityItem[MockRenderer, MockNode](r,
         createActivityItemVM(acts[1]))).allText
     check "Sarah Chen" in rendered(
-      renderReviewCard[MockRenderer, MockNode](r, santoriniReviews()[0])).allText
+      renderReviewCard[MockRenderer, MockNode](r,
+        createReviewCardVM(santoriniReviews()[0]))).allText
     check "Where do you want to go?" in rendered(
       renderSearchBar[MockRenderer, MockNode](r, createSearchBarVM())).allText
     let active = rendered(renderSearchBar[MockRenderer, MockNode](r,
@@ -312,6 +321,45 @@ suite "wanderlust views and pages render from their ViewModels":
       dispose())
     check item.isDisposed
     check day.isDisposed
+
+suite "wanderlust review card renders from its ViewModel":
+  test "the review card ViewModel counts the filled stars once":
+    # A rating fills its whole stars, never fewer than none or more than five.
+    check filledStarsOf(5.0) == 5
+    check filledStarsOf(4.9) == 4
+    check filledStarsOf(4.5) == 4
+    check filledStarsOf(0.0) == 0
+    check filledStarsOf(-1.0) == 0
+    check filledStarsOf(7.0) == 5
+    let vm = createReviewCardVM(santoriniReviews()[1])
+    check vm.filledStars.val == 4
+    check vm.starsDisplay.val == "\xE2\x98\x85".repeat(4) & "\xE2\x98\x86"
+    vm.review.val = santoriniReviews()[0]
+    check vm.filledStars.val == 5
+    check vm.starsDisplay.val == "\xE2\x98\x85".repeat(5)
+    vm.dispose()
+
+  test "the review card draws as many filled stars as its ViewModel counts":
+    let fair = Review(authorName: "Lena Berg", rating: 3.2,
+                      text: "Pretty, but busy.", date: "2026-03-02",
+                      helpfulCount: 2)
+    for rev in santoriniReviews() & @[fair]:
+      let vm = createReviewCardVM(rev)
+      let node = rendered(renderReviewCard[MockRenderer, MockNode](r, vm))
+      checkpoint rev.authorName & " rating=" & $rev.rating
+      check node.countByStyle("color", colorAccentDark) == vm.filledStars.val
+      check node.countByStyle("color", colorNeutral300) ==
+        5 - vm.filledStars.val
+      check rev.authorName in node.allText
+      check rev.text in node.allText
+      vm.dispose()
+
+  test "the review card ViewModel is disposed with its owner":
+    var vm: ReviewCardVM
+    createRoot(proc(dispose: proc()) =
+      vm = createReviewCardVM(santoriniReviews()[0])
+      dispose())
+    check vm.isDisposed
 
 const tripPlannerGolden = staticRead(
   "fixtures/wanderlust_trip_planner_document.html")

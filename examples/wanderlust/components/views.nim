@@ -253,8 +253,9 @@ proc renderActivityItem*[R, E](r: R; vm: ActivityItemVM): E =
 # ReviewCard
 # ===========================================================================
 
-proc renderReviewCard*[R, E](r: R; rev: Review): E =
-  let fullStars = int(rev.rating)
+proc renderReviewCard*[R, E](r: R; vm: ReviewCardVM): E =
+  let rev = vm.review.val
+  let fullStars = vm.filledStars.val
   ui(r):
     tdiv(padding = space4 & "px", background_color = colorBgPrimary,
          border_radius = radiusMd & "px",

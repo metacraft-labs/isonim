@@ -231,7 +231,7 @@ proc renderDestinationDetailPage*[R, E](r: R): E =
     tdiv(display = "flex", flex_direction = "column",
          gap = space3 & "px", padding = "0 " & space5 & "px " & space5 & "px")
   for rev in reviews:
-    let card = renderReviewCard[R, E](r, rev)
+    let card = renderReviewCard[R, E](r, createReviewCardVM(rev))
     r.appendChild(reviewList, card)
   r.appendChild(page, reviewList)
 

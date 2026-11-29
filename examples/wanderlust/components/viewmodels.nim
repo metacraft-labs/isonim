@@ -109,7 +109,8 @@ type
   ReviewCardVM* = ref object of ViewModel
     review*: Signal[Review]
     isExpanded*: Signal[bool]
-    starsDisplay*: Memo[string]
+    filledStars*: Memo[int]      ## how many of the five stars are filled
+    starsDisplay*: Memo[string]  ## the stars as text: "★★★★☆"
 
   SearchBarVM* = ref object of ViewModel
     query*: Signal[string]
@@ -168,6 +169,16 @@ func categoryIconOf*(category: string): string =
   of "Rest": "\xF0\x9F\x92\x86"
   of "Transport": "\xF0\x9F\x9A\x97"
   else: "\xF0\x9F\x93\x8D"
+
+func filledStarsOf*(rating: float): int =
+  ## How many of a review's five stars are filled: the rating's whole stars,
+  ## from none to five.
+  clamp(int(rating), 0, 5)
+
+func starsDisplayOf*(filledStars: int): string =
+  ## Five stars as text, the filled ones first: "★★★★☆".
+  for i in 1 .. 5:
+    result.add(if i <= filledStars: "\xE2\x98\x85" else: "\xE2\x98\x86")
 
 func totalCostOf*(activities: openArray[Activity]): int =
   ## What a day's activities cost together, in USD.
@@ -228,6 +239,16 @@ proc createSearchBarVM*(): SearchBarVM =
       suggestions.val.len > 0 and isActive.val)
     SearchBarVM(query: query, isActive: isActive, suggestions: suggestions,
                  hasQuery: hasQuery, hasSuggestions: hasSuggestions)
+
+proc createReviewCardVM*(review: Review): ReviewCardVM =
+  withViewModel proc(dispose: proc()): ReviewCardVM =
+    let reviewSig = createSignal(review)
+    let filledStars = createMemo[int](proc(): int =
+      reviewSig.val.rating.filledStarsOf)
+    let starsDisplay = createMemo[string](proc(): string =
+      filledStars.val.starsDisplayOf)
+    ReviewCardVM(review: reviewSig, isExpanded: createSignal(false),
+                 filledStars: filledStars, starsDisplay: starsDisplay)
 
 proc createActivityItemVM*(activity: Activity): ActivityItemVM =
   withViewModel proc(dispose: proc()): ActivityItemVM =
