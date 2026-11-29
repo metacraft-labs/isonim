@@ -1,8 +1,14 @@
 ## Wanderlust — Page Views
 ##
 ## Full page compositions using components + mock data.
+##
+## A page builds the ViewModels of the components it shows, under the owner
+## it is rendered in (each factory makes its own root, a child of that owner),
+## so they end with the page. The components render from them, and the page
+## reads its own derived figures (a destination's rating, a day's cost) from
+## them too.
 
-import isonim/core/computation
+import isonim/core/[signals, computation]
 import isonim/dsl/ui
 import examples/wanderlust/foundations/tokens
 import examples/wanderlust/components/viewmodels
@@ -51,7 +57,7 @@ proc renderHomePage*[R, E](r: R): E =
   # Search bar
   let searchSection = ui(r):
     tdiv(padding = space6 & "px " & space6 & "px " & space4 & "px")
-  let searchBar = renderSearchBar[R, E](r)
+  let searchBar = renderSearchBar[R, E](r, createSearchBarVM())
   r.appendChild(searchSection, searchBar)
   r.appendChild(page, searchSection)
 
@@ -100,7 +106,7 @@ proc renderHomePage*[R, E](r: R): E =
     tdiv(display = "flex", gap = space4 & "px", padding = "0 " & space6 & "px",
          overflow_x = "auto")
   for i in 0 ..< min(4, dests.len):
-    let card = renderDestinationCard[R, E](r, dests[i])
+    let card = renderDestinationCard[R, E](r, createDestinationCardVM(dests[i]))
     r.appendChild(destGrid, card)
   r.appendChild(page, destGrid)
 
@@ -116,7 +122,7 @@ proc renderHomePage*[R, E](r: R): E =
     tdiv(display = "flex", gap = space4 & "px", padding = "0 " & space6 & "px " & space6 & "px",
          flex_wrap = "wrap")
   for trip in trips:
-    let card = renderTripCard[R, E](r, trip)
+    let card = renderTripCard[R, E](r, createTripCardVM(trip))
     r.appendChild(tripsGrid, card)
   r.appendChild(page, tripsGrid)
 
@@ -128,6 +134,9 @@ proc renderHomePage*[R, E](r: R): E =
 
 proc renderDestinationDetailPage*[R, E](r: R): E =
   let dest = santoriniDest()
+  let destVM = createDestinationCardVM(dest)
+  let ratingLabel = destVM.displayRating.val
+  let priceAmount = destVM.priceAmount.val
   let reviews = santoriniReviews()
   let weather = santoriniWeather()
 
@@ -159,7 +168,7 @@ proc renderDestinationDetailPage*[R, E](r: R): E =
           span(font_size = "12px", color = colorAccent):
             text "\xE2\x98\x85"
           span(font_size = fontSizeSm & "px", color = colorTextInverse):
-            text $dest.rating & " (" & $dest.reviewCount & ")"
+            text ratingLabel
   r.appendChild(page, hero)
 
   # Quick stats
@@ -172,7 +181,7 @@ proc renderDestinationDetailPage*[R, E](r: R): E =
            box_shadow = elevationSm, text_align = "center"):
         span(font_size = fontSizeLg & "px", font_weight = fontWeightBold,
              color = colorPrimary):
-          text "$" & $dest.pricePerNight
+          text priceAmount
         tdiv(font_size = fontSizeXs & "px", color = colorTextTertiary):
           text "per night"
       tdiv(flex = "1", padding = space3 & "px",
@@ -235,6 +244,9 @@ proc renderDestinationDetailPage*[R, E](r: R): E =
 proc renderTripDayPage*[R, E](r: R): E =
   let trip = activeTrip()
   let activities = moroccoDay3Activities()
+  let day = createItineraryDayVM(3, "2026-04-10", activities)
+  let dayCost = "$" & $day.totalCost.val
+  let activityCount = $day.activities.val.len & " activities"
 
   let page = ui(r):
     tdiv(width = "100%", min_height = "100%",
@@ -277,17 +289,17 @@ proc renderTripDayPage*[R, E](r: R): E =
           text "DAY BUDGET"
         tdiv(font_size = fontSizeLg & "px", font_weight = fontWeightBold,
              color = colorTextPrimary):
-          text "$174"
+          text dayCost
       span(font_size = fontSizeXs & "px", color = colorTextTertiary):
-        text "6 activities"
+        text activityCount
   r.appendChild(page, budget)
 
   # Activities
   let actList = ui(r):
     tdiv(display = "flex", flex_direction = "column",
          gap = space2 & "px", padding = "0 " & space5 & "px " & space5 & "px")
-  for act in activities:
-    let item = renderActivityItem[R, E](r, act)
+  for act in day.activities.val:
+    let item = renderActivityItem[R, E](r, createActivityItemVM(act))
     r.appendChild(actList, item)
   r.appendChild(page, actList)
 

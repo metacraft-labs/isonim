@@ -3,7 +3,6 @@
 ## At 400x480px these are legible app screens, not abstract wireframes.
 ## Uses real Wanderlust design tokens and realistic content.
 
-import isonim/core/computation
 import isonim/dsl/ui
 import examples/wanderlust/foundations/tokens
 

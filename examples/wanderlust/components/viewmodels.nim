@@ -84,8 +84,10 @@ type
   DestinationCardVM* = ref object of ViewModel
     destination*: Signal[Destination]
     isHovered*: Signal[bool]
-    displayPrice*: Memo[string]
-    displayRating*: Memo[string]
+    priceAmount*: Memo[string]       ## "$185": the price the card shows
+    reviewCountLabel*: Memo[string]  ## "(2847)": the review count it shows
+    displayPrice*: Memo[string]      ## "$185/night"
+    displayRating*: Memo[string]     ## "4.8 (2847)"
 
   TripCardVM* = ref object of ViewModel
     trip*: Signal[Trip]
@@ -113,7 +115,8 @@ type
     query*: Signal[string]
     isActive*: Signal[bool]
     suggestions*: Signal[seq[string]]
-    hasSuggestions*: Memo[bool]
+    hasQuery*: Memo[bool]        ## something is typed
+    hasSuggestions*: Memo[bool]  ## the dropdown is open: active, with suggestions
 
   FilterChipVM* = ref object of ViewModel
     label*: Signal[string]
@@ -131,9 +134,8 @@ type
 # Derivations
 # ===========================================================================
 
-# The trip card's derived values, shared by `TripCardVM`'s memos and the
-# views that render a trip from plain data (`renderTripCard`), so the label
-# and the percentage are written once.
+# The derived values, each written once. The ViewModels' memos apply them,
+# and code that has plain data and no ViewModel can call them directly.
 
 func statusLabelOf*(status: TripStatus): string =
   ## The label of a trip's status badge.
@@ -149,6 +151,28 @@ func budgetPercentOf*(trip: Trip): int =
   if trip.totalBudget > 0: (trip.spentBudget * 100) div trip.totalBudget
   else: 0
 
+func priceAmountOf*(dest: Destination): string =
+  ## The nightly price, as the card shows it: "$185".
+  "$" & $dest.pricePerNight
+
+func reviewCountLabelOf*(dest: Destination): string =
+  ## The review count, as the card shows it: "(2847)".
+  "(" & $dest.reviewCount & ")"
+
+func categoryIconOf*(category: string): string =
+  ## The icon of an activity's category (a pin for any other category).
+  case category
+  of "Sightseeing": "\xF0\x9F\x8F\x9B"
+  of "Food": "\xF0\x9F\x8D\xBD"
+  of "Rest": "\xF0\x9F\x92\x86"
+  of "Transport": "\xF0\x9F\x9A\x97"
+  else: "\xF0\x9F\x93\x8D"
+
+func totalCostOf*(activities: openArray[Activity]): int =
+  ## What a day's activities cost together, in USD.
+  for activity in activities:
+    result += activity.price
+
 # ===========================================================================
 # Factory functions
 # ===========================================================================
@@ -162,11 +186,17 @@ proc createDestinationCardVM*(dest: Destination): DestinationCardVM =
   withViewModel proc(dispose: proc()): DestinationCardVM =
     let destSig = createSignal(dest)
     let isHovered = createSignal(false)
+    let priceAmount = createMemo[string](proc(): string =
+      destSig.val.priceAmountOf)
+    let reviewCountLabel = createMemo[string](proc(): string =
+      destSig.val.reviewCountLabelOf)
     let displayPrice = createMemo[string](proc(): string =
-      "$" & $destSig.val.pricePerNight & "/night")
+      priceAmount.val & "/night")
     let displayRating = createMemo[string](proc(): string =
-      $destSig.val.rating & " (" & $destSig.val.reviewCount & ")")
+      $destSig.val.rating & " " & reviewCountLabel.val)
     DestinationCardVM(destination: destSig, isHovered: isHovered,
+                       priceAmount: priceAmount,
+                       reviewCountLabel: reviewCountLabel,
                        displayPrice: displayPrice, displayRating: displayRating)
 
 proc createTripCardVM*(trip: Trip): TripCardVM =
@@ -191,7 +221,26 @@ proc createSearchBarVM*(): SearchBarVM =
     let query = createSignal("")
     let isActive = createSignal(false)
     let suggestions = createSignal[seq[string]](@[])
+    let hasQuery = createMemo[bool](proc(): bool =
+      query.val.len > 0)
     let hasSuggestions = createMemo[bool](proc(): bool =
       suggestions.val.len > 0 and isActive.val)
-    SearchBarVM(query: query, isActive: isActive,
-                 suggestions: suggestions, hasSuggestions: hasSuggestions)
+    SearchBarVM(query: query, isActive: isActive, suggestions: suggestions,
+                 hasQuery: hasQuery, hasSuggestions: hasSuggestions)
+
+proc createActivityItemVM*(activity: Activity): ActivityItemVM =
+  withViewModel proc(dispose: proc()): ActivityItemVM =
+    let activitySig = createSignal(activity)
+    let categoryIcon = createMemo[string](proc(): string =
+      activitySig.val.category.categoryIconOf)
+    ActivityItemVM(activity: activitySig, categoryIcon: categoryIcon)
+
+proc createItineraryDayVM*(dayNumber: int; date: string;
+                           activities: seq[Activity]): ItineraryDayVM =
+  withViewModel proc(dispose: proc()): ItineraryDayVM =
+    let activitiesSig = createSignal(activities)
+    let totalCost = createMemo[int](proc(): int =
+      activitiesSig.val.totalCostOf)
+    ItineraryDayVM(dayNumber: createSignal(dayNumber), date: createSignal(date),
+                    activities: activitiesSig, totalCost: totalCost,
+                    isExpanded: createSignal(false))
