@@ -293,6 +293,11 @@ test-c: build-tailwind
     nim c -r --mm:arc --out:build/tests/test_loading_boundary_arc tests/test_loading_boundary.nim
     nim c -r --mm:refc --out:build/tests/test_loading_boundary_refc tests/test_loading_boundary.nim
     nim c -r --out:build/tests/test_loading_boundary_conformance_mock tests/conformance/test_loading_boundary_conformance_mock.nim
+    # The loading boundary rendered on the server (fallback or content, keys
+    # that do not depend on which); its hydration half runs in test-js.
+    nim c -r --out:build/tests/test_loading_boundary_ssr tests/test_loading_boundary_ssr.nim
+    nim c -r --mm:arc --out:build/tests/test_loading_boundary_ssr_arc tests/test_loading_boundary_ssr.nim
+    nim c -r --mm:refc --out:build/tests/test_loading_boundary_ssr_refc tests/test_loading_boundary_ssr.nim
     # The private flush observation leaf, enabled: real graphs, nested
     # flushes and flushes that end in an error (`just test-internal-flush-observation` adds the
     # omission proof and the semantic inverses).
@@ -487,6 +492,10 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_loading_boundary_conformance_mock.js
     nim js -d:nodejs --out:build/test_loading_boundary_conformance_web.js tests/conformance/test_loading_boundary_conformance_web.nim
     python3 tools/run_nim_js_test.py build/test_loading_boundary_conformance_web.js
+    # The loading boundary on the server and in hydration: hydrate adopts
+    # the server's fallback (or content) without a miss.
+    nim js -d:nodejs --out:build/test_loading_boundary_ssr.js tests/test_loading_boundary_ssr.nim
+    python3 tools/run_nim_js_test.py build/test_loading_boundary_ssr.js
     # The timing checks with futures that answer after their latency
     # (asynchronous: promise callbacks run between fake-clock steps).
     nim js -d:nodejs --out:build/test_async_timing_js.js tests/test_async_timing_js.nim
@@ -642,6 +651,7 @@ test-ssr:
     nim c -r tests/test_escape_writers.nim
     nim c -r --out:build/test_ssr_serializer_safety tests/test_ssr_serializer_safety.nim
     nim c -r tests/test_streaming.nim
+    nim c -r --out:build/tests/test_loading_boundary_ssr tests/test_loading_boundary_ssr.nim
     nim c -r tests/test_dsl_ssr.nim
     nim c -r tests/test_round_trip.nim
 

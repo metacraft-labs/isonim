@@ -44,6 +44,16 @@
 ## clock, which behave the same on the C and JS backends. A failure is
 ## reported through `std/unittest`, as any other test of the repository.
 ##
+## The renderer's own module holds that `Loading`, one line over
+## `loadingBoundary` and `placeIn` (`isonim/core/loading`), as
+## `isonim/testing/mock_loading` does for MockRenderer.
+##
+## Server rendering and hydration are not part of this suite: the string
+## renderer's boundary (`isonim/ssr/loading`) and the web renderer's
+## adoption of it while `hydrate` runs (`isonim/web/loading`) are tested in
+## isonim itself. A renderer that neither renders on a server nor hydrates
+## has nothing more to run.
+##
 ## Not yet a stable API.
 
 import std/[tables, unittest]
