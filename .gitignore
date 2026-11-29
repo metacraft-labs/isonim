@@ -182,6 +182,7 @@ tests/test_editor_release_gate
 tests/test_editor_streaming_preview
 tests/test_editor_workspace
 tests/test_wanderlust_example
+tests/test_wanderlust_no_legacy_apis
 # REV-M7 gallery + API test binaries
 tests/test_design_review_gallery_vm
 tests/test_design_review_gallery_no_setstyle
