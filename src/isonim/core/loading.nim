@@ -54,7 +54,7 @@
 ## the fallback until the boundary is disposed.
 ##
 ## Generic over the node type, so a server renderer can use it with a
-## string as the node. Not yet a stable API.
+## string as the node (`isonim/ssr/loading`). Not yet a stable API.
 
 import graph, owner, computation
 

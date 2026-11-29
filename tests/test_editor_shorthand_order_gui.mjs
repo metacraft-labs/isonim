@@ -97,7 +97,7 @@ try {
     await p.getByRole('button',{name:'Toggle DestinationCard stories'}).click();
     await p.getByRole('button',{name:'Select story DestinationCard / Default'}).click();
     await p.getByRole('button',{name:'Switch to edit mode'}).click();
-    await selectExactly(!!host.hover);
+    await selectExactly(!!host.hover,!!host.moving);
     const layout=p.locator('[data-inspector-section-header="layout"]');
     if((await layout.getAttribute('aria-expanded'))!=='true')await layout.click();
     const toggle=p.getByRole('button',{name:'Show box model controls'});
@@ -112,15 +112,19 @@ try {
   // ``hovered``: the case has a `:hover` rule, so the click that selects the
   // card hovers it and its rendered sides change by the hover itself; the
   // rules and inline style are still compared, the rendered sides are not.
-  async function selectExactly(hovered=false){
+  // ``moving``: the selecting click itself starts the card's hover
+  // transition or animation, so the card's animations are not compared.
+  async function selectExactly(hovered=false,moving=false,at={x:3,y:3}){
     const before=await blocks();
     await card().evaluate((n)=>{window.__isonimStyleRecords=0;const o=new MutationObserver(rs=>{for(const r of rs)if(r.attributeName==='style')window.__isonimStyleRecords++;});o.observe(n,{attributes:true});window.__isonimStyleObserver=o;});
-    await card().click({force:true,position:{x:3,y:3}});
+    if(at.page)await p.mouse.click(at.x,at.y);
+    else await card().click({force:true,position:at});
     await frame().locator('[data-isonim-selected="true"]').waitFor();
     await p.waitForTimeout(300);
     const records=await card().evaluate(()=>{window.__isonimStyleObserver.disconnect();return window.__isonimStyleRecords;});
     const after=await blocks();
     if(hovered){delete after.sides;delete before.sides;}
+    if(moving){delete after.animations;delete before.animations;}
     assert.deepEqual(after,before,'the selection measurement changed the preview');
     assert.equal(records,0,'the selection measurement wrote the card\'s style attribute');
   }
@@ -1066,19 +1070,21 @@ try {
   cases.push('an earlier, more specific rule decides over an insertion into the later card rule: refused, naming it');
 
   // 61 and 62. A rule that decides only while the card, or an ancestor, is
-  // hovered. The click that selects the card leaves the pointer on it, so the
-  // capture sees the hover rule deciding; but it decides only in that state,
-  // and with the pointer elsewhere the card rule decides, so it never grounds
-  // a refusal: the scope is offered, the edit is written, and the card
-  // renders it once it is not hovered. Review R1 of the shared-noeffect
-  // round 1 candidate.
+  // hovered. The click that selects the card leaves the pointer on it, but
+  // the capture reads the card at rest (isonim-pm issue 2026-11-23-a-value-
+  // captured-while-hovering-is-read-as-the-base-value): the card rule's value
+  // and the card rule deciding. The hover rule never grounds a refusal: the
+  // scope is offered, the edit is written, and the card renders it once it
+  // is not hovered. Review R1 of the shared-noeffect round 1 candidate.
   for(const [n,hoverRule] of [['61','.destination-card:hover { padding: 10px; }'],['62','*:hover > .destination-card { padding: 10px; }']]){
     await open('padding: 18px;',hoverRule+'\n',false,false,'','','','','',{hover:true});
-    // The capture was taken under the click's hover: it read the hover
-    // rule's 10px and named that rule as deciding the padding.
+    // The click hovers the card, so the hover rule renders while it is
+    // captured; the capture, taken at rest, reads the card rule's 18px and
+    // names it as deciding.
     const at=await p.evaluate(()=>{const str=(v)=>typeof v==='string'?v:String.fromCharCode(...v);const props=globalThis.__isonimEditorVm.inspector.selectedElement.value.properties;const top=props.find(q=>str(q.name)==='padding-top');return {top:str(top.value),rule:str(top.decidingRule)};});
-    assert.equal(at.top,'10px','case '+n+': the selecting click hovers the card');
-    assert.match(at.rule,/:hover/,'case '+n+': the capture saw the hover rule deciding');
+    assert.equal(at.top,'18px','case '+n+': the capture reads the card at rest, not hovered');
+    assert.equal(at.rule,'.destination-card','case '+n+': the card rule decides at rest');
+    assert.equal(await field('Padding, all sides').inputValue(),'18','case '+n+': the field shows the value at rest');
     const chip=p.locator('[data-property-row-css-property="padding"] [data-source-scope-kind="sskSharedClass"]').first();
     assert.equal(await chip.getAttribute('data-source-scope-editable'),'true','case '+n+': the hover rule does not disable the scope');
     await commit('Padding, all sides','20');
@@ -1207,6 +1213,354 @@ try {
     }
     if(expected)assert.equal(await field('Padding top').inputValue(),expected,what);
     cases.push((expected?'the declaration is shown under ':'the rendered value is shown under ')+what);
+  }
+
+  // 69-76. The capture reads the card at rest (isonim-pm issues
+  // 2026-11-23-a-value-captured-while-hovering-is-read-as-the-base-value and
+  // 2026-11-27-capturing-the-selection-cancels-a-running-css-transition;
+  // editor spec "Visual box model": which rule decides "is measured in the
+  // preview when the selection is captured, without changing what the
+  // preview renders"): a value a rule gives only while the card is hovered,
+  // pressed, focused or targeted is not read as its own, and a transition
+  // running at the selection keeps running while the field shows where it
+  // ends.
+  const recapture=()=>card().evaluate(n=>window.__isonimRestoreSelection(n.getAttribute('data-isonim-element-id')));
+  const atRest=(name)=>p.evaluate((name)=>{const str=(v)=>typeof v==='string'?v:String.fromCharCode(...v);const props=globalThis.__isonimEditorVm.inspector.selectedElement.value.properties;const q=props.find(x=>str(x.name)===name);return q?{value:str(q.value),rule:str(q.decidingRule)}:null;},name);
+  // The inspector's controls that `open` clicks move the pointer off the
+  // card after the selecting click; this puts it back on the card, checks
+  // that the hover rule renders, and captures the card again the way the
+  // editor does after a reload (`__isonimRestoreSelection`).
+  async function hoverAndRecapture(hovered){
+    await card().hover({force:true,position:{x:3,y:3}});
+    await assertPoll(()=>computed('padding-top'),hovered,'the pointer is on the card');
+    await recapture();
+    await p.waitForTimeout(500);
+  }
+  const motion=()=>card().evaluate(n=>n.getAnimations().map(a=>a.constructor.name+':'+(a.transitionProperty||a.animationName)+':'+a.playState));
+  // 69. Which pseudo-classes the capture holds at rest, read by CSS Syntax
+  // rules like case 63: each becomes a class no element has (the same
+  // specificity), so `:hover` never matches and `:not(:hover)` always does.
+  {
+    const X='.isonim-editor-at-rest-state';
+    const rest=await card().evaluate(()=>{const f=window.__isonimSelectorAtRest;return Object.fromEntries([
+      '.a:hover','.a:HOVER','.a:not(:hover)',':is(.a, .b:focus)','*:focus-within > .a','.a:focus-visible','.a:active',':target','.a:-webkit-drag',
+      '.a:nth-child(2 of .b:hover)','&:hover','.a\\:hover:hover',
+      '.hover\\:p-4','[data-x=":hover"]','.a:checked','.a:hover-x','.a:has(> .b)','.a::before'
+    ].map(x=>[x,f(x)]));});
+    assert.deepEqual(rest,{
+      '.a:hover':'.a'+X,'.a:HOVER':'.a'+X,'.a:not(:hover)':'.a:not('+X+')',':is(.a, .b:focus)':':is(.a, .b'+X+')','*:focus-within > .a':'*'+X+' > .a',
+      '.a:focus-visible':'.a'+X,'.a:active':'.a'+X,':target':X,'.a:-webkit-drag':'.a'+X,
+      '.a:nth-child(2 of .b:hover)':'.a:nth-child(2 of .b'+X+')','&:hover':'&'+X,'.a\\:hover:hover':'.a\\:hover'+X,
+      '.hover\\:p-4':null,'[data-x=":hover"]':null,'.a:checked':null,'.a:hover-x':null,'.a:has(> .b)':null,'.a::before':null});
+    cases.push('the user-state pseudo-classes are held at rest wherever they occur; escapes, attribute values and other states are not');
+  }
+  // 70. Hovered at the selection: the capture reads the card rule, so the
+  // token scope (`--wl-space-card` holds 16px) writes nothing, the class
+  // scope writes the value at rest, and a step steps from it.
+  {
+    // Held rules inside an at-rule and nested in another rule too: the
+    // selection's measurement compares every rule block, so each must be
+    // put back as written.
+    const H='.destination-card:hover { padding: 18px; }\n@media (min-width: 1px) { .destination-card:hover { padding-bottom: 18px; } }\narticle { &.destination-card:hover { padding-left: 18px; } }\n';
+    await open('padding: var(--wl-space-card);',H,false,false,'','','','','',{hover:true});
+    await hoverAndRecapture('18px');
+    assert.deepEqual(await atRest('padding-top'),{value:'16px',rule:'.destination-card'});
+    assert.deepEqual(await atRest('padding-bottom'),{value:'16px',rule:'.destination-card'},'the @media hover rule is held at rest');
+    assert.deepEqual(await atRest('padding-left'),{value:'16px',rule:'.destination-card'},'the nested hover rule is held at rest');
+    const chip=(kind)=>p.locator('[data-property-row-css-property="padding"] [data-source-scope-kind="'+kind+'"]').first();
+    const before=await source();
+    assert.equal(await chip('sskComponentToken').getAttribute('data-source-scope-editable'),'true');
+    await chip('sskComponentToken').evaluate(n=>n.click());
+    await p.waitForTimeout(2500);
+    assert.equal(await pending(),0);
+    assert.equal(await source(),before,'choosing the token scope writes the token\'s own value: nothing changes');
+    cases.push('hovered at the selection, the token scope writes nothing: the hover value is not the token\'s');
+    await open('padding: var(--wl-space-card);',H,false,false,'','','','','',{hover:true});
+    await hoverAndRecapture('18px');
+    await chip('sskSharedClass').evaluate(n=>n.click());
+    await settleWrite('.destination-card { padding: 16px; }');
+    cases.push('hovered at the selection, the class scope writes the value at rest');
+    await open('padding: 16px;',H,false,false,'','','','','',{hover:true});
+    await hoverAndRecapture('18px');
+    assert.equal(await field('Padding, all sides').inputValue(),'16');
+    await field('Padding, all sides').click();await p.keyboard.press('ArrowUp');
+    await settleWrite('.destination-card { padding: 17px; }');
+    await p.mouse.move(2,2);
+    await assertPoll(()=>rendered('padding-'),['17px','17px','17px','17px'],'not hovered, the card renders the step');
+    cases.push('hovered at the selection, a step steps from the value at rest');
+  }
+  // 71. A rule that applies only while the card is NOT hovered decides at
+  // rest: the capture reads it, and names it as written.
+  await open('padding: 16px;','.destination-card:not(:hover) { padding: 12px; }\n',false,false,'','','','','',{hover:true});
+  await hoverAndRecapture('16px');
+  assert.deepEqual(await atRest('padding-top'),{value:'12px',rule:'.destination-card:not(:hover)'});
+  assert.equal(await field('Padding, all sides').inputValue(),'12');
+  cases.push('a rule that applies only while not hovered is read, and named as written');
+  // 72. Focused by the selecting press (the card is focusable).
+  {
+    const focusable='document.addEventListener(\'DOMContentLoaded\',function(){document.querySelector(\'.destination-card\').tabIndex=0;});';
+    await open('padding: 16px;','.destination-card:focus { padding: 18px; }\n',false,false,'','',focusable,'','',{hover:true});
+    // The click focused the card; the inspector's own controls took the
+    // focus back since, so it is focused again for the capture.
+    assert.equal(await card().evaluate(n=>{n.focus();return n.matches(':focus');}),true,'the card is focused');
+    assert.equal(await computed('padding-top'),'18px','the focus rule renders');
+    await recapture();
+    await assertPoll(()=>atRest('padding-top'),{value:'16px',rule:'.destination-card'},'focused');
+    assert.deepEqual(await atRest('padding-top'),{value:'16px',rule:'.destination-card'});
+    await field('Padding, all sides').click();await p.keyboard.press('ArrowUp');
+    await settleWrite('.destination-card { padding: 17px; }');
+    cases.push('focused by the selecting press, the capture reads the card at rest and a step writes from it');
+  }
+  // 73. Focus within, a fragment target and a held press, each holding at a
+  // capture the editor makes again (the selection restored after a reload).
+  for(const [what,extra,arrange] of [
+    ['a focused descendant','.destination-card:focus-within { padding: 18px; }\n',async()=>card().evaluate(n=>{const k=n.querySelector('*');k.tabIndex=0;k.focus();return n.matches(':focus-within');})],
+    ['the fragment','.destination-card:target { padding: 18px; }\n',async()=>card().evaluate(n=>{n.id='cs-target';location.hash='#cs-target';return n.matches(':target');})],
+    ['a held press','.destination-card:active { padding: 18px; }\n',async()=>{const b=await card().boundingBox();await p.mouse.move(b.x+3,b.y+3);await p.mouse.down();return card().evaluate(n=>n.matches(':active'));}]]){
+    await open('padding: 16px;',extra);
+    assert.equal(await arrange(),true,what+' holds');
+    assert.equal(await computed('padding-top'),'18px',what+': the state renders');
+    await recapture();
+    await assertPoll(()=>atRest('padding-top'),{value:'16px',rule:'.destination-card'},what);
+    if(what==='a held press')await p.mouse.up();
+    cases.push('the capture reads the card at rest while '+what+' holds');
+  }
+  // 74. A transition running at the selection keeps running (the selection
+  // measurement compares the card's animations), and the field shows where
+  // it ends; one that has ended shows the same.
+  const startTransition=(prop,from,to)=>card().evaluate((n,[prop,from,to])=>{const rs=[...document.styleSheets].flatMap(s=>{try{return [...s.cssRules];}catch(e){return [];}}).filter(r=>r.selectorText==='.destination-card'&&!r.parentRule);
+    const set=(v)=>rs.forEach(r=>r.style.setProperty(prop,v,r.style.getPropertyPriority(prop)));n.style.setProperty('transition','none','important');set(from);getComputedStyle(n).paddingTop;n.style.removeProperty('transition');if(!n.getAttribute('style'))n.removeAttribute('style');getComputedStyle(n).paddingTop;set(to);getComputedStyle(n).paddingTop;return n.getAnimations().length;},[prop,from,to]);
+  for(const [what,start,prop,wait] of [
+    ['running','padding-top: 1.50em; transition: padding-top 600s linear !important;','padding-top',0],
+    ['ended','padding-top: 1.50em; transition: padding-top 1ms linear !important;','padding-top',300],
+    ['running, set by the shorthand','padding: 1.50em; transition: padding 600s linear !important;','padding',0]]){
+    await open(start);
+    assert.ok(await startTransition(prop,'12px','1.5em')>0,what+': the transition starts');
+    await p.waitForTimeout(wait);
+    const running=await motion();
+    // A point on the card itself, in page coordinates through the preview's
+    // scale: this rule leaves the card's left padding at 0 and its top
+    // padding near 12px, so a corner point may be on a child.
+    const inFrame=await card().evaluate(n=>{const r=n.getBoundingClientRect();for(let y=r.top+1;y<r.bottom;y+=1)for(let x=r.left+2;x<r.right;x+=4)if(document.elementFromPoint(x,y)===n&&document.elementFromPoint(x,y+1)===n&&document.elementFromPoint(x,y-1)===n)return {x,y};return null;});
+    assert.ok(inFrame,what+': a point on the card');
+    const view=await p.evaluate(()=>{const f=document.querySelector('iframe[title="Editable component preview"]');const r=f.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/f.contentWindow.innerWidth};});
+    await selectExactly(true,false,{page:true,x:view.x+inFrame.x*view.s,y:view.y+inFrame.y*view.s});
+    assert.equal(await card().getAttribute('data-isonim-selected'),'true',what+': the card is selected');
+    assert.deepEqual(await motion(),running,what+': the selection leaves the transition as it was');
+    // Where it ends is what the card rule gives (1.50em is 21px): the field
+    // shows that declaration as written, not a value on the way.
+    assert.equal((await atRest('padding-top')).value,'21px',what+': the capture reads where the transition ends');
+    assert.equal(await field('Padding top').inputValue(),'1.50em',what+': the field shows the declaration the transition ends at');
+    if(wait===0)assert.notEqual(await computed('padding-top'),'21px',what+': still moving');
+    cases.push('a transition '+what+' at the selection: kept, and the field shows where it ends');
+  }
+  // 75. The hover itself starts a transition: capturing the card while it
+  // runs does not cancel it or make it jump (it goes on moving towards the
+  // hover value from where it was), and the field shows the value at rest.
+  // A normal (not `!important`) transition, more specific than the
+  // example's `.long-tail-card { transition-duration: 0s }`: the capture's
+  // zero-duration hold outranks it, so the card keeps its transition only
+  // because it is already running one.
+  await open('padding: 16px;','article.destination-card.long-tail-card { transition: padding 30s linear; }\n.destination-card:hover { padding: 18px; }\n',false,false,'','','','','',{hover:true,moving:true});
+  await card().hover({force:true,position:{x:3,y:3}});
+  await p.waitForTimeout(300);
+  const inFlight=await motion();
+  assert.equal(inFlight.length,4,'the hover transition runs: '+inFlight);
+  const top=async()=>parseFloat(await computed('padding-top'));
+  const v1=await top();
+  await recapture();
+  await assertPoll(()=>atRest('padding-top'),{value:'16px',rule:'.destination-card'},'captured during the hover transition');
+  assert.deepEqual(await motion(),inFlight,'the capture leaves the hover transition running');
+  const v2=await top();
+  assert.ok(v2>=v1&&v2<18,'the transition goes on from where it was: '+v1+' then '+v2);
+  await p.waitForTimeout(1000);
+  const v3=await top();
+  assert.ok(v3>v2&&v3<18,'and keeps moving towards the hover value: '+v2+' then '+v3);
+  assert.equal(await field('Padding, all sides').inputValue(),'16');
+  cases.push('a hover transition running at the capture is not cancelled, and the field shows the value at rest');
+  // 76. A hover rule that starts an animation: holding the rule at rest ends
+  // the animation, and it is put back at the time it had, not restarted.
+  await open('padding: 16px;','@keyframes cspulse { from { opacity: 1; } to { opacity: 0.5; } }\n.destination-card:hover { padding: 18px; animation: cspulse 60s linear infinite; }\n',false,false,'','','','','',{hover:true,moving:true});
+  await card().hover({force:true,position:{x:3,y:3}});
+  await p.waitForTimeout(1500);
+  const clock=()=>card().evaluate(n=>{const a=n.getAnimations().find(x=>x.animationName==='cspulse');return a?a.currentTime:null;});
+  const t1=await clock();
+  assert.ok(t1>=1000,'the hover animation runs: '+t1);
+  await recapture();
+  await assertPoll(()=>atRest('padding-top'),{value:'16px',rule:'.destination-card'},'the capture reads the card at rest');
+  const t2=await clock();
+  assert.ok(t2>=t1,'the animation keeps its time across the capture: '+t1+' then '+t2);
+  cases.push('a hover animation keeps its time across the capture');
+
+  // 77-83 (review of round 1). The capture leaves the preview as it was:
+  // it does not scroll it, a page exception inside the capture leaves every
+  // rule as written, a rule it could not put back is reported, and the
+  // value at rest also holds where the state or the transition is not the
+  // card's own.
+  const sheetText=()=>card().evaluate(()=>{const out=[];const visit=(rs)=>{for(const r of rs){out.push(r.cssText);}};
+    for(const sh of [...document.styleSheets,...document.adoptedStyleSheets]){try{visit(sh.cssRules);}catch(e){out.push('unreadable');}}
+    return {rules:out,adopted:document.adoptedStyleSheets.length};});
+  // 77. A hover rule that makes the page taller, the preview scrolled while
+  // the pointer is on the card: laying the page out at rest would clamp the
+  // offset; the capture puts it back, and nothing moves (no layout shift).
+  for(const smooth of [false,true]){
+    await open('padding: 16px;',(smooth?'html { scroll-behavior: smooth; }\n':'')+'.destination-card:hover { margin-bottom: 2000px; }\n');
+    await card().hover({force:true,position:{x:3,y:5}});
+    await assertPoll(()=>computed('margin-bottom'),'2000px','hovered, the page is taller');
+    await card().evaluate(()=>{document.scrollingElement.scrollTo({top:40,behavior:'instant'});});
+    // The layout shifts are counted from after the test's own scroll has
+    // been painted (Chromium reports a script's scroll as one).
+    await p.waitForTimeout(400);
+    const at=await card().evaluate(n=>{window.__csShift=0;
+      new PerformanceObserver(l=>{for(const e of l.getEntries())window.__csShift+=e.value;}).observe({type:'layout-shift'});
+      return {st:document.scrollingElement.scrollTop,top:n.getBoundingClientRect().top,hover:n.matches(':hover')};});
+    assert.deepEqual([at.st,at.hover],[40,true],'scrolled 40px with the pointer on the card');
+    await recapture();
+    await assertPoll(()=>atRest('margin-bottom').then(x=>x.value),'0px','the capture reads the margin at rest');
+    await p.waitForTimeout(400);
+    const after=await card().evaluate(n=>({st:document.scrollingElement.scrollTop,top:n.getBoundingClientRect().top,shift:window.__csShift}));
+    assert.deepEqual(after,{st:40,top:at.top,shift:0},(smooth?'smooth scrolling: ':'')+'the capture scrolls nothing and shifts nothing');
+    cases.push('a capture whose rest layout is shorter leaves the preview scrolled where it was'+(smooth?', under smooth scrolling':''));
+  }
+  // 78. Page code that throws inside the capture (a wrapped getComputedStyle
+  // that fails while the capture holds the page): the capture fails, and
+  // every rule -- the hover rules, one under @media -- reads as written, no
+  // sheet of the capture's is left adopted, the hover still renders, and the
+  // next capture works.
+  {
+    await open('padding: 16px;','.destination-card:hover { padding-top: 18px; }\n@media (min-width: 1px) { .destination-card:hover { padding-left: 18px; } }\n',false,false,'','','','','',{hover:true});
+    const before=await sheetText();
+    await card().evaluate(()=>{const base=document.adoptedStyleSheets.length;const g=window.getComputedStyle;
+      window.getComputedStyle=function(e,p){if(document.adoptedStyleSheets.length>base&&!window.__csOff)throw new Error('page getComputedStyle fails');return g.call(window,e,p);};});
+    await card().hover({force:true,position:{x:3,y:3}});
+    const thrown=await recapture().then(()=>'',e=>String(e));
+    assert.match(thrown,/page getComputedStyle fails/,'the page\'s exception reaches the capture');
+    await card().evaluate(()=>{window.__csOff=true;});
+    assert.deepEqual(await sheetText(),before,'every rule reads as written and no sheet is left adopted');
+    assert.equal(await computed('padding-top'),'18px','the hover rule still renders');
+    await recapture();
+    await assertPoll(()=>atRest('padding-top'),{value:'16px',rule:'.destination-card'},'the next capture works');
+    cases.push('an exception inside the capture leaves every rule as written and the next capture works');
+  }
+  // 79. A held rule the capture cannot put back (page code that refuses the
+  // selector being set back) is reported, not passed over: the capture
+  // throws, naming it, and records it in window.__isonimCaptureFault.
+  {
+    await open('padding: 16px;','.destination-card:hover { padding-top: 18px; }\n',false,false,'','','','','',{hover:true});
+    await card().evaluate(()=>{const r=[...document.styleSheets].flatMap(s=>{try{return [...s.cssRules];}catch(e){return [];}}).find(x=>x.selectorText==='.destination-card:hover');
+      const d=Object.getOwnPropertyDescriptor(CSSStyleRule.prototype,'selectorText');window.__csRule=r;
+      Object.defineProperty(r,'selectorText',{configurable:true,get(){return d.get.call(this);},set(v){if(v==='.destination-card:hover'&&window.__csRefuse)return;d.set.call(this,v);}});window.__csRefuse=true;});
+    await card().hover({force:true,position:{x:3,y:3}});
+    const thrown=await recapture().then(()=>'',e=>String(e));
+    assert.match(thrown,/could not put back \.destination-card:hover/,'the capture reports the rule it could not put back: '+thrown);
+    assert.deepEqual(await card().evaluate(()=>window.__isonimCaptureFault&&window.__isonimCaptureFault.faults),['.destination-card:hover']);
+    assert.equal(await card().evaluate(()=>document.adoptedStyleSheets.length),0,'the rest of the hold is still put back');
+    await card().evaluate(()=>{window.__csRefuse=false;window.__csRule.selectorText='.destination-card:hover';delete window.__csRule.selectorText;delete window.__isonimCaptureFault;});
+    cases.push('a rule the capture cannot put back is reported by name');
+  }
+  // 80. A state rule that matches only an ancestor (the body hovered, a
+  // custom property the card reads): held at rest too.
+  await open('padding: var(--wl-space-card);','body:hover { --wl-space-card: 30px; }\n',false,false,'','','','','',{hover:true});
+  await hoverAndRecapture('30px');
+  assert.deepEqual(await atRest('padding-top'),{value:'16px',rule:'.destination-card'},'an ancestor\'s state is not the card\'s');
+  cases.push('a state rule matching only an ancestor is held at rest');
+  // 81. A page's own `!important` transition on a card that is not moving:
+  // the capture's hold outranks it, so holding the focus rule at rest starts
+  // no transition on it.
+  {
+    const focusable='document.addEventListener(\'DOMContentLoaded\',function(){document.querySelector(\'.destination-card\').tabIndex=0;});';
+    // A second rule declares the side, so the capture probes which decides
+    // it: a transition the hold let start would hold the side at its start
+    // value and the probe would measure nothing.
+    await open('padding: 16px; transition: padding 300ms linear !important;','.destination-card.cs-x { padding-top: 16px; }\n.destination-card:focus { padding: 18px; }\n',false,false,'','',focusable,'','cs-x',{hover:true,moving:true});
+    await card().evaluate(n=>n.focus());
+    await assertPoll(async()=>[await computed('padding-top'),(await motion()).length],['18px',0],'focused, the transition to the focus value has ended');
+    await card().evaluate(n=>{window.__csEvents=[];for(const e of ['transitionrun','transitioncancel'])document.addEventListener(e,ev=>window.__csEvents.push(e),true);});
+    await recapture();
+    await assertPoll(()=>atRest('padding-top'),{value:'16px',rule:'.destination-card.cs-x'},'focused: the capture measures the rule that decides at rest');
+    assert.deepEqual([await motion(),await card().evaluate(()=>window.__csEvents),await computed('padding-top')],[[],[],'18px'],'no transition started or cancelled');
+    cases.push('the capture\'s transition hold outranks a page\'s !important transition');
+  }
+  // 82. A transition of a registered custom property the card's padding
+  // reads: the capture reads where it ends, and it keeps running.
+  await open('padding: var(--cs-pad);','.destination-card { --cs-pad: 10px; transition: --cs-pad 60s linear; }\n.destination-card.cs-big { --cs-pad: 40px; }\n',false,false,'@property --cs-pad { syntax: \'<length>\'; inherits: false; initial-value: 0px; }\n');
+  await card().evaluate(n=>{getComputedStyle(n).paddingTop;n.classList.add('cs-big');getComputedStyle(n).paddingTop;});
+  await p.waitForTimeout(500);
+  const pad=await motion();
+  assert.deepEqual(pad,['CSSTransition:--cs-pad:running'],'the custom property moves');
+  await recapture();
+  await assertPoll(()=>atRest('padding-top').then(x=>x.value),'40px','the capture reads where the custom property ends');
+  assert.deepEqual(await motion(),pad,'and it keeps running');
+  assert.notEqual(await computed('padding-top'),'40px','still on the way');
+  cases.push('a transition of a registered custom property the card reads: the capture reads where it ends');
+  // 83. An ancestor's font-size transition the card's `em` padding reads.
+  await open('padding: 1em;');
+  await card().evaluate(n=>{const q=n.parentElement;q.style.transition='font-size 60s linear';q.style.fontSize='10px';getComputedStyle(q).fontSize;q.style.fontSize='40px';getComputedStyle(n).fontSize;});
+  await p.waitForTimeout(500);
+  await recapture();
+  await assertPoll(()=>atRest('padding-top').then(x=>x.value),'40px','the capture reads the padding where the ancestor\'s font-size ends');
+  assert.equal(await card().evaluate(n=>n.parentElement.getAnimations().map(a=>a.playState).join()),'running','the ancestor keeps moving');
+  cases.push('an ancestor\'s font-size transition: the capture reads the em padding where it ends');
+
+  // 84-85 (review of round 2). A scroll container inside an open shadow root
+  // keeps its offset too; and page code that makes scrollTo fail does not
+  // leave an offset changed: the capture assigns it instead, and reports an
+  // offset it cannot put back.
+  // 84. The card slotted into a shadow root's scroller, scrolled; a
+  // focus-within rule makes the card taller, so at rest the scroller would
+  // clamp. Once with the scroller in a shadow root of the document, once with
+  // it in a shadow root inside another shadow root (the card slotted through
+  // both).
+  for(const nested of [false,true]){
+    await open('padding: 16px;','.destination-card:focus-within { padding-bottom: 600px; }\n');
+    const offset=nested?450:400;
+    const before=await card().evaluate((n,[nested,offset])=>{const h=document.createElement('div');n.parentElement.insertBefore(h,n);const sr=h.attachShadow({mode:'open'});
+      let sc;
+      if(nested){sr.innerHTML='<style>.a{max-height:200px;overflow:auto}</style><div class=a><div class=h2><slot></slot></div></div>';
+        const inner=sr.querySelector('.h2').attachShadow({mode:'open'});inner.innerHTML='<style>.b{max-height:80px;overflow:auto}</style><div class=b><slot></slot></div>';sc=inner.querySelector('.b');}
+      else{sr.innerHTML='<style>.s{max-height:80px;overflow:auto}</style><div class=s><slot></slot></div>';sc=sr.querySelector('.s');}
+      h.appendChild(n);
+      const i=document.createElement('input');n.appendChild(i);i.focus({preventScroll:true});getComputedStyle(n).height;sc.scrollTop=offset;window.__csScroller=sc;
+      return {st:sc.scrollTop,fw:n.matches(':focus-within')};},[nested,offset]);
+    assert.deepEqual(before,{st:offset,fw:true},(nested?'nested: ':'')+'the shadow-root scroller is scrolled and the card has focus within');
+    await p.waitForTimeout(400);
+    await card().evaluate(()=>{window.__csShift=0;new PerformanceObserver(l=>{for(const e of l.getEntries())window.__csShift+=e.value;}).observe({type:'layout-shift'});});
+    await recapture();
+    await assertPoll(()=>atRest('padding-bottom').then(x=>x.value),'16px','the capture reads the card at rest');
+    await p.waitForTimeout(400);
+    assert.deepEqual(await card().evaluate(()=>({st:window.__csScroller.scrollTop,shift:window.__csShift})),{st:offset,shift:0},(nested?'nested: ':'')+'the shadow-root scroller keeps its offset');
+    cases.push('a scroll container inside an open shadow root'+(nested?' inside another shadow root':'')+' keeps its offset across the capture');
+  }
+  // 85. Page code makes Element.prototype.scrollTo throw while the capture
+  // runs (a focus-within rule makes the page taller): the offset is assigned instead and nothing is reported; and with
+  // the document's scrollTop refusing assignment too, the capture reports
+  // the offset it could not put back.
+  for(const refuse of [false,true]){
+    // The state is a focused descendant, not the pointer: the test's own
+    // scroll would move the card under a pointer.
+    await open('padding: 16px;','.destination-card:focus-within { margin-bottom: 2000px; }\n');
+    await card().evaluate(n=>{const i=document.createElement('input');n.appendChild(i);i.focus({preventScroll:true});});
+    await assertPoll(()=>computed('margin-bottom'),'2000px','focus within, the page is taller');
+    await card().evaluate(()=>{document.scrollingElement.scrollTo({top:40,behavior:'instant'});});
+    await p.waitForTimeout(300);
+    await card().evaluate((n,refuse)=>{const o=Element.prototype;window.__csScrollTo=o.scrollTo;o.scrollTo=function(){throw new Error('page scrollTo fails');};
+      if(refuse){const root=document.scrollingElement;const d=Object.getOwnPropertyDescriptor(Element.prototype,'scrollTop');
+        Object.defineProperty(root,'scrollTop',{configurable:true,get(){return d.get.call(this);},set(v){}});}},refuse);
+    const thrown=await recapture().then(()=>'',e=>String(e));
+    const after=await card().evaluate(()=>{const r={st:document.scrollingElement.scrollTop,fault:window.__isonimCaptureFault?window.__isonimCaptureFault.faults:null,adopted:document.adoptedStyleSheets.length};
+      Element.prototype.scrollTo=window.__csScrollTo;delete document.scrollingElement.scrollTop;delete window.__isonimCaptureFault;return r;});
+    if(!refuse){
+      assert.equal(thrown,'','the capture completes');
+      assert.deepEqual(after,{st:40,fault:null,adopted:0},'the offset is assigned back when scrollTo fails');
+      assert.equal(await computed('margin-bottom'),'2000px','the focus is still within the card');
+      await assertPoll(()=>atRest('margin-bottom').then(x=>x.value),'0px','the capture reads the card at rest');
+      cases.push('page code that makes scrollTo fail does not leave the preview scrolled');
+    }else{
+      assert.match(thrown,/could not put back the scroll offset of :root/,'the capture reports the offset: '+thrown);
+      assert.deepEqual(after.fault,['the scroll offset of :root']);
+      assert.equal(after.adopted,0,'the rest of the hold is still put back');
+      cases.push('an offset the capture cannot put back is reported');
+    }
   }
 
   assert.deepEqual(errors,[]);

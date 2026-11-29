@@ -1813,8 +1813,10 @@ __ISONIM_SCENE_GRAPH_WALK__
     'border-radius': ['border-top-left-radius', 'border-top-right-radius',
       'border-bottom-right-radius', 'border-bottom-left-radius']
   };
+  // A rule is named by its selector as written, also while the capture holds
+  // it at rest (`holdAtRest`).
   function ruleIdentity(rule) {
-    const parts = [rule.selectorText];
+    const parts = [authoredSelector(rule)];
     for (let parent = rule.parentRule; parent; parent = parent.parentRule) {
       const kind = parent.constructor && parent.constructor.name;
       if (kind === 'CSSMediaRule') parts.unshift('@media ' + parent.conditionText);
@@ -1823,7 +1825,7 @@ __ISONIM_SCENE_GRAPH_WALK__
       else if (kind === 'CSSLayerBlockRule') parts.unshift('@layer ' + parent.name);
       else if (kind === 'CSSScopeRule') parts.unshift('@scope (' + (parent.start || '') + ')' +
         (parent.end ? ' to (' + parent.end + ')' : ''));
-      else if (kind === 'CSSStyleRule') parts.unshift(parent.selectorText);
+      else if (kind === 'CSSStyleRule') parts.unshift(authoredSelector(parent));
       else parts.unshift('@' + (kind || 'unknown'));
     }
     return parts.join(' ').replace(/\s+/g, ' ').trim();
@@ -1970,7 +1972,7 @@ __ISONIM_SCENE_GRAPH_WALK__
       // Comments out, so a selector or an unbalanced brace in one is not
       // read as a rule.
       const text = raw.replace(/\/\*[\s\S]*?\*\//g, (comment) => ' '.repeat(comment.length));
-      const selector = rule.selectorText;
+      const selector = authoredSelector(rule);
       // Top-level occurrences only (the rule has no parent): one inside an
       // at-rule block is another rule.
       const depthAt = (at) => {
@@ -2092,10 +2094,12 @@ __ISONIM_SCENE_GRAPH_WALK__
     }
     return false;
   }
-  // The properties an animation or a transition on ``el`` sets now (CSS
-  // animations, CSS transitions, script animations), as CSS names: they
-  // override every normal declaration, so no declaration is what renders
-  // them. `null` when the browser cannot say (no `getAnimations`).
+  // The properties an animation on ``el`` sets now (CSS animations, script
+  // animations), as CSS names: they override every normal declaration, so no
+  // declaration is what renders them. `null` when the browser cannot say (no
+  // `getAnimations`). A running CSS transition is not counted: the capture
+  // reads a property it sets at the transition's end (`holdAtRest`), which is
+  // the value the cascade gives it.
   function animatedProperties(el) {
     if (typeof el.getAnimations !== 'function') return null;
     const names = [];
@@ -2103,6 +2107,7 @@ __ISONIM_SCENE_GRAPH_WALK__
       name.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
     try {
       for (const animation of el.getAnimations()) {
+        if (runningTransition(animation)) continue;
         if (animation.transitionProperty) names.push(animation.transitionProperty);
         const effect = animation.effect;
         if (!effect || typeof effect.getKeyframes !== 'function') { names.push('all'); continue; }
@@ -2131,13 +2136,425 @@ __ISONIM_SCENE_GRAPH_WALK__
     }
     return false;
   }
-  function decidingSideRules(el) {
+  // The capture reads the element AT REST: as it renders with no person's
+  // pointer, press, keyboard focus or URL fragment on it, and with every
+  // transition it is running at its end. The click that selects an element
+  // leaves the pointer on it (`:hover`), a press is `:active`, the browser
+  // focuses a focusable element on that press (`:focus`, and `:focus-within`
+  // on its ancestors), and the page's fragment may target it (`:target`): a
+  // value a rule gives only in one of those states is not the element's own,
+  // and an edit made from it writes that state's value into the rule that
+  // renders when the state ends. Editor spec "Visual box model" (which rule
+  // decides is measured "without changing what the preview renders").
+  //
+  // USER_STATE_PSEUDO are the pseudo-classes a person's pointer, keyboard or
+  // the fragment sets; `-webkit-drag` too. Every other pseudo-class keeps the
+  // value it has (`:checked`, `:open`, `:disabled` are the element's state).
+  const USER_STATE_PSEUDO = { 'hover': 1, 'active': 1, 'focus': 1, 'focus-visible': 1,
+    'focus-within': 1, 'target': 1, 'target-within': 1, '-webkit-drag': 1 };
+  // A class no element carries: it has a pseudo-class's specificity (0,1,0),
+  // and matches nothing, so `:hover` becomes "never hovered" and
+  // `:not(:hover)` "always", with the selector's specificity unchanged.
+  const AT_REST_CLASS = 'isonim-editor-at-rest-state';
+  // ``text`` with each user-state pseudo-class replaced by `.AT_REST_CLASS`,
+  // read by CSS Syntax rules as `selectorDependsOnState` reads it (an escape
+  // is part of a name, a string or attribute value is text); null when it
+  // has none.
+  function selectorAtRest(text) {
+    text = String(text || '');
+    let out = '', changed = false, i = 0;
+    const copyTo = (end) => { out += text.slice(i, end); i = end; };
+    while (i < text.length) {
+      const ch = text[i];
+      if (ch === '\\') {
+        let at = i + 1;
+        if (at < text.length && /[0-9A-Fa-f]/.test(text[at])) {
+          for (let digits = 0; digits < 6 && at < text.length && /[0-9A-Fa-f]/.test(text[at]); digits++) at++;
+          if (at < text.length && /[ \t\n\r\f]/.test(text[at])) at++;
+        } else {
+          at++;
+        }
+        copyTo(Math.min(at, text.length));
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        let at = i + 1;
+        for (; at < text.length && text[at] !== ch; at++) if (text[at] === '\\') at++;
+        copyTo(Math.min(at + 1, text.length));
+        continue;
+      }
+      if (ch === '[') {
+        let at = i + 1;
+        for (; at < text.length && text[at] !== ']'; at++) {
+          if (text[at] === '\\') { at++; continue; }
+          if (text[at] === '"' || text[at] === "'") {
+            const quote = text[at];
+            for (at++; at < text.length && text[at] !== quote; at++) if (text[at] === '\\') at++;
+          }
+        }
+        copyTo(Math.min(at + 1, text.length));
+        continue;
+      }
+      if (ch === ':') {
+        if (text[i + 1] === ':') {
+          let at = i + 2;
+          while (at < text.length && /[A-Za-z0-9_\-]/.test(text[at])) at++;
+          copyTo(at);
+          continue;
+        }
+        let end = i + 1;
+        while (end < text.length && /[A-Za-z0-9_\-]/.test(text[end])) end++;
+        const name = text.slice(i + 1, end).toLowerCase();
+        if (USER_STATE_PSEUDO[name] && text[end] !== '(') {
+          out += '.' + AT_REST_CLASS;
+          i = end;
+          changed = true;
+          continue;
+        }
+        copyTo(end);
+        continue;
+      }
+      copyTo(i + 1);
+    }
+    return changed ? out : null;
+  }
+  window.__isonimSelectorAtRest = selectorAtRest;
+  function editorOwnedSheet(sheet) {
+    let owner = null;
+    try { owner = sheet.ownerNode; } catch (e) {}
+    return !!(owner && owner.id && owner.id.indexOf('isonim-editor') === 0);
+  }
+  // The rules whose selector names a user state and that can style ``el``:
+  // the selector, as written or at rest, matches the element or an ancestor
+  // (an ancestor's inherited and custom properties reach it). A rule nested
+  // in a style rule or under `@scope` is relative to another selector and
+  // is always taken. `unread` counts the sheets that could not be read (a
+  // cross-origin sheet), whose state rules stay as they are.
+  function userStateRules(el) {
+    const chain = [];
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) chain.push(node);
+    const found = [];
+    found.unread = 0;
+    const visit = (rules, relative) => {
+      for (const rule of rules) {
+        if (rule.type === CSSRule.STYLE_RULE) {
+          const original = rule.selectorText;
+          const rest = selectorAtRest(original);
+          if (rest !== null) {
+            let reaches = relative;
+            if (!reaches) {
+              try {
+                reaches = chain.some((node) => node.matches(original) || node.matches(rest));
+              } catch (e) { reaches = true; }
+            }
+            if (reaches) found.push({ rule: rule, original: original, rest: rest });
+          }
+          if (rule.cssRules && rule.cssRules.length) visit(rule.cssRules, true);
+        } else if (rule.type === CSSRule.IMPORT_RULE) {
+          let imported = null;
+          try { imported = rule.styleSheet && rule.styleSheet.cssRules; } catch (e) {}
+          if (imported) visit(imported, relative); else found.unread++;
+        } else if (rule.cssRules) {
+          const kind = rule.constructor && rule.constructor.name;
+          visit(rule.cssRules, relative || kind === 'CSSScopeRule');
+        }
+      }
+    };
+    const sheets = [...document.styleSheets, ...(document.adoptedStyleSheets || [])];
+    for (const sheet of sheets) {
+      if (sheet.disabled || editorOwnedSheet(sheet)) continue;
+      let rules = null;
+      try { rules = sheet.cssRules; } catch (e) { found.unread++; continue; }
+      visit(rules, false);
+    }
+    return found;
+  }
+  // A selector for ``node`` by its position (`:root > :nth-child(2) > ...`),
+  // or '' for a node outside the document's own tree.
+  function positionSelector(node) {
+    if (!node || node.nodeType !== 1 || node.getRootNode() !== document) return '';
+    const steps = [];
+    for (let at = node; at && at !== document.documentElement; at = at.parentElement) {
+      if (!at.parentElement) return '';
+      steps.unshift(':nth-child(' + (Array.prototype.indexOf.call(at.parentElement.children, at) + 1) + ')');
+    }
+    return [':root'].concat(steps).join(' > ');
+  }
+  function runningTransition(animation) {
+    return typeof CSSTransition !== 'undefined' && animation instanceof CSSTransition &&
+      (animation.playState === 'running' || animation.playState === 'paused');
+  }
+  // Where each transition running on ``el`` ends: its property (a longhand,
+  // as `transitionProperty` names it) to its last keyframe's value. The
+  // value a transition moves to is the one the element has at rest.
+  function transitionEnds(el) {
+    const ends = new Map();
+    if (typeof el.getAnimations !== 'function') return ends;
+    try {
+      for (const animation of el.getAnimations()) {
+        if (!runningTransition(animation) || !animation.transitionProperty) continue;
+        const frames = animation.effect && animation.effect.getKeyframes ?
+          animation.effect.getKeyframes() : [];
+        const last = frames[frames.length - 1];
+        if (!last) continue;
+        for (const key of Object.keys(last)) {
+          if (key === 'offset' || key === 'computedOffset' || key === 'easing' ||
+              key === 'composite') continue;
+          if (typeof last[key] === 'string' && last[key] !== '') {
+            ends.set(animation.transitionProperty, last[key]);
+          }
+        }
+      }
+    } catch (e) {}
+    return ends;
+  }
+  // Holds ``el``'s document at rest for one capture, without changing what
+  // it renders:
+  // - no new transition starts anywhere while it is held: an adopted sheet
+  //   gives every element a zero transition duration and delay (which leaves
+  //   a running transition running, where `transition: none` cancels it),
+  //   except an element already running a transition, which keeps its own
+  //   so that a value the hold moves and puts back reverses that transition
+  //   and reverses it again rather than cancelling it;
+  // - every rule `userStateRules` finds has its selector replaced by its
+  //   `selectorAtRest` form (no DOM mutation; the selector is put back, and
+  //   checked, by `release`), and the rules are named by the selector as
+  //   written (`authoredSelector`, `window.__isonimRestingSelectorMap`);
+  // - a CSS animation the hold cancelled (a state rule that set its name, or
+  //   hid an ancestor) and that restarts when it ends is set back to the
+  //   time it had.
+  // `value(property)` is the element's value at rest: a property a running
+  // transition sets reads the transition's end. `timings(read)` reads with
+  // the zero durations lifted (for the transition rows themselves).
+  let restingSelectors = null;
+  function authoredSelector(rule) {
+    const kept = restingSelectors && restingSelectors.get(rule);
+    return typeof kept === 'string' ? kept : rule.selectorText;
+  }
+  function holdAtRest(el) {
+    const hold = { el: el, unread: 0, refused: 0, restored: true, selfMoving: false,
+      ends: new Map(), still: null, animated: null };
+    const changed = [];
+    const map = new WeakMap();
+    const scrolled = [];
+    const seeked = [];
+    const times = new Map();
+    let adopted = false;
+    let released = false;
+    let style = null;
+    const adoptStill = () => {
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, hold.still];
+      adopted = true;
+    };
+    const dropStill = () => {
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== hold.still);
+      adopted = false;
+    };
+    // Puts back everything the hold changed, in the reverse order, whatever
+    // it had got to (it also runs when the hold itself throws): the times of
+    // the transitions moved to their end, the selectors, the zero-duration
+    // sheet, the scroll offsets, a cancelled animation's time. Runs once. A
+    // selector that does not read back as written is reported, after
+    // everything else has been put back: on the console, in
+    // `window.__isonimCaptureFault`, and by throwing, so the selection is not
+    // reported from a page the capture could not restore.
+    hold.release = () => {
+      if (released) return;
+      released = true;
+      const faults = [];
+      for (let k = seeked.length - 1; k >= 0; k--) {
+        const [animation, time] = seeked[k];
+        try {
+          if (time.start !== null) animation.startTime = time.start;
+          else animation.currentTime = time.current;
+        } catch (e) { faults.push('the time of a transition of ' + animation.transitionProperty); }
+      }
+      for (let k = changed.length - 1; k >= 0; k--) {
+        const entry = changed[k];
+        try { entry.rule.selectorText = entry.original; } catch (e) {}
+        let back = '';
+        try { back = entry.rule.selectorText; } catch (e) {}
+        if (back !== entry.original) faults.push(entry.original);
+      }
+      restingSelectors = null;
+      window.__isonimRestingSelectorMap = null;
+      // Computed once more with every selector back and transitions still
+      // held, so the next style change starts from what rendered before.
+      try { window.getComputedStyle(el).getPropertyValue('padding-top'); } catch (e) {}
+      try { if (adopted) dropStill(); } catch (e) { faults.push('the capture\'s transition hold'); }
+      // Laying the document out at rest can clamp a scroll offset only the
+      // state's layout allowed (a hover rule that makes the page taller);
+      // each is put back, at once whatever the page's `scroll-behavior`, or,
+      // should page code make `scrollTo` fail, by assigning the offsets. One
+      // that still does not read back is reported like a rule.
+      const near = (a, b) => Math.abs(a - b) < 1;
+      for (const [node, top, left] of scrolled) {
+        let back = false;
+        try {
+          if (!near(node.scrollTop, top) || !near(node.scrollLeft, left)) {
+            try {
+              node.scrollTo({ top: top, left: left, behavior: 'instant' });
+            } catch (e) {
+              node.scrollTop = top;
+              node.scrollLeft = left;
+            }
+          }
+          back = near(node.scrollTop, top) && near(node.scrollLeft, left);
+        } catch (e) {}
+        if (!back) faults.push('the scroll offset of ' + (positionSelector(node) || node.nodeName.toLowerCase()));
+      }
+      if (changed.length) {
+        try {
+          const used = new Set();
+          for (const animation of document.getAnimations()) {
+            if (times.has(animation) || typeof CSSAnimation === 'undefined' ||
+                !(animation instanceof CSSAnimation)) continue;
+            for (const [old, time] of times) {
+              if (used.has(old) || !(old instanceof CSSAnimation) || old.playState !== 'idle' ||
+                  old.animationName !== animation.animationName || !old.effect || !animation.effect ||
+                  old.effect.target !== animation.effect.target ||
+                  old.effect.pseudoElement !== animation.effect.pseudoElement) continue;
+              used.add(old);
+              if (time.start !== null) animation.startTime = time.start;
+              else if (time.current !== null) animation.currentTime = time.current;
+              break;
+            }
+          }
+        } catch (e) {}
+      }
+      hold.restored = faults.length === 0;
+      if (!hold.restored) {
+        const message = 'The preview capture could not put back ' + faults.join(', ') +
+          '; the preview no longer renders as before the selection.';
+        window.__isonimCaptureFault = { faults: faults, message: message };
+        try { console.error(message); } catch (e) {}
+        throw new Error(message);
+      }
+    };
+    try {
+      // Style computed first, as the page has it: a state the selecting
+      // gesture has just set (the pointer arriving) starts its transitions
+      // here, as it would on the next frame, and they are then held as
+      // running ones rather than skipped by the zero durations below.
+      window.getComputedStyle(el).getPropertyValue('padding-top');
+      let before = [];
+      try { before = document.getAnimations ? document.getAnimations() : []; } catch (e) {}
+      const moving = new Set();
+      for (const animation of before) {
+        times.set(animation, { start: animation.startTime, current: animation.currentTime });
+        const target = animation.effect && animation.effect.target;
+        if (target && runningTransition(animation)) moving.add(target);
+      }
+      hold.selfMoving = moving.has(el);
+      hold.animated = animatedProperties(el);
+      const keep = [];
+      for (const node of moving) {
+        const selector = positionSelector(node);
+        if (selector) keep.push(':not(' + selector + ')');
+      }
+      // `:is()` takes the specificity of its most specific argument, matched
+      // or not, so the sheet matches every element with an id selector's
+      // weight three times over: it outranks a page's own `!important`
+      // transition (`.card { transition: padding 1s !important }`), which a
+      // bare `*` would not. Only an inline `!important` transition still wins.
+      const scope = ':is(*, #isonim-editor-still#isonim-editor-still#isonim-editor-still)' + keep.join('');
+      const stillText = scope + ', ' + scope + '::before, ' + scope +
+        '::after { transition-duration: 0s !important; transition-delay: 0s !important; }';
+      try {
+        hold.still = new CSSStyleSheet();
+        hold.still.replaceSync(stillText);
+      } catch (e) { hold.still = null; }
+      if (hold.still) {
+        // Every scroll offset, before anything is laid out at rest: the
+        // document's, every element's, and those of the elements in each open
+        // shadow root (a scroller a slotted element sits in). A closed shadow
+        // root cannot be reached from the page, so its scrollers are not.
+        const root = document.scrollingElement;
+        if (root && (root.scrollTop || root.scrollLeft)) scrolled.push([root, root.scrollTop, root.scrollLeft]);
+        const visitScrollers = (scope) => {
+          for (const node of scope.querySelectorAll('*')) {
+            if (node !== root && (node.scrollTop || node.scrollLeft)) {
+              scrolled.push([node, node.scrollTop, node.scrollLeft]);
+            }
+            if (node.shadowRoot) visitScrollers(node.shadowRoot);
+          }
+        };
+        visitScrollers(document);
+        adoptStill();
+        const rules = userStateRules(el);
+        hold.unread = rules.unread;
+        for (const entry of rules) {
+          try { entry.rule.selectorText = entry.rest; } catch (e) {}
+          if (entry.rule.selectorText === entry.original) { hold.refused++; continue; }
+          changed.push(entry);
+          map.set(entry.rule, entry.original);
+        }
+      }
+      restingSelectors = map;
+      window.__isonimRestingSelectorMap = map;
+      style = window.getComputedStyle(el);
+      style.getPropertyValue('padding-top');
+      hold.ends = transitionEnds(el);
+      // A transition the element's value depends on without being the
+      // element's own longhand -- a registered custom property its `var()`
+      // reads, an ancestor's `font-size` an `em` reads -- is moved to its end
+      // for the reads (it has no effect after its end, so the element shows
+      // the value at rest) and put back to its time by `release` before
+      // anything else: moved and put back within this task, it renders and
+      // dispatches nothing.
+      if (hold.still) {
+        for (const animation of document.getAnimations()) {
+          if (!runningTransition(animation) || !animation.effect) continue;
+          const target = animation.effect.target;
+          if (!target || animation.effect.pseudoElement || !(target === el || target.contains(el))) continue;
+          const end = animation.effect.getComputedTiming().endTime;
+          if (!(end > 0) || !isFinite(end)) continue;
+          seeked.push([animation, { start: animation.startTime, current: animation.currentTime }]);
+          animation.currentTime = end;
+        }
+        if (seeked.length) style.getPropertyValue('padding-top');
+      }
+    } catch (error) {
+      try { hold.release(); } catch (e) {}
+      throw error;
+    }
+    const scratch = document.createElement('div').style;
+    hold.value = (property) => {
+      if (hold.ends.has(property)) return hold.ends.get(property);
+      const shown = style.getPropertyValue(property) || '';
+      if (!hold.ends.size) return shown;
+      // A shorthand one of whose longhands is moving: its longhands at rest,
+      // serialised as the shorthand, when the same longhands as they render
+      // serialise to what the browser reports (otherwise the reported value).
+      try {
+        scratch.cssText = '';
+        scratch.setProperty(property, shown);
+        const longhands = Array.from(scratch);
+        if (!longhands.some((name) => hold.ends.has(name))) return shown;
+        scratch.cssText = '';
+        for (const name of longhands) scratch.setProperty(name, style.getPropertyValue(name));
+        if (scratch.getPropertyValue(property) !== shown) return shown;
+        for (const name of longhands) {
+          scratch.setProperty(name, hold.ends.has(name) ? hold.ends.get(name) : style.getPropertyValue(name));
+        }
+        return scratch.getPropertyValue(property) || shown;
+      } catch (e) { return shown; }
+    };
+    hold.timings = (read) => {
+      if (!hold.still || !adopted) return read();
+      // Computed once more while transitions are held, so lifting them
+      // does not start one from a value a probe left in the last style.
+      style.getPropertyValue('padding-top');
+      dropStill();
+      try { return read(); } finally { adoptStill(); }
+    };
+    return hold;
+  }
+  function decidingSideRules(el, hold) {
     const lines = [];
-    let calm = null;
     aliasMemo = new Map();
-    // Read before the transition-free sheet below is adopted, which would
-    // cancel a running transition.
-    const animated = animatedProperties(el);
+    // Read before the capture's hold moved anything (`holdAtRest`).
+    const animated = hold.animated;
     // Which declaration decides each property the inspector shows, by the
     // preview runtime's own resolver (`__isonimCascadeAnswers`), asked before
     // anything below adopts a sheet: one `@cascade<TAB>answer` line each.
@@ -2152,14 +2569,10 @@ __ISONIM_SCENE_GRAPH_WALK__
       }
     } catch (e) {}
     try {
-      // Transitions are switched off on the measured element only (it carries
-      // `data-isonim-selected` while it is captured): a transition running on
-      // another element of the page keeps running.
-      calm = new CSSStyleSheet();
-      calm.replaceSync('[data-isonim-selected="true"], [data-isonim-selected="true"]::before, ' +
-        '[data-isonim-selected="true"]::after { transition: none !important; }');
-      document.adoptedStyleSheets = [...document.adoptedStyleSheets, calm];
-      const rules = matchingStyleRules(el, calm);
+      // The probes below run under the capture's hold (`holdAtRest`), which
+      // starts no transition and cancels none; without it they do not run.
+      if (!hold.still) throw new Error('no hold');
+      const rules = matchingStyleRules(el, hold.still);
       const names = rules.map(ruleIdentity);
       const counts = {};
       for (const name of names) counts[name] = (counts[name] || 0) + 1;
@@ -2187,6 +2600,11 @@ __ISONIM_SCENE_GRAPH_WALK__
             // (cross-origin) may declare the side too.
             const name = ruleIdentity(declaring[0]);
             decided = counts[name] > 1 ? '' : name;
+          } else if (hold.selfMoving) {
+            // The element is running a transition, so it keeps its own
+            // transition settings during the hold: a probe value would start
+            // a transition or retarget the running one. Not measured.
+            decided = '';
           } else {
             const before = getComputedStyle(el).getPropertyValue(side);
             let unsafe = false;
@@ -2225,7 +2643,9 @@ __ISONIM_SCENE_GRAPH_WALK__
               const whole = block.getPropertyValue(shorthand).trim();
               if (whole && !/\s/.test(whole.replace(/\([^()]*\)/g, ''))) specified = whole;
             }
-            if (!specified && block !== el.style) {
+            // Measured by probing a custom property on the element, which
+            // would retarget a transition the element is running.
+            if (!specified && block !== el.style && !hold.selfMoving) {
               const rule = rules.find((candidate) => ruleIdentity(candidate) === decided);
               if (rule) specified = sourceSpecified(rule, shorthand, side, el);
             }
@@ -2247,9 +2667,9 @@ __ISONIM_SCENE_GRAPH_WALK__
       // inline style declares `all` or a logical property that can set the
       // same physical one (`padding-block` for `padding-top`, `inline-size`
       // for `width`): the cascade resolver ranks only physical declarations,
-      // so its decider cannot be trusted there; and wherever an animation or
-      // a transition on the element sets it (`animatedProperties`), which
-      // overrides every normal declaration.
+      // so its decider cannot be trusted there; and wherever an animation on
+      // the element sets it (`animatedProperties`), which overrides every
+      // normal declaration.
       for (const property of Object.keys(deciders)) {
         const name = deciders[property];
         if (name === 'style' || name === 'none') continue;
@@ -2257,19 +2677,17 @@ __ISONIM_SCENE_GRAPH_WALK__
         if (owners.length !== 1) continue;
         const physical = [property].concat(ISONIM_SHORTHAND_SIDES[property] || []);
         if (reachedLogically(physical, rules.map((rule) => rule.style).concat([el.style]))) continue;
-        // An animation or a transition that sets it overrides the rule.
+        // An animation that sets it overrides the rule.
         if (animated === null || animatedAny(physical, animated)) continue;
         const text = owners[0].style.getPropertyValue(property).trim();
         if (text) lines.push('@declared\t' + property + '\t' + name + '\t' + text);
       }
-      // Read back with transitions still off, so the next style change is
-      // computed from the restored values, not from a probe value.
+      // Read back while the hold still holds transitions, so the next style
+      // change is computed from the restored values, not from a probe value.
       getComputedStyle(el).getPropertyValue('padding-top');
     } catch (e) {
     } finally {
       aliasMemo = null;
-      if (calm) document.adoptedStyleSheets =
-        document.adoptedStyleSheets.filter((sheet) => sheet !== calm);
     }
     return lines.join('\n');
   }
@@ -2302,10 +2720,13 @@ __ISONIM_SCENE_GRAPH_WALK__
     if (keptReason) showBoxMessage(el, keptReason);
     const source = parseSource(el.getAttribute('data-isonim-src'));
     // The selection and hover chrome are overlays (`syncOutlines`), so the
-    // element's computed style is the document's own.
+    // element's computed style is the document's own. It is read at rest
+    // (`holdAtRest`): with no user state on the page and every running
+    // transition at its end.
     let detail;
-    {
-      const style = window.getComputedStyle(el);
+    const hold = holdAtRest(el);
+    try {
+      const value = hold.value;
       const rect = el.getBoundingClientRect();
       const stack = ancestorStack(el).reverse().map(stableSelector);
       const stackIds = ancestorStack(el).reverse().map(identityFor);
@@ -2326,23 +2747,23 @@ __ISONIM_SCENE_GRAPH_WALK__
           ancestorIds: stackIds.join(' > '),
           sourceFile: source.file,
           sourceLine: source.line,
-          display: style.display || '',
-          position: style.position || '',
-          backgroundColor: style.backgroundColor || '',
-          color: style.color || '',
-          padding: style.padding || '',
-          margin: style.margin || '',
-          width: style.width || '',
-          height: style.height || '',
-          borderRadius: style.borderRadius || '',
-          borderWidth: style.borderWidth || '',
-          borderStyle: style.borderStyle || '',
-          borderColor: style.borderColor || '',
-          fontSize: style.fontSize || '',
-          fontWeight: style.fontWeight || '',
-          lineHeight: style.lineHeight || '',
-          boxShadow: style.boxShadow || '',
-          opacity: style.opacity || '',
+          display: value('display'),
+          position: value('position'),
+          backgroundColor: value('background-color'),
+          color: value('color'),
+          padding: value('padding'),
+          margin: value('margin'),
+          width: value('width'),
+          height: value('height'),
+          borderRadius: value('border-radius'),
+          borderWidth: value('border-width'),
+          borderStyle: value('border-style'),
+          borderColor: value('border-color'),
+          fontSize: value('font-size'),
+          fontWeight: value('font-weight'),
+          lineHeight: value('line-height'),
+          boxShadow: value('box-shadow'),
+          opacity: value('opacity'),
           rectWidth: String(Math.round(rect.width)),
           rectHeight: String(Math.round(rect.height)),
           textContent: String(el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 240),
@@ -2356,12 +2777,22 @@ __ISONIM_SCENE_GRAPH_WALK__
           // `style_provenance_decode`. The named fields above are a fixed 17;
           // the panel renders 51 rows, and a row whose property the selection
           // does not carry refuses the commit with "does not expose ...".
-          computedStyles: ISONIM_EDITABLE_PROPS
-            .map(function (p) {
-              return p + '=' + (style.getPropertyValue(p) || '');
-            }).join(';'),
-          sideRules: decidingSideRules(el)
+          computedStyles: '',
+          sideRules: decidingSideRules(el, hold)
       };
+      // The transition rows' own durations and delays are read with the
+      // hold's zero durations lifted.
+      const timings = hold.timings(() => {
+        const style = window.getComputedStyle(el);
+        return { 'transition-duration': style.getPropertyValue('transition-duration'),
+          'transition-delay': style.getPropertyValue('transition-delay') };
+      });
+      detail.computedStyles = ISONIM_EDITABLE_PROPS
+        .map(function (p) {
+          return p + '=' + ((p in timings ? timings[p] : value(p)) || '');
+        }).join(';');
+    } finally {
+      hold.release();
     }
     parent.dispatchEvent(new CustomEvent('isonim-preview-element-selected', {detail: detail}));
   }
@@ -3577,7 +4008,7 @@ proc editablePreviewDocument*(documentHtml: string;
           // static, anywhere in it) decides only while that state holds -- the
           // click that selects the element leaves it hovered -- so, like a
           // condition, it never grounds a refusal.
-          if (selectorDependsOnState(answer.best.rule.selectorText)) continue;
+          if (selectorDependsOnState(authoredSelector(answer.best.rule))) continue;
           decider = ruleIdentity(answer.best.rule);
           conditions = ruleConditions(answer.best.rule);
           if (conditions === '\u0000') continue;
@@ -3605,8 +4036,15 @@ proc editablePreviewDocument*(documentHtml: string;
   // The name a writer gives the rule it writes (`WorkspaceRuleDeclarations.
   // rule`, as the capture names a rule in `PropertyInfo.decidingRule`): its
   // at-rule conditions and selector, whitespace collapsed.
+  // While the preview bridge's capture holds the document at rest, a rule
+  // whose selector names a user state carries its at-rest form; it is still
+  // named, and judged, by the selector as written.
+  function authoredSelector(rule) {
+    var kept = window.__isonimRestingSelectorMap && window.__isonimRestingSelectorMap.get(rule);
+    return typeof kept === 'string' ? kept : rule.selectorText;
+  }
   function ruleIdentity(rule) {
-    var parts = [rule.selectorText];
+    var parts = [authoredSelector(rule)];
     for (var parent = rule.parentRule; parent; parent = parent.parentRule) {
       var kind = parent.constructor && parent.constructor.name;
       if (kind === 'CSSMediaRule') parts.unshift('@media ' + parent.conditionText);
@@ -3615,7 +4053,7 @@ proc editablePreviewDocument*(documentHtml: string;
       else if (kind === 'CSSLayerBlockRule') parts.unshift('@layer ' + parent.name);
       else if (kind === 'CSSScopeRule') parts.unshift('@scope (' + (parent.start || '') + ')' +
         (parent.end ? ' to (' + parent.end + ')' : ''));
-      else if (kind === 'CSSStyleRule') parts.unshift(parent.selectorText);
+      else if (kind === 'CSSStyleRule') parts.unshift(authoredSelector(parent));
       else parts.unshift('@' + (kind || 'unknown'));
     }
     return parts.join(' ').replace(/\s+/g, ' ').trim();

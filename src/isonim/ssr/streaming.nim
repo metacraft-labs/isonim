@@ -5,6 +5,16 @@
 ## async data resolves via replacement <template> + <script> chunks.
 ##
 ## Port of SolidJS streaming SSR pattern.
+##
+## A Suspense slot here is filled by hand: `ssrSuspense` emits its fallback
+## with the shell and ignores `content`; the caller sends the markup that
+## replaces it with `resolveBoundary` when it has it, and the browser swaps
+## it in (`$df`) without hydrating it. It is not connected to the reactive
+## loading boundary (`isonim/ssr/loading`'s `ssrLoading`, over
+## `isonim/core/loading`), which decides between its fallback and its
+## content from the async values read in its body, renders once, and is
+## hydrated by the web renderer's `Loading`. Streaming a loading boundary's
+## content when its value answers, after the shell, is not supported yet.
 
 import std/tables
 import isonim/ssr/stream
@@ -66,7 +76,9 @@ proc ssrSuspense*(ctx: StreamContext; fallback: string;
     content: proc(): string; boundaryId: string = ""): string =
   ## Renders a Suspense boundary for streaming SSR.
   ## Emits the fallback as a placeholder and registers the boundary
-  ## for later resolution.
+  ## for later resolution (`resolveBoundary`); `content` is not called.
+  ## For a fallback chosen by whether a value is ready, see `ssrLoading`
+  ## (module documentation).
   let id = if boundaryId.len > 0: boundaryId else: ctx.nextBoundaryId()
   let boundary = SuspenseBoundary(id: id, placeholder: fallback)
   ctx.boundaries[id] = boundary

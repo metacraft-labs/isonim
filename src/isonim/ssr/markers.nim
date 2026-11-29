@@ -109,6 +109,40 @@ template withHydrationKeysFrom*(renderId: string; firstKey: int; body: untyped):
     endHydratableRender(savedKeyScope)
 
 type
+  HydrationKeyCount* = object
+    ## The count a key namespace replaced (`withHydrationKeyNamespace`).
+    counter: int
+    prefix: string
+
+proc enterHydrationKeyNamespace*(prefix: string): HydrationKeyCount =
+  ## Counts the keys from 1 under `prefix`; returns the count it replaced,
+  ## for `leaveHydrationKeyNamespace` (see `withHydrationKeyNamespace`).
+  result = HydrationKeyCount(counter: hydrationCounter, prefix: hydrationPrefix)
+  hydrationCounter = 0
+  hydrationPrefix = prefix
+
+proc leaveHydrationKeyNamespace*(saved: HydrationKeyCount) =
+  ## Gives the render back the count `enterHydrationKeyNamespace` replaced.
+  hydrationCounter = saved.counter
+  hydrationPrefix = saved.prefix
+
+template withHydrationKeyNamespace*(prefix: string; body: untyped): untyped =
+  ## Runs `body` with the keys of the current hydratable render counted
+  ## from 1 under `prefix` (a key the render handed out, plus a tag), and
+  ## gives the render its own count back afterwards: what `body` emits
+  ## does not move the keys of the elements after it. For a part of a page
+  ## that is rendered one way or another (a loading boundary's content or
+  ## its fallback), so that each way has keys of its own and the rest of
+  ## the page has the same keys either way. The client counts the part the
+  ## same way under the same prefix. Only the count and the prefix change:
+  ## the render stays one render.
+  let savedKeyCount = enterHydrationKeyNamespace(prefix)
+  try:
+    body
+  finally:
+    leaveHydrationKeyNamespace(savedKeyCount)
+
+type
   HydrationScript* = object
     ## Marker type for the hydration script element.
     nonce*: string
