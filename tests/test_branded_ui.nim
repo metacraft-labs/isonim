@@ -102,14 +102,24 @@ suite "Branded UI - Empty State":
     check findTextContent(root, "Active")
     check findTextContent(root, "Completed")
 
-  test "no clear completed button when no completed tasks":
+  test "clear completed is disabled when no task is completed":
+    # The button keeps its place so the layout does not jump when the first
+    # task is completed; with nothing to clear it is greyed out and inert.
     let r = MockRenderer()
     let state = newTaskAppState()
     resetCallbacks()
     let root = renderTaskApp[MockRenderer, MockNode](
       r, state, dummyOnAdd, dummyOnToggle, dummyOnDelete, dummyOnFilter, dummyOnClear)
 
-    check not findTextContent(root, "Clear Completed")
+    var label: MockNode = nil
+    for span in findAllByTag(root, "span"):
+      if textContent(span) == "Clear Completed":
+        label = span
+    check label != nil
+    check label.styles.getOrDefault("color") == themeColor("text-disabled")
+    check "click" notin label.parent.eventListeners
+    label.parent.fireEvent("click")
+    check not clearCalled
 
 suite "Branded UI - With Tasks":
   test "renders 3 task rows":
@@ -265,11 +275,12 @@ suite "Branded UI - Event Callbacks":
     let root = renderTaskApp[MockRenderer, MockNode](
       r, state, dummyOnAdd, dummyOnToggle, dummyOnDelete, dummyOnFilter, dummyOnClear)
 
-    # Find the checkbox (first div with width=28 inside a task row)
-    # The task row is inside the list div
+    # Find the checkbox (the 24 x 24 div with rounded corners inside a task
+    # row). The task row is inside the list div.
     let divs = findAllByTag(root, "div")
     for d in divs:
-      if d.styles.getOrDefault("width") == "28":
+      if d.styles.getOrDefault("width") == "24" and
+          d.styles.getOrDefault("border-radius") == "6":
         d.fireEvent("click")
         break
 
@@ -323,3 +334,39 @@ suite "Branded UI - Event Callbacks":
 
     check found == true
     check lastFilter == fmActive
+
+suite "Branded UI - Adding a task":
+  # The add button reads what was typed into the input and then clears it.
+  # On a renderer with DOM semantics (MockRenderer, the web renderers) what
+  # was typed is the input's value, not its text content, which an input
+  # never has.
+  proc addButton(root: MockNode): MockNode =
+    for d in findAllByTag(root, "div"):
+      if d.styles.getOrDefault("width") == "48" and
+          d.styles.getOrDefault("border-radius") == "24":
+        return d
+    nil
+
+  test "the add button submits the typed text and clears the input":
+    let r = MockRenderer()
+    let state = newTaskAppState()
+    resetCallbacks()
+    let root = renderTaskApp[MockRenderer, MockNode](
+      r, state, dummyOnAdd, dummyOnToggle, dummyOnDelete, dummyOnFilter, dummyOnClear)
+    let input = findFirstByTag(root, "input")
+    let add = addButton(root)
+    check input != nil
+    check add != nil
+    r.setInputValue(input, "Water plants")   # what typing leaves behind
+    add.fireEvent("click")
+    check addedText == "Water plants"
+    check r.inputValue(input) == ""
+
+  test "an empty input submits nothing":
+    let r = MockRenderer()
+    let state = newTaskAppState()
+    resetCallbacks()
+    let root = renderTaskApp[MockRenderer, MockNode](
+      r, state, dummyOnAdd, dummyOnToggle, dummyOnDelete, dummyOnFilter, dummyOnClear)
+    addButton(root).fireEvent("click")
+    check addedText == ""
