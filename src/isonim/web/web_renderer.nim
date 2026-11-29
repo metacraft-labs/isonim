@@ -172,6 +172,8 @@ proc setTextContent*(r: WebRenderer; node: Element; text: string) =
   ## `text` (see `holdsText`).
   noteOp(boSetTextContent, 1, text)
   if holdsText(Node(node), text):
+    # While hydrating, the text left in place is the client's now.
+    if isHydrating(): hydrationKeepContent(Node(node))
     return
   Node(node).textContent = cstring(text)
 
@@ -180,6 +182,7 @@ proc setTextContent*(r: WebRenderer; node: Node; text: string) =
   ## (see `holdsText`).
   noteOp(boSetTextContent, 1, text)
   if holdsText(node, text):
+    if isHydrating(): hydrationKeepContent(node)
     return
   node.textContent = cstring(text)
 

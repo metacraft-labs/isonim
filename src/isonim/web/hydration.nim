@@ -222,6 +222,16 @@ proc hydrationAppendRaw*(parent: Node; html: cstring): bool =
   """].}
   true
 
+proc hydrationKeepContent*(node: Node) =
+  ## During hydration, when `node` is an adopted server element: its
+  ## current children are now the client's, and are kept when hydration
+  ## ends. The web renderer calls this when it leaves an adopted element's
+  ## text as the server sent it instead of writing it again (the text node
+  ## is the one the client would have written, so nothing claims it
+  ## otherwise and it would be removed as unclaimed).
+  {.emit: ["if (", node, " != null && ", node, ".__isonimHy === true) ",
+           node, ".__isonimHyCursor = null;"].}
+
 proc hydrationMismatches*(): int =
   ## Elements the last `hydrate` could not adopt (no server element with
   ## their key, or one with another tag).
