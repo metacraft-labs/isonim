@@ -216,6 +216,14 @@
           shellHook = ''
             ${pkgs.lib.optionalString pkgs.stdenv.isLinux ''
               export LD_LIBRARY_PATH="${pkgs.libwebp}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+              # Every Playwright suite here launches the shell's nixpkgs
+              # chromium through PLAYWRIGHT_CHROMIUM_EXECUTABLE. Without it,
+              # Playwright looks for its own downloaded headless shell, whose
+              # revision is tied to the npm package version and which cannot
+              # start on NixOS anyway. Exporting it once here means no recipe
+              # has to remember to pass it; the `_require-dev-chromium`
+              # Justfile recipe refuses to run a suite when it is missing.
+              export PLAYWRIGHT_CHROMIUM_EXECUTABLE="''${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-${pkgs.chromium}/bin/chromium}"
             ''}
             ${pkgs.lib.optionalString pkgs.stdenv.isDarwin ''
               export DYLD_FALLBACK_LIBRARY_PATH="${pkgs.libwebp}/lib''${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
