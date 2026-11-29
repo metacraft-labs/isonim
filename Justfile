@@ -725,6 +725,7 @@ test-design-review: isonim-review-build
     nim c -r tests/test_design_review_brief_format.nim
     nim c -r tests/test_design_review_brief_index.nim
     nim c -r tests/test_design_review_consumer_brief_index.nim
+    nim c -r tests/test_editor_bake_briefs_tree_clean.nim
     nim c -r tests/test_design_review_isonim_review_cli.nim
 
 # REV-M4: run all CLI-layer tests (config loader, init, db-health,
@@ -1058,23 +1059,53 @@ test-design-review-pg:
 
 # --- IsoNim Editor ---
 
-# REV-M2: regenerate the baked-in brief index before compiling the JS
-# bundle. The default brief path is the sibling
-# `isonim-examples/briefs/` if it exists; otherwise the bake produces
-# an empty static index. Override via $ISONIM_BRIEFS.
+# The brief index the editor bundles compile in (`-d:isonimBriefIndexJson`).
+# A build artifact, so baking never modifies a tracked file. Override the path
+# with $ISONIM_BRIEF_INDEX_OUT; a relative path is taken from the invocation
+# directory.
+brief_index_json := absolute_path(env_var_or_default("ISONIM_BRIEF_INDEX_OUT", justfile_directory() / "build" / "brief-index.json"))
+
+# REV-M2: bake the brief index the editor bundle carries, before compiling it.
+# The default brief path is the sibling `isonim-examples/briefs/` if it exists;
+# otherwise the bake produces an empty index. Override via $ISONIM_BRIEFS. The
+# index is written to `brief_index_json` (above), not to the checked-in
+# `brief_index_static.nim`: that module is only the fallback for builds that do
+# not bake (unit tests, fixture bundles), refreshed on purpose with
+# `editor-bake-briefs-snapshot`.
+#
+# The same run also renders the module the snapshot recipe would write, next to
+# the JSON, and warns when it differs from the checked-in one while the default
+# briefs are baked: the fallback is then stale, and only a refresh brings the
+# builds that use it back in line. A warning, not a failure, because the briefs
+# live in another repository and change on their own schedule.
 editor-bake-briefs:
-    @echo "==> Baking brief index → src/isonim/editor/design_review/brief_index_static.nim"
+    @echo "==> Baking brief index → {{brief_index_json}}"
+    mkdir -p "$(dirname "{{brief_index_json}}")"
+    nim r --path:src --path:. --path:../nim-everywhere/src --hints:off \
+        src/isonim/editor/design_review/brief_index_build.nim \
+        --briefs:"${ISONIM_BRIEFS:-../isonim-examples/briefs}" \
+        --json-out:"{{brief_index_json}}" \
+        --out:"{{brief_index_json}}.snapshot.nim"
+    @if [ -z "${ISONIM_BRIEFS:-}" ] && ! cmp -s "{{brief_index_json}}.snapshot.nim" src/isonim/editor/design_review/brief_index_static.nim; then \
+        echo "warning: src/isonim/editor/design_review/brief_index_static.nim is stale against ../isonim-examples/briefs; run 'just editor-bake-briefs-snapshot' and commit it" >&2; \
+    fi
+
+# Refresh the checked-in fallback index from the same briefs. This is the one
+# recipe that rewrites `brief_index_static.nim`; run it when the fallback is
+# meant to change, and commit the result.
+editor-bake-briefs-snapshot:
     nim r --path:src --path:. --path:../nim-everywhere/src --hints:off \
         src/isonim/editor/design_review/brief_index_build.nim \
         --briefs:"${ISONIM_BRIEFS:-../isonim-examples/briefs}" \
         --out:src/isonim/editor/design_review/brief_index_static.nim
 
 # Build the editor (Nim → JS).
-# REV-M2: pre-runs `editor-bake-briefs` so the JS bundle contains a
-# fresh build-time snapshot of the project's brief index.
+# REV-M2: pre-runs `editor-bake-briefs` and compiles the index it wrote into
+# the JS bundle, so the bundle carries a fresh build-time snapshot of the
+# project's brief index.
 editor-build: editor-bake-briefs
     mkdir -p build/editor
-    nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor/editor.js src/isonim/editor/main.nim
+    nim js -d:isonimBriefIndexJson="{{brief_index_json}}" --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor/editor.js src/isonim/editor/main.nim
     cp src/isonim/editor/index.html build/editor/index.html
     cp node_modules/fabric/dist/index.min.js build/editor/fabric.min.js
     cp node_modules/paper/dist/paper-core.min.js build/editor/paper-core.min.js
@@ -1104,11 +1135,12 @@ editor-build: editor-bake-briefs
 # chat uses the default daemon transport (the example's own adapter is
 # authoritative and never calls the agent API). Same assets as build/editor;
 # only editor.js differs. Served by the daemon cases of
-# tests/e2e_design_review_editor_chat.mjs.
+# tests/e2e_design_review_editor_chat.mjs. It carries the brief index
+# `editor-build` baked, like build/editor.
 editor-daemon-chat-build: editor-build
     mkdir -p build/editor-daemon-chat
     cp -Rf build/editor/. build/editor-daemon-chat/
-    nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-daemon-chat/editor.js tests/helpers/editor_daemon_chat_browser.nim
+    nim js -d:isonimBriefIndexJson="{{brief_index_json}}" --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-daemon-chat/editor.js tests/helpers/editor_daemon_chat_browser.nim
 
 # REV-M2: Run the brief-tab VM and source-scan tests.
 test-design-review-brief-tab:
