@@ -22,6 +22,7 @@ import isonim/editor/design_review/context_policy
 import isonim/editor/element_semantics
 import isonim/editor/streaming_preview
 import nim_agents/activity
+from nim_everywhere/platform import parseJsonText
 from nim_agents/client import AgentEvent, aekCompleted, aekThoughtChunk
 import isonim/dsl/tailwind
 import isonim/editor/agent_context
@@ -3384,9 +3385,12 @@ proc parseLayerTreeRows(raw: string; selectedId, hoveredId: string;
     expandedIds: seq[string]): seq[ElementLayerRow] =
   if raw.strip.len == 0:
     return @[]
+  # `parseJsonText` raises `JsonParsingError` on the JS backend too, where
+  # `parseJson` lets `JSON.parse`'s JavaScript error escape; this runs in the
+  # browser on text the preview iframe sends.
   let parsed =
     try:
-      parseJson(raw)
+      parseJsonText(raw)
     except JsonParsingError:
       return @[]
   if parsed.kind != JArray:

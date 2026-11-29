@@ -25,6 +25,7 @@
 import std/[json, jsonutils]
 
 import nim_agents
+from nim_everywhere/platform import parseJsonText
 import isonim/core/signals
 import isonim/editor/agent_harbor
 import isonim/editor/types
@@ -82,8 +83,11 @@ proc agentEventFromSse*(payload: string): AgentEvent =
   ## Convenience wrapper that parses ``payload`` (the SSE ``data:``
   ## body) into a :type:`AgentEvent`.  Malformed payloads collapse to
   ## a benign ``aekStatus`` event so the stream keeps making progress.
+  ## ``parseJsonText`` reports a malformed payload as ``JsonParsingError`` on
+  ## the JS backend too, where ``parseJson`` throws a JavaScript error
+  ## instead.
   try:
-    return agentEventFromSseJson(parseJson(payload))
+    return agentEventFromSseJson(parseJsonText(payload))
   except JsonParsingError:
     result.kind = aekStatus
     result.status = "malformed_payload"

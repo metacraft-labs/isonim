@@ -207,7 +207,7 @@ test-static-site-nix:
 test: test-c test-js
 
 # Run tests on C target
-test-c:
+test-c: build-tailwind
     # C-only (compiles Yoga's C++ sources). Deliberately first: it is the one
     # recipe entry that reaches the `src/isonim/layout/yoga` submodule, so an
     # unprovisioned checkout goes red here with the guard message from
@@ -264,6 +264,16 @@ test-c:
     nim c -r tests/test_callbacks_editor_example.nim
     nim c -r --mm:arc --out:build/tests/test_callbacks_editor_example_arc tests/test_callbacks_editor_example.nim
     nim c -r --mm:refc --out:build/tests/test_callbacks_editor_example_refc tests/test_callbacks_editor_example.nim
+    # The editor's agent chat adapter: a finished turn's late events change
+    # nothing, a malformed event payload becomes a status event. Its context
+    # cases read the compiled Tailwind table, hence `build-tailwind` above;
+    # the sibling libraries it imports are the ones tests/config.nims already
+    # gives every test here.
+    nim c -r --out:build/tests/test_design_review_editor_agent_adapter_vm tests/test_design_review_editor_agent_adapter_vm.nim
+    nim c -r --mm:arc --out:build/tests/test_design_review_editor_agent_adapter_vm_arc tests/test_design_review_editor_agent_adapter_vm.nim
+    nim c -r --mm:refc --out:build/tests/test_design_review_editor_agent_adapter_vm_refc tests/test_design_review_editor_agent_adapter_vm.nim
+    # The preview's layer-tree payload: a malformed one yields no rows.
+    nim c -r --out:build/tests/test_editor_layer_tree_payload tests/test_editor_layer_tree_payload.nim
     # Actions on lanes: queue, coalesce and refuse, a failure cancelling
     # nothing, disposal dropping waiting runs, lane busy.
     nim c -r tests/test_actions.nim
@@ -453,6 +463,10 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_callbacks.js
     nim js -d:nodejs --out:build/test_callbacks_editor_example.js tests/test_callbacks_editor_example.nim
     python3 tools/run_nim_js_test.py build/test_callbacks_editor_example.js
+    nim js -d:nodejs --out:build/test_design_review_editor_agent_adapter_vm.js tests/test_design_review_editor_agent_adapter_vm.nim
+    python3 tools/run_nim_js_test.py build/test_design_review_editor_agent_adapter_vm.js
+    nim js -d:nodejs --out:build/test_editor_layer_tree_payload.js tests/test_editor_layer_tree_payload.nim
+    python3 tools/run_nim_js_test.py build/test_editor_layer_tree_payload.js
     nim js -d:nodejs --out:build/test_actions.js tests/test_actions.nim
     python3 tools/run_nim_js_test.py build/test_actions.js
     nim js -d:nodejs --out:build/test_fan_out.js tests/test_fan_out.nim
@@ -1070,8 +1084,9 @@ test-design-review-brief-tab:
 # Phase C — Editor AI sidebar wired to the daemon's /api/agent/*.
 # Runs the VM-level adapter tests, the JS-side compile smoke, and the
 # real-browser e2e harness that drives the daemon + editor bundle
-# through Playwright.
-test-design-review-editor-chat: isonim-review-build fake-acp-agent-build editor-build
+# through Playwright. The adapter tests also run in `test-c` (ORC, ARC,
+# refc) and `test-js` (Node); their context cases need the Tailwind table.
+test-design-review-editor-chat: build-tailwind isonim-review-build fake-acp-agent-build editor-build
     nim c -r --path:. --path:src \
         --path:vendor/db_connector/src --path:vendor/chronicles \
         --path:vendor/serialization --path:vendor/json_serialization \
