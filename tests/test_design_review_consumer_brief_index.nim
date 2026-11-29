@@ -10,7 +10,7 @@
 ## the same probe compiled without the define (the control) carries the
 ## checked-in index instead, so the first result cannot come from it.
 
-import std/[algorithm, os, osproc, strutils, tempfiles, unittest]
+import std/[algorithm, json, os, osproc, strutils, tempfiles, unittest]
 
 const
   Root = currentSourcePath().parentDir.parentDir
@@ -57,3 +57,41 @@ suite "consumer brief index":
     let control = probeIds(scratch, "")
     check control != expected
     check control.len > 0
+
+  test "baked source paths are relative to the briefs directory's parent":
+    # The baked index ends up in a tracked module and in shipped bundles, so
+    # it must not carry the absolute path of whichever checkout baked it.
+    # Every path is relative to the directory that holds the briefs tree (for
+    # a project, its repository root), written with '/' separators.
+    let scratch = createTempDir("isonim-relative-briefs-", "")
+    defer: removeDir(scratch)
+    let json = scratch / "brief-index.json"
+    discard run("nim r --hints:off --path:src " & quoteShell(Tool) &
+      " --briefs:" & quoteShell(Fixture) & " --json-out:" & quoteShell(json))
+    let doc = parseFile(json)
+    var sources: seq[string]
+    for b in doc["briefs"].items:
+      sources.add b["sourceFile"].getStr()
+    # Vacuity guard: the fixture's three briefs were all indexed.
+    check sources.len == 3
+    let root = Fixture.parentDir
+    for s in sources:
+      check not s.isAbsolute
+      check s.startsWith(Fixture.lastPathPart & "/")
+      check '\\' notin s
+      check not s.contains(root)
+      # The relative path still names the real file.
+      check fileExists(root / s)
+
+  test "the checked-in index names no absolute source path":
+    let staticModule = Root / "src" / "isonim" / "editor" / "design_review" / "brief_index_static.nim"
+    var sourceLines = 0
+    for line in readFile(staticModule).splitLines:
+      let field = line.strip
+      if field.startsWith("\"sourceFile\": ") or field.startsWith("\"path\": "):
+        inc sourceLines
+        let value = field.split(": ", 1)[1].strip(chars = {'"', ','})
+        check not value.isAbsolute
+        check not (value.len > 1 and value[1] == ':')
+    # Vacuity guard: the checked-in index does carry baked briefs.
+    check sourceLines > 0

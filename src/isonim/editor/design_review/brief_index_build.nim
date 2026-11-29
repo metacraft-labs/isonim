@@ -12,6 +12,10 @@
 ## ``--json-out:<path>`` writes the index as JSON, and the project's editor
 ## build compiles it in with ``-d:isonimBriefIndexJson=<absolute path>``.
 ##
+## Every ``sourceFile`` and error ``path`` in the output is relative to the
+## parent of the briefs directory (``briefs/<kind>/<name>.md`` for a project
+## whose briefs live at its root), so the result is the same on every checkout.
+##
 ## The default ``--briefs`` path is ``isonim-examples/briefs`` if
 ## present (relative to the repo root), otherwise an empty path that
 ## produces an empty index. The generator never raises on parse errors;
@@ -267,6 +271,30 @@ proc builtInBriefIndex*(): BriefIndex =
 """
   writeFile(outPath, body)
 
+proc portablePath(path, base: string): string =
+  ## ``path`` relative to ``base``, with ``/`` separators. The baked index is
+  ## committed (``brief_index_static.nim``) and shipped inside editor bundles,
+  ## so it must not carry the absolute path of the checkout that baked it, and
+  ## it must read the same on every host. A path outside ``base`` (which
+  ## ``buildBriefIndex`` never produces) is reduced to its file name rather
+  ## than kept absolute.
+  if path.len == 0 or not path.isAbsolute:
+    return path.replace('\\', '/')
+  let rel = relativePath(normalizedPath(path), normalizedPath(base))
+  if rel.len == 0 or rel.isAbsolute or rel.startsWith(".."):
+    return path.extractFilename
+  rel.replace('\\', '/')
+
+proc relativizePaths*(idx: var BriefIndex; base: string) =
+  ## Rewrite every brief's ``sourceFile`` and every error's ``path`` relative
+  ## to ``base``. The baker passes the parent of the briefs directory, which
+  ## for a project is normally its repository root (``briefs/<kind>/x.md``).
+  for _, b in idx.byBriefId.mpairs:
+    b.sourceFile = portablePath(b.sourceFile, base)
+  for e in idx.errors.mitems:
+    e.path = portablePath(e.path, base)
+    e.message = e.message.replace(base & DirSep, "")
+
 proc resolveBriefsDir(arg: string): string =
   ## Resolve the ``--briefs`` argument to an absolute path. Empty
   ## string and ``-`` both signal "no briefs directory".
@@ -305,6 +333,7 @@ when isMainModule:
   var idx: BriefIndex
   if briefsDir.len > 0 and dirExists(briefsDir):
     idx = buildBriefIndex(briefsDir)
+    relativizePaths(idx, normalizedPath(briefsDir).parentDir)
     echo "brief_index_build: indexed ", idx.byBriefId.len,
          " brief(s) from ", briefsDir, " (", idx.errors.len, " error(s))"
   else:
