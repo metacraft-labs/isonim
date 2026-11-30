@@ -966,12 +966,13 @@ __ISONIM_SCENE_GRAPH_WALK__
     if (animations.length) return axis + ' does not follow the drag: an animation (' +
       (animations[0].animationName || animations[0].id || 'scripted') + ') decides it.';
     const snapshot = inlineSnapshot(el, [axis, RESIZE_AXES[axis].min, RESIZE_AXES[axis].max]);
-    const scroll = scrollSnapshot(el);
+    // The forced trial can narrow the page; its offsets are put back at once.
+    const putScrollBack = trialScrollKeeper(el);
     let important = false;
     try {
       const forced = tryAxis(el, axis, start + 20, true, true);
       important = Math.abs(forced.used - (start + 20)) < 0.5;
-    } finally { inlineRestore(el, snapshot); scrollRestore(scroll); }
+    } finally { inlineRestore(el, snapshot); putScrollBack(); }
     if (important) return axis + ' does not follow the drag: an !important ' +
       axis + ' declaration decides it.';
     const parentStyle = el.parentElement ? window.getComputedStyle(el.parentElement) : null;
@@ -1046,6 +1047,68 @@ __ISONIM_SCENE_GRAPH_WALK__
     return { refusal: 'Resizing does not move the ' + a.side +
       ' edge of this element: its layout places it from that edge. Set ' + axis +
       ' in the inspector.' };
+  }
+  // The used `min-*` and `max-*` limits of ``axis`` on ``el`` as its
+  // document has them when this runs (at rest, inside `planResize`'s
+  // `readAtRest`, for the edit; as shown, at a move, for the readout), in
+  // pixels whatever their unit:
+  // the used size of a trial at 0 and at a size no layout reaches, each
+  // counted only where the same trial with the limits lifted takes the
+  // size (so flex or grid sizing is not read as a limit). Restored before
+  // the browser paints.
+  function restLimits(el, axis) {
+    const a = RESIZE_AXES[axis];
+    const far = 100000;
+    const snapshot = inlineSnapshot(el, [axis, a.min, a.max]);
+    const putScrollBack = trialScrollKeeper(el);
+    const out = { min: 0, max: Infinity };
+    try {
+      const trial = function (px) {
+        const held = tryAxis(el, axis, px, false, false).used;
+        inlineRestore(el, snapshot);
+        const free = tryAxis(el, axis, px, true, false).used;
+        inlineRestore(el, snapshot);
+        return Math.abs(free - px) < 0.5 ? held : px;
+      };
+      const low = trial(0);
+      if (low > 0) out.min = low;
+      const high = trial(far);
+      if (high < far - 0.5) out.max = high;
+    } finally {
+      inlineRestore(el, snapshot);
+      putScrollBack();
+    }
+    return out;
+  }
+  // Saves the scroll offsets a trial size on ``el`` can clamp and returns
+  // the function that puts them back: the document's and the ancestors'
+  // (`scrollSnapshot`), the element's own and those of every scroller
+  // inside it, open shadow roots included. At a move nothing else (no hold)
+  // would put them back. Called after the trial's inline styles are undone.
+  function trialScrollKeeper(el) {
+    const scroll = scrollSnapshot(el);
+    const inner = [];
+    const visit = function (node) {
+      if (node.scrollTop || node.scrollLeft) inner.push([node, node.scrollLeft, node.scrollTop]);
+      if (node.shadowRoot) for (const child of node.shadowRoot.querySelectorAll('*')) visit(child);
+    };
+    visit(el);
+    for (const node of el.querySelectorAll('*')) visit(node);
+    return function () {
+      // Put back at once, whatever the page's `scroll-behavior`.
+      for (const [node, left, top] of scroll.concat(inner)) {
+        if (node.scrollLeft === left && node.scrollTop === top) continue;
+        try { node.scrollTo({ left: left, top: top, behavior: 'instant' }); }
+        catch (e) { node.scrollLeft = left; node.scrollTop = top; }
+      }
+    };
+  }
+  // ``el``'s scale as it is shown now (`boxSizeFor`): what a handle's
+  // pointer distance is divided by while it is dragged, so the handle
+  // follows the pointer under a state's `zoom` or transform the drag leaves
+  // in place, while the values it starts from are read at rest.
+  function shownScale(el) {
+    return boxSizeFor(el, window.getComputedStyle(el));
   }
   // The used gap the spacing handle starts from, in pixels: a percentage
   // resolves against the content box (column gaps against its width, row
@@ -1246,14 +1309,18 @@ __ISONIM_SCENE_GRAPH_WALK__
   }
   function startBoxSideDrag(handleEl, handle, selected, event) {
     hideBoxMessage();
-    const turned = transformRefusal(selected);
-    if (turned) { showBoxMessage(selected, turned); return; }
-    const startStyle = window.getComputedStyle(selected);
-    const startPx = parseFloat(startStyle.getPropertyValue(handle)) || 0;
-    // The side follows the pointer: the distance is in the element's own CSS
-    // pixels, the pointer's over its scale (a `zoom` or scale transform on
-    // it or an ancestor).
-    const scaled = boxSizeFor(selected, startStyle);
+    // The drag starts from the side's value at rest (`readAtRest`), the
+    // value its field shows: not a hover, focus or fragment-target rule's,
+    // nor the frame of a transition the pointer leaving the element set
+    // going. The side follows the pointer: the distance is in the element's
+    // own CSS pixels, the pointer's over the scale it is shown at while it
+    // is dragged (`shownScale`).
+    const start = readAtRest(selected, (style) => ({
+      turned: transformRefusal(selected),
+      px: parseFloat(style.getPropertyValue(handle)) || 0
+    }));
+    if (start.turned) { showBoxMessage(selected, start.turned); return; }
+    const startPx = start.px;
     // A side the drag cannot move (`auto`, a variable) is refused at the
     // press, with the reason beside the selection.
     const property = boxDragRequest({ phase: 'start', handle: handle,
@@ -1267,6 +1334,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     let value = '';
     startHandleDrag(handleEl, event, {
       move: function (dx, dy) {
+        const scaled = shownScale(selected);
         const next = boxDragRequest({ phase: 'move', start: startPx,
           dx: dx / scaled.scaleX, dy: dy / scaled.scaleY });
         if (!next) return false;
@@ -1349,14 +1417,33 @@ __ISONIM_SCENE_GRAPH_WALK__
   }
   // The selection's `width` (the corner handle) or `height` (the bottom
   // handle): the property its Layout row shows. The edge follows the
-  // pointer: the property changes by the distance over the element's own
-  // scale and over how far the edge moves per pixel (`planResize`).
-  // `min-*`/`max-*` clamp the value, and the value written is the one the box
-  // shows; anything else holding the size ends the drag with the reason.
+  // pointer: the property changes by the distance over the scale the
+  // element is shown at and over how far the edge moves per pixel
+  // (`planResize`). `min-*`/`max-*` at rest clamp the value, and the value
+  // written is the one the box shows at rest; a limit only a state sets
+  // clamps the preview alone; anything else holding the size ends the drag
+  // with the reason.
   function startResizeDrag(handleEl, axis, selected, event) {
     hideBoxMessage();
     const transitions = holdTransitions(selected);
-    const plan = planResize(selected, axis);
+    // The start, the trial sizes and the `min-*`/`max-*` limits are read at
+    // rest (`readAtRest`): the size the element has with no hover, focus or
+    // fragment-target rule applying, which its row shows, and the limits
+    // that clamp what the edit writes (`restLimits`). A limit only a state
+    // sets (a fragment target or an ancestor's hover the drag leaves in
+    // place, or the element's focus, which this handle does not take)
+    // clamps the preview while it applies, not the edit.
+    let plan;
+    try {
+      plan = readAtRest(selected, function () {
+        const planned = planResize(selected, axis);
+        if (!planned.refusal) planned.limits = restLimits(selected, axis);
+        return planned;
+      });
+    } catch (error) {
+      transitions.release();
+      throw error;
+    }
     if (plan.refusal) {
       transitions.release();
       showBoxMessage(selected, plan.refusal);
@@ -1385,25 +1472,58 @@ __ISONIM_SCENE_GRAPH_WALK__
       move: function (dx, dy) {
         // The preview's zoom scales the frame from outside, and its pointer
         // events already arrive in the document's pixels.
+        // The pointer's distance over the scale the element is shown at.
         const d = axis === 'width' ? dx : dy;
-        const requested = Math.max(0, Math.round(plan.start + d / (plan.scale * plan.factor)));
+        const scale = shownScale(selected)[a.scale];
+        const requested = Math.max(0, Math.round(plan.start + d / (scale * plan.factor)));
+        // What the edit writes: the request clamped by the limits at rest.
+        const value = Math.round(Math.min(Math.max(requested, plan.limits.min), plan.limits.max));
+        let note = value === requested ? '' :
+          ' (clamped from ' + requested + 'px by ' + (value < requested ? a.max : a.min) + ')';
         selected.style.setProperty(axis, requested + 'px');
         const shown = boxSizeFor(selected, window.getComputedStyle(selected))[axis];
-        let note = '';
-        if (Math.abs(shown - requested) >= 0.5) {
-          // Only `min-*` and `max-*` may hold the value: lifted, the box
-          // must take the request.
-          const free = tryAxis(selected, axis, requested, true, false);
-          inlineRestore(selected, limits);
-          selected.style.setProperty(axis, requested + 'px');
+        if (Math.abs(shown - value) >= 0.5) {
+          // Something holds what renders that does not hold it at rest.
+          // Only `min-*` and `max-*` may: lifted, the box must take the
+          // request, and the state's limit then clamps only the preview.
+          // The trial lays the box out at the request, which can narrow
+          // the page and clamp its scroll offsets: they are put back too.
+          const putScrollBack = trialScrollKeeper(selected);
+          let free;
+          try {
+            free = tryAxis(selected, axis, requested, true, false);
+          } finally {
+            inlineRestore(selected, limits);
+            selected.style.setProperty(axis, requested + 'px');
+            putScrollBack();
+          }
           if (Math.abs(free.used - requested) >= 0.5) {
             showBoxMessage(selected, heldReason(selected, axis, plan.start));
             return false;
           }
-          note = ' (clamped from ' + requested + 'px by ' +
-            (shown < requested ? a.max : a.min) + ')';
+          // The limit the state changed: the one whose used value now --
+          // measured as at the press (`restLimits`), so a percentage or a
+          // `calc()` is resolved against the containing block as it is
+          // shown -- differs from the one at rest. When it changed both, the
+          // one the box is held at; a box between them is let there by the
+          // one that relaxed the clamp at rest; otherwise both. When it
+          // changed neither, a box held short of the value is a `max-*`'s,
+          // one past it a `min-*`'s.
+          const used = restLimits(selected, axis);
+          const differs = (x, y) => x === y ? false : !(Math.abs(x - y) < 0.5);
+          const minMoved = differs(used.min, plan.limits.min);
+          const maxMoved = differs(used.max, plan.limits.max);
+          let named = minMoved !== maxMoved ? (minMoved ? a.min : a.max) :
+            (shown < value ? a.max : a.min);
+          if (minMoved && maxMoved) {
+            if (Math.abs(shown - used.min) < 0.5) named = a.min;
+            else if (Math.abs(shown - used.max) < 0.5) named = a.max;
+            else if (shown > used.min && shown < used.max && value !== requested)
+              named = value < requested ? a.max : a.min;
+            else named = a.min + ' and ' + a.max;
+          }
+          note += ' (shown ' + Math.round(shown) + 'px under a state\'s ' + named + ')';
         }
-        const value = Math.round(shown);
         next = value === start ? '' : value + 'px';
         if (handleDrag) handleDrag.readout = axis + ': ' + value + 'px' + note;
         selected.setAttribute(marker, 'true');
@@ -1438,14 +1558,20 @@ __ISONIM_SCENE_GRAPH_WALK__
   // `usedGap`), moved by the vertical distance over the element's scale.
   function startSpacingDrag(handleEl, selected, event) {
     hideBoxMessage();
-    const turned = transformRefusal(selected);
-    if (turned) { showBoxMessage(selected, turned); return; }
-    const style = window.getComputedStyle(selected);
-    const scaled = boxSizeFor(selected, style);
-    const property =
-      (style.display === 'flex' || style.display === 'grid' || style.gap !== 'normal')
-        ? 'gap'
-        : 'padding';
+    // What the drag starts from is read at rest (`readAtRest`), as the box
+    // handles' start is: which property it drags and its used value. The
+    // pointer's distance is taken over the scale shown (`shownScale`).
+    const start = readAtRest(selected, function (style) {
+      const gap = style.display === 'flex' || style.display === 'grid' || style.gap !== 'normal';
+      const sides = {};
+      ['padding-top', 'padding-right', 'padding-bottom', 'padding-left'].forEach(function (name) {
+        sides[name] = parseFloat(style.getPropertyValue(name)) || 0;
+      });
+      return { turned: transformRefusal(selected),
+        property: gap ? 'gap' : 'padding', gap: gap ? usedGap(selected, style) : 0, sides: sides };
+    });
+    if (start.turned) { showBoxMessage(selected, start.turned); return; }
+    const property = start.property;
     // Uniform padding moves only the sides the shorthand decides: a side its
     // rule declares after it keeps its own value ("Visual box model": a
     // shorthand edit moves the sides the shorthand decides). The editor says
@@ -1457,7 +1583,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     if (property === 'padding') {
       const asked = new CustomEvent('isonim-preview-spacing-sides', {
         detail: { property: 'padding',
-                  value: (Math.round(parseFloat(style.paddingTop) || 0) + 1) + 'px',
+                  value: (Math.round(start.sides['padding-top']) + 1) + 'px',
                   refused: '', sides: null }
       });
       parent.dispatchEvent(asked);
@@ -1471,8 +1597,7 @@ __ISONIM_SCENE_GRAPH_WALK__
         startSide = sides[0];
       }
     }
-    const startSpacing = property === 'gap' ? usedGap(selected, style)
-      : parseFloat(style.getPropertyValue(startSide)) || 0;
+    const startSpacing = property === 'gap' ? start.gap : start.sides[startSide] || 0;
     const source = parseSource(selected.getAttribute('data-isonim-src'));
     const marker = 'data-isonim-spacing-adjusted';
     // The preview shows the dragged value at once, as for the resize handles.
@@ -1496,7 +1621,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     };
     startHandleDrag(handleEl, event, {
       move: function (dx, dy) {
-        next = Math.max(0, Math.round(startSpacing + dy / scaled.scaleY)) + 'px';
+        next = Math.max(0, Math.round(startSpacing + dy / shownScale(selected).scaleY)) + 'px';
         previewed.forEach(function (name) { selected.style.setProperty(name, next); });
         selected.setAttribute(marker, 'true');
         placeHandles(selected);
@@ -2550,6 +2675,32 @@ __ISONIM_SCENE_GRAPH_WALK__
     };
     return hold;
   }
+  // ``read(style)`` with ``el``'s document held at rest (`holdAtRest`), as a
+  // selection is captured: what a canvas gesture starts from and what a
+  // context command sends are the element's own values, not a state's (a
+  // pointer over it or over the chrome above it, its focus, the URL
+  // fragment) and not a running transition's current frame. ``style`` reads
+  // a property as the capture's fields do (`hold.value`), by name
+  // (`getPropertyValue`) or as a camel-cased property (`style.paddingTop`);
+  // the element's box (`getBoundingClientRect`) and trial sizes set on it
+  // are read at rest too. The hold is put back before this returns, or
+  // throws.
+  function readAtRest(el, read) {
+    const hold = holdAtRest(el);
+    try {
+      const value = (name) => hold.value(String(name)) || '';
+      const style = new Proxy({}, {
+        get: function (target, key) {
+          if (key === 'getPropertyValue') return value;
+          if (typeof key !== 'string') return undefined;
+          return value(key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
+        }
+      });
+      return read(style);
+    } finally {
+      hold.release();
+    }
+  }
   function decidingSideRules(el, hold) {
     const lines = [];
     aliasMemo = new Map();
@@ -2796,21 +2947,33 @@ __ISONIM_SCENE_GRAPH_WALK__
     }
     parent.dispatchEvent(new CustomEvent('isonim-preview-element-selected', {detail: detail}));
   }
+  // The property and value a context command acts on: the element's own,
+  // read at rest (`readAtRest`), so Copy styles copies, Paste styles without
+  // a copy pastes, and Reset reports what the element has with no pointer
+  // over it, no focus and no fragment target.
   function firstEditableStyle(el) {
-    const style = window.getComputedStyle(el);
-    const candidates = ['padding', 'gap', 'width', 'height', 'color', 'background-color'];
-    for (const property of candidates) {
-      const value = style.getPropertyValue(property);
-      if (value && value !== 'normal' && value !== 'auto' && value !== 'rgba(0, 0, 0, 0)') {
-        return { property, value };
+    return readAtRest(el, function (style) {
+      const candidates = ['padding', 'gap', 'width', 'height', 'color', 'background-color'];
+      for (const property of candidates) {
+        const value = style.getPropertyValue(property);
+        if (value && value !== 'normal' && value !== 'auto' && value !== 'rgba(0, 0, 0, 0)') {
+          return { property, value };
+        }
       }
-    }
-    return { property: 'padding', value: '0px' };
+      return { property: 'padding', value: '0px' };
+    });
+  }
+  // ``el``'s own value of ``property`` at rest, for a command's `oldValue`.
+  function ownValueAtRest(el, property) {
+    return readAtRest(el, (style) => style.getPropertyValue(property));
   }
   function dispatchContextCommand(command, extra) {
     const selected = window.__isonimSelectedElement;
     if (!selected) return;
-    const style = firstEditableStyle(selected);
+    // A command that says what it replaces (Paste styles, Reset) has read
+    // the element already.
+    const style = extra && extra.property && 'oldValue' in extra ? extra :
+      firstEditableStyle(selected);
     const detail = Object.assign({
       kind: 'context',
       command: command,
@@ -2880,27 +3043,36 @@ __ISONIM_SCENE_GRAPH_WALK__
       button.setAttribute('role', 'menuitem');
       button.textContent = label;
       button.addEventListener('click', () => {
-        if (command === 'copy-styles') {
-          styleClipboard = firstEditableStyle(el);
-          dispatchContextCommand(command, styleClipboard);
-        } else if (command === 'paste-styles') {
-          const copied = styleClipboard || firstEditableStyle(el);
-          if (copied) {
-            const putBack = inlineKeeper(el, copied.property);
-            el.style.setProperty(copied.property, copied.value);
-            refusedCommand(dispatchContextCommand(command, copied), el, putBack);
+        // The menu closes even when reading the element at rest fails
+        // (`readAtRest` throws when the page could not be put back): the
+        // command is then not sent.
+        try {
+          if (command === 'copy-styles') {
+            styleClipboard = firstEditableStyle(el);
+            dispatchContextCommand(command, styleClipboard);
+          } else if (command === 'paste-styles') {
+            const copied = styleClipboard || firstEditableStyle(el);
+            if (copied) {
+              // What the paste replaces, read before the paste shows.
+              const oldValue = ownValueAtRest(el, copied.property);
+              const putBack = inlineKeeper(el, copied.property);
+              el.style.setProperty(copied.property, copied.value);
+              refusedCommand(dispatchContextCommand(command, { property: copied.property,
+                value: copied.value, oldValue: oldValue }), el, putBack);
+            }
+          } else if (command === 'reset') {
+            const reset = firstEditableStyle(el);
+            const value = reset.property === 'color' ? 'inherit' : '0px';
+            const putBack = inlineKeeper(el, reset.property);
+            el.style.setProperty(reset.property, value);
+            refusedCommand(dispatchContextCommand(command,
+              { property: reset.property, value: value, oldValue: reset.value }), el, putBack);
+          } else {
+            refusedCommand(dispatchContextCommand(command), el, null);
           }
-        } else if (command === 'reset') {
-          const reset = firstEditableStyle(el);
-          const value = reset.property === 'color' ? 'inherit' : '0px';
-          const putBack = inlineKeeper(el, reset.property);
-          el.style.setProperty(reset.property, value);
-          refusedCommand(dispatchContextCommand(command,
-            { property: reset.property, value: value, oldValue: reset.value }), el, putBack);
-        } else {
-          refusedCommand(dispatchContextCommand(command), el, null);
+        } finally {
+          menu.remove();
         }
-        menu.remove();
       });
       menu.appendChild(button);
     });

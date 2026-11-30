@@ -2208,6 +2208,16 @@ test-editor-canvas-resize-gui: _require-dev-chromium
     nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_canvas_resize_gui.mjs
 
+# A canvas handle drag starts from the element's value at rest and a context
+# command sends the element's own value at rest (isonim-pm issue
+# 2026-11-28-context-menu-payload-and-canvas-drag-start-values-read-live-style):
+# a hover, focus or fragment-target rule, or a transition the pointer leaving
+# the element set going, gives neither. The editor example's real writer.
+test-editor-canvas-at-rest-gui: _require-dev-chromium
+    mkdir -p build/editor-shorthand
+    nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_canvas_at_rest_gui.mjs
+
 # The preview shows what the last write put in the file after a canvas resize
 # that follows an undo or a redo (isonim-pm issue 2026-11-16-the-preview-does-
 # not-follow-a-write-that-repeats-content-written-before-an-undo; editor spec

@@ -32,8 +32,8 @@
 ##
 ## Further properties of the card rule are mapped when
 ## `window.__isonimShorthandMapped` names them (comma-separated): the canvas
-## resize handle's cases (`tests/test_editor_canvas_resize_gui.mjs`) map
-## `width`.
+## resize handle's cases (`tests/test_editor_canvas_resize_gui.mjs`,
+## `tests/test_editor_canvas_at_rest_gui.mjs`) map `width`.
 ##
 ## The card's corners are mapped too, and the example document's inline
 ## `border-radius:8px` is left out of the preview unless
