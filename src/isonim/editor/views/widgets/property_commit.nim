@@ -479,6 +479,14 @@ proc commitInspectorValue*(vm: EditorVM; property, rawValue: string;
     return refusal("The selected element does not expose " & property & ".",
       scope)
 
+  # A preview left changed by a read that could not put it back decides
+  # nothing more: which rule an edit lands in, and whether the preview shows
+  # it, are read from its rules, and those are not the page's. Refused with
+  # the read's reason, in the status bar too, until it is replaced.
+  if vm.previewRefusesReads():
+    vm.refusePreviewRead(pcaEdit, vm.layerLabel(element.id))
+    return refusal(previewCaptureFaultMessage(vm.previewCaptureFault.val), scope)
+
   # The permission gate, read before the edit rather than at Save.
   # `applyWorkspaceFileEdits` refuses a read-only workspace with this
   # exact sentence (viewmodels.nim:7731) but only once the user tries

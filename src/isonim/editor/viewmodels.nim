@@ -658,6 +658,12 @@ type
     workspaceEditRequiredTestCommands*: Signal[seq[string]]
     workspaceEditReviewDiagnostics*: Signal[seq[WorkspaceEditDiagnostic]]
     livePreviewReloadGeneration*: Signal[int]
+    previewCaptureFault*: Signal[PreviewCaptureFault]
+      ## The last read of the browser preview at rest that could not put the
+      ## page back, or was refused because an earlier one could not
+      ## (`reportPreviewCaptureFault`); empty when there is none to show. The
+      ## status bar shows it, with a Reload preview action while the page is
+      ## left changed.
     commandStates*: Signal[seq[EditorCommandState]]
     commandPaletteOpen*: Signal[bool]
     performanceBudgets*: Signal[seq[EditorPerformanceBudget]]
@@ -3843,10 +3849,22 @@ proc previewDomLayerRows*(raw: string; selectedId = ""; hoveredId = "";
     expandedIds: seq[string] = @[]): seq[ElementLayerRow] =
   parseLayerTreeRows(raw, selectedId, hoveredId, expandedIds)
 
+proc previewRefusesReads*(editor: EditorVM): bool
+proc refusePreviewRead*(editor: EditorVM; action: PreviewCaptureAction;
+    element: string)
+
 proc selectInspectorElementById*(editor: EditorVM; id: string;
     origin = soExternal): bool {.discardable.} =
   for row in editor.inspector.layers.val:
     if row.id == id:
+      # A preview left changed by a read that could not put it back reads
+      # nothing more, so it cannot supply this element's values: the
+      # selection stays where it is (and in the preview, which refuses the
+      # same request), rather than showing a row with no values read.
+      if editor.previewRefusesReads():
+        editor.refusePreviewRead(pcaSelect,
+          if row.label.len > 0: row.label else: row.tag)
+        return false
       # ``elementFromRow`` walks the tree's parent links, so the
       # selection carries its whole ancestor path. ``rowToElement``
       # alone reports the row as its own only ancestor, which collapsed
@@ -7138,6 +7156,16 @@ proc actualConflictMatchesPlan(actual: CSSSourceConflict;
   actual.property.len > 0 and actual.property in [
     plan.schemaKey, plan.tokenName, plan.variantKey, plan.conflictKey]
 
+func sourceScopeChoiceLabel*(kind: SourceScopeChoiceKind): string
+
+func sourceScopeConflictPhrase*(kind: SourceScopeChoiceKind): string =
+  ## A source scope in plain words, for a sentence: "the pending edit to the
+  ## shared class". The scope chip's own label (`sourceScopeChoiceLabel`,
+  ## "Shared class", "Local instance") in the middle of a sentence; never
+  ## the enum's name, which `$` would give.
+  let label = sourceScopeChoiceLabel(kind)
+  "the " & label[0].toLowerAscii & label[1 .. ^1]
+
 proc detectSourceJournalConflicts*(inspector: InspectorVM;
     actualValues: seq[CSSSourceConflict]): seq[CSSSourceConflict] =
   ## Accepts project-owned current source values and reports mismatches.
@@ -7152,8 +7180,9 @@ proc detectSourceJournalConflicts*(inspector: InspectorVM;
           property: plan.property,
           expectedOldValue: plan.expectedOldValue,
           actualValue: actual.actualValue,
-          message: "Source changed before the pending " & $plan.sourceScope &
-            " edit could be saved; retry after reloading or rebasing the source.")
+          message: "Source changed before the pending edit to " &
+            sourceScopeConflictPhrase(plan.sourceScope) &
+            " could be saved; retry after reloading or rebasing the source.")
   inspector.conflicts.val = conflicts
   if conflicts.len > 0:
     inspector.editDiagnostics.val = conflicts.mapIt(PropertyEditDiagnostic(
@@ -12669,6 +12698,133 @@ proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnost
       message: message, file: plan.file, line: plan.line,
       property: plan.property)
 
+# --------------------------------------------------------------------------- #
+#  A read of the browser preview that could not put the page back.
+#
+#  The preview bridge reads an element at rest by holding the page's state
+#  rules and transitions for one read and putting them back (`holdAtRest` in
+#  `component_edit`). When page code stops that, the bridge reports what it
+#  could not put back (`isonim-preview-capture-fault`) and refuses every later
+#  read of that document, since it no longer renders as the page does. The
+#  editor shows the report in the status bar, in plain words, with the
+#  action that puts the page back: reloading the preview. A scroll position
+#  it could not put back changes no value it read, so that read still
+#  selects, and the report only says so.
+# --------------------------------------------------------------------------- #
+
+func isEmpty*(fault: PreviewCaptureFault): bool =
+  ## No report.
+  fault == PreviewCaptureFault()
+
+func changesPage*(fault: PreviewCaptureFault): bool =
+  ## The preview is left rendering differently from the page (not only
+  ## scrolled), so only reloading it puts it back.
+  fault.refused or fault.rules.len > 0 or fault.others.len > 0
+
+func spokenList(items: seq[string]): string =
+  ## ``a``, ``a and b``, ``a, b and c``.
+  case items.len
+  of 0: ""
+  of 1: items[0]
+  else: items[0 ..< items.len - 1].join(", ") & " and " & items[^1]
+
+func previewCaptureFaultMessage*(fault: PreviewCaptureFault): string =
+  ## What the status bar says about ``fault``: what could not be put back,
+  ## named as the person sees it, what the editor therefore did not do, and
+  ## what to do next. "" for an empty report.
+  if fault.isEmpty: return ""
+  let element = if fault.element.len > 0: fault.element else: "the element"
+  var left: seq[string] = @[]
+  for rule in fault.rules: left.add "the rule " & rule
+  left.add fault.others
+  let notDone =
+    case fault.action
+    of pcaSelect: "Nothing was selected."
+    of pcaDrag: "Nothing was dragged."
+    of pcaCommand: "The command was not sent."
+    of pcaEdit: "Nothing was changed."
+  let again =
+    case fault.action
+    of pcaSelect: "select"
+    of pcaDrag: "drag"
+    of pcaCommand: "use a canvas command"
+    of pcaEdit: "edit"
+  let scrolled =
+    if fault.scrolls.len > 0:
+      "could not scroll " & fault.scrolls.spokenList & " back to where it was"
+    else: ""
+  if fault.refused:
+    let earlier = if fault.earlier.len > 0: fault.earlier else: "an element"
+    result = "The preview is still changed: reading " & earlier &
+      " could not put back " &
+      (if left.len > 0: left.spokenList else: "the page") & ". " & notDone &
+      " Reload the preview to " & again & " again."
+  elif left.len > 0:
+    result = "The preview could not be put back after reading " & element &
+      ": " & left.spokenList & (if left.len == 1: " is" else: " are") &
+      " left changed, so the preview no longer shows the page as it was" &
+      (if scrolled.len > 0: ", and it " & scrolled else: "") & ". " &
+      notDone & " Reload the preview to " & again & " again."
+  else:
+    result = "The preview " & scrolled & " after reading " & element &
+      ". The values it read are correct" &
+      (case fault.action
+       of pcaSelect: ", so the element is selected."
+       of pcaDrag: ", so the drag starts from them."
+       of pcaCommand: ", so the command uses them."
+       of pcaEdit: ".")
+
+proc reportPreviewCaptureFault*(editor: EditorVM; fault: PreviewCaptureFault) =
+  ## Shows ``fault`` in the status bar, replacing any earlier report.
+  editor.previewCaptureFault.val = fault
+
+proc dismissPreviewCaptureFault*(editor: EditorVM) =
+  ## Hides the report. The preview is still changed until it is replaced,
+  ## so reads stay refused (`previewRefusesReads`) and the next one reports
+  ## again.
+  var fault = editor.previewCaptureFault.val
+  if fault.isEmpty: return
+  fault.dismissed = true
+  editor.previewCaptureFault.val = fault
+
+proc withdrawPreviewCaptureFault*(editor: EditorVM) =
+  ## The preview's document was replaced (a reload, View mode, another
+  ## story): what its read could not put back is gone with it.
+  if not editor.previewCaptureFault.val.isEmpty:
+    editor.previewCaptureFault.val = PreviewCaptureFault()
+
+proc previewRefusesReads*(editor: EditorVM): bool =
+  ## The preview's document is left changed by a read that could not put it
+  ## back, so nothing may be read from it -- a selection from any surface
+  ## (canvas, Layers, breadcrumb, keyboard), a drag, a command, an inspector
+  ## edit -- until it is replaced.
+  let fault = editor.previewCaptureFault.val
+  not fault.isEmpty and fault.changesPage
+
+proc refusePreviewRead*(editor: EditorVM; action: PreviewCaptureAction;
+    element: string) =
+  ## Reports a read of ``element`` for ``action`` refused because the
+  ## preview is still changed (`previewRefusesReads`), with the reason the
+  ## earlier read gave, and shows the report again if it was dismissed.
+  let fault = editor.previewCaptureFault.val
+  editor.previewCaptureFault.val = PreviewCaptureFault(action: action,
+    element: element,
+    earlier: (if fault.refused: fault.earlier else: fault.element),
+    rules: fault.rules, others: fault.others, refused: true)
+
+proc layerLabel*(editor: EditorVM; id: string): string =
+  ## The element ``id`` as its Layers row names it, or "" when no row has it.
+  for row in editor.inspector.layers.val:
+    if row.id == id:
+      return (if row.label.len > 0: row.label else: row.tag)
+
+proc reloadPreviewAfterCaptureFault*(editor: EditorVM) =
+  ## Reloads the preview, which is what puts back a page a read could not:
+  ## its document is rebuilt (`livePreviewReloadGeneration`) with a fresh
+  ## bridge, and the selection is restored on it as after any reload.
+  editor.previewCaptureFault.val = PreviewCaptureFault()
+  editor.livePreviewReloadGeneration.val = editor.livePreviewReloadGeneration.val + 1
+
 proc saveIndicator*(editor: EditorVM): SaveIndicator =
   ## What the chrome bar's save control shows right now.
   ##
@@ -16869,6 +17025,7 @@ proc createEditorVM*(): EditorVM =
   let workspaceEditRequiredTestCommands = createSignal[seq[string]](@[])
   let workspaceEditReviewDiagnostics = createSignal[seq[WorkspaceEditDiagnostic]](@[])
   let livePreviewReloadGeneration = createSignal(0)
+  let previewCaptureFault = createSignal(PreviewCaptureFault())
   let commandStates = createSignal[seq[EditorCommandState]](@[])
   let commandPaletteOpen = createSignal(false)
   let performanceBudgets = createSignal(defaultEditorPerformanceBudgets())
@@ -16994,6 +17151,7 @@ proc createEditorVM*(): EditorVM =
     workspaceEditRequiredTestCommands: workspaceEditRequiredTestCommands,
     workspaceEditReviewDiagnostics: workspaceEditReviewDiagnostics,
     livePreviewReloadGeneration: livePreviewReloadGeneration,
+    previewCaptureFault: previewCaptureFault,
     commandStates: commandStates,
     commandPaletteOpen: commandPaletteOpen,
     performanceBudgets: performanceBudgets,

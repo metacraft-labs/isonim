@@ -765,6 +765,27 @@ type
     sskSemanticToken
     sskGlobalPrimitiveToken
 
+  PreviewCaptureAction* = enum
+    ## What a read of the browser preview at rest was for.
+    pcaSelect   ## capturing a selection
+    pcaDrag     ## starting a canvas handle drag
+    pcaCommand  ## a canvas context-menu command
+    pcaEdit     ## an inspector edit, which the preview shows by reading its rules
+
+  PreviewCaptureFault* = object
+    ## A read of the browser preview at rest that could not put the page
+    ## back as it was, or that was refused because an earlier one could
+    ## not. Every name is the one a person sees: elements as the Layers
+    ## panel names them, rules by their selector as written.
+    action*: PreviewCaptureAction
+    element*: string     ## the element the read was for
+    earlier*: string     ## for a refused read: the element whose read left the page changed
+    rules*: seq[string]  ## style rules left changed
+    others*: seq[string] ## anything else left changed (a transition's time)
+    scrolls*: seq[string] ## what was left scrolled to another position
+    refused*: bool       ## refused: the page is still changed by an earlier read
+    dismissed*: bool     ## hidden by the person; the page may still be changed
+
   SourceScopeRiskLevel* = enum
     ssrNone
     ssrLow

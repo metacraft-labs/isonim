@@ -979,6 +979,66 @@ proc renderStatusBar[R, E](r: R; vm: EditorVM): E =
   # it without displacing anything that was being looked at.
   r.insertBefore(rightControls, saveError, statusBadges)
 
+  # A read of the preview that could not put the page back
+  # (`previewCaptureFault`): not a save result, so not in `data-save-error`,
+  # but an alert like it -- the preview no longer shows the page, and the
+  # editor refuses to read it until it is reloaded. The message names what
+  # was left changed as the person sees it, and the Reload preview action is
+  # what puts it back; a report that only a scroll position was left
+  # elsewhere offers Dismiss alone.
+  var captureFaultEl, captureFaultText, captureFaultReload,
+    captureFaultDismiss: E
+  let captureFault = ui(r):
+    tdiv(ref = captureFaultEl,
+          `data-preview-capture-fault` = "true",
+          role = "alert",
+          `aria-live` = "assertive",
+          display = "none",
+          align_items = "center", gap = "6px",
+          max_width = "52vw",
+          padding = "0 4px 0 8px", height = "18px",
+          border_radius = "4px",
+          background_color = "rgba(251, 191, 36, 0.12)",
+          border = "1px solid rgba(251, 191, 36, 0.38)",
+          color = "#FBBF24",
+          font_size = "10px"):
+      span(ref = captureFaultText,
+            `data-preview-capture-fault-message` = "true",
+            min_width = "0",
+            white_space = "nowrap", overflow = "hidden",
+            text_overflow = "ellipsis"):
+        text ""
+      button(ref = captureFaultReload, `type` = "button",
+              `data-preview-capture-fault-reload` = "true",
+              flex_shrink = "0", height = "14px", padding = "0 6px",
+              border = "1px solid rgba(251, 191, 36, 0.5)",
+              border_radius = "3px", background_color = "transparent",
+              color = "inherit", font_size = "10px", cursor = "pointer"):
+        text "Reload preview"
+      button(ref = captureFaultDismiss, `type` = "button",
+              `data-preview-capture-fault-dismiss` = "true",
+              `aria-label` = "Dismiss the preview notice",
+              flex_shrink = "0", height = "14px", padding = "0 4px",
+              border = "none", background_color = "transparent",
+              color = "inherit", font_size = "10px", cursor = "pointer"):
+        text "Dismiss"
+  r.insertBefore(rightControls, captureFault, statusBadges)
+  r.addEventListener(captureFaultReload, "click", proc() =
+    vm.reloadPreviewAfterCaptureFault())
+  r.addEventListener(captureFaultDismiss, "click", proc() =
+    vm.dismissPreviewCaptureFault())
+  createRenderEffect proc() =
+    let fault = vm.previewCaptureFault.val
+    # Dismissed: hidden, though reads stay refused until the preview is
+    # replaced (the next one shows it again).
+    let message = if fault.dismissed: "" else: previewCaptureFaultMessage(fault)
+    r.setTextContent(captureFaultText, message)
+    # The full text in `title` too: the bar truncates.
+    r.setAttribute(captureFaultEl, "title", message)
+    r.setStyle(captureFaultEl, "display", if message.len > 0: "flex" else: "none")
+    r.setStyle(captureFaultReload, "display",
+      if fault.changesPage: "inline-block" else: "none")
+
   # Why the last undo or redo moved nothing visible (`historyNotice`): an
   # undo of an edit an accepted agent proposal replaced before it was saved
   # withdraws nothing, and without a word the keystroke reads as ignored.

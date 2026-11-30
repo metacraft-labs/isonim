@@ -539,7 +539,10 @@ try {
   // 9. A press or a command whose read at rest cannot put the page back
   // (page code refuses a held selector's restore, as the capture's own
   // fault case does): nothing is dragged, sent or written, the menu closes,
-  // the fault is reported, and the next gesture works.
+  // and the editor's status bar says so and offers to reload the preview.
+  // Until the preview is reloaded every later read is refused with that
+  // reason -- the page still renders the changed rule -- even after page
+  // code stops refusing; reloaded, the next command works.
   if(run('fault')){
     await open(base,'.destination-card:target { padding: 18px; }\n');
     await arrange('target');
@@ -569,16 +572,41 @@ try {
     assert.deepEqual(await fault(),['.destination-card:target'],'fault: the capture fault names the rule it could not put back');
     assert.equal(await written(before),'nothing','fault: nothing is written');
     assert.deepEqual((await seen()).filter(s=>s.event==='direct-manipulation'),[],'fault: no command is sent');
+    const notice=p.locator('[data-preview-capture-fault]');
+    const said=()=>notice.locator('[data-preview-capture-fault-message]').textContent();
+    await notice.waitFor();
+    // The card named as the Layers panel names its row.
+    const layer=await p.locator('[data-scene-graph-row][data-selected="true"]').getAttribute('aria-label');
+    assert.ok(layer&&!/nth-child|:root/.test(layer),'fault: the card has a Layers row: '+layer);
+    assert.equal(await said(),'The preview could not be put back after reading '+layer+': the rule .destination-card:target is left changed, so the preview no longer shows the page as it was. The command was not sent. Reload the preview to use a canvas command again.','fault: the status bar says what was left changed');
+    const reload=p.getByRole('button',{name:'Reload preview'});
+    assert.ok(await reload.isVisible(),'fault: the status bar offers to reload the preview');
     const r=await drag('Adjust padding top',0,12,'up',['padding-top']);
     assert.equal(r.rule,'nothing','fault: the press starts no drag');
     assert.deepEqual(starts(r.sent),[],'fault: the press sends nothing');
     assert.deepEqual(await fault(),['.destination-card:target'],'fault: the press reports the fault');
+    assert.equal(await said(),'The preview is still changed: reading '+layer+' could not put back the rule .destination-card:target. Nothing was dragged. Reload the preview to drag again.','fault: the press is refused with the reason');
+    // Page code no longer refuses, and the rule reads as written again (the
+    // test put it back by hand), but this document was left changed: the
+    // read is still refused, and the menu does not open.
     await card().evaluate(()=>{window.__atRestArm=false;});
+    await p.mouse.move(at.x,at.y);
+    await p.mouse.click(at.x,at.y,{button:'right'});
+    await p.waitForTimeout(400);
+    assert.equal(await m.count(),0,'fault: a selection the preview refuses opens no menu');
+    assert.equal(await said(),'The preview is still changed: reading '+layer+' could not put back the rule .destination-card:target. Nothing was selected. Reload the preview to select again.','fault: the selection is refused with the reason');
+    assert.deepEqual((await seen()).filter(s=>s.event==='direct-manipulation'),[],'fault: still nothing is sent');
+    await reload.click();
+    await assertPoll(()=>notice.isVisible(),false,'fault: the reload withdraws the notice');
+    await frame().locator('[data-isonim-selected="true"]').waitFor();
+    assert.equal(await card().evaluate(()=>window.__isonimCaptureFault===undefined),true,'fault: the reloaded preview has no fault');
     const ok=await menu('Paste styles');
-    assert.deepEqual(context(ok.sent),[{command:'paste-styles',property:'padding',value:'16px',oldValue:'16px'}],'fault: the next command works');
-    cases.push('a read at rest that cannot put the page back sends and writes nothing, closes the menu and leaves the next command working');
+    assert.deepEqual(context(ok.sent),[{command:'paste-styles',property:'padding',value:'16px',oldValue:'16px'}],'fault: reloaded, the next command works');
+    assert.equal(await notice.isVisible(),false,'fault: no notice after the reload');
+    cases.push('a read at rest that cannot put the page back sends and writes nothing, closes the menu, is reported in the status bar with a reload, refuses later reads until the reload, and the next command works after it');
     // The faults are reported on purpose; nothing else may throw.
-    for(let i=errors.length-1;i>=0;i--)if(/could not put back \.destination-card:target/.test(errors[i]))errors.splice(i,1);
+    // (None reaches the page as an exception any more: the gesture that
+    // asked for the read catches it once it is reported.)
   }
 
   assert.deepEqual(errors,[]);

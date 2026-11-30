@@ -1443,8 +1443,9 @@ try {
     cases.push('an exception inside the capture leaves every rule as written and the next capture works');
   }
   // 79. A held rule the capture cannot put back (page code that refuses the
-  // selector being set back) is reported, not passed over: the capture
-  // throws, naming it, and records it in window.__isonimCaptureFault.
+  // selector being set back) is reported, not passed over: nothing is
+  // selected, the fault is recorded in window.__isonimCaptureFault, and the
+  // editor's status bar names the rule and offers to reload the preview.
   {
     await open('padding: 16px;','.destination-card:hover { padding-top: 18px; }\n',false,false,'','','','','',{hover:true});
     await card().evaluate(()=>{const r=[...document.styleSheets].flatMap(s=>{try{return [...s.cssRules];}catch(e){return [];}}).find(x=>x.selectorText==='.destination-card:hover');
@@ -1452,9 +1453,14 @@ try {
       Object.defineProperty(r,'selectorText',{configurable:true,get(){return d.get.call(this);},set(v){if(v==='.destination-card:hover'&&window.__csRefuse)return;d.set.call(this,v);}});window.__csRefuse=true;});
     await card().hover({force:true,position:{x:3,y:3}});
     const thrown=await recapture().then(()=>'',e=>String(e));
-    assert.match(thrown,/could not put back \.destination-card:hover/,'the capture reports the rule it could not put back: '+thrown);
+    assert.equal(thrown,'','the refused capture is reported, not thrown at the editor');
     assert.deepEqual(await card().evaluate(()=>window.__isonimCaptureFault&&window.__isonimCaptureFault.faults),['.destination-card:hover']);
     assert.equal(await card().evaluate(()=>document.adoptedStyleSheets.length),0,'the rest of the hold is still put back');
+    const notice=p.locator('[data-preview-capture-fault]');
+    await notice.waitFor();
+    assert.match(await notice.locator('[data-preview-capture-fault-message]').textContent(),/the rule \.destination-card:hover is left changed/,'the status bar names the rule');
+    assert.equal(await notice.getAttribute('role'),'alert');
+    assert.ok(await p.getByRole('button',{name:'Reload preview'}).isVisible(),'the status bar offers to reload the preview');
     await card().evaluate(()=>{window.__csRefuse=false;window.__csRule.selectorText='.destination-card:hover';delete window.__csRule.selectorText;delete window.__isonimCaptureFault;});
     cases.push('a rule the capture cannot put back is reported by name');
   }
@@ -1546,6 +1552,7 @@ try {
     await card().evaluate((n,refuse)=>{const o=Element.prototype;window.__csScrollTo=o.scrollTo;o.scrollTo=function(){throw new Error('page scrollTo fails');};
       if(refuse){const root=document.scrollingElement;const d=Object.getOwnPropertyDescriptor(Element.prototype,'scrollTop');
         Object.defineProperty(root,'scrollTop',{configurable:true,get(){return d.get.call(this);},set(v){}});}},refuse);
+    await p.evaluate(()=>{window.__captureSelected=0;window.addEventListener('isonim-preview-element-selected',()=>window.__captureSelected++);});
     const thrown=await recapture().then(()=>'',e=>String(e));
     const after=await card().evaluate(()=>{const r={st:document.scrollingElement.scrollTop,fault:window.__isonimCaptureFault?window.__isonimCaptureFault.faults:null,adopted:document.adoptedStyleSheets.length};
       Element.prototype.scrollTo=window.__csScrollTo;delete document.scrollingElement.scrollTop;delete window.__isonimCaptureFault;return r;});
@@ -1556,10 +1563,18 @@ try {
       await assertPoll(()=>atRest('margin-bottom').then(x=>x.value),'0px','the capture reads the card at rest');
       cases.push('page code that makes scrollTo fail does not leave the preview scrolled');
     }else{
-      assert.match(thrown,/could not put back the scroll offset of :root/,'the capture reports the offset: '+thrown);
-      assert.deepEqual(after.fault,['the scroll offset of :root']);
+      // An offset alone changes no value the capture read: it is reported
+      // and the card is still selected with its values at rest.
+      assert.equal(thrown,'','the capture completes');
+      assert.deepEqual(after.fault,['the scroll position of the page']);
+      assert.equal(await p.evaluate(()=>window.__captureSelected),1,'the capture reports the selection');
       assert.equal(after.adopted,0,'the rest of the hold is still put back');
-      cases.push('an offset the capture cannot put back is reported');
+      await assertPoll(()=>atRest('margin-bottom').then(x=>x.value),'0px','the card is still selected, read at rest');
+      const notice=p.locator('[data-preview-capture-fault]');
+      await notice.waitFor();
+      assert.match(await notice.locator('[data-preview-capture-fault-message]').textContent(),/could not scroll the page back to where it was/,'the status bar names the offset');
+      assert.equal(await p.getByRole('button',{name:'Reload preview'}).isVisible(),false,'an offset alone offers no reload');
+      cases.push('an offset the capture cannot put back is reported and the card is still selected');
     }
   }
 

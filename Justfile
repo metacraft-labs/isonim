@@ -2218,6 +2218,26 @@ test-editor-canvas-at-rest-gui: _require-dev-chromium
     nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_canvas_at_rest_gui.mjs
 
+# A read of the preview at rest that cannot put the page back is reported in
+# the status bar in plain words with Reload preview, later reads of that page
+# are refused with the reason until it is reloaded, and a scroll position
+# alone that cannot be put back keeps the selection (isonim-pm issue
+# 2026-11-28-a-capture-that-cannot-restore-the-page-reports-it-only-on-the-
+# preview-console). The editor example's real writer.
+test-editor-capture-fault-gui: _require-dev-chromium
+    mkdir -p build/editor-shorthand
+    nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_capture_fault_gui.mjs
+
+# The status bar's notice for a preview read that could not put the page
+# back (its words, its Reload preview and Dismiss actions), and a source
+# conflict naming its scope in plain words rather than the enum. Native and
+# strict executed Node JS.
+test-editor-capture-fault-notice:
+    nim c -r --out:build/test_editor_capture_fault_notice tests/test_editor_capture_fault_notice.nim
+    nim js -d:nodejs --out:build/test_editor_capture_fault_notice.js tests/test_editor_capture_fault_notice.nim
+    python3 tools/run_nim_js_test.py build/test_editor_capture_fault_notice.js
+
 # The preview shows what the last write put in the file after a canvas resize
 # that follows an undo or a redo (isonim-pm issue 2026-11-16-the-preview-does-
 # not-follow-a-write-that-repeats-content-written-before-an-undo; editor spec

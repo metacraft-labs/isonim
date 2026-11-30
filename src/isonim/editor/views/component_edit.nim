@@ -329,6 +329,10 @@ __ISONIM_SCENE_GRAPH_WALK__
   const fallbackLine = "__ISONIM_LINE__";
   const editorMode = "__ISONIM_MODE__";
   const bridgeDocument = document;
+  // The document this bridge belongs to, as its frame names it
+  // (`reportCaptureFault`).
+  let bridgeSrcdoc = null;
+  try { bridgeSrcdoc = window.frameElement ? window.frameElement.getAttribute('srcdoc') : null; } catch (e) {}
   const bridgeFrame = window.frameElement;
   const parentListeners = [];
   let bridgeDisposed = false;
@@ -429,6 +433,7 @@ __ISONIM_SCENE_GRAPH_WALK__
   const ancestorStack = walk.ancestorStack;
   const layerTree = walk.layerTree;
   const schemaKeyFor = walk.schemaKeyFor;
+  const labelFor = walk.labelFor;
   function drillRestart(leaf) {
     drill = { target: leaf, chain: ancestorStack(leaf), index: -1 };
     return drill;
@@ -1318,7 +1323,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     const start = readAtRest(selected, (style) => ({
       turned: transformRefusal(selected),
       px: parseFloat(style.getPropertyValue(handle)) || 0
-    }));
+    }), 'drag');
     if (start.turned) { showBoxMessage(selected, start.turned); return; }
     const startPx = start.px;
     // A side the drag cannot move (`auto`, a variable) is refused at the
@@ -1439,7 +1444,7 @@ __ISONIM_SCENE_GRAPH_WALK__
         const planned = planResize(selected, axis);
         if (!planned.refusal) planned.limits = restLimits(selected, axis);
         return planned;
-      });
+      }, 'drag');
     } catch (error) {
       transitions.release();
       throw error;
@@ -1569,7 +1574,7 @@ __ISONIM_SCENE_GRAPH_WALK__
       });
       return { turned: transformRefusal(selected),
         property: gap ? 'gap' : 'padding', gap: gap ? usedGap(selected, style) : 0, sides: sides };
-    });
+    }, 'drag');
     if (start.turned) { showBoxMessage(selected, start.turned); return; }
     const property = start.property;
     // Uniform padding moves only the sides the shorthand decides: a side its
@@ -1679,15 +1684,22 @@ __ISONIM_SCENE_GRAPH_WALK__
         const data = event.target && event.target.dataset ? event.target.dataset : {};
         const selected = window.__isonimSelectedElement;
         if (!selected || event.button !== 0) return;
-        if (data.boxHandle) {
-          if (editorMode === 'edit') startBoxSideDrag(event.target, data.boxHandle, selected, event);
-          return;
+        // A press whose read at rest is refused, or leaves the page changed,
+        // starts no drag; the read has reported why (`reportCaptureFault`).
+        try {
+          if (data.boxHandle) {
+            if (editorMode === 'edit') startBoxSideDrag(event.target, data.boxHandle, selected, event);
+            return;
+          }
+          const handle = data.handle || '';
+          if (!handle) return;
+          if (handle === 'spacing') startSpacingDrag(event.target, selected, event);
+          else startResizeDrag(event.target, handle === 'height' ? 'height' : 'width',
+            selected, event);
+        } catch (error) {
+          if (!isCaptureFault(error)) throw error;
+          event.preventDefault();
         }
-        const handle = data.handle || '';
-        if (!handle) return;
-        if (handle === 'spacing') startSpacingDrag(event.target, selected, event);
-        else startResizeDrag(event.target, handle === 'height' ? 'height' : 'width',
-          selected, event);
       });
     }
     return box;
@@ -2452,11 +2464,105 @@ __ISONIM_SCENE_GRAPH_WALK__
   // transition sets reads the transition's end. `timings(read)` reads with
   // the zero durations lifted (for the transition rows themselves).
   let restingSelectors = null;
+  // What a read at rest could not put back (`release` below), once one could
+  // not: this document then no longer renders as the page does, so every
+  // later read at rest is refused with that reason, never read as the
+  // element's own, until the preview is reloaded (a fresh document and
+  // bridge). A scroll position alone is not kept here: it changes no value a
+  // read takes.
+  let pageChanged = null;
+  // Sets ``pageChanged``, and tells the declaration runtime in the head
+  // (`__isonimSetDeclaration`, `__isonimOverrideValue`,
+  // `__isonimLocalDeclarationRefusal`), which decides where an inspector
+  // edit lands and whether the preview shows it from these same rules: it
+  // refuses with this reason. A read-only property of the window, so page
+  // code cannot clear it; it goes with the document.
+  function markPageChanged(fault) {
+    pageChanged = fault;
+    const left = fault.rules.map((rule) => 'the rule ' + rule).concat(fault.others);
+    const reason = 'The preview is still changed: reading ' + fault.element +
+      ' could not put back ' + left.join(', ') +
+      '. Nothing was changed. Reload the preview to edit again.';
+    try {
+      Object.defineProperty(window, '__isonimPreviewChanged',
+        { value: reason, writable: false, configurable: false, enumerable: false });
+    } catch (e) {}
+  }
+  // ``node`` named for a person as the Layers panel names it (`labelFor`):
+  // the page for the document's own scroller, and for a scroller the panel
+  // does not list (one in an open shadow root) the nearest element it does.
+  function userName(node) {
+    if (!node) return 'an element';
+    if (node === document.scrollingElement || node === document.documentElement ||
+        node === document.body) return 'the page';
+    // The panel lists the document's own elements, not a shadow root's.
+    const listed = (at) => at.nodeType === 1 && at.getRootNode() === document && isSelectable(at);
+    if (listed(node)) return labelFor(node);
+    for (let at = node; at;) {
+      const up = at.parentElement ||
+        (at.getRootNode && at.getRootNode() !== document ? at.getRootNode().host : null);
+      if (!up || up === document.documentElement || up === document.body) break;
+      if (listed(up)) return 'a scroll area inside ' + labelFor(up);
+      at = up;
+    }
+    return 'a scroll area on the page';
+  }
+  // Reports a read at rest that could not put the page back, or was refused
+  // because an earlier one could not: to the editor, which says so in its
+  // status bar and offers to reload the preview
+  // (`isonim-preview-capture-fault`), on the console, and in
+  // `window.__isonimCaptureFault` (`faults`: the rules by selector as
+  // written, then anything else, then 'the scroll position of <name>').
+  function reportCaptureFault(fault) {
+    // A document the editor has already replaced (its frame now holds
+    // another srcdoc, not yet loaded) reports nothing: what it says is
+    // about a page that is going away.
+    let current = true;
+    try { current = !bridgeFrame || bridgeFrame.getAttribute('srcdoc') === bridgeSrcdoc; } catch (e) {}
+    const faults = fault.rules.concat(fault.others,
+      fault.scrolls.map((name) => 'the scroll position of ' + name));
+    const message = (fault.refused ?
+      'The preview capture was refused: an earlier capture could not put back ' :
+      'The preview capture could not put back ') + faults.join(', ') +
+      (fault.rules.length || fault.others.length || fault.refused ?
+        '; the preview no longer renders as the page does until it is reloaded.' :
+        '; the values read are correct.');
+    window.__isonimCaptureFault = { faults: faults, message: message, refused: !!fault.refused };
+    try { console.error(message); } catch (e) {}
+    if (!current) return message;
+    // Marked on the frame, so that the document that replaces this one
+    // withdraws the report (at the end of this bridge's start).
+    try { if (bridgeFrame) bridgeFrame.__isonimCaptureFaultDocument = bridgeDocument; } catch (e) {}
+    try {
+      parent.dispatchEvent(new CustomEvent('isonim-preview-capture-fault', { detail: {
+        action: fault.action, element: fault.element, earlier: fault.earlier || '',
+        rules: fault.rules.slice(), others: fault.others.slice(),
+        scrolls: fault.scrolls.slice(), refused: !!fault.refused } }));
+    } catch (e) {}
+    return message;
+  }
+  // The exception a read at rest throws when it is refused or leaves the
+  // page changed: already reported (`reportCaptureFault`), so the gesture
+  // that asked for the read catches it and does nothing more.
+  function captureFaultError(message) {
+    const error = new Error(message);
+    error.isonimCaptureFault = true;
+    return error;
+  }
+  function isCaptureFault(error) {
+    return !!(error && error.isonimCaptureFault);
+  }
   function authoredSelector(rule) {
     const kept = restingSelectors && restingSelectors.get(rule);
     return typeof kept === 'string' ? kept : rule.selectorText;
   }
-  function holdAtRest(el) {
+  function holdAtRest(el, action) {
+    const purpose = action || 'select';
+    if (pageChanged) {
+      throw captureFaultError(reportCaptureFault({ action: purpose, element: labelFor(el),
+        earlier: pageChanged.element, rules: pageChanged.rules, others: pageChanged.others,
+        scrolls: [], refused: true }));
+    }
     const hold = { el: el, unread: 0, refused: 0, restored: true, selfMoving: false,
       ends: new Map(), still: null, animated: null };
     const changed = [];
@@ -2478,35 +2584,43 @@ __ISONIM_SCENE_GRAPH_WALK__
     // Puts back everything the hold changed, in the reverse order, whatever
     // it had got to (it also runs when the hold itself throws): the times of
     // the transitions moved to their end, the selectors, the zero-duration
-    // sheet, the scroll offsets, a cancelled animation's time. Runs once. A
-    // selector that does not read back as written is reported, after
-    // everything else has been put back: on the console, in
-    // `window.__isonimCaptureFault`, and by throwing, so the selection is not
-    // reported from a page the capture could not restore.
+    // sheet, the scroll offsets, a cancelled animation's time. Runs once.
+    // Whatever does not read back as it was is reported after everything
+    // else has been put back (`reportCaptureFault`). A selector, a
+    // transition's time or the hold's sheet left changed also marks the
+    // document changed (`pageChanged`) and throws, so nothing is selected,
+    // dragged or sent from a page the capture could not restore. A scroll
+    // position left elsewhere changes no value read: it is reported and the
+    // read stands.
     hold.release = () => {
       if (released) return;
       released = true;
-      const faults = [];
+      const rules = [];
+      const others = [];
+      const scrolls = [];
       for (let k = seeked.length - 1; k >= 0; k--) {
         const [animation, time] = seeked[k];
         try {
           if (time.start !== null) animation.startTime = time.start;
           else animation.currentTime = time.current;
-        } catch (e) { faults.push('the time of a transition of ' + animation.transitionProperty); }
+        } catch (e) {
+          others.push('the time of a running ' + (animation.transitionProperty || '') +
+            ' transition on ' + userName(animation.effect && animation.effect.target));
+        }
       }
       for (let k = changed.length - 1; k >= 0; k--) {
         const entry = changed[k];
         try { entry.rule.selectorText = entry.original; } catch (e) {}
         let back = '';
         try { back = entry.rule.selectorText; } catch (e) {}
-        if (back !== entry.original) faults.push(entry.original);
+        if (back !== entry.original) rules.push(entry.original);
       }
       restingSelectors = null;
       window.__isonimRestingSelectorMap = null;
       // Computed once more with every selector back and transitions still
       // held, so the next style change starts from what rendered before.
       try { window.getComputedStyle(el).getPropertyValue('padding-top'); } catch (e) {}
-      try { if (adopted) dropStill(); } catch (e) { faults.push('the capture\'s transition hold'); }
+      try { if (adopted) dropStill(); } catch (e) { others.push('the editor\'s hold on the page\'s transitions'); }
       // Laying the document out at rest can clamp a scroll offset only the
       // state's layout allowed (a hover rule that makes the page taller);
       // each is put back, at once whatever the page's `scroll-behavior`, or,
@@ -2526,7 +2640,7 @@ __ISONIM_SCENE_GRAPH_WALK__
           }
           back = near(node.scrollTop, top) && near(node.scrollLeft, left);
         } catch (e) {}
-        if (!back) faults.push('the scroll offset of ' + (positionSelector(node) || node.nodeName.toLowerCase()));
+        if (!back) scrolls.push(userName(node));
       }
       if (changed.length) {
         try {
@@ -2547,13 +2661,13 @@ __ISONIM_SCENE_GRAPH_WALK__
           }
         } catch (e) {}
       }
-      hold.restored = faults.length === 0;
-      if (!hold.restored) {
-        const message = 'The preview capture could not put back ' + faults.join(', ') +
-          '; the preview no longer renders as before the selection.';
-        window.__isonimCaptureFault = { faults: faults, message: message };
-        try { console.error(message); } catch (e) {}
-        throw new Error(message);
+      hold.restored = rules.length === 0 && others.length === 0;
+      if (!hold.restored || scrolls.length) {
+        const fault = { action: purpose, element: labelFor(el), rules: rules,
+          others: others, scrolls: scrolls, refused: false };
+        if (!hold.restored) markPageChanged(fault);
+        const message = reportCaptureFault(fault);
+        if (!hold.restored) throw captureFaultError(message);
       }
     };
     try {
@@ -2684,9 +2798,11 @@ __ISONIM_SCENE_GRAPH_WALK__
   // (`getPropertyValue`) or as a camel-cased property (`style.paddingTop`);
   // the element's box (`getBoundingClientRect`) and trial sizes set on it
   // are read at rest too. The hold is put back before this returns, or
-  // throws.
-  function readAtRest(el, read) {
-    const hold = holdAtRest(el);
+  // throws (`captureFaultError`, already reported, when the read is refused
+  // or leaves the page changed). ``action`` is what the read is for, as the
+  // report names it: 'drag' or 'command'.
+  function readAtRest(el, read, action) {
+    const hold = holdAtRest(el, action);
     try {
       const value = (name) => hold.value(String(name)) || '';
       const style = new Proxy({}, {
@@ -2842,9 +2958,20 @@ __ISONIM_SCENE_GRAPH_WALK__
     }
     return lines.join('\n');
   }
+  // Selects ``target`` and reports its capture to the editor; false when
+  // nothing was selected. A selection whose read at rest is refused (the
+  // page is still changed by an earlier read) changes nothing; one whose
+  // read leaves the page changed puts the earlier selection back. Either
+  // way the read has reported why (`reportCaptureFault`).
   function selectElement(target) {
     const el = target;
-    if (!el || el === document.documentElement || el === document.body) return;
+    if (!el || el === document.documentElement || el === document.body) return false;
+    if (pageChanged) {
+      reportCaptureFault({ action: 'select', element: labelFor(el), earlier: pageChanged.element,
+        rules: pageChanged.rules, others: pageChanged.others, scrolls: [], refused: true });
+      return false;
+    }
+    const previous = window.__isonimSelectedElement;
     // A drag belongs to the element it was started on.
     if (handleDrag && handleDrag.element !== el) cancelHandleDrag();
     let keptReason = '';
@@ -2875,7 +3002,14 @@ __ISONIM_SCENE_GRAPH_WALK__
     // (`holdAtRest`): with no user state on the page and every running
     // transition at its end.
     let detail;
-    const hold = holdAtRest(el);
+    let hold;
+    try {
+      hold = holdAtRest(el, 'select');
+    } catch (error) {
+      if (!isCaptureFault(error)) throw error;
+      unselect(el, previous);
+      return false;
+    }
     try {
       const value = hold.value;
       const rect = el.getBoundingClientRect();
@@ -2943,9 +3077,35 @@ __ISONIM_SCENE_GRAPH_WALK__
           return p + '=' + ((p in timings ? timings[p] : value(p)) || '');
         }).join(';');
     } finally {
-      hold.release();
+      try {
+        hold.release();
+      } catch (error) {
+        if (!isCaptureFault(error)) throw error;
+        unselect(el, previous);
+        return false;
+      }
     }
     parent.dispatchEvent(new CustomEvent('isonim-preview-element-selected', {detail: detail}));
+    return true;
+  }
+  // Puts back the selection ``el`` replaced (``previous``, or none) after a
+  // read of ``el`` left the page changed, so the preview shows the
+  // selection the editor still has.
+  function unselect(el, previous) {
+    if (previous === el) return;
+    el.removeAttribute('data-isonim-selected');
+    if (previous && previous.isConnected) {
+      previous.setAttribute('data-isonim-selected', 'true');
+      window.__isonimSelectedElement = previous;
+      drillSync(previous);
+      placeHandles(previous);
+      return;
+    }
+    window.__isonimSelectedElement = null;
+    const handles = document.getElementById('isonim-editor-selection-handles');
+    const crumb = document.getElementById('isonim-editor-selection-breadcrumb');
+    if (handles) handles.remove();
+    if (crumb) crumb.hidden = true;
   }
   // The property and value a context command acts on: the element's own,
   // read at rest (`readAtRest`), so Copy styles copies, Paste styles without
@@ -2961,11 +3121,11 @@ __ISONIM_SCENE_GRAPH_WALK__
         }
       }
       return { property: 'padding', value: '0px' };
-    });
+    }, 'command');
   }
   // ``el``'s own value of ``property`` at rest, for a command's `oldValue`.
   function ownValueAtRest(el, property) {
-    return readAtRest(el, (style) => style.getPropertyValue(property));
+    return readAtRest(el, (style) => style.getPropertyValue(property), 'command');
   }
   function dispatchContextCommand(command, extra) {
     const selected = window.__isonimSelectedElement;
@@ -3044,8 +3204,9 @@ __ISONIM_SCENE_GRAPH_WALK__
       button.textContent = label;
       button.addEventListener('click', () => {
         // The menu closes even when reading the element at rest fails
-        // (`readAtRest` throws when the page could not be put back): the
-        // command is then not sent.
+        // (`readAtRest` throws when the read is refused or the page could
+        // not be put back, having reported why): the command is then not
+        // sent.
         try {
           if (command === 'copy-styles') {
             styleClipboard = firstEditableStyle(el);
@@ -3070,6 +3231,8 @@ __ISONIM_SCENE_GRAPH_WALK__
           } else {
             refusedCommand(dispatchContextCommand(command), el, null);
           }
+        } catch (error) {
+          if (!isCaptureFault(error)) throw error;
         } finally {
           menu.remove();
         }
@@ -3169,8 +3332,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     event.preventDefault();
     event.stopPropagation();
     const selected = preferredElement(event);
-    selectElement(selected);
-    if (editorMode === 'comment' && selected) showCommentPopup(selected);
+    if (selectElement(selected) && editorMode === 'comment') showCommentPopup(selected);
   }, true);
   document.addEventListener('contextmenu', function (event) {
     if (editorMode === 'view') return;
@@ -3178,8 +3340,9 @@ __ISONIM_SCENE_GRAPH_WALK__
     if (!selected) return;
     event.preventDefault();
     event.stopPropagation();
-    selectElement(selected);
-    showContextMenu(event, selected);
+    // A selection the preview refused opens no menu: its commands act on
+    // the selection.
+    if (selectElement(selected)) showContextMenu(event, selected);
   }, true);
   document.addEventListener('dblclick', function (event) {
     if (editorMode === 'view') return;
@@ -3215,7 +3378,8 @@ __ISONIM_SCENE_GRAPH_WALK__
         return;
       }
     }
-    selectElement(selected);
+    // A selection the preview refused does not start editing its text.
+    if (!selectElement(selected)) return;
     const before = String(selected.textContent || '').trim().replace(/\s+/g, ' ');
     // The markup before editing, put back if the edit is refused.
     const beforeMarkup = selected.innerHTML;
@@ -3532,6 +3696,17 @@ __ISONIM_SCENE_GRAPH_WALK__
   // `layerTree` stays because the bridge itself needs it: arrow-key
   // navigation and the selection payload's ancestor chain are computed here,
   // in the iframe, where the selection lives.
+  // A report the frame's previous document made (`reportCaptureFault`) is
+  // withdrawn by the document that replaces it: a reload, of any kind, puts
+  // back what that document's read could not.
+  try {
+    if (bridgeFrame && bridgeFrame.__isonimCaptureFaultDocument &&
+        bridgeFrame.__isonimCaptureFaultDocument !== bridgeDocument) {
+      delete bridgeFrame.__isonimCaptureFaultDocument;
+      parent.dispatchEvent(new CustomEvent('isonim-preview-capture-fault',
+        { detail: { withdrawn: true } }));
+    }
+  } catch (error) {}
   setTimeout(function () {
     try {
       const request = window.frameElement?.__isonimSelectionRestore;
@@ -4329,6 +4504,9 @@ proc editablePreviewDocument*(documentHtml: string;
   // Local edits must refuse that owner instead of mutating its shared rule.
   // This scans important precedence only, independently of `resolveRule`.
   window.__isonimLocalDeclarationRefusal = function (id, path, property) {
+    // A document a read at rest left changed (`markPageChanged` in the
+    // bridge) decides nothing from its rules.
+    if (window.__isonimPreviewChanged) return String(window.__isonimPreviewChanged);
     var el = null;
     if (id) el = document.querySelector('[data-isonim-element-id="' + CSS.escape(id) + '"]');
     if (!el && path) { try { el = document.querySelector(path); } catch (e) {} }
@@ -4409,6 +4587,7 @@ proc editablePreviewDocument*(documentHtml: string;
     return el;
   }
   window.__isonimOverrideValue = function (id, path, property, condition) {
+    if (window.__isonimPreviewChanged) return '';
     var el = elementFor(id, path);
     if (!el || !property) return '';
     var rule = overrideRule(el, property, condition, false);
@@ -4560,6 +4739,9 @@ proc editablePreviewDocument*(documentHtml: string;
   // was made and nowhere else.
   window.__isonimSetDeclaration = function (id, path, property, value, scope, condition, rule, removedFrom) {
     lastRemoval = '';
+    // A document a read at rest left changed resolves no rule: nothing is
+    // shown, so the editor reloads the preview after the write.
+    if (window.__isonimPreviewChanged) return false;
     var shown = (value === '' && !condition && removedFrom)
       ? removeAtPlace(id, path, property, String(removedFrom))
       : setDeclaration(id, path, property, value, scope, condition, rule) === true;
@@ -4739,6 +4921,37 @@ proc installPreviewSelectionBridge*[R, E](r: R; frame: E; vm: EditorVM) =
     {.emit: ["""
       globalThis.__isonimPreviewBridge(""", frame, """, 'isonim-preview-selection-cleared', function () {
           """, clearFromBrowser, """();
+      });
+    """].}
+
+    # A read at rest that could not put the preview back, or was refused
+    # because an earlier one could not (`reportCaptureFault` in the bridge),
+    # is shown in the status bar (`previewCaptureFault`); the document that
+    # replaces the one that reported it withdraws the report.
+    let captureFaultFromBrowser = proc(withdrawn: bool; action, element,
+        earlier, rules, others, scrolls: cstring; refused: bool) =
+      if withdrawn:
+        # Withdrawn, not dismissed: the changed document is gone, so reads
+        # are no longer refused (`previewRefusesReads`).
+        vm.withdrawPreviewCaptureFault()
+        return
+      proc items(joined: cstring): seq[string] =
+        if joined.len == 0: @[] else: ($joined).split('\x1f')
+      vm.reportPreviewCaptureFault(PreviewCaptureFault(
+        action:
+          case $action
+          of "drag": pcaDrag
+          of "command": pcaCommand
+          else: pcaSelect,
+        element: $element, earlier: $earlier, rules: items(rules),
+        others: items(others), scrolls: items(scrolls), refused: refused))
+    {.emit: ["""
+      globalThis.__isonimPreviewBridge(""", frame, """, 'isonim-preview-capture-fault', function (event) {
+          const d = event.detail || {};
+          const joined = (list) => Array.isArray(list) ? list.map(String).join('\u001f') : '';
+          """, captureFaultFromBrowser, """(!!d.withdrawn, String(d.action || ''),
+            String(d.element || ''), String(d.earlier || ''), joined(d.rules),
+            joined(d.others), joined(d.scrolls), !!d.refused);
       });
     """].}
 
@@ -5266,6 +5479,9 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
   # Bumped whenever the iframe is actually reloaded, so the restore effect
   # below re-runs even when the selected id has not changed.
   let srcdocGeneration = createSignal(0)
+  # The frame's document goes with this view: a report a read in it made
+  # (`previewCaptureFault`) goes too, rather than outliving its page.
+  onCleanup(proc() = vm.withdrawPreviewCaptureFault())
 
   createRenderEffect proc() =
     let previewState = vm.preview.current.val
@@ -5307,6 +5523,12 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
       lastSrcdoc = nextSrcdoc
       r.setAttribute(projectFrame, "srcdoc",
         requestedPreviewMountDocument(projectFrame, mountState, nextSrcdoc))
+      # The document is replaced (a reload, View mode, another story), so
+      # whatever a read left changed in the old one is gone: the report is
+      # withdrawn here, by the editor, not left to the next document's bridge
+      # (View mode has none). The old document, still loaded until the new
+      # one commits, reports nothing more (`reportCaptureFault`).
+      untrack(proc() = vm.withdrawPreviewCaptureFault())
       # Reloading the frame drops the selection outline, so ask for a restore
       # even when the selected element itself did not change.
       # This is an output for selection restoration, not a dependency of
