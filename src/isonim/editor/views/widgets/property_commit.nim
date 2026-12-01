@@ -785,7 +785,8 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
     if decider.len > 0:
       return "Read-only: no editable source declaration in this project owns " &
         capturedProperty & " for this element (the preview measures " &
-        (if decider == "style": "its inline style" else: "`" & decider & "`") &
+        (if decider == "style": "its inline style"
+         else: cascadeDeciderPhrase(decider)) &
         " as deciding it)."
     "Read-only: no editable source declaration in this project owns " &
       capturedProperty & "."

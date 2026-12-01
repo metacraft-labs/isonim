@@ -2702,6 +2702,9 @@ __ISONIM_SCENE_GRAPH_WALK__
       try {
         hold.still = new CSSStyleSheet();
         hold.still.replaceSync(stillText);
+        // The cascade resolver walks adopted sheets too: this one is the
+        // editor's, never a page rule that decides a property.
+        (window.__isonimEditorSheets = window.__isonimEditorSheets || new WeakSet()).add(hold.still);
       } catch (e) { hold.still = null; }
       if (hold.still) {
         // Every scroll offset, before anything is laid out at rest: the
@@ -2826,12 +2829,15 @@ __ISONIM_SCENE_GRAPH_WALK__
     // preview runtime's own resolver (`__isonimCascadeAnswers`), asked before
     // anything below adopts a sheet: one `@cascade<TAB>answer` line each.
     const deciders = {};
+    const told = {};
     try {
       const answers = window.__isonimCascadeAnswers ?
         window.__isonimCascadeAnswers(el, ISONIM_EDITABLE_PROPS) : '';
       for (const answer of answers.split('\n')) {
         if (answer) lines.push('@cascade\t' + answer);
         const fields = answer.split('\t');
+        if (fields[0]) told[fields[0]] = { decider: fields[1] || '', via: fields[5] || '',
+          undecided: fields[6] || '' };
         if (fields.length > 1 && fields[0] && fields[1]) deciders[fields[0]] = fields[1];
       }
     } catch (e) {}
@@ -2848,11 +2854,17 @@ __ISONIM_SCENE_GRAPH_WALK__
         for (const side of ISONIM_SHORTHAND_SIDES[shorthand]) {
           // A side a `var()` shorthand sets is listed, pending substitution,
           // with an empty value.
+          // Or through a flow-relative property or `all` (`padding-block`,
+          // `border-start-start-radius`), which the preview runtime maps by
+          // the element's writing mode and direction.
+          const reached = (style) => window.__isonimLonghandDeclaration ?
+            window.__isonimLonghandDeclaration(style, side, el) : null;
           const declares = (style) => style.getPropertyValue(side) !== '' ||
             style.getPropertyValue(shorthand) !== '' ||
-            Array.prototype.indexOf.call(style, side) >= 0;
+            Array.prototype.indexOf.call(style, side) >= 0 || reached(style) !== null;
           const important = (style) => style.getPropertyPriority(side) === 'important' ||
-            style.getPropertyPriority(shorthand) === 'important';
+            style.getPropertyPriority(shorthand) === 'important' ||
+            !!(reached(style) || {}).important;
           const declaring = rules.filter((rule) => declares(rule.style));
           let decided = '';
           if (declares(el.style) &&
@@ -2897,6 +2909,20 @@ __ISONIM_SCENE_GRAPH_WALK__
             }
             if (!decided && unsafe) decided = '';
           }
+          // Where the cascade resolver answers for the side, a measurement
+          // that disagrees with it, or a side it says an animation decides or
+          // that it cannot tell, is not trusted: the side is unmeasured
+          // (compared by value).
+          // A side the probes could not measure (a block that does not
+          // survive being re-read from its own text) takes the resolver's
+          // rule, where it names one rule that decides the side.
+          const answer = told[side];
+          if (decided && answer && (answer.undecided || answer.decider !== decided)) decided = '';
+          if (!decided && answer && answer.decider && !answer.undecided &&
+              answer.decider.indexOf('@animation') !== 0 &&
+              (answer.decider === 'style' || counts[answer.decider] === 1)) {
+            decided = answer.decider;
+          }
           // What the deciding block specifies for the side, when it is not a
           // plain length: a variable, function or keyword the computed value
           // has already resolved (`var(--space)` reads back as `16px`). The
@@ -2904,7 +2930,12 @@ __ISONIM_SCENE_GRAPH_WALK__
           let specified = '';
           const block = decided === 'style' ? el.style :
             (rules.find((rule) => decided && ruleIdentity(rule) === decided) || {}).style;
-          if (block) {
+          // A block that decides the side through a later flow-relative
+          // declaration or `all` (`all: initial; padding-block-start: 2px`)
+          // holds no text of the side's own: its `padding-top` reads the
+          // `all` keyword or a declaration that loses within the block.
+          const winning = block ? reached(block) : null;
+          if (block && !(winning && winning.name !== side)) {
             specified = block.getPropertyValue(side).trim();
             if (!specified) {
               const whole = block.getPropertyValue(shorthand).trim();
@@ -2930,20 +2961,28 @@ __ISONIM_SCENE_GRAPH_WALK__
       // declaration as authored only where this is the same value
       // (`viewmodels.withSourceAuthoredValues`), so a block a script changed
       // in place, or a source the preview has not rendered yet, is never
-      // shown as what renders. Left out wherever a matching rule or the
-      // inline style declares `all` or a logical property that can set the
-      // same physical one (`padding-block` for `padding-top`, `inline-size`
-      // for `width`): the cascade resolver ranks only physical declarations,
-      // so its decider cannot be trusted there; and wherever an animation on
-      // the element sets it (`animatedProperties`), which overrides every
-      // normal declaration.
+      // shown as what renders. Left out wherever the cascade resolver does
+      // not say that this rule decides it through the property itself (a
+      // flow-relative property or `all` decides it, or the resolver did not
+      // answer) and a matching rule or the inline style declares `all` or a
+      // logical property that can set the same physical one (`padding-block`
+      // for `padding-top`, `inline-size` for `width`); and wherever an
+      // animation on the element sets it (`animatedProperties`): the field
+      // then shows the animation's current value.
       for (const property of Object.keys(deciders)) {
         const name = deciders[property];
         if (name === 'style' || name === 'none') continue;
         const owners = rules.filter((rule) => ruleIdentity(rule) === name);
         if (owners.length !== 1) continue;
         const physical = [property].concat(ISONIM_SHORTHAND_SIDES[property] || []);
-        if (reachedLogically(physical, rules.map((rule) => rule.style).concat([el.style]))) continue;
+        // Where the cascade resolver answered that this rule decides every
+        // longhand through the property itself, a shorthand or a longhand of
+        // it (no `via`), a flow-relative or `all` declaration elsewhere has
+        // already been ranked and lost; otherwise any that can set the same
+        // physical longhand withholds the text.
+        const answer = told[property];
+        const ranked = answer && answer.decider === name && !answer.via && !answer.undecided;
+        if (!ranked && reachedLogically(physical, rules.map((rule) => rule.style).concat([el.style]))) continue;
         // An animation that sets it overrides the rule.
         if (animated === null || animatedAny(physical, animated)) continue;
         const text = owners[0].style.getPropertyValue(property).trim();
@@ -3856,7 +3895,11 @@ proc editablePreviewDocument*(documentHtml: string;
     // The bridge injects its own stylesheets (`#isonim-editor-selection-style`
     // and the rest), which style the editor's chrome. A stylesheet the editor
     // injected is never a home for a project edit.
-    return !!(owner && owner.id && owner.id.indexOf('isonim-editor') === 0);
+    if (owner && owner.id && owner.id.indexOf('isonim-editor') === 0) return true;
+    // A sheet the bridge adopts for itself (the capture's hold on the page's
+    // transitions, `holdAtRest`) has no owner node.
+    var owned = window.__isonimEditorSheets;
+    return !!(owned && typeof owned.has === 'function' && owned.has(sheet));
   }
   function declaresIn(style, property) {
     // Null when ``style`` does not declare ``property``, else its priority.
@@ -4236,8 +4279,25 @@ proc editablePreviewDocument*(documentHtml: string;
     result.rule = best ? best.rule : home ? home.rule : null;
     return result;
   }
+  // The preview's own edits (`setDeclaration`) place a declaration where
+  // `resolveFrom` says; where the longhand resolver (`decideFrom`) finds a
+  // flow-relative declaration, `all` or an animation deciding one of its
+  // longhands, or cannot tell, that place is not one this ranks, so the
+  // answer is unsound and the preview is left to the write's reload.
   function resolveRule(el, property, shared) {
-    return resolveFrom(cascadeCandidates(el), el, property, shared);
+    var walk = cascadeCandidates(el);
+    var result = resolveFrom(walk, el, property, shared);
+    if (result.sound) {
+      try {
+        walk.flow = elementFlow(el);
+        var answer = decideFrom(walk, el, property);
+        if (answer && (answer.undecided || answer.reached ||
+            answer.deciders.some(function (name) { return name.indexOf('@animation') === 0; }))) {
+          result.sound = false;
+        }
+      } catch (e) { result.sound = false; }
+    }
+    return result;
   }
   // The at-rule conditions a rule applies under (`@media`, `@supports`,
   // `@container`, `@scope`, and any other grouping rule), outermost first,
@@ -4254,18 +4314,6 @@ proc editablePreviewDocument*(documentHtml: string;
     }
     return parts.join(' ').replace(/\s+/g, ' ').trim();
   }
-  // Which declaration decides each of ``properties`` for ``el``, and which
-  // matching rules a normal declaration would decide it in, by the resolver
-  // above -- the same answer an edit's preview uses. For the capture
-  // (`decidingSideRules`): one `property<TAB>decider<TAB>conditions<TAB>homes`
-  // line per property the answer is sound for, where `decider` names the
-  // deciding rule as `ruleIdentity` does, or is `style` for the inline style;
-  // `conditions` are the deciding rule's (`ruleConditions`); and `homes` are
-  // the names, separated by U+001F, of the matching rules where a normal
-  // declaration of the property would outrank the deciding one. A property
-  // no rule and no inline style declares, or whose answer is unsound (a
-  // sheet that cannot be read, a declaring block that cannot be judged, a
-  // shadow tree) has no line. Read into `PropertyInfo.cascadeDecider`.
   // Whether a selector depends on a state of the page, so that it matches
   // only while that state holds. Inverted on purpose: only the pseudo-classes
   // known to depend on nothing but the document's structure and attributes
@@ -4285,9 +4333,10 @@ proc editablePreviewDocument*(documentHtml: string;
     'nth-of-type': 1, 'nth-last-of-type': 1, 'root': 1, 'scope': 1,
     'lang': 1, 'dir': 1, 'defined': 1
   };
-  function selectorDependsOnState(text) {
+  // The non-static pseudo-class names ``text`` uses, lowercased, in order.
+  function selectorStates(text) {
     text = String(text || '');
-    var i = 0;
+    var i = 0, states = [];
     function escapeEnd(at) {
       at++;
       if (at < text.length && /[0-9A-Fa-f]/.test(text[at])) {
@@ -4328,48 +4377,654 @@ proc editablePreviewDocument*(documentHtml: string;
         var start = i + 1, end = start;
         while (end < text.length && /[A-Za-z0-9_\-]/.test(text[end])) end++;
         var name = text.slice(start, end).toLowerCase();
-        if (!STATIC_PSEUDO[name]) return true;
+        if (!STATIC_PSEUDO[name]) states.push(name);
         i = end;
         continue;
       }
       i++;
     }
-    return false;
+    return states;
+  }
+  function selectorDependsOnState(text) {
+    return selectorStates(text).length > 0;
   }
   window.__isonimSelectorDependsOnState = selectorDependsOnState;
+  // The user-state pseudo-classes the preview bridge's capture holds at rest
+  // (`holdAtRest`: a rule naming one is matched with each made a class no
+  // element has, so `:hover` never holds and `:not(:hover)` always does).
+  var HELD_AT_REST_PSEUDO = { 'hover': 1, 'active': 1, 'focus': 1, 'focus-visible': 1,
+    'focus-within': 1, 'target': 1, 'target-within': 1, '-webkit-drag': 1 };
+  // Whether ``rule`` is matched at rest: its selector depends on no state of
+  // the page, or only on the user states the capture holds at rest and the
+  // capture holds this rule (`window.__isonimRestingSelectorMap`), so whether
+  // it matches is the answer at rest, not while the pointer, a press, focus
+  // or the fragment is on the element.
+  function matchedAtRest(rule) {
+    var written = authoredSelector(rule);
+    var states = selectorStates(written);
+    if (!states.length) return true;
+    var held = window.__isonimRestingSelectorMap;
+    if (!held || typeof held.get !== 'function' || typeof held.get(rule) !== 'string') return false;
+    for (var i = 0; i < states.length; i++) if (!HELD_AT_REST_PSEUDO[states[i]]) return false;
+    return true;
+  }
+
+  // ---------------------------------------------------------------------
+  // Which declaration decides a property for an element at rest, longhand by
+  // longhand (`__isonimCascadeAnswers`).
+  //
+  // A declaration block lists its declarations as longhands (a shorthand as
+  // the longhands it sets, `padding-block` as `padding-block-start` and
+  // `padding-block-end`), except `all`, which it lists as itself; each at
+  // its position, so of two that set the same physical longhand the later
+  // one wins within the block unless the earlier is `!important`
+  // (CSS Cascade 4 §6.4, measured in Chromium: `padding-top: 1px;
+  // padding-block: 3px` renders 3px, the other order 1px, and `padding-top`
+  // after `all: initial` wins over it). A logical declaration sets the
+  // physical longhand its writing mode and direction map it to (CSS Logical
+  // Properties 1 §4), and `all` every longhand but `direction`,
+  // `unicode-bidi` and custom properties (CSS Cascade 4 §3.2).
+  // ---------------------------------------------------------------------
+
+  // The physical side of each flow-relative one for an element's computed
+  // `writing-mode` and `direction` (CSS Writing Modes 4 §6; CSS Logical
+  // Properties 1 §4): block-start, block-end, inline-start, inline-end for
+  // `ltr`; `rtl` swaps the inline ones. Measured in Chromium for every
+  // combination below, and checked by tests/test_editor_shorthand_order_gui.mjs.
+  var FLOW_SIDES = {
+    'horizontal-tb': ['top', 'bottom', 'left', 'right'],
+    'vertical-rl': ['right', 'left', 'top', 'bottom'],
+    'vertical-lr': ['left', 'right', 'top', 'bottom'],
+    'sideways-rl': ['right', 'left', 'top', 'bottom'],
+    'sideways-lr': ['left', 'right', 'bottom', 'top']
+  };
+  function flowFor(mode, direction) {
+    var sides = FLOW_SIDES[mode];
+    if (!sides || (direction !== 'ltr' && direction !== 'rtl')) return null;
+    var rtl = direction === 'rtl';
+    return { bs: sides[0], be: sides[1], is: rtl ? sides[3] : sides[2],
+      ie: rtl ? sides[2] : sides[3], horizontal: mode === 'horizontal-tb' };
+  }
+  // ``el``'s flow, or null when this does not map its logical properties: a
+  // writing mode not listed above, or a vertical one with
+  // `text-orientation: upright` and `direction: rtl`, where CSS Writing
+  // Modes 4 §5.1 makes the used direction `ltr` and Chromium does not, so
+  // which side is meant depends on the browser.
+  function elementFlow(el) {
+    var computed = null;
+    try { computed = getComputedStyle(el); } catch (e) { return null; }
+    if (computed.writingMode !== 'horizontal-tb' && computed.direction === 'rtl' &&
+        computed.textOrientation === 'upright') return null;
+    return flowFor(computed.writingMode, computed.direction);
+  }
+  var LOGICAL_NAME = /(^|-)(block|inline)(-|$)|-(start|end)-(start|end)-radius$/;
+  // The physical longhand that ``name`` (a longhand as a block lists it)
+  // sets for an element of ``flow``: ``name`` itself when it is not
+  // flow-relative, null when it is and ``flow`` is null or the name is not
+  // one this maps.
+  function physicalName(name, flow) {
+    if (name.indexOf('--') === 0 || !LOGICAL_NAME.test(name)) return name;
+    if (!flow) return null;
+    var m = /^(.+)-(block|inline)-(start|end)(-[a-z]+)?$/.exec(name);
+    if (m) {
+      var side = flow[m[2].charAt(0) + (m[3] === 'start' ? 's' : 'e')];
+      if (m[1] === 'inset') return m[4] ? null : side;
+      return m[1] + '-' + side + (m[4] || '');
+    }
+    m = /^border-(start|end)-(start|end)-radius$/.exec(name);
+    if (m) {
+      var block = flow[m[1] === 'start' ? 'bs' : 'be'];
+      var inline = flow[m[2] === 'start' ? 'is' : 'ie'];
+      var vertical = block === 'top' || block === 'bottom' ? block : inline;
+      var horizontal = block === 'left' || block === 'right' ? block : inline;
+      return 'border-' + vertical + '-' + horizontal + '-radius';
+    }
+    m = /^(min-|max-|contain-intrinsic-)?(inline|block)-size$/.exec(name);
+    if (m) return (m[1] || '') + ((m[2] === 'inline') === flow.horizontal ? 'width' : 'height');
+    m = /^(overscroll-behavior|overflow)-(inline|block)$/.exec(name);
+    if (m) return m[1] + '-' + ((m[2] === 'inline') === flow.horizontal ? 'x' : 'y');
+    return null;
+  }
+  // Whether a flow-relative ``name`` this cannot map for the element could
+  // set the physical ``longhand``: under any flow above, or, for a name not
+  // mapped under any, when the two share their first word (`scroll`,
+  // `border`) or are both sides or both sizes.
+  function maySet(name, longhand) {
+    var any = false;
+    for (var mode in FLOW_SIDES) {
+      for (var d = 0; d < 2; d++) {
+        var physical = physicalName(name, flowFor(mode, d ? 'rtl' : 'ltr'));
+        if (physical === null) continue;
+        any = true;
+        if (physical === longhand) return true;
+      }
+    }
+    if (any) return false;
+    var side = /^(top|right|bottom|left)$/;
+    var size = /(^|-)(width|height|inline-size|block-size)$/;
+    if (name.indexOf('inset') === 0) return side.test(longhand);
+    if (size.test(name) && size.test(longhand)) return true;
+    return name.split('-')[0] === longhand.split('-')[0];
+  }
+  window.__isonimPhysicalLonghand = function (name, el) {
+    return physicalName(String(name), elementFlow(el));
+  };
+  // The longhands ``property`` sets (itself for a longhand or a custom
+  // property), as the browser expands it.
+  var longhandMemo = {};
+  function longhandsOf(property) {
+    if (longhandMemo[property]) return longhandMemo[property];
+    var list = [];
+    try {
+      var scratch = document.createElement('div').style;
+      scratch.setProperty(property, 'inherit');
+      for (var i = 0; i < scratch.length; i++) list.push(scratch[i]);
+    } catch (e) {}
+    if (!list.length) list = [property];
+    longhandMemo[property] = list;
+    return list;
+  }
+  var ALL_SKIPS = { 'direction': 1, 'unicode-bidi': 1 };
+  // What a declaration block sets, by physical longhand: `sides[longhand]`
+  // lists `{ index, important, name, logical }` for each declaration that
+  // sets it through its own name or a flow-relative one; `all` is the `all`
+  // declaration; `unmapped` the flow-relative declarations ``flow`` does
+  // not map.
+  function blockEntries(style, flow) {
+    var entries = { sides: {}, all: null, unmapped: [] };
+    if (!style) return entries;
+    for (var i = 0; i < style.length; i++) {
+      var name = style[i];
+      var important = style.getPropertyPriority(name) === 'important';
+      if (name === 'all') {
+        entries.all = { index: i, important: important, name: 'all', logical: false,
+          viaAll: true };
+        continue;
+      }
+      var physical = physicalName(name, flow);
+      if (physical === null) { entries.unmapped.push(name); continue; }
+      (entries.sides[physical] = entries.sides[physical] || []).push({ index: i,
+        important: important, name: name, logical: physical !== name, viaAll: false });
+    }
+    return entries;
+  }
+  function sideEntries(entries, longhand) {
+    var list = (entries.sides[longhand] || []).slice();
+    if (entries.all && !ALL_SKIPS[longhand] && longhand.indexOf('--') !== 0) list.push(entries.all);
+    return list;
+  }
+  function unmappedSets(entries, longhand) {
+    for (var i = 0; i < entries.unmapped.length; i++) {
+      if (maySet(entries.unmapped[i], longhand)) return entries.unmapped[i];
+    }
+    return '';
+  }
+  // The declaration that wins within one block: `!important` first, then
+  // the later.
+  function blockWinner(list) {
+    var best = null;
+    for (var i = 0; i < list.length; i++) {
+      var entry = list[i];
+      if (!best || (entry.important !== best.important ? entry.important : entry.index > best.index)) best = entry;
+    }
+    return best;
+  }
+  window.__isonimLonghandDeclaration = function (style, longhand, el) {
+    try {
+      var flow = elementFlow(el);
+      var entries = blockEntries(style, flow);
+      var winner = blockWinner(sideEntries(entries, longhand));
+      if (winner) return { important: winner.important, name: winner.name };
+      var unmapped = unmappedSets(entries, longhand);
+      return unmapped ? { important: style.getPropertyPriority(unmapped) === 'important',
+        name: unmapped } : null;
+    } catch (e) { return null; }
+  };
+
+  // ---------------------------------------------------------------------
+  // Animations at rest. Declarations from animations override every normal
+  // declaration and are overridden by `!important` ones (CSS Cascade 4
+  // §6.1, the animation origin). A CSS transition is not one of them here:
+  // the capture reads the element with every running transition at its end
+  // (`holdAtRest`), which is the value the cascade gives it.
+  //
+  // An animation decides a longhand at rest when, from now on, it always
+  // applies and its value never depends on the declarations under it: it
+  // is in effect and stays so (it loops, is paused, or fills forwards in the
+  // direction it plays), its composite operation replaces, and each value it
+  // can show is a keyframe that names the longhand -- the keyframes at both
+  // ends, or, for one that ends and fills, the one it ends on. Otherwise
+  // (an animation that ends with nothing filled, a missing keyframe that
+  // takes the value under it, `add` or `accumulate`) the declarations under
+  // it still render, and it decides nothing. Whether an animation the
+  // element's own timeline does not drive (a scroll or view timeline), or
+  // whose keyframes cannot be read, decides it cannot be told.
+  // ---------------------------------------------------------------------
+  function kebabName(key) {
+    if (key === 'cssFloat') return 'float';
+    if (key.indexOf('--') === 0) return key;
+    return key.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); });
+  }
+  var NOT_FRAME_KEY = { offset: 1, computedOffset: 1, easing: 1, composite: 1 };
+  // The `@keyframes` rule a CSS animation named ``name`` uses, as frames
+  // `{ offsets, longhands }` with the longhands mapped by ``flow``; null when
+  // that cannot be told (a sheet that cannot be read, a condition that cannot
+  // be evaluated, rules of that name in cascade layers, a keyframe selector
+  // that is not a percentage, a flow-relative longhand that cannot be mapped).
+  function keyframesFrames(name, flow) {
+    var found = [], unknown = false, layered = false;
+    function holds(test) { try { return test(); } catch (e) { return null; } }
+    function visit(rules, inLayer) {
+      for (var i = 0; i < rules.length; i++) {
+        var rule = rules[i];
+        var kind = rule.constructor && rule.constructor.name;
+        if (kind === 'CSSKeyframesRule') {
+          if (rule.name === name) { found.push(rule); if (inLayer) layered = true; }
+          continue;
+        }
+        if (rule.type === CSSRule.MEDIA_RULE) {
+          var media = holds(function () { return matchMedia(rule.conditionText || rule.media.mediaText).matches; });
+          if (media === null) unknown = true;
+          if (media) visit(rule.cssRules, inLayer);
+          continue;
+        }
+        if (rule.type === CSSRule.SUPPORTS_RULE) {
+          var supported = holds(function () { return CSS.supports(rule.conditionText); });
+          if (supported === null) unknown = true;
+          if (supported) visit(rule.cssRules, inLayer);
+          continue;
+        }
+        if (kind === 'CSSLayerBlockRule') { visit(rule.cssRules, true); continue; }
+        if (rule.type === CSSRule.IMPORT_RULE) {
+          var imported = null;
+          try { imported = rule.styleSheet && rule.styleSheet.cssRules; } catch (e) {}
+          if (!imported) { unknown = true; continue; }
+          if (rule.media && rule.media.mediaText) {
+            var applies = holds(function () { return matchMedia(rule.media.mediaText).matches; });
+            if (applies === null) unknown = true;
+            if (!applies) continue;
+          }
+          visit(imported, inLayer || (rule.layerName !== null && rule.layerName !== undefined));
+          continue;
+        }
+        if (rule.type === CSSRule.STYLE_RULE) continue;
+        if (rule.cssRules && rule.cssRules.length) unknown = true;
+      }
+    }
+    var sheets = [].slice.call(document.styleSheets).concat(document.adoptedStyleSheets || []);
+    for (var s = 0; s < sheets.length; s++) {
+      if (sheets[s].disabled) continue;
+      var rules = null;
+      try { rules = sheets[s].cssRules; } catch (e) { unknown = true; continue; }
+      visit(rules, false);
+    }
+    if (unknown || !found.length || (layered && found.length > 1)) return null;
+    var frames = [];
+    var keyframes = found[found.length - 1].cssRules;
+    for (var k = 0; k < keyframes.length; k++) {
+      var frame = keyframes[k];
+      var offsets = [];
+      var parts = String(frame.keyText || '').split(',');
+      for (var p = 0; p < parts.length; p++) {
+        var text = parts[p].trim().toLowerCase();
+        if (text === 'from') offsets.push(0);
+        else if (text === 'to') offsets.push(1);
+        else if (/^\d+(\.\d+)?%$/.test(text)) offsets.push(parseFloat(text) / 100);
+        else return null;
+      }
+      var longhands = {};
+      for (var d = 0; d < frame.style.length; d++) {
+        // A keyframe's own `animation-composition` (and timing function)
+        // are not values it animates.
+        if (frame.style[d].indexOf('animation-') === 0) continue;
+        var physical = physicalName(frame.style[d], flow);
+        if (physical === null) return null;
+        longhands[physical] = true;
+      }
+      // A keyframe may state its own composite operation (CSS Animations 2
+      // `animation-composition` in a keyframe block; Chromium applies it).
+      var composition = String(frame.style.getPropertyValue('animation-composition') || '').trim();
+      frames.push({ offsets: offsets, longhands: longhands, composite: composition || 'auto' });
+    }
+    return frames;
+  }
+  // A script animation's frames, as `keyframesFrames` gives them; its
+  // keyframes are the ones it was given (a missing end takes the value under
+  // it), each property expanded to its longhands.
+  function effectFrames(effect, flow) {
+    var frames = [];
+    var given = effect.getKeyframes();
+    for (var i = 0; i < given.length; i++) {
+      var frame = given[i];
+      var longhands = {};
+      for (var key in frame) {
+        if (NOT_FRAME_KEY[key] || frame[key] === null || frame[key] === undefined) continue;
+        var names = longhandsOf(kebabName(key));
+        for (var n = 0; n < names.length; n++) {
+          var physical = physicalName(names[n], flow);
+          if (physical === null) return null;
+          longhands[physical] = true;
+        }
+      }
+      frames.push({ offsets: [frame.computedOffset], longhands: longhands,
+        composite: frame.composite || 'auto' });
+    }
+    return frames;
+  }
+  // Where an animation that ends and fills forwards stays: the keyframe
+  // offset of its last iteration's end, or null when it ends between them.
+  function endOffset(timing) {
+    var count = timing.iterations, start = timing.iterationStart || 0;
+    if (!(count > 0) || !isFinite(count)) return null;
+    var end = start + count;
+    if (end !== Math.floor(end)) return null;
+    var last = end - 1;
+    var direction = timing.direction;
+    if (direction === 'reverse') return 0;
+    if (direction === 'alternate') return last % 2 === 0 ? 1 : 0;
+    if (direction === 'alternate-reverse') return last % 2 === 0 ? 0 : 1;
+    return 1;
+  }
+  // Whether the keyframes an animation can show at rest (``shows``: all of
+  // them, or those at or around the iteration progress `at`) each name
+  // ``longhand`` and replace the value under it, so none of the values it
+  // shows takes the declarations' value: the keyframes at both ends for
+  // `all`; for `at`, the keyframe at that offset, or the two either side
+  // of it. A keyframe's own composite operation counts (`auto` takes the
+  // effect's); a keyframe it never shows at rest does not.
+  function holdsAtRest(frames, longhand, shows, effectComposite) {
+    var named = [];
+    for (var f = 0; f < frames.length; f++) {
+      if (!frames[f].longhands[longhand]) continue;
+      var composite = frames[f].composite === 'auto' ? effectComposite : frames[f].composite;
+      for (var o = 0; o < frames[f].offsets.length; o++) {
+        named.push({ offset: frames[f].offsets[o], replaces: composite === 'replace' });
+      }
+    }
+    if (!named.length) return false;
+    if (shows.all) {
+      var at0 = false, at1 = false;
+      for (var a = 0; a < named.length; a++) {
+        if (!named[a].replaces) return false;
+        if (named[a].offset === 0) at0 = true;
+        if (named[a].offset === 1) at1 = true;
+      }
+      return at0 && at1;
+    }
+    var p = shows.at;
+    if (typeof p !== 'number' || !isFinite(p)) return false;
+    // The last keyframe at an offset is the one shown there.
+    var exact = null, below = null, above = null;
+    for (var b = 0; b < named.length; b++) {
+      var k = named[b];
+      if (k.offset === p) exact = k;
+      if (k.offset < p && (!below || k.offset >= below.offset)) below = k;
+      if (k.offset > p && (!above || k.offset < above.offset)) above = k;
+    }
+    if (exact) return exact.replaces;
+    return !!(below && above && below.replaces && above.replaces);
+  }
+  // The element's animations at rest: `sides[longhand]` names the last
+  // animation that decides it (`@animation <name>`, `@animation` for a script
+  // animation), `unknown[longhand]` says why whether one does cannot be told,
+  // `all` that for every longhand.
+  function animationDecisions(el, flow) {
+    var result = { sides: {}, unknown: {}, all: '' };
+    var animations = null;
+    try { animations = typeof el.getAnimations === 'function' ? el.getAnimations() : null; } catch (e) {}
+    if (!animations) {
+      var named = '';
+      try { named = getComputedStyle(el).animationName; } catch (e) {}
+      if (named && named !== 'none') result.all = 'its animations cannot be read';
+      return result;
+    }
+    for (var a = 0; a < animations.length; a++) {
+      var animation = animations[a];
+      try {
+        if (animation.transitionProperty !== undefined ||
+            (typeof CSSTransition !== 'undefined' && animation instanceof CSSTransition)) continue;
+        var effect = animation.effect;
+        if (!effect || effect.target !== el || effect.pseudoElement) continue;
+        var timing = effect.getComputedTiming();
+        if (timing.progress === null || timing.progress === undefined) continue;
+        var css = typeof CSSAnimation !== 'undefined' && animation instanceof CSSAnimation;
+        var name = css ? '@animation ' + animation.animationName : '@animation';
+        var label = css ? 'the CSS animation `' + animation.animationName + '` sets it'
+          : 'a script animation sets it';
+        // The longhands it sets, as the browser reports them.
+        var sets = {};
+        var reported = effect.getKeyframes();
+        for (var r = 0; r < reported.length; r++) {
+          for (var key in reported[r]) {
+            if (NOT_FRAME_KEY[key]) continue;
+            var names = longhandsOf(kebabName(key));
+            for (var n = 0; n < names.length; n++) {
+              var physical = physicalName(names[n], flow);
+              if (physical === null) { result.all = label + ' through a flow-relative property this cannot map'; break; }
+              sets[physical] = true;
+            }
+          }
+        }
+        var longhands = Object.keys(sets);
+        if (!longhands.length) continue;
+        var unknownWhy = '';
+        if (animation.timeline !== document.timeline) unknownWhy = label + ', driven by a timeline other than the document\'s';
+        var rate = animation.playbackRate;
+        var fill = timing.fill;
+        // Which keyframes it can show at rest: every one (it loops, or runs
+        // backwards towards a backwards fill), the ones around where it is
+        // held (paused), or the one it ends on (it fills forwards).
+        var shows = null;
+        if (animation.playState === 'paused' || rate === 0) {
+          shows = { at: timing.progress };
+        } else if (rate > 0 && !isFinite(timing.endTime)) {
+          shows = { all: true };
+        } else if (rate > 0 && (fill === 'forwards' || fill === 'both')) {
+          var end = endOffset(timing);
+          shows = end === null ? { all: true } : { at: end };
+        } else if (rate < 0 && (fill === 'backwards' || fill === 'both')) {
+          shows = { all: true };
+        } else {
+          continue; // it ends, and the declarations under it render
+        }
+        var frames = unknownWhy ? null : css ? keyframesFrames(animation.animationName, flow) : effectFrames(effect, flow);
+        if (!frames && !unknownWhy) unknownWhy = label + ', and its keyframes cannot be read';
+        for (var l = 0; l < longhands.length; l++) {
+          var longhand = longhands[l];
+          if (unknownWhy) { if (!result.sides[longhand]) result.unknown[longhand] = unknownWhy; continue; }
+          if (holdsAtRest(frames, longhand, shows, effect.composite || 'replace')) {
+            result.sides[longhand] = name;
+            delete result.unknown[longhand];
+          }
+        }
+      } catch (e) {
+        result.all = 'its animations cannot be read';
+      }
+    }
+    return result;
+  }
+
+  // Which declaration decides ``property`` for ``el`` at rest, from one walk
+  // (`cascadeCandidates`), longhand by longhand:
+  //
+  // - `deciders`: the declarations that decide one of its longhands now --
+  //   rules named by `ruleIdentity`, `style` for the inline style,
+  //   `@animation <name>` for an animation (above) -- and `decider`, the one
+  //   that decides every longhand, "" when they differ;
+  // - `homes`: the matching rules where an edit of the property, made as the
+  //   project's writer makes it (its own declaration changed in place,
+  //   keeping its priority, or a missing one added after the rule's last
+  //   declaration as a normal one), would decide one of its longhands, so
+  //   that the edit changes what the element renders. The deciding rule is
+  //   one unless a later declaration in it still wins (`padding-top: 1px;
+  //   padding-block: 3px`, the edit made to `padding-top`);
+  // - `via`: the flow-relative declaration or `all` the decider decides it
+  //   through, "" when through the property, a shorthand or a longhand of it;
+  // - `conditions`: each deciding rule's at-rule conditions (`ruleConditions`);
+  // - `undecided`: why the resolver cannot tell which declaration decides it
+  //   ("" when it can): then neither `deciders` nor `homes` is stated.
+  //
+  // Null where there is no sound answer, as for `resolveFrom`, or where a
+  // deciding rule depends on a state the capture does not hold at rest
+  // (`matchedAtRest`).
+  function decideFrom(walk, el, property) {
+    var flow = walk.flow;
+    var memo = walk.entries || (walk.entries = new Map());
+    function entriesOf(style) {
+      var found = memo.get(style);
+      if (!found) { found = blockEntries(style, flow); memo.set(style, found); }
+      return found;
+    }
+    var animations = walk.animations || (walk.animations = animationDecisions(el, flow));
+    var longhands = longhandsOf(property);
+    for (var u = 0; u < walk.unjudged.length; u++) {
+      var unjudged = walk.unjudged[u];
+      if (!unjudged) continue;
+      var block = entriesOf(unjudged);
+      for (var j = 0; j < longhands.length; j++) {
+        if (sideEntries(block, longhands[j]).length || unmappedSets(block, longhands[j])) return null;
+      }
+    }
+    var inline = entriesOf(el.style);
+    var answer = { decider: '', deciders: [], homes: [], via: '', conditions: [], undecided: '' };
+    var vias = [];
+    var winners = [];
+    var declared = false;
+    function rank(candidate, entry) {
+      return { important: entry.important, layer: candidate.layer,
+        specificity: candidate.specificity, order: candidate.order };
+    }
+    for (var i = 0; i < longhands.length && !answer.undecided; i++) {
+      var longhand = longhands[i];
+      var best = null, bestEntry = null;
+      for (var c = 0; c < walk.candidates.length; c++) {
+        var candidate = walk.candidates[c];
+        var entries = entriesOf(candidate.rule.style);
+        var unmapped = unmappedSets(entries, longhand);
+        if (unmapped) {
+          answer.undecided = '`' + unmapped + '` in `' + ruleIdentity(candidate.rule) +
+            '` may set it, and the editor does not map flow-relative properties for its writing mode';
+          break;
+        }
+        var entry = blockWinner(sideEntries(entries, longhand));
+        if (!entry) continue;
+        if (!best || cascadeWins(rank(candidate, entry), rank(best, bestEntry))) {
+          best = candidate;
+          bestEntry = entry;
+        }
+      }
+      if (answer.undecided) break;
+      var inlineUnmapped = unmappedSets(inline, longhand);
+      if (inlineUnmapped) {
+        answer.undecided = '`' + inlineUnmapped + '` in its inline style may set it, and the ' +
+          'editor does not map flow-relative properties for its writing mode';
+        break;
+      }
+      var inlineEntry = blockWinner(sideEntries(inline, longhand));
+      var winner = null, winnerEntry = null, important = false;
+      if (inlineEntry && (inlineEntry.important || !bestEntry || !bestEntry.important)) {
+        winner = 'style';
+        winnerEntry = inlineEntry;
+      } else if (best) {
+        winner = best;
+        winnerEntry = bestEntry;
+      }
+      important = !!(winnerEntry && winnerEntry.important);
+      if (!important) {
+        var why = animations.all || animations.unknown[longhand];
+        if (why && !animations.sides[longhand]) { answer.undecided = why; break; }
+        if (animations.sides[longhand]) { winner = animations.sides[longhand]; winnerEntry = null; }
+      }
+      if (winner) declared = true;
+      winners.push(winner);
+      if (winnerEntry && (winnerEntry.logical || winnerEntry.viaAll)) vias.push(winnerEntry.name);
+      // Where an edit decides it: each matching rule, the edit made in it.
+      for (var h = 0; h < walk.candidates.length; h++) {
+        var home = walk.candidates[h];
+        var own = sideEntries(entriesOf(home.rule.style), longhand);
+        var physical = own.filter(function (x) { return !x.logical && !x.viaAll; });
+        var edit, rivals;
+        if (physical.length) {
+          var mine = physical[physical.length - 1];
+          edit = { index: mine.index, important: mine.important };
+          rivals = own.filter(function (x) { return x.logical || x.viaAll; });
+        } else {
+          edit = { index: Infinity, important: false };
+          rivals = own;
+        }
+        if (blockWinner(rivals.concat([edit])) !== edit) continue;
+        var edited = rank(home, edit);
+        var wins = true;
+        for (var o = 0; o < walk.candidates.length && wins; o++) {
+          var other = walk.candidates[o];
+          if (other === home) continue;
+          var theirs = blockWinner(sideEntries(entriesOf(other.rule.style), longhand));
+          if (theirs && cascadeWins(rank(other, theirs), edited)) wins = false;
+        }
+        if (wins && inlineEntry && (inlineEntry.important || !edit.important)) wins = false;
+        if (wins && !edit.important && animations.sides[longhand]) wins = false;
+        if (wins) {
+          var homeName = ruleIdentity(home.rule);
+          if (answer.homes.indexOf(homeName) < 0) answer.homes.push(homeName);
+        }
+      }
+    }
+    if (answer.undecided) {
+      answer.homes = [];
+      return answer;
+    }
+    if (!declared) return null;
+    for (var w = 0; w < winners.length; w++) {
+      var decided = winners[w];
+      var name;
+      if (decided === null) continue;
+      if (typeof decided === 'string') {
+        name = decided;
+      } else {
+        // A deciding rule matched only while a state holds that the capture
+        // does not hold at rest decides only in that state (the element's
+        // own state, a vendor or future pseudo-class): like a condition it
+        // never grounds a refusal.
+        if (!matchedAtRest(decided.rule)) return null;
+        var conditions = ruleConditions(decided.rule);
+        if (conditions === '\u0000') return null;
+        if (conditions && answer.conditions.indexOf(conditions) < 0) answer.conditions.push(conditions);
+        name = ruleIdentity(decided.rule);
+      }
+      if (answer.deciders.indexOf(name) < 0) answer.deciders.push(name);
+    }
+    answer.reached = vias.length > 0;
+    if (answer.deciders.length === 1 && winners.every(function (x) { return x !== null; })) {
+      answer.decider = answer.deciders[0];
+      if (vias.length) answer.via = vias[0];
+    }
+    return answer;
+  }
+  // Which declaration decides each of ``properties`` for ``el``, by
+  // `decideFrom`, for the capture (`decidingSideRules`), which asks while it
+  // holds the document at rest (`holdAtRest`): one
+  // `property<TAB>decider<TAB>conditions<TAB>homes<TAB>deciders<TAB>via<TAB>undecided`
+  // line per property with an answer, lists separated by U+001F. A property
+  // no rule, inline style or animation declares, or whose answer is unsound
+  // (a sheet that cannot be read, a declaring block that cannot be judged, a
+  // shadow tree, a deciding rule matched only in a state not held at rest)
+  // has no line. Read into `PropertyInfo.cascadeDecider` and the fields
+  // after it.
   window.__isonimCascadeAnswers = function (el, properties) {
     var lines = [];
     try {
       var walk = cascadeCandidates(el);
       if (walk.foreign || walk.unread) return '';
+      walk.flow = elementFlow(el);
       for (var i = 0; i < properties.length; i++) {
         var property = properties[i];
-        var answer = resolveFrom(walk, el, property, false);
-        if (!answer.sound) continue;
-        var decider = '', conditions = '', homes = [];
-        if (answer.inline) {
-          decider = 'style';
-        } else if (answer.best) {
-          // A deciding rule whose selector depends on a state of the page
-          // (`selectorDependsOnState`: any pseudo-class not known to be
-          // static, anywhere in it) decides only while that state holds -- the
-          // click that selects the element leaves it hovered -- so, like a
-          // condition, it never grounds a refusal.
-          if (selectorDependsOnState(authoredSelector(answer.best.rule))) continue;
-          decider = ruleIdentity(answer.best.rule);
-          conditions = ruleConditions(answer.best.rule);
-          if (conditions === '\u0000') continue;
-          for (var c = 0; c < walk.candidates.length; c++) {
-            var found = walk.candidates[c];
-            if (found.rule === answer.best.rule) continue;
-            var normal = { rule: found.rule, important: false, layer: found.layer,
-              specificity: found.specificity, order: found.order };
-            if (cascadeWins(normal, answer.best)) homes.push(ruleIdentity(found.rule));
-          }
-        } else {
-          continue;
-        }
-        lines.push(property + '\t' + decider + '\t' + conditions + '\t' + homes.join('\u001f'));
+        var answer = decideFrom(walk, el, property);
+        if (!answer) continue;
+        lines.push([property, answer.decider, answer.conditions.join('\u001f'),
+          answer.homes.join('\u001f'), answer.deciders.join('\u001f'), answer.via,
+          answer.undecided].map(function (field) {
+            return String(field).replace(/[\t\n]/g, ' ');
+          }).join('\t'));
       }
     } catch (e) {
       return '';

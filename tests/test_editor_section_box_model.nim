@@ -2576,6 +2576,151 @@ suite "an edit of a rule another declaration decides for the element":
       check vm.inspector.pendingSourceEdits.val.len == 1
       dispose()
 
+suite "the preview resolver's whole answer decides which rule an edit may write":
+  # isonim-pm issues 2026-11-27-the-preview-cascade-resolver-misses-rules-
+  # that-set-a-property-through-a-logical-property-or-all and 2026-11-28-an-
+  # edit-is-admitted-at-a-scope-that-a-state-dependent-rule-overrides-at-
+  # rest; editor spec "Visual box model" (a side another rule decides "is
+  # not changed by the edit") and "Saving" (a scope the project cannot write
+  # for the property is shown disabled, with the reason). The resolver now
+  # states, longhand by longhand at rest, which declarations decide the
+  # property (`cascadeDeciders`, flow-relative properties, `all` and
+  # animations included) and every rule an edit would decide it in
+  # (`cascadeHomes`, `cascadeStated`); the browser half is
+  # `tests/test_editor_shorthand_order_gui.mjs`. No mocks: the editor
+  # example's real writer and view model.
+  proc stated(deciders: seq[string]; homes: seq[string] = @[];
+      decider = ""; conditions = ""; via = ""; undecided = "";
+      matched = @[".destination-card", "#wl-card"]): ElementRef =
+    result = boxElement()
+    result.matchedRules = matched
+    for prop in result.properties.mitems:
+      if prop.name == "padding":
+        prop.cascadeStated = true
+        prop.cascadeDecider = decider
+        prop.cascadeDeciders = deciders
+        prop.cascadeHomes = homes
+        prop.cascadeConditions = conditions
+        prop.cascadeVia = via
+        prop.cascadeUndecided = undecided
+
+  proc sharedChoice(vm: EditorVM): SourceScopeChoice =
+    for prop in vm.inspector.selectedElement.val.properties:
+      if prop.name == "padding":
+        for choice in vm.sourceScopeChoices(prop):
+          if choice.kind == sskSharedClass: return choice
+
+  # Templates, so each `check` belongs to the test that expands it.
+  template refusedWith(selected: ElementRef; why: string) =
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = boxVm(foundation, element = selected)
+      let shared = vm.sharedChoice()
+      check not shared.editable
+      check why in shared.reason
+      let refused = vm.editSharedDesignProperty("padding", "20px", sskSharedClass)
+      check refused.status == pesRejected
+      check refused.diagnostics.len == 1 and why in refused.diagnostics[0].message
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check foundation[] == DemoFoundationInitialSource
+      dispose()
+
+  template admitted(selected: ElementRef) =
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = boxVm(foundation, element = selected)
+      check vm.sharedChoice().editable
+      check commitInspectorValue(vm, "padding", "20px", sskSharedClass).ok
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      dispose()
+
+  test "the deciding rule is refused where a later declaration in it still wins":
+    # `.destination-card { padding: 18px; padding-block: 3px }`: the rule
+    # decides padding-top through `padding-block`, and an edit of the
+    # declaration written before it changes nothing.
+    refusedWith(stated(@[".destination-card"], homes = @[],
+      decider = ".destination-card", via = "padding-block-start"),
+      "`.destination-card` decides padding for this element through its " &
+        "later `padding-block-start` declaration")
+
+  test "another rule deciding through a flow-relative property is named with it":
+    refusedWith(stated(@["#wl-card"], decider = "#wl-card",
+      via = "padding-block-start"),
+      "`#wl-card` decides padding for this element (through its " &
+        "`padding-block-start` declaration) ahead of `.destination-card`")
+
+  test "a rule an edit decides one longhand in is admitted, the decider not":
+    admitted(stated(@["#wl-card", ".destination-card"],
+      homes = @[".destination-card"]))
+    # Stated, the homes are the whole answer: the decider itself, not among
+    # them, is refused even though it is named.
+    refusedWith(stated(@[".destination-card"], decider = ".destination-card"),
+      "through its later")
+
+  test "different declarations deciding the longhands are each named":
+    refusedWith(stated(@["#wl-card", "style"]),
+      "`#wl-card`, the element's inline style decide padding for this " &
+        "element ahead of `.destination-card`")
+
+  test "an animation is named as the declaration that decides":
+    refusedWith(stated(@["@animation rvgrow"], decider = "@animation rvgrow"),
+      "The CSS animation `rvgrow` decides padding for this element ahead of " &
+        "`.destination-card`")
+    refusedWith(stated(@["@animation"], decider = "@animation"),
+      "A script animation decides padding")
+
+  test "an answer the resolver cannot give refuses the rule's edit with its reason":
+    refusedWith(stated(@[], undecided = "a script animation sets it, and " &
+      "its keyframes cannot be read"),
+      "The preview cannot tell which declaration decides padding for this " &
+        "element (a script animation sets it, and its keyframes cannot be " &
+        "read), so changing it in `.destination-card` would not change")
+
+  test "a deciding rule under a condition the written rule does not share admits it":
+    admitted(stated(@["#wl-card", "@media (min-width: 1px) #wl-card"],
+      conditions = "@media (min-width: 1px)",
+      matched = @[".destination-card", "#wl-card",
+        "@media (min-width: 1px) #wl-card"]))
+
+  test "a rule only a state rule at rest overrides is refused, naming it":
+    # `.destination-card:not(:hover) { padding: 12px }` decides at rest.
+    refusedWith(stated(@[".destination-card:not(:hover)"],
+      decider = ".destination-card:not(:hover)",
+      homes = @[".destination-card:not(:hover)"],
+      matched = @[".destination-card", ".destination-card:not(:hover)"]),
+      "`.destination-card:not(:hover)` decides padding for this element " &
+        "ahead of `.destination-card`")
+
+  test "the capture's answer line is read into the property":
+    let line = "@cascade\tpadding\t\t@media (min-width: 1px)\x1f\t" &
+      ".destination-card\x1f#wl-card\t#wl-card\x1f@animation rvgrow\t" &
+      "padding-block-start\t"
+    let element = previewDomElementRef(StoryRenderMetadata(), "article", "card",
+      "destination-card", "", "", "", "", 1, "", "", "", "", "18px", "", "", "",
+      "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+      computedStyles = "padding-top=18px",
+      sideRules = line & "\n@cascade\tpadding-top\t.destination-card\t\t")
+    var found = 0
+    for prop in element.properties:
+      if prop.name == "padding":
+        inc found
+        check prop.cascadeStated
+        check prop.cascadeDecider == ""
+        check prop.cascadeConditions == "@media (min-width: 1px)\x1f"
+        check prop.cascadeHomes == @[".destination-card", "#wl-card"]
+        check prop.cascadeDeciders == @["#wl-card", "@animation rvgrow"]
+        check prop.cascadeVia == "padding-block-start"
+        check prop.cascadeUndecided == ""
+      if prop.name == "padding-top":
+        inc found
+        # The earlier four-field form states only a decider.
+        check not prop.cascadeStated
+        check prop.cascadeDecider == ".destination-card"
+        check prop.cascadeDeciders == @[".destination-card"]
+    check found == 2
+
 suite "a canvas gesture is refused at the act where a row's commit would be":
   # isonim-pm issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-
   # staged-instead-of-refused-at-the-act; editor spec "Saving": a refusal the

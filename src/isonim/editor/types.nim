@@ -629,18 +629,43 @@ type
       ## writer's `ruleDeclarations` names its rule the same way, so an edit
       ## of that rule moves only the sides it decides.
     cascadeDecider*: string
-      ## Which declaration decides this property for the element, as the
-      ## preview runtime's cascade resolver measured it when the selection
-      ## was captured (importance, layers, specificity, order, the `@media`
-      ## and `@supports` conditions that hold): the rule, named as
-      ## `decidingRule` names one, or `style` for the inline style. "" when
-      ## nothing declares it or the answer could not be told soundly (a
-      ## sheet the preview cannot read, a declaring rule under a condition it
-      ## cannot evaluate, a shadow tree).
+      ## Which declaration decides this property for the element at rest, as
+      ## the preview runtime's cascade resolver measured it when the
+      ## selection was captured, longhand by longhand (importance, layers,
+      ## specificity, order, the `@media` and `@supports` conditions that
+      ## hold; flow-relative properties mapped by the element's writing mode
+      ## and direction, `all`, and animations, which override every normal
+      ## declaration): the rule, named as `decidingRule` names one, `style`
+      ## for the inline style, or `@animation <name>` for a CSS animation
+      ## (`@animation` for a script one). "" when nothing declares it, when
+      ## different declarations decide its longhands (`cascadeDeciders`
+      ## lists them), when the resolver cannot tell (`cascadeUndecided`), or
+      ## when the answer could not be told soundly (a sheet the preview
+      ## cannot read, a declaring rule under a condition it cannot evaluate,
+      ## a shadow tree).
     cascadeConditions*: string
       ## The at-rule conditions ``cascadeDecider`` applies under (`@media
       ## (max-width: 640px)`), "" for a rule that applies wherever its
-      ## selector matches.
+      ## selector matches. Where several rules decide its longhands, each
+      ## one's conditions, separated by U+001F.
+    cascadeStated*: bool
+      ## The resolver answered for this property when the selection was
+      ## captured: ``cascadeDeciders`` and ``cascadeHomes`` are then its
+      ## complete answer (or ``cascadeUndecided`` says why it has none), and
+      ## an edit of a rule in neither changes nothing the element renders.
+    cascadeDeciders*: seq[string]
+      ## The declarations that decide one of this property's longhands at
+      ## rest, named as ``cascadeDecider`` names one.
+    cascadeVia*: string
+      ## The flow-relative declaration or `all` through which
+      ## ``cascadeDecider`` decides it (`padding-block-start`), "" when it
+      ## decides it through the property itself, a shorthand or a longhand.
+    cascadeUndecided*: string
+      ## Why the resolver cannot tell which declaration decides this
+      ## property at rest (a flow-relative property under a writing mode the
+      ## editor does not map, an animation whose effect at rest cannot be
+      ## read), "" when it can. An edit of any rule is then refused: it
+      ## might change nothing the element renders.
     previewDeclared*: string
       ## What the block of ``previewDeclaredRule`` holds for this property in
       ## the preview's stylesheet, as the CSSOM serialises it (`1.5px` for a
@@ -655,7 +680,12 @@ type
     cascadeHomes*: seq[string]
       ## The matching rules where a normal declaration of this property
       ## would outrank ``cascadeDecider``, by name. An edit that inserts the
-      ## property into one of them decides it.
+      ## property into one of them decides it. When ``cascadeStated``: every
+      ## matching rule where an edit of the property, made as the project's
+      ## writer makes it (its declaration changed in place keeping its
+      ## priority, or a missing one added after the rule's last declaration),
+      ## would decide one of its longhands -- the deciding rule among them
+      ## unless a later flow-relative or `all` declaration in it still wins.
     sourceOwner*: string
       ## For a side of a simple shorthand in a native source project: the
       ## property whose declaration decides it in its rule, as the catalog

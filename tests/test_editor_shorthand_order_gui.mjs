@@ -38,6 +38,15 @@
  * issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-nothing-when-
  * another-rule-decides-the-property.
  *
+ * Cases 86 onwards (93: review round 1): which declaration decides a property at rest, longhand
+ * by longhand -- a flow-relative property mapped by the card's writing mode
+ * and direction, `all`, an animation that holds at rest, a rule that applies
+ * only while the card is not hovered -- shown on the class scope's chip and
+ * proved by what a step writes and renders. isonim-pm issues
+ * 2026-11-27-the-preview-cascade-resolver-misses-rules-that-set-a-property-
+ * through-a-logical-property-or-all and 2026-11-28-an-edit-is-admitted-at-a-
+ * scope-that-a-state-dependent-rule-overrides-at-rest.
+ *
  * No mocks. The host (`tests/helpers/editor_shorthand_order_workspace.nim`)
  * is the editor example with its real writer, preview document and browser
  * selection bridge, plus schema entries for the card's sides. The page is
@@ -97,7 +106,15 @@ try {
     await p.getByRole('button',{name:'Toggle DestinationCard stories'}).click();
     await p.getByRole('button',{name:'Select story DestinationCard / Default'}).click();
     await p.getByRole('button',{name:'Switch to edit mode'}).click();
-    await selectExactly(!!host.hover,!!host.moving);
+    // ``host.onCard``: click a point where the card itself, not a child,
+    // is hit (a rule under test can leave the card no padding).
+    let at=null;
+    if(host.onCard){
+      const inFrame=await card().evaluate(n=>{const r=n.getBoundingClientRect();for(let y=r.top+1;y<r.bottom;y+=2)for(let x=r.left+1;x<r.right;x+=2)if(document.elementFromPoint(x,y)===n)return {x,y};return null;});
+      const f=await p.evaluate(()=>{const n=document.querySelector('iframe[title="Editable component preview"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
+      if(inFrame)at={page:true,x:f.x+inFrame.x*f.s,y:f.y+inFrame.y*f.s};
+    }
+    await selectExactly(!!host.hover,!!host.moving,at||undefined);
     const layout=p.locator('[data-inspector-section-header="layout"]');
     if((await layout.getAttribute('aria-expanded'))!=='true')await layout.click();
     const toggle=p.getByRole('button',{name:'Show box model controls'});
@@ -1577,6 +1594,210 @@ try {
       cases.push('an offset the capture cannot put back is reported and the card is still selected');
     }
   }
+
+  // 86-93. Which declaration decides a property at rest, longhand by
+  // longhand (isonim-pm issues 2026-11-27-the-preview-cascade-resolver-
+  // misses-rules-that-set-a-property-through-a-logical-property-or-all and
+  // 2026-11-28-an-edit-is-admitted-at-a-scope-that-a-state-dependent-rule-
+  // overrides-at-rest; editor spec "Visual box model": a side another rule
+  // decides "is not changed by the edit"; "Saving": a scope the project
+  // cannot write for the property is shown disabled, with the reason; CSS
+  // Logical Properties 1 §4, CSS Cascade 4 §3.2 and §6.1). A flow-relative
+  // property mapped by the card's writing mode and direction, `all`, and an
+  // animation that holds at rest are declarations that decide; the class
+  // scope is shown disabled naming the one that decides, and a step at the
+  // row's scope writes nothing; where the card rule decides, or an edit made
+  // in it would, the step is written and renders.
+  const cascadeOf=(name)=>p.evaluate((name)=>{const str=(v)=>typeof v==='string'?v:(Array.isArray(v)?new TextDecoder().decode(new Uint8Array(v)):String(v));const list=(v)=>Array.from(v||[]).map(str);
+    const q=Array.from(window.__isonimEditorVm.inspector.selectedElement.value.properties).find(x=>str(x.name)===name);
+    return q?{decider:str(q.cascadeDecider),deciders:list(q.cascadeDeciders),homes:list(q.cascadeHomes),via:str(q.cascadeVia),undecided:str(q.cascadeUndecided),stated:!!q.cascadeStated}:null;},name);
+  const classChip=(prop)=>p.locator('[data-property-row-css-property="'+prop+'"] [data-source-scope-kind="sskSharedClass"]').first();
+  const BOX={'padding-top':'Padding top','padding-right':'Padding right','padding-bottom':'Padding bottom','padding-left':'Padding left','padding':'Padding, all sides'};
+  // ``c``: what, the card rule (start), extra CSS, the card's extra class,
+  // a script run after the styles, the property, and what is expected:
+  // `decider` (and `via`) or `undecided` (a reason it contains), and whether
+  // the class scope is refused with a reason naming ``named``.
+  async function decides(c){
+    console.log('case:',c.what);
+    await open(c.start,c.extra||'',false,false,'','',c.script||'','',c.cls||'',{hover:!!c.moving,moving:!!c.moving,onCard:true});
+    const what=c.what;
+    // The card itself, captured the way the editor captures it again after
+    // a reload (a rule under test can leave a child under every point).
+    // A script animation the page starts is captured once the browser
+    // reports it on the card (a capture before that sees none).
+    if(c.animated)await assertPoll(()=>card().evaluate(n=>n.getAnimations().length>0),true,what+': the animation is running');
+    await recapture();
+    await assertPoll(()=>frame().locator('[data-isonim-selected="true"]').first().getAttribute('data-testid'),'component-edit-preview',what+': the card is selected');
+    let answer=null;
+    for(const deadline=Date.now()+20000;Date.now()<deadline;await p.waitForTimeout(200)){answer=await cascadeOf(c.prop);if(answer&&answer.stated)break;}
+    assert.ok(answer&&answer.stated,what+': the resolver answered: '+JSON.stringify(answer)+' '+JSON.stringify(await p.evaluate(()=>{const str=(v)=>typeof v==='string'?v:(Array.isArray(v)?new TextDecoder().decode(new Uint8Array(v)):String(v));return Array.from(window.__isonimEditorVm.inspector.selectedElement.value.properties).map(x=>str(x.name)).filter(n=>/padding/.test(n));})));
+    if(c.undecided){assert.match(answer.undecided,c.undecided,what+': the resolver says why it cannot tell');assert.equal(answer.decider,'',what);}
+    else{assert.equal(answer.decider,c.decider,what+': the deciding declaration');assert.equal(answer.via,c.via||'',what+': decided through');assert.equal(answer.undecided,'',what);}
+    const chip=classChip(c.prop);
+    assert.equal(await chip.getAttribute('data-source-scope-editable'),c.refused?'false':'true',what+': the class scope');
+    if(c.refused){
+      const reason=await chip.getAttribute('data-source-scope-reason');
+      assert.ok(reason.includes(c.named),what+': the reason names '+c.named+': '+reason);
+      assert.ok(reason.includes('would not change what this element renders'),what+': '+reason);
+    }
+    // The field shows what renders (no other declaration's text).
+    if(c.fieldIs!==undefined)assert.equal(await field(BOX[c.prop]).inputValue(),c.fieldIs,what+': the field');
+    if(c.nostep){cases.push('the resolver answers where '+what);return;}
+    const before=await source();
+    const shown=await computed(c.prop);
+    const f=field(BOX[c.prop]);await f.click();await p.keyboard.press('ArrowUp');
+    if(c.refused){
+      await p.waitForTimeout(1500);
+      assert.equal(await pending(),0,what+': nothing staged');
+      assert.equal(await source(),before,what+': a step writes nothing');
+      cases.push('refused at the class scope where '+what);
+    }else{
+      await assertPoll(async()=>[await pending(),(await source())!==before],[0,true],what+': the step is written');
+      await p.waitForTimeout(1500);
+      await p.mouse.move(2,2);
+      if(!c.moving&&!c.elsewhere)await assertPoll(async()=>(await computed(c.prop))!==shown,true,what+': the written step renders');
+      if(c.elsewhere)assert.equal(await computed(c.prop),shown,what+': the conditional rule still renders here');
+      cases.push('written and rendered where '+what);
+    }
+  }
+  // 86. The flow-relative sides, corners and sizes map as Chromium renders
+  // them, for every writing mode and direction the resolver maps; a vertical
+  // `upright` `rtl` element (CSS Writing Modes 4 §5.1 makes the used
+  // direction `ltr`; Chromium does not) is not mapped.
+  await open('padding: 16px;');
+  {
+    const mismatches=await card().evaluate(()=>{const out=[];const map=window.__isonimPhysicalLonghand;
+      const logical=['padding-block-start','padding-block-end','padding-inline-start','padding-inline-end','margin-block-start','margin-inline-end','inset-block-start','inset-block-end','inset-inline-start','inset-inline-end','border-block-start-width','border-inline-end-width','border-start-start-radius','border-start-end-radius','border-end-start-radius','border-end-end-radius','inline-size','block-size','max-block-size'];
+      for(const wm of ['horizontal-tb','vertical-rl','vertical-lr','sideways-rl','sideways-lr'])for(const dir of ['ltr','rtl'])for(const to of ['mixed','sideways']){
+        const d=document.createElement('div');d.style.cssText='position:absolute;writing-mode:'+wm+';direction:'+dir+';text-orientation:'+to+';border-style:solid';document.body.appendChild(d);
+        for(const name of logical){const physical=map(name,d);d.style.setProperty(name,'7px');const cs=getComputedStyle(d);
+          const set=['padding-top','padding-right','padding-bottom','padding-left','margin-top','margin-right','margin-bottom','margin-left','top','right','bottom','left','border-top-width','border-right-width','border-bottom-width','border-left-width','border-top-left-radius','border-top-right-radius','border-bottom-right-radius','border-bottom-left-radius','width','height','min-width','min-height','max-width','max-height'].filter(x=>cs.getPropertyValue(x).split(' ')[0]==='7px');
+          if(set.length!==1||set[0]!==physical)out.push(wm+'/'+dir+'/'+to+' '+name+': mapped '+physical+', renders '+set.join(','));d.style.removeProperty(name);}
+        d.remove();}
+      const u=document.createElement('div');u.style.cssText='writing-mode:vertical-rl;direction:rtl;text-orientation:upright';document.body.appendChild(u);
+      if(map('padding-inline-start',u)!==null)out.push('upright rtl is mapped');u.remove();
+      if(map('padding-top',document.body)!=='padding-top')out.push('a physical longhand is itself');
+      return out;});
+    assert.deepEqual(mismatches,[]);
+    cases.push('flow-relative sides, offsets, borders, corners and sizes map as Chromium renders them in every writing mode and direction');
+  }
+  const R='padding: 18px; padding-top: 1.50em;';
+  const X='.destination-card.rvx ';
+  // 87. A flow-relative property in a more specific rule, across writing
+  // modes and directions.
+  for(const c of [
+    {what:'padding-block in a more specific rule sets padding-top',start:R,extra:X+'{ padding-block: 3px; }\n',cls:'rvx',prop:'padding-top',decider:'.destination-card.rvx',via:'padding-block-start',refused:true,named:'`.destination-card.rvx`'},
+    {what:'padding-block in a more specific rule leaves padding-left',start:R,extra:X+'{ padding-block: 3px; }\n',cls:'rvx',prop:'padding-left',decider:'.destination-card'},
+    {what:'padding-inline-start sets padding-right under direction: rtl set by that rule',start:'padding: 18px; padding-right: 1.50em;',extra:X+'{ padding-inline-start: 3px; direction: rtl; }\n',cls:'rvx',prop:'padding-right',decider:'.destination-card.rvx',via:'padding-inline-start',refused:true,named:'`.destination-card.rvx`'},
+    {what:'padding-inline-start leaves padding-left under direction: rtl',start:'padding: 18px; padding-left: 1.50em; direction: rtl;',extra:X+'{ padding-inline-start: 3px; }\n',cls:'rvx',prop:'padding-left',decider:'.destination-card'},
+    {what:'padding-block-start sets padding-right in vertical-rl',start:'padding: 18px; padding-right: 1.50em; writing-mode: vertical-rl;',extra:X+'{ padding-block-start: 3px; }\n',cls:'rvx',prop:'padding-right',decider:'.destination-card.rvx',via:'padding-block-start',refused:true,named:'`.destination-card.rvx`'},
+    {what:'padding-inline-start sets padding-bottom in vertical-lr rtl',start:'padding: 18px; padding-bottom: 1.50em; writing-mode: vertical-lr; direction: rtl;',extra:X+'{ padding-inline-start: 3px; }\n',cls:'rvx',prop:'padding-bottom',decider:'.destination-card.rvx',via:'padding-inline-start',refused:true,named:'`.destination-card.rvx`'},
+    {what:'padding-inline-start sets padding-bottom in sideways-lr',start:'padding: 18px; padding-bottom: 1.50em; writing-mode: sideways-lr;',extra:X+'{ padding-inline-start: 3px; }\n',cls:'rvx',prop:'padding-bottom',decider:'.destination-card.rvx',via:'padding-inline-start',refused:true,named:'`.destination-card.rvx`'},
+    {what:'a flow-relative property under a writing mode the editor does not map',start:'padding: 18px; padding-top: 1.50em; writing-mode: vertical-rl; direction: rtl; text-orientation: upright;',extra:X+'{ padding-inline-start: 3px; }\n',cls:'rvx',prop:'padding-top',undecided:/does not map flow-relative properties/,refused:true,named:'cannot tell'},
+    {what:'padding-block in a less specific rule',start:R,extra:'article { padding-block: 3px; }\n',prop:'padding-top',decider:'.destination-card'},
+    {what:'the card rule\'s own padding-block comes after its padding-top',start:'padding: 18px; padding-top: 1.50em; padding-block: 3px;',prop:'padding-top',decider:'.destination-card',via:'padding-block-start',refused:true,named:'through its later `padding-block-start`'},
+    {what:'the card rule\'s own padding-block comes before its padding-top',start:'padding: 18px; padding-block: 3px; padding-top: 1.50em;',prop:'padding-top',decider:'.destination-card'},
+    {what:'padding-block and padding-inline in a more specific rule set every side',start:R,extra:X+'{ padding-block: 9px; padding-inline: 8px; }\n',cls:'rvx',prop:'padding',decider:'.destination-card.rvx',via:'padding-block-start',refused:true,named:'`.destination-card.rvx`'},
+    {what:'padding-block in a more specific rule leaves two sides of padding to the card rule',start:R,extra:X+'{ padding-block: 3px; }\n',cls:'rvx',prop:'padding',decider:'',nostep:true}])await decides(c);
+  // 88. `all`, in its variants: it sets every longhand but direction,
+  // unicode-bidi and custom properties, where it comes in the cascade.
+  for(const c of [
+    // The whole padding row: under `all: initial` the card is inline, and
+    // the capture exposes its padding only through the shorthand.
+    ...['initial','unset','revert','revert-layer'].map(v=>({what:'all: '+v+' in a more specific rule',start:R,extra:X+'{ all: '+v+'; }\n',cls:'rvx',prop:'padding',decider:'.destination-card.rvx',via:'all',refused:true,named:'`.destination-card.rvx`'})),
+    {what:'all: unset in a less specific rule',start:R,extra:'article { all: unset; }\n',prop:'padding-top',decider:'.destination-card'},
+    {what:'the card rule\'s own all comes after its padding',start:'padding: 18px; padding-top: 1.50em; all: initial;',prop:'padding-top',decider:'.destination-card',via:'all',refused:true,named:'through its later `all`'},
+    {what:'the card rule\'s own all comes before its padding',start:'all: initial; padding: 18px; padding-top: 1.50em;',prop:'padding-top',decider:'.destination-card'},
+    {what:'an !important all in a cascade layer',start:R,extra:'@layer rvl { '+X+'{ all: initial !important; } }\n',cls:'rvx',prop:'padding-top',decider:'@layer rvl .destination-card.rvx',via:'all',refused:true,named:'`@layer rvl .destination-card.rvx`'}])await decides(c);
+  // 89. Animations, which override every normal declaration (and lose to an
+  // `!important` one): one that holds at rest decides; one that ends, takes
+  // the value under it or adds to it leaves the declaration rendering; a
+  // transition reads at its end, the cascade's value.
+  const K1='@keyframes rvgrow { to { padding-top: 3px; } }\n',KB='@keyframes rvb { from { padding-top: 3px; } to { padding-top: 30px; } }\n';
+  const animate=(frames,timing)=>"document.addEventListener('DOMContentLoaded',function(){document.querySelector('.destination-card').animate("+frames+","+timing+");});";
+  for(const c of [
+    {what:'a forwards animation the card rule sets',start:R+' animation: rvgrow 1ms forwards;',extra:K1,prop:'padding-top',decider:'@animation rvgrow',refused:true,named:'The CSS animation `rvgrow`'},
+    {what:'a forwards animation another rule sets',start:R,extra:K1+X+'{ animation: rvgrow 1ms forwards; }\n',cls:'rvx',prop:'padding-top',decider:'@animation rvgrow',refused:true,named:'The CSS animation `rvgrow`'},
+    {what:'a forwards animation of a flow-relative property',start:R+' animation: rvl 1ms forwards;',extra:'@keyframes rvl { to { padding-block-start: 3px; } }\n',prop:'padding-top',decider:'@animation rvl',refused:true,named:'The CSS animation `rvl`'},
+    {what:'a looping animation with both ends',start:R+' animation: rvb 2s linear infinite alternate;',extra:KB,prop:'padding-top',decider:'@animation rvb',refused:true,named:'The CSS animation `rvb`',moving:true},
+    {what:'a paused animation with both ends',start:R+' animation: rvb 1s linear paused;',extra:KB,prop:'padding-top',decider:'@animation rvb',refused:true,named:'The CSS animation `rvb`'},
+    {what:'an alternating animation that ends on its only keyframe',start:R+' animation: rvf 1ms linear 2 alternate forwards;',extra:'@keyframes rvf { from { padding-top: 3px; } }\n',prop:'padding-top',decider:'@animation rvf',refused:true,named:'The CSS animation `rvf`'},
+    {what:'a script animation that fills forwards',start:R,script:animate("[{paddingTop:'3px'},{paddingTop:'3px'}]","{duration:1,fill:'forwards'}"),prop:'padding-top',decider:'@animation',animated:true,refused:true,named:'A script animation'},
+    {what:'a looping animation with one keyframe, which takes the value under it',start:R+' animation: rvgrow 2s linear infinite;',extra:K1,prop:'padding-top',decider:'.destination-card',moving:true},
+    {what:'an animation that ends with nothing filled',start:R+' animation: rvb 600s linear;',extra:KB,prop:'padding-top',decider:'.destination-card',moving:true},
+    {what:'an animation added to the value under it',start:R+' animation: rvb 2s linear infinite; animation-composition: add;',extra:KB,prop:'padding-top',decider:'.destination-card',moving:true},
+    {what:'a forwards animation under an !important declaration',start:'padding: 18px; padding-top: 1.50em !important; animation: rvgrow 1ms forwards;',extra:K1,prop:'padding-top',decider:'.destination-card'},
+    {what:'an animation that ends on a keyframe without the side',start:R+' animation: rvf 1ms linear 1 forwards;',extra:'@keyframes rvf { from { padding-top: 3px; } }\n',prop:'padding-top',decider:'.destination-card'},
+    {what:'a script animation with one keyframe',start:R,script:animate("[{paddingTop:'3px'}]","{duration:1e9}"),prop:'padding-top',decider:'.destination-card',moving:true},
+    {what:'an animation of another side',start:R+' animation: rvl2 1ms forwards;',extra:'@keyframes rvl2 { to { padding-left: 3px; } }\n',prop:'padding-top',decider:'.destination-card'},
+    // A scroll timeline the preview cannot scroll is inactive: the animation
+    // is not in effect, and the declaration renders.
+    {what:'a scroll-driven animation that is not in effect',start:R+' animation: rvb linear both; animation-timeline: scroll(root);',extra:KB,prop:'padding-top',decider:'.destination-card'},
+    {what:'a running transition',start:'padding: 18px; padding-top: 1.50em; transition: padding-top 600s linear;',script:"document.addEventListener('DOMContentLoaded',function(){var n=document.querySelector('.destination-card');n.style.paddingTop='3px';getComputedStyle(n).paddingTop;n.style.removeProperty('padding-top');n.removeAttribute('style');getComputedStyle(n).paddingTop;});",prop:'padding-top',decider:'.destination-card',moving:true}])await decides(c);
+  // 90. A rule that applies only while the card is not hovered decides at
+  // rest (shorthand-order case 71's cascade): the class scope is disabled
+  // naming it, and the commit is refused; a hover rule does not decide.
+  for(const c of [
+    {what:'a :not(:hover) rule decides padding',start:'padding: 16px;',extra:'.destination-card:not(:hover) { padding: 12px; }\n',prop:'padding',decider:'.destination-card:not(:hover)',refused:true,named:'`.destination-card:not(:hover)`',moving:true},
+    {what:'a :not(:hover) rule\'s padding-block decides padding-top',start:R,extra:'.destination-card:not(:hover) { padding-block: 3px; }\n',prop:'padding-top',decider:'.destination-card:not(:hover)',via:'padding-block-start',refused:true,named:'`.destination-card:not(:hover)`',moving:true},
+    {what:'a :hover rule\'s padding-block, at rest',start:R,extra:'.destination-card:hover { padding-block: 3px; }\n',prop:'padding-top',decider:'.destination-card',moving:true},
+    {what:'a hovered ancestor\'s :not rule',start:R,extra:'body:not(:hover) .destination-card { padding-top: 3px; }\n',prop:'padding-top',decider:'body:not(:hover) .destination-card',refused:true,named:'`body:not(:hover) .destination-card`',moving:true}])await decides(c);
+  {
+    // The issue's own flow: the class chip, chosen, writes nothing.
+    await open('padding: 16px;','.destination-card:not(:hover) { padding: 12px; }\n',false,false,'','','','','',{hover:true});
+    await hoverAndRecapture('16px');
+    const before=await source();
+    assert.equal(await classChip('padding').getAttribute('data-source-scope-editable'),'false');
+    await classChip('padding').evaluate(n=>n.click());
+    await p.waitForTimeout(1500);
+    assert.equal(await pending(),0);
+    assert.equal(await source(),before,'the disabled class chip writes nothing into a rule that renders nothing at rest');
+    cases.push('a :not(:hover) rule at rest: the class chip is disabled and choosing it writes nothing');
+  }
+  // 91. Importance, layers, conditions and selector forms with a
+  // flow-relative property; the inline style.
+  for(const c of [
+    {what:'an !important padding-block in a more specific rule over an !important side',start:'padding: 18px; padding-top: 1.50em !important;',extra:X+'{ padding-block: 3px !important; }\n',cls:'rvx',prop:'padding-top',decider:'.destination-card.rvx',via:'padding-block-start',refused:true,named:'`.destination-card.rvx`'},
+    {what:'an !important side over a normal padding-block',start:'padding: 18px; padding-top: 1.50em !important;',extra:X+'{ padding-block: 3px; }\n',cls:'rvx',prop:'padding-top',decider:'.destination-card'},
+    {what:'padding-block in a cascade layer',start:R,extra:'@layer rvl { '+X+'{ padding-block: 3px; } }\n',cls:'rvx',prop:'padding-top',decider:'.destination-card'},
+    {what:'an !important padding-block in a cascade layer',start:R,extra:'@layer rvl { '+X+'{ padding-block: 3px !important; } }\n',cls:'rvx',prop:'padding-top',decider:'@layer rvl .destination-card.rvx',via:'padding-block-start',refused:true,named:'`@layer rvl .destination-card.rvx`'},
+    {what:'padding-block under an @media that holds, a condition the card rule does not share',start:R,extra:'@media (min-width: 1px) { '+X+'{ padding-block: 3px; } }\n',cls:'rvx',prop:'padding-top',decider:'@media (min-width: 1px) .destination-card.rvx',via:'padding-block-start',elsewhere:true},
+    {what:'padding-block under an @media that does not hold',start:R,extra:'@media (max-width: 1px) { '+X+'{ padding-block: 3px; } }\n',cls:'rvx',prop:'padding-top',decider:'.destination-card'},
+    {what:'padding-block in an :is() rule',start:R,extra:':is(.destination-card.rvx) { padding-block: 3px; }\n',cls:'rvx',prop:'padding-top',decider:':is(.destination-card.rvx)',via:'padding-block-start',refused:true,named:'`:is(.destination-card.rvx)`'},
+    {what:'padding-block in a :where() rule',start:R,extra:':where(.destination-card) { padding-block: 3px; }\n',prop:'padding-top',decider:'.destination-card'},
+    {what:'padding-block in a :not() rule',start:R,extra:'.destination-card:not(.zzz) { padding-block: 3px; }\n',prop:'padding-top',decider:'.destination-card:not(.zzz)',via:'padding-block-start',refused:true,named:'`.destination-card:not(.zzz)`'},
+    {what:'padding-block in a :has() rule',start:R,extra:'.destination-card:has(*) { padding-block: 3px; }\n',prop:'padding-top',decider:'.destination-card:has(*)',via:'padding-block-start',refused:true,named:'`.destination-card:has(*)`'},
+    {what:'the inline style\'s padding-block',start:R,script:"document.addEventListener('DOMContentLoaded',function(){document.querySelector('.destination-card').style.paddingBlock='3px';});",prop:'padding-top',decider:'style',via:'padding-block-start',refused:true,named:'inline style decides'},
+    {what:'a pseudo-element\'s padding-block',start:R,extra:".destination-card::before { content: ''; padding-block: 3px; }\n",prop:'padding-top',decider:'.destination-card'},
+    {what:'a pseudo-element\'s forwards animation',start:R,extra:".destination-card::before { content: ''; animation: rvgrow 1ms forwards; }\n"+K1,prop:'padding-top',decider:'.destination-card'}])await decides(c);
+  // 92. The capture's own hold on the page's transitions (an adopted sheet
+  // with no owner node) is the editor's, never a rule that decides.
+  await open('padding: 16px;');
+  {
+    const answer=await cascadeOf('transition-duration');
+    assert.ok(!answer||!/isonim-editor-still/.test(answer.decider+answer.deciders.join(' ')+answer.homes.join(' ')),'the hold is not a decider: '+JSON.stringify(answer));
+    cases.push('the capture\'s hold on transitions decides nothing');
+  }
+
+  // 93. Review round 1 (decider): an !important inline style over an
+  // !important rule; two @keyframes of one name (the last one is used);
+  // a keyframe's own animation-composition, counted only where the
+  // animation shows that keyframe at rest; and a rule deciding through a
+  // later flow-relative declaration after `all`, whose `padding-top` reads
+  // the `all` keyword, gives the field no text of its own.
+  for(const c of [
+    {what:'an !important inline side over an !important rule',start:R,extra:X+'{ padding-top: 5px !important; }\n',cls:'rvx',script:"document.addEventListener('DOMContentLoaded',function(){document.querySelector('.destination-card').style.setProperty('padding-top','3px','important');});",prop:'padding-top',decider:'style',refused:true,named:'inline style decides'},
+    {what:'an !important inline padding-block over an !important side',start:'padding: 18px; padding-top: 1.50em !important;',script:"document.addEventListener('DOMContentLoaded',function(){document.querySelector('.destination-card').style.setProperty('padding-block','3px','important');});",prop:'padding-top',decider:'style',via:'padding-block-start',refused:true,named:'inline style decides'},
+    {what:'two @keyframes of one name, the last without the side',start:R+' animation: rvd 1s paused;',extra:'@keyframes rvd { from { padding-top: 3px; } to { padding-top: 3px; } }\n@keyframes rvd { to { padding-left: 3px; } }\n',prop:'padding-top',decider:'.destination-card'},
+    {what:'two @keyframes of one name, the last with the side',start:R+' animation: rvd 1s paused;',extra:'@keyframes rvd { to { padding-left: 3px; } }\n@keyframes rvd { from { padding-top: 3px; } to { padding-top: 3px; } }\n',prop:'padding-top',decider:'@animation rvd',refused:true,named:'The CSS animation `rvd`'},
+    {what:'a forwards animation whose last keyframe adds to the value under it',start:R+' animation: rvc 1ms forwards;',extra:'@keyframes rvc { from { padding-top: 3px; } to { padding-top: 3px; animation-composition: add; } }\n',prop:'padding-top',decider:'.destination-card'},
+    {what:'a forwards animation whose first keyframe, not shown at rest, adds',start:R+' animation: rve 1ms forwards;',extra:'@keyframes rve { from { padding-top: 3px; animation-composition: add; } to { padding-top: 3px; } }\n',prop:'padding-top',decider:'@animation rve',refused:true,named:'The CSS animation `rve`'},
+    {what:'a script animation that fills forwards on a replacing keyframe after an adding one',start:R,script:animate("[{paddingTop:'3px',composite:'add'},{paddingTop:'3px'}]","{duration:1,fill:'forwards'}"),prop:'padding-top',decider:'@animation',animated:true,refused:true,named:'A script animation'},
+    // Paused: only the keyframes around where it is held count, not every
+    // keyframe it has (review round 2, its case Q5 and fault n2).
+    {what:'a paused animation held on its only keyframe, whose ends take the value under it',start:R+' animation: rvh 1s linear -0.5s paused;',extra:'@keyframes rvh { 50% { padding-top: 3px; } }\n',prop:'padding-top',decider:'@animation rvh',refused:true,named:'The CSS animation `rvh`'},
+    {what:'a paused animation held on a replacing keyframe between adding ones',start:R+' animation: rvi 1s linear -0.5s paused;',extra:'@keyframes rvi { from { padding-top: 3px; animation-composition: add; } 50% { padding-top: 3px; } to { padding-top: 3px; animation-composition: add; } }\n',prop:'padding-top',decider:'@animation rvi',refused:true,named:'The CSS animation `rvi`'},
+    {what:'a rule that decides through padding-block-start after all: initial',start:'padding: 18px; padding-top: 1.50em !important;',extra:X+'{ all: initial; padding-block-start: 2px !important; }\n',cls:'rvx',prop:'padding-top',decider:'.destination-card.rvx',via:'padding-block-start',refused:true,named:'`.destination-card.rvx`',fieldIs:'2'}])await decides(c);
 
   assert.deepEqual(errors,[]);
   console.log('Shorthand order GUI passed:',pub,cases.length);

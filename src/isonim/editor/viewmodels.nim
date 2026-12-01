@@ -3798,19 +3798,31 @@ proc previewDomElementRef*(metadata: StoryRenderMetadata; tag, testId,
     if side == "@matched":
       result.matchedRules = line[tab + 1 .. ^1].split('\x1f')
       continue
-    # `@cascade<TAB>property<TAB>decider<TAB>conditions<TAB>homes`: which
-    # declaration decides the property, by the preview runtime's resolver
-    # (`cascadeDecider`).
+    # `@cascade<TAB>property<TAB>decider<TAB>conditions<TAB>homes<TAB>
+    # deciders<TAB>via<TAB>undecided`: which declaration decides the
+    # property at rest, by the preview runtime's resolver (`cascadeDecider`
+    # and the fields after it); lists separated by U+001F.
     if side == "@cascade":
       let answer = line[tab + 1 .. ^1].split('\t')
-      if answer.len < 4 or answer[0].len == 0 or answer[1].len == 0: continue
+      if answer.len < 4 or answer[0].len == 0: continue
+      # A line of the earlier form (no deciders) states only a decider.
+      let stated = answer.len >= 7
+      if not stated and answer[1].len == 0: continue
+      proc listed(field: string): seq[string] =
+        for name in field.split('\x1f'):
+          if name.len > 0: result.add name
       for prop in result.properties.mitems:
         if prop.name == answer[0]:
           prop.cascadeDecider = answer[1]
           prop.cascadeConditions = answer[2]
-          prop.cascadeHomes = @[]
-          for home in answer[3].split('\x1f'):
-            if home.len > 0: prop.cascadeHomes.add home
+          prop.cascadeHomes = listed(answer[3])
+          prop.cascadeStated = stated
+          prop.cascadeDeciders =
+            if stated: listed(answer[4])
+            elif answer[1].len > 0: @[answer[1]]
+            else: @[]
+          prop.cascadeVia = if stated: answer[5] else: ""
+          prop.cascadeUndecided = if stated: answer[6] else: ""
       continue
     # `@declared<TAB>property<TAB>rule<TAB>text`: what the deciding rule's
     # block holds for the property in the preview's stylesheet
@@ -6088,6 +6100,20 @@ proc writerEditRefusal(editor: EditorVM; plan: SourceEditPlan): string =
     editor.inspector.pendingSourceEdits.val.onDiskExpectation(plan),
     resolved.entry)
 
+func capitalizeFirst(text: string): string =
+  result = text
+  if result.len > 0: result[0] = result[0].toUpperAscii()
+
+func cascadeDeciderPhrase*(name: string): string =
+  ## A declaration the preview's cascade resolver names as deciding a
+  ## property (`PropertyInfo.cascadeDecider`), as a message names it: the
+  ## inline style, an animation, or the rule in backticks.
+  if name == "style": "the element's inline style"
+  elif name == "@animation": "a script animation"
+  elif name.startsWith("@animation "):
+    "the CSS animation `" & name["@animation ".len .. ^1] & "`"
+  else: "`" & name & "`"
+
 proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   ## Why a value edit would change nothing the selected element renders, or
   ## "": the writer writes it into a rule (`WorkspaceEditAdapter.editRule`)
@@ -6138,6 +6164,55 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   for prop in element.properties:
     if prop.name != plan.property: continue
     let decider = prop.cascadeDecider
+    let others =
+      if tokenScope:
+        "changing the token would not change what this element renders; " &
+          "it would change only the token's other uses."
+      else:
+        "changing it in `" & rule & "` would not change what this element " &
+          "renders; it would change only the other elements that use `" &
+          rule & "`."
+    if prop.cascadeStated:
+      # The resolver's whole answer (`cascadeStated`): the rules whose edit
+      # decides one of the property's longhands at rest (`cascadeHomes`),
+      # or, for a token, the rules that decide one now (`cascadeDeciders`):
+      # the token's `var()` in ``rule`` renders only where ``rule`` does.
+      if prop.cascadeUndecided.len > 0:
+        return "The preview cannot tell which declaration decides " &
+          plan.property & " for this element (" & prop.cascadeUndecided &
+          "), so " & others
+      if (if tokenScope: rule in prop.cascadeDeciders
+          else: rule in prop.cascadeHomes):
+        return
+      if prop.cascadeDeciders.len == 0: return
+      if not tokenScope:
+        # A deciding rule under a condition ``rule`` does not share: the
+        # edit still changes what renders wherever it does not hold.
+        for conditions in prop.cascadeConditions.split('\x1f'):
+          if conditions.len > 0 and not rule.startsWith(conditions & " "):
+            return
+      if rule in prop.cascadeDeciders:
+        # ``rule`` decides it, through a later declaration in it that an
+        # edit of the property itself would not replace.
+        let through = if prop.cascadeVia.len > 0: prop.cascadeVia
+                      else: "flow-relative or `all`"
+        return "`" & rule & "` decides " & plan.property & " for this " &
+          "element through its later `" & through & "` declaration, so " &
+          "changing " & plan.property & " in `" & rule & "` would not " &
+          "change what this element renders."
+      var named: seq[string] = @[]
+      for name in prop.cascadeDeciders: named.add cascadeDeciderPhrase(name)
+      let deciding =
+        if named.len == 1: named[0].capitalizeFirst() & " decides "
+        else: named.join(", ").capitalizeFirst() & " decide "
+      let through =
+        if prop.cascadeVia.len > 0 and named.len == 1:
+          " (through its `" & prop.cascadeVia & "` declaration)"
+        else: ""
+      return deciding & plan.property & " for this element" & through &
+        " ahead of `" & rule & "`" &
+        (if tokenScope: ", whose var() carries the token, so " else: ", so ") &
+        others
     if decider.len == 0 or decider == rule:
       return
     if not tokenScope:
@@ -6146,18 +6221,12 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
       if prop.cascadeConditions.len > 0 and
           not rule.startsWith(prop.cascadeConditions & " "):
         return
-    let deciding =
-      if decider == "style": "The element's inline style"
-      else: "`" & decider & "`"
+    let deciding = cascadeDeciderPhrase(decider).capitalizeFirst()
     if tokenScope:
       return deciding & " decides " & plan.property & " for this element " &
-        "ahead of `" & rule & "`, whose var() carries the token, so " &
-        "changing the token would not change what this element renders; " &
-        "it would change only the token's other uses."
+        "ahead of `" & rule & "`, whose var() carries the token, so " & others
     return deciding & " decides " & plan.property & " for this element " &
-      "ahead of `" & rule & "`, so changing it in `" & rule & "` would not " &
-      "change what this element renders; it would change only the other " &
-      "elements that use `" & rule & "`."
+      "ahead of `" & rule & "`, so " & others
 
 proc sourcePlanCommitRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   ## Everything a commit of ``plan`` is refused for at the act: the schema

@@ -2358,6 +2358,43 @@ suite "A foundation token edit writes only the token's own declaration":
         "--wl-space-card: 20px;")
       dispose()
 
+  test "a token-scope row edit follows the resolver's stated deciders":
+    # The resolver's whole answer (`cascadeStated`): a token's `var()` in
+    # the element's rule renders where that rule decides one of the
+    # property's longhands at rest (`cascadeDeciders`), whatever the edit's
+    # homes; an animation deciding every longhand leaves it nothing.
+    for (deciders, admitted) in [
+        (@[".destination-card", "#card-x"], true),
+        (@["@animation rvgrow"], false),
+        (@["#card-x"], false)]:
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        let source = DemoFoundationInitialSource.replace(
+          ".destination-card { padding: 18px; }", varRule) &
+          "#card-x { padding-top: 18px; }\n"
+        foundation[] = source
+        let vm = wanderlustVm(foundation)
+        var element = cascadeElement("", extraRules = @["#card-x"])
+        for prop in element.properties.mitems:
+          if prop.name == "padding":
+            prop.value = "16px"
+            prop.cascadeStated = true
+            prop.cascadeDeciders = deciders
+            prop.cascadeDecider = if deciders.len == 1: deciders[0] else: ""
+            # Homes never admit a token edit: it writes no declaration.
+            prop.cascadeHomes = @[".destination-card"]
+        check vm.selectInspectorElement(element)
+        let chip = vm.scopeChoice("padding", sskComponentToken)
+        check chip.editable == admitted
+        if not admitted:
+          check "whose var() carries the token, so changing the token " &
+            "would not change what this element renders" in chip.reason
+          if deciders == @["@animation rvgrow"]:
+            check chip.reason.startsWith("The CSS animation `rvgrow` decides padding")
+        check vm.commitInspectorValue("padding", "20px",
+          sskComponentToken).ok == admitted
+        dispose()
+
   test "two top-level rules for the element's class: token scope refused at the act":
     # Reviewer case K1: which of the rules owns padding cannot be told.
     createRoot proc(dispose: proc()) =
