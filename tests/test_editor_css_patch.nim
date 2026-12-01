@@ -1237,3 +1237,104 @@ suite "A selector list is split only at its top-level commas":
     check splitSelectorList(".a\\,b, .c") == @[".a\\,b", ".c"]
     check splitSelectorList("[data-x=\"a,b\"].zz") == @["[data-x=\"a,b\"].zz"]
     check splitSelectorList(".zz/* , */.yy") == @[".zz/* , */.yy"]
+
+suite "A value's layout in the source is not a difference to it":
+  # isonim-pm issue 2026-11-23-a-multi-line-token-value-is-refused-at-save-
+  # as-source-changed: CSS reads a run of whitespace as one whitespace token
+  # and a comment as none (CSS Syntax 3 §4), so a value spread over lines
+  # is the value an inspector field shows on one line.
+  test "line breaks, indentation, tabs, CR LF and comments collapse to one space":
+    check cssCollapsedValue("0 12px 28px\n  #0F172A") == "0 12px 28px #0F172A"
+    check cssCollapsedValue("\n    0\n    12px\t\t28px\r\n  #0F172A\n  ") ==
+      "0 12px 28px #0F172A"
+    check cssCollapsedValue("0 12px /* lift\n card */\n 28px") == "0 12px 28px"
+    check cssCollapsedValue("/* lead */ 8px") == "8px"
+    check cssCollapsedValue("8px /* mid */4px") == "8px 4px"
+    check cssCollapsedValue("8px\f4px") == "8px 4px"
+
+  test "only CSS whitespace collapses: a vertical tab is part of the value":
+    check cssCollapsedValue("8px\v4px") == "8px\v4px"
+    check cssCollapsedValue("8px\v4px") != cssCollapsedValue("8px 4px")
+    check cssCollapsedValue("8px\u00a04px") != cssCollapsedValue("8px 4px")
+
+  test "a comment with no whitespace beside it is not a space, nor nothing":
+    # CSS tokenizes `8px/**/4px` as two dimensions with no whitespace token
+    # between them: not `8px 4px`, and not the one dimension `8px4px`.
+    check cssCollapsedValue("8px/**/4px") == "8px/**/4px"
+    check cssCollapsedValue("8px/* a */4px") == "8px/**/4px"
+    check cssCollapsedValue("8px/**/4px") != cssCollapsedValue("8px 4px")
+    check cssCollapsedValue("8px/**/4px") != cssCollapsedValue("8px4px")
+    check cssCollapsedValue("calc(1px/**/+/**/2px)") !=
+      cssCollapsedValue("calc(1px + 2px)")
+    check not cssValueMatches("8px/**/4px", "8px 4px")
+
+  test "parts that touch stay touching: joining two parts is a change":
+    check cssCollapsedValue("0 12px28px") == "0 12px28px"
+    check cssCollapsedValue("0 12px28px") != cssCollapsedValue("0 12px 28px")
+    check cssCollapsedValue("rgb(0,0,0)") == "rgb(0,0,0)"
+
+  test "strings, escapes and unquoted url() are copied as written":
+    check cssCollapsedValue("\"a  b\"\n  x") == "\"a  b\" x"
+    check cssCollapsedValue("'a\\\n   b'") == "'a\\\n   b'"
+    check cssCollapsedValue("\"/* not a comment */\"") == "\"/* not a comment */\""
+    check cssCollapsedValue("url(\n  a.png\n)") == "url(\n  a.png\n)"
+    check cssCollapsedValue("url(a.png)\n  no-repeat") == "url(a.png) no-repeat"
+    check cssCollapsedValue("url(\"a\\\nb.png\")") == "url(\"a\\\nb.png\")"
+    check cssCollapsedValue("a\\ \n  b") == "a\\  b"
+
+  test "a hex escape keeps the whitespace that ends it":
+    # `\31 0px` is the identifier `10px`; `\31  0px` is `1`, then `0px`.
+    check cssCollapsedValue("\\31 0px") == "\\31 0px"
+    check cssCollapsedValue("\\31  0px") == "\\31  0px"
+    check cssCollapsedValue("\\31 0px") != cssCollapsedValue("\\31  0px")
+    check cssCollapsedValue("\\31\r\n0px") == cssCollapsedValue("\\31 0px")
+    # A comment between the escape and the whitespace ends the identifier
+    # first: `\31/**/ 0px` is `1`, whitespace, `0px` -- not `10px`.
+    check cssCollapsedValue("\\31/**/ 0px") == "\\31/**/ 0px"
+    check cssCollapsedValue("\\31/* a */\n\t0px") ==
+      cssCollapsedValue("\\31/**/ 0px")
+    check cssCollapsedValue("\\31/**/ 0px") != cssCollapsedValue("\\31 0px")
+    check cssCollapsedValue("\\31/**/ 0px") != cssCollapsedValue("\\31/**/0px")
+    check cssCollapsedValue("a\\31 /**/ 0px") == "a\\31  0px"
+    # A backslash before a newline escapes nothing: a `\` delimiter, then
+    # whitespace -- not the escaped space `\ `.
+    check cssCollapsedValue("a\\\n\n b") == "a\\\nb"
+    check cssCollapsedValue("a\\\r\n/* c */b") == cssCollapsedValue("a\\\nb")
+    check cssCollapsedValue("a\\\nb") != cssCollapsedValue("a\\ b")
+    check cssCollapsedValue("a\\\n") != cssCollapsedValue("a\\")
+
+  test "a string with no closing quote is copied as written":
+    check cssCollapsedValue("\"12px") == "\"12px"
+    check cssCollapsedValue("\"12px") != cssCollapsedValue("\"12px\n")
+    check cssCollapsedValue("a \"x\n  y") == "a \"x\n  y"
+    check cssCollapsedValue("\"a\\\"\n") == "\"a\\\"\n"
+    check cssCollapsedValue("\"a\\\r\nb\"\n") == "\"a\\\r\nb\""
+
+  test "keepComments keeps each comment as written, as a part of its own":
+    check cssCollapsedValue("8px\n  /* mid\n */ 4px", keepComments = true) ==
+      "8px /* mid\n */ 4px"
+
+  test "a text holds a value whatever its layout, and only that value":
+    let css = "--a: 0 12px 28px\n  #0F172A;\n--b: \"x  y\";\n"
+    check css.cssTextHoldsValue("0 12px 28px #0F172A")
+    check css.cssTextHoldsValue("0   12px\t28px #0F172A")
+    check not css.cssTextHoldsValue("0 12px 30px #0F172A")
+    check css.cssTextHoldsValue("\"x  y\"")
+    check not css.cssTextHoldsValue("\"x y\"")
+
+  test "a text that is not CSS still holds a value written in it as is":
+    # The coarse guard reads every target file; an apostrophe in SVG, a
+    # key=value comment or a Nim char literal is not a CSS quote.
+    check "<!-- it's --><svg><path  d=\"M0 0\"/></svg>\n".cssTextHoldsValue(
+      "<svg><path  d=\"M0 0\"/></svg>")
+    check "# don't touch: gap=4px  8px\n".cssTextHoldsValue("4px  8px")
+    check "let c = 'x'; let gap = \"4px  8px\"\n".cssTextHoldsValue("4px  8px")
+    check not "# don't touch: gap=4px  9px\n".cssTextHoldsValue("4px  8px")
+
+  test "a declaration matches the value it shows, whatever its layout":
+    check cssValueMatches("0 12px 28px\n  #0F172A", "0 12px 28px #0F172A")
+    check cssValueMatches("0 12px 28px\r\n\t#0F172A\n  !important",
+      "0 12px 28px #0F172A")
+    check cssValueMatches("8px\t4px", "8px 4px")
+    check not cssValueMatches("8px\n  14px", "8px 4px")
+    check not cssValueMatches("\"a  b\"", "\"a b\"")

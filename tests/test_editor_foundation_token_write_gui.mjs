@@ -20,7 +20,10 @@
  *      through the host's `__isonimShorthandExtraCss` knob), an edit of
  *      `space.card` is refused at Apply with the writer's reason shown in the
  *      page's diagnostics, nothing is staged or written, and a following
- *      `type.body.size` edit is written.
+ *      `type.body.size` edit is written;
+ *   4. with `--wl-shadow-card` declared over two lines (the host's
+ *      `__isonimShorthandSourceReplace` knob), an edit of `shadow.card` is
+ *      written in place and not refused as a source change.
  * No mocks; external requests aborted.
  */
 import {createServer} from 'node:http';
@@ -126,6 +129,23 @@ try {
     const want=before.replace('--wl-type-body-size: 16px;','--wl-type-body-size: 18px;');
     const written=await poll(source,want);
     assert.ok(written.ok,'the later edit is written: '+JSON.stringify(written.last.split('.destination-card')[0]));
+    assert.equal(await pending(),0,'nothing is left pending');
+  });
+  await caseRun('a token whose value spans lines is written, not refused as a source change',async(trail)=>{
+    // isonim-pm issue 2026-11-23-a-multi-line-token-value-is-refused-at-
+    // save-as-source-changed: the value's line layout is not a change.
+    const spread='--wl-shadow-card: 0 12px 28px\\n  #0F172A;';
+    await open({__isonimShorthandSourceReplace:'--wl-shadow-card: 0 12px 28px #0F172A;\t'+spread});
+    const before=await source();
+    assert.ok(before.includes('--wl-shadow-card: 0 12px 28px\n  #0F172A;'),'the file declares the shadow over two lines');
+    await apply('Shadow','shadow.card','0 4px 8px #0F172A');
+    const want=before.replace('--wl-shadow-card: 0 12px 28px\n  #0F172A;','--wl-shadow-card: 0 4px 8px #0F172A;');
+    const written=await poll(source,want);
+    trail.push({after:(written.last.match(/--wl-shadow-card:[^;]*;/g)||[]).join(' ')});
+    const errors=await p.locator('[data-save-error]').allTextContents().catch(()=>[]);
+    trail.push({saveErrors:errors});
+    assert.ok(written.ok,'only the shadow declaration changes: '+JSON.stringify(written.last.split('.destination-card')[0]));
+    assert.ok(!errors.join(' ').includes('Source changed'),'no source-change refusal: '+errors.join(' / '));
     assert.equal(await pending(),0,'nothing is left pending');
   });
 } catch(error) {

@@ -105,11 +105,13 @@ proc main() =
   foundationSource[].add extraCss()
   # `window.__isonimShorthandSourceReplace`: `from<TAB>to` lines applied to
   # the foundation source, for a case that needs another value in a rule the
-  # example already has (the long-tail rule's `gap`, say).
+  # example already has (the long-tail rule's `gap`, say). In the replacement
+  # `\n` stands for a line break, for a declaration spread over lines.
   for line in pageString("__isonimShorthandSourceReplace").splitLines():
     let tab = line.find('\t')
     if tab > 0:
-      foundationSource[] = foundationSource[].replace(line[0 ..< tab], line[tab + 1 .. ^1])
+      foundationSource[] = foundationSource[].replace(line[0 ..< tab],
+        line[tab + 1 .. ^1].replace("\\n", "\n"))
   # Text placed at the start of the preview's stylesheet, before every rule
   # (`window.__isonimShorthandPrefixCss`; added to the document, not to the
   # foundation source, whose first `.destination-card` the example's page

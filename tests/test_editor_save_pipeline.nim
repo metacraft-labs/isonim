@@ -2809,3 +2809,460 @@ suite "A foundation token edit writes only the token's own declaration":
       schemaKey: other.key, file: other.file, newValue: "20px",
       expectedOldValue: "16px"), foundation[], other)
     check not refused.ok
+
+  # isonim-pm issue 2026-11-23-a-direct-foundation-token-undo-after-a-
+  # written-dependent-edit-is-left-pending; editor spec "Saving": a refusal
+  # the editor can know at the act is made at the act.
+  test "a direct Foundations undo a written row edit of the token depends on is refused at the act":
+    for separateSaves in [false, true]:
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        let source = DemoFoundationInitialSource.replace(
+          ".destination-card { padding: 18px; }", varRule)
+        let vm = foundation.capturedVarVm(source)
+        check vm.editFoundationToken("space.card", "20px").status == pesAccepted
+        if separateSaves: vm.save()
+        check vm.commitInspectorValue("padding", "24px", sskComponentToken).ok
+        vm.save()
+        let written = source.replace("--wl-space-card: 16px;",
+          "--wl-space-card: 24px;")
+        check foundation[] == written
+        let tokenBefore = vm.token
+        check not vm.undoFoundationTokenEdit()
+        check vm.foundations.diagnostics.val.len == 1
+        if vm.foundations.diagnostics.val.len == 1:
+          check vm.foundations.diagnostics.val[0].message ==
+            "Undo refused: a later, written edit of the space.card token " &
+            "depends on this one. Undo that edit first. Nothing was changed."
+        # Nothing staged, nothing moved, nothing left for a save to refuse.
+        check vm.inspector.pendingSourceEdits.val.len == 0
+        check vm.foundations.undoStack.val.len == 1
+        check vm.foundations.redoStack.val.len == 0
+        check vm.token == tokenBefore
+        let saved = vm.applyWorkspaceFileEdits()
+        check saved.ok
+        check foundation[] == written
+        dispose()
+
+  test "the editor's Undo takes back a written row edit and then the Foundations edit it depended on, in one save":
+    # The row edit's undo is pending when the Foundations undo is asked for:
+    # it is the dependent edit being taken back, not a later edit in effect.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      let source = DemoFoundationInitialSource.replace(
+        ".destination-card { padding: 18px; }", varRule)
+      let vm = foundation.capturedVarVm(source)
+      check vm.editFoundationToken("space.card", "20px").status == pesAccepted
+      check vm.commitInspectorValue("padding", "24px", sskComponentToken).ok
+      vm.save()
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.nextHistoryKind(redo = false) == ehkFoundation
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.foundations.diagnostics.val.len == 0
+      check vm.foundations.undoStack.val.len == 0
+      check vm.token == "16px"
+      let saved = vm.applyWorkspaceFileEdits()
+      check saved.ok
+      check foundation[] == source
+      # And forward again.
+      check vm.runEditorCommand(eckRedo).status == ecsSucceeded
+      check vm.runEditorCommand(eckRedo).status == ecsSucceeded
+      vm.save()
+      check foundation[] == source.replace("--wl-space-card: 16px;",
+        "--wl-space-card: 24px;")
+      dispose()
+
+  test "a direct Foundations undo is admitted once the dependent row edit is undone, written or not":
+    for saveBetween in [false, true]:
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        let source = DemoFoundationInitialSource.replace(
+          ".destination-card { padding: 18px; }", varRule)
+        let vm = foundation.capturedVarVm(source)
+        check vm.editFoundationToken("space.card", "20px").status == pesAccepted
+        check vm.commitInspectorValue("padding", "24px", sskComponentToken).ok
+        vm.save()
+        check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+        if saveBetween: vm.save()
+        check vm.undoFoundationTokenEdit()
+        let saved = vm.applyWorkspaceFileEdits()
+        check saved.ok
+        check foundation[] == source
+        check vm.inspector.pendingSourceEdits.val.len == 0
+        dispose()
+
+  # isonim-pm issue 2026-11-23-a-multi-line-token-value-is-refused-at-save-
+  # as-source-changed: a value's layout in the source is not a source
+  # change (editor spec "Planned interaction parity and popup containment":
+  # an edit is written, or refused with a reason that explains it).
+  proc shadowCase(declared, shown, newValue: string): tuple[ok: bool;
+      file, message: string; status: PropertyEditStatus] =
+    ## The shadow token declared as ``declared`` while the editor shows
+    ## ``shown``, edited to ``newValue`` and saved.
+    let foundation = new(string)
+    foundation[] = DemoFoundationInitialSource.replace(
+      "--wl-shadow-card: 0 12px 28px #0F172A;", declared)
+    var tokens = demoFoundationTokens()
+    for t in tokens.mitems:
+      if t.key == "shadow.card": t.value = shown
+    let vector = new(string)
+    vector[] = "<svg/>"
+    let vm = createEditorVM(newEditorWorkspace(title = "multi-line token",
+      storyGroups = @[StoryGroup(name: "DestinationCard", kind: skComponent,
+        expanded: true, items: @[StoryItem(name: "Default", kind: skComponent,
+          group: "DestinationCard")])],
+      initialStory = some(StoryRef(group: "DestinationCard", name: "Default",
+        kind: skComponent, index: 0)),
+      foundationTokens = tokens, designSystemSchema = demoDesignSystemSchema(),
+      permissions = EditorWorkspacePermissions(readSource: true,
+        writeSource: true),
+      editAdapter = demoVectorEditAdapter(vector, foundation)))
+    result.status = vm.editFoundationToken("shadow.card", newValue).status
+    let saved = vm.applyWorkspaceFileEdits()
+    result.ok = saved.ok
+    for d in saved.diagnostics: result.message.add d.message
+    result.file = foundation[]
+
+  test "a token value spread over lines, tabs, CR LF or comments is written in place":
+    const Shown = "0 12px 28px #0F172A"
+    const Next = "0 4px 8px #0F172A"
+    for (declared, expected) in [
+        ("--wl-shadow-card: 0 12px 28px\n  #0F172A;", "--wl-shadow-card: " & Next & ";"),
+        ("--wl-shadow-card:\n      0\n      12px\n      28px\n      #0F172A\n  ;",
+          "--wl-shadow-card:\n      " & Next & "\n  ;"),
+        ("--wl-shadow-card: 0\t12px\t\t28px #0F172A;", "--wl-shadow-card: " & Next & ";"),
+        ("--wl-shadow-card: 0 12px 28px\n\t#0F172A;", "--wl-shadow-card: " & Next & ";"),
+        ("--wl-shadow-card: 0 12px 28px\r\n  #0F172A;", "--wl-shadow-card: " & Next & ";"),
+        ("--wl-shadow-card: 0 12px /* lift\n card */\n  28px #0F172A;",
+          "--wl-shadow-card: " & Next & ";"),
+        ("--wl-shadow-card: /* elevation 2 */\n  0 12px 28px\n  #0F172A;",
+          "--wl-shadow-card: /* elevation 2 */\n  " & Next & ";"),
+        ("--wl-shadow-card: 0 12px 28px\n  #0F172A\n  !important;",
+          "--wl-shadow-card: " & Next & "\n  !important;")]:
+      createRoot proc(dispose: proc()) =
+        checkpoint declared
+        let outcome = shadowCase(declared, Shown, Next)
+        check outcome.status == pesAccepted
+        check outcome.ok
+        check outcome.message == ""
+        check outcome.file == DemoFoundationInitialSource.replace(
+          "--wl-shadow-card: 0 12px 28px #0F172A;", expected)
+        dispose()
+
+  test "inside strings and url() a token value is compared as written":
+    const Next = "0 4px 8px #0F172A"
+    for (declared, shown, admitted) in [
+        ("--wl-shadow-card: 0 12px 28px\n  #0F172A \"a\\\n  b\";",
+          "0 12px 28px #0F172A \"a\\\n  b\"", true),
+        ("--wl-shadow-card: 0 12px 28px\n  #0F172A \"/* x */\";",
+          "0 12px 28px #0F172A \"/* x */\"", true),
+        ("--wl-shadow-card: 0 12px\n 28px #0F172A url(\"img/a\\\nb.png\");",
+          "0 12px 28px #0F172A url(\"img/a\\\nb.png\")", true),
+        ("--wl-shadow-card: 0 12px 28px\n  #0F172A url(img/a.png);",
+          "0 12px 28px #0F172A url(img/a.png)", true),
+        ("--wl-shadow-card: 0 12px 28px\n  #0F172A \"a  b\";",
+          "0 12px 28px #0F172A \"a b\"", false),
+        ("--wl-shadow-card: 0 12px 28px #0F172A \"a\\\n  b\";",
+          "0 12px 28px #0F172A \"a\\ b\"", false),
+        ("--wl-shadow-card: 0 12px 28px #0F172A url(\n  img/a.png\n);",
+          "0 12px 28px #0F172A url( img/a.png )", false)]:
+      createRoot proc(dispose: proc()) =
+        checkpoint declared & " shown as " & shown
+        let source = DemoFoundationInitialSource.replace(
+          "--wl-shadow-card: 0 12px 28px #0F172A;", declared)
+        let outcome = shadowCase(declared, shown, Next)
+        check outcome.ok == admitted
+        if admitted:
+          check outcome.file == source.replace(declared,
+            "--wl-shadow-card: " & Next & ";")
+        else:
+          check outcome.file == source
+          check outcome.message.startsWith("Source changed before the pending edit")
+        dispose()
+
+  test "a genuine change under a multi-line token value is still refused; a reflow alone is not":
+    const Declared = "--wl-shadow-card: 0 12px 28px\n  #0F172A;"
+    const Next = "0 4px 8px #0F172A"
+    for (underneath, written) in [
+        ("--wl-shadow-card: 0 12px 30px\n  #0F172A;", ""),
+        ("--wl-shadow-card: 0 12px28px\n  #0F172A;", ""),
+        ("--wl-shadow-card: 0 12px 28px\n  #111111;", ""),
+        ("", ""),
+        ("--wl-shadow-card:\n    0 12px 28px #0F172A;",
+          "--wl-shadow-card:\n    " & Next & ";"),
+        ("--wl-shadow-card: 0 12px 28px #0F172A;", "--wl-shadow-card: " & Next & ";")]:
+      createRoot proc(dispose: proc()) =
+        checkpoint "underneath: " & underneath
+        let foundation = new(string)
+        let source = DemoFoundationInitialSource.replace(
+          "--wl-shadow-card: 0 12px 28px #0F172A;", Declared)
+        foundation[] = source
+        let vm = wanderlustVm(foundation)
+        check vm.editFoundationToken("shadow.card", Next).status == pesAccepted
+        let changed =
+          if underneath.len == 0: source.replace(Declared & "\n", "")
+          else: source.replace(Declared, underneath)
+        foundation[] = changed
+        let saved = vm.applyWorkspaceFileEdits()
+        check saved.ok == (written.len > 0)
+        if written.len > 0:
+          check foundation[] == changed.replace(underneath, written)
+        else:
+          check foundation[] == changed
+          check vm.inspector.pendingSourceEdits.val.len == 1
+        dispose()
+
+  test "a class value spread over lines, tabs or comments is written; Reset of one too":
+    for (declared, shown, next, expected) in [
+        (".destination-card {\n  padding: 8px\n    12px;\n}", "8px 12px", "20px",
+          ".destination-card {\n  padding: 20px;\n}"),
+        (".destination-card { padding: 8px\t12px; }", "8px 12px", "20px",
+          ".destination-card { padding: 20px; }"),
+        (".destination-card {\r\n  padding: 8px\r\n    12px;\r\n}", "8px 12px", "20px",
+          ".destination-card {\r\n  padding: 20px;\r\n}"),
+        (".destination-card {\n  padding\n    :\n    8px 12px\n    ;\n}", "8px 12px",
+          "20px", ".destination-card {\n  padding\n    :\n    20px\n    ;\n}"),
+        (".destination-card { padding: 8px /* v */ 12px; }", "8px 12px", "20px",
+          ".destination-card { padding: 20px; }"),
+        (".destination-card { padding: 18px ; }", "18px", "20px",
+          ".destination-card { padding: 20px; }"),
+        (".destination-card { padding: 8px\t12px; }", "8px 12px", "",
+          ".destination-card { }"),
+        (".destination-card {\n  margin: 0;\n  padding: 8px\n    12px;\n}", "8px 12px", "",
+          ".destination-card {\n  margin: 0;\n}")]:
+      createRoot proc(dispose: proc()) =
+        checkpoint declared & " -> " & next
+        let foundation = new(string)
+        let source = DemoFoundationInitialSource.replace(
+          ".destination-card { padding: 18px; }", declared)
+        foundation[] = source
+        let vm = wanderlustVm(foundation)
+        var element = demoInspectorElement()
+        for prop in element.properties.mitems:
+          if prop.name == "padding": prop.value = shown
+        check vm.selectInspectorElement(element)
+        let committed = vm.commitInspectorValue("padding", next, sskSharedClass)
+        check committed.ok
+        check committed.message == ""
+        let saved = vm.applyWorkspaceFileEdits()
+        check saved.ok
+        check foundation[] == source.replace(declared, expected)
+        dispose()
+
+  test "a genuine change under a multi-line class value is still refused":
+    for next in ["20px", ""]:
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        let declared = ".destination-card {\n  padding: 8px\n    12px;\n}"
+        let source = DemoFoundationInitialSource.replace(
+          ".destination-card { padding: 18px; }", declared)
+        foundation[] = source
+        let vm = wanderlustVm(foundation)
+        var element = demoInspectorElement()
+        for prop in element.properties.mitems:
+          if prop.name == "padding": prop.value = "8px 12px"
+        check vm.selectInspectorElement(element)
+        let committed = vm.commitInspectorValue("padding", next, sskSharedClass)
+        let changed = source.replace("12px;", "14px;")
+        foundation[] = changed
+        let saved = vm.applyWorkspaceFileEdits()
+        check not (committed.ok and saved.ok)
+        check foundation[] == changed
+        dispose()
+
+  test "the CSS tokenizer's distinctions are still a change: a vertical tab, a glued comment":
+    # A vertical tab is not CSS whitespace, and a comment with no whitespace
+    # beside it separates two parts without the whitespace a space is. Shown
+    # with a space, such a value is not the one in the file, and the save
+    # refuses it with nothing written, as before this reading existed.
+    const Next = "0 4px 8px #0F172A"
+    for (declared, shown) in [
+        ("--wl-shadow-card: 0 12px\v28px #0F172A;", "0 12px 28px #0F172A"),
+        ("--wl-shadow-card: 0 12px/**/28px #0F172A;", "0 12px 28px #0F172A"),
+        ("--wl-shadow-card: 0 12px/* lift */28px\n  #0F172A;", "0 12px 28px #0F172A")]:
+      createRoot proc(dispose: proc()) =
+        checkpoint declared
+        let source = DemoFoundationInitialSource.replace(
+          "--wl-shadow-card: 0 12px 28px #0F172A;", declared)
+        let outcome = shadowCase(declared, shown, Next)
+        check not outcome.ok
+        check outcome.file == source
+        dispose()
+    # A space replaced by a glued comment underneath is a genuine change.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      let declared = "--wl-shadow-card: 0 12px 28px\n  #0F172A;"
+      let source = DemoFoundationInitialSource.replace(
+        "--wl-shadow-card: 0 12px 28px #0F172A;", declared)
+      foundation[] = source
+      let vm = wanderlustVm(foundation)
+      check vm.editFoundationToken("shadow.card", Next).status == pesAccepted
+      let changed = source.replace(declared,
+        "--wl-shadow-card: 0 12px/**/28px\n  #0F172A;")
+      foundation[] = changed
+      check not vm.applyWorkspaceFileEdits().ok
+      check foundation[] == changed
+      dispose()
+
+  test "the editor's Undo takes back two written Foundations edits of one token, in one save":
+    # Isonim-pm issue 2026-11-23-a-direct-foundation-token-undo-after-a-
+    # written-dependent-edit-is-left-pending, the timeline half: the second
+    # edit's pending undo is that edit being taken back, not a later edit
+    # in effect, so the first edit's undo is not refused (at 4686c79 it
+    # reported success and did nothing).
+    for edits in [@["20px", "22px"], @["20px", "22px", "24px"]]:
+      createRoot proc(dispose: proc()) =
+        checkpoint $edits
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = wanderlustVm(foundation)
+        for value in edits:
+          check vm.editFoundationToken("space.card", value).status == pesAccepted
+        vm.save()
+        check foundation[] == DemoFoundationInitialSource.replace(
+          "--wl-space-card: 16px;", "--wl-space-card: " & edits[^1] & ";")
+        for _ in edits:
+          check vm.nextHistoryKind(redo = false) == ehkFoundation
+          check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+          check vm.foundations.diagnostics.val.len == 0
+        check vm.foundations.undoStack.val.len == 0
+        check vm.token == "16px"
+        let saved = vm.applyWorkspaceFileEdits()
+        check saved.ok
+        check foundation[] == DemoFoundationInitialSource
+        check vm.inspector.pendingSourceEdits.val.len == 0
+        dispose()
+
+  test "a direct Foundations redo the history has cut off is refused at the act":
+    # A row edit at the token's scope made after the Foundations edit was
+    # undone cuts that edit off the timeline; the editor's Redo no longer
+    # offers it, and `redoFoundationTokenEdit` called directly refuses it
+    # rather than stage a plan the write would refuse and leave pending.
+    for (directUndo, saveBetween) in [(false, false), (false, true),
+        (true, false), (true, true)]:
+      createRoot proc(dispose: proc()) =
+        checkpoint "directUndo=" & $directUndo & " saveBetween=" & $saveBetween
+        let foundation = new(string)
+        let source = DemoFoundationInitialSource.replace(
+          ".destination-card { padding: 18px; }", varRule)
+        let vm = foundation.capturedVarVm(source)
+        check vm.editFoundationToken("space.card", "20px").status == pesAccepted
+        if directUndo: check vm.undoFoundationTokenEdit()
+        else: check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+        check vm.commitInspectorValue("padding", "24px", sskComponentToken).ok
+        if saveBetween: vm.save()
+        let pendingBefore = vm.inspector.pendingSourceEdits.val
+        let tokenBefore = vm.token
+        check vm.foundations.redoStack.val.len == 1
+        check not vm.redoFoundationTokenEdit()
+        check vm.foundations.diagnostics.val.len == 1
+        if vm.foundations.diagnostics.val.len == 1:
+          check vm.foundations.diagnostics.val[0].message ==
+            "Redo refused: a later edit was made after this edit of the " &
+            "space.card token was undone, so it can no longer be redone. " &
+            "Nothing was changed."
+        check vm.inspector.pendingSourceEdits.val == pendingBefore
+        check vm.token == tokenBefore
+        check vm.foundations.redoStack.val.len == 1
+        check vm.foundations.undoStack.val.len == 0
+        let saved = vm.applyWorkspaceFileEdits()
+        check saved.ok
+        check vm.inspector.pendingSourceEdits.val.len == 0
+        check foundation[] == source.replace("--wl-space-card: 16px;",
+          "--wl-space-card: 24px;")
+        dispose()
+
+  test "a direct Foundations redo nothing has cut off is still made":
+    for saveBetween in [false, true]:
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = wanderlustVm(foundation)
+        check vm.editFoundationToken("space.card", "20px").status == pesAccepted
+        if saveBetween: vm.save()
+        check vm.undoFoundationTokenEdit()
+        if saveBetween: vm.save()
+        check vm.redoFoundationTokenEdit()
+        check vm.foundations.diagnostics.val.len == 0
+        check vm.token == "20px"
+        let saved = vm.applyWorkspaceFileEdits()
+        check saved.ok
+        check foundation[] == DemoFoundationInitialSource.replace(
+          "--wl-space-card: 16px;", "--wl-space-card: 20px;")
+        dispose()
+
+  proc overrideCase(declared, previous, next, underneath: string):
+      tuple[committed, saved: bool; file, source, message: string;
+        pending: int] =
+    ## A `.long-tail-card` gap override inside the example's compact
+    ## breakpoint declared as ``declared``; ``next`` committed for the mobile
+    ## mode over ``previous`` (an empty ``next`` removes it), the file
+    ## replaced by ``underneath`` when one is given, then saved.
+    let foundation = new(string)
+    let source = DemoFoundationInitialSource.replace(
+      "  .destination-card { font-size: 13px; }\n",
+      "  .destination-card { font-size: 13px; }\n" & declared)
+    foundation[] = source
+    let vector = new(string)
+    vector[] = "<svg/>"
+    # As `main.nim` mounts the example: its breakpoints read from its own
+    # stylesheet.
+    let vm = createEditorVM(newEditorWorkspace(title = "override layout",
+      storyGroups = @[StoryGroup(name: "DestinationCard", kind: skComponent,
+        expanded: true, items: @[StoryItem(name: "Default", kind: skComponent,
+          group: "DestinationCard")])],
+      initialStory = some(StoryRef(group: "DestinationCard", name: "Default",
+        kind: skComponent, index: 0)),
+      foundationTokens = demoFoundationTokens(),
+      designSystemSchema = demoDesignSystemSchema(),
+      responsiveBreakpoints = demoResponsiveBreakpoints(source),
+      permissions = EditorWorkspacePermissions(readSource: true,
+        writeSource: true),
+      editAdapter = demoVectorEditAdapter(vector, foundation)))
+    var element = demoInspectorElement()
+    for (property, value) in DemoLayoutValues:
+      element.properties.add PropertyInfo(name: property, value: value,
+        origin: poTailwindClass, originDetail: "class:long-tail-card",
+        sourceFile: DemoFoundationSource, sourceLine: 10,
+        schemaKey: "classes.destination-card." & property,
+        sharedCount: 4, directStyleAllowed: true)
+    check vm.selectInspectorElement(element)
+    let target = vm.responsiveOverrideTarget("mobile")
+    let committed = vm.commitResponsiveOverride("gap", next, previous, target)
+    result.committed = committed.ok
+    result.message = committed.message
+    if underneath.len > 0:
+      foundation[] = source.replace(declared, underneath)
+    result.saved = vm.applyWorkspaceFileEdits().ok
+    result.file = foundation[]
+    result.source = source
+    result.pending = vm.inspector.pendingSourceEdits.val.len
+
+  test "a responsive override value spread over lines, tabs or comments is written; its removal too":
+    for (declared, next, expected) in [
+        ("  .long-tail-card { gap: 4px\n      8px; }\n", "12px",
+          "  .long-tail-card { gap: 12px; }\n"),
+        ("  .long-tail-card { gap: 4px\t/* x */ 8px; }\n", "12px",
+          "  .long-tail-card { gap: 12px; }\n"),
+        ("  .long-tail-card { gap: 4px\n      8px; }\n", "",
+          "  .long-tail-card { }\n")]:
+      createRoot proc(dispose: proc()) =
+        checkpoint declared & " -> " & next
+        let outcome = overrideCase(declared, "4px 8px", next, "")
+        checkpoint outcome.message
+        check outcome.committed
+        check outcome.saved
+        check outcome.pending == 0
+        check outcome.file == outcome.source.replace(declared, expected)
+        dispose()
+
+  test "a genuine change under a multi-line responsive override is still refused":
+    createRoot proc(dispose: proc()) =
+      let declared = "  .long-tail-card { gap: 4px\n      8px; }\n"
+      let underneath = "  .long-tail-card { gap: 4px\n      9px; }\n"
+      let outcome = overrideCase(declared, "4px 8px", "12px", underneath)
+      check outcome.committed
+      check not outcome.saved
+      check outcome.pending == 1
+      check outcome.file == outcome.source.replace(declared, underneath)
+      dispose()

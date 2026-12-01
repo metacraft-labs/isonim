@@ -248,7 +248,8 @@ func demoDeclarations(content, property: string;
   ## ``multiLine`` reads a declaration as CSS does, across line breaks: the
   ## name, its `:` and its value may be on different lines, and the value
   ## ends at its `;` (a `{` or `}` before it means it is not a declaration).
-  ## Without it a declaration is read on one line, as Reset reads it.
+  ## Without it a declaration is read on one line. The example's writers --
+  ## token, class rule and Reset -- all read with it.
   const nameChars = {'A'..'Z', 'a'..'z', '0'..'9', '-', '_'}
   let gap = if multiLine: Whitespace else: {' ', '\t'}
   let stops = if multiLine: {';', '{', '}'} else: {';', '\n', '}'}
@@ -395,7 +396,11 @@ func setDemoDeclaration(plan: SourceEditPlan; content: string;
   if refusal.len > 0: return refuse(wedPatchFailed, refusal)
   let rule = rules[0]
   let body = content[rule.bodyStart ..< rule.bodyEnd]
-  let found = body.demoDeclarations(plan.property)
+  # Read as CSS reads a declaration, across line breaks (`demoRowOwner`
+  # reads the element's own declaration the same way): a rule that spreads
+  # a declaration over lines still declares the property once, and is not
+  # given a second one.
+  let found = body.demoDeclarations(plan.property, multiLine = true)
   if found.len > 1:
     return refuse(wedPatchFailed, "the " & selector & " rule has " &
       $found.len & " " & plan.property & " declarations, so the one this " &
@@ -412,9 +417,21 @@ func setDemoDeclaration(plan: SourceEditPlan; content: string;
     # preview keeps it, and gains none (`css_patch.cssValueEdit`).
     let edit = declaration.value.cssValueEdit(value)
     if edit.refusal.len > 0: return refuse(wedPatchFailed, edit.refusal)
-    let colon = body.find(':', declaration.start)
-    next = content[0 ..< rule.bodyStart + colon + 1] & " " & edit.text &
-      content[rule.bodyStart + declaration.stop - 1 .. ^1]
+    # One space after the `:` and none before the `;`, as the rule is
+    # written on one line -- unless the declaration puts its value on lines
+    # of its own, whose breaks and indentation are kept, as the token writer
+    # keeps them (`setDemoToken`).
+    let colon = rule.bodyStart + body.find(':', declaration.start)
+    let semicolon = rule.bodyStart + declaration.stop - 1
+    var first = colon + 1
+    while first < semicolon and content[first] in Whitespace: inc first
+    var last = semicolon
+    while last > first and content[last - 1] in Whitespace: dec last
+    let lead = content[colon + 1 ..< first]
+    let trail = content[last ..< semicolon]
+    next = content[0 .. colon] &
+      (if '\n' in lead: lead else: " ") & edit.text &
+      (if '\n' in trail: trail else: "") & content[semicolon .. ^1]
   else:
     if plan.expectedOldValue.len > 0:
       return refuse(wedSourceConflict, "the " & selector & " rule declares " &
@@ -465,7 +482,10 @@ func removeDemoDeclaration(plan: SourceEditPlan; content: string;
   if not schema.removable:
     return refuse(wedPatchFailed, "the " & schema.key & " entry does not " &
       "state that its declaration can be removed.")
-  let found = content.demoDeclarations(removing)
+  # Read across line breaks, as CSS reads a declaration and as the value
+  # writers read it: a declaration spread over lines is removed whole (its
+  # first line to its last), not reported missing.
+  let found = content.demoDeclarations(removing, multiLine = true)
   if found.len == 0:
     return refuse(wedPatchFailed, file & " has no " & removing &
       " declaration to remove.")
@@ -474,8 +494,11 @@ func removeDemoDeclaration(plan: SourceEditPlan; content: string;
       removing & " declarations, so the one this edit owns cannot be " &
       "identified.")
   let declaration = found[0]
+  # The value's layout (tabs, runs of spaces, comments between its parts) is
+  # not a difference (`css_patch.cssCollapsedValue`); its priority is.
   if not token and plan.expectedOldValue.len > 0 and
-      declaration.value != plan.expectedOldValue:
+      declaration.value.cssCollapsedValue() !=
+        plan.expectedOldValue.cssCollapsedValue():
     return refuse(wedSourceConflict, file & " declares " & plan.property &
       ": " & declaration.value & ", not " & plan.expectedOldValue & ".")
   # A class rule's declaration is removed only from that rule, and not from

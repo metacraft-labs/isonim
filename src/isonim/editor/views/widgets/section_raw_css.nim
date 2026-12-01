@@ -45,6 +45,7 @@ import isonim/core/[signals, computation, owner, context, batch]
 import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/viewmodels
+from isonim/editor/css_patch import cssCollapsedValue
 import ./property_commit
 
 when defined(js):
@@ -255,8 +256,13 @@ func formatRawCss*(declarations: openArray[RawCssDeclaration]): string =
 
 proc rawCssValue(prop: PropertyInfo): string =
   ## The value a declaration shows: what the source authored, when known,
-  ## otherwise the value the inspector reads.
-  if prop.authoredValue.len > 0: prop.authoredValue else: prop.value
+  ## otherwise the value the inspector reads -- on one line, its comments
+  ## kept (`css_patch.cssCollapsedValue`). A value the source spreads over
+  ## lines is the same value, and shown with its line breaks it would read
+  ## back (`parseRawCss`, where a line break ends a declaration) as a
+  ## declaration followed by a fragment that is not one.
+  (if prop.authoredValue.len > 0: prop.authoredValue else: prop.value).
+    cssCollapsedValue(keepComments = true)
 
 proc sectionRawCssDeclarations*(vm: EditorVM;
     registry: InspectorSectionCss): seq[RawCssDeclaration] =
@@ -329,9 +335,12 @@ proc commitSectionRawCss*(vm: EditorVM; registry: InspectorSectionCss;
     if found.isNone:
       return finish(rawCssRefusal("The selected element does not expose " &
         declaration.property & "."))
-    let current = found.get.rawCssValue.strip()
-    if declaration.value == current or normalizePrimitiveInputValue(
-        declaration.property, declaration.value) == current:
+    # Unchanged when it says what the selection holds, its layout aside
+    # (`cssCollapsedValue`): retyping the spacing of a value is not an edit.
+    let current = found.get.rawCssValue.cssCollapsedValue()
+    if declaration.value.cssCollapsedValue() == current or
+        normalizePrimitiveInputValue(declaration.property,
+          declaration.value).cssCollapsedValue() == current:
       continue
     let readOnly = wiring.readOnlyReason()
     if readOnly.len > 0:

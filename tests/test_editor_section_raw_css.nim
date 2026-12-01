@@ -335,6 +335,41 @@ suite "committing raw CSS through the section's rows":
         " transform: translateX(8px) scale(1.02);")
       dispose()
 
+  test "a value the source spreads over lines is shown on one line, and left unwritten when unchanged":
+    # isonim-pm issue 2026-11-23-a-multi-line-token-value-is-refused-at-save-
+    # as-source-changed, the Raw CSS path: a value's line layout is not a
+    # change to it. Shown with its line breaks, the text would read back as
+    # a declaration followed by a fragment that is not one; compared
+    # verbatim, the unchanged declaration would be committed again.
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      let foundation = new(string)
+      let spread = " filter: brightness(1.08)\n    contrast(1.1);"
+      let source = DemoFoundationInitialSource.replace(" filter: none;", spread)
+      foundation[] = source
+      let vm = demoVm(foundation)
+      var element = demoInspectorElement()
+      for prop in element.properties.mitems:
+        if prop.name == "filter":
+          prop.value = "brightness(1.08)\n    contrast(1.1)"
+      check vm.selectInspectorElement(element)
+      let panel = renderInspectorPanel[MockRenderer, MockNode](r, vm)
+      let field = panel.field("Effects")
+      need(field)
+      panel.toggle("Effects").fireEvent("click")
+      check r.inputValue(field) == "filter: brightness(1.08) contrast(1.1);\n" &
+        "transform: none;\ntransition-duration: 0s;\n"
+      r.typeInto(field, "filter: brightness(1.08)   contrast(1.1);\n" &
+        "transform: scale(1.02);\ntransition-duration: 0s;\n")
+      field.fireEvent("blur")
+      check panel.message("effects").styles.getOrDefault("display") == "none"
+      # One edit: the filter declaration says what the source says.
+      check vm.stacks == (1, 0)
+      vm.write()
+      check foundation[] == source.replace(" transform: none;",
+        " transform: scale(1.02);")
+      dispose()
+
   test "invalid text is refused at the commit with the reason, and nothing changes":
     createRoot proc(dispose: proc()) =
       let r = MockRenderer()

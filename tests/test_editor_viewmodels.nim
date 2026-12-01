@@ -1078,6 +1078,16 @@ suite "Editor ViewModels (M26 source-backed CSS property editors)":
       check vm.inspector.selectedElement.val.properties[0].value == "24px"
       check vm.inspector.pendingSourceEdits.val.len == 1
 
+      # The value's layout in the source is not a conflict (isonim-pm issue
+      # 2026-11-23-a-multi-line-token-value-is-refused-at-save-as-source-
+      # changed); its text is.
+      check shared.sourceEdit.expectedOldValue == "16px"
+      check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
+        file: shared.sourceEdit.file, property: "gap",
+        actualValue: "\n    16px /* the grid gap */\n  ")]).len == 0
+      check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
+        file: shared.sourceEdit.file, property: "gap",
+        actualValue: "\"16px\"")]).len == 1
       let conflicts = vm.inspector.detectCssSourceConflicts(@[
         CSSSourceConflict(
           file: shared.sourceEdit.file,

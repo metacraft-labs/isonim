@@ -324,17 +324,6 @@ func cssValueEdit*(existing, newValue: string):
   result.unchanged = result.text == existing.strip() or
     result.text.withoutCssComments() == existing.strip().withoutCssComments()
 
-func cssValueMatches*(declared, expected: string): bool =
-  ## Whether a declaration whose text is ``declared`` holds the value
-  ## ``expected``: the same value, comments aside, or -- for an ``expected``
-  ## that states no priority, as the inspector shows a value -- the same
-  ## value once ``declared``'s `!important` is set aside.
-  let want = expected.withoutCssComments()
-  if declared.cssDeclarationValue().withoutCssComments() == want: return true
-  let parts = declared.cssValueParts()
-  parts.important and not expected.cssValueParts().important and
-    parts.value.withoutCssComments() == want
-
 func isIdentChar(c: char): bool =
   c.isAlphaNumeric or c in {'-', '_'}
 
@@ -387,6 +376,162 @@ func scanCssOpaque(css: string; at: int; limit = -1):
 func skipCssOpaque*(css: string; at: int; limit = -1): int =
   ## `scanCssOpaque`'s end alone.
   css.scanCssOpaque(at, limit).past
+
+const CssWhitespace* = {' ', '\t', '\n', '\r', '\f'}
+  ## CSS whitespace (https://www.w3.org/TR/css-syntax-3/#whitespace): space,
+  ## tab and the newlines (LF, CR, FF). A vertical tab is not one: it is a
+  ## delimiter, part of the value.
+
+func cssCollapsedValue*(text: string; keepComments = false): string =
+  ## ``text`` with its layout set aside, as the CSS tokenizer reads it
+  ## (https://www.w3.org/TR/css-syntax-3/#tokenization): two texts collapse
+  ## alike when they tokenize alike, layout apart.
+  ##
+  ## - A run of CSS whitespace (`CssWhitespace`) is one whitespace token, and
+  ##   a comment is no token: a run of whitespace and comments between two
+  ##   tokens becomes one space when it holds whitespace. A value spread over
+  ##   lines, indented with tabs or with comments between its spaced parts is
+  ##   the value an inspector field shows on one line.
+  ## - Comments with no whitespace beside them separate two tokens without a
+  ##   whitespace token (`8px/**/4px` is not `8px 4px`, nor `8px4px`): such a
+  ##   run is kept as one empty comment, `/**/`.
+  ## - The runs before the first token and after the last go.
+  ## - A quoted string, an unquoted `url(...)` and an escape are copied as
+  ##   written (`scanCssOpaque`, the reading every writer here uses):
+  ##   whitespace inside them is text, so `"a  b"` is not `"a b"`. A hex
+  ##   escape keeps the one whitespace that ends it (`\31 0px` is the
+  ##   identifier `10px`; `\31  0px` is `1` then `0px`), written as a space;
+  ##   one that no whitespace ended keeps, before a spaced run that follows
+  ##   it, the run's comment (`\31/**/ 0px` stays apart from `\31 0px`);
+  ##   a backslash before a newline is a lone `\` and the whitespace after
+  ##   it, written as `\` and one line feed.
+  ##   A string with no closing quote is copied, with everything after it,
+  ##   as written.
+  ##
+  ## With ``keepComments`` a comment is copied as written, as a token of its
+  ## own (for text that is shown, where a comment says something).
+  var spaced = false      # the run since the last token holds whitespace
+  var commented = false   # ... or a comment
+  var openHex = false     # the last token ends with a hex escape that no
+                          # whitespace of its own ended
+  var i = 0
+  template separate() =
+    if result.len > 0:
+      # After a hex escape no whitespace ended, a bare space would read back
+      # as that escape's own terminator (`\31/**/ 0px` would be `\31 0px`,
+      # the identifier `10px`): the comment that came first is kept.
+      if spaced: result.add (if openHex: "/**/ " else: " ")
+      elif commented: result.add "/**/"
+    spaced = false
+    commented = false
+    openHex = false
+  while i < text.len:
+    let c = text[i]
+    if c in CssWhitespace:
+      spaced = true
+      inc i
+      continue
+    if not keepComments and c == '/' and i + 1 < text.len and
+        text[i + 1] == '*':
+      let close = text.find("*/", i + 2)
+      i = if close < 0: text.len else: close + 2
+      commented = true
+      continue
+    separate()
+    if c == '\\':
+      # CSS Syntax 3 §4.3.7, consume an escaped code point.
+      if i + 1 < text.len and text[i + 1] in {'\n', '\r', '\f'}:
+        # Not an escape: a `\` delimiter, then the whitespace token the
+        # newline starts. Written `\` and one line feed for that whole
+        # run, so it is not read back as `\ `, an escaped space. (A `\`
+        # at the very end is an escape of nothing, written as it is.)
+        result.add "\\\n"
+        inc i
+        while i < text.len:
+          if text[i] in CssWhitespace:
+            inc i
+          elif not keepComments and text[i] == '/' and i + 1 < text.len and
+              text[i + 1] == '*':
+            let close = text.find("*/", i + 2)
+            i = if close < 0: text.len else: close + 2
+          else:
+            break
+        continue
+      if i + 1 >= text.len:
+        result.add c
+        inc i
+        continue
+      if text[i + 1] in HexDigits:
+        var j = i + 1
+        while j < text.len and j - i <= 6 and text[j] in HexDigits: inc j
+        result.add text[i ..< j]
+        if j < text.len and text[j] in CssWhitespace:
+          result.add ' '
+          j += (if text[j] == '\r' and j + 1 < text.len and
+            text[j + 1] == '\n': 2 else: 1)
+        else:
+          openHex = true
+        i = j
+        continue
+      result.add text[i .. i + 1]
+      i += 2
+      continue
+    if c in {'"', '\''}:
+      # CSS Syntax 3 §4.3.5: a string ends at its quote; a newline before
+      # it (LF, CR, FF) or the end makes it a bad string, copied with the
+      # rest as written. A backslash escapes what follows, a newline
+      # included (a continuation, CR LF as one).
+      var j = i + 1
+      var closed = false
+      while j < text.len:
+        if text[j] == '\\':
+          j += (if j + 2 < text.len and text[j + 1] == '\r' and
+            text[j + 2] == '\n': 3 else: 2)
+          continue
+        if text[j] == c:
+          closed = true
+          inc j
+          break
+        if text[j] in {'\n', '\r', '\f'}: break
+        inc j
+      if not closed:
+        result.add text[i .. ^1]
+        return
+      result.add text[i ..< min(j, text.len)]
+      i = j
+      continue
+    let past = text.skipCssOpaque(i)
+    if past > i:
+      result.add text[i ..< past]
+      i = past
+    else:
+      result.add c
+      inc i
+
+func cssTextHoldsValue*(text, value: string): bool =
+  ## Whether ``value`` appears in ``text``: as written, or once both are
+  ## read as the CSS tokenizer reads them (`cssCollapsedValue`), so that its
+  ## layout in a stylesheet -- line breaks, indentation, tabs, comments
+  ## between its spaced parts -- is not a difference. What a token is made
+  ## of still is, inside strings and `url(...)` too. The verbatim reading
+  ## comes first because ``text`` need not be CSS (an SVG symbol, a source
+  ## file): there an apostrophe is not a quote, and the CSS reading alone
+  ## could miss a value that is there as written.
+  if value in text: return true
+  let wanted = value.cssCollapsedValue()
+  wanted.len == 0 or wanted in text.cssCollapsedValue()
+
+func cssValueMatches*(declared, expected: string): bool =
+  ## Whether a declaration whose text is ``declared`` holds the value
+  ## ``expected``: the same value, its layout aside as the CSS tokenizer
+  ## reads it (`cssCollapsedValue`), or -- for an ``expected`` that states no
+  ## priority, as the inspector shows a value -- the same value once
+  ## ``declared``'s `!important` is set aside.
+  let want = expected.cssCollapsedValue()
+  if declared.cssDeclarationValue().cssCollapsedValue() == want: return true
+  let parts = declared.cssValueParts()
+  parts.important and not expected.cssValueParts().important and
+    parts.value.cssCollapsedValue() == want
 
 func cssOpenTail*(css: string): tuple[at: int; what: string] =
   ## Where the part of stylesheet ``css`` that only its end closes begins,

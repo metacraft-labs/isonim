@@ -7242,8 +7242,11 @@ proc detectSourceJournalConflicts*(inspector: InspectorVM;
   var conflicts: seq[CSSSourceConflict] = @[]
   for plan in inspector.pendingSourceEdits.val:
     for actual in actualValues:
+      # The value's layout in the source (line breaks, indentation, comments
+      # between its parts) is not a change to it (`cssCollapsedValue`).
       if actual.actualConflictMatchesPlan(plan) and
-          actual.actualValue != plan.expectedOldValue:
+          actual.actualValue.cssCollapsedValue() !=
+            plan.expectedOldValue.cssCollapsedValue():
         conflicts.add CSSSourceConflict(
           file: plan.file,
           property: plan.property,
@@ -10525,29 +10528,77 @@ proc selectFoundationToken*(editor: EditorVM; key: string): bool {.discardable.}
       return true
   false
 
+type DependentTokenEdit = enum
+  dteNone      ## no later edit of the token is in effect
+  dteWritten   ## one is in effect and was written
+  dtePending   ## one is in effect and not written yet
+
+proc dependentTokenEdit(editor: EditorVM; mine: SourceEditPlan): DependentTokenEdit =
+  ## Whether a later edit of the token ``mine`` edits is still in effect: an
+  ## entry of any history, newer than ``mine`` and keyed by the same schema
+  ## entry, that is on its undo stack (it was not undone), or a pending plan
+  ## of such an edit. A row edit at the token's scope expects the value
+  ## ``mine`` gives the token, and once written it is the value on disk; an
+  ## undo of ``mine`` would either leave the pending one expecting a value
+  ## nothing writes, or put back lines its write replaced. A pending plan
+  ## whose entry is on a redo stack is that entry being taken back, which
+  ## is what makes the undo of ``mine`` possible, so it does not count.
+  result = dteNone
+  if mine.historyId <= 0 or mine.schemaKey.len == 0: return
+  var undone: seq[int] = @[]
+  template collectUndone(stack: untyped) =
+    for e in stack.val:
+      if e.sourceEdit.historyId > 0: undone.add e.sourceEdit.historyId
+  collectUndone(editor.inspector.redoStack)
+  collectUndone(editor.vectorEditor.redoStack)
+  collectUndone(editor.foundations.redoStack)
+  collectUndone(editor.variants.redoStack)
+  for plan in editor.inspector.pendingSourceEdits.val:
+    if plan.schemaKey == mine.schemaKey and plan.historyId > mine.historyId and
+        plan.historyId notin undone:
+      return dtePending
+  template scanApplied(stack: untyped) =
+    for e in stack.val:
+      if e.sourceEdit.schemaKey == mine.schemaKey and
+          e.sourceEdit.historyId > mine.historyId:
+        result = dteWritten
+  scanApplied(editor.inspector.undoStack)
+  scanApplied(editor.vectorEditor.undoStack)
+  scanApplied(editor.foundations.undoStack)
+  scanApplied(editor.variants.undoStack)
+
 proc undoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
   ## Undo the latest foundation token edit. The editor's own Undo runs it
   ## through the one history timeline (`runEditorCommand(eckUndo)`), which
   ## reaches it only when it is the newest edit. Called directly, a later
-  ## pending edit of the same token -- an inspector row's edit at the token's
-  ## scope, which expects the value this edit gives the token -- would be
-  ## left expecting a value nothing writes, so the undo is refused, with
-  ## nothing changed, until that later edit is undone or written.
+  ## edit of the same token that is still in effect -- an inspector row's
+  ## edit at the token's scope, which expects the value this edit gives the
+  ## token -- may depend on it (`dependentTokenEdit`):
+  ##
+  ## - not written yet, it would be left expecting a value nothing writes;
+  ## - written, the lines this edit wrote are no longer on disk, so the
+  ##   write would refuse to put back what they replaced, and the undo would
+  ##   stay pending.
+  ##
+  ## Either way the undo is refused at the act, with nothing changed and the
+  ## reason in the Foundations diagnostics, until that later edit is undone
+  ## (editor spec "Saving": a refusal the editor can know at the act is made
+  ## at the act). A later edit that was undone does not count, written or
+  ## not: its undo puts back the value this edit gave the token.
   let stack = editor.foundations.undoStack.val
   if stack.len == 0:
     return false
   let entry = stack[^1]
   let mine = entry.sourceEdit
-  if mine.historyId > 0 and mine.schemaKey.len > 0:
-    for pending in editor.inspector.pendingSourceEdits.val:
-      if pending.schemaKey == mine.schemaKey and
-          pending.historyId > mine.historyId:
-        editor.foundations.diagnostics.val = @[FoundationEditDiagnostic(
-          kind: fedMissingTokenSchema,
-          message: "Undo refused: a later, unwritten edit of the " &
-            entry.key & " token depends on this one. Undo that edit first. " &
-            "Nothing was changed.", key: entry.key)]
-        return false
+  let dependent = editor.dependentTokenEdit(mine)
+  if dependent != dteNone:
+    editor.foundations.diagnostics.val = @[FoundationEditDiagnostic(
+      kind: fedMissingTokenSchema,
+      message: "Undo refused: a later" &
+        (if dependent == dtePending: ", unwritten" else: ", written") &
+        " edit of the " & entry.key & " token depends on this one. Undo " &
+        "that edit first. Nothing was changed.", key: entry.key)]
+    return false
   var updated = editor.foundations.tokens.val
   for i, token in updated:
     if token.key.sameTokenKey(entry.key):
@@ -10568,10 +10619,27 @@ proc undoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
   true
 
 proc redoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
+  ## Redo the most recently undone foundation token edit. The editor's own
+  ## Redo runs it through the one history timeline, which first drops redo
+  ## entries a later edit cut off (`pruneCutOffRedo`). Called directly, the
+  ## top entry may be such an entry -- an inspector row edited the token at
+  ## its scope after this edit was undone -- and redoing it would stage a
+  ## plan that expects a value the later edit replaced, which the write then
+  ## refuses and leaves pending. So it is refused at the act, with nothing
+  ## changed and the reason in the Foundations diagnostics (editor spec
+  ## "Saving": a refusal the editor can know at the act is made at the act).
   let stack = editor.foundations.redoStack.val
   if stack.len == 0:
     return false
   let entry = stack[^1]
+  # Cut off exactly as `liveRedo` reads it: older than the newest undo entry.
+  if @[entry].liveRedo(editor.newestUndoId()).len == 0:
+    editor.foundations.diagnostics.val = @[FoundationEditDiagnostic(
+      kind: fedMissingTokenSchema,
+      message: "Redo refused: a later edit was made after this edit of the " &
+        entry.key & " token was undone, so it can no longer be redone. " &
+        "Nothing was changed.", key: entry.key)]
+    return false
   var updated = editor.foundations.tokens.val
   for i, token in updated:
     if token.key.sameTokenKey(entry.key):
@@ -11924,9 +11992,16 @@ proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
     result.ok = true
     return
 
+  # A coarse check before the writer's own: the value the editor shows must
+  # still be in the file, as written or as the CSS tokenizer reads it
+  # (`css_patch.cssTextHoldsValue`): a value a stylesheet spreads over lines,
+  # indents with tabs or interleaves with spaced comments is the value shown
+  # on one line, and its layout is not a source change; what its tokens say
+  # -- strings and `url(...)` included -- still has to be there.
   if plan.expectedOldValue.len > 0 and
       not adapter.allowMissingExpectedOldValue and
-      plan.expectedOldValue notin drafts[draftPos].currentContent:
+      not drafts[draftPos].currentContent.cssTextHoldsValue(
+        plan.expectedOldValue):
     result.diagnostics.add workspaceDiagnostic(wedSourceConflict,
       "Source changed before the pending edit could be applied; reload or rebase the stale source plan, then retry.",
       file = targetFile,
