@@ -10,7 +10,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "solid-js": "^1.9.12",
+    "solid-js": "^1.9.20",
     "vite": "^8.0.3",
     "vite-plugin-solid": "^2.11.11"
   },
