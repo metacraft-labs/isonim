@@ -31,6 +31,60 @@ suite "legacy_api_gate -- rule 1, the retired API":
     check rules("import isonim/core/[signals]\nimport isonim/core/suspense", false) ==
       @["legacy-import"]
 
+  test "a retired module in a bracket group":
+    check rules("import isonim/core/[resource]", false) == @["legacy-import"]
+    check rules("import isonim/core/[types, graph, signals, computation, resource]",
+                false) == @["legacy-import"]
+    check rules("import isonim/core/[ suspense ,signals ]", false) == @["legacy-import"]
+    check rules("import isonim/core/[resource, suspense]", false) ==
+      @["legacy-import", "legacy-import"]
+    # The group sits deeper or shallower in the path.
+    check rules("import isonim/[core/transition, services/async_value]", false) ==
+      @["legacy-import"]
+    check rules("import pkg/isonim/core/[signals, resource]", false) ==
+      @["legacy-import"]
+    check rules("import ../src/isonim/core/[transition]", false) == @["legacy-import"]
+
+  test "a bracket group over several lines names the module's line":
+    let src = "import std/os\nimport isonim/core/[\n  types,\n  signals,\n" &
+      "  resource\n]\nlet a = 1\n"
+    let found = scanSource("x.nim", src, false)
+    check found.len == 1
+    if found.len == 1:
+      check found[0].rule == "legacy-import"
+      check found[0].line == 5
+      check found[0].text == "  resource"
+    check rules("import isonim/core/[types,\n    suspense]\nlet a = 1", false) ==
+      @["legacy-import"]
+
+  test "lists, aliases, except clauses, spaced and quoted paths":
+    check rules("import std/os, isonim/core/[types, transition]", false) ==
+      @["legacy-import"]
+    check rules("import\n  std/os,\n  isonim/core/suspense\n", false) ==
+      @["legacy-import"]
+    check rules("import isonim/core/[types, resource as res]", false) ==
+      @["legacy-import"]
+    check rules("import isonim/core/[signals, suspense] except Thing", false) ==
+      @["legacy-import"]
+    check rules("from isonim / core / resource import nil", false) == @["legacy-import"]
+    check rules("include \"isonim/core/suspense.nim\"", false) == @["legacy-import"]
+    check rules("import \"isonim/core\"/[transition]", false) == @["legacy-import"]
+    # Forms that matched before still match.
+    check rules("import isonim/core/resource as res", false) == @["legacy-import"]
+    check rules("import std/os, isonim/core/transition except Thing", false) ==
+      @["legacy-import"]
+
+  test "a bracket group of other modules, and other mentions, are not":
+    check rules("import isonim/core/[types, signals, computation]", false).len == 0
+    check rules("import isonim/core/[types, resource_view]", false).len == 0
+    check rules("import isonim/[core/types, services/async_value]", false).len == 0
+    check rules("from isonim/core/signals import resource", false).len == 0
+    check rules("import isonim/core/[types] except resource", false).len == 0
+    check rules("import isonim/core/[types] # resource", false).len == 0
+    check rules("import isonim/core/[\n  types, # resource\n  signals]", false).len == 0
+    check rules("let s = \"import isonim/core/[resource]\"", false).len == 0
+    check rules("importer.add \"isonim/core/[suspense]\"", false).len == 0
+
   test "a string naming the retired API is a use; a comment is not":
     check rules("echo \"createResource\"", false) == @["legacy-api"]
     check rules("# createResource was the old way", false).len == 0

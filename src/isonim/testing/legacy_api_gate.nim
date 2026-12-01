@@ -11,8 +11,14 @@
 ##
 ## 1. **Retired API**, in every scanned file. A mention of one of
 ##    `legacyNames` (rule `legacy-api`), or an `import`, `from` or `include`
-##    of one of `legacyModules` (rule `legacy-import`). String literals are
-##    read too: a string that names the old API is still a use of it.
+##    of one of `legacyModules` (rule `legacy-import`). The statement is
+##    parsed, so every form names its modules: a comma list
+##    (`import a, b`), a bracket group (`import isonim/core/[types,
+##    resource]`, over several lines too, reported on the line where the
+##    module's path ends), an `as` alias, an `except` clause, a quoted path
+##    and a path under a prefix (`pkg/isonim/core/resource`). String
+##    literals are read too: a string that names the old API is still a
+##    use of it.
 ## 2. **Hand-written async wiring**, in product code only (a `ScanRoot` with
 ##    `product = true`); this is the wiring an async value replaces:
 ##    - a generation counter, an identifier named `gen`, `generation` or
@@ -328,27 +334,183 @@ proc fieldCountersOf(text: string): HashSet[string] =
     let c = incrementedCounter(bare)
     if c.len > 0 and isFieldUse(bare, c): result.incl c
 
+type ImportHit = tuple[line: int; module: string]
+  ## A retired module an import statement names, and the line (1-based) on
+  ## which its path ends.
+
+proc depthAt(s: string; a, b: int): seq[int] =
+  ## The bracket depth of each character of `s[a ..< b]` (index 0 for `a`),
+  ## and -1 inside a string literal. A bracket in a string does not count.
+  var depth = 0
+  var inStr = false
+  for i in a ..< b:
+    if s[i] == '"':
+      inStr = not inStr
+      result.add -1
+    elif inStr:
+      result.add -1
+    else:
+      if s[i] == ']': dec depth
+      result.add depth
+      if s[i] == '[': inc depth
+
+proc findWord(s: string; w: string; a, b: int): int =
+  ## The index of the first keyword `w` in `s[a ..< b]` that stands alone
+  ## (no identifier character on either side) at bracket depth 0 outside a
+  ## string, or -1.
+  let depths = depthAt(s, a, b)
+  var i = a
+  while i + w.len <= b:
+    if depths[i - a] == 0 and s.continuesWith(w, i) and
+       (i == 0 or s[i - 1] notin IdentChars) and
+       (i + w.len >= s.len or s[i + w.len] notin IdentChars):
+      return i
+    inc i
+  -1
+
+proc splitTop(s: string; a, b: int): seq[(int, int)] =
+  ## The ranges of `s[a ..< b]` between commas at bracket depth 0.
+  let depths = depthAt(s, a, b)
+  var start = a
+  for i in a ..< b:
+    if s[i] == ',' and depths[i - a] == 0:
+      result.add (start, i)
+      start = i + 1
+  result.add (start, b)
+
+proc normalizedPath(s: string): string =
+  ## A module path as written (`isonim / core / resource`,
+  ## `"isonim/core/resource.nim"`), without blanks, quotes or `.nim`, with
+  ## `/` separators.
+  for c in s:
+    if c notin {' ', '\t', '"'}: result.add(if c == '\\': '/' else: c)
+  result.removeSuffix(".nim")
+
+proc isLegacyPath(path, m: string): bool =
+  ## True when `path` names the retired module `m`: the path itself, or
+  ## that path under a prefix (`pkg/`, `../src/`).
+  path == m or path.endsWith("/" & m)
+
+proc expandModules(s: string; lineOf: seq[int]; a, b: int; prefix: string;
+                   hits: var seq[ImportHit]) =
+  ## Adds a hit for each retired module the import item `s[a ..< b]` names.
+  ## An item is a path, possibly with an `as` alias, or a path prefix and a
+  ## bracket group of items (`isonim/core/[types, resource as r]`), expanded
+  ## to one path per item of the group.
+  var b = b
+  let alias = findWord(s, "as", a, b)
+  if alias >= 0: b = alias
+  let depths = depthAt(s, a, b)
+  var open = -1
+  for i in a ..< b:
+    if s[i] == '[' and depths[i - a] == 0:
+      open = i
+      break
+  if open < 0:
+    var last = b - 1
+    while last > a and s[last] in {' ', '\t'}: dec last
+    let path = normalizedPath(prefix & s[a ..< b])
+    for m in legacyModules:
+      if isLegacyPath(path, m): hits.add (lineOf[max(last, a)], m)
+    return
+  # The group ends at the `]` back at the depth of its `[`.
+  var close = b
+  for i in open + 1 ..< b:
+    if s[i] == ']' and depths[i - a] == 0:
+      close = i
+      break
+  let groupPrefix = prefix & s[a ..< open]
+  for (x, y) in splitTop(s, open + 1, close):
+    expandModules(s, lineOf, x, y, groupPrefix, hits)
+
+proc importKeyword(code: string): string =
+  ## `import`, `from` or `include` when `code` (one line, comment stripped)
+  ## starts with that statement, else "".
+  let head = code.strip(trailing = false)
+  for kw in ["import", "from", "include"]:
+    if head.startsWith(kw) and
+       (head.len == kw.len or head[kw.len] notin IdentChars):
+      return kw
+  ""
+
+proc needsMoreLines(s: string): bool =
+  ## True when the import statement `s` continues on the next line: inside
+  ## an open bracket group, or after a trailing `,`, `/` or keyword.
+  var depth = 0
+  var inStr = false
+  for c in s:
+    if c == '"': inStr = not inStr
+    elif not inStr and c == '[': inc depth
+    elif not inStr and c == ']': dec depth
+  if depth > 0: return true
+  let t = s.strip(leading = false)
+  if t.len == 0: return false
+  if t[^1] in {',', '/'}: return true
+  for kw in ["import", "include", "from", "except"]:
+    if t.endsWith(kw) and (t.len == kw.len or t[t.len - 1 - kw.len] notin IdentChars):
+      return true
+  false
+
+proc importHits(codeLines: seq[string]): seq[ImportHit] =
+  ## Every retired module the `import`, `from` and `include` statements of
+  ## `codeLines` (comment-stripped lines, strings kept) name. A statement is
+  ## read from the line it starts on through its continuation lines: an open
+  ## bracket group, or a line ending in `,`, `/` or a keyword (`import`,
+  ## `include`, `from`, `except`). `import a, b/[c, d] except x`,
+  ## `from a import b` and `include a, "b"` name `a`, `b/c`, `b/d` and `b`;
+  ## what follows `except` or `from`'s `import` names symbols, not modules.
+  for start, first in codeLines:
+    let kw = importKeyword(first)
+    if kw.len == 0: continue
+    var s = ""
+    var lineOf: seq[int]
+    var n = start
+    while true:
+      for c in codeLines[n]:
+        s.add c
+        lineOf.add n + 1
+      if not needsMoreLines(s) or n + 1 >= codeLines.len: break
+      s.add ' '
+      lineOf.add n + 1
+      inc n
+    let a = s.find(kw) + kw.len
+    var b = s.len
+    if kw == "from":
+      let imp = findWord(s, "import", a, b)
+      if imp >= 0: b = imp
+    elif kw == "import":
+      let exc = findWord(s, "except", a, b)
+      if exc >= 0: b = exc
+    for (x, y) in splitTop(s, a, b):
+      expandModules(s, lineOf, x, y, "", result)
+
 proc scanText(file, text: string; product: bool;
               fields: HashSet[string]): seq[LegacyApiFinding] =
   ## `scanSource`, with a stale guard also reported where it reads one of
   ## `fields` (counter fields incremented in other files of the site).
   let lines = text.splitLines
+  var codeLines: seq[string]
+  for l in lines: codeLines.add stripComment(l, keepStrings = true)
+  let imports = importHits(codeLines)
   var counters = initHashSet[string]()
   if product: counters = countersOf(text)
   var phaseOpen = ""
   var phaseIndent = 0
   for i, l in lines:
     let n = i + 1
-    let code = stripComment(l, keepStrings = true)
+    let code = codeLines[i]
     for id in identifiers(code):
       if id in legacyNames:
         result.add LegacyApiFinding(file: file, line: n, rule: "legacy-api", text: l)
         break
     let head = code.strip
     for m in legacyModules:
-      if code.contains(m) and (head.startsWith("import") or
-                               head.startsWith("from") or
-                               head.startsWith("include")):
+      # The parsed statement (`importHits`), or, as before it, an import
+      # line that contains the module's path anywhere.
+      if (n, m) in imports or
+         (code.contains(m) and (head.startsWith("import") or
+                                head.startsWith("from") or
+                                head.startsWith("include"))):
         result.add LegacyApiFinding(file: file, line: n, rule: "legacy-import", text: l)
     if not product: continue
     let bare = stripComment(l, keepStrings = false)
