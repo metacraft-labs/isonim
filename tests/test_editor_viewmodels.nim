@@ -1085,6 +1085,15 @@ suite "Editor ViewModels (M26 source-backed CSS property editors)":
       check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
         file: shared.sourceEdit.file, property: "gap",
         actualValue: "\n    16px /* the grid gap */\n  ")]).len == 0
+      # Nor is an `!important` the editor shows the value without, as the
+      # writers judge it (isonim-pm issue 2026-12-01-reset-refuses-an-
+      # important-declaration-the-inspector-shows-without-its-priority).
+      check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
+        file: shared.sourceEdit.file, property: "gap",
+        actualValue: "16px\n    !important")]).len == 0
+      check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
+        file: shared.sourceEdit.file, property: "gap",
+        actualValue: "20px !important")]).len == 1
       check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
         file: shared.sourceEdit.file, property: "gap",
         actualValue: "\"16px\"")]).len == 1

@@ -136,6 +136,290 @@ suite "editor example writer: removal":
     check changed.diagnostics.len == 1 and
       changed.diagnostics[0].kind == wedSourceConflict
 
+  # isonim-pm issue 2026-12-01-reset-refuses-an-important-declaration-the-
+  # inspector-shows-without-its-priority. Editor spec "Saving": an edit
+  # changes the one declaration that owns the property; the inspector shows
+  # a value without its `!important`, and a value write keeps it. Reset
+  # removes the declaration the inspector shows, priority and all, and
+  # judges the expected value exactly as the value write does.
+  test "Reset and a value write agree on what an expected value matches, priority included":
+    let adapter = demoVectorEditAdapter(new(string), new(string))
+    let entry = adapter.paddingEntry
+    # (declaration as written, expected value, matches)
+    const cases = [
+      ("padding: 18px !important;", "18px", true),
+      ("padding: 18px  ! IMPORTANT ;", "18px", true),
+      ("padding: 8px\n    12px !important;", "8px 12px", true),
+      ("padding: 18px !important;", "18px !important", true),
+      ("padding: 18px;", "18px !important", false),
+      ("padding: 24px !important;", "18px", false)]
+    for (declared, expected, matches) in cases:
+      checkpoint declared & " / " & expected
+      let source = DemoFoundationInitialSource.replace(DestinationRule,
+        ".destination-card {\n  margin: 0;\n  " & declared & "\n}\n")
+      var reset = removalPlan(expected)
+      let removed = adapter.patchFile(reset, source, entry)
+      var write = removalPlan(expected)
+      write.planKind = cspStructuredSchemaUpdate
+      write.newValue = "20px"
+      let written = adapter.patchFile(write, source, entry)
+      check removed.ok == matches
+      check written.ok == matches
+      if matches:
+        check removed.patch.afterContent ==
+          DemoFoundationInitialSource.replace(DestinationRule,
+            ".destination-card {\n  margin: 0;\n}\n")
+        # The write keeps the priority the Reset removes with the value.
+        let after = written.patch.afterContent
+        let rule = after[after.find(".destination-card {") .. ^1]
+        check "padding: 20px" in rule
+        check ("important" in rule.toLowerAscii()) == ("!" in declared)
+      else:
+        check removed.diagnostics.len == 1 and
+          removed.diagnostics[0].kind == wedSourceConflict
+        check written.diagnostics.len == 1 and
+          written.diagnostics[0].kind == wedSourceConflict
+
+  test "Reset of a multi-line !important declaration shown without its priority is written and undone exactly":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      let source = DemoFoundationInitialSource.replace(DestinationRule,
+        ".destination-card {\n  margin: 0;\n  padding: 8px\n    12px !important;\n}\n")
+      foundation[] = source
+      let vm = demoVm(foundation)
+      var element = demoInspectorElement()
+      for prop in element.properties.mitems:
+        if prop.name == "padding": prop.value = "8px 12px"
+      check vm.selectInspectorElement(element)
+      let reset = vm.commitInspectorValue("padding", "", sskSharedClass)
+      check reset.ok
+      check reset.message == ""
+      let saved = vm.applyWorkspaceFileEdits()
+      check saved.ok
+      check foundation[] == DemoFoundationInitialSource.replace(
+        DestinationRule, ".destination-card {\n  margin: 0;\n}\n")
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.applyWorkspaceFileEdits().ok
+      check foundation[] == source
+      dispose()
+
+  # Undoreset review round 1, F1. Editor spec "Saving": "Only what depends on
+  # the file at the moment of writing -- someone else changed it after the
+  # edit was staged -- is refused by the write itself." The inspector shows a
+  # value without its `!important`, so whether the declaration carried one
+  # is recorded when the edit is made; a priority that appeared or
+  # disappeared since is such a change. Reset would otherwise delete another
+  # author's priority with the declaration (K6R), and a write keep it
+  # unasked (K6W).
+  proc priorityCase(declared, underneath, value: string): tuple[
+      committed, saved: bool; recorded: DeclarationPriority; message: string;
+      file, expectedFile: string] =
+    var outcome: tuple[committed, saved: bool; recorded: DeclarationPriority;
+      message: string; file, expectedFile: string]
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      let source = DemoFoundationInitialSource.replace(DestinationRule,
+        ".destination-card {\n  margin: 0;\n  " & declared & "\n}\n")
+      foundation[] = source
+      let vm = demoVm(foundation)
+      var element = demoInspectorElement()
+      for prop in element.properties.mitems:
+        if prop.name == "padding": prop.value = "18px"
+      check vm.selectInspectorElement(element)
+      outcome.committed = vm.commitInspectorValue("padding", value,
+        sskSharedClass).ok
+      if vm.inspector.pendingSourceEdits.val.len > 0:
+        outcome.recorded = vm.inspector.pendingSourceEdits.val[^1].expectedPriority
+      let changed = DemoFoundationInitialSource.replace(DestinationRule,
+        ".destination-card {\n  margin: 0;\n  " & underneath & "\n}\n")
+      foundation[] = changed
+      let saved = vm.applyWorkspaceFileEdits()
+      outcome.saved = saved.ok
+      if saved.diagnostics.len > 0: outcome.message = saved.diagnostics[0].message
+      outcome.file = foundation[]
+      outcome.expectedFile = changed
+      dispose()
+    outcome
+
+  test "a priority added or removed after the edit was made is refused by the write, Reset and value write alike":
+    const File = "examples/wanderlust/design-system/foundations.css"
+    for (value, what) in [("", "reset"), ("20px", "set")]:
+      checkpoint what
+      # K6R / K6W: added.
+      let added = priorityCase("padding: 18px;", "padding: 18px !important;",
+        value)
+      check added.committed
+      check added.recorded == dpNormal
+      check not added.saved
+      check added.message == "Refused to " & what & " padding: " & File &
+        " declares padding: 18px !important, which gained an `!important` " &
+        "since this edit was made. No source was changed."
+      check added.file == added.expectedFile
+      # Removed.
+      let removed = priorityCase("padding: 18px !important;",
+        "padding: 18px;", value)
+      check removed.committed
+      check removed.recorded == dpImportant
+      check not removed.saved
+      check removed.message.endsWith("which lost its `!important` since " &
+        "this edit was made. No source was changed.")
+      check removed.file == removed.expectedFile
+
+  test "an unchanged priority is not a change, whatever its layout":
+    const Gone = ".destination-card {\n  margin: 0;\n}\n"
+    for (declared, underneath) in [
+        ("padding: 18px !important;", "padding: 18px !important;"),
+        ("padding: 18px !important;", "padding: 18px\n    ! IMPORTANT;"),
+        ("padding: 18px;", "padding: 18px;"),
+        ("padding: 18px;", "padding:\n    18px;")]:
+      checkpoint declared & " -> " & underneath
+      let reset = priorityCase(declared, underneath, "")
+      check reset.committed and reset.saved
+      check reset.file == DemoFoundationInitialSource.replace(DestinationRule,
+        Gone)
+      let written = priorityCase(declared, underneath, "20px")
+      check written.committed and written.saved
+      check "20px" in written.file
+      check ("important" in written.file.toLowerAscii()) ==
+        ("!" in declared)
+
+  test "the pending edit's conflict check refuses a priority that appeared since":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource.replace(DestinationRule,
+        ".destination-card { padding: 18px; }\n")
+      let vm = demoVm(foundation)
+      var element = demoInspectorElement()
+      for prop in element.properties.mitems:
+        if prop.name == "padding": prop.value = "18px"
+      check vm.selectInspectorElement(element)
+      check vm.commitInspectorValue("padding", "20px", sskSharedClass).ok
+      let plan = vm.inspector.pendingSourceEdits.val[^1]
+      check plan.expectedPriority == dpNormal
+      for (actual, conflict) in [("18px", false), ("\n    18px /* c */", false),
+          ("18px !important", true), ("24px", true)]:
+        checkpoint actual
+        check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
+          file: plan.file, property: "padding",
+          actualValue: actual)]).len == ord(conflict)
+      dispose()
+
+  test "a second unwritten edit of the declaration records the priority too, and the write refuses its change":
+    # Two commits before the write: the second is recorded against the
+    # journal the first leaves (`withRecordedPriority`), so it carries the
+    # priority the file had, not an unknown one.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      let source = DemoFoundationInitialSource.replace(DestinationRule,
+        ".destination-card {\n  margin: 0;\n  padding: 18px;\n}\n")
+      foundation[] = source
+      let vm = demoVm(foundation)
+      var element = demoInspectorElement()
+      for prop in element.properties.mitems:
+        if prop.name == "padding": prop.value = "18px"
+      check vm.selectInspectorElement(element)
+      check vm.commitInspectorValue("padding", "20px", sskSharedClass).ok
+      check vm.commitInspectorValue("padding", "22px", sskSharedClass).ok
+      check vm.inspector.pendingSourceEdits.val.len == 2
+      for plan in vm.inspector.pendingSourceEdits.val:
+        check plan.expectedPriority == dpNormal
+      let changed = source.replace("padding: 18px;", "padding: 18px !important;")
+      foundation[] = changed
+      let saved = vm.applyWorkspaceFileEdits()
+      check not saved.ok
+      check saved.diagnostics.len > 0 and saved.diagnostics[0].message.contains(
+        "which gained an `!important` since this edit was made")
+      check foundation[] == changed
+      dispose()
+
+  # Review round 2, G1: the responsive override writer (`setDemoOverride`)
+  # holds to the same rule.
+  proc overrideCase(declared, underneath: string): tuple[committed, saved: bool;
+      recorded: DeclarationPriority; message, file, expectedFile: string] =
+    var outcome: tuple[committed, saved: bool; recorded: DeclarationPriority;
+      message, file, expectedFile: string]
+    createRoot proc(dispose: proc()) =
+      const Anchor = "  .destination-card { font-size: 13px; }\n"
+      let source = DemoFoundationInitialSource.replace(Anchor, Anchor & declared)
+      let foundation = new(string)
+      foundation[] = source
+      let vector = new(string)
+      vector[] = "<svg/>"
+      let vm = createEditorVM(newEditorWorkspace(
+        title = "Wanderlust override fixture",
+        storyGroups = @[StoryGroup(name: "DestinationCard", kind: skComponent,
+          expanded: true, items: @[StoryItem(name: "Default",
+            kind: skComponent, group: "DestinationCard")])],
+        initialStory = some(StoryRef(group: "DestinationCard", name: "Default",
+          kind: skComponent, index: 0)),
+        foundationTokens = demoFoundationTokens(),
+        designSystemSchema = demoDesignSystemSchema(),
+        responsiveBreakpoints = demoResponsiveBreakpoints(source),
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = demoVectorEditAdapter(vector, foundation)))
+      var element = demoInspectorElement()
+      for (property, value) in DemoLayoutValues:
+        element.properties.add PropertyInfo(name: property, value: value,
+          origin: poTailwindClass, originDetail: "class:long-tail-card",
+          sourceFile: DemoFoundationSource, sourceLine: 10,
+          schemaKey: "classes.destination-card." & property,
+          sharedCount: 4, directStyleAllowed: true)
+      check vm.selectInspectorElement(element)
+      outcome.committed = vm.commitResponsiveOverride("gap", "12px", "4px",
+        vm.responsiveOverrideTarget("mobile")).ok
+      if vm.inspector.pendingSourceEdits.val.len > 0:
+        outcome.recorded = vm.inspector.pendingSourceEdits.val[^1].expectedPriority
+      let changed = source.replace(declared, underneath)
+      foundation[] = changed
+      let saved = vm.applyWorkspaceFileEdits()
+      outcome.saved = saved.ok
+      if saved.diagnostics.len > 0: outcome.message = saved.diagnostics[0].message
+      outcome.file = foundation[]
+      outcome.expectedFile = changed
+      dispose()
+    outcome
+
+  test "a responsive override is refused when its declaration's priority changed since, and written when it did not":
+    const Normal = "  .long-tail-card { gap: 4px; }\n"
+    const Important = "  .long-tail-card { gap: 4px !important; }\n"
+    let added = overrideCase(Normal, Important)
+    check added.committed
+    check added.recorded == dpNormal
+    check not added.saved
+    check added.message.contains("which gained an `!important` since this " &
+      "edit was made.")
+    check added.file == added.expectedFile
+    let removed = overrideCase(Important, Normal)
+    check removed.committed
+    check removed.recorded == dpImportant
+    check not removed.saved
+    check removed.message.contains("which lost its `!important` since this " &
+      "edit was made.")
+    check removed.file == removed.expectedFile
+    let kept = overrideCase(Important,
+      "  .long-tail-card { gap:\n    4px ! IMPORTANT; }\n")
+    check kept.committed and kept.saved
+    let media = kept.file[kept.file.find("@media (max-width: 640px)") .. ^1]
+    check "12px ! IMPORTANT" in media and "4px ! IMPORTANT" notin media
+
+  test "a Foundations token edit is refused when the token's declaration gained an !important since":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = demoVm(foundation)
+      check vm.editFoundationToken("space.card", "20px").status == pesAccepted
+      check vm.inspector.pendingSourceEdits.val[^1].expectedPriority == dpNormal
+      let changed = DemoFoundationInitialSource.replace(
+        "--wl-space-card: 16px;", "--wl-space-card: 16px !important;")
+      foundation[] = changed
+      let saved = vm.applyWorkspaceFileEdits()
+      check not saved.ok
+      check saved.diagnostics.len == 1 and saved.diagnostics[0].message.contains(
+        "which gained an `!important` since this edit was made")
+      check foundation[] == changed
+      dispose()
+
   test "an empty commit at the shared class scope is written as a removal and undone exactly":
     createRoot proc(dispose: proc()) =
       let foundation = new(string)
@@ -787,12 +1071,21 @@ suite "Fill delete removes the fill's declaration, as Reset does":
       check reads[] == mounted
       check vm.editCssProperty("background-color", "#445566",
         pesLocal).status == pesAccepted
-      check reads[] == mounted
+      # The commit itself reads the file once, to record whether the
+      # declaration it expects carries an `!important`
+      # (`SourceEditPlan.expectedPriority`); the button does not.
+      check reads[] == mounted + 1
+      let staged = reads[]
+      for width in [375, 1440]:
+        var viewport = vm.viewport.val
+        viewport.width = width
+        vm.viewport.val = viewport
+      check reads[] == staged
       # Reaching for the button asks the full question: one read each.
       delete.fireEvent("pointerenter")
-      check reads[] == mounted + 1
+      check reads[] == staged + 1
       delete.fireEvent("focus")
-      check reads[] == mounted + 2
+      check reads[] == staged + 2
       check delete.attributes.getOrDefault("aria-disabled") == "false"
       dispose()
 

@@ -533,6 +533,23 @@ func cssValueMatches*(declared, expected: string): bool =
   parts.important and not expected.cssValueParts().important and
     parts.value.cssCollapsedValue() == want
 
+func cssDeclaresImportant*(declared: string): bool =
+  ## Whether a declaration whose text (between its `:` and its `;`) is
+  ## ``declared`` carries an `!important`, as CSS reads it: comments and
+  ## whitespace around and inside the priority aside, any case.
+  declared.cssValueParts().important
+
+func cssPriorityChange*(declared: string; wasImportant: bool): string =
+  ## "" when ``declared`` carries an `!important` exactly when the
+  ## declaration did when an edit was made (``wasImportant``); otherwise
+  ## what happened to it since, for a refusal: "gained an `!important`" or
+  ## "lost its `!important`". The value alone cannot say, since an editor
+  ## shows a value without its priority (`cssValueMatches`).
+  let now = declared.cssDeclaresImportant()
+  if now == wasImportant: ""
+  elif now: "gained an `!important`"
+  else: "lost its `!important`"
+
 func cssOpenTail*(css: string): tuple[at: int; what: string] =
   ## Where the part of stylesheet ``css`` that only its end closes begins,
   ## or ``at`` = -1. CSS Syntax closes at the end of the sheet whatever is

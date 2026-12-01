@@ -1159,6 +1159,12 @@ type
     minWidth*: int       ## -1 when unbounded below.
     maxWidth*: int       ## -1 when unbounded above.
 
+  DeclarationPriority* = enum
+    ## Whether a declaration carries an `!important`, as a writer read it.
+    dpUnknown    ## not stated: nothing is checked
+    dpNormal     ## no priority
+    dpImportant  ## `!important`
+
   SourceEditPlan* = object
     ## Source patch description produced by headless editing.
     file*: string
@@ -1181,6 +1187,14 @@ type
     regeneratorHook*: string
     conflictKey*: string
     expectedOldValue*: string
+    expectedPriority*: DeclarationPriority
+      ## Whether the declaration ``expectedOldValue`` was read from carried
+      ## an `!important` when the edit was made, as its writer reported it
+      ## then (`WorkspacePatchResult.matchedPriority`). The inspector shows a
+      ## value without its priority, so the value alone cannot say; a write
+      ## that finds the priority appeared or disappeared since is refused,
+      ## as a change someone else made after the edit was staged (editor
+      ## spec "Saving"). `dpUnknown` (the default) checks nothing.
     viewportWidth*: int
       ## The preview width, in CSS pixels, the edit was made at.
       ##
@@ -1770,6 +1784,11 @@ type
     ok*: bool
     patch*: WorkspaceFilePatch
     diagnostics*: seq[WorkspaceEditDiagnostic]
+    matchedPriority*: DeclarationPriority
+      ## Optional: whether the one declaration the writer matched for the
+      ## plan carries an `!important`. Asked at the act, when the editor
+      ## records it on the plan (`SourceEditPlan.expectedPriority`); a
+      ## writer that does not say leaves `dpUnknown`, and nothing is checked.
 
   WorkspaceReviewResult* = object
     ok*: bool

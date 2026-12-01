@@ -329,6 +329,27 @@ func demoRules(content, selector: string): seq[DemoRule] =
     else: discard
     inc at
 
+func demoPriority(declared: string): DeclarationPriority =
+  ## What a writer reports it matched (`WorkspacePatchResult.matchedPriority`).
+  if declared.cssDeclaresImportant(): dpImportant else: dpNormal
+
+func demoPriorityRefusal(plan: SourceEditPlan; file, name,
+    declared: string): string =
+  ## Why the declaration whose text is ``declared`` is no longer the one the
+  ## edit was made against, priority-wise, or "". The editor shows a value
+  ## without its `!important`, and the value comparison sets it aside
+  ## (`css_patch.cssValueMatches`), so whether it carried one is recorded
+  ## when the edit is made (`SourceEditPlan.expectedPriority`): a priority
+  ## that appeared or disappeared since is a change someone else made after
+  ## the edit was staged, which the write refuses (editor spec "Saving").
+  ## Otherwise a Reset would delete the other author's priority with the
+  ## declaration, and a value write would keep it unasked.
+  if plan.expectedPriority == dpUnknown: return
+  let change = declared.cssPriorityChange(plan.expectedPriority == dpImportant)
+  if change.len > 0:
+    result = file & " declares " & name & ": " & declared & ", which " &
+      change & " since this edit was made."
+
 func setDemoOverride(plan: SourceEditPlan; content: string;
     schema: WorkspaceEditableSchemaEntry; selector: string): WorkspacePatchResult =
   ## A responsive override (`SourceEditPlan.breakpointCondition`): the class
@@ -354,12 +375,17 @@ func setDemoOverride(plan: SourceEditPlan; content: string;
     return refuse(wedSourceConflict, file & " declares " & plan.property &
       ": " & (if patched.oldValue.len > 0: patched.oldValue else: "nothing") &
       " there, not " & plan.expectedOldValue & ".")
+  if patched.oldValue.len > 0:
+    let priority = plan.demoPriorityRefusal(file, plan.property, patched.oldValue)
+    if priority.len > 0: return refuse(wedSourceConflict, priority)
   WorkspacePatchResult(ok: true, patch: WorkspaceFilePatch(
     file: file,
     beforeContent: content,
     afterContent: patched.content,
     affectedStory: schema.story,
-    fullReload: true))
+    fullReload: true),
+    matchedPriority: (if patched.oldValue.len > 0: patched.oldValue.demoPriority
+      else: dpUnknown))
 
 func demoRuleRefusal(rules: seq[DemoRule]; file, selector,
     property: string): string =
@@ -407,12 +433,17 @@ func setDemoDeclaration(plan: SourceEditPlan; content: string;
       "edit owns cannot be identified.")
   let value = plan.newValue.strip()
   var next: string
+  var matched = dpUnknown
   if found.len == 1:
     let declaration = found[0]
     if plan.expectedOldValue.len > 0 and
         not declaration.value.cssValueMatches(plan.expectedOldValue):
       return refuse(wedSourceConflict, file & " declares " & plan.property &
         ": " & declaration.value & ", not " & plan.expectedOldValue & ".")
+    let priority = plan.demoPriorityRefusal(file, plan.property,
+      declaration.value)
+    if priority.len > 0: return refuse(wedSourceConflict, priority)
+    matched = declaration.value.demoPriority
     # The value changes; the declaration keeps its `!important`, as the
     # preview keeps it, and gains none (`css_patch.cssValueEdit`).
     let edit = declaration.value.cssValueEdit(value)
@@ -449,7 +480,7 @@ func setDemoDeclaration(plan: SourceEditPlan; content: string;
     beforeContent: content,
     afterContent: next,
     affectedStory: schema.story,
-    fullReload: true))
+    fullReload: true), matchedPriority: matched)
 
 func removeDemoDeclaration(plan: SourceEditPlan; content: string;
     schema: WorkspaceEditableSchemaEntry): WorkspacePatchResult =
@@ -494,13 +525,21 @@ func removeDemoDeclaration(plan: SourceEditPlan; content: string;
       removing & " declarations, so the one this edit owns cannot be " &
       "identified.")
   let declaration = found[0]
-  # The value's layout (tabs, runs of spaces, comments between its parts) is
-  # not a difference (`css_patch.cssCollapsedValue`); its priority is.
+  # Compared exactly as a value write compares it (`css_patch.cssValueMatches`):
+  # the value's layout (tabs, runs of spaces, comments between its parts) is
+  # not a difference, and nor is an `!important` the editor showed without,
+  # as the inspector shows every value. Reset removes the declaration the
+  # editor showed, priority and all.
   if not token and plan.expectedOldValue.len > 0 and
-      declaration.value.cssCollapsedValue() !=
-        plan.expectedOldValue.cssCollapsedValue():
+      not declaration.value.cssValueMatches(plan.expectedOldValue):
     return refuse(wedSourceConflict, file & " declares " & plan.property &
       ": " & declaration.value & ", not " & plan.expectedOldValue & ".")
+  # Removing the declaration removes its priority too, so one that appeared
+  # since the Reset was made is another author's change it would delete.
+  if not token:
+    let priority = plan.demoPriorityRefusal(file, plan.property,
+      declaration.value)
+    if priority.len > 0: return refuse(wedSourceConflict, priority)
   # A class rule's declaration is removed only from that rule, and not from
   # a rule its selector shares with others.
   let selector = demoRuleSelector(schema)
@@ -531,7 +570,8 @@ func removeDemoDeclaration(plan: SourceEditPlan; content: string;
     beforeContent: content,
     afterContent: content[0 ..< first] & content[last .. ^1],
     affectedStory: schema.story,
-    fullReload: true))
+    fullReload: true),
+    matchedPriority: (if token: dpUnknown else: declaration.value.demoPriority))
 
 func demoDirectReference(text, name: string): bool =
   ## Whether ``text`` is a direct `var(--name)` reference to the custom
@@ -732,6 +772,8 @@ func setDemoToken(plan: SourceEditPlan; content: string;
       not declaration.value.demoTokenHolds(plan.expectedOldValue, name):
     return refuse(wedSourceConflict, file & " declares " & name & ": " &
       declaration.value & ", not " & plan.expectedOldValue & ".")
+  let priority = plan.demoPriorityRefusal(file, name, declaration.value)
+  if priority.len > 0: return refuse(wedSourceConflict, priority)
   # The value changes; the declaration keeps its `!important`, as a class
   # rule's does (`css_patch.cssValueEdit`).
   let edit = declaration.value.cssValueEdit(plan.newValue.strip())
@@ -747,7 +789,7 @@ func setDemoToken(plan: SourceEditPlan; content: string;
     beforeContent: content,
     afterContent: content[0 ..< first] & edit.text & content[last .. ^1],
     affectedStory: schema.story,
-    fullReload: true))
+    fullReload: true), matchedPriority: declaration.value.demoPriority)
 
 func demoRuleDeclarations*(content: string;
     schema: WorkspaceEditableSchemaEntry): WorkspaceRuleDeclarations =

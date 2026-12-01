@@ -4123,6 +4123,7 @@ proc redoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.}
 proc undoVectorEdit*(editor: EditorVM): bool {.discardable.}
 proc redoVectorEdit*(editor: EditorVM): bool {.discardable.}
 proc undoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.}
+proc foundationStepRefusal(editor: EditorVM; redo: bool): string
 proc redoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.}
 proc undoComponentVariantEdit*(editor: EditorVM): bool {.discardable.}
 proc redoComponentVariantEdit*(editor: EditorVM): bool {.discardable.}
@@ -4481,15 +4482,25 @@ proc failCommand(editor: EditorVM; kind: EditorCommandKind;
 proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardable.}
 proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnostic
 
+proc refuseHistoryCommand(editor: EditorVM; kind: EditorCommandKind;
+    message: string; file = ""; property = ""): EditorCommandState =
+  ## Report an undo/redo refused at the keystroke: the command fails with
+  ## ``message``, which the status bar shows (editor spec "Saving": a
+  ## refusal the editor can know at the act is made at the act, with the
+  ## reason in the status bar). Nothing else changes: the history, the
+  ## journal, the preview and the file stay exactly as they were.
+  editor.workspaceEditStage.val = wesFailed
+  editor.workspaceEditDiagnostics.val = @[workspaceDiagnostic(wedSourceConflict,
+    message, file = file, property = property)]
+  editor.failCommand(kind, message)
+
 proc refuseInspectorHistory(editor: EditorVM; kind: EditorCommandKind;
     refusal: PropertyEditDiagnostic): EditorCommandState =
   ## A refused undo/redo changes nothing but what it reports: the history,
   ## the journal, the preview and the file stay exactly as they were.
   editor.inspector.editDiagnostics.val = @[refusal]
-  editor.workspaceEditStage.val = wesFailed
-  editor.workspaceEditDiagnostics.val = @[workspaceDiagnostic(wedSourceConflict,
-    refusal.message, file = refusal.file, property = refusal.property)]
-  editor.failCommand(kind, refusal.message)
+  editor.refuseHistoryCommand(kind, refusal.message, refusal.file,
+    refusal.property)
 proc sendAgentPrompt*(editor: EditorVM): bool {.discardable.}
 
 proc setEditMode*(editor: EditorVM; mode: EditMode) =
@@ -4557,6 +4568,35 @@ proc discardCssPropertyEdits*(inspector: InspectorVM)
 
 proc settleHistoryCommand(editor: EditorVM; redo: bool;
     journalBefore: seq[SourceEditPlan]; modelBefore: ElementRef)
+
+proc delegatedHistoryRefusal(editor: EditorVM; target: EditorHistoryKind;
+    redo: bool): string =
+  ## Undo (or redo) the top entry of the vector, foundation or component
+  ## property history for the editor's Undo/Redo, and say why it was refused,
+  ## or "" when it moved. The reason is the step's own, asked of the
+  ## history before the step and the same every time the same refusal is
+  ## repeated (`foundationStepRefusal`; the step still shows it in its
+  ## panel); a step that refuses without saying why is still refused. The
+  ## command must not report success for a step that did not move (editor
+  ## spec "Saving": a refused undo or redo is refused at the keystroke, with
+  ## the reason in the status bar).
+  let refused = (if redo: "Redo" else: "Undo") & " refused. Nothing was changed."
+  let reason =
+    if target == ehkFoundation: editor.foundationStepRefusal(redo) else: ""
+  let moved =
+    case target
+    of ehkVector:
+      if redo: editor.redoVectorEdit() else: editor.undoVectorEdit()
+    of ehkFoundation:
+      if redo: editor.redoFoundationTokenEdit()
+      else: editor.undoFoundationTokenEdit()
+    of ehkVariant:
+      if redo: editor.redoComponentVariantEdit()
+      else: editor.undoComponentVariantEdit()
+    of ehkInspector, ehkNone: true
+  if moved: ""
+  elif reason.len > 0: reason
+  else: refused
 
 proc runEditorCommand*(editor: EditorVM;
     kind: EditorCommandKind): EditorCommandState {.discardable.} =
@@ -4724,20 +4764,23 @@ proc runEditorCommand*(editor: EditorVM;
       of ehkInspector:
         let journalBefore = editor.inspector.pendingSourceEdits.val
         let modelBefore = editor.inspector.selectedElement.val
+        let saidBefore = editor.inspector.editDiagnostics.val
         let moved =
           if redo: editor.inspector.redoCssPropertyEdit()
           else: editor.inspector.undoCssPropertyEdit()
         if moved:
           editor.settleHistoryCommand(redo, journalBefore, modelBefore)
-      of ehkVector:
-        if redo: discard editor.redoVectorEdit()
-        else: discard editor.undoVectorEdit()
-      of ehkFoundation:
-        if redo: discard editor.redoFoundationTokenEdit()
-        else: discard editor.undoFoundationTokenEdit()
-      of ehkVariant:
-        if redo: discard editor.redoComponentVariantEdit()
-        else: discard editor.undoComponentVariantEdit()
+        else:
+          # Refused by the step itself (`refuseHistoryStep`), which says why
+          # in the inspector's diagnostics: not a success either.
+          let said = editor.inspector.editDiagnostics.val
+          return editor.refuseHistoryCommand(kind,
+            if said.len > 0 and said != saidBefore: said[0].message
+            else: (if redo: "Redo" else: "Undo") & " refused. Nothing was changed.")
+      of ehkVector, ehkFoundation, ehkVariant:
+        let refusal = editor.delegatedHistoryRefusal(target, redo)
+        if refusal.len > 0:
+          return editor.refuseHistoryCommand(kind, refusal)
       of ehkNone:
         discard
   of eckToggleSidebar:
@@ -6045,6 +6088,8 @@ proc sourcePlanAdmissionRefusal(editor: EditorVM;
   ""
 
 proc removalWriteRefusal(editor: EditorVM; plan: SourceEditPlan): string
+proc withRecordedPriority(editor: EditorVM;
+    plan: SourceEditPlan): SourceEditPlan
 proc withRuleOrderedSides(editor: EditorVM;
     transaction: var CSSPropertyEditTransaction): string
 proc settleRuleSides(adapter: WorkspaceEditAdapter;
@@ -6256,6 +6301,11 @@ proc editInspectorProperty*(editor: EditorVM;
           message: refusal & " Nothing was changed.", file: plan.file, line: plan.line,
           property: plan.property)])
     else:
+      # Whether the declaration it expects carries an `!important` now, for
+      # the write to tell a priority that appears or disappears later.
+      prepared.transaction.sourceEdit =
+        editor.withRecordedPriority(prepared.transaction.sourceEdit)
+      prepared.outcome.sourceEdit = prepared.transaction.sourceEdit
       let overridden = editor.withRuleOrderedSides(prepared.transaction)
       if overridden.len > 0:
         prepared.outcome = PropertyEditResult(status: pesRejected,
@@ -7242,11 +7292,16 @@ proc detectSourceJournalConflicts*(inspector: InspectorVM;
   var conflicts: seq[CSSSourceConflict] = @[]
   for plan in inspector.pendingSourceEdits.val:
     for actual in actualValues:
-      # The value's layout in the source (line breaks, indentation, comments
-      # between its parts) is not a change to it (`cssCollapsedValue`).
+      # Compared as the writers compare it (`cssValueMatches`): the value's
+      # layout in the source (line breaks, indentation, comments between its
+      # parts) is not a change to it, and nor is an `!important` the editor
+      # shows the value without -- unless it appeared or disappeared since the
+      # edit was made (`SourceEditPlan.expectedPriority`), which is.
       if actual.actualConflictMatchesPlan(plan) and
-          actual.actualValue.cssCollapsedValue() !=
-            plan.expectedOldValue.cssCollapsedValue():
+          (not actual.actualValue.cssValueMatches(plan.expectedOldValue) or
+            (plan.expectedPriority != dpUnknown and
+              actual.actualValue.cssPriorityChange(
+                plan.expectedPriority == dpImportant).len > 0)):
         conflicts.add CSSSourceConflict(
           file: plan.file,
           property: plan.property,
@@ -7889,6 +7944,7 @@ proc stageDirectCanvasPlan(editor: EditorVM; operation: DirectCanvasOperation;
   var plan = plan
   editor.inspector.stampHistoryEntry(plan)
   editor.inspector.inheritUnwrittenExpectation(plan)
+  plan = editor.withRecordedPriority(plan)
   editor.inspector.selectedElement.val = afterElement
   editor.inspector.journalSourceEdit(plan)
   editor.inspector.undoStack.update proc(prev: seq[CSSPropertyEditTransaction]): seq[
@@ -9317,6 +9373,7 @@ proc commitResponsiveOverride*(editor: EditorVM; property, value,
   var plan = planned.plan
   editor.inspector.stampHistoryEntry(plan)
   editor.inspector.inheritUnwrittenExpectation(plan)
+  plan = editor.withRecordedPriority(plan)
   let beforeElement = editor.inspector.selectedElement.val
   var afterElement = beforeElement
   if editor.activeBreakpoint.val.condition == plan.breakpointCondition and
@@ -9437,6 +9494,7 @@ proc editSharedDesignProperty*(editor: EditorVM; property, newValue: string;
   var plan = result.sourceEdit
   editor.inspector.stampHistoryEntry(plan)
   editor.inspector.inheritUnwrittenExpectation(plan)
+  plan = editor.withRecordedPriority(plan)
   let beforeElement = editor.inspector.selectedElement.val
   var afterElement = beforeElement
   for i, prop in afterElement.properties:
@@ -10540,22 +10598,28 @@ proc dependentTokenEdit(editor: EditorVM; mine: SourceEditPlan): DependentTokenE
   ## of such an edit. A row edit at the token's scope expects the value
   ## ``mine`` gives the token, and once written it is the value on disk; an
   ## undo of ``mine`` would either leave the pending one expecting a value
-  ## nothing writes, or put back lines its write replaced. A pending plan
-  ## whose entry is on a redo stack is that entry being taken back, which
-  ## is what makes the undo of ``mine`` possible, so it does not count.
+  ## nothing writes, or put back lines its write replaced.
+  ##
+  ## A pending plan counts only while its edit is in effect: its entry is on
+  ## an undo stack. A plan whose entry is on a redo stack is that entry
+  ## being taken back, which is what makes the undo of ``mine`` possible.
+  ## So is a plan whose entry is on no stack at all: the restoration of an
+  ## edit that was undone and whose redo entry a later edit then cut off.
+  ## That edit is gone from the timeline, and the restoration puts back the
+  ## value ``mine`` gives the token, which the undo of ``mine`` then expects.
   result = dteNone
   if mine.historyId <= 0 or mine.schemaKey.len == 0: return
-  var undone: seq[int] = @[]
-  template collectUndone(stack: untyped) =
+  var inEffect: seq[int] = @[]
+  template collectInEffect(stack: untyped) =
     for e in stack.val:
-      if e.sourceEdit.historyId > 0: undone.add e.sourceEdit.historyId
-  collectUndone(editor.inspector.redoStack)
-  collectUndone(editor.vectorEditor.redoStack)
-  collectUndone(editor.foundations.redoStack)
-  collectUndone(editor.variants.redoStack)
+      if e.sourceEdit.historyId > 0: inEffect.add e.sourceEdit.historyId
+  collectInEffect(editor.inspector.undoStack)
+  collectInEffect(editor.vectorEditor.undoStack)
+  collectInEffect(editor.foundations.undoStack)
+  collectInEffect(editor.variants.undoStack)
   for plan in editor.inspector.pendingSourceEdits.val:
     if plan.schemaKey == mine.schemaKey and plan.historyId > mine.historyId and
-        plan.historyId notin undone:
+        plan.historyId in inEffect:
       return dtePending
   template scanApplied(stack: untyped) =
     for e in stack.val:
@@ -10566,6 +10630,32 @@ proc dependentTokenEdit(editor: EditorVM; mine: SourceEditPlan): DependentTokenE
   scanApplied(editor.vectorEditor.undoStack)
   scanApplied(editor.foundations.undoStack)
   scanApplied(editor.variants.undoStack)
+
+proc foundationStepRefusal(editor: EditorVM; redo: bool): string =
+  ## Why undoing (or redoing) the top Foundations entry is refused at the
+  ## act, or "" -- asked without moving anything, by the step itself and by
+  ## the editor's Undo/Redo, which reports this reason
+  ## (`delegatedHistoryRefusal`). See `undoFoundationTokenEdit` and
+  ## `redoFoundationTokenEdit` for the two rules.
+  if not redo:
+    let stack = editor.foundations.undoStack.val
+    if stack.len == 0: return
+    let entry = stack[^1]
+    let dependent = editor.dependentTokenEdit(entry.sourceEdit)
+    if dependent != dteNone:
+      return "Undo refused: a later" &
+        (if dependent == dtePending: ", unwritten" else: ", written") &
+        " edit of the " & entry.key & " token depends on this one. Undo " &
+        "that edit first. Nothing was changed."
+  else:
+    let stack = editor.foundations.redoStack.val
+    if stack.len == 0: return
+    let entry = stack[^1]
+    # Cut off exactly as `liveRedo` reads it: older than the newest undo entry.
+    if @[entry].liveRedo(editor.newestUndoId()).len == 0:
+      return "Redo refused: a later edit was made after this edit of the " &
+        entry.key & " token was undone, so it can no longer be redone. " &
+        "Nothing was changed."
 
 proc undoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
   ## Undo the latest foundation token edit. The editor's own Undo runs it
@@ -10589,15 +10679,10 @@ proc undoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
   if stack.len == 0:
     return false
   let entry = stack[^1]
-  let mine = entry.sourceEdit
-  let dependent = editor.dependentTokenEdit(mine)
-  if dependent != dteNone:
+  let refusal = editor.foundationStepRefusal(redo = false)
+  if refusal.len > 0:
     editor.foundations.diagnostics.val = @[FoundationEditDiagnostic(
-      kind: fedMissingTokenSchema,
-      message: "Undo refused: a later" &
-        (if dependent == dtePending: ", unwritten" else: ", written") &
-        " edit of the " & entry.key & " token depends on this one. Undo " &
-        "that edit first. Nothing was changed.", key: entry.key)]
+      kind: fedMissingTokenSchema, message: refusal, key: entry.key)]
     return false
   var updated = editor.foundations.tokens.val
   for i, token in updated:
@@ -10632,13 +10717,10 @@ proc redoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
   if stack.len == 0:
     return false
   let entry = stack[^1]
-  # Cut off exactly as `liveRedo` reads it: older than the newest undo entry.
-  if @[entry].liveRedo(editor.newestUndoId()).len == 0:
+  let refusal = editor.foundationStepRefusal(redo = true)
+  if refusal.len > 0:
     editor.foundations.diagnostics.val = @[FoundationEditDiagnostic(
-      kind: fedMissingTokenSchema,
-      message: "Redo refused: a later edit was made after this edit of the " &
-        entry.key & " token was undone, so it can no longer be redone. " &
-        "Nothing was changed.", key: entry.key)]
+      kind: fedMissingTokenSchema, message: refusal, key: entry.key)]
     return false
   var updated = editor.foundations.tokens.val
   for i, token in updated:
@@ -10704,6 +10786,7 @@ proc editFoundationToken*(editor: EditorVM; key, newValue: string): FoundationEd
       diagnostics: @[diagnostic])
   editor.inspector.stampHistoryEntry(plan)
   editor.inspector.inheritUnwrittenExpectation(plan)
+  plan = editor.withRecordedPriority(plan)
   var updatedTokens = editor.foundations.tokens.val
   updatedTokens[tokenIndex].value = newValue.strip()
   if newValue.strip().isTokenAliasValue:
@@ -11903,6 +11986,7 @@ type DraftedWorkspacePlan = object
   ok: bool
   patch: WorkspaceFilePatch
   diagnostics: seq[WorkspaceEditDiagnostic]
+  matchedPriority: DeclarationPriority
 
 proc stampedForWrite(editor: EditorVM; plan: SourceEditPlan): SourceEditPlan =
   ## ``plan`` as the write sends it: stamped with the width the preview is
@@ -12040,6 +12124,7 @@ proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
 
   drafts[draftPos].currentContent = patch.afterContent
   result.patch = patch
+  result.matchedPriority = patchResult.matchedPriority
   result.ok = true
 
 proc nextHistoryStep(editor: EditorVM; redo: bool): InspectorHistoryStep =
@@ -12157,6 +12242,38 @@ proc journalAfterHistoryCommand(editor: EditorVM; redo: bool;
     pending.historyJournal(editor.variants.undoStack.val,
       editor.variants.redoStack.val, step, redo,
       replaceExisting = true, restagesBelow = true)
+
+proc withRecordedPriority(editor: EditorVM;
+    plan: SourceEditPlan): SourceEditPlan =
+  ## ``plan`` with `expectedPriority` recorded: whether the declaration it
+  ## expects carries an `!important` now, at the act, as its writer reports
+  ## it (`WorkspacePatchResult.matchedPriority`). The inspector shows a value
+  ## without its priority, so the expected value cannot say; the write then
+  ## refuses a declaration whose priority appeared or disappeared since --
+  ## a change someone else made after the edit was staged (editor spec
+  ## "Saving"). Read exactly as `removalWriteRefusal` reads: the journal this
+  ## commit leaves, drafted in memory in order with the write's own per-plan
+  ## step (`draftWorkspacePlan`). Nothing is written, nothing is refused
+  ## here, and a writer that does not say -- or a draft that fails, which the
+  ## write will report -- leaves it unknown, checking nothing.
+  result = plan
+  if plan.expectedOldValue.len == 0 or editor.hasAsyncSourceProject:
+    return
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or adapter.patchFile.isNil or adapter.readFile.isNil:
+    return
+  let mine = editor.inspector.asNextHistoryEntry(plan)
+  let journal = editor.inspector.pendingSourceEdits.val.journaledPlans(mine,
+    replaceExisting = true).plans
+  var drafts: seq[WorkspaceFileDraft] = @[]
+  for pending in journal:
+    let drafted = adapter.draftWorkspacePlan(drafts,
+      editor.stampedForWrite(pending))
+    if not drafted.ok:
+      return
+    if pending.historyId == mine.historyId:
+      result.expectedPriority = drafted.matchedPriority
+      return
 
 proc removalWriteRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   ## Why the write a removal joins could not remove its declaration, or "".

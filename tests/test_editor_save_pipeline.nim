@@ -2891,6 +2891,123 @@ suite "A foundation token edit writes only the token's own declaration":
         check vm.inspector.pendingSourceEdits.val.len == 0
         dispose()
 
+  # isonim-pm issue 2026-12-01-the-editor-undo-reports-success-when-the-
+  # foundations-undo-it-delegates-to-refuses; editor spec "Saving": an undo
+  # or redo whose write would be refused is refused at the keystroke, with
+  # the reason in the status bar, and nothing moves; one that is not refused
+  # moves.
+  proc foundationsSaid(vm: EditorVM): string =
+    for d in vm.foundations.diagnostics.val: result.add d.message
+
+  proc play(vm: EditorVM; ops: string) =
+    ## F: a Foundations edit of the token (20px, 22px, ...); R: the row's
+    ## edit at the token's scope (24px, 26px, ...); S: a save; U: the
+    ## editor's Undo. Each step must be accepted.
+    var fv = 20
+    var rv = 24
+    for op in ops:
+      case op
+      of 'F':
+        check vm.editFoundationToken("space.card", $fv & "px").status ==
+          pesAccepted
+        inc fv, 2
+      of 'R':
+        check vm.commitInspectorValue("padding", $rv & "px",
+          sskComponentToken).ok
+        inc rv, 2
+      of 'S': vm.save()
+      of 'U': check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      else: doAssert false, "unknown step " & op
+
+  test "the editor's Undo takes back a Foundations edit past an undone edit whose redo a later edit cut off":
+    # The first Undo's restoration of the second edit is still pending when
+    # a later edit ends that edit's redo. The restoration is that edit being
+    # taken back, not a later edit in effect: it puts back the value the
+    # first edit gave the token, which the first edit's undo then expects.
+    # The Undo used to report success, change nothing and say "a later,
+    # unwritten edit ... depends on this one", naming no edit there was.
+    for (prefix, value) in [("FFSUFU", "20px"), ("FFSURU", "20px"),
+        ("FRSUFU", "20px")]:
+      checkpoint prefix
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        let source = DemoFoundationInitialSource.replace(
+          ".destination-card { padding: 18px; }", varRule)
+        let vm = foundation.capturedVarVm(source)
+        vm.play(prefix)
+        check vm.token == value
+        check vm.nextHistoryKind(redo = false) == ehkFoundation
+        let undone = vm.runEditorCommand(eckUndo)
+        check undone.status == ecsSucceeded
+        check undone.diagnostic == ""
+        check vm.token == "16px"
+        check vm.foundations.undoStack.val.len == 0
+        check vm.foundationsSaid == ""
+        check vm.saveIndicator.state == sisDirty
+        vm.save()
+        check foundation[] == source
+        # Redo walks forward again, the Foundations edit first.
+        let redone = vm.runEditorCommand(eckRedo)
+        check redone.status == ecsSucceeded
+        check vm.token == "20px"
+        check vm.foundationsSaid == ""
+        vm.save()
+        check foundation[] == source.replace("--wl-space-card: 16px;",
+          "--wl-space-card: 20px;")
+        dispose()
+
+  test "an editor Undo the Foundations history refuses is refused at the keystroke, with its reason":
+    # The one timeline reaches a refusing Foundations undo only when a later
+    # edit in effect sits below an entry with no timeline id (ties keep the
+    # old order, `nextHistoryKind`): a later edit is otherwise newer and
+    # undone first. So the state is set up here: the row's pending edit at
+    # the token's scope depends on the Foundations edit, and an inspector
+    # entry without an id sits above it. What is under test is that the
+    # editor's Undo reports the Foundations history's verdict instead of
+    # discarding it.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      let source = DemoFoundationInitialSource.replace(
+        ".destination-card { padding: 18px; }", varRule)
+      let vm = foundation.capturedVarVm(source)
+      vm.play("FR")
+      var entries = vm.inspector.undoStack.val
+      require entries.len == 1
+      var unnumbered = entries[^1]
+      unnumbered.sourceEdit = SourceEditPlan()
+      entries.add unnumbered
+      vm.inspector.undoStack.val = entries
+      check vm.nextHistoryKind(redo = false) == ehkFoundation
+      let tokenBefore = vm.token
+      let journalBefore = vm.inspector.pendingSourceEdits.val
+      let refused = vm.runEditorCommand(eckUndo)
+      const reason = "Undo refused: a later, unwritten edit of the " &
+        "space.card token depends on this one. Undo that edit first. " &
+        "Nothing was changed."
+      check refused.status == ecsFailed
+      check refused.diagnostic == reason
+      # In the status bar.
+      let indicator = vm.saveIndicator
+      check indicator.state == sisFailed
+      check indicator.detail == reason
+      # Nothing moved.
+      check vm.token == tokenBefore
+      check vm.foundations.undoStack.val.len == 1
+      check vm.foundations.redoStack.val.len == 0
+      check vm.inspector.pendingSourceEdits.val == journalBefore
+      check foundation[] == source
+      # Pressed again: refused again, with the same reason -- not a success,
+      # and not a generic text because the reason did not change.
+      let again = vm.runEditorCommand(eckUndo)
+      check again.status == ecsFailed
+      check again.diagnostic == reason
+      check vm.saveIndicator.state == sisFailed
+      check vm.saveIndicator.detail == reason
+      check vm.token == tokenBefore
+      check vm.foundations.undoStack.val.len == 1
+      check vm.inspector.pendingSourceEdits.val == journalBefore
+      dispose()
+
   # isonim-pm issue 2026-11-23-a-multi-line-token-value-is-refused-at-save-
   # as-source-changed: a value's layout in the source is not a source
   # change (editor spec "Planned interaction parity and popup containment":
