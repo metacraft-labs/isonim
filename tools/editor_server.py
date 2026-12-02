@@ -11,6 +11,7 @@ import json
 import functools
 import http.client
 import http.server
+import ipaddress
 import os
 from pathlib import Path
 import shutil
@@ -302,6 +303,41 @@ def await_daemon(process, lines, timeout):
                     raise RuntimeError("Editor daemon readiness check failed")
             return endpoint
     raise TimeoutError("Editor daemon did not become ready; see startup output")
+
+
+# The front proxy listens on the loopback interface unless the caller asks for
+# another one. The page it serves carries the browser bootstrap secret, which
+# lets whoever reads it register an editor instance and obtain control
+# credentials for the workspace, so the secret must only reach clients on this
+# host.
+DEFAULT_BIND = "127.0.0.1"
+
+
+def is_loopback_bind(bind: str) -> bool:
+    """Whether listening on ``bind`` admits only clients on this host.
+
+    Loopback is ``localhost`` (any case), any 127.0.0.0/8 address and ``::1``.
+    Every other value is treated as reachable from the network: the empty
+    string and the wildcard addresses listen on every interface, and a host
+    name other than ``localhost`` may resolve to anything, so it is never
+    assumed to be loopback.
+    """
+    if bind.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(bind).is_loopback
+    except ValueError:
+        return False
+
+
+def served_bootstrap(bind: str, browser_bootstrap: str) -> str:
+    """The bootstrap secret a front proxy listening on ``bind`` may serve.
+
+    A non-loopback listener still serves the editor, but without the secret:
+    remote clients get the page and the agent API, never the credential that
+    registers a browser instance.
+    """
+    return browser_bootstrap if is_loopback_bind(bind) else ""
 
 
 def inject_origin_meta(html, browser_bootstrap=""):
@@ -618,7 +654,7 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
         self.send_error(404)
 
 
-def serve(directory: Path, project_root: Path, port: int, bind: str = "0.0.0.0",
+def serve(directory: Path, project_root: Path, port: int, bind: str = DEFAULT_BIND,
           daemon_url: str = "", command: list[str] | None = None,
           config: Path | None = None, daemon_binary: Path | None = None,
           startup_timeout: float = 1800, frontend_command: list[str] | None = None) -> None:
@@ -672,6 +708,10 @@ def serve_frontend(directory, project_root, port, bind, daemon_url, command, dae
             probe.bind(('127.0.0.1', 0))
             frontend_port = probe.getsockname()[1]
         env = {**os.environ, 'PORT': str(frontend_port), 'ISONIM_EDITOR_BIND': '127.0.0.1'}
+        # The frontend listens on loopback, but this proxy forwards its pages
+        # to whoever reaches `bind`; it gets the secret only when they are local.
+        if not is_loopback_bind(bind):
+            env.pop("ISONIM_EDITOR_BROWSER_BOOTSTRAP", None)
         with owned_process(frontend_command, cwd=project_root, env=env) as frontend:
             frontend_url = f'http://127.0.0.1:{frontend_port}'
             deadline = time.monotonic() + 30
@@ -690,6 +730,10 @@ def serve_frontend(directory, project_root, port, bind, daemon_url, command, dae
         env = {**os.environ, "ISONIM_DAEMON_HOST": endpoint.hostname,
                 "ISONIM_DAEMON_PORT": str(endpoint.port), "PORT": str(port),
                 "ISONIM_EDITOR_BIND": bind, "EDITOR_STATIC_ROOT": str(directory)}
+        # A custom frontend listening beyond loopback must not be handed the
+        # bootstrap secret it could serve to the network.
+        if not is_loopback_bind(bind):
+            env.pop("ISONIM_EDITOR_BROWSER_BOOTSTRAP", None)
         with owned_process(command, cwd=project_root, env=env) as frontend:
             while frontend.poll() is None:
                 if daemon and daemon.poll() is not None:
@@ -701,11 +745,32 @@ def serve_frontend(directory, project_root, port, bind, daemon_url, command, dae
     return serve_proxy(directory, port, bind, daemon_url, daemon, browser_bootstrap=browser_bootstrap, source_root=project_root, source_binary=source_binary)
 
 
+class EditorHTTPServer6(EditorHTTPServer):
+    """The front proxy on an IPv6 address, such as the ``::1`` loopback."""
+    address_family = socket.AF_INET6
+
+
+def instance_handler(bind, daemon_url, frontend_url='', browser_bootstrap='', source_root=None, source_binary=None):
+    """The request handler class for one front proxy listening on ``bind``.
+
+    The bootstrap secret is decided here, from the listen address, so every
+    page path (static index and proxied frontend) obeys the same rule.
+    """
+    if browser_bootstrap and not is_loopback_bind(bind):
+        print(f"editor_server: listen address {bind!r} is not loopback; the browser bootstrap secret is not served, "
+              "so remote pages cannot register an editor instance", file=sys.stderr, flush=True)
+    return type("InstanceHandler", (EditorHandler,), {"daemon_url": daemon_url, "frontend_url": frontend_url,
+        "browser_bootstrap": served_bootstrap(bind, browser_bootstrap), "source_root": source_root,
+        "source_binary": source_binary or REPO / "build/bin/isonim-review", "source_lock": threading.Lock(), "source_results": {}})
+
+
 def serve_proxy(directory, port, bind, daemon_url, daemon=None, frontend_url='', frontend=None, browser_bootstrap='', source_root=None, source_binary=None):
-    handler = type("InstanceHandler", (EditorHandler,), {"daemon_url": daemon_url, "frontend_url": frontend_url, "browser_bootstrap": browser_bootstrap, "source_root": source_root, "source_binary": source_binary or REPO / "build/bin/isonim-review", "source_lock": threading.Lock(), "source_results": {}})
-    with EditorHTTPServer(
+    handler = instance_handler(bind, daemon_url, frontend_url, browser_bootstrap, source_root, source_binary)
+    server_class = EditorHTTPServer6 if ":" in bind else EditorHTTPServer
+    with server_class(
             (bind, port), functools.partial(handler, directory=str(directory))) as server:
-        print(f"Editor listening on http://{bind}:{server.server_port}/", flush=True)
+        host = f"[{bind}]" if ":" in bind else bind
+        print(f"Editor listening on http://{host}:{server.server_port}/", flush=True)
         server.timeout = 0.2
         while True:
             if daemon and daemon.poll() is not None:
@@ -715,12 +780,15 @@ def serve_proxy(directory, port, bind, daemon_url, daemon=None, frontend_url='',
             server.handle_request()
 
 
-if __name__ == "__main__":
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", required=True, type=Path)
     parser.add_argument("--project-root", required=True, type=Path)
     parser.add_argument("--port", required=True, type=int)
-    parser.add_argument("--bind", default="0.0.0.0")
+    parser.add_argument("--bind", default=DEFAULT_BIND,
+                        help="Listen address (default: %(default)s, loopback only). Another address "
+                             "serves the editor without the browser bootstrap secret, so pages loaded "
+                             "from other hosts cannot register an editor instance.")
     parser.add_argument("--daemon-url", default="")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--daemon-binary", type=Path, help="Use an already built editor daemon")
@@ -729,6 +797,11 @@ if __name__ == "__main__":
     commands.add_argument("--command", nargs=argparse.REMAINDER)
     commands.add_argument("--frontend-command", nargs=argparse.REMAINDER,
                           help="Keep an existing frontend behind the common proxy")
+    return parser
+
+
+if __name__ == "__main__":
+    parser = build_parser()
     args = parser.parse_args()
     try:
         serve(args.directory, args.project_root, args.port, args.bind, args.daemon_url,

@@ -1330,6 +1330,11 @@ package isonim:
       extraInputs = @["tests/test_editor_server.py", "tools/editor_server.py", "tools/editor_shutdown.json", drReviewBin,
         "examples/source_project", "tools/build_source_catalog.py", "tests/helpers/editor_control_peer.py", "src"]))
     testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_editor_server_binds_loopback_by_default.py",
+      actionId = "isonim.chat_execute.editor_server_loopback",
+      extraInputs = @["tests/test_editor_server_binds_loopback_by_default.py", "tools/editor_server.py",
+        "tools/editor_shutdown.json"]))
+    testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_agent_session_launcher.py",
       actionId = "isonim.chat_execute.launcher",
       extraInputs = @["tests/test_agent_session_launcher.py", "tools/agent_session_launcher.py"]))

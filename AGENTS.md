@@ -56,7 +56,7 @@ just test-tailwind-loader-nix # explicit pinned Nix sandbox packaging gate
 just test-ssr          # server rendering and round-trip tests
 just test-editor       # headless editor/ViewModel/release-gate tests
 just editor-build      # build the packaged IsoNim Editor
-just editor-serve      # build and serve the editor at localhost:8090
+just editor-serve      # build and serve the editor at 127.0.0.1:8090 (loopback)
 just test-browser-editor-example
 just test-browser-editor-consumer
 just test-browser-editor

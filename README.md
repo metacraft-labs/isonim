@@ -461,8 +461,16 @@ For an already running REST service, set `ISONIM_HARBOR_URL`; optional
 software (default `claude`). These settings stay in the daemon process.
 
 `tools/editor_server.py` accepts `--bind`, `--port`, `--directory`, and
-`--project-root`. It retains `~/.isonim/config.toml` and accepts an explicit
-`--config`; it overrides only the daemon's loopback listener and project root.
+`--project-root`. It listens on `127.0.0.1` unless `--bind` names another
+address. The page it serves carries a bootstrap secret that lets the page
+register an editor instance and receive control credentials for the
+workspace, so the secret is served only when the listen address is loopback
+(`localhost`, `127.0.0.0/8` or `::1`). On any other address, such as
+`--bind 0.0.0.0` for access from another machine or a container, the editor is
+served without it, and pages loaded that way cannot register an instance.
+
+It retains `~/.isonim/config.toml` and accepts an explicit `--config`; it
+overrides only the daemon's loopback listener and project root.
 `--daemon-url http://host:port` uses an independently managed editor daemon.
 `--daemon-binary` uses an already built daemon instead of rebuilding it.
 SIGINT and SIGTERM shut down the launcher and its owned services. A custom
