@@ -164,6 +164,19 @@ function propertyRowInput(page, row: string) {
   return page.locator(`[data-property-row="${row}"] input[data-property-row-input]`);
 }
 
+// The Topbar story's canvas gestures are written as per-story override
+// markers in components.nim, never into the shared `.bo-topbar` rule in
+// tokens.nim.
+// Reading the written file back is what shows a gesture was accepted: the
+// frame keeps a dragged value on screen until the editor answers.
+function topbarStoryOverride(marker: string, property: string): string | null {
+  const escaped = marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const found = [...readFileSync(devBridgeSourceFile, "utf8").matchAll(
+    new RegExp(`^# isonim-editor ${escaped} ${property}=([^\\n]+)$`, "gm"),
+  )];
+  return found.length === 1 ? found[0][1].trim() : null;
+}
+
 // --- Dev-workspace isolation ------------------------------------------------
 //
 // Every case shares one write bridge over four generated source copies in
@@ -2196,7 +2209,9 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       const widthMenu = page.getByRole("menu", { name: "Actions for Width" });
       await expect(widthMenu).toBeVisible();
       await widthMenu.getByRole("menuitem", { name: "Paste property" }).click();
-      await expect(widthRow).toContainText("Cannot paste #F8FAFC into Width.");
+      await expect(widthRow).toContainText(
+        "`border-width` takes a width (a length, thin, medium or thick), not a colour.",
+      );
       expect(await history()).toBe(startHistory + 2);
 
       await undoInspectorHistoryTo(page, startHistory);
@@ -2748,6 +2763,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       const beforeWidth = await topbar.evaluate((node) =>
         Math.round(node.getBoundingClientRect().width),
       );
+      const tokensBeforeResize = readFileSync(devBridgeTokenFile, "utf8");
       const resizeHandle = editFrame.getByLabel("Resize selected element");
       const box = await resizeHandle.boundingBox();
       if (!box) throw new Error("resize handle is not visible");
@@ -2762,6 +2778,13 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
           ),
         )
         .toBeGreaterThan(beforeWidth);
+      // Accepted and written: the Topbar story's width override holds the
+      // dragged width, and the shared rule is untouched.
+      await expectNoPendingSourceEdits(page);
+      await expect
+        .poll(() => parseFloat(topbarStoryOverride("dom.component-topbar.width", "width") ?? "0"))
+        .toBeGreaterThan(beforeWidth);
+      expect(readFileSync(devBridgeTokenFile, "utf8")).toBe(tokensBeforeResize);
 
       // The responsive overrides are in the Layout section's auto layout,
       // grid and constraint controls. An override is written for one mode
@@ -2864,6 +2887,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       const history = () => page.evaluate(() =>
         (window as any).__isonimEditorVm.inspector.undoStack.value.length);
       const startHistory = await history();
+      const tokensBefore = readFileSync(devBridgeTokenFile, "utf8");
 
       const beforeWidth = await topbar.evaluate((node) =>
         Math.round(node.getBoundingClientRect().width),
@@ -2888,6 +2912,10 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
           ),
         )
         .toBeGreaterThan(beforeWidth);
+      await expectNoPendingSourceEdits(page);
+      await expect
+        .poll(() => parseFloat(topbarStoryOverride("dom.component-topbar.width", "width") ?? "0"))
+        .toBeGreaterThan(beforeWidth);
 
       const spacingHandle = editFrame.getByLabel("Adjust selected spacing");
       const spacingBox = await spacingHandle.boundingBox();
@@ -2905,6 +2933,17 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       await expect
         .poll(() => topbar.evaluate((node) => getComputedStyle(node).gap))
         .not.toBe("normal");
+      await expectNoPendingSourceEdits(page);
+      const shownGap = await topbar.evaluate((node) => getComputedStyle(node).gap);
+      await expect
+        .poll(() => topbarStoryOverride("dom.component-topbar.gap", "gap"))
+        .toBe(shownGap);
+      // The accepted write reloads the preview from the source; the title is
+      // selected in the reloaded document, which carries the gap override.
+      await expect
+        .poll(() => editFrame.locator("#metacraft-editor-topbar-overrides")
+          .evaluate((node) => node.textContent))
+        .toContain(`gap:${shownGap}`);
 
       await title.click({ force: true });
       await expect(title).toHaveAttribute("data-isonim-selected", "true");
@@ -2917,16 +2956,34 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       await expect
         .poll(() => title.evaluate((node) => getComputedStyle(node).order))
         .not.toBe("0");
-
+      await expectNoPendingSourceEdits(page);
+      const shownOrder = await title.evaluate((node) => getComputedStyle(node).order);
+      await expect
+        .poll(() => topbarStoryOverride("dom.component-topbar.title.order", "order"))
+        .toBe(shownOrder);
       await title.dblclick({ force: true });
       await page.keyboard.type("Operations Center");
       await page.keyboard.press("Enter");
       await expect(title).toContainText("Operations Center");
       await expect.poll(history).toBeGreaterThan(startHistory);
       await expectNoPendingSourceEdits(page);
+      // The edited title is the Topbar story's text override, written as the
+      // title shows it; the component's own title is not changed.
+      const shownTitle = (await title.textContent())?.trim() ?? "";
+      expect(shownTitle).toContain("Operations Center");
+      await expect
+        .poll(() => topbarStoryOverride("dom.component-topbar.title.text", "text"))
+        .toBe(shownTitle);
+      // None of the four gestures touched the shared `.bo-topbar` rule.
+      expect(readFileSync(devBridgeTokenFile, "utf8")).toBe(tokensBefore);
 
       await undoInspectorHistoryTo(page, startHistory);
       await expectNoPendingSourceEdits(page);
+      // Undo takes every written override back out of the source.
+      await expect.poll(() => dirtyDevWorkspaceFiles(workspaceBefore)).toEqual([]);
+      await expect
+        .poll(() => topbarStoryOverride("dom.component-topbar.title.text", "text"))
+        .toBeNull();
     } finally {
       await restoreDevWorkspace(page, workspaceBefore);
     }
