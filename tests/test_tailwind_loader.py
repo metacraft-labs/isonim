@@ -155,7 +155,10 @@ class TailwindLoaderBase(unittest.TestCase):
 
     def compile(self, target, *, has=False, color="", override=None, error=None,
                 consumer=False, compiler=None, environment=None, extra_args=(),
-                source_text=None, expected_output=None):
+                source_text=None, expected_output=None, check=False):
+        # check=True runs `nim check` for the target's backend instead of
+        # building it: the probe's static assertions still run, nothing is
+        # generated or executed. A string spells the command as given.
         type(self).counter += 1
         name = f"probe_{self.counter}"
         source = self.artifacts / (name + (".nims" if target == "e" else ".nim"))
@@ -163,13 +166,17 @@ class TailwindLoaderBase(unittest.TestCase):
         output = self.artifacts / (name + (".js" if target == "js" else ".exe" if os.name == "nt" else ""))
         # Parent/user configuration must not route imports back to this checkout.
         # System configuration still supplies the real wrapped compiler/toolchain.
-        args = [str(compiler or self.nim), target, "--hints:off", "--skipParentCfg:on",
+        command = target
+        if check:
+            command = check if isinstance(check, str) else "check"
+            extra_args = (["--backend:js"] if target == "js" else []) + list(extra_args)
+        args = [str(compiler or self.nim), command, "--hints:off", "--skipParentCfg:on",
                 "--skipProjCfg:on", "--skipUserCfg:on",
                 # Nim's path-option substitution is separate from OS argv
                 # quoting; $$ represents the actual source path's literal $.
                 "--path:" + str(self.export / "src").replace("$", "$$"),
                 "--nimcache:" + str(self.artifacts / (name + "_cache")).replace("$", "$$")]
-        if target != "e":
+        if target != "e" and not check:
             args += ["--out:" + str(output).replace("$", "$$")]
         if target == "js":
             args += ["-d:nodejs"]
@@ -189,6 +196,8 @@ class TailwindLoaderBase(unittest.TestCase):
             self.assertRegex(result.stdout, error)
             return
         self.assertEqual(result.returncode, 0, result.stdout)
+        if check:
+            return
         if target != "e":
             result = self.invoke([self.node, str(output)] if target == "js" else [str(output)], environment)
             self.assertEqual(result.returncode, 0, result.stdout)
@@ -339,6 +348,33 @@ class TailwindLoaderCommonTests(TailwindLoaderBase):
         for target in ("c", "js"):
             with self.subTest(target=target):
                 self.compile(target, consumer=True)
+
+    def test_check_needs_no_default_map(self):
+        # `nim check` (and nimsuggest) run no program at compile time: the
+        # metadata query's gorgeEx answers empty output and exit code 0. A
+        # check of a loader or DSL consumer must still pass without the map.
+        self.assertFalse(self.map_path.parent.exists())
+        for backend in ("c", "js"):
+            with self.subTest(backend=backend):
+                self.compile(backend, check=True)
+                self.compile(backend, check=True, consumer=True)
+        # The compiler matches its command style-insensitively, so these are
+        # checks too.
+        for spelling in ("Check", "CHECK"):
+            with self.subTest(spelling=spelling):
+                self.compile("js", check=spelling, consumer=True)
+        # Proof of bite: without the check branch the JS loader takes the
+        # query's empty answer for a protocol error.
+        with self.loader_fault(replacement=('    elif compilerRunsNoPrograms(): "{}"\n', '')):
+            self.compile("js", check=True, error="Invalid Tailwind metadata response")
+
+    def test_check_reads_a_readable_default_map(self):
+        # The check branch is taken only when the default map cannot be read:
+        # a present map is still read, with its exact styles.
+        self.write_map('{"loader-color":{"color":"#123456"}}')
+        for backend in ("c", "js"):
+            with self.subTest(backend=backend):
+                self.compile(backend, check=True, has=True, color="#123456")
 
     def test_empty_map_flags_preserve_existing_target_semantics(self):
         for contents in ("{}", "{}\n"):
