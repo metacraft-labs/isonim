@@ -218,6 +218,7 @@ test-c: build-tailwind
     python3 tests/test_traceparent_mutations.py
     python3 tests/test_tailwind_loader.py
     nim c -r tests/test_nimcache_is_worktree_local.nim
+    nim c -r tests/test_credential_comparison_is_constant_time.nim
     nim c -r tests/test_signals.nim
     nim c -r tests/test_effects.nim
     nim c -r tests/test_glitch_free.nim
@@ -495,6 +496,7 @@ test-hcr-shim:
 # qualify provisioned utility behavior.
 test-js: build-tailwind
     nim js -r tests/test_escape_writers.nim
+    nim js -r --out:build/test_credential_comparison_is_constant_time.js tests/test_credential_comparison_is_constant_time.nim
     nim js -d:nodejs --out:build/test_editor_workspace_refresh.js tests/test_editor_workspace_refresh.nim
     python3 tools/run_nim_js_test.py build/test_editor_workspace_refresh.js
     nim js -r --out:build/test_editor_control.js tests/test_editor_control.nim
@@ -1904,6 +1906,7 @@ test-editor-control: isonim-review-build editor-control-build
     nim c -r tests/test_editor_control.nim
     nim js -r --out:build/test_editor_control.js tests/test_editor_control.nim
     nim c -r tests/test_editor_control_routes.nim
+    nim c -r tests/test_credential_comparison_is_constant_time.nim
     nim c -r tests/test_editor_agent_launch_cleanup.nim
     python3 tests/test_editor_agent_env.py
     python3 tests/test_editor_cli_wait.py

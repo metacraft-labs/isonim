@@ -412,6 +412,7 @@ proc spec(stem: string): IsonimTestSpec =
 const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_editor_control"),
   spec("test_editor_control_routes"),
+  spec("test_credential_comparison_is_constant_time"),
   spec("test_editor_agent_launch_cleanup"),
   # --- Reactive core: signals / effects / clock / context / rxcore ---
   spec("test_signals"),
@@ -585,6 +586,7 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_editor_widget_property_row", "test_editor_section_fill", "test_editor_source_scope_row",
   "test_editor_chat_activity",
   "test_editor_control",
+  "test_credential_comparison_is_constant_time",
   "test_editor_workspace_refresh",
   "test_editor_source_write_receipts",
   "test_editor_save_pipeline",

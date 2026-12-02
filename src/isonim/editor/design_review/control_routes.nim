@@ -1,6 +1,16 @@
 ## JSON-RPC delivery registry. Browser leases, connection epochs and credentials
 ## isolate instances. Only an application acknowledgement completes an operation.
 import std/[asyncdispatch, asynchttpserver, json, locks, os, strutils, sysrand, tables, times, monotimes, sets]
+import ../../server/constant_time
+
+# Credentials. The bootstrap secret and each browser token are held by value
+# and compared with `constantTimeEquals`, never with `==` or `!=`: an early-exit
+# comparison answers faster the more leading bytes of a guess are right, which
+# leaks the secret to a client that can time its requests. Agent control tokens
+# are different: they are found by hash-table lookup (`reg.tokens`), keyed by
+# the token itself. The lookup hashes the presented token and compares it only
+# with the entries in its bucket; it is not constant-time either, and making it
+# so would mean keying the table by something other than the secret.
 
 
 const
@@ -104,11 +114,12 @@ proc requireInstance(reg: EditorControlRegistry; params: JsonNode;
     raise newException(ControlError, "disconnected_instance")
 
 proc browserAuthorized(instance: ControlInstance; token: string) =
-  if token.len == 0 or token != instance.browserToken:
+  if token.len == 0 or not constantTimeEquals(token, instance.browserToken):
     raise newException(ControlError, "browser_credential_required")
 
 proc agentAuthorized(reg: EditorControlRegistry; instance: ControlInstance;
     token: string): ControlScope =
+  # Hash-table lookup by the token itself; see the note on credentials above.
   if not reg.tokens.hasKey(token): raise newException(ControlError, "invalid_control_credential")
   result = reg.tokens[token]
   if result.workspace != instance.scope.workspace or result.instance != instance.scope.instance or
@@ -156,7 +167,7 @@ proc retireReplaced(reg: EditorControlRegistry; replaced: JsonNode) =
   if id.len == 0 or not reg.instances.hasKey(id): return
   let instance = reg.instances[id]
   let token = replaced{"browserToken"}.getStr()
-  if token.len == 0 or token != instance.browserToken or
+  if token.len == 0 or not constantTimeEquals(token, instance.browserToken) or
       replaced{"workspace"}.getStr() != instance.scope.workspace or
       replaced{"epoch"}.getStr() != instance.scope.epoch: return
   reg.retire(instance)
@@ -238,7 +249,7 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
   try:
     var output: JsonNode
     if methodName == "editor.register":
-      if reg.browserBootstrap.len == 0 or token != reg.browserBootstrap:
+      if reg.browserBootstrap.len == 0 or not constantTimeEquals(token, reg.browserBootstrap):
         raise newException(ControlError, "browser_bootstrap_required")
       let workspace = params{"workspace"}.getStr()
       if workspace.len == 0: raise newException(ControlError, "missing_workspace")

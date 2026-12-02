@@ -39,6 +39,9 @@
 
 import policy
 export policy
+# CSRF tokens are compared with this helper; re-exported for existing callers.
+import constant_time
+export constant_time
 
 when defined(js):
   type
@@ -367,15 +370,6 @@ else:
   # ------------------------------------------------------------------------
   # CSRF (isonim-auth.md §2.5)
   # ------------------------------------------------------------------------
-
-  proc constantTimeEquals*(a, b: string): bool =
-    ## Compares two tokens without an early exit on the first difference.
-    if a.len != b.len:
-      return false
-    var diff = 0
-    for i in 0 ..< a.len:
-      diff = diff or (ord(a[i]) xor ord(b[i]))
-    diff == 0
 
   proc originAuthority(origin: string): string =
     ## `https://host:port` -> `host:port`; "" when it is not an origin.
