@@ -335,6 +335,15 @@ test-c: build-tailwind
     nim c -r tests/test_context.nim
     nim c -r tests/test_rxcore.nim
     nim c -r --out:build/test_keyed_effect_lifetime tests/test_keyed_effect_lifetime.nim
+    # Keyed lists: rows kept by key with their item and index updated in
+    # place, the fewest node moves, duplicate keys, a list loaded page by
+    # page; and emptying a list in one renderer call.
+    nim c -r --out:build/tests/test_map_keyed tests/test_map_keyed.nim
+    nim c -r --mm:arc --out:build/tests/test_map_keyed_arc tests/test_map_keyed.nim
+    nim c -r --mm:refc --out:build/tests/test_map_keyed_refc tests/test_map_keyed.nim
+    nim c -r --out:build/tests/test_keyed_clear tests/test_keyed_clear.nim
+    nim c -r --mm:arc --out:build/tests/test_keyed_clear_arc tests/test_keyed_clear.nim
+    nim c -r --mm:refc --out:build/tests/test_keyed_clear_refc tests/test_keyed_clear.nim
     nim c -r tests/test_dsl.nim
     nim c -r tests/test_ssr.nim
     nim c -r tests/test_escape_writers.nim
@@ -505,6 +514,13 @@ test-js: build-tailwind
     nim js --out:build/test_branded_task_app.js tests/test_branded_task_app.nim
     python3 tools/run_nim_js_test.py build/test_branded_task_app.js
     nim js -r --out:build/test_keyed_effect_lifetime.js tests/test_keyed_effect_lifetime.nim
+    # Keyed lists (see test-c), and emptying one in the browser renderer.
+    nim js -d:nodejs --out:build/test_map_keyed.js tests/test_map_keyed.nim
+    python3 tools/run_nim_js_test.py build/test_map_keyed.js
+    nim js -d:nodejs --out:build/test_keyed_clear.js tests/test_keyed_clear.nim
+    python3 tools/run_nim_js_test.py build/test_keyed_clear.js
+    nim js -d:nodejs --out:build/test_keyed_clear_web.js tests/test_keyed_clear_web.nim
+    python3 tools/run_nim_js_test.py build/test_keyed_clear_web.js
     nim js -r tests/test_signals.nim
     nim js -r --out:build/test_frame_renderer.js tests/test_frame_renderer.nim
     nim js -r tests/test_effects.nim
@@ -1586,6 +1602,16 @@ core-bench:
     mkdir -p build/bench
     nim js -d:danger -d:nodejs --hints:off -o:build/bench/core_bench.js benchmarks/core/core_bench.nim
     node --expose-gc build/bench/core_bench.js
+
+# Keyed lists in process: emptying, swapping two rows and updating one, at
+# 1 000 and 10 000 rows, over a constant-time in-memory renderer (times and
+# renderer operation counts; see the file's header). C, then JS under node.
+keyed-bench:
+    mkdir -p build/bench
+    nim c -d:danger --hints:off -o:build/bench/keyed_bench benchmarks/core/keyed_bench.nim
+    build/bench/keyed_bench
+    nim js -d:danger -d:nodejs --hints:off -o:build/bench/keyed_bench.js benchmarks/core/keyed_bench.nim
+    node build/bench/keyed_bench.js
 
 # Bundle-size check of the js-framework-benchmark app: prints raw, minified
 # and gzip bytes and fails when gzip grows past benchmarks/baseline.json by

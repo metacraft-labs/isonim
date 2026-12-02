@@ -420,6 +420,9 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_clock"),
   spec("test_context"),
   spec("test_rxcore"),
+  # Keyed lists: rows kept by key and updated in place; emptying in one call.
+  spec("test_map_keyed"),
+  spec("test_keyed_clear"),
   spec("test_service_streams"),     # injected-service primitives
   spec("test_network_profile"),
   spec("test_readiness_marks"),
@@ -602,6 +605,9 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_browser_agent_lifecycle",
   # Reactive core (dual-backend; also in the native corpus above).
   "test_signals", "test_effects", "test_clock", "test_context", "test_rxcore",
+  # Keyed lists (dual-backend), and emptying one in the browser renderer
+  # over a DOM shim (JS-only).
+  "test_map_keyed", "test_keyed_clear", "test_keyed_clear_web",
   # DSL / SSR-hydration / web-component / router / server-fn.
   "test_dsl", "test_web", "test_demo_vm", "test_benchmark", "test_viewmodel",
   "test_terminal", "test_hydration", "test_ssr_hydration_e2e",
@@ -1545,7 +1551,7 @@ package isonim:
       jsBuildActions.add(jsCompileEdge)
       let guardedC2 = stem in ["test_effects", "test_editor_widget_property_row", "test_editor_color_popover", "test_editor_section_fill", "test_editor_source_scope_row"]
       let jsExecuteEdge =
-        if stem in ["test_editor_shell_views", "test_editor_shell_controls", "test_editor_renderer_boundaries", "test_editor_preview_mount", "test_editor_source_markup", "test_editor_workspace_refresh", "test_editor_source_write_receipts", "test_editor_save_pipeline", "test_editor_act_time_refusals", "test_editor_inspector_controls", "test_editor_reset_removal", "test_editor_section_raw_css", "test_editor_section_box_model", "test_editor_section_layout_controls", "test_editor_compound_values", "test_editor_specialized_editors"] or guardedC2 or stem in ["test_editor_chat_view_lifetime", "test_editor_chat_tabs_vm", "test_editor_chat_activity"] or stem == "test_editor_color_picker" or stem in ["test_editor_section_source", "test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"]:
+        if stem in ["test_editor_shell_views", "test_editor_shell_controls", "test_editor_renderer_boundaries", "test_editor_preview_mount", "test_editor_source_markup", "test_editor_workspace_refresh", "test_editor_source_write_receipts", "test_editor_save_pipeline", "test_editor_act_time_refusals", "test_editor_inspector_controls", "test_editor_reset_removal", "test_editor_section_raw_css", "test_editor_section_box_model", "test_editor_section_layout_controls", "test_editor_compound_values", "test_editor_specialized_editors"] or guardedC2 or stem in ["test_editor_chat_view_lifetime", "test_editor_chat_tabs_vm", "test_editor_chat_activity"] or stem == "test_editor_color_picker" or stem in ["test_editor_section_source", "test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"] or stem in ["test_map_keyed", "test_keyed_clear", "test_keyed_clear_web"]:
           sh.shell(command = "python3 tools/run_nim_js_test.py " & jsOut, cacheable = false,
             actionId = "isonim.js_execute." & stem, after = @[jsCompileEdge],
             extraInputs = @[jsOut, "tools/run_nim_js_test.py"])

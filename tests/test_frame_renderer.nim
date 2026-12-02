@@ -10,6 +10,7 @@
 import std/[tables, unittest]
 
 import isonim/core/[signals, computation, owner]
+import isonim/dsl/components
 import isonim/web/frame_renderer
 
 type
@@ -314,6 +315,41 @@ suite "events":
     check dispatchFrameEvent(0, "click", "", "", 0.0, 0) == 0
     check dispatchFrameEvent(2, "click", "", "", 0.0, 0) == 0
     check calls == 0
+
+suite "an emptied list":
+  # The renderer declares its tree write-only, so list reconciliation never
+  # asks it whether the rows are all of the parent's children: the rows go
+  # one `RemoveChild` each, and nothing is read back.
+  test "is removed node by node, with no read crossing":
+    resetFrameRenderer()
+    let t = manifestTable()
+    let items = createSignal(@[1, 2, 3])
+    var parent: FrameNode
+    createRoot proc(dispose: proc()) =
+      parent = r.createElement("ul")
+      forEachKeyed(r, parent, proc(): seq[int] = items.val,
+        proc(item: proc(): int; index: proc(): int): FrameNode =
+          r.createElement("li"))
+    wireReset()
+    items.val = @[]
+    check readCrossings == 0
+    check ops(t) == @["boRemoveChild", "boRemoveChild", "boRemoveChild"]
+
+  test "the keyed form is removed the same way":
+    resetFrameRenderer()
+    let t = manifestTable()
+    let items = createSignal(@[1, 2, 3])
+    var parent: FrameNode
+    createRoot proc(dispose: proc()) =
+      parent = r.createElement("ul")
+      forEachKeyed(r, parent, proc(): seq[int] = items.val,
+        proc(id: int): int = id,
+        proc(item: proc(): int; index: proc(): int): FrameNode =
+          r.createElement("li"))
+    wireReset()
+    items.val = @[]
+    check readCrossings == 0
+    check ops(t) == @["boRemoveChild", "boRemoveChild", "boRemoveChild"]
 
 suite "the read half":
   test "the tree reads count as crossings and answer nothing":

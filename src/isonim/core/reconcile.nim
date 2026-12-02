@@ -8,6 +8,22 @@
 
 import platform
 
+proc holdsExactly[R, N](renderer: R; parent: N;
+                        nodes: NativeSeq[N]): bool =
+  ## Whether `nodes` are all of `parent`'s children, in this order, read
+  ## through the renderer (`firstChild`, then `nextSibling` from each node).
+  ## Reads only. It stops at the first difference, so a parent that holds
+  ## anything else, or a renderer that cannot read its tree back (it answers
+  ## no node), costs one or a few reads.
+  mixin `==`
+  if not (renderer.firstChild(parent) == nodes[0]):
+    return false
+  for i in 0 ..< nodes.len - 1:
+    if not (renderer.nextSibling(nodes[i]) == nodes[i + 1]):
+      return false
+  let after = renderer.nextSibling(nodes[nodes.len - 1])
+  after == default(typeof(after))
+
 proc reconcileArrays*[R, N](
     renderer: R;
     parent: N;
@@ -16,6 +32,18 @@ proc reconcileArrays*[R, N](
   ## Efficiently reconcile the current list of child nodes with a new list.
   ## Uses a bidirectional scan with map fallback for efficient node reordering.
   ## Modifies currentNodes in-place to match newNodes.
+  ##
+  ## Emptying a list: when `newNodes` is empty, the renderer has
+  ## `clearChildren(parent)`, and the current nodes are exactly the parent's
+  ## children in order, the parent is emptied with that one call instead of
+  ## one `removeChild` per node; in a browser, one mutation instead of one per
+  ## row of a long list. Whether they are is read from the tree first
+  ## (`firstChild`, then `nextSibling` from each node; reads only). A parent
+  ## that holds anything else, and a renderer without `clearChildren`, get
+  ## one `removeChild` per node, as before, and nothing else is removed.
+  ## A renderer that cannot read its tree back declares it with a
+  ## `treeIsWriteOnly(renderer)` template (the frame renderer does): it is
+  ## never asked, and its lists are emptied node by node with no read.
 
   # `mixin` so `==` / `hash` resolve at instantiation time. Required
   # for distinct-pointer node types (e.g. `CocoaElement = Id = distinct
@@ -41,8 +69,19 @@ proc reconcileArrays*[R, N](
     currentNodes = newNodes
     return
 
-  # Fast path: clear all
+  # Fast path: clear all. One renderer call when the list's nodes are the
+  # whole of the parent (see the doc comment); otherwise one per node.
   if nLen == 0:
+    # Decided at compile time: the renderer must have the one call and the
+    # two reads the check uses, and must not declare its tree write-only.
+    when compiles(renderer.clearChildren(parent)) and
+        compiles(renderer.firstChild(parent)) and
+        compiles(renderer.nextSibling(parent)) and
+        not compiles(renderer.treeIsWriteOnly):
+      if holdsExactly(renderer, parent, currentNodes):
+        renderer.clearChildren(parent)
+        currentNodes = newNativeSeq[N]()
+        return
     for i in countdown(cLen - 1, 0):
       renderer.removeChild(parent, currentNodes[i])
     currentNodes = newNativeSeq[N]()

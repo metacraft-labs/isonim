@@ -511,6 +511,14 @@ proc resetFrameHandlers*() =
 # RendererBackend — the read half
 # ---------------------------------------------------------------------------
 
+template treeIsWriteOnly*(r: FrameRenderer): bool =
+  ## Declares that this renderer cannot read its tree back (every read
+  ## answers no node). List reconciliation tests for this declaration at
+  ## compile time and then never reads: an emptied list is removed node by
+  ## node instead of being checked for the one-call `clearChildren` path, so
+  ## `readCrossings` stays 0.
+  true
+
 proc firstChild*(r: FrameRenderer; node: FrameNode): FrameNode =
   inc readCrossings
   NoFrameNode

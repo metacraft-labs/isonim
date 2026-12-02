@@ -61,7 +61,7 @@ var nextMockNodeId* {.threadvar.}: int
 var mockActiveElement* {.threadvar.}: MockNode
   ## Test-time stand-in for `document.activeElement`. Updated by
   ## `r.focus(node)`; cleared when the focused node is detached from
-  ## its parent via `removeChild`.
+  ## its parent via `removeChild` or `clearChildren`.
 
 # Type alias for the abstract_renderer concept check
 type ElementHandle* = MockNode
@@ -297,9 +297,12 @@ proc parentNode*(r: MockRenderer; node: MockNode): MockNode =
   node.parent
 
 proc clearChildren*(r: MockRenderer; node: MockNode) =
+  ## Remove all children from a mock node. A focused child loses the focus,
+  ## as with `removeChild`, so the two ways of emptying a node agree.
   noteOp(boClearChildren, 1)
-  ## Remove all children from a mock node.
   for c in node.children:
+    if mockActiveElement == c:
+      mockActiveElement = nil
     c.parent = nil
   node.children.setLen(0)
 

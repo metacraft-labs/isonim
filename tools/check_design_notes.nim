@@ -2,8 +2,8 @@
 ##
 ## Checks the doc comments of the modules a user of the reactive core learns
 ## first (the async value, stream, callback, action, fan-out and optimistic
-## overlay services, the ViewModel base, and the owner, error-routing and
-## flush code of the core):
+## overlay services, the ViewModel base, the owner, error-routing and flush
+## code of the core, and keyed lists):
 ##
 ## 1. every exported symbol of each listed module has a doc comment, and so
 ##    has every exported field of its exported object types;
@@ -54,6 +54,7 @@ const
     "src/isonim/core/computation.nim",
     "src/isonim/core/batch.nim",
     "src/isonim/dsl/components.nim",
+    "src/isonim/core/keyed.nim",
     "src/isonim/core/loading.nim",
     "src/isonim/ssr/loading.nim",
   ]

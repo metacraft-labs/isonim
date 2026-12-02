@@ -6,9 +6,10 @@
 ## Port of SolidJS rendering control flow components.
 
 import std/tables
-import ../core/[signals, computation, owner, platform, graph]
+import ../core/[signals, computation, owner, platform, graph, types]
 from ../core/loading import placeIn
 import ../core/reconcile
+import ../core/keyed {.all.}
 import ./stable_ids
 
 proc forEachKeyed*[T, R, N](
@@ -19,6 +20,11 @@ proc forEachKeyed*[T, R, N](
   ## Keyed list rendering using item identity (== comparison) for keys.
   ## Watches `each()` and reconciles the child nodes when the list changes.
   ## `body` renders a single item; receives accessor for item and index.
+  ##
+  ## An item that changes is a different item here: its row is built
+  ## again. For items that change while they stay the same row (a record
+  ## with an id), use the overload that takes a `key`. A change hashes every
+  ## current item unless the old or the new list is empty.
 
   var currentNodes: NativeSeq[N] = newNativeSeq[N]()
   var currentItems: seq[T] = @[]
@@ -36,9 +42,13 @@ proc forEachKeyed*[T, R, N](
 
   createRenderEffect proc() =
     let newItems = each()
+    # No identity table when nothing can be kept: an emptied list, or a
+    # first one, hashes no item.
+    let canKeep = newItems.len > 0 and currentItems.len > 0
     var oldItemMap = initTable[T, int]()
-    for i, item in currentItems:
-      oldItemMap[item] = i
+    if canKeep:
+      for i, item in currentItems:
+        oldItemMap[item] = i
 
     var newNodes: NativeSeq[N] = newNativeSeq[N]()
     var newItemSignals: seq[Signal[T]] = @[]
@@ -49,7 +59,7 @@ proc forEachKeyed*[T, R, N](
     var reconciled = false
     try:
       for i, item in newItems:
-        if item in oldItemMap:
+        if canKeep and item in oldItemMap:
           let oldIdx = oldItemMap[item]
           newNodes.add(currentNodes[oldIdx])
           newItemSignals.add(itemSignals[oldIdx])
@@ -98,6 +108,70 @@ proc forEachKeyed*[T, R, N](
     itemSignals = newItemSignals
     indexSignals = newIndexSignals
     itemDisposers = newDisposers
+
+proc forEachKeyed*[T, K, R, N](
+    renderer: R;
+    parent: N;
+    each: proc(): seq[T];
+    key: proc(item: T): K;
+    body: proc(item: proc(): T, index: proc(): int): N;
+    equals: EqualityFn[T] = nil) =
+  ## Keyed list rendering with rows keyed by `key(item)`. Not yet a stable
+  ## API.
+  ##
+  ## Watches `each()`. An item whose key is the key of a shown row keeps
+  ## that row and its node: `body` is not called again, and the row's `item`
+  ## and `index` accessors are updated in place, so only the bindings that
+  ## read a field that changed run again (by `equals` when given, else
+  ## `==`). An item with a new key gets a row from `body`, built once,
+  ## untracked, under a root owned by the owner current at this call; a row
+  ## whose key is gone is disposed once and its node removed. The parent's
+  ## children follow the list's order, and only the nodes that are out of
+  ## order move (`reconcileArrays`).
+  ##
+  ## One change is one batch: every binding runs once per change. Every key
+  ## is computed before anything changes; if `each`, `key` or `body` raises,
+  ## or a value read in `each` is not ready yet, the rows and nodes stay as
+  ## they are and the error or the wait goes to the nearest handler or
+  ## loading boundary.
+  ##
+  ## Duplicate keys are allowed: every item gets a row, and the rows of a
+  ## repeated key are reused for items with that key; which goes to which is
+  ## not specified, so rows with state of their own should have unique keys
+  ## (see `mapKeyed` in `isonim/core/keyed`, which shares this
+  ## reconciliation and documents it in full).
+  ##
+  ## The first rows are built synchronously, so hydration adopts their nodes
+  ## as for the overload without a key. With stable ids enabled, a row's ids
+  ## are scoped by `$key`, so `K` then needs `$`.
+  ##
+  ## Emptying the list removes the rows in one renderer call when they are
+  ## all of `parent`'s children (see `reconcileArrays`).
+  var currentNodes: NativeSeq[N] = newNativeSeq[N]()
+  let rows = newKeyedRows[T, K, N](key, equals)
+  when stableIdsEnabled:
+    let listStableScope = captureStableScope()
+  let build: RowBuilder[T, K, N] =
+    proc(k: K; item: proc(): T; index: proc(): int): N =
+      when stableIdsEnabled:
+        var node: N
+        withStableScope(listStableScope):
+          withStableKey($k):
+            node = body(item, index)
+        node
+      else:
+        body(item, index)
+  let apply = proc(changed: bool) =
+    if not changed: return
+    # By index: see the note in `reconcileArrays` on iterating a NativeSeq
+    # from a generic instantiated by another one.
+    var newNodes: NativeSeq[N] = newNativeSeq[N]()
+    for i in 0 ..< rows.rowCount:
+      newNodes.add(rows.rowValue(i))
+    reconcileArrays(renderer, parent, currentNodes, newNodes)
+
+  createRenderEffect proc() =
+    rows.update(each(), build, apply)
 
 proc indexEach*[T, R, N](
     renderer: R;
