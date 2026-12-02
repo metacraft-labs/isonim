@@ -470,6 +470,25 @@ suite "browser-origin inspector source admission":
     viewport["request"]["viewportWidth"] = %0
     check rpc(registry,"editor.inspector-source",viewport,browser["browserToken"].getStr())["error"]["message"].getStr() == "invalid_inspector_viewport"
 
+  test "an undo's expected priority is admitted as important or normal only":
+    # isonim-pm issue 2026-12-01-native-writes-and-agent-proposals-do-not-
+    # check-a-priority-changed-since-staging: an undo or redo of a native
+    # edit sends the priority its write reported; the worker refuses a
+    # change since. Anything else is refused at admission.
+    let registry = newEditorControlRegistry("browser-bootstrap")
+    let browser = register(registry)
+    let credential = browser["browserToken"].getStr()
+    for (id, priority) in [("priority-1", "important"), ("priority-2", "normal")]:
+      let admitted = inspectorSource(browser, id)
+      admitted["request"]["expectedPriority"] = %priority
+      let reply = rpc(registry,"editor.inspector-source",admitted,credential)
+      check reply{"error"} == nil
+      check reply{"result", "status"}.getStr() == "running"
+    for malformed in [%"IMPORTANT", %"", %1, newJNull(), %true]:
+      let refused = inspectorSource(browser, "priority-bad")
+      refused["request"]["expectedPriority"] = malformed
+      check rpc(registry,"editor.inspector-source",refused,credential)["error"]["message"].getStr() == "invalid_inspector_source_field_type"
+
   test "a removal's undo receipt is admitted only in its exact shape":
     # Reset / Fill Delete remove a declaration (empty value); undo hands the
     # native writer the removal's line receipt (editor spec "Universal

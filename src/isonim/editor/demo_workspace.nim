@@ -331,24 +331,14 @@ func demoRules(content, selector: string): seq[DemoRule] =
 
 func demoPriority(declared: string): DeclarationPriority =
   ## What a writer reports it matched (`WorkspacePatchResult.matchedPriority`).
-  if declared.cssDeclaresImportant(): dpImportant else: dpNormal
+  declared.cssDeclaredPriority()
 
 func demoPriorityRefusal(plan: SourceEditPlan; file, name,
     declared: string): string =
   ## Why the declaration whose text is ``declared`` is no longer the one the
-  ## edit was made against, priority-wise, or "". The editor shows a value
-  ## without its `!important`, and the value comparison sets it aside
-  ## (`css_patch.cssValueMatches`), so whether it carried one is recorded
-  ## when the edit is made (`SourceEditPlan.expectedPriority`): a priority
-  ## that appeared or disappeared since is a change someone else made after
-  ## the edit was staged, which the write refuses (editor spec "Saving").
-  ## Otherwise a Reset would delete the other author's priority with the
-  ## declaration, and a value write would keep it unasked.
-  if plan.expectedPriority == dpUnknown: return
-  let change = declared.cssPriorityChange(plan.expectedPriority == dpImportant)
-  if change.len > 0:
-    result = file & " declares " & name & ": " & declared & ", which " &
-      change & " since this edit was made."
+  ## edit was made against, priority-wise, or "" (`css_patch.cssPriorityRefusal`,
+  ## the reason every writer that checks gives).
+  plan.expectedPriority.cssPriorityRefusal(file, name, declared)
 
 func setDemoOverride(plan: SourceEditPlan; content: string;
     schema: WorkspaceEditableSchemaEntry; selector: string): WorkspacePatchResult =

@@ -2309,6 +2309,10 @@ test-editor-save-pipeline:
     nim c -r --out:build/test_editor_save_pipeline tests/test_editor_save_pipeline.nim
     nim js -d:nodejs --out:build/test_editor_save_pipeline.js tests/test_editor_save_pipeline.nim
     python3 tools/run_nim_js_test.py build/test_editor_save_pipeline.js
+    # What a native composition asks its worker for a commit, an undo and a
+    # redo (`source_browser` is browser-only: strict Node JS alone).
+    nim js -d:nodejs --out:build/test_editor_native_history_requests.js tests/test_editor_native_history_requests.nim
+    python3 tools/run_nim_js_test.py build/test_editor_native_history_requests.js
 
 # A refusal happens when the user acts, not at the write: an edit no project
 # schema entry can write is refused at the commit (and its scope shown

@@ -243,9 +243,12 @@ proc main() =
     vm.workspacePermissions.val = permissions
   {.emit: ["window.__isonimShorthandSetWriteSource = function (on) { ", setWriteSource, "(!!on); };"].}
   # `window.__isonimShorthandProposals` set: `window.__isonimShorthandPropose(
-  # property, scope)` adds an agent proposal that removes ``property`` at
-  # ``scope`` (a `SourceScopeChoiceKind` name) for the selected element, as
-  # an agent's proposal carries it: the plan an identical editor's commit
+  # property, scope, value, sent)` adds an agent proposal that removes
+  # ``property`` at ``scope`` (a `SourceScopeChoiceKind` name) for the
+  # selected element -- or, with ``value``, sets it to ``value``, and with
+  # ``sent`` as well, the same plan carrying ``sent`` instead, as an agent
+  # might send a value no row would accept -- as an agent's proposal
+  # carries it, stating no priority: the plan an identical editor's commit
   # makes, owned by no history entry, staged nowhere. That editor is a
   # scratch one over a copy of the source whose token definitions are
   # removable, whose writer states nothing against an edit and which may
@@ -253,7 +256,7 @@ proc main() =
   # which is what an acceptance has to ask again. Returns the
   # proposal id, or "refused: <why>". Unset, nothing is installed.
   if pageString("__isonimShorthandProposals").len > 0:
-    let propose = proc(property, scopeName: cstring): cstring =
+    let propose = proc(property, scopeName, value, sent: cstring): cstring =
       let scratchFoundation = new(string)
       scratchFoundation[] = foundationSource[]
       let scratchVector = new(string)
@@ -274,16 +277,26 @@ proc main() =
       var scope = sskSharedClass
       for kind in SourceScopeChoiceKind:
         if $kind == $scopeName: scope = kind
-      let made = scratch.editSharedDesignProperty($property, "", scope)
+      let made = scratch.editSharedDesignProperty($property, $value, scope)
       if made.status != pesAccepted or scratch.inspector.pendingSourceEdits.val.len == 0:
         return cstring("refused: " & (if made.diagnostics.len > 0:
           made.diagnostics[0].message else: "no plan"))
       var plan = scratch.inspector.pendingSourceEdits.val[^1]
       plan.historyId = 0
+      plan.expectedPriority = dpUnknown
+      if sent.len > 0: plan.newValue = $sent
       cstring(vm.chat.addAgentEditProposal(AgentEditProposal(
-        title: "Remove " & $property, summary: "Remove " & $property,
+        title: (if value.len > 0: "Set " else: "Remove ") & $property,
+        summary: (if value.len > 0: "Set " else: "Remove ") & $property,
         sourceEdits: @[plan], selectedEditIndexes: @[0],
         validity: aepvCurrent)))
-    {.emit: ["window.__isonimShorthandPropose = function (p, s) { return ", propose, "(p, s); };"].}
+    {.emit: ["window.__isonimShorthandPropose = function (p, s, v, t) { return ", propose, "(p, s, v || '', t || ''); };"].}
+    # `window.__isonimShorthandSetSource(text)`: another author rewrites the
+    # foundation source while the page runs (a proposal staged before it and
+    # accepted after).
+    let setSource = proc(text: cstring) =
+      foundationSource[] = $text
+      exposeDemoSource(DemoFoundationSource, foundationSource[])
+    {.emit: ["window.__isonimShorthandSetSource = function (t) { ", setSource, "(t); };"].}
 
 main()

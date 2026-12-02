@@ -405,6 +405,17 @@ type
     closingSessionState: Signal[bool]
     cancelAsyncAdapter*: proc() {.closure.}
     closeAdapter*: proc(done: proc(ok: bool) {.closure.}) {.closure.}
+    proposalStaging*: proc(plan: var SourceEditPlan): string {.closure.}
+      ## Installed by the editor that owns this chat (`adoptChat`): what the
+      ## editor records on each plan of a proposal when it arrives, which is
+      ## when the proposal is staged -- the agent wrote it against the source
+      ## as it was then. It records the priority of the declaration the plan
+      ## targets (`SourceEditPlan.expectedPriority`), so the acceptance
+      ## refuses a priority that appeared or disappeared before it (editor
+      ## spec "Saving"). It returns why the plan contradicts the source as it
+      ## is when it arrives, or "": an `!important` the agent states that the
+      ## declaration does not carry, or the converse. Nil for a chat no
+      ## editor owns: its plans keep what the agent stated.
 
   ChatSession* = ref object
     ## One Assistant-tab chat. Each session owns its own ``AgentChatVM``
@@ -774,6 +785,7 @@ proc agentPromptReady*(chat: AgentChatVM): bool =
     chat.sessionStatus.val != asLoading
 
 proc createAgentChatVM*(): AgentChatVM
+proc adoptChat(vm: EditorVM; chat: AgentChatVM)
 
 # ===========================================================================
 # Multi-chat session helpers (Assistant tab)
@@ -849,6 +861,7 @@ proc createNewChat*(vm: EditorVM): string {.discardable.} =
   let id = "chat-" & $vm.nextChatNumber
   let title = defaultChatTitleFor(nextIndex)
   let session = createChatSession(id, title)
+  vm.adoptChat(session.vm)
   if vm.configureChat != nil:
     vm.configureChat(session.vm)
   elif vm.configureWorkspaceChat != nil:
@@ -12087,6 +12100,11 @@ proc stampedForWrite(editor: EditorVM; plan: SourceEditPlan): SourceEditPlan =
     if editor.previewRenderedWidth.val > 0: editor.previewRenderedWidth.val
     else: editor.viewport.val.width
 
+const StaleSourcePlanMessage = "Source changed before the pending edit " &
+  "could be applied; reload or rebase the stale source plan, then retry."
+  ## The write's coarse check (`draftWorkspacePlan`): the value a pending
+  ## edit expects is no longer anywhere in its file.
+
 proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
     drafts: var seq[WorkspaceFileDraft]; plan: SourceEditPlan): DraftedWorkspacePlan =
   ## Resolve ``plan`` and apply it to the in-memory draft of its file,
@@ -12178,7 +12196,7 @@ proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
       not drafts[draftPos].currentContent.cssTextHoldsValue(
         plan.expectedOldValue):
     result.diagnostics.add workspaceDiagnostic(wedSourceConflict,
-      "Source changed before the pending edit could be applied; reload or rebase the stale source plan, then retry.",
+      StaleSourcePlanMessage,
       file = targetFile,
       schemaKey = resolved.entry.key,
       property = plan.property)
@@ -12347,8 +12365,15 @@ proc withRecordedPriority(editor: EditorVM;
   ## step (`draftWorkspacePlan`). Nothing is written, nothing is refused
   ## here, and a writer that does not say -- or a draft that fails, which the
   ## write will report -- leaves it unknown, checking nothing.
+  ##
+  ## Recorded also for a plan that expects no value (a shared-scope edit of
+  ## a row read off the preview, whose authored value the editor does not
+  ## know): the writer still matches one declaration and keeps its
+  ## priority, so a priority someone else adds or removes before the write
+  ## is still their change. A plan that adds a declaration matches none and
+  ## stays unknown.
   result = plan
-  if plan.expectedOldValue.len == 0 or editor.hasAsyncSourceProject:
+  if editor.hasAsyncSourceProject:
     return
   let adapter = editor.workspaceEditAdapter
   if adapter.isNil or adapter.patchFile.isNil or adapter.readFile.isNil:
@@ -12365,6 +12390,35 @@ proc withRecordedPriority(editor: EditorVM;
     if pending.historyId == mine.historyId:
       result.expectedPriority = drafted.matchedPriority
       return
+
+proc adoptChat(vm: EditorVM; chat: AgentChatVM) =
+  ## Make ``chat`` this editor's: a proposal it receives is staged against
+  ## this editor's source (`AgentChatVM.proposalStaging`). Each plan records
+  ## the priority of the declaration it targets as the writer reads it now,
+  ## exactly as an inspector commit records it (`withRecordedPriority`),
+  ## unless the agent stated one. A plan the writer cannot read now -- no
+  ## adapter yet, no schema entry, a native-inspector composition, a plan
+  ## that is not a CSS declaration -- keeps `dpUnknown`, and its write checks
+  ## no priority, as before.
+  ##
+  ## A priority the agent states is kept, and compared with what the writer
+  ## reads now: when they disagree the agent proposed against another
+  ## source, which is reported at once (the proposal needs a rebase, with
+  ## this reason) rather than at acceptance as a change "since this edit was
+  ## made" that nobody made.
+  if chat.isNil: return
+  let editor = vm
+  chat.proposalStaging = proc(plan: var SourceEditPlan): string =
+    var unstated = plan
+    unstated.expectedPriority = dpUnknown
+    let read = editor.withRecordedPriority(unstated).expectedPriority
+    if plan.expectedPriority == dpUnknown:
+      plan.expectedPriority = read
+    elif read != dpUnknown and read != plan.expectedPriority:
+      result = plan.file & " declares " & plan.property &
+        (if read == dpImportant: " with an `!important` this proposal does not expect"
+         else: " without the `!important` this proposal expects") &
+        ", as it stood when the proposal arrived."
 
 proc removalWriteRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   ## Why the write a removal joins could not remove its declaration, or "".
@@ -14238,6 +14292,20 @@ proc addCommentToAnnotation*(review: ReviewResultsVM; id, text: string;
 
 proc addAgentEditProposal*(chat: AgentChatVM; proposal: AgentEditProposal): string =
   var next = proposal
+  # Staged now: the editor records what the source holds for each plan as
+  # the agent proposes it (`proposalStaging`), for the write to tell a
+  # change someone else made before the proposal was accepted.
+  # A plan that contradicts the source as it arrives was proposed against
+  # another source: the proposal needs a rebase, and says why.
+  if chat.proposalStaging != nil:
+    for plan in next.sourceEdits.mitems:
+      let contradiction = chat.proposalStaging(plan)
+      if contradiction.len > 0:
+        next.validity = aepvNeedsRebase
+        next.validityDiagnostics.add AgentDiagnosticSnapshot(
+          source: "proposal", severity: "warning",
+          category: "stale-priority", message: contradiction,
+          file: plan.file, line: plan.line, property: plan.property)
   if next.id.len == 0:
     next.id = agentProposalId(chat.proposedEdits.val.len)
   if next.status notin {aepsAccepted, aepsPartiallyAccepted, aepsRejected,
@@ -14351,6 +14419,265 @@ proc proposalRevertRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string
 proc rejectAgentProposedEdit*(editor: EditorVM; id: string): bool {.discardable.} =
   editor.chat.setAgentProposalStatus(id, aepsRejected)
 
+func sameCssPropertyName(a, b: string): bool =
+  ## Whether ``a`` and ``b`` name the same CSS property: ASCII
+  ## case-insensitively, except custom properties (`--name`), which are
+  ## case-sensitive (CSS Variables 1 §2).
+  if a.startsWith("--") or b.startsWith("--"): a == b
+  else: a.toLowerAscii() == b.toLowerAscii()
+
+proc proposalWritesShared(editor: EditorVM; plan: SourceEditPlan): bool =
+  ## Whether the declaration ``plan`` writes is a shared owner's: its scope
+  ## or source scope says so, or the entry the writer resolves it to
+  ## (`resolveWorkspaceSchema`, the entry the write hands it to) is a token
+  ## or one the project's design schema states is a class or token
+  ## definition (`proposalRowInfo`). The entry, not the plan's own schema
+  ## key: a key the schema does not know is resolved by file and property,
+  ## and then the plan writes whatever that entry owns.
+  if plan.scope == pesShared or plan.sourceScope in {sskSharedClass,
+      sskComponentToken, sskSemanticToken, sskGlobalPrimitiveToken}:
+    return true
+  let resolved = editor.workspaceEditAdapter.resolveWorkspaceSchema(plan)
+  if not resolved.ok: return false
+  if resolved.entry.kind == wskToken: return true
+  for node in editor.inspector.designSystemSchema.val.nodes:
+    if node.key == resolved.entry.key and node.kind in {dsnClassDefinition,
+        dsnFoundation, dsnSemanticToken, dsnComponentToken}:
+      return true
+
+proc proposalRowInfo(editor: EditorVM; plan: SourceEditPlan): PropertyInfo =
+  ## The property record a typed edit of what ``plan`` writes is judged
+  ## with: the inspector's own row when the selected element shows the
+  ## declaration the plan targets (same property, same schema key), so the
+  ## row's origin, token, sharing and direct-style statements apply exactly
+  ## as they do to a typed value. A proposal is accepted from the chat,
+  ## whatever the inspector selects, so there may be no such row; then the
+  ## record is built from what the plan itself states: its file and line,
+  ## its token, and whether the declaration it writes is shared
+  ## (`sharedCount`, which `display: contents` is refused for). That is a
+  ## fact of where the plan writes, not of the scope it names: a plan whose
+  ## source scope is a shared owner (a class or a token), or whose schema
+  ## key the project's design schema states is a class or token definition,
+  ## writes a declaration every element that owner styles shares, whatever
+  ## its `scope` says. No typed edit can name a local scope and write a
+  ## shared rule, so a proposal that does is judged as the rule's edit.
+  ## What only a row knows -- that its value came from a theme token
+  ## (token drift), or from a `setStyle` call the source map does not open --
+  ## is then not stated; a plan into a source-map or token entry is a rule
+  ## or token declaration, never a `setStyle` call.
+  ##
+  ## The row's property name is matched as CSS matches property names:
+  ## ASCII case-insensitively (CSS 2.1 §4.1.3: all CSS syntax is
+  ## case-insensitive within the ASCII range, and property names are
+  ## identifiers), except a custom property (`--name`), whose name is
+  ## case-sensitive (CSS Variables 1 §2). The schema key must match
+  ## too: the same property of another owner is another declaration, with
+  ## other statements.
+  for prop in editor.inspector.selectedElement.val.properties:
+    if prop.name.sameCssPropertyName(plan.property) and
+        plan.schemaKey.len > 0 and prop.schemaKey == plan.schemaKey:
+      return prop
+  PropertyInfo(name: plan.property, directStyleAllowed: true,
+    sourceFile: plan.file, sourceLine: plan.line, schemaKey: plan.schemaKey,
+    tokenName: plan.tokenName,
+    sharedCount: (if editor.proposalWritesShared(plan): 1 else: 0))
+
+const EmptyProposalValueReason = "A value cannot be empty: typed into its " &
+  "row, an empty value is a Reset, which removes the declaration, and a " &
+  "proposal states that as a removal."
+
+proc proposalValueRefusal(editor: EditorVM; plan: SourceEditPlan): string =
+  ## Why the value ``plan`` would write is refused, or "": the validation a
+  ## typed edit of the same declaration passes (editor spec "Planned
+  ## interaction parity": every exposed editable property uses the same
+  ## validation; invalid or non-finite values are rejected without changing
+  ## source).
+  ##
+  ## A plan the project writes into a CSS declaration -- a source-map entry
+  ## or a token's declaration -- is judged as its row judges a typed value
+  ## (`preparePropertyEdit`): the ViewModel-source boundary, token drift, the
+  ## property's grammar (`validateCssPropertyValue`) and, for a design token
+  ## spelling (`token(key)`, `$key`), whether the project defines the token
+  ## (`unknownDesignTokenDiagnostics`), with the row's own property record
+  ## where there is one (`proposalRowInfo`). A Foundations token edit is
+  ## judged as the Foundations page judges it, and only so
+  ## (`validateFoundationTokenEdit`): what the page accepts, the proposal
+  ## may write. The value is judged exactly as the proposal carries it,
+  ## since it is written as it is: a typed edit's arithmetic is evaluated
+  ## before it is planned, never after.
+  ##
+  ## An empty value is refused for a value write: typed into a row it is a
+  ## Reset, which plans a removal (`cspPropertyRemoval`) rather than a
+  ## declaration with nothing after its colon, and the Foundations page
+  ## refuses a blank token value.
+  ##
+  ## A removal writes no value; a plan the schema does not represent is
+  ## refused by admission (`sourcePlanAdmissionRefusal`); and a plan into
+  ## anything but a CSS declaration (a vector symbol, a story fixture, a
+  ## component property) has no CSS value to judge.
+  if plan.planKind == cspPropertyRemoval or plan.restoreWrite.recorded:
+    return
+  let resolved = editor.workspaceEditAdapter.resolveWorkspaceSchema(plan)
+  if not resolved.ok or resolved.entry.kind notin {wskSourceMap, wskToken}:
+    return
+  let value = plan.newValue
+  var named = plan.property
+  var reasons: seq[string] = @[]
+  var judged = false
+  if plan.planKind == cspTokenUpdate and plan.tokenName.len > 0:
+    for token in editor.foundations.tokens.val:
+      if token.key.sameTokenKey(plan.tokenName):
+        judged = true
+        named = "the " & token.key & " token"
+        for diagnostic in editor.validateFoundationTokenEdit(token, value):
+          reasons.add diagnostic.message
+        break
+  if not judged:
+    if value.strip().len == 0:
+      reasons.add EmptyProposalValueReason
+    else:
+      let prop = editor.proposalRowInfo(plan)
+      let request = PropertyEditRequest(property: plan.property,
+        newValue: value, kind: pekCss, scope: plan.scope, origin: peoAgent)
+      if plan.file.isViewModelSource:
+        reasons.add "CSS and layout edits cannot be applied from " &
+          "ViewModel-owned source."
+      if prop.isTokenDrift(value) and not
+          (prop.nativeSourceToken and plan.scope == pesShared):
+        reasons.add "Theme-token properties must stay on token values " &
+          "instead of literal colors."
+      let normalized = parseCssPropertyValue(prop.name, value)
+      for diagnostic in prop.validateCssPropertyValue(request, normalized):
+        reasons.add diagnostic.message
+      for diagnostic in unknownDesignTokenDiagnostics(
+          editor.inspector.designSystemSchema.val,
+          editor.inspector.availableVariables.val, prop, normalized):
+        reasons.add diagnostic.message
+  # Refused on any reason, even one that says nothing: the first is shown.
+  if reasons.len > 0:
+    result = "The proposed value of " & named & ", `" & value.strip() &
+      "`, is refused: " & reasons[0]
+
+proc proposalConflictReason(editor: EditorVM; adapter: WorkspaceEditAdapter;
+    drafts: seq[WorkspaceFileDraft]; plan: SourceEditPlan): string =
+  ## Why a proposal's ``plan`` cannot be written once its expected value is
+  ## gone from the file: the writer's own refusal, asked of the draft the
+  ## acceptance would write into, or -- from a writer that would not refuse
+  ## it -- what the editor found. Nothing is written.
+  let resolved = adapter.resolveWorkspaceSchema(plan)
+  if resolved.ok:
+    let file =
+      if resolved.entryOwnsFile or plan.file.len == 0: resolved.entry.file
+      else: plan.file
+    let at = drafts.draftIndex(file)
+    if at >= 0:
+      let asked = adapter.patchFile(plan, drafts[at].currentContent,
+        resolved.entry)
+      if not asked.ok and asked.diagnostics.len > 0 and
+          asked.diagnostics[0].message.len > 0:
+        return asked.diagnostics[0].message
+  plan.file & " no longer holds the " & plan.property & " value `" &
+    plan.expectedOldValue & "` this proposal was made against; re-run the " &
+    "proposal against the source as it is now."
+
+proc proposalWriteRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string =
+  ## Why the write an acceptance of ``plans`` makes would refuse one of
+  ## them, or "": the journal the acceptance leaves -- the pending edits,
+  ## then each plan journaled as the acceptance journals it
+  ## (`journalSourceEdit`: a plan replaces a pending one for the same slot)
+  ## -- drafted in memory, in order, with the write's own per-plan step
+  ## (`draftWorkspacePlan`), as a removal's commit drafts it
+  ## (`removalWriteRefusal`). Nothing is written.
+  ##
+  ## Then the project's review of the drafted patches
+  ## (`WorkspaceEditAdapter.review`), as the write asks it.
+  ##
+  ## The acceptance writes at once, so what the draft finds is already true
+  ## at the act: a declaration whose value or `!important` changed after the
+  ## proposal arrived (`SourceEditPlan.expectedPriority`), one the writer
+  ## can no longer find. Editor spec "Saving": a refusal the editor can know
+  ## at the act is made at the act, so the proposal's plans never reach the
+  ## journal, where a refused plan would stay pending and fail every later
+  ## write of the user's own edits. A pending edit that cannot be written is
+  ## not the proposal's: it is reported by the write, as before.
+  if plans.len == 0 or editor.hasAsyncSourceProject:
+    return
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or adapter.patchFile.isNil or adapter.readFile.isNil:
+    return
+  let pending = editor.inspector.pendingSourceEdits.val
+  var journal = pending
+  for plan in plans:
+    journal = journal.journaledPlans(plan, replaceExisting = true).plans
+  # The pending edits that stay come first, in order; the proposal's after.
+  var kept = 0
+  for existing in pending:
+    if not plans.anyIt(it.replacesJournaledPlan(existing)): inc kept
+  var drafts: seq[WorkspaceFileDraft] = @[]
+  var patches: seq[WorkspaceFilePatch] = @[]
+  for i, step in journal:
+    let drafted = adapter.draftWorkspacePlan(drafts,
+      editor.stampedForWrite(step))
+    if drafted.ok:
+      patches.add drafted.patch
+      continue
+    if i < kept: return
+    if drafted.diagnostics.len == 0:
+      return "The " & step.property & " edit cannot be written."
+    if drafted.diagnostics[0].message != StaleSourcePlanMessage:
+      return drafted.diagnostics[0].message
+    # The write's coarse check, which speaks of a pending edit and of
+    # reloading: nothing of the proposal is pending. The writer's own
+    # reason says what the file holds instead ("declares X, not Y"), as a
+    # priority refusal does.
+    return editor.proposalConflictReason(adapter, drafts,
+      editor.stampedForWrite(step))
+  # And the project's review, which the write runs over these same drafted
+  # patches before writing anything (`applyWorkspaceFileEdits`): a pure
+  # question of the patches, so known at the act. A review that rejects the
+  # pending edits without the proposal is not the proposal's to answer; the
+  # write reports it, as before.
+  if adapter.review == nil: return
+  let review = adapter.review(patches)
+  if review.ok: return
+  var alone: seq[WorkspaceFilePatch] = @[]
+  var pendingDrafts: seq[WorkspaceFileDraft] = @[]
+  for step in pending:
+    let drafted = adapter.draftWorkspacePlan(pendingDrafts,
+      editor.stampedForWrite(step))
+    if not drafted.ok: return
+    alone.add drafted.patch
+  if alone.len > 0 and not adapter.review(alone).ok: return
+  for diagnostic in review.diagnostics:
+    if diagnostic.message.len > 0: return diagnostic.message
+  "The project's review rejected this proposal's edit."
+
+proc proposalJournalRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string =
+  ## Why the write would refuse the journal an acceptance of ``plans``
+  ## leaves before drafting any of it, or "": the questions
+  ## `applyWorkspaceFileEdits` asks of the whole journal, for the plans the
+  ## acceptance adds. Each is a fact of a plan or of the composition, known
+  ## at the act (editor spec "Saving": a refusal the editor can know at the
+  ## act is made at the act, so a refused change never reaches the journal).
+  ## Asked only at the write, the plans were journaled first, the write
+  ## failed, and they stayed pending, failing every later write of the
+  ## user's own edits until Revert (isonim-pm issue 2026-12-02-an-accepted-
+  ## proposal-without-an-owner-key-is-left-pending-and-blocks-later-writes).
+  ##
+  ## * each plan has an explicit ownership scope and a stable owner key
+  ##   (`sourceJournalOwnershipDiagnostics`), in the journal's own words;
+  ## * there is an edit adapter that can read, patch and write
+  ##   (`requireWorkspaceAdapter`). A catalog-only composition keeps
+  ##   preview-only edits by design; a proposal is a write, which it cannot
+  ##   make. (Write permission is asked first by `proposalAcceptRefusal`.)
+  for plan in plans:
+    let ownership = sourceJournalOwnershipDiagnostics(@[plan])
+    if ownership.len > 0: return ownership[0].message
+  if not editor.hasAsyncSourceProject:
+    let adapter = editor.requireWorkspaceAdapter()
+    if not adapter.ok and adapter.diagnostics.len > 0:
+      return adapter.diagnostics[0].message
+
 proc proposalAcceptRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string =
   ## Why accepting ``plans`` is refused at the act, or "" -- the questions an
   ## inspector commit or Reset of the same edit asks before anything moves
@@ -14360,12 +14687,22 @@ proc proposalAcceptRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string
   ## the act):
   ##
   ## * the workspace is writable;
+  ## * the journal it leaves has an owner for each plan and an adapter to
+  ##   write it (`proposalJournalRefusal`);
+  ## * each value passes the validation a typed edit of it passes
+  ##   (`proposalValueRefusal`). The selected edits are accepted together
+  ##   or not at all, as one commit is: an invalid value refuses the
+  ##   acceptance, naming the property, and nothing is written. Deselecting
+  ##   that edit accepts the others (`selectedEditIndexes`);
   ## * the project schema represents the plan, a responsive override goes to
   ##   a writer that writes one, and a removal goes to an entry that states
   ##   its writer can remove the declaration (`sourcePlanAdmissionRefusal`);
   ## * the writer's own statement against the edit (`writerEditRefusal`);
   ## * a removal finds exactly the one declaration it removes
-  ##   (`removalWriteRefusal`).
+  ##   (`removalWriteRefusal`);
+  ## * the write the acceptance makes at once would write every plan
+  ##   (`proposalWriteRefusal`): a value or `!important` that changed after
+  ##   the proposal arrived is refused here, and nothing is journaled.
   ##
   ## Not asked: whether another rule decides the property for the selected
   ## element (`decidedElsewhereRefusal`). That question is about what one
@@ -14382,11 +14719,19 @@ proc proposalAcceptRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string
     return "This project's native source writer changes source only " &
       "through the inspector's property fields; this proposal cannot be " &
       "written."
+  # What the write refuses the whole journal for, known from the plans and
+  # the composition alone (`proposalJournalRefusal`).
+  result = editor.proposalJournalRefusal(plans)
+  if result.len > 0: return
   for plan in plans:
-    result = editor.sourcePlanAdmissionRefusal(plan)
+    # The value first, as a typed edit is validated before it is planned.
+    result = editor.proposalValueRefusal(plan)
+    if result.len == 0: result = editor.sourcePlanAdmissionRefusal(plan)
     if result.len == 0: result = editor.writerEditRefusal(plan)
     if result.len == 0: result = editor.removalWriteRefusal(plan)
     if result.len > 0: return
+  # And what the write itself would find, drafted now (`proposalWriteRefusal`).
+  result = editor.proposalWriteRefusal(plans)
 
 proc acceptAgentProposedEdit*(editor: EditorVM; id: string;
     editIndexes: seq[int] = @[]): WorkspaceEditResult {.discardable.} =
@@ -14402,9 +14747,14 @@ proc acceptAgentProposedEdit*(editor: EditorVM; id: string;
       diagnostics: @[workspaceDiagnostic(wedMissingSchema,
         "Agent edit proposal was not found.")])
   if proposal.validity in {aepvNeedsRebase, aepvStale}:
+    # With the reason it needs one, when the editor found it (`proposalStaging`),
+    # also on the proposal's card.
+    var reason = "Agent edit proposal must be rebased or re-run before acceptance."
+    if proposal.validityDiagnostics.len > 0:
+      reason.add " " & proposal.validityDiagnostics[0].message
+      editor.chat.setAgentProposalRefusal(id, reason)
     return WorkspaceEditResult(ok: false, stage: wesFailed,
-      diagnostics: @[workspaceDiagnostic(wedSourceConflict,
-        "Agent edit proposal must be rebased or re-run before acceptance.")])
+      diagnostics: @[workspaceDiagnostic(wedSourceConflict, reason)])
 
   var selected: seq[int] =
     if editIndexes.len > 0: editIndexes else: proposal.selectedEditIndexes
@@ -17524,6 +17874,7 @@ proc createEditorVM*(): EditorVM =
     flowPlayer: flowPlayer,
     streamingPreview: nil,
     hasSelection: hasSelection)
+  result.adoptChat(firstChat.vm)
 
   # Phase F: persist drawer open + active chat id back to localStorage
   # whenever either signal flips.  The shim quietly no-ops when the
