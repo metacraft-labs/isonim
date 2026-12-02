@@ -637,12 +637,18 @@ type
       ## and direction, `all`, and animations, which override every normal
       ## declaration): the rule, named as `decidingRule` names one, `style`
       ## for the inline style, or `@animation <name>` for a CSS animation
-      ## (`@animation` for a script one). "" when nothing declares it, when
-      ## different declarations decide its longhands (`cascadeDeciders`
-      ## lists them), when the resolver cannot tell (`cascadeUndecided`), or
-      ## when the answer could not be told soundly (a sheet the preview
-      ## cannot read, a declaring rule under a condition it cannot evaluate,
-      ## a shadow tree).
+      ## (`@animation` for a script one). A rule whose name another rule
+      ## that may style the element and declares this property also carries
+      ## (the same selector in another style sheet, or in a sheet imported
+      ## into a layer) is named also by where it is, and a rule of a shadow
+      ## tree (a `:host` or `::slotted()` rule) always by its tree:
+      ## `name @in place`
+      ## (`cascadeDeciderPhrase`), which is never a writer's rule name. ""
+      ## when nothing declares it, when different declarations decide its
+      ## longhands (`cascadeDeciders` lists them), when the resolver cannot
+      ## tell (`cascadeUndecided`), or when the answer could not be told
+      ## soundly (a sheet the preview cannot read, a declaring rule under a
+      ## condition it cannot evaluate, an element inside a shadow tree).
     cascadeConditions*: string
       ## The at-rule conditions ``cascadeDecider`` applies under (`@media
       ## (max-width: 640px)`), "" for a rule that applies wherever its
@@ -686,6 +692,33 @@ type
       ## priority, or a missing one added after the rule's last declaration),
       ## would decide one of its longhands -- the deciding rule among them
       ## unless a later flow-relative or `all` declaration in it still wins.
+      ## A name is listed only when an edit of every matching rule carrying
+      ## it that declares the property (of every one, where none does) would
+      ## (``cascadeUnsure`` otherwise): of several rules of one name, the
+      ## writer's is taken to be one that declares the property.
+    cascadeUnsure*: seq[string]
+      ## When ``cascadeStated``: the names of matching rules for which the
+      ## resolver cannot tell whether an edit of the rule a writer means by
+      ## that name changes what renders -- several rules carrying the name
+      ## declare the property and an edit of one would decide it while an
+      ## edit of another would not, or, none declaring it, a rule carrying it
+      ## sits where the resolver cannot judge it (a condition it cannot
+      ## evaluate, a nested rule). An edit of a rule so named is refused
+      ## with that reason.
+    cascadeAnyStated*: bool
+      ## The capture stated ``cascadeHomesAny``, ``cascadeUnsureAny`` and
+      ## ``cascadeDecidersAny``; without them they are read as
+      ## ``cascadeHomes``, ``cascadeUnsure`` and ``cascadeDeciders``.
+    cascadeHomesAny*: seq[string]
+    cascadeUnsureAny*: seq[string]
+    cascadeDecidersAny*: seq[string]
+      ## ``cascadeHomes``, ``cascadeUnsure`` and ``cascadeDeciders`` taken
+      ## over every matching rule carrying a name, whether it declares the
+      ## property or not, a deciding rule named with its place wherever
+      ## another rule carries its name. The answer the editor uses when the
+      ## writer says its rule does not declare the property, or does not say
+      ## (`WorkspaceEditAdapter.editRuleDeclares`): the rule of its name
+      ## that declares the property is then not taken for the writer's.
     sourceOwner*: string
       ## For a side of a simple shorthand in a native source project: the
       ## property whose declaration decides it in its rule, as the catalog
@@ -1866,6 +1899,24 @@ type
       ## change nothing the selected element renders (editor spec
       ## "Saving": an edit changes the one declaration that owns the property
       ## for the selected element).
+    editRuleDeclares*: proc(plan: SourceEditPlan;
+      schema: WorkspaceEditableSchemaEntry): WorkspaceRuleDeclares {.closure.}
+      ## Optional, with `editRule`: whether the rule ``plan`` is written into
+      ## declares the property already -- the property itself, a shorthand of
+      ## it or one of its longhands, or `all` -- read, like `editRule`, from
+      ## what the adapter holds (no file read). Where several matching rules
+      ## carry the rule's name, the editor takes the writer's to be one that
+      ## declares the property only when the writer says so; when it says
+      ## its rule does not, or does not say (nil, `wrdUnknown`), a rule of
+      ## that name that declares it is not taken for the writer's
+      ## (`decidedElsewhereRefusal`).
+
+  WorkspaceRuleDeclares* = enum
+    ## Whether the rule a writer writes an edit into (`editRule`) declares
+    ## the edited property, as the writer can tell from what it holds.
+    wrdUnknown       ## The writer does not say.
+    wrdDeclares      ## It declares the property, or one of its longhands.
+    wrdDeclaresNot   ## It declares none of it.
 
   WorkspaceRuleDeclaration* = object
     property*: string
@@ -1879,6 +1930,12 @@ type
       ## decidingRule`): its at-rule conditions and selector, whitespace
       ## collapsed. "" when the writer cannot say.
     declarations*: seq[WorkspaceRuleDeclaration]
+      ## The rule's own top-level declarations: none from a comment or a
+      ## string, nor from a block nested in the rule.
+    nested*: bool
+      ## The rule holds a nested block (a nested rule, `&:hover { … }`,
+      ## `@media { … }`), whose declarations are not in ``declarations``
+      ## and may set the rule's properties for the element too.
 
   # --- Design-system schema and source ownership ---
   DesignSchemaNodeKind* = enum

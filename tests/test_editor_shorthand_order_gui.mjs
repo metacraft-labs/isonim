@@ -67,9 +67,9 @@ const pub=mkdtempSync(path.join(process.env.ISONIM_POPUP_ARTIFACTS||tmpdir(),'sh
 copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
-const page=(rule)=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandCardRule='+JSON.stringify(rule)+';window.__isonimShorthandExtraCss='+JSON.stringify(extraCss)+';window.__isonimShorthandKeepInlineRadius='+JSON.stringify(keepInline)+';window.__isonimShorthandOrderless='+JSON.stringify(orderlessHost)+';window.__isonimShorthandPrefixCss='+JSON.stringify(prefixCss)+';window.__isonimShorthandLink='+JSON.stringify(linkHref)+';window.__isonimShorthandAfterStyleScript='+JSON.stringify(afterStyleScript)+';window.__isonimShorthandCardId='+JSON.stringify(cardId)+';window.__isonimShorthandCardClass='+JSON.stringify(cardClass)+';window.__isonimShorthandStagingOnly='+JSON.stringify(stagingOnly)+';window.__isonimShorthandFailWrites='+JSON.stringify(failWrites)+';</script><script src="editor.js"></script>');
+const page=(rule)=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandCardRule='+JSON.stringify(rule)+';window.__isonimShorthandExtraCss='+JSON.stringify(extraCss)+';window.__isonimShorthandKeepInlineRadius='+JSON.stringify(keepInline)+';window.__isonimShorthandOrderless='+JSON.stringify(orderlessHost)+';window.__isonimShorthandPrefixCss='+JSON.stringify(prefixCss)+';window.__isonimShorthandLink='+JSON.stringify(linkHref)+';window.__isonimShorthandAfterStyleScript='+JSON.stringify(afterStyleScript)+';window.__isonimShorthandCardId='+JSON.stringify(cardId)+';window.__isonimShorthandCardClass='+JSON.stringify(cardClass)+';window.__isonimShorthandStagingOnly='+JSON.stringify(stagingOnly)+';window.__isonimShorthandFailWrites='+JSON.stringify(failWrites)+';window.__isonimShorthandSilentDeclares='+JSON.stringify(silentDeclares)+';</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.html':'text/html'};
-let rule='',extraCss='',keepInline=false,orderlessHost=false,prefixCss='',linkHref='',afterStyleScript='',cardId='',cardClass='',stagingOnly='',failWrites='';
+let rule='',extraCss='',keepInline=false,orderlessHost=false,prefixCss='',linkHref='',afterStyleScript='',cardId='',cardClass='',stagingOnly='',failWrites='',silentDeclares='';
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page(rule));return;}
   // A stylesheet served without CORS, linked from the other host name, so
@@ -101,7 +101,7 @@ try {
   const pending=()=>p.evaluate(()=>window.__isonimEditor.pendingSourceEdits());
   const field=(name)=>p.getByRole('textbox',{name,exact:true});
   async function open(startRule,startCss='',inline=false,noOrder=false,prefix='',link='',script='',id='',cls='',host={}){
-    rule=startRule;extraCss=startCss;keepInline=inline;orderlessHost=noOrder;prefixCss=prefix;linkHref=link;afterStyleScript=script;cardId=id;cardClass=cls;stagingOnly=host.stagingOnly?'1':'';failWrites=host.failWrites?'1':'';await p.goto(origin+'/');
+    rule=startRule;extraCss=startCss;keepInline=inline;orderlessHost=noOrder;prefixCss=prefix;linkHref=link;afterStyleScript=script;cardId=id;cardClass=cls;stagingOnly=host.stagingOnly?'1':'';failWrites=host.failWrites?'1':'';silentDeclares=host.silentDeclares?'1':'';await p.goto(origin+'/');
     await p.getByRole('button',{name:'Open Components section'}).click();
     await p.getByRole('button',{name:'Toggle DestinationCard stories'}).click();
     await p.getByRole('button',{name:'Select story DestinationCard / Default'}).click();
@@ -1616,10 +1616,12 @@ try {
   // ``c``: what, the card rule (start), extra CSS, the card's extra class,
   // a script run after the styles, the property, and what is expected:
   // `decider` (and `via`) or `undecided` (a reason it contains), and whether
-  // the class scope is refused with a reason naming ``named``.
+  // the class scope (``chip``: another scope kind) is refused with a reason
+  // naming ``named`` (and saying ``says``, by default that the edit would
+  // not change what renders, and not ``notSays``).
   async function decides(c){
     console.log('case:',c.what);
-    await open(c.start,c.extra||'',false,false,'','',c.script||'','',c.cls||'',{hover:!!c.moving,moving:!!c.moving,onCard:true});
+    await open(c.start,c.extra||'',false,false,'','',c.script||'','',c.cls||'',{hover:!!c.moving,moving:!!c.moving,onCard:true,silentDeclares:!!c.silentDeclares});
     const what=c.what;
     // The card itself, captured the way the editor captures it again after
     // a reload (a rule under test can leave a child under every point).
@@ -1633,12 +1635,13 @@ try {
     assert.ok(answer&&answer.stated,what+': the resolver answered: '+JSON.stringify(answer)+' '+JSON.stringify(await p.evaluate(()=>{const str=(v)=>typeof v==='string'?v:(Array.isArray(v)?new TextDecoder().decode(new Uint8Array(v)):String(v));return Array.from(window.__isonimEditorVm.inspector.selectedElement.value.properties).map(x=>str(x.name)).filter(n=>/padding/.test(n));})));
     if(c.undecided){assert.match(answer.undecided,c.undecided,what+': the resolver says why it cannot tell');assert.equal(answer.decider,'',what);}
     else{assert.equal(answer.decider,c.decider,what+': the deciding declaration');assert.equal(answer.via,c.via||'',what+': decided through');assert.equal(answer.undecided,'',what);}
-    const chip=classChip(c.prop);
-    assert.equal(await chip.getAttribute('data-source-scope-editable'),c.refused?'false':'true',what+': the class scope');
+    const chip=c.chip?p.locator('[data-property-row-css-property="'+c.prop+'"] [data-source-scope-kind="'+c.chip+'"]').first():classChip(c.prop);
+    assert.equal(await chip.getAttribute('data-source-scope-editable'),c.refused?'false':'true',what+': the '+(c.chip||'class')+' scope');
     if(c.refused){
       const reason=await chip.getAttribute('data-source-scope-reason');
       assert.ok(reason.includes(c.named),what+': the reason names '+c.named+': '+reason);
-      assert.ok(reason.includes('would not change what this element renders'),what+': '+reason);
+      assert.ok(reason.includes(c.says||'would not change what this element renders'),what+': '+reason);
+      if(c.notSays)assert.ok(!reason.includes(c.notSays),what+': the reason does not say '+c.notSays+': '+reason);
     }
     // The field shows what renders (no other declaration's text).
     if(c.fieldIs!==undefined)assert.equal(await field(BOX[c.prop]).inputValue(),c.fieldIs,what+': the field');
@@ -1798,6 +1801,70 @@ try {
     {what:'a paused animation held on its only keyframe, whose ends take the value under it',start:R+' animation: rvh 1s linear -0.5s paused;',extra:'@keyframes rvh { 50% { padding-top: 3px; } }\n',prop:'padding-top',decider:'@animation rvh',refused:true,named:'The CSS animation `rvh`'},
     {what:'a paused animation held on a replacing keyframe between adding ones',start:R+' animation: rvi 1s linear -0.5s paused;',extra:'@keyframes rvi { from { padding-top: 3px; animation-composition: add; } 50% { padding-top: 3px; } to { padding-top: 3px; animation-composition: add; } }\n',prop:'padding-top',decider:'@animation rvi',refused:true,named:'The CSS animation `rvi`'},
     {what:'a rule that decides through padding-block-start after all: initial',start:'padding: 18px; padding-top: 1.50em !important;',extra:X+'{ all: initial; padding-block-start: 2px !important; }\n',cls:'rvx',prop:'padding-top',decider:'.destination-card.rvx',via:'padding-block-start',refused:true,named:'`.destination-card.rvx`',fieldIs:'2'}])await decides(c);
+
+  // 94. Rules are told apart by where they are, not by name (isonim-pm
+  // issues 2026-11-30-rules-named-alike-in-different-stylesheets-are-one-
+  // name-to-the-cascade-resolver, 2026-11-30-a-host-or-slotted-important-
+  // rule-decides-without-the-resolver-answering and 2026-11-30-all-revert-
+  // layer-is-named-as-the-deciding-declaration; editor spec "Visual box
+  // model": a side another rule decides is not changed by the edit; CSS
+  // Cascade 5 §6.1 (context) and §7.3.3 (revert-layer); CSS Scoping 1 §3).
+  // A rule named like the card rule in another style sheet, or in a sheet
+  // imported into a layer, is named with its place; where an edit of one
+  // rule of the writer's name would render and of another would not, which
+  // one the writer writes cannot be told, and the class scope is refused
+  // saying so. A shadow tree's `:host` or `::slotted()` rule is ranked in
+  // its own context (an `!important` one decides over the page's, a normal
+  // one loses to it), and one whose reach cannot be told is not guessed.
+  // `revert-layer` is resolved to the earlier layer's declaration it rolls
+  // back to.
+  const laterSheet=(css)=>"(function(){var s=document.createElement('style');s.textContent="+JSON.stringify(css)+";document.head.appendChild(s);})();";
+  const earlierSheet=(css)=>"(function(){var s=document.createElement('style');s.textContent="+JSON.stringify(css)+";document.head.insertBefore(s,document.head.firstChild);})();";
+  const shadowOf=(css,parent)=>"document.addEventListener('DOMContentLoaded',function(){var n=document.querySelector('.destination-card');"+(parent?'n=n.parentNode;':'')+"var r=n.attachShadow({mode:'open'});r.innerHTML="+JSON.stringify('<style>'+css+'</style><slot></slot>')+";});";
+  const cannotTell='cannot tell which one the edit writes';
+  for(const c of [
+    {what:'a later style sheet\'s rule named like the card rule decides through padding-block',start:R,script:laterSheet('.destination-card { padding-block: 3px; }'),prop:'padding-top',decider:'.destination-card @in rule 1 of style sheet 2',via:'padding-block-start',refused:true,named:'`.destination-card` (rule 1 of style sheet 2)',says:cannotTell},
+    {what:'a later style sheet\'s rule named like the card rule decides padding-top',start:R,script:laterSheet('.destination-card { padding-top: 3px; }'),prop:'padding-top',decider:'.destination-card @in rule 1 of style sheet 2',refused:true,named:'`.destination-card` (rule 1 of style sheet 2)',says:cannotTell},
+    // The card rule decides, and an edit of it would render, but an edit of
+    // the earlier sheet's rule of the same name would not: which one the
+    // writer means is not known to the preview.
+    {what:'an earlier style sheet\'s rule named like the card rule',start:R,script:earlierSheet('.destination-card { padding-block: 3px; }'),prop:'padding-top',decider:'.destination-card @in rule 2 of style sheet 2',refused:true,named:'`.destination-card` (rule 2 of style sheet 2)',says:cannotTell},
+    {what:'an !important rule named like the card rule in a sheet imported into a layer',start:'padding: 18px; padding-top: 1.50em !important;',script:laterSheet('@import url("data:text/css,.destination-card{padding-block:3px !important}") layer(rvimp);'),prop:'padding-top',decider:'.destination-card @in rule 1 of the style sheet imported into layer `rvimp` by rule 1 of style sheet 2',via:'padding-block-start',refused:true,named:'A rule named `.destination-card` (rule 1 of the style sheet imported into layer `rvimp`',notSays:'ahead of'},
+    // A rule of the card rule's name that declares no padding is not taken
+    // for the card rule (review F2/F3): the card rule decides and is a home.
+    {what:'an earlier style sheet\'s rule named like the card rule that sets only color',start:R,script:earlierSheet('.destination-card { color: rgb(1, 2, 3); }'),prop:'padding-top',decider:'.destination-card'},
+    {what:'the card rule decides through its own later padding-block, with an earlier color-only rule of its name',start:'padding: 18px; padding-top: 1.50em; padding-block: 3px;',script:earlierSheet('.destination-card { color: rgb(1, 2, 3); }'),prop:'padding-top',decider:'.destination-card',via:'padding-block-start',refused:true,named:'through its later `padding-block-start`',notSays:'ahead of'},
+    // The token scope (review F1/F2, cases T1/T2): a later or imported rule of
+    // the card rule's name that sets only color leaves the token's var() in
+    // the deciding rule; a rule of that name that sets padding too makes it
+    // unknowable which one carries the token.
+    // Review F6 (its cases A1, A2): the writer's rule declares no padding,
+    // and a later rule of its name that does decides. The writer says so
+    // (`editRuleDeclares`), so the rule that declares it is not taken for
+    // the writer's: which one an edit writes cannot be told.
+    {what:'a later rule of the card rule\'s name sets padding-top that the card rule does not declare',start:'color: rgb(9, 9, 9);',script:laterSheet('.destination-card { padding-top: 3px; }'),prop:'padding-top',decider:'.destination-card',refused:true,named:'`.destination-card` (rule 1 of style sheet 2)',says:cannotTell},
+    {what:'an imported rule of the card rule\'s name sets padding-top that the card rule does not declare',start:'color: rgb(9, 9, 9);',script:laterSheet('@import url("data:text/css,.destination-card{padding-top:3px}");'),prop:'padding-top',decider:'.destination-card',refused:true,named:'`.destination-card` (rule 1 of the style sheet imported by rule 1 of style sheet 2)',says:cannotTell},
+    // A writer that does not say whether its rule declares the property:
+    // an earlier color-only rule of its name, which the example's writer
+    // would show is not its own (admitted above), cannot be told apart.
+    {what:'a writer that does not say, with an earlier color-only rule of the card rule\'s name',start:R,script:earlierSheet('.destination-card { color: rgb(1, 2, 3); }'),prop:'padding-top',decider:'.destination-card',silentDeclares:true,refused:true,named:'`.destination-card` (rule 2 of style sheet 2)',says:cannotTell},
+    {what:'the token scope with a later color-only rule of the card rule\'s name',start:'padding: var(--wl-space-card);',script:laterSheet('.destination-card { color: rgb(1, 2, 3); }'),prop:'padding',chip:'sskComponentToken',decider:'.destination-card',nostep:true},
+    {what:'the token scope with an imported color-only rule of the card rule\'s name',start:'padding: var(--wl-space-card);',script:laterSheet('@import url("data:text/css,.destination-card{color:rgb(1,2,3)}");'),prop:'padding',chip:'sskComponentToken',decider:'.destination-card',nostep:true},
+    {what:'the token scope with a later rule of the card rule\'s name that sets padding-block',start:'padding: var(--wl-space-card);',script:laterSheet('.destination-card { padding-block: 3px; }'),prop:'padding',chip:'sskComponentToken',decider:'',refused:true,named:'`.destination-card` (rule 1 of style sheet 2)',says:cannotTell,notSays:'ahead of',nostep:true},
+    {what:'an !important :host rule in the card\'s shadow tree',start:R,script:shadowOf(':host { padding-top: 3px !important; }'),prop:'padding-top',decider:':host @in its own shadow tree',refused:true,named:'`:host` (its own shadow tree)'},
+    {what:'an !important :host() rule over the card\'s !important inline style',start:R,script:shadowOf(':host(.destination-card) { padding-block: 3px !important; }')+"document.addEventListener('DOMContentLoaded',function(){document.querySelector('.destination-card').style.setProperty('padding-top','5px','important');});",prop:'padding-top',decider:':host(.destination-card) @in its own shadow tree',via:'padding-block-start',refused:true,named:'`:host(.destination-card)` (its own shadow tree)'},
+    {what:'a normal :host rule, which the page\'s rule overrides',start:R,script:shadowOf(':host { padding-block: 3px; }'),prop:'padding-top',decider:'.destination-card'},
+    {what:'an !important ::slotted() rule in the shadow tree the card is slotted into',start:R,script:shadowOf('::slotted(*) { padding-block: 3px !important; }',true),prop:'padding-top',decider:'::slotted(*) @in the shadow tree of the slot it is assigned to',via:'padding-block-start',refused:true,named:'`::slotted(*)` (the shadow tree of the slot it is assigned to)'},
+    // Review F5 (its cases H5, H13, U1): the trees an element is slotted into
+    // come before its own; :host-context() is matched on an ancestor; a rule
+    // whose reach cannot be told may win over the page's !important one.
+    {what:'an !important ::slotted() rule and an !important :host rule of the card\'s own tree',start:R,script:"document.addEventListener('DOMContentLoaded',function(){var n=document.querySelector('.destination-card');var r=n.parentNode.attachShadow({mode:'open'});r.innerHTML='<style>::slotted(*){padding-top:4px !important}</style><slot></slot>';var q=n.attachShadow({mode:'open'});q.innerHTML='<style>:host{padding-top:5px !important}</style><slot></slot>';});",prop:'padding-top',decider:':host @in its own shadow tree',refused:true,named:'`:host` (its own shadow tree)'},
+    {what:'an !important :host-context() rule',start:R,script:shadowOf(':host-context(body) { padding-top: 3px !important; }'),prop:'padding-top',decider:':host-context(body) @in its own shadow tree',refused:true,named:'`:host-context(body)` (its own shadow tree)'},
+    {what:'an !important :host() rule whose reach cannot be told, over the card rule\'s !important side',start:'padding: 18px; padding-top: 1.50em !important;',script:shadowOf(':host(:not(:focus)) { padding-top: 3px !important; }'),prop:'padding-top',undecided:/cannot tell whether it styles this element/,refused:true,named:'cannot tell'},
+    {what:'an !important :host() rule whose argument depends on a state',start:R,script:shadowOf(':host(:not(:focus)) { padding-top: 3px !important; }'),prop:'padding-top',undecided:/cannot tell whether it styles this element/,refused:true,named:'cannot tell'},
+    {what:'all: revert-layer rolls back to a cascade layer\'s declaration',start:R,extra:'@layer rva { '+X+'{ padding-top: 7px; } }\n'+X+'{ all: revert-layer; }\n',cls:'rvx',prop:'padding-top',decider:'@layer rva .destination-card.rvx',refused:true,named:'`@layer rva .destination-card.rvx`'},
+    {what:'padding-top: revert-layer rolls back to a cascade layer\'s padding-block',start:R,extra:'@layer rva { '+X+'{ padding-block: 7px; } }\n'+X+'{ padding-top: revert-layer; }\n',cls:'rvx',prop:'padding-top',decider:'@layer rva .destination-card.rvx',via:'padding-block-start',refused:true,named:'`@layer rva .destination-card.rvx`'},
+    {what:'an !important revert-layer',start:R,extra:X+'{ padding-top: revert-layer !important; }\n',cls:'rvx',prop:'padding-top',undecided:/revert-layer !important/,refused:true,named:'cannot tell'}])await decides(c);
 
   assert.deepEqual(errors,[]);
   console.log('Shorthand order GUI passed:',pub,cases.length);

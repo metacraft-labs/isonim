@@ -143,6 +143,11 @@ proc main() =
   if orderless():
     adapter.ruleDeclarations = nil
     adapter.editRule = nil
+  # `window.__isonimShorthandSilentDeclares`: the writer names its rule but
+  # does not say whether it declares the edited property (a writer other
+  # than the example's).
+  if pageString("__isonimShorthandSilentDeclares").len > 0:
+    adapter.editRuleDeclares = nil
   # `window.__isonimShorthandStagingOnly`: a project that only stages edits
   # (the write does not reload the preview); `window.__isonimShorthandFailWrites`:
   # every file write fails, as a full disk or a locked file would.

@@ -805,12 +805,58 @@ func demoRuleDeclarations*(content: string;
   result.ok = true
   # A top-level rule: no at-rule conditions, so the selector names it.
   result.rule = rules[0].selector.splitWhitespace().join(" ")
-  for part in content[rules[0].bodyStart ..< rules[0].bodyEnd].split(';'):
-    let colon = part.find(':')
+  # Read as CSS Syntax reads a block: a `;`, `:`, `{` or `}` inside a
+  # comment, string or unquoted `url(...)` is text (`css_patch.
+  # skipCssOpaque`), and only the declarations at the rule's own top level
+  # are its own; a nested block (`& .x { … }`, `@media … { … }`) is skipped
+  # whole and recorded (`nested`).
+  let bodyStart = rules[0].bodyStart
+  let bodyEnd = rules[0].bodyEnd
+  var spans: seq[tuple[start, stop: int]] = @[]
+  var at = bodyStart
+  var start = bodyStart
+  var depth = 0
+  while at < bodyEnd:
+    let past = content.skipCssOpaque(at, bodyEnd)
+    if past > at:
+      at = past
+      continue
+    case content[at]
+    of '{':
+      if depth == 0: result.nested = true
+      inc depth
+    of '}':
+      if depth > 0:
+        dec depth
+        if depth == 0: start = at + 1
+    of ';':
+      if depth == 0:
+        spans.add (start, at)
+        start = at + 1
+    else: discard
+    inc at
+  if depth == 0 and start < bodyEnd: spans.add (start, bodyEnd)
+  for span in spans:
+    # One top-level declaration: its name is the text before its first
+    # top-level `:`, comments around it set aside.
+    var i = span.start
+    var colon = -1
+    var name = ""
+    while i < span.stop:
+      let past = content.skipCssOpaque(i, span.stop)
+      if past > i:
+        if content[i] != '/': name.add content[i ..< past]
+        i = past
+        continue
+      if content[i] == ':':
+        colon = i
+        break
+      name.add content[i]
+      inc i
     if colon < 0: continue
-    let property = part[0 ..< colon].strip()
+    let property = name.strip()
     if property.len == 0: continue
-    let (value, important) = splitCssPriority(part[colon + 1 .. ^1])
+    let (value, important) = splitCssPriority(content[colon + 1 ..< span.stop])
     result.declarations.add WorkspaceRuleDeclaration(property: property,
       value: value, important: important)
 
@@ -974,6 +1020,26 @@ proc demoVectorEditAdapter*(vectorSource, foundationSource: ref string): Workspa
       let owner = foundationSource[].demoRowOwner(plan, adapter.schema)
       return if owner.found: owner.rule else: ""
     demoRuleDeclarations(foundationSource[], schema).rule
+  # Whether that rule declares the edited property already (`editRuleDeclares`),
+  # from the same source the adapter holds: a token's row owner carries the
+  # property in its `var()`; a class rule says from its declarations.
+  result.editRuleDeclares = proc(plan: SourceEditPlan;
+      schema: WorkspaceEditableSchemaEntry): WorkspaceRuleDeclares =
+    if plan.breakpointCondition.len > 0 or schema.file != DemoFoundationSource:
+      return wrdUnknown
+    if schema.kind == wskToken:
+      if plan.property == schema.property or
+          plan.planKind == cspPropertyRemoval:
+        return wrdUnknown
+      let owner = foundationSource[].demoRowOwner(plan, adapter.schema)
+      return if owner.found: wrdDeclares else: wrdUnknown
+    let rule = demoRuleDeclarations(foundationSource[], schema)
+    # A nested block may set the property for the element too: whether the
+    # rule "declares" it cannot be said from its own declarations.
+    if not rule.ok or rule.rule.len == 0 or rule.nested: return wrdUnknown
+    var names: seq[string] = @[]
+    for declaration in rule.declarations: names.add declaration.property
+    ruleDeclaresStatement(names, plan.property)
   # The rule's declarations in source order, so the editor can tell which
   # declaration decides each side of a shorthand (`ruleDeclarations`).
   # Responsive overrides live in another rule and are not reported.

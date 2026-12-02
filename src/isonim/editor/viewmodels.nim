@@ -3799,9 +3799,10 @@ proc previewDomElementRef*(metadata: StoryRenderMetadata; tag, testId,
       result.matchedRules = line[tab + 1 .. ^1].split('\x1f')
       continue
     # `@cascade<TAB>property<TAB>decider<TAB>conditions<TAB>homes<TAB>
-    # deciders<TAB>via<TAB>undecided`: which declaration decides the
-    # property at rest, by the preview runtime's resolver (`cascadeDecider`
-    # and the fields after it); lists separated by U+001F.
+    # deciders<TAB>via<TAB>undecided[<TAB>unsure[<TAB>homesAny<TAB>unsureAny
+    # <TAB>decidersAny]]`: which declaration
+    # decides the property at rest, by the preview runtime's resolver
+    # (`cascadeDecider` and the fields after it); lists separated by U+001F.
     if side == "@cascade":
       let answer = line[tab + 1 .. ^1].split('\t')
       if answer.len < 4 or answer[0].len == 0: continue
@@ -3823,6 +3824,12 @@ proc previewDomElementRef*(metadata: StoryRenderMetadata; tag, testId,
             else: @[]
           prop.cascadeVia = if stated: answer[5] else: ""
           prop.cascadeUndecided = if stated: answer[6] else: ""
+          prop.cascadeUnsure = if answer.len >= 8: listed(answer[7]) else: @[]
+          prop.cascadeAnyStated = answer.len >= 11
+          if prop.cascadeAnyStated:
+            prop.cascadeHomesAny = listed(answer[8])
+            prop.cascadeUnsureAny = listed(answer[9])
+            prop.cascadeDecidersAny = listed(answer[10])
       continue
     # `@declared<TAB>property<TAB>rule<TAB>text`: what the deciding rule's
     # block holds for the property in the preview's stylesheet
@@ -6149,15 +6156,29 @@ func capitalizeFirst(text: string): string =
   result = text
   if result.len > 0: result[0] = result[0].toUpperAscii()
 
+const cascadePlaceMark = " @in "
+  ## Separates a rule's name from where it is in a decider the preview's
+  ## cascade resolver names (`PropertyInfo.cascadeDecider`): a rule whose
+  ## name another rule carries, or a shadow tree's rule.
+
+func cascadeDeciderRule*(name: string): string =
+  ## The rule name of a decider the resolver names, without its place.
+  let at = name.rfind(cascadePlaceMark)
+  if at < 0 or name.startsWith("@animation"): name else: name[0 ..< at]
+
 func cascadeDeciderPhrase*(name: string): string =
   ## A declaration the preview's cascade resolver names as deciding a
   ## property (`PropertyInfo.cascadeDecider`), as a message names it: the
-  ## inline style, an animation, or the rule in backticks.
+  ## inline style, an animation, or the rule in backticks, followed by
+  ## where it is when the resolver says (`name @in place`).
   if name == "style": "the element's inline style"
   elif name == "@animation": "a script animation"
   elif name.startsWith("@animation "):
     "the CSS animation `" & name["@animation ".len .. ^1] & "`"
-  else: "`" & name & "`"
+  else:
+    let at = name.rfind(cascadePlaceMark)
+    if at < 0: "`" & name & "`"
+    else: "`" & name[0 ..< at] & "` (" & name[at + cascadePlaceMark.len .. ^1] & ")"
 
 proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   ## Why a value edit would change nothing the selected element renders, or
@@ -6177,12 +6198,20 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   ## cascadeDecider`, `cascadeHomes`). The edit keeps the declaration's
   ## priority and inserts a missing one as a normal declaration
   ## (`css_patch.cssValueEdit`), so the written rule decides after the edit
-  ## exactly when it decides now or is one of those homes. Nothing is
-  ## refused when either side cannot say: no writer statement, a rule the
-  ## capture does not know by that name or knows twice, an unsound or
-  ## unmeasured answer, or a deciding rule under a condition the written rule
-  ## does not share (`@media (max-width: 640px)`) -- there the edit still
-  ## changes what renders wherever that condition does not hold. A removal
+  ## exactly when it decides now or is one of those homes. A rule the
+  ## capture knows twice by that name (the same selector in two style
+  ## sheets) is judged only on a stated answer, which tells the two apart:
+  ## where an edit of one would decide and of the other would not
+  ## (`cascadeUnsure`), the edit is refused because the preview cannot tell
+  ## which one it writes. The rule of the name that declares the property is
+  ## taken for the writer's only where the writer says its rule declares it
+  ## (`editRuleDeclares`); otherwise every rule of the name counts
+  ## (`cascadeHomesAny`), and, where the writer does not say, an answer
+  ## either way that cannot tell refuses the edit. Nothing is refused when either side cannot say:
+  ## no writer statement, a rule the capture does not know by that name, an
+  ## unsound or unmeasured answer, or a deciding rule under a condition the
+  ## written rule does not share (`@media (max-width: 640px)`) -- there the
+  ## edit still changes what renders wherever that condition does not hold. A removal
   ## is not refused (a declaration nothing renders can be removed), nor a
   ## responsive override (its own `@media` rule), nor a native project's
   ## edit (its catalog offers only a rule that owns the property). Reads no
@@ -6197,7 +6226,11 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   let rule = adapter.editRule(plan, resolved.entry)
   if rule.len == 0: return
   let element = editor.inspector.selectedElement.val
-  if element.matchedRules.count(rule) != 1: return
+  # More than one matching rule carries the writer's name (the same selector
+  # in two style sheets): only a stated answer, which tells such rules
+  # apart (`cascadeUnsure`), can say whether the edit changes what renders.
+  let matched = element.matchedRules.count(rule)
+  if matched == 0: return
   # A token-scope edit of a row writes the token, not ``rule``: ``rule`` is
   # the element's rule whose `var()` carries the token (`editRule`), and it
   # keeps its declaration as it is. So it decides after the edit exactly
@@ -6208,6 +6241,7 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
     sskGlobalPrimitiveToken}
   for prop in element.properties:
     if prop.name != plan.property: continue
+    if matched != 1 and not prop.cascadeStated: return
     let decider = prop.cascadeDecider
     let others =
       if tokenScope:
@@ -6218,6 +6252,24 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
           "renders; it would change only the other elements that use `" &
           rule & "`."
     if prop.cascadeStated:
+      # Which of the resolver's answers holds for the writer's rule: where
+      # the writer says its rule declares the property, the rule of its
+      # name that declares it is the writer's (`cascadeHomes`,
+      # `cascadeUnsure`, `cascadeDeciders`); where it says its rule does not,
+      # every rule of the name counts (`cascadeHomesAny`, ...); where it does
+      # not say, both: the edit is admitted only where an edit of every rule
+      # of the name decides, and the preview cannot tell where either answer
+      # cannot (review F6).
+      let statement =
+        if adapter.editRuleDeclares.isNil: wrdUnknown
+        else: adapter.editRuleDeclares(plan, resolved.entry)
+      let everyRule = prop.cascadeAnyStated and statement != wrdDeclares
+      let homes = if everyRule: prop.cascadeHomesAny else: prop.cascadeHomes
+      let deciders = if everyRule: prop.cascadeDecidersAny else: prop.cascadeDeciders
+      var unsureNames = if everyRule: prop.cascadeUnsureAny else: prop.cascadeUnsure
+      if everyRule and statement == wrdUnknown:
+        for name in prop.cascadeUnsure:
+          if name notin unsureNames: unsureNames.add name
       # The resolver's whole answer (`cascadeStated`): the rules whose edit
       # decides one of the property's longhands at rest (`cascadeHomes`),
       # or, for a token, the rules that decide one now (`cascadeDeciders`):
@@ -6226,17 +6278,39 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
         return "The preview cannot tell which declaration decides " &
           plan.property & " for this element (" & prop.cascadeUndecided &
           "), so " & others
-      if (if tokenScope: rule in prop.cascadeDeciders
-          else: rule in prop.cascadeHomes):
+      if (if tokenScope: rule in deciders
+          else: rule in homes):
         return
-      if prop.cascadeDeciders.len == 0: return
+      if deciders.len == 0: return
       if not tokenScope:
         # A deciding rule under a condition ``rule`` does not share: the
         # edit still changes what renders wherever it does not hold.
         for conditions in prop.cascadeConditions.split('\x1f'):
           if conditions.len > 0 and not rule.startsWith(conditions & " "):
             return
-      if rule in prop.cascadeDeciders:
+      # The writer names a rule the resolver cannot tell apart from another
+      # that carries its name and declares the property too (or, none
+      # declaring it, cannot judge): an edit of one would decide the property
+      # and of another would not, or, for a token, one of them decides it
+      # now. The resolver names a deciding rule with its place exactly when
+      # another rule of its name declares the property (`cascadeDecider`).
+      var phrases: seq[string] = @[]
+      for name in deciders: phrases.add cascadeDeciderPhrase(name)
+      let namedLikeRule = deciders.anyIt(
+        it != rule and cascadeDeciderRule(it) == rule)
+      let unsure =
+        if tokenScope: namedLikeRule
+        else: rule in unsureNames
+      if unsure:
+        return "The preview cannot tell whether changing " & plan.property &
+          (if tokenScope: " through the token" else: " in `" & rule & "`") &
+          " would change what this element renders: `" & rule & "` names " &
+          "more than one rule that may style it and declares " &
+          plan.property & ", or a rule the preview cannot judge, and it " &
+          "cannot tell which one the edit writes (" &
+          phrases.join(", ") & (if phrases.len == 1: " decides " else: " decide ") &
+          plan.property & " for this element now)."
+      if rule in deciders:
         # ``rule`` decides it, through a later declaration in it that an
         # edit of the property itself would not replace.
         let through = if prop.cascadeVia.len > 0: prop.cascadeVia
@@ -6245,8 +6319,25 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
           "element through its later `" & through & "` declaration, so " &
           "changing " & plan.property & " in `" & rule & "` would not " &
           "change what this element renders."
+      if namedLikeRule:
+        # A rule of the writer's name decides it, and an edit of no rule of
+        # that name would: never named as deciding "ahead of" itself.
+        var listed: seq[string] = @[]
+        for name in deciders:
+          let at = name.rfind(cascadePlaceMark)
+          listed.add(if name != rule and cascadeDeciderRule(name) == rule:
+              "a rule named `" & rule & "` (" & name[at + cascadePlaceMark.len .. ^1] & ")"
+            else: cascadeDeciderPhrase(name))
+        return listed.join(", ").capitalizeFirst() &
+          (if listed.len == 1: " decides " else: " decide ") & plan.property &
+          " for this element" &
+          (if prop.cascadeVia.len > 0 and phrases.len == 1:
+            " through its `" & prop.cascadeVia & "` declaration" else: "") &
+          ", but an edit of " & plan.property & " in no rule named `" & rule &
+          "` would decide it, so changing it in `" & rule & "` would not " &
+          "change what this element renders."
       var named: seq[string] = @[]
-      for name in prop.cascadeDeciders: named.add cascadeDeciderPhrase(name)
+      for name in deciders: named.add cascadeDeciderPhrase(name)
       let deciding =
         if named.len == 1: named[0].capitalizeFirst() & " decides "
         else: named.join(", ").capitalizeFirst() & " decide "

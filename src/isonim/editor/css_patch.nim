@@ -27,6 +27,7 @@
 ## declarations byte-identical.
 
 import std/strutils
+import isonim/editor/types
 
 type
   CssPatchOutcome* = enum
@@ -2591,3 +2592,53 @@ proc cssInsertionHome*(css, selector, property: string): bool =
       if css.findDeclaration(body, resetter).valueStart >= 0: sets = true
     home = rule.condition.len == 0 and members.len == 1 and not sets
   owners == 1 and home
+
+const ruleDeclaresGroups = [
+  ("padding", @["padding-top", "padding-right", "padding-bottom", "padding-left"]),
+  ("margin", @["margin-top", "margin-right", "margin-bottom", "margin-left"]),
+  ("border-radius", @["border-top-left-radius", "border-top-right-radius",
+    "border-bottom-right-radius", "border-bottom-left-radius"]),
+  ("inset", @["top", "right", "bottom", "left"])]
+
+func ruleDeclaresStatement*(declared: openArray[string];
+    property: string): WorkspaceRuleDeclares =
+  ## Whether declarations named ``declared`` (a rule's, as a writer holds
+  ## them) set ``property`` or one of its longhands, by name alone
+  ## (`WorkspaceEditAdapter.editRuleDeclares`): `wrdDeclares` where one
+  ## surely does (the property, `all`, its simple shorthand or one of its
+  ## sides), `wrdUnknown` where a flow-relative property of its family may
+  ## (that depends on the element's writing mode and direction),
+  ## `wrdDeclaresNot` otherwise.
+  result = wrdDeclaresNot
+  var family = ""
+  var shorthand = false
+  var sides: seq[string] = @[]
+  for (name, longhands) in ruleDeclaresGroups:
+    if property == name or property in longhands:
+      family = name
+      shorthand = property == name
+      sides = longhands
+  let sizes = ["width", "height", "min-width", "min-height", "max-width",
+    "max-height"]
+  for raw in declared:
+    let name = raw.strip().toLowerAscii()
+    if name == property or (name == "all" and not property.startsWith("--")):
+      return wrdDeclares
+    if family.len > 0:
+      if name == family or (shorthand and name in sides):
+        return wrdDeclares
+      let logical =
+        if family == "border-radius":
+          name.startsWith("border-") and name.endsWith("-radius") and
+            (name.contains("-start-") or name.contains("-end-"))
+        elif family == "inset": name.startsWith("inset-")
+        else: name.startsWith(family & "-") and
+          (name.contains("-block") or name.contains("-inline"))
+      if logical:
+        if shorthand: return wrdDeclares
+        result = wrdUnknown
+    elif property in sizes and name.endsWith("-size") and
+        (name.contains("inline") or name.contains("block")) and
+        (name.startsWith("min-") == property.startsWith("min-")) and
+        (name.startsWith("max-") == property.startsWith("max-")):
+      result = wrdUnknown
