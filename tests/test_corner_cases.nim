@@ -1,7 +1,6 @@
 import unittest
 import std/[math, strutils]
-import isonim/core/[types, graph, signals, owner, computation, batch, resource,
-  clock]
+import isonim/core/[types, graph, signals, owner, computation, batch]
 import isonim/testing/[mock_dom, test_utils]
 import isonim/dsl/components
 import isonim/ssr/[renderer, escape, markers]
@@ -261,73 +260,6 @@ suite "Concurrent Signal Bursts":
       for i in 0 ..< 100:
         finalSum += signals[i].val
       check finalSum == 5050  # sum of 1..100
-
-suite "Resource Cancellation":
-  test "changing source before first fetch completes discards first result":
-    withFakeTime:
-      createRoot do (dispose: proc()):
-        var dr1 = createDeferredResource[string]()
-        var dr2 = createDeferredResource[string]()
-        var observedStates: seq[ResourceState] = @[]
-        var currentDr = dr1
-
-        # Track resource states
-        createEffect do:
-          observedStates.add(currentDr.resource.state.val)
-
-        check observedStates == @[rsPending]
-
-        # Schedule first fetch to resolve after 500ms
-        discard tc.schedule(proc() =
-          dr1.resolve("first-result")
-        , 500.0)
-
-        # Before first fetch completes (at 200ms), change the source
-        tc.advance(200.0)
-        check dr1.resource.state.val == rsPending  # Still pending
-
-        # Switch to second deferred resource (simulating source change)
-        currentDr = dr2
-
-        # Schedule second fetch to resolve after another 400ms (at 600ms total)
-        discard tc.schedule(proc() =
-          dr2.resolve("second-result")
-        , 400.0)
-
-        # First fetch resolves at 500ms, but we've moved on to dr2
-        tc.advance(300.0)  # Now at 500ms total
-        check dr1.resource.state.val == rsReady  # dr1 resolved
-        check dr1.resource.val == "first-result"
-        check dr2.resource.state.val == rsPending  # dr2 still pending
-
-        # Second fetch resolves at 600ms
-        tc.advance(100.0)  # Now at 600ms total
-        check dr2.resource.val == "second-result"
-        check dr2.resource.state.val == rsReady
-
-  test "resource with source signal refetch discards stale results":
-    createRoot do (dispose: proc()):
-      let source = createSignal(1)
-      var fetchResults: seq[int] = @[]
-      let r = createResource[int, int](
-        proc(): int = source.val,
-        proc(s: int): int =
-          fetchResults.add(s)
-          s * 10
-      )
-      check r.val == 10
-      check fetchResults == @[1]
-
-      # Change source triggers refetch, old result replaced
-      source.val = 2
-      check r.val == 20
-      check fetchResults == @[1, 2]
-
-      # Change source again
-      source.val = 3
-      check r.val == 30
-      check fetchResults == @[1, 2, 3]
-      check r.state.val == rsReady
 
 suite "Error Boundary Nesting":
   test "inner error boundary catches before outer":

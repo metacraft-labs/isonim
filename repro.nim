@@ -343,10 +343,9 @@
 ##     the CROSS-REPO siblings rather than the submodule. Three tests were in no
 ##     ``Justfile`` recipe:
 ##       - ``test_faststreams_ssr`` — genuinely stale, as above.
-##       - ``test_resource_async`` — no recorded reason, and none holds. It
-##         compiles and passes 10/10 on the C target and is now in ``test-c``
-##         (C only: it calls ``newFuture``, absent on the JS backend). It
-##         reaches ``nim_everywhere`` through ``src/isonim/core/resource.nim``.
+##       - ``test_resource_async`` — no recorded reason, and none held; it
+##         was put in ``test-c``, and was later deleted with the 1.x
+##         resource module it tested.
 ##       - ``test_editor_real_preview`` — no recorded reason either, but this
 ##         one has a real environmental dependency rather than a false
 ##         justification: it launches ``../isonim-examples/build/backends/
@@ -420,7 +419,6 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_clock"),
   spec("test_context"),
   spec("test_rxcore"),
-  spec("test_resource_async"),      # imports nim_everywhere + /async_compat
   spec("test_service_streams"),     # injected-service primitives
   spec("test_network_profile"),
   spec("test_readiness_marks"),
@@ -441,10 +439,10 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_terminal"),
   spec("test_accessibility"),
   spec("test_theme"),
-  # --- Routing / server functions / data-loading / HTTP ---
+  # --- Routing / server functions / HTTP ---
   spec("test_router"),
   spec("test_server_functions"),
-  spec("test_data_loading"),
+  spec("test_server_function_async"),
   spec("test_file_routes"),
   # Shared content parsers, renderers and token loader.
   spec("test_content_markdown"),
@@ -602,12 +600,12 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_browser_agent_lifecycle",
   # Reactive core (dual-backend; also in the native corpus above).
   "test_signals", "test_effects", "test_clock", "test_context", "test_rxcore",
-  # DSL / SSR-hydration / web-component / router / server-fn / data-loading.
+  # DSL / SSR-hydration / web-component / router / server-fn.
   "test_dsl", "test_web", "test_demo_vm", "test_benchmark", "test_viewmodel",
   "test_terminal", "test_hydration", "test_ssr_hydration_e2e",
   "test_web_components_advanced", "test_third_party", "poc_monaco_host",
   "test_accessibility", "test_router", "test_server_functions",
-  "test_data_loading",
+  "test_server_function_async",
   # Pure shared content suites run on both backends.
   "test_content_markdown",
   "test_content_frontmatter",

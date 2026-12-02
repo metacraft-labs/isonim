@@ -4,8 +4,12 @@
 ## IsoNim answers a ViewModel's asynchronous questions with async values
 ## (`isonim/services/async_value`): they drop the answer of a replaced
 ## question, derive loading and pending from what has arrived, and end with
-## their owner. The older resource, suspense and transition API is on its way
-## out. This module holds the list of what counts as using it, so every
+## their owner. The older resource, suspense and transition API has been
+## removed from IsoNim, so a use of it no longer compiles; the gate still
+## reports one where the compiler does not look (a string literal, a branch
+## that is never compiled, a module a site carries over from the old API),
+## and keeps the hand-written wiring the async value replaced from coming
+## back. This module holds the list of what counts as using it, so every
 ## consumer checks against the same list and a change to the list reaches
 ## them all. It has two rule families:
 ##

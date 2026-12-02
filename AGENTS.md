@@ -21,7 +21,9 @@ or duplicate sibling code.
 ## Project Structure
 
 - `src/isonim/core` contains the reactive runtime: signals, computations,
-  owners, effects, batching, resources, and scheduling.
+  owners, effects, batching, the loading boundary, and scheduling. Async
+  data lives in async values (`src/isonim/services/async_value`,
+  `createAsync`).
 - `src/isonim/dsl` contains the typed `ui:` DSL. Prefer natural Nim control
   flow (`if`, `for`) inside the DSL. Deprecated helper forms should only remain
   as compatibility shims with strong migration messages.

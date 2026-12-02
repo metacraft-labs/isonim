@@ -222,7 +222,7 @@ On web, the classes use the generated `build/tailwind.css`. On native, they're e
 
 IsoNim is layered so each concern is isolated:
 
-1. **Reactive core** (`core/`) -- signals, effects, memos, owners, batch, context, resources, suspense, transitions
+1. **Reactive core** (`core/`) -- signals, effects, memos, owners, batch, context, the loading boundary (`core/loading`); async data lives in async values (`createAsync`, `services/async_value`)
 2. **rxcore adapter** (`rxcore.nim`) -- 7-proc interface that renderers import instead of core internals
 3. **Renderers** -- MockRenderer (testing), browser DOM (`web/`), UIKit (`isonim-cocoa`), Android (`isonim-android`), Freya (`isonim-freya`), terminal (`renderers/`), SSR (`ssr/`)
 4. **DSL macros** (`dsl/ui.nim`) -- `ui`, `uiString`, `isomorphicUi`, with Tailwind CSS expansion

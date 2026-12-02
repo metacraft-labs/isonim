@@ -213,7 +213,7 @@ suite "Owner and computation cleanup boundaries":
   test "computation cleanup removes reciprocal source edges without executing it":
     let value = createSignal(0)
     let comp = ComputationBase(sources: @[], sourceSlots: @[], owned: @[],
-      cleanups: @[], resourceStates: @[])
+      cleanups: @[])
     Listener = comp
     discard value.val
     Listener = nil

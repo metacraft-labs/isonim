@@ -1345,14 +1345,14 @@ try {
   // 74. A transition running at the selection keeps running (the selection
   // measurement compares the card's animations), and the field shows where
   // it ends; one that has ended shows the same.
-  const startTransition=(prop,from,to)=>card().evaluate((n,[prop,from,to])=>{const rs=[...document.styleSheets].flatMap(s=>{try{return [...s.cssRules];}catch(e){return [];}}).filter(r=>r.selectorText==='.destination-card'&&!r.parentRule);
+  const startCssTransition=(prop,from,to)=>card().evaluate((n,[prop,from,to])=>{const rs=[...document.styleSheets].flatMap(s=>{try{return [...s.cssRules];}catch(e){return [];}}).filter(r=>r.selectorText==='.destination-card'&&!r.parentRule);
     const set=(v)=>rs.forEach(r=>r.style.setProperty(prop,v,r.style.getPropertyPriority(prop)));n.style.setProperty('transition','none','important');set(from);getComputedStyle(n).paddingTop;n.style.removeProperty('transition');if(!n.getAttribute('style'))n.removeAttribute('style');getComputedStyle(n).paddingTop;set(to);getComputedStyle(n).paddingTop;return n.getAnimations().length;},[prop,from,to]);
   for(const [what,start,prop,wait] of [
     ['running','padding-top: 1.50em; transition: padding-top 600s linear !important;','padding-top',0],
     ['ended','padding-top: 1.50em; transition: padding-top 1ms linear !important;','padding-top',300],
     ['running, set by the shorthand','padding: 1.50em; transition: padding 600s linear !important;','padding',0]]){
     await open(start);
-    assert.ok(await startTransition(prop,'12px','1.5em')>0,what+': the transition starts');
+    assert.ok(await startCssTransition(prop,'12px','1.5em')>0,what+': the transition starts');
     await p.waitForTimeout(wait);
     const running=await motion();
     // A point on the card itself, in page coordinates through the preview's

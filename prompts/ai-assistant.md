@@ -66,8 +66,10 @@ SolidJS. Mandatory mental model:
   tracked and whose `.val=` writes notify observers. `createMemo[T]`
   derives a cached signal. `createEffect` runs a side-effect block on
   every dependency change. `createRoot`/`onCleanup` own disposal.
-  All async lives through `AsyncState` (`asIdle`/`asLoading`/`asReady`/
-  `asError`) and `createResource[T]`.
+  Async data lives in an async value (`createAsync`, in
+  `isonim/services/async_value`) held by the ViewModel; a View shows a
+  value that is not ready yet through the loading boundary
+  (`loadingBoundary`, `isonim/core/loading`).
 - **The `ui` DSL** (`src/isonim/dsl/`): Karax-style syntax that
   expands at compile time to renderer calls. Use natural Nim control
   flow inside the body — `if`, `for`, `case`. **Deprecated `showIf`

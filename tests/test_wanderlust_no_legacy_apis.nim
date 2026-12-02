@@ -4,11 +4,12 @@
 ## IsoNim's reactive core answers a ViewModel's asynchronous questions with
 ## async values (`isonim/services/async_value`): they drop the answer of a
 ## replaced question, derive loading and pending from what has arrived, and
-## end with their owner. The older resource, suspense and transition API is
-## deprecated. The framework itself still carries that API for its
-## consumers, so this gate covers the example project only
-## (`examples/wanderlust`, the project the editor opens by default, read as
-## a template by IsoNim apps) and its test, and keeps two facts true there:
+## end with their owner. The older resource, suspense and transition API has
+## been removed from the framework (`tests/test_stubs_removed.nim` keeps every
+## file of the repository free of its names). This gate applies IsoNim's
+## consumer rules to the example project (`examples/wanderlust`, the project
+## the editor opens by default, read as a template by IsoNim apps) and its
+## test, and keeps two facts true there:
 ##
 ##  1. No file mentions the old resource, suspense or transition API
 ##     (`createResource`, `createDeferredResource`, `createServerResource`,

@@ -319,6 +319,10 @@ test-c: build-tailwind
     nim c -r --out:build/tests/test_legacy_api_gate tests/test_legacy_api_gate.nim
     nim c -r --mm:arc --out:build/tests/test_legacy_api_gate_arc tests/test_legacy_api_gate.nim
     nim c -r --mm:refc --out:build/tests/test_legacy_api_gate_refc tests/test_legacy_api_gate.nim
+    # The removed 1.x resource, suspense and transition API stays removed: no
+    # file of the repository names it, and its modules do not exist. C only:
+    # it reads the checkout's files.
+    nim c -r --out:build/tests/test_stubs_removed tests/test_stubs_removed.nim
     # The private flush observation leaf, enabled: real graphs, nested
     # flushes and flushes that end in an error (`just test-internal-flush-observation` adds the
     # omission proof and the semantic inverses).
@@ -353,6 +357,7 @@ test-c: build-tailwind
     nim c -r tests/test_navigator.nim
     nim c -r tests/test_ssr_routing.nim
     nim c -r tests/test_server_functions.nim
+    nim c -r tests/test_server_function_async.nim
     # A write or flush on a nil `ctx.bodyWriter` raises ValueError (a 500),
     # not SIGSEGV; also under ngx-isonim's release flags, where the
     # compiler's nil checks are off.
@@ -372,7 +377,6 @@ test-c: build-tailwind
     nim c -r tests/test_form_actions.nim
     nim c -r tests/test_rpc_dispatch.nim
     nim c -r tests/test_static_dist_dev_server.nim
-    nim c -r tests/test_data_loading.nim
     nim c -r tests/test_file_routes.nim
     # isonim/content and isonim/theming/dtcg: the content libraries static
     # sites, blogs and HTML email share (Markdown, front matter, anchors,
@@ -400,15 +404,6 @@ test-c: build-tailwind
     nim c -r tests/test_streaming_stress.nim
     nim c -r tests/test_third_party.nim
     nim c -r tests/poc_monaco_host.nim
-    # Reaches `nim_everywhere/async_compat` through `src/isonim/core/resource.nim`.
-    # Was in no recipe at all and named in no exclusion note — the same shape as
-    # `test_flexbox` before the yoga fix, where being unreachable from any recipe
-    # is what kept the missing provisioning invisible. It compiles and passes
-    # 10/10 on the C target, so it gets a normal entry. C only: it calls
-    nim c -r tests/test_resource_async.nim
-    # Resources register with their owner; a root enumerates the live ones
-    # created under it (`ownedResourceStates`).
-    nim c -r tests/test_resource_registry.nim
     # Injected-service primitives: streamed responses, simulated network
     # conditions and readiness marks.
     nim c -r tests/test_service_streams.nim
@@ -571,7 +566,6 @@ test-js: build-tailwind
     nim js --out:build/nondet_partial_window_boot.js tests/fixtures/nondet_partial_window_boot.nim
     "${ISONIM_SCENARIO_NODE:-node}" tests/test_nondet_partial_window.mjs
     nim js -r tests/test_context.nim
-    nim js -r tests/test_resource_registry.nim
     nim js -d:nodejs --out:build/test_service_streams.js tests/test_service_streams.nim
     python3 tools/run_nim_js_test.py build/test_service_streams.js
     nim js -d:nodejs --out:build/test_network_profile.js tests/test_network_profile.nim
@@ -602,8 +596,8 @@ test-js: build-tailwind
     "${ISONIM_SCENARIO_NODE:-node}" build/navigator_only.js
     ! grep -E 'currentPath|updateMatch|matchChain' build/navigator_only.js
     nim js -r tests/test_server_functions.nim
+    nim js -r tests/test_server_function_async.nim
     nim js -r tests/test_form_actions.nim
-    nim js -r tests/test_data_loading.nim
     # isonim/content (see test-c).
     nim js -r tests/test_content_markdown.nim
     nim js -r tests/test_content_frontmatter.nim
@@ -648,12 +642,10 @@ test-clock:
     nim js tests/test_nondet_seams.nim
     python3 tools/run_nim_js_test.py tests/test_nondet_seams.js
 
-# Run only context/resource/suspense/transition tests
+# Run only context tests
 test-context:
     nim c -r tests/test_context.nim
     nim js -r tests/test_context.nim
-    nim c -r tests/test_resource_registry.nim
-    nim js -r tests/test_resource_registry.nim
 
 # Run only effect/memo/owner/batch tests
 test-effects:
@@ -709,16 +701,13 @@ test-tailwind-loader-nix:
 # Run only server function tests
 test-server:
     nim c -r tests/test_server_functions.nim
+    nim c -r tests/test_server_function_async.nim
     nim js -r tests/test_server_functions.nim
+    nim js -r tests/test_server_function_async.nim
     nim c -r tests/test_form_actions.nim
     nim js -r tests/test_form_actions.nim
     nim c -r tests/test_rpc_dispatch.nim
     nim c -r tests/test_static_dist_dev_server.nim
-
-# Run data loading (server resource) tests
-test-data-loading:
-    nim c -r tests/test_data_loading.nim
-    nim js -r tests/test_data_loading.nim
 
 # Run SSR and round-trip tests
 test-ssr:
