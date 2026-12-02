@@ -121,12 +121,27 @@ proc query(path: string) =
     else:
       raise newException(IOError, "Invalid Tailwind metadata response: " & metadata.output)
 
+  proc compilerRunsNoPrograms(): bool {.compileTime.} =
+    ## True under `nim check` and nimsuggest. Neither runs a program at
+    ## compile time: every `gorgeEx` answers empty output and exit code 0
+    ## without starting anything (the `opcGorge` case of Nim's
+    ## compiler/vm.nim), so the metadata query above cannot be asked.
+    ## The compiler matches its command style-insensitively (`nim Check` is
+    ## a check too) but reports it as typed, so compare the normalized form.
+    defined(nimsuggest) or
+      querySetting(SingleValueSetting.command).normalize == "check"
+
   const tailwindJsonStr =
     when tailwindStylesPathOverride.len > 0: staticRead(tailwindJsonPath)
     elif compiles(block:
       const readableDefault = staticRead(defaultTailwindJsonPath)
       discard readableDefault):
       staticRead(defaultTailwindJsonPath)
+    # A check generates no code, so it checks against the empty map when the
+    # default map cannot be read. The limit: it cannot tell an absent map from
+    # an unreadable one, which the real compile of the same source still
+    # refuses below.
+    elif compilerRunsNoPrograms(): "{}"
     elif defaultTailwindMapMissing(): "{}"
     else: staticRead(tailwindJsonPath)
   const hasTailwindStyles* = tailwindJsonStr != "{}"
