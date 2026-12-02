@@ -299,6 +299,14 @@ test-c: build-tailwind
     nim c -r --mm:arc --out:build/tests/test_loading_boundary_arc tests/test_loading_boundary.nim
     nim c -r --mm:refc --out:build/tests/test_loading_boundary_refc tests/test_loading_boundary.nim
     nim c -r --out:build/tests/test_loading_boundary_conformance_mock tests/conformance/test_loading_boundary_conformance_mock.nim
+    # The same suite over a fake renderer that drops detached nodes at the
+    # end of a frame, and the error boundary on it: content kept behind the
+    # error survives frame ends and comes back, through the renderer's own
+    # placement step.
+    nim c -r --out:build/tests/test_loading_boundary_conformance_frames tests/conformance/test_loading_boundary_conformance_frames.nim
+    nim c -r --out:build/tests/test_error_boundary_frames tests/test_error_boundary_frames.nim
+    nim c -r --mm:arc --out:build/tests/test_error_boundary_frames_arc tests/test_error_boundary_frames.nim
+    nim c -r --mm:refc --out:build/tests/test_error_boundary_frames_refc tests/test_error_boundary_frames.nim
     # The loading boundary rendered on the server (fallback or content, keys
     # that do not depend on which); its hydration half runs in test-js.
     nim c -r --out:build/tests/test_loading_boundary_ssr tests/test_loading_boundary_ssr.nim
@@ -544,6 +552,10 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_loading_boundary_conformance_mock.js
     nim js -d:nodejs --out:build/test_loading_boundary_conformance_web.js tests/conformance/test_loading_boundary_conformance_web.nim
     python3 tools/run_nim_js_test.py build/test_loading_boundary_conformance_web.js
+    nim js -d:nodejs --out:build/test_loading_boundary_conformance_frames.js tests/conformance/test_loading_boundary_conformance_frames.nim
+    python3 tools/run_nim_js_test.py build/test_loading_boundary_conformance_frames.js
+    nim js -d:nodejs --out:build/test_error_boundary_frames.js tests/test_error_boundary_frames.nim
+    python3 tools/run_nim_js_test.py build/test_error_boundary_frames.js
     # The loading boundary on the server and in hydration: hydrate adopts
     # the server's fallback (or content) without a miss.
     nim js -d:nodejs --out:build/test_loading_boundary_ssr.js tests/test_loading_boundary_ssr.nim

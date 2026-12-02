@@ -13,7 +13,17 @@
 ##   and never shows the loading fallback;
 ## - of two nested boundaries, the inner one takes the waits under it;
 ## - a read in the body itself waits, and the body is built once it answers;
-## - after the boundary is disposed, nothing writes to the tree.
+## - after the boundary is disposed, nothing writes to the tree;
+## - the error boundary (`isonim/dsl/components`) takes its place through
+##   the same placement step: its content stays alive while the error shows
+##   and comes back, the same nodes, when the failure recovers.
+##
+## A renderer whose detached nodes do not outlive a frame (a subtree
+## removed from the tree and not re-linked when a frame ends is dropped)
+## provides its own `placeIn(renderer, parent)`, which both boundaries use
+## in place of the generic one, and passes `endFrame`, which ends one of
+## its frames: the suite then ends a frame after building and after each
+## step of time, so content kept behind a fallback must survive it.
 ##
 ## *What a renderer repository provides.* One test file, for example
 ## `tests/test_loading_boundary_conformance.nim`, that calls
@@ -28,7 +38,9 @@
 ##    body, fallback: proc(): N)`), usually `loadingBoundary(body,
 ##    fallback, placeIn(renderer, parent))`;
 ## 3. `textOf`, how to read the text a node shows, its own and its
-##    descendants', concatenated in tree order (`textContent` in a DOM).
+##    descendants', concatenated in tree order (`textContent` in a DOM);
+## 4. optionally `endFrame`, which ends one of its frames, for a renderer
+##    that drops detached nodes at a frame's end (see above).
 ##
 ## .. code-block:: nim
 ##   import isonim/testing/loading_boundary_conformance
@@ -114,11 +126,15 @@ proc step(ctx: FakeAsyncContext; ms: int) =
 proc loadingBoundaryConformance*[R, N](
     backend: string; renderer: R;
     loading: proc(renderer: R; parent: N; body, fallback: proc(): N);
-    textOf: proc(node: N): string) =
+    textOf: proc(node: N): string;
+    endFrame: proc() = nil) =
   ## Runs the loading boundary's conformance suite (see the module
   ## documentation) against one renderer: `renderer`, its `Loading`
   ## component `loading`, and `textOf`, which reads the text a node shows.
-  ## `backend` names the renderer in the suite's name.
+  ## `backend` names the renderer in the suite's name. `endFrame`, when
+  ## given, ends one of the renderer's frames; the suite calls it after
+  ## building and after each step of time, so a renderer that drops
+  ## detached nodes at a frame's end is tested under that rule.
   mixin createElement, setTextContent, appendChild
 
   proc label(text: string): N =
@@ -145,6 +161,13 @@ proc loadingBoundaryConformance*[R, N](
     result.ctx.install()
     result.parent = renderer.createElement("div")
 
+  proc frame() =
+    if endFrame != nil: endFrame()
+
+  proc advance(s: Setup; ms: int) =
+    s.ctx.step(ms)
+    frame()
+
   proc tearDown(s: Setup) =
     if s.dispose != nil: s.dispose()
     s.ctx.uninstall()
@@ -163,8 +186,9 @@ proc loadingBoundaryConformance*[R, N](
             inc s.fallbacks
             label("loading"))
         renderer.appendChild(s.parent, label("]"))
+      frame()
       check textOf(s.parent) == "[loading]"
-      s.ctx.step(10)
+      s.advance(10)
       check textOf(s.parent) == "[" & answerFor("a") & "]"
       check s.fallbacks == 1
       s.tearDown()
@@ -181,18 +205,19 @@ proc loadingBoundaryConformance*[R, N](
           proc(): N =
             inc s.fallbacks
             label("loading"))
-      s.ctx.step(10)
+      frame()
+      s.advance(10)
       check textOf(s.parent) == answerFor("a")
       # The setter spelled out: in a generic, `q.val = "b"` does not
       # resolve to it.
       `val=`(q, "b")
       check av.pending
       check textOf(s.parent) == answerFor("a")
-      s.ctx.step(10)
+      s.advance(10)
       check textOf(s.parent) == answerFor("b")
       av.refresh(pending = true)
       check textOf(s.parent) == answerFor("b")
-      s.ctx.step(10)
+      s.advance(10)
       check textOf(s.parent) == answerFor("b", 2)
       check s.fallbacks == 1
       s.tearDown()
@@ -218,13 +243,14 @@ proc loadingBoundaryConformance*[R, N](
           proc(err: ref CatchableError): N =
             inc errors
             label("error: " & err.msg))
+      frame()
       check textOf(s.parent) == "loading"
-      s.ctx.step(10)
+      s.advance(10)
       check textOf(s.parent) == "error: no such page"
       check errors == 1
       check s.fallbacks == 1
       `val=`(q, "b")
-      s.ctx.step(10)
+      s.advance(10)
       check textOf(s.parent) == answerFor("b")
       check errors == 1
       s.tearDown()
@@ -251,9 +277,10 @@ proc loadingBoundaryConformance*[R, N](
           proc(): N =
             inc s.fallbacks
             label("outer"))
+      frame()
       # Both wait: the outer boundary shows its fallback.
       check textOf(s.parent) == "outer"
-      s.ctx.step(10)
+      s.advance(10)
       check textOf(s.parent) == answerFor("t") & "|" & answerFor("a")
       check s.fallbacks == 1
       s.tearDown()
@@ -263,7 +290,7 @@ proc loadingBoundaryConformance*[R, N](
     test "nested boundaries: the inner one takes the waits under it":
       let s = setUp()
       let ready = s.svc.valueOf(proc(): string = "t")
-      s.ctx.step(10)
+      s.advance(10)
       check ready.ready
       let inner = s.svc.valueOf(proc(): string = "a")
       var innerFallbacks = 0
@@ -283,10 +310,11 @@ proc loadingBoundaryConformance*[R, N](
           proc(): N =
             inc s.fallbacks
             label("outer"))
+      frame()
       check textOf(s.parent) == answerFor("t") & "|inner"
       check s.fallbacks == 0
       check innerFallbacks == 1
-      s.ctx.step(10)
+      s.advance(10)
       check textOf(s.parent) == answerFor("t") & "|" & answerFor("a")
       check s.fallbacks == 0
       s.tearDown()
@@ -306,13 +334,67 @@ proc loadingBoundaryConformance*[R, N](
           proc(): N =
             inc s.fallbacks
             label("loading"))
+      frame()
       check textOf(s.parent) == "loading"
-      s.ctx.step(10)
+      s.advance(10)
       check textOf(s.parent) == "built " & answerFor("a")
       check bodies == 2
       check s.fallbacks == 1
       s.tearDown()
       av.dispose()
+
+    test "an error boundary keeps its content behind the error and brings it back":
+      # The error boundary takes its place through the same placement step
+      # as the loading boundary (`placeIn`), so a renderer that provides its
+      # own step has it used by both: the content stays alive while the
+      # error shows, survives the renderer's frame ends, and comes back as
+      # the same nodes.
+      let s = setUp()
+      let failure = createSignal("")
+      var bodies, errors = 0
+      createRoot proc(d: proc()) =
+        s.dispose = d
+        renderer.appendChild(s.parent, label("["))
+        errorBoundary(renderer, s.parent,
+          proc(): N =
+            inc bodies
+            let box = renderer.createElement("section")
+            renderer.appendChild(box, label("built:"))
+            renderer.appendChild(box, bound(proc(): string =
+              let msg = failure.val
+              if msg.len > 0: raise newException(ValueError, msg)
+              "content"))
+            box,
+          proc(err: ref CatchableError): N =
+            inc errors
+            label("error: " & err.msg))
+        renderer.appendChild(s.parent, label("]"))
+      frame()
+      check textOf(s.parent) == "[built:content]"
+      `val=`(failure, "boom")
+      check textOf(s.parent) == "[error: boom]"
+      frame()
+      frame()
+      check textOf(s.parent) == "[error: boom]"
+      `val=`(failure, "")
+      check textOf(s.parent) == "[built:content]"
+      frame()
+      check textOf(s.parent) == "[built:content]"
+      `val=`(failure, "again")
+      frame()
+      check textOf(s.parent) == "[error: again]"
+      `val=`(failure, "")
+      frame()
+      check textOf(s.parent) == "[built:content]"
+      check bodies == 1
+      check errors == 2
+      s.dispose()
+      s.dispose = nil
+      frame()
+      `val=`(failure, "late")
+      check textOf(s.parent) == "[built:content]"
+      check errors == 2
+      s.tearDown()
 
     test "after dispose, nothing writes to the tree":
       let s = setUp()
@@ -325,14 +407,15 @@ proc loadingBoundaryConformance*[R, N](
           proc(): N =
             inc s.fallbacks
             label("loading"))
+      frame()
       check textOf(s.parent) == "loading"
       s.dispose()
       s.dispose = nil
-      s.ctx.step(10)
+      s.advance(10)
       check av.ready
       check textOf(s.parent) == "loading"
       `val=`(q, "b")
-      s.ctx.step(10)
+      s.advance(10)
       check textOf(s.parent) == "loading"
       check s.fallbacks == 1
       s.tearDown()

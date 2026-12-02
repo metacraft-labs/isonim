@@ -7,6 +7,7 @@
 
 import std/tables
 import ../core/[signals, computation, owner, platform, graph]
+from ../core/loading import placeIn
 import ../core/reconcile
 import ./stable_ids
 
@@ -225,6 +226,16 @@ proc errorBoundary*[R, N](
   ## When `body` itself raises there is no content to come back to: the
   ## fallback stays until the boundary is disposed.
   ##
+  ## The content and the fallback take the boundary's place in `parent`
+  ## through the renderer's placement step, `placeIn(renderer, parent)`,
+  ## the same step the loading boundary (`isonim/core/loading`) is given.
+  ## The generic one inserts the new node before the shown one and removes
+  ## that one. A renderer on which a node taken out of the tree does not
+  ## survive (a native backend that drops it at the end of a frame)
+  ## provides its own `placeIn` for its renderer type, and the boundary
+  ## uses it: the content then waits where that renderer keeps it while
+  ## the fallback shows.
+  ##
   ## The boundary is an error handler for everything under `body`, so the
   ## nearest handler wins: an effect's error arm or an `onError` inside
   ## `body` takes an error before the boundary does, and only an error it
@@ -248,11 +259,10 @@ proc errorBoundary*[R, N](
   ## the fallback: it abandons the rest of the flush and reaches the code
   ## that wrote the signal, as the same object (see `owner.onError` for
   ## why, and for what a host that must survive one does).
+  mixin placeIn
   when stableIdsEnabled:
     let renderStableScope = captureStableScope()
   let boundaryOwner = getOwner()
-  var shown: N
-  var hasShown = false
   var content: N
   var hasContent = false
   var showingContent = false
@@ -261,16 +271,13 @@ proc errorBoundary*[R, N](
   var failing: seq[ComputationBase]
     # The computations under the body whose last run failed.
   var disposeBody, disposeFallback: proc()
-
-  proc display(node: N) =
-    # Keep the boundary's place among its siblings.
-    if hasShown:
-      renderer.insertBefore(parent, node, shown)
-      renderer.removeChild(parent, shown)
-    else:
-      renderer.appendChild(parent, node)
-    shown = node
-    hasShown = true
+  # The boundary's place among its siblings is kept by the renderer's
+  # placement step, the one the loading boundary uses: the generic
+  # `placeIn` for a renderer whose detached nodes survive, or the
+  # renderer's own overload when they do not (it then keeps the content
+  # somewhere a frame's end does not drop it). Made under the boundary's
+  # owner, so a step that registers a cleanup ends with the boundary.
+  let display = placeIn(renderer, parent)
 
   proc releaseFallback() =
     # Call, then clear. Not `let d = disposeFallback; disposeFallback = nil;

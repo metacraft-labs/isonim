@@ -193,6 +193,21 @@ proc placeIn*[R, N](renderer: R; parent: N): proc(node: N) =
   ## A node taking its own place keeps it: displaying the node already shown
   ## (for example a fallback that is the content node itself) changes
   ## nothing.
+  ##
+  ## It is the renderer's placement step, shared by both boundaries: the
+  ## error boundary (`isonim/dsl/components`) calls `placeIn(renderer,
+  ## parent)` itself, and a renderer's `Loading` passes it to
+  ## `loadingBoundary`. The steps above suit a renderer on which a node
+  ## taken out of the tree survives until it is put back. A renderer on
+  ## which it does not (a native backend that drops a detached subtree at
+  ## the end of a frame) defines its own `placeIn` for its renderer and
+  ## node types, which overload resolution prefers to this generic one;
+  ## both boundaries then use it. Such a step must show each node it is
+  ## given in the boundary's place, where this one would, and keep the
+  ## node that leaves it alive, because a boundary shows its content
+  ## again, the same nodes; a fallback is never shown twice (it is built
+  ## anew each time). It is made under the boundary's owner, so a cleanup
+  ## it registers (`onCleanup`) runs when the boundary ends.
   mixin appendChild, insertBefore, removeChild
   var shown: N
   var hasShown = false
