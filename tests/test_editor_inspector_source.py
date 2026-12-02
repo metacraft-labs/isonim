@@ -736,7 +736,7 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
         # The edit writes the value and keeps the priority exactly as written.
         result = self.operate(self.request("secondary-action", "padding", "16px"))
         self.assertTrue(result["ok"], result)
-        self.assertEqual(result["sourceEdit"], {"before": "12px", "after": "16px"})
+        self.assertEqual(result["sourceEdit"], {"before": "12px", "after": "16px", "priority": "important"})
         edited = declared.replace(b"padding:12px ! IMPORTANT;", b"padding:16px ! IMPORTANT;")
         self.assertEqual(self.source.read_bytes(), edited)
         row = next(row for row in result["editableStyles"] if row["key"] == "style.secondary-action")
@@ -758,6 +758,99 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
         restored = self.undo_removal(reset_request, removed)
         self.assertTrue(restored["ok"], restored)
         self.assertEqual(self.source.read_bytes(), edited)
+
+    # isonim-pm issue 2026-12-01-native-writes-and-agent-proposals-do-not-
+    # check-a-priority-changed-since-staging; editor spec "Saving": a change
+    # someone else made after an edit was staged is refused by the write. The
+    # field shows a value without its `!important`, so the worker reports the
+    # priority of the declaration each write matched (`sourceEdit.priority`),
+    # the editor records it, and an undo or redo of that edit sends it back
+    # (`expectedPriority`): a priority that appeared or disappeared since is
+    # refused, nothing written. A commit sends none: it names the source hash
+    # of the mapping it was made against, and any change since is refused.
+    def priority_undo(self, value, expected_priority, restore=None, expected=0):
+        # An undo of a value edit exactly as the editor sends one: the value
+        # before, the declaration text the edit replaced, and the current
+        # mapping's value and source hash.
+        undo = dict(self.request(value=value), commandId="native-undo",
+                    expectedPriority=expected_priority)
+        if restore is not None: undo["sourceValue"] = restore
+        return self.operate(undo, expected)
+
+    def test_the_worker_reports_the_priority_it_matched_and_refuses_a_change_since(self):
+        written = self.operate(self.request(value="240px"))
+        self.assertEqual(written["sourceEdit"], {"before": "120px", "after": "240px", "priority": "normal"})
+        edited = self.source.read_bytes()
+        # Another author makes it `!important`; the mapping is described
+        # again, so the hash is current and only the priority tells.
+        gained = edited.replace(b"#action { width:240px;", b"#action { width:240px !important;")
+        self.assertNotEqual(gained, edited)
+        self.source.write_bytes(gained)
+        self.assertEqual(next(row for row in self.metadata() if row["key"] == "style.action")["values"]["width"], "240px")
+        refused = self.priority_undo("120px", "normal", restore="120px", expected=4)
+        self.assertFalse(refused["ok"])
+        self.assertIn("stories.nim declares width: 240px !important, which gained an `!important` "
+                      "since this edit was made.", refused["diagnostic"])
+        self.assertEqual(self.source.read_bytes(), gained)
+        self.assertFalse((self.project / ".isonim/source-transaction.json").exists())
+        # The converse: it loses one the edit's write found.
+        self.source.write_bytes(edited)
+        lost = self.priority_undo("120px", "important", restore="120px", expected=4)
+        self.assertIn("which lost its `!important` since this edit was made.", lost["diagnostic"])
+        self.assertEqual(self.source.read_bytes(), edited)
+        # A removal (a redo of Reset) and an unchanged value are checked alike.
+        self.source.write_bytes(gained)
+        removal = dict(self.request(value=""), expectedPriority="normal")
+        self.assertIn("gained an `!important`", self.operate(removal, expected=4)["diagnostic"])
+        self.assertEqual(self.source.read_bytes(), gained)
+        same = dict(self.request(value="240px"), expectedPriority="normal")
+        self.assertIn("gained an `!important`", self.operate(same, expected=4)["diagnostic"])
+        self.assertEqual(self.source.read_bytes(), gained)
+        # Unchanged: the undo is written, keeping the priority, and says so.
+        undone = self.priority_undo("120px", "important", restore="120px")
+        self.assertTrue(undone["ok"], undone)
+        self.assertEqual(undone["sourceEdit"]["priority"], "important")
+        self.assertEqual(self.source.read_bytes(), gained.replace(b"width:240px !important;", b"width:120px !important;"))
+        self.source.write_bytes(edited)
+        self.assertTrue(self.priority_undo("120px", "normal", restore="120px")["ok"])
+        self.assertEqual(self.source.read_bytes(), self.original)
+
+    # isonim-pm issue 2026-12-02-a-native-undo-overwrites-a-value-another-
+    # author-wrote-after-the-edit: an undo expects the value its edit wrote
+    # and a redo the value it replaced (source_browser, checked headless in
+    # tests/test_editor_native_history_requests.nim); a value another author
+    # wrote since -- which a refreshed mapping shows, so the source hash is
+    # current -- is then refused, with nothing written.
+    def test_an_undo_or_redo_expecting_its_own_value_refuses_another_authors_value(self):
+        self.operate(self.request(value="240px"))
+        edited = self.source.read_bytes()
+        theirs = edited.replace(b"#action { width:240px;", b"#action { width:300px;")
+        self.assertNotEqual(theirs, edited)
+        self.source.write_bytes(theirs)
+        undo = dict(self.request(value="120px"), commandId="native-undo",
+                    expectedValue="240px", sourceValue="120px", expectedPriority="normal")
+        refused = self.operate(undo, expected=4)
+        self.assertEqual(refused["diagnostic"], "Authored property changed before this edit.")
+        self.assertEqual(self.source.read_bytes(), theirs)
+        # Their value gone again: the undo is written.
+        self.source.write_bytes(edited)
+        undone = self.operate(dict(undo, expectedSourceHash=self.file_hash()))
+        self.assertTrue(undone["ok"], undone)
+        self.assertEqual(self.source.read_bytes(), self.original)
+        # A redo expects the value the edit replaced, which the undo put back.
+        changed = self.original.replace(b"#action { width:120px;", b"#action { width:130px;")
+        self.source.write_bytes(changed)
+        redo = dict(self.request(value="240px"), commandId="native-redo",
+                    expectedValue="120px", sourceValue="240px", expectedPriority="normal")
+        self.assertEqual(self.operate(redo, expected=4)["diagnostic"], "Authored property changed before this edit.")
+        self.assertEqual(self.source.read_bytes(), changed)
+
+    def test_an_expected_priority_must_be_important_or_normal(self):
+        for bad in ["IMPORTANT", "", 1, None]:
+            with self.subTest(bad=bad):
+                refused = self.operate(dict(self.request(), expectedPriority=bad), expected=4)
+                self.assertFalse(refused["ok"])
+                self.unchanged()
 
     def test_each_editable_declaration_states_whether_it_can_be_removed(self):
         self.assertIn(self.ACTION_LINE, self.original)

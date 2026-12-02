@@ -305,7 +305,8 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
 
   proc transact(element: ElementRef; property, value, storyId, schemaKey: string;
       done: proc(ok: bool; diagnostic, sourceBefore, sourceAfter: string; unchanged: bool;
-        edit: JsonNode) {.closure.}; restoreLiteral = ""; restoreWrite: JsonNode = nil) =
+        edit: JsonNode) {.closure.}; restoreLiteral = ""; restoreWrite: JsonNode = nil;
+      expectedPriority = dpUnknown; expectedWritten = none(string)) =
     if vm.sourceBindingMetadataSaving or (vm.sourceBindingMetadataDirty != nil and vm.sourceBindingMetadataDirty.val):
       done(false, "Save the pending binding metadata before editing source.", "", "", false, nil)
       return
@@ -349,7 +350,15 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
       sourceHash = mapping{"sourceHash"}.getStr()
       # Asked again now: the edit is written for the preview as it is.
       answers = previewAnswers(element.id, mapping{"conditions", property})
-      expected = mapping.editCase(property, answers, vm.viewport.val.width).value
+      # An undo or redo expects the value its own edit wrote (or found), not
+      # whatever the mapping shows now: a value another author wrote since,
+      # which a catalog refresh shows, is then refused by the worker with
+      # nothing written, instead of being overwritten (editor spec "Saving":
+      # an undo restores what its write replaced; a change made after the
+      # edit is refused by the write).
+      expected =
+        if expectedWritten.isSome: %expectedWritten.get
+        else: mapping.editCase(property, answers, vm.viewport.val.width).value
     vm.sourceProjectBuildInFlight = true
     inc vm.sourceProjectOperationSerial
     vm.workspaceEditStage.val = wesCompiling
@@ -362,6 +371,14 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
     if answers.len > 0: request["conditions"] = answers
     if restoreLiteral.len > 0: request["sourceValue"] = %restoreLiteral
     if restoreWrite != nil: request["restoreWrite"] = restoreWrite
+    # An undo or redo expects the priority its edit's write reported
+    # (`reportedPriority`); the worker refuses one that appeared or
+    # disappeared since (editor spec "Saving"). A commit sends none: it is
+    # made against the mapping it sends the source hash of, and the worker
+    # refuses any change to the file since that mapping.
+    elif expectedPriority != dpUnknown:
+      request["expectedPriority"] =
+        %(if expectedPriority == dpImportant: "important" else: "normal")
     vm.controlSourceTransport(request, proc(reply: JsonNode) =
       vm.sourceProjectBuildInFlight = false
       if reply{"ok"}.getBool():
@@ -383,6 +400,14 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
         vm.workspaceEditDiagnostics.val = @[WorkspaceEditDiagnostic(kind: wedCompileFailed, message: diagnostic)]
         done(false, diagnostic, "", "", false, nil)
         if vm.sourceBindingMetadataSaveAgain: saveMetadata(nil))
+
+  proc reportedPriority(edit: JsonNode): DeclarationPriority =
+    ## The priority of the declaration the worker's write matched
+    ## (`sourceEdit.priority`), or `dpUnknown` when it does not say.
+    let said = if edit == nil: "" else: edit{"priority"}.getStr()
+    if said == "important": dpImportant
+    elif said == "normal": dpNormal
+    else: dpUnknown
 
   proc nativeReceipt(edit: JsonNode): SourceWriteReceipt =
     ## A removal's line receipt as the worker returned it (no file content:
@@ -497,6 +522,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
             confirmed.transaction.sourceEdit.oldValue = authoredBefore
             confirmed.transaction.sourceEdit.nativeSourceBefore = sourceBefore
             confirmed.transaction.sourceEdit.nativeSourceAfter = sourceAfter
+            confirmed.transaction.sourceEdit.expectedPriority = reportedPriority(edit)
             if removal:
               # Undo puts back exactly the removed line through this receipt.
               confirmed.transaction.sourceEdit.planKind = cspPropertyRemoval
@@ -561,6 +587,8 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
           if not ok: return
           var moved = transaction
           if removal and redo: moved.lastWrite = nativeReceipt(edit)
+          let reported = reportedPriority(edit)
+          if reported != dpUnknown: moved.sourceEdit.expectedPriority = reported
           if redo:
             vm.inspector.redoStack.val = stack[0 ..< stack.len - 1]
             vm.inspector.undoStack.update proc(previous: seq[CSSPropertyEditTransaction]): seq[CSSPropertyEditTransaction] =
@@ -574,7 +602,16 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
           # Catalog hydration owns current selection, including cross-story IDs.
           discard,
         restoreLiteral = (if removal: "" elif redo: transaction.sourceEdit.nativeSourceAfter else: transaction.sourceEdit.nativeSourceBefore),
-        restoreWrite = (if removal and not redo: receiptJson(transaction.lastWrite) else: nil))
+        restoreWrite = (if removal and not redo: receiptJson(transaction.lastWrite) else: nil),
+        expectedPriority = transaction.sourceEdit.expectedPriority,
+        # Undo expects the value the edit wrote; redo the value it replaced,
+        # which the undo put back. Field values, as the mapping shows them
+        # (`values`), not the declaration text (`nativeSource*`), which for
+        # one side of a shorthand is the whole shorthand. An undone removal
+        # is restored through its receipt and expects nothing.
+        expectedWritten = (if removal and not redo: none(string)
+          elif redo: some(transaction.sourceEdit.oldValue)
+          else: some(transaction.sourceEdit.newValue)))
       true
 
   let initialOperationSerial = vm.sourceProjectOperationSerial

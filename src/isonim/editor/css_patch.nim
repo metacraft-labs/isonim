@@ -551,6 +551,31 @@ func cssPriorityChange*(declared: string; wasImportant: bool): string =
   elif now: "gained an `!important`"
   else: "lost its `!important`"
 
+func cssDeclaredPriority*(declared: string): DeclarationPriority =
+  ## What a writer reports it matched (`WorkspacePatchResult.matchedPriority`)
+  ## for a declaration whose text (between its `:` and its `;`) is
+  ## ``declared``.
+  if declared.cssDeclaresImportant(): dpImportant else: dpNormal
+
+func cssPriorityRefusal*(expected: DeclarationPriority; file, name,
+    declared: string): string =
+  ## Why the declaration of ``name`` in ``file``, whose text is ``declared``,
+  ## is no longer the one an edit was made against, priority-wise, or "".
+  ## An editor shows a value without its `!important`, and the value
+  ## comparison sets it aside (`cssValueMatches`), so whether it carried one
+  ## is recorded when the edit is made (`SourceEditPlan.expectedPriority`):
+  ## a priority that appeared or disappeared since is a change someone else
+  ## made after the edit was staged, which the write refuses (editor spec
+  ## "Saving"). Otherwise a Reset would delete the other author's priority
+  ## with the declaration, and a value write would keep it unasked.
+  ## `dpUnknown` checks nothing. Every writer that checks says it in these
+  ## words, so a refusal reads the same whichever writer made it.
+  if expected == dpUnknown: return
+  let change = declared.cssPriorityChange(expected == dpImportant)
+  if change.len > 0:
+    result = file & " declares " & name & ": " & declared & ", which " &
+      change & " since this edit was made."
+
 func cssOpenTail*(css: string): tuple[at: int; what: string] =
   ## Where the part of stylesheet ``css`` that only its end closes begins,
   ## or ``at`` = -1. CSS Syntax closes at the end of the sheet whatever is

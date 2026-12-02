@@ -306,6 +306,26 @@ try {
  await page.locator('[data-preview-chrome-bar="true"]').click({position:{x:1,y:1}});await page.keyboard.press('ControlOrMeta+z');await waitApplied(wholeOpacity.state.undoCount);assert.equal(source(),wholeOpacity.source);assert.deepEqual(JSON.parse(readFileSync(project+'/.isonim/catalog.json','utf8')),JSON.parse(wholeOpacity.catalog));
  await page.reload();await page.waitForFunction(()=>!!window.__popupAcceptance);await page.locator('[data-toolbar-cluster="mode"] [aria-label="Switch to edit mode"]').click();await page.locator('[data-scene-graph-row="action"]').click();if(await appearance.getAttribute('aria-expanded')==='false')await appearance.click();assert.equal(await opacityInput.inputValue(),'7');assert.equal(source(),wholeOpacity.source);
  record('Exact reverse opacity projection displays7 without float noise and preserves ratio/source/history through no-op edits changed8percent undo and reload');
+ // isonim-pm issue 2026-12-02-a-native-undo-overwrites-a-value-another-
+ // author-wrote-after-the-edit (editor spec "Saving"): a native undo expects
+ // the value its edit wrote. Another author's value, which a catalog refresh
+ // shows (so the source hash is current), is refused with nothing written;
+ // once it is gone again, the undo is written.
+ {
+  await page.locator('[data-scene-graph-row="action"]').click();
+  const history=(await snapshot()).undoCount,beforeEdit=source();
+  await widthInput.fill('150px');await widthInput.press('Enter');await waitApplied(history+1);
+  const written=source();assert(written.includes('#action { width:150px;'));
+  const theirs=written.replace('#action { width:150px;','#action { width:300px;');writeFileSync(storyFile,theirs);
+  await reloadBundle();
+  await page.evaluate(()=>window.__popupAcceptance.history(false));
+  await page.waitForFunction(()=>JSON.parse(window.__popupAcceptance.snapshot()).stage==='wesFailed',null,{timeout:70000});
+  assert.equal(source(),theirs,'another author\'s value is kept');assert.equal((await snapshot()).undoCount,history+1,'the undo did not move');
+  writeFileSync(storyFile,written);await reloadBundle();
+  await page.evaluate(()=>window.__popupAcceptance.history(false));await waitApplied(history);
+  assert.equal(source(),beforeEdit,'the undo restores what its edit replaced');
+  record('Native undo refuses another author\'s value written after its edit, then restores once that value is gone');
+ }
  assert.deepEqual(proof.errors,[]);assert.deepEqual(proof.agentRequests,[]);
  writeFileSync(root+'/proof.json',JSON.stringify(proof,null,2));console.log('Inspector source GUI passed:',root,proof.cases.length);
 } finally {

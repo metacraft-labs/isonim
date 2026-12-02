@@ -34,6 +34,28 @@
 ## `e2e_component_text_property_updates_panel_header_live_preview`,
 ## `e2e_canvas_resize_spacing_reorder_and_inline_text` and
 ## `e2e_canvas_context_menu_commands_are_selection_safe`.
+##
+## One proposal case ("a writer that would not refuse a value it no longer
+## finds …") wraps the example's production writer so it is asked without
+## the expected value -- a stand-in for a project writer that does not
+## compare values. The example's writer always refuses a value it no longer
+## finds, so without it the editor's own fallback reason is unreachable; the
+## wrapped writer still does all the writing, and nothing else is replaced.
+##
+## Some proposal cases add an entry to the example adapter's schema, as a
+## host declares entries for its own sources: a class entry for
+## border-radius, a host entry onto the card's class rule, an element-local
+## entry with no rule (the example's writer has no element-local target, so
+## this stands for one, and the writer then states it cannot write it), and
+## a host token entry. The example's production writer handles every one of
+## them; nothing is replaced.
+##
+## Two proposal cases give the example's production adapter a review hook
+## (`WorkspaceEditAdapter.review`) that rejects one value, as a host's review
+## policy would (a spacing scale); the example's own review always passes,
+## so a rejection at acceptance is otherwise unreachable. The hook only
+## reads the drafted patches; the writer and everything else are the
+## production code.
 
 import std/[options, random, strutils, tables, unittest]
 
@@ -1649,6 +1671,780 @@ suite "An accepted proposal asks the questions its commit would":
       check vm.statusOf(id) == aepsProposed
       check vm.inspector.pendingSourceEdits.val.len == 0
       check foundation[] == DemoFoundationInitialSource
+      dispose()
+
+  # isonim-pm issue 2026-11-23-accepting-an-agent-proposal-writes-its-css-
+  # values-without-validation; editor spec "Planned interaction parity":
+  # every exposed editable property uses the same validation, and invalid or
+  # non-finite values are rejected without changing source. A proposal's
+  # value is judged as a typed value of the same row is, before anything
+  # moves; the acceptance is one commit, so an invalid value refuses it
+  # whole, naming the property, and deselecting that edit accepts the rest.
+
+  proc typedReason(vm: EditorVM; property, value: string): string =
+    ## Why the inspector's row refuses ``value`` typed into it, or "".
+    let typed = vm.inspector.preparePropertyEdit(PropertyEditRequest(
+      property: property, newValue: value, kind: pekCss, scope: pesShared,
+      origin: peoInspector))
+    if typed.outcome.status != pesAccepted and
+        typed.outcome.diagnostics.len > 0:
+      result = typed.outcome.diagnostics[0].message
+
+  proc withValue(plan: SourceEditPlan; value: string): SourceEditPlan =
+    ## ``plan`` as an agent would send it with ``value`` instead.
+    result = plan
+    result.newValue = value
+    result.previewAfter = plan.property & ": " & value
+
+  test "a proposal value its row refuses is refused at acceptance with the row's reason, nothing written":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let valid = scratchPlan("padding", "20px", sskSharedClass)
+      for (value, what) in [("sideways", "invalid"),
+          ("1e999px", "non-finite"), ("token(nowhere)", "undefined token"),
+          ("$nowhere", "undefined token, $ spelling"),
+          ("20px; color: red", "a second declaration")]:
+        checkpoint what
+        let reason = vm.typedReason("padding", value)
+        check reason.len > 0
+        let id = vm.propose(valid.withValue(value))
+        vm.refusedUnchanged(foundation, id, "The proposed value of padding, `" &
+          value & "`, is refused: " & reason)
+      dispose()
+
+  test "a proposal value is judged as the proposal carries it, not evaluated first":
+    # A typed `10/2px` is evaluated to `5px` before it is planned; a
+    # proposal's value is written as it is, so it is judged as it is.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let id = vm.propose(scratchPlan("padding", "20px",
+        sskSharedClass).withValue("10/2px"))
+      check not vm.acceptAgentProposedEdit(id).ok
+      check vm.refusalOf(id).startsWith(
+        "The proposed value of padding, `10/2px`, is refused: ")
+      check foundation[] == DemoFoundationInitialSource
+      dispose()
+
+  test "an invalid value refuses the whole acceptance; deselecting it accepts the rest":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let good = scratchPlan("overflow", "scroll", sskSharedClass)
+      let bad = scratchPlan("padding", "20px", sskSharedClass).withValue("-4px")
+      check vm.typedReason("padding", "-4px").len > 0
+      let id = vm.chat.addAgentEditProposal(AgentEditProposal(
+        title: "Two edits", summary: "Two edits", sourceEdits: @[good, bad],
+        selectedEditIndexes: @[0, 1], validity: aepvCurrent))
+      let refused = vm.acceptAgentProposedEdit(id)
+      check not refused.ok
+      check vm.refusalOf(id).startsWith(
+        "The proposed value of padding, `-4px`, is refused: ")
+      check vm.statusOf(id) == aepsProposed
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check foundation[] == DemoFoundationInitialSource
+      check vm.acceptAgentProposedEdit(id, @[0]).ok
+      check vm.refusalOf(id) == ""
+      check vm.statusOf(id) == aepsPartiallyAccepted
+      check foundation[].contains(" overflow: scroll;")
+      check foundation[].contains(".destination-card { padding: 18px; }")
+      dispose()
+
+  test "a valid proposal value, a defined token and a var() reference are still accepted":
+    for (value, written) in [("24px", ".destination-card { padding: 24px; }"),
+        ("token(space.card)", ".destination-card { padding: token(space.card); }"),
+        ("var(--anything, 3px)", ".destination-card { padding: var(--anything, 3px); }")]:
+      checkpoint value
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = wanderlustVm(foundation)
+        check vm.typedReason("padding", value) == ""
+        let id = vm.propose(scratchPlan("padding", "20px",
+          sskSharedClass).withValue(value))
+        let accepted = vm.acceptAgentProposedEdit(id)
+        check accepted.ok
+        check vm.refusalOf(id) == ""
+        check vm.statusOf(id) == aepsAccepted
+        check foundation[].contains(written)
+        dispose()
+
+  proc scratchTokenPlan(key, value: string): SourceEditPlan =
+    ## The plan the Foundations page makes for ``key``, as an agent's
+    ## proposal carries it: owned by no history entry.
+    let scratch = new(string)
+    scratch[] = DemoFoundationInitialSource
+    let vm = wanderlustVm(scratch)
+    doAssert vm.editFoundationToken(key, value).status == pesAccepted
+    result = vm.inspector.pendingSourceEdits.val[^1]
+    result.historyId = 0
+
+  test "a Foundations token value is judged as the Foundations page judges it":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let plan = scratchTokenPlan("semantic.action.primary", "#123456")
+      check plan.planKind == cspTokenUpdate
+      for value in ["token(nowhere)", "not-a-colour"]:
+        checkpoint value
+        let typed = vm.editFoundationToken("semantic.action.primary", value)
+        check typed.status == pesRejected
+        check typed.diagnostics.len > 0
+        let id = vm.propose(plan.withValue(value))
+        vm.refusedUnchanged(foundation, id, "The proposed value of the " &
+          "semantic.action.primary token, `" & value & "`, is refused: " &
+          typed.diagnostics[0].message)
+      let id = vm.propose(plan)
+      check vm.acceptAgentProposedEdit(id).ok
+      check foundation[].contains("--wl-action-primary: #123456;")
+      dispose()
+
+  test "an empty or blank proposal value is refused, as a typed row and the Foundations page refuse it":
+    # Review C1: written as `padding: ;` and as a blank token. Typed into a
+    # row an empty value is a Reset, which plans a removal; the Foundations
+    # page refuses a blank token value.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let valid = scratchPlan("padding", "20px", sskSharedClass)
+      check valid.planKind != cspPropertyRemoval
+      for value in ["", "   "]:
+        checkpoint "[" & value & "]"
+        let id = vm.propose(valid.withValue(value))
+        vm.refusedUnchanged(foundation, id, "The proposed value of padding, " &
+          "``, is refused: A value cannot be empty: typed into its row, an " &
+          "empty value is a Reset, which removes the declaration, and a " &
+          "proposal states that as a removal.")
+      let token = scratchTokenPlan("space.card", "20px")
+      let typed = vm.editFoundationToken("space.card", "")
+      check typed.status == pesRejected
+      for value in ["", "  "]:
+        checkpoint "token [" & value & "]"
+        let id = vm.propose(token.withValue(value))
+        vm.refusedUnchanged(foundation, id, "The proposed value of the " &
+          "space.card token, ``, is refused: " & typed.diagnostics[0].message)
+      dispose()
+
+  test "a Foundations token value is accepted exactly when the Foundations page accepts it":
+    # Review L4/R7: what the page accepts is not judged again as CSS.
+    for value in ["20px", "-4px", "1.5rem", "token(nowhere)", "sideways"]:
+      checkpoint value
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let typedSource = new(string)
+        typedSource[] = DemoFoundationInitialSource
+        let typedVm = wanderlustVm(typedSource)
+        let typed = typedVm.editFoundationToken("space.card", value)
+        let vm = wanderlustVm(foundation)
+        let id = vm.propose(scratchTokenPlan("space.card", "20px").withValue(value))
+        let accepted = vm.acceptAgentProposedEdit(id)
+        check accepted.ok == (typed.status == pesAccepted)
+        if accepted.ok:
+          check foundation[].contains("--wl-space-card: " & value & ";")
+        else:
+          check vm.refusalOf(id) == "The proposed value of the space.card " &
+            "token, `" & value & "`, is refused: " &
+            typed.diagnostics[0].message
+        dispose()
+
+  test "a proposal value is judged with the row's own property record where the inspector shows it":
+    # Review L3: the row says its value comes from a theme token, which a
+    # bare record does not; a typed literal colour there is token drift.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let reason = vm.typedReason("border-radius", "#123456")
+      check reason == "Theme-token properties must stay on token values " &
+        "instead of literal colors."
+      let id = vm.propose(SourceEditPlan(file: DemoFoundationSource, line: 5,
+        property: "border-radius", oldValue: "14px", newValue: "#123456",
+        schemaKey: "wanderlust.foundation.radius.card", scope: pesShared,
+        sourceScope: sskSemanticToken, expectedOldValue: "14px"))
+      vm.refusedUnchanged(foundation, id,
+        "The proposed value of border-radius, `#123456`, is refused: " & reason)
+      dispose()
+
+  test "a proposal into ViewModel-owned source is refused as a typed edit there is":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      var plan = scratchPlan("padding", "20px", sskSharedClass)
+      plan.file = "src/card_viewmodel.nim"
+      let id = vm.propose(plan)
+      vm.refusedUnchanged(foundation, id, "The proposed value of padding, " &
+        "`20px`, is refused: CSS and layout edits cannot be applied from " &
+        "ViewModel-owned source.")
+      dispose()
+
+  test "a row of the same property under another schema key is not the plan's row":
+    # Review round 2, F2: the plan writes another owner's declaration, so
+    # the shown row's statements (here: its value comes from a theme token)
+    # are not the plan's. A class entry for border-radius, as a project may
+    # declare one, and the token row the inspector shows.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      vm.workspaceEditAdapter.schema.add WorkspaceEditableSchemaEntry(
+        key: "classes.destination-card.border-radius", kind: wskSourceMap,
+        file: DemoFoundationSource, path: "classes.destination-card.border-radius",
+        property: "border-radius", removable: true)
+      let plan = SourceEditPlan(file: DemoFoundationSource,
+        property: "border-radius", oldValue: "14px", newValue: "#123456",
+        schemaKey: "classes.destination-card.border-radius", scope: pesShared,
+        sourceScope: sskSharedClass, expectedOldValue: "14px")
+      let shared = PropertyInfo(name: "border-radius", directStyleAllowed: true,
+        sharedCount: 1)
+      let grammar = shared.validateCssPropertyValue(PropertyEditRequest(
+        property: "border-radius", newValue: "#123456", kind: pekCss,
+        scope: pesShared, origin: peoAgent),
+        parseCssPropertyValue("border-radius", "#123456"))
+      check grammar.len > 0
+      check not grammar[0].message.startsWith("Theme-token")
+      let id = vm.propose(plan)
+      vm.refusedUnchanged(foundation, id, "The proposed value of " &
+        "border-radius, `#123456`, is refused: " & grammar[0].message)
+      dispose()
+
+  test "the row is found whatever the case of the property name, as CSS reads it":
+    # CSS property names are ASCII case-insensitive (CSS Syntax 3, CSS 2.1
+    # §4.1.3): `Border-Radius` is the token row's declaration.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let id = vm.propose(SourceEditPlan(file: DemoFoundationSource, line: 5,
+        property: "Border-Radius", oldValue: "14px", newValue: "#123456",
+        schemaKey: "wanderlust.foundation.radius.card", scope: pesShared,
+        sourceScope: sskSemanticToken, expectedOldValue: "14px"))
+      vm.refusedUnchanged(foundation, id, "The proposed value of " &
+        "Border-Radius, `#123456`, is refused: Theme-token properties must " &
+        "stay on token values instead of literal colors.")
+      dispose()
+
+  test "a plan that names a local scope but writes a shared class rule is judged as shared":
+    # Review round 2, F3: `display: contents` was written into the shared
+    # class rule because the plan's own scope said local. Where it writes
+    # decides: its source scope, or the schema entry's class definition.
+    # The third writes through an entry the design schema does not describe
+    # (as a host may add one): only its source scope says it is a class's.
+    # The fourth names a key no entry has (review round 3, K1): the writer
+    # resolves it by file and property to the class entry, and that entry
+    # is where it writes.
+    for (scope, sourceScope, key) in [
+        (pesLocal, sskSharedClass, "classes.destination-card.display"),
+        (pesLocal, sskLocalInstance, "classes.destination-card.display"),
+        (pesLocal, sskSharedClass, "host.card-rule.display"),
+        (pesLocal, sskLocalInstance, "destination-card.root.display")]:
+      checkpoint $scope & " " & $sourceScope & " " & key
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = wanderlustVm(foundation)
+        vm.workspaceEditAdapter.schema.add WorkspaceEditableSchemaEntry(
+          key: "host.card-rule.display", kind: wskSourceMap,
+          file: DemoFoundationSource, path: "classes.destination-card.display",
+          property: "display", removable: true)
+        let id = vm.propose(SourceEditPlan(file: DemoFoundationSource,
+          property: "display", oldValue: "block", newValue: "contents",
+          schemaKey: key, scope: scope,
+          sourceScope: sourceScope, expectedOldValue: "block"))
+        vm.refusedUnchanged(foundation, id, "The proposed value of display, " &
+          "`contents`, is refused: Shared display: contents edits are not " &
+          "allowed because descendants lose layout ownership.")
+        dispose()
+
+  test "a plan into a token entry is judged as shared, whatever its scope says":
+    # A token's declaration is shared by every use of the token, also when
+    # the design schema does not describe the entry (a host's token).
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      vm.workspaceEditAdapter.schema.add WorkspaceEditableSchemaEntry(
+        key: "host.token.display", kind: wskToken,
+        file: DemoFoundationSource, property: "display")
+      let id = vm.propose(SourceEditPlan(file: DemoFoundationSource,
+        property: "display", oldValue: "block", newValue: "contents",
+        schemaKey: "host.token.display", scope: pesLocal,
+        sourceScope: sskLocalInstance, expectedOldValue: "block"))
+      vm.refusedUnchanged(foundation, id, "The proposed value of display, " &
+        "`contents`, is refused: Shared display: contents edits are not " &
+        "allowed because descendants lose layout ownership.")
+      dispose()
+
+  test "a plan into an element-local entry is not judged as shared":
+    # The example's writer has no element-local target: every entry it
+    # writes is a class rule or a token. A host entry with no rule and no
+    # design-schema node stands for one (an inline style, a component's own
+    # declaration). `display: contents` is not refused as shared there; the
+    # plan reaches the writer, which states it cannot write this entry.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      vm.workspaceEditAdapter.schema.add WorkspaceEditableSchemaEntry(
+        key: "host.card-inline.display", kind: wskSourceMap,
+        file: DemoFoundationSource, property: "display")
+      let id = vm.propose(SourceEditPlan(file: DemoFoundationSource,
+        property: "display", oldValue: "block", newValue: "contents",
+        schemaKey: "host.card-inline.display", scope: pesLocal,
+        sourceScope: sskLocalInstance, expectedOldValue: "block"))
+      let before = foundation[]
+      check not vm.acceptAgentProposedEdit(id).ok
+      check vm.refusalOf(id).startsWith("Refused to set display: the " &
+        "host.card-inline.display entry is neither a class rule's " &
+        "declaration nor a token's")
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check foundation[] == before
+      dispose()
+
+  test "a custom property row is the plan's only under its exact name":
+    # CSS Variables 1 §2: custom property names are case-sensitive, so a
+    # `--Wl-Accent` row (here a theme-token row) is not `--wl-accent`'s.
+    for (named, refused) in [("--Wl-Accent", true), ("--wl-accent", false)]:
+      checkpoint named
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = wanderlustVm(foundation)
+        var element = demoInspectorElement()
+        element.properties.add PropertyInfo(name: "--Wl-Accent",
+          value: "token(color.blue.600)", origin: poThemeToken,
+          originDetail: "token:color.blue.600",
+          sourceFile: DemoFoundationSource, sourceLine: 5,
+          schemaKey: "wanderlust.foundation.radius.card",
+          tokenName: "color.blue.600", sharedCount: 2,
+          directStyleAllowed: true)
+        vm.inspector.selectedElement.val = element
+        let id = vm.propose(SourceEditPlan(file: DemoFoundationSource,
+          line: 5, property: named, oldValue: "14px", newValue: "#123456",
+          schemaKey: "wanderlust.foundation.radius.card", scope: pesShared,
+          sourceScope: sskSemanticToken, expectedOldValue: "14px"))
+        let accepted = vm.acceptAgentProposedEdit(id)
+        if refused:
+          check not accepted.ok
+          check vm.refusalOf(id) == "The proposed value of " & named &
+            ", `#123456`, is refused: Theme-token properties must stay on " &
+            "token values instead of literal colors."
+        else:
+          check accepted.ok
+          check vm.refusalOf(id) == ""
+        dispose()
+
+  test "a writer that would not refuse a value it no longer finds gets the editor's reason":
+    # See the header: the production writer asked without the expected value.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let inner = vm.workspaceEditAdapter.patchFile
+      vm.workspaceEditAdapter.patchFile = proc(plan: SourceEditPlan;
+          content: string; entry: WorkspaceEditableSchemaEntry):
+          WorkspacePatchResult =
+        var loose = plan
+        loose.expectedOldValue = ""
+        inner(loose, content, entry)
+      let id = vm.propose(scratchPlan("padding", "20px", sskSharedClass))
+      foundation[] = foundation[].replace(".destination-card { padding: 18px; }",
+        ".destination-card { padding: 22px; }")
+      let before = foundation[]
+      check not vm.acceptAgentProposedEdit(id).ok
+      check vm.refusalOf(id) == DemoFoundationSource & " no longer holds " &
+        "the padding value `18px` this proposal was made against; re-run " &
+        "the proposal against the source as it is now."
+      check vm.statusOf(id) == aepsProposed
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check foundation[] == before
+      dispose()
+
+  # isonim-pm issue 2026-12-02-an-accepted-proposal-without-an-owner-key-is-
+  # left-pending-and-blocks-later-writes; editor spec "Saving": what the
+  # write refuses the whole journal for is a fact of the plan (or of the
+  # composition), so acceptance refuses it, in the journal's own words, and
+  # nothing is journaled to block the user's later writes.
+
+  test "a proposal with no owner key is refused at acceptance, and the next edit is written":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let id = vm.propose(SourceEditPlan(file: DemoFoundationSource,
+        property: "display", oldValue: "block", newValue: "flex",
+        scope: pesLocal, sourceScope: sskLocalInstance,
+        expectedOldValue: "block"))
+      vm.refusedUnchanged(foundation, id,
+        "Pending source edit is missing a stable source owner key.")
+      check vm.commitInspectorValue("overflow", "hidden", sskSharedClass).ok
+      vm.save()
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.workspaceEditStage.val != wesFailed
+      check foundation[].contains(" overflow: hidden;")
+      dispose()
+
+  test "a proposal whose second plan has no owner key is refused at acceptance":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let id = vm.chat.addAgentEditProposal(AgentEditProposal(
+        title: "Two edits", summary: "Two edits",
+        sourceEdits: @[scratchPlan("overflow", "scroll", sskSharedClass),
+          SourceEditPlan(file: DemoFoundationSource, property: "display",
+            oldValue: "block", newValue: "flex", scope: pesLocal,
+            sourceScope: sskLocalInstance, expectedOldValue: "block")],
+        selectedEditIndexes: @[0, 1], validity: aepvCurrent))
+      vm.refusedUnchanged(foundation, id,
+        "Pending source edit is missing a stable source owner key.")
+      dispose()
+
+  test "a proposal with no ownership scope is refused at acceptance, whatever its validity says":
+    # A host may publish proposals itself (`proposedEdits` is a signal), so
+    # the scope is asked at the act, not only when a proposal is added.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      var plan = scratchPlan("overflow", "scroll", sskSharedClass)
+      plan.scope = pesUnspecified
+      vm.chat.proposedEdits.val = @[AgentEditProposal(id: "host-1",
+        title: "Overflow", sourceEdits: @[plan], selectedEditIndexes: @[0],
+        validity: aepvCurrent, status: aepsProposed)]
+      vm.refusedUnchanged(foundation, "host-1",
+        "Pending source edit must use an explicit ownership scope.")
+      dispose()
+
+  # isonim-pm issue 2026-12-02-a-proposal-the-workspace-review-rejects-is-
+  # left-pending-and-blocks-later-writes: the write runs the project's review
+  # over the drafted patches; acceptance drafts them, so it asks the review
+  # too (see the header for the hook).
+
+  proc rejectsPadding20(vm: EditorVM; also = "") =
+    vm.workspaceEditAdapter.review = proc(patches: seq[WorkspaceFilePatch]):
+        WorkspaceReviewResult =
+      for patch in patches:
+        if "padding: 20px" in patch.afterContent:
+          return WorkspaceReviewResult(ok: false, diagnostics: @[
+            WorkspaceEditDiagnostic(kind: wedReviewFailed,
+              message: "Review: padding 20px is not on the spacing scale.")])
+        if also.len > 0 and also in patch.afterContent:
+          return WorkspaceReviewResult(ok: false, diagnostics: @[
+            WorkspaceEditDiagnostic(kind: wedReviewFailed,
+              message: "Review: " & also & " is not allowed.")])
+      WorkspaceReviewResult(ok: true)
+
+  test "a proposal the project's review rejects is refused at acceptance, and the next edit is written":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      vm.rejectsPadding20()
+      let id = vm.propose(scratchPlan("padding", "20px", sskSharedClass))
+      vm.refusedUnchanged(foundation, id,
+        "Review: padding 20px is not on the spacing scale.")
+      check vm.commitInspectorValue("overflow", "hidden", sskSharedClass).ok
+      vm.save()
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.workspaceEditStage.val != wesFailed
+      check foundation[].contains(" overflow: hidden;")
+      # One the review accepts is written.
+      let ok = vm.propose(scratchPlan("padding", "24px", sskSharedClass))
+      check vm.acceptAgentProposedEdit(ok).ok
+      check foundation[].contains(".destination-card { padding: 24px; }")
+      dispose()
+
+  test "a review that rejects a pending edit without the proposal is the write's to report":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      check vm.commitInspectorValue("overflow", "hidden", sskSharedClass).ok
+      vm.rejectsPadding20(also = "overflow: hidden")
+      let id = vm.propose(scratchPlan("padding", "24px", sskSharedClass))
+      let accepted = vm.acceptAgentProposedEdit(id)
+      check not accepted.ok
+      check vm.refusalOf(id) == ""
+      check vm.statusOf(id) == aepsFailed
+      dispose()
+
+  test "a proposal in a composition with no edit adapter is refused at acceptance":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let plan = scratchPlan("overflow", "scroll", sskSharedClass)
+      vm.workspaceEditAdapter = nil
+      let id = vm.propose(plan)
+      vm.refusedUnchanged(foundation, id,
+        "No workspace edit adapter is configured.")
+      dispose()
+
+  test "a shared-scope proposal no row shows is judged as shared: no shared display: contents":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      proc displayPlan(scope: PropertyEditScope): SourceEditPlan =
+        SourceEditPlan(file: DemoFoundationSource, property: "display",
+          oldValue: "block", newValue: "contents",
+          schemaKey: "classes.destination-card.display", scope: scope,
+          sourceScope: sskSharedClass, expectedOldValue: "block")
+      let id = vm.propose(displayPlan(pesShared))
+      vm.refusedUnchanged(foundation, id, "The proposed value of display, " &
+        "`contents`, is refused: Shared display: contents edits are not " &
+        "allowed because descendants lose layout ownership.")
+      dispose()
+
+  test "a plan into no CSS declaration carries no CSS value to judge":
+    # The vector symbol's markup is the whole file, not a CSS value.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let id = vm.propose(SourceEditPlan(
+        file: "examples/wanderlust/design-system/vector-symbols.svg",
+        property: "svgContent", oldValue: "<svg/>",
+        newValue: "<svg><title>x; y</title></svg>",
+        schemaKey: "symbols.compass.svg", scope: pesShared,
+        sourceScope: sskSharedClass, expectedOldValue: "<svg/>"))
+      let accepted = vm.acceptAgentProposedEdit(id)
+      check accepted.ok
+      check vm.refusalOf(id) == ""
+      dispose()
+
+  # isonim-pm issue 2026-12-01-native-writes-and-agent-proposals-do-not-check-
+  # a-priority-changed-since-staging; editor spec "Saving": a change someone
+  # else made to the source after an edit was staged is refused by the write.
+  # A proposal is staged when it arrives: each plan records the priority of
+  # the declaration it targets then, as an inspector commit records it, and
+  # the write refuses a priority that appeared or disappeared before the
+  # proposal was accepted.
+
+  proc stagedOnly(plan: SourceEditPlan): SourceEditPlan =
+    ## ``plan`` as an agent sends it: stating no priority.
+    result = plan
+    result.expectedPriority = dpUnknown
+
+  proc priorityOf(vm: EditorVM; id: string): DeclarationPriority =
+    for proposal in vm.chat.proposedEdits.val:
+      if proposal.id == id: return proposal.sourceEdits[0].expectedPriority
+
+  const Normal = ".destination-card { padding: 18px; }"
+  const Important = ".destination-card { padding: 18px !important; }"
+
+  type PriorityCase = object
+    recorded: DeclarationPriority
+    result: WorkspaceEditResult
+    before, after: string
+    refusal: string
+    status: AgentEditProposalStatus
+    pending: int
+
+  proc priorityCase(staged, accepted, value: string;
+      expects = true): PriorityCase =
+    ## A proposal setting (``value``) or removing ("") the card's padding,
+    ## proposed while the rule reads ``staged`` and accepted once it reads
+    ## ``accepted``.
+    var outcome: PriorityCase
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource.replace(Normal, staged)
+      let vm = wanderlustVm(foundation)
+      var plan = scratchPlan("padding", (if value.len > 0: "20px" else: ""),
+        sskSharedClass)
+      # As a shared-scope edit of a row read off the preview is planned in
+      # the browser: expecting no value.
+      if not expects: plan.expectedOldValue = ""
+      let id = vm.propose(
+        (if value.len > 0: plan.withValue(value) else: plan).stagedOnly)
+      outcome.recorded = vm.priorityOf(id)
+      foundation[] = foundation[].replace(staged, accepted)
+      outcome.before = foundation[]
+      outcome.result = vm.acceptAgentProposedEdit(id)
+      outcome.after = foundation[]
+      outcome.refusal = vm.refusalOf(id)
+      outcome.status = vm.statusOf(id)
+      outcome.pending = vm.inspector.pendingSourceEdits.val.len
+      dispose()
+    outcome
+
+  test "a proposal records the priority of the declaration it targets when it arrives":
+    for (staged, recorded) in [(Normal, dpNormal), (Important, dpImportant)]:
+      for value in ["", "20px"]:
+        checkpoint staged & " " & value
+        let outcome = priorityCase(staged, staged, value)
+        check outcome.recorded == recorded
+
+  test "a proposal whose declaration gained or lost its !important since it arrived is refused at acceptance, nothing staged":
+    # The acceptance writes at once, so the change is known at the act: the
+    # writer's reason is shown on the proposal, which stays proposed, and
+    # nothing is journaled (editor spec "Saving"), for a value write and a
+    # removal alike.
+    const File = "examples/wanderlust/design-system/foundations.css"
+    for value in ["", "20px"]:
+      let what = if value.len > 0: "set" else: "reset"
+      checkpoint what
+      for (staged, accepted, reason) in [
+          (Normal, Important, File & " declares padding: 18px !important, " &
+            "which gained an `!important` since this edit was made."),
+          (Important, Normal, File & " declares padding: 18px, which lost " &
+            "its `!important` since this edit was made.")]:
+        checkpoint staged & " -> " & accepted
+        let outcome = priorityCase(staged, accepted, value)
+        check not outcome.result.ok
+        check outcome.after == outcome.before
+        check outcome.refusal == "Refused to " & what & " padding: " &
+          reason & " No source was changed."
+        check outcome.result.diagnostics.len == 1
+        check outcome.result.diagnostics[0].message ==
+          outcome.refusal & " Nothing was changed."
+        check outcome.status == aepsProposed
+        check outcome.pending == 0
+
+  test "a proposal refused for a changed priority leaves the user's next edit writable":
+    # Review C2: refused only by the write, the plan stayed pending and every
+    # later write of the user's own edits failed with its reason.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let id = vm.propose(scratchPlan("padding", "20px",
+        sskSharedClass).stagedOnly)
+      foundation[] = foundation[].replace(Normal, Important)
+      check not vm.acceptAgentProposedEdit(id).ok
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.commitInspectorValue("overflow", "hidden", sskSharedClass).ok
+      vm.save()
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.workspaceEditStage.val != wesFailed
+      check foundation[].contains(" overflow: hidden;")
+      check foundation[].contains(Important)
+      dispose()
+
+  test "a value the writer no longer finds is refused at acceptance, not left pending":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let id = vm.propose(scratchPlan("padding", "20px", sskSharedClass))
+      foundation[] = foundation[].replace(Normal,
+        ".destination-card { padding: 22px; }")
+      let before = foundation[]
+      check not vm.acceptAgentProposedEdit(id).ok
+      # The writer's own reason, as for a changed priority (review round 2,
+      # F4): not the write's "pending edit ... reload or rebase", since
+      # nothing of the proposal is pending.
+      check vm.refusalOf(id) == "Refused to set padding: " &
+        DemoFoundationSource & " declares padding: 22px, not 18px. No " &
+        "source was changed."
+      check vm.statusOf(id) == aepsProposed
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check foundation[] == before
+      dispose()
+
+  test "a pending edit the write cannot make is still the write's to report, not the proposal's":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      check vm.commitInspectorValue("overflow", "scroll", sskSharedClass).ok
+      # Another author changes what the pending edit expects.
+      foundation[] = foundation[].replace("overflow: visible", "overflow: auto")
+      let id = vm.propose(scratchPlan("padding", "20px", sskSharedClass))
+      let accepted = vm.acceptAgentProposedEdit(id)
+      check not accepted.ok
+      check vm.refusalOf(id) == ""
+      check vm.statusOf(id) == aepsFailed
+      dispose()
+
+  test "a proposal whose declaration kept its priority is written, the priority kept":
+    for staged in [Normal, Important]:
+      checkpoint staged
+      let set = priorityCase(staged, staged, "20px")
+      check set.result.ok
+      check set.after == set.before.replace(staged,
+        staged.replace("18px", "20px"))
+      let reset = priorityCase(staged, staged, "")
+      check reset.result.ok
+      check reset.after == reset.before.replace(staged, ".destination-card { }")
+
+  test "a proposal that expects no value records the priority too, and its change is refused":
+    for value in ["", "20px"]:
+      checkpoint value
+      let kept = priorityCase(Normal, Normal, value, expects = false)
+      check kept.recorded == dpNormal
+      check kept.result.ok
+      let gained = priorityCase(Normal, Important, value, expects = false)
+      check gained.recorded == dpNormal
+      check not gained.result.ok
+      check gained.after == gained.before
+      check gained.result.diagnostics.len > 0
+      check gained.result.diagnostics[0].message.contains(
+        "which gained an `!important` since this edit was made.")
+
+  test "a priority the agent states that the file contradicts when it arrives needs a rebase, with that reason":
+    # Review L1: refused at acceptance as "lost its `!important` since this
+    # edit was made", which nobody did; the agent proposed against another
+    # source.
+    for (stated, file, reason) in [
+        (dpImportant, Normal, " without the `!important` this proposal expects"),
+        (dpNormal, Important, " with an `!important` this proposal does not expect")]:
+      checkpoint $stated
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource.replace(Normal, file)
+        let vm = wanderlustVm(foundation)
+        var plan = scratchPlan("padding", "20px", sskSharedClass)
+        plan.expectedPriority = stated
+        let id = vm.propose(plan)
+        check vm.priorityOf(id) == stated
+        var proposal: AgentEditProposal
+        for candidate in vm.chat.proposedEdits.val:
+          if candidate.id == id: proposal = candidate
+        check proposal.validity == aepvNeedsRebase
+        let said = DemoFoundationSource & " declares padding" & reason &
+          ", as it stood when the proposal arrived."
+        check proposal.validityDiagnostics.len == 1
+        check proposal.validityDiagnostics[0].message == said
+        let accepted = vm.acceptAgentProposedEdit(id)
+        check not accepted.ok
+        check vm.refusalOf(id) == "Agent edit proposal must be rebased or " &
+          "re-run before acceptance. " & said
+        check vm.inspector.pendingSourceEdits.val.len == 0
+        check foundation[] == DemoFoundationInitialSource.replace(Normal, file)
+        dispose()
+
+  test "a priority the agent states that the file agrees with is kept and written":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource.replace(Normal, Important)
+      let vm = wanderlustVm(foundation)
+      var plan = scratchPlan("padding", "20px", sskSharedClass)
+      plan.expectedPriority = dpImportant
+      let id = vm.propose(plan)
+      check vm.priorityOf(id) == dpImportant
+      check vm.acceptAgentProposedEdit(id).ok
+      check foundation[].contains(".destination-card { padding: 20px !important; }")
+      dispose()
+
+  test "a proposal in a chat opened later is staged the same way":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource.replace(Normal, Important)
+      let vm = wanderlustVm(foundation)
+      vm.createNewChat()
+      let id = vm.propose(scratchPlan("padding", "20px",
+        sskSharedClass).stagedOnly)
+      check vm.priorityOf(id) == dpImportant
       dispose()
 
 suite "A native-inspector composition refuses at the act what it cannot write":

@@ -31,6 +31,19 @@
  *   5. the same Reset, View and Edit BEFORE the write (the page's clock is
  *      Playwright's fake clock, paused so the rebuild falls inside the 900 ms
  *      auto-save debounce), then the write.
+ * And (isonim-pm issues 2026-11-23-accepting-an-agent-proposal-writes-its-
+ * css-values-without-validation and 2026-12-01-native-writes-and-agent-
+ * proposals-do-not-check-a-priority-changed-since-staging; editor spec
+ * "Planned interaction parity" and "Saving"):
+ *   - a proposal whose value its row would refuse is refused at acceptance
+ *     with the row's reason, on the card; nothing staged or written;
+ *   - a proposal staged against a normal declaration that another author
+ *     makes `!important` before it is accepted is refused at acceptance
+ *     with the writer's reason on the card, nothing staged, and that
+ *     author's file kept; a later proposal is then written (nothing was
+ *     left pending to block it); one whose priority did not change is
+ *     written, keeping it. The other author's edit is
+ *     `__isonimShorthandSetSource` (the host's in-memory source).
  * The token is `--wl-space-card` (16px), used by the card's
  * `padding: var(--wl-space-card)`; with it removed the padding is invalid at
  * computed-value time and renders 0px. The token chip sits in the row's
@@ -92,7 +105,7 @@ try {
     await card().click({force:true,position:{x:3,y:3}});
     await frame().locator('[data-isonim-selected="true"]').waitFor();
   }
-  async function open(withKnobs){
+  async function open(withKnobs,want={padding:'16px',token:'16px'}){
     knobs=withKnobs;
     await p.goto(origin+'/');
     await p.getByRole('button',{name:'Open Components section'}).click();
@@ -100,11 +113,11 @@ try {
     await p.getByRole('button',{name:'Select story DestinationCard / Default'}).click();
     await modeButton('edit').click();
     await select();
-    await looks({padding:'16px',token:'16px'},'before');
+    await looks(want,'before');
     assert.equal(await tokenDecl(),'--wl-space-card: 16px;');
   }
-  async function propose(property,scope){
-    const id=await p.evaluate(([a,b])=>window.__isonimShorthandPropose(a,b),[property,scope]);
+  async function propose(property,scope,value='',sent=''){
+    const id=await p.evaluate(([a,b,c,d])=>window.__isonimShorthandPropose(a,b,c,d),[property,scope,value,sent]);
     assert.ok(!String(id).startsWith('refused'),'the proposal is made: '+id);
     return id;
   }
@@ -240,6 +253,56 @@ try {
     await assertPoll(async()=>[await pending(),await tokenDecl()],[0,''],'the write');
     await looks({padding:'0px',token:''},'after the write');
     trail.push({preview:await look()});
+  });
+
+  await caseRun('a proposal value its row refuses is refused at acceptance with the reason',async(trail)=>{
+    await open({__isonimShorthandProposals:'1'});
+    const before=await source();
+    const id=await propose('padding','sskSharedClass','20px','sideways');
+    await accept(id);
+    const note=proposalCard(id).locator('[data-agent-proposal-refusal="true"]');
+    await note.waitFor();
+    const said=(await note.textContent()).trim();
+    assert.ok(said.startsWith('The proposed value of padding, `sideways`, is refused: '),'the refusal names the property and value: '+said);
+    assert.equal(await cardStatus(id),'proposed','the proposal stays proposed');
+    assert.equal(await pending(),0,'nothing is staged');
+    assert.equal(await source(),before,'nothing is written');
+    trail.push({refusal:said});
+  });
+  // A literal value, so the cases read the declaration they write. (A plan
+  // made at a var() use site expects no value; it records and checks the
+  // priority all the same, `withRecordedPriority`.)
+  const literal=(rule)=>({__isonimShorthandProposals:'1',__isonimShorthandSourceReplace:RULE+'\t'+rule});
+  await caseRun('a proposal whose declaration gained an !important since it was staged is refused at acceptance',async(trail)=>{
+    await open(literal('padding: 18px;'),{padding:'18px',token:'16px'});
+    const id=await propose('padding','sskSharedClass','20px');
+    const theirs=(await source()).replace('.destination-card { padding: 18px; }','.destination-card { padding: 18px !important; }');
+    assert.notEqual(theirs,await source());
+    await p.evaluate(t=>window.__isonimShorthandSetSource(t),theirs);
+    await accept(id);
+    const note=proposalCard(id).locator('[data-agent-proposal-refusal="true"]');
+    await note.waitFor();
+    const said=(await note.textContent()).trim();
+    assert.ok(said.includes('declares padding: 18px !important, which gained an `!important` since this edit was made.'),'the reason: '+said);
+    assert.equal(await cardStatus(id),'proposed','the proposal stays proposed');
+    assert.equal(await pending(),0,'nothing is staged');
+    assert.equal(await source(),theirs,'the other author\'s file is kept');
+    // Nothing was left pending to block a later write: a proposal made
+    // against the file as it now is is accepted and written.
+    await toMode('edit');
+    const next=await propose('padding','sskSharedClass','22px');
+    await accept(next);
+    await assertPoll(async()=>[await pending(),await cardRule()],[0,'.destination-card { padding: 22px !important; }'],'a later proposal is written');
+    assert.equal(await cardStatus(next),'accepted');
+    trail.push({refusal:said,rule:await cardRule()});
+  });
+  await caseRun('a proposal whose declaration kept its priority is written, keeping it',async(trail)=>{
+    await open(literal('padding: 18px !important;'),{padding:'18px',token:'16px'});
+    const id=await propose('padding','sskSharedClass','20px');
+    await accept(id);
+    await assertPoll(async()=>[await pending(),await cardRule()],[0,'.destination-card { padding: 20px !important; }'],'written, the priority kept');
+    assert.equal(await cardStatus(id),'accepted');
+    trail.push({rule:await cardRule()});
   });
 
   // Follow-up (review PE1, PE2, P3).

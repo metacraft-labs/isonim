@@ -369,6 +369,14 @@ proc cmdSourceProject*(args: seq[string]): int =
     let inspectorEdit = request{"command"}.getStr() == "inspector-edit"
     var literalMap: JsonNode
     var nativeProperty, nativeBefore, nativeAfter: string
+    # Whether the declaration this edit matched carries an `!important`, as
+    # read under the project lock (`sourceEdit.priority` in the reply), and
+    # whether the editor expects it to (`expectedPriority`: an undo or redo
+    # expects the priority its edit's write reported). The field shows a
+    # value without its priority, so the value cannot say; a priority that
+    # appeared or disappeared since is another author's change, refused as
+    # the browser editor's writers refuse it (`css_patch.cssPriorityRefusal`).
+    var matchedPriority, expectedPriority = dpUnknown
     # Reset / Fill Delete send an empty value: remove the one owning
     # declaration. Their undo sends the removal's line receipt back
     # (`restoreWrite`): put back exactly the removed line.
@@ -380,10 +388,14 @@ proc cmdSourceProject*(args: seq[string]): int =
     var answers: seq[CssConditionAnswer] = @[]
     if inspectorEdit:
       for key, value in request:
-        if key notin ["commandId", "command", "storyId", "target", "schemaKey", "property", "value", "expectedValue", "expectedSourceHash", "expectedRevision", "viewportWidth", "sourceValue", "restoreWrite", "conditions"]:
+        if key notin ["commandId", "command", "storyId", "target", "schemaKey", "property", "value", "expectedValue", "expectedSourceHash", "expectedRevision", "viewportWidth", "sourceValue", "restoreWrite", "conditions", "expectedPriority"]:
           raise newException(ValueError, "Unknown inspector source field.")
         if key in ["expectedRevision", "viewportWidth"]:
           if value.kind != JInt: raise newException(ValueError, "Invalid inspector source field type.")
+        elif key == "expectedPriority":
+          if value.kind != JString or value.getStr() notin ["important", "normal"]:
+            raise newException(ValueError, "Invalid inspector source field type.")
+          expectedPriority = if value.getStr() == "important": dpImportant else: dpNormal
         elif key == "conditions":
           # The preview's answers for the stylesheet's conditions
           # (`describeEditableStyles`): {prelude: holds}, bounded as the
@@ -553,6 +565,10 @@ proc cmdSourceProject*(args: seq[string]): int =
           raise newException(ValueError, validated.message)
         if not validated.ok or not validated.oldValue.cssValueMatches(nativeBefore):
           raise newException(ValueError, "Source declaration changed or cannot be safely patched.")
+        let unchangedPriority = expectedPriority.cssPriorityRefusal(
+          literalMap{"file"}.getStr(), nativeProperty, validated.oldValue)
+        if unchangedPriority.len > 0:
+          raise newException(ValueError, unchangedPriority)
         echo $(%* {"ok": true, "sourceEdit": {"before": nativeBefore,
           "after": nativeBefore, "unchanged": true}})
         return 0
@@ -634,10 +650,17 @@ proc cmdSourceProject*(args: seq[string]): int =
           return WorkspacePatchResult(ok: false, diagnostics: @[WorkspaceEditDiagnostic(
             kind: wedSourceConflict, message: if removed.ok:
               "Source declaration changed or cannot be safely removed." else: removed.message)])
+        let priority = plan.expectedPriority.cssPriorityRefusal(schema.file,
+          nativeProperty, removed.oldValue)
+        if priority.len > 0:
+          return WorkspacePatchResult(ok: false, diagnostics: @[WorkspaceEditDiagnostic(
+            kind: wedSourceConflict, message: priority)])
+        matchedPriority = removed.oldValue.cssDeclaredPriority()
         removalBefore = content
         removalAfter = removed.content
         return WorkspacePatchResult(ok: true, patch: WorkspaceFilePatch(file: schema.file,
-          beforeContent: content, afterContent: removed.content, fullReload: true))
+          beforeContent: content, afterContent: removed.content, fullReload: true),
+          matchedPriority: matchedPriority)
       if inspectorEdit:
         let patched = patchCssInNimConstAt(content, literalMap{"const"}.getStr(),
           literalMap{"selector"}.getStr(), nativeProperty, nativeAfter,
@@ -649,8 +672,15 @@ proc cmdSourceProject*(args: seq[string]): int =
           return WorkspacePatchResult(ok: false, diagnostics: @[WorkspaceEditDiagnostic(
             kind: wedSourceConflict, message: if not patched.ok and patched.message.len > 0:
               patched.message else: "Source declaration changed or cannot be safely patched.")])
+        let priority = plan.expectedPriority.cssPriorityRefusal(schema.file,
+          nativeProperty, patched.oldValue)
+        if priority.len > 0:
+          return WorkspacePatchResult(ok: false, diagnostics: @[WorkspaceEditDiagnostic(
+            kind: wedSourceConflict, message: priority)])
+        matchedPriority = patched.oldValue.cssDeclaredPriority()
         return WorkspacePatchResult(ok: true, patch: WorkspaceFilePatch(file: schema.file,
-          beforeContent: content, afterContent: patched.content, fullReload: true))
+          beforeContent: content, afterContent: patched.content, fullReload: true),
+          matchedPriority: matchedPriority)
       for fixture in manifest{"fixtures"}:
         if fixture{"schemaKey"}.getStr() & ".story" == plan.schemaKey:
           let marker = fixture{"marker"}.getStr()
@@ -684,6 +714,7 @@ proc cmdSourceProject*(args: seq[string]): int =
           newValue: request{"value"}.getStr(), scope: pesLocal, sourceScope: sskLocalInstance,
           reversible: true)
         if removal: plan.planKind = cspPropertyRemoval
+        if not restore: plan.expectedPriority = expectedPriority
         if restore:
           # The framework puts back exactly the receipt's lines and never asks
           # `patchFile` for a value (`restoreSourceWrite`).
@@ -712,6 +743,11 @@ proc cmdSourceProject*(args: seq[string]): int =
         var response = %* {"ok": true, "catalog": built, "manifest": manifest, "storyId": storyId}
         if inspectorEdit:
           response["sourceEdit"] = %* {"before":nativeBefore,"after":nativeAfter}
+          # The priority of the declaration the write matched, which the
+          # editor records for the edit's undo and redo to expect.
+          if matchedPriority != dpUnknown:
+            response["sourceEdit"]["priority"] =
+              %(if matchedPriority == dpImportant: "important" else: "normal")
           if removal:
             # What undo hands back: the whole lines this removal replaced.
             let receipt = sourceWriteReceipt(literalMap{"file"}.getStr(), removalBefore, removalAfter)

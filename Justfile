@@ -951,6 +951,7 @@ test-design-review-chat: isonim-review-build fake-acp-agent-build
     python3 tests/test_editor_server.py
     python3 tests/test_editor_server_binds_loopback_by_default.py
     python3 tests/test_agent_session_launcher.py
+    python3 tests/test_agent_session_launcher_extra_prompts.py
     python3 tests/test_harbor_route_lifecycle.py
     python3 tests/test_editor_process_observer.py
     python3 tests/test_editor_harbor_scenario.py
@@ -1033,7 +1034,8 @@ test-design-review-chat-real-codex-acp: isonim-review-build
         -d:chronicles_log_level=TRACE \
         --hints:off tests/e2e_design_review_chat_real_codex_acp.nim
 
-# Phase C — unit tests for the ``[agent].backend`` selector. No
+# Phase C — unit tests for the ``[agent].backend`` selector, and for the
+# ``[agent]`` extra prompt files and directory. No
 # binaries needed (the CLI-driven test skips when the binary isn't
 # built yet, but ``just isonim-review-build`` resolves that too).
 test-design-review-config-agent-backend: isonim-review-build
@@ -1048,6 +1050,17 @@ test-design-review-config-agent-backend: isonim-review-build
         -d:chronicles_runtime_filtering=on \
         -d:chronicles_log_level=TRACE \
         --hints:off tests/test_design_review_config_agent_backend.nim
+    nim c -r --path:. --path:src \
+        --path:vendor/db_connector/src --path:vendor/chronicles \
+        --path:vendor/serialization --path:vendor/json_serialization \
+        --path:../nim-faststreams --path:../nim-stew \
+        --path:../nim-acp/src --path:../nim-agent-harbor/src \
+        --path:../nim-agents/src \
+        -d:nimOldCaseObjects \
+        -d:chronicles_sinks=textlines[stderr] \
+        -d:chronicles_runtime_filtering=on \
+        -d:chronicles_log_level=TRACE \
+        --hints:off tests/test_assistant_extra_prompts.nim
 
 # REV-M6: convenience target — invoke `isonim-review run-review` against
 # the running dev cluster.  Defaults to the canned backend so a typo in
@@ -2322,6 +2335,10 @@ test-editor-save-pipeline:
     nim c -r --out:build/test_editor_save_pipeline tests/test_editor_save_pipeline.nim
     nim js -d:nodejs --out:build/test_editor_save_pipeline.js tests/test_editor_save_pipeline.nim
     python3 tools/run_nim_js_test.py build/test_editor_save_pipeline.js
+    # What a native composition asks its worker for a commit, an undo and a
+    # redo (`source_browser` is browser-only: strict Node JS alone).
+    nim js -d:nodejs --out:build/test_editor_native_history_requests.js tests/test_editor_native_history_requests.nim
+    python3 tools/run_nim_js_test.py build/test_editor_native_history_requests.js
 
 # A refusal happens when the user acts, not at the write: an edit no project
 # schema entry can write is refused at the commit (and its scope shown

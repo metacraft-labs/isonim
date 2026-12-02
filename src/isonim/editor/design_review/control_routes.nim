@@ -322,10 +322,16 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
             raise newException(ControlError, "invalid_binding_source_request")
         else:
           for key, value in request:
-            if key notin ["commandId", "command", "storyId", "target", "schemaKey", "property", "value", "expectedValue", "expectedSourceHash", "expectedRevision", "viewportWidth", "sourceValue", "restoreWrite", "conditions"]:
+            if key notin ["commandId", "command", "storyId", "target", "schemaKey", "property", "value", "expectedValue", "expectedSourceHash", "expectedRevision", "viewportWidth", "sourceValue", "restoreWrite", "conditions", "expectedPriority"]:
               raise newException(ControlError, "unknown_inspector_source_field")
             if key in ["expectedRevision", "viewportWidth"]:
               if value.kind != JInt: raise newException(ControlError, "invalid_inspector_source_field_type")
+            elif key == "expectedPriority":
+              # Whether the declaration an undo or redo writes carried an
+              # `!important` when its edit was written, as the worker
+              # reported it then; the worker refuses a change since.
+              if value.kind != JString or value.getStr() notin ["important", "normal"]:
+                raise newException(ControlError, "invalid_inspector_source_field_type")
             elif key == "conditions":
               # The preview's answers for the stylesheet's conditions
               # ({prelude: holds}); the worker writes with them and checks
