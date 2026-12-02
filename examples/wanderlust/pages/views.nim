@@ -304,3 +304,25 @@ proc renderTripDayPage*[R, E](r: R): E =
   r.appendChild(page, actList)
 
   page
+
+# ===========================================================================
+# Profile Page
+# ===========================================================================
+
+proc renderProfilePage*[R, E](r: R): E =
+  ## The traveler's profile page (the "Profile" page story), built from the
+  ## example's mock data.
+  let profile = createProfileVM(travelerName(), "", travelerTripsCount(),
+                                travelerCountriesVisited(),
+                                savedDestinations(), pastTrips())
+
+  let page = ui(r):
+    tdiv(width = "100%", min_height = "100%",
+         background_color = colorBgSecondary,
+         font_family = fontFamilyBody,
+         padding = space5 & "px", box_sizing = "border-box")
+
+  let card = renderProfile[R, E](r, profile)
+  r.appendChild(page, card)
+
+  page

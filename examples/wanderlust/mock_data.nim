@@ -96,6 +96,27 @@ proc allTrips*(): seq[Trip] =
   @[activeTrip(), upcomingTrip(), planningTrip(), completedTrip()]
 
 # ===========================================================================
+# Traveler profile
+# ===========================================================================
+
+proc travelerName*(): string = "Alex Rivera"
+
+proc travelerTripsCount*(): int =
+  ## Every trip the traveler has taken, not only the ones the profile lists.
+  12
+
+proc travelerCountriesVisited*(): int = 9
+
+proc savedDestinations*(): seq[Destination] =
+  ## The destinations the traveler saved (Santorini and Reykjavik).
+  for dest in allDestinations():
+    if dest.isSaved: result.add dest
+
+proc pastTrips*(): seq[Trip] =
+  ## The past trips the profile lists.
+  @[completedTrip()]
+
+# ===========================================================================
 # Itinerary (Day 3 of Morocco trip)
 # ===========================================================================
 

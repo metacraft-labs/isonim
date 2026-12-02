@@ -3,6 +3,8 @@
 ## Pure state machines for all travel app components.
 ## No CSS, no colors — only signals and data types.
 
+import std/unicode
+
 import isonim/core/[signals, computation]
 import isonim/viewmodel
 
@@ -130,6 +132,10 @@ type
     countriesVisited*: Signal[int]
     savedDestinations*: Signal[seq[Destination]]
     pastTrips*: Signal[seq[Trip]]
+    initial*: Memo[string]         ## the avatar's letter, without an image: "A"
+    tripsLabel*: Memo[string]      ## "12 trips"
+    countriesLabel*: Memo[string]  ## "9 countries visited"
+    savedLabel*: Memo[string]      ## "2 saved destinations"
 
 # ===========================================================================
 # Derivations
@@ -184,6 +190,17 @@ func totalCostOf*(activities: openArray[Activity]): int =
   ## What a day's activities cost together, in USD.
   for activity in activities:
     result += activity.price
+
+func initialOf*(name: string): string =
+  ## A name's first letter, upper-cased, as an avatar without an image shows
+  ## it: "A" for "Alex Rivera" (empty for an empty name). The letter is a
+  ## whole UTF-8 character, so "Émile" gives "É".
+  if name.len == 0: ""
+  else: $name.runeAt(0).toUpper
+
+func countLabelOf*(count: int; singular, plural: string): string =
+  ## A count with its noun, singular for exactly one: "1 trip", "12 trips".
+  $count & " " & (if count == 1: singular else: plural)
 
 # ===========================================================================
 # Factory functions
@@ -266,3 +283,31 @@ proc createItineraryDayVM*(dayNumber: int; date: string;
     ItineraryDayVM(dayNumber: createSignal(dayNumber), date: createSignal(date),
                     activities: activitiesSig, totalCost: totalCost,
                     isExpanded: createSignal(false))
+
+proc createProfileVM*(name, avatarUrl: string; tripsCount,
+                      countriesVisited: int;
+                      savedDestinations: seq[Destination];
+                      pastTrips: seq[Trip]): ProfileVM =
+  ## A traveler's profile: `tripsCount` counts every trip they have taken,
+  ## `pastTrips` holds the ones the profile lists. An empty `avatarUrl`
+  ## means no image: the profile shows the name's initial instead.
+  withViewModel proc(dispose: proc()): ProfileVM =
+    let nameSig = createSignal(name)
+    let tripsSig = createSignal(tripsCount)
+    let countriesSig = createSignal(countriesVisited)
+    let savedSig = createSignal(savedDestinations)
+    let initial = createMemo[string](proc(): string =
+      nameSig.val.initialOf)
+    let tripsLabel = createMemo[string](proc(): string =
+      countLabelOf(tripsSig.val, "trip", "trips"))
+    let countriesLabel = createMemo[string](proc(): string =
+      countLabelOf(countriesSig.val, "country visited", "countries visited"))
+    let savedLabel = createMemo[string](proc(): string =
+      countLabelOf(savedSig.val.len, "saved destination",
+                   "saved destinations"))
+    ProfileVM(name: nameSig, avatarUrl: createSignal(avatarUrl),
+              tripsCount: tripsSig, countriesVisited: countriesSig,
+              savedDestinations: savedSig,
+              pastTrips: createSignal(pastTrips),
+              initial: initial, tripsLabel: tripsLabel,
+              countriesLabel: countriesLabel, savedLabel: savedLabel)

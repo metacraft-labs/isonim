@@ -341,6 +341,95 @@ proc renderSearchBar*[R, E](r: R; vm: SearchBarVM): E =
               text sug
 
 # ===========================================================================
+# Profile
+# ===========================================================================
+
+proc renderProfile*[R, E](r: R; vm: ProfileVM): E =
+  ## A traveler's profile: the avatar (the image, or else the name's
+  ## initial) and the name, the three counts, the saved destinations and the
+  ## past trips, each list with a line in place of an empty one.
+  let name = vm.name.val
+  let avatarUrl = vm.avatarUrl.val
+  let initial = vm.initial.val
+  let tripsLabel = vm.tripsLabel.val
+  let countriesLabel = vm.countriesLabel.val
+  let savedLabel = vm.savedLabel.val
+  let saved = vm.savedDestinations.val
+  let past = vm.pastTrips.val
+  ui(r):
+    tdiv(display = "flex", flex_direction = "column", gap = space4 & "px",
+         padding = space5 & "px", background_color = colorBgPrimary,
+         border_radius = radiusLg & "px", box_shadow = elevationSm):
+
+      # Avatar and name
+      tdiv(display = "flex", align_items = "center", gap = space4 & "px"):
+        if avatarUrl.len > 0:
+          img(src = avatarUrl, alt = name, width = "64px", height = "64px",
+              border_radius = "32px")
+        else:
+          tdiv(width = "64px", height = "64px", border_radius = "32px",
+               background_color = colorPrimarySubtle,
+               display = "flex", align_items = "center",
+               justify_content = "center",
+               font_family = fontFamilyDisplay, font_size = fontSizeXl & "px",
+               font_weight = fontWeightBold, color = colorPrimary):
+            text initial
+        span(font_family = fontFamilyDisplay, font_size = fontSizeXl & "px",
+             font_weight = fontWeightBold, color = colorTextPrimary):
+          text name
+
+      # Counts
+      tdiv(display = "flex", gap = space3 & "px", flex_wrap = "wrap"):
+        for label in [tripsLabel, countriesLabel, savedLabel]:
+          let l = label
+          tdiv(flex = "1", padding = space3 & "px",
+               background_color = colorBgSecondary,
+               border_radius = radiusMd & "px", text_align = "center",
+               font_size = fontSizeSm & "px", font_weight = fontWeightSemibold,
+               color = colorTextPrimary):
+            text l
+
+      # Saved destinations
+      tdiv(display = "flex", flex_direction = "column", gap = space2 & "px"):
+        span(font_family = fontFamilyDisplay, font_size = fontSizeLg & "px",
+             font_weight = fontWeightBold, color = colorTextPrimary):
+          text "Saved destinations"
+        if saved.len == 0:
+          span(font_size = fontSizeSm & "px", color = colorTextTertiary):
+            text "Nothing saved yet"
+        for dest in saved:
+          let d = dest
+          tdiv(display = "flex", justify_content = "space-between",
+               align_items = "baseline", padding = space2 & "px 0",
+               border_bottom = "1px solid " & colorNeutral200):
+            span(font_size = fontSizeMd & "px", font_weight = fontWeightMedium,
+                 color = colorTextPrimary):
+              text d.name
+            span(font_size = fontSizeSm & "px", color = colorTextSecondary):
+              text d.country
+
+      # Past trips
+      tdiv(display = "flex", flex_direction = "column", gap = space2 & "px"):
+        span(font_family = fontFamilyDisplay, font_size = fontSizeLg & "px",
+             font_weight = fontWeightBold, color = colorTextPrimary):
+          text "Past trips"
+        if past.len == 0:
+          span(font_size = fontSizeSm & "px", color = colorTextTertiary):
+            text "No past trips yet"
+        for trip in past:
+          let t = trip
+          tdiv(display = "flex", flex_direction = "column", gap = "2px",
+               padding = space2 & "px 0",
+               border_bottom = "1px solid " & colorNeutral200):
+            span(font_size = fontSizeMd & "px", font_weight = fontWeightMedium,
+                 color = colorTextPrimary):
+              text t.name
+            span(font_size = fontSizeSm & "px", color = colorTextSecondary):
+              text t.destination
+            span(font_size = fontSizeXs & "px", color = colorTextTertiary):
+              text t.startDate & " \xE2\x86\x92 " & t.endDate
+
+# ===========================================================================
 # FilterChip
 # ===========================================================================
 

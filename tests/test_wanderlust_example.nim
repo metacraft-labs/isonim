@@ -6,7 +6,8 @@
 ## framework change that broke them went unnoticed. This file renders every
 ## one of them and checks the text a user would read, checks the component
 ## ViewModels' derived values and their ownership, checks that the views
-## render what the ViewModels derive, and checks the trip planner document
+## render what the ViewModels derive (the profile view included, before and
+## after its ViewModel's signals change), and checks the trip planner document
 ## against the document it is known to produce (a golden file).
 ##
 ## Mocks: the views render on `MockRenderer` (`isonim/testing/mock_dom`),
@@ -14,7 +15,7 @@
 ## replaced; the DSL, the views and the ViewModels run as they are. No time
 ## is involved: the example loads nothing.
 
-import std/[unittest, strutils, tables]
+import std/[unittest, strutils, sequtils, tables]
 
 import isonim/core/[owner, signals, computation]
 import isonim/testing/mock_dom
@@ -358,6 +359,139 @@ suite "wanderlust review card renders from its ViewModel":
     var vm: ReviewCardVM
     createRoot(proc(dispose: proc()) =
       vm = createReviewCardVM(santoriniReviews()[0])
+      dispose())
+    check vm.isDisposed
+
+proc texts(node: MockNode): seq[string] =
+  ## Every text the node shows, one entry per text node, in tree order.
+  if node.kind == mnkText:
+    if node.text.len > 0: result.add node.text
+    return
+  for child in node.children:
+    result.add texts(child)
+
+proc findByTag(node: MockNode; tag: string): MockNode =
+  ## The first element, in tree order, with the given tag.
+  if node.kind == mnkElement and node.tag == tag:
+    return node
+  for child in node.children:
+    let found = findByTag(child, tag)
+    if found != nil: return found
+
+proc sampleProfileVM(): ProfileVM =
+  ## The profile the Profile page shows, from the example's mock data.
+  createProfileVM(travelerName(), "", travelerTripsCount(),
+                  travelerCountriesVisited(), savedDestinations(),
+                  pastTrips())
+
+template checkProfileShows(node: MockNode; vm: ProfileVM) =
+  ## The profile view shows exactly what `vm` holds and derives: its name,
+  ## its avatar (the image, or else the initial), its three count labels,
+  ## one row per saved destination and per past trip, and no destination or
+  ## trip it does not hold. A template, not a proc: `unittest` attributes a
+  ## failed `check` to the test it is written in, and a proc's checks are
+  ## written outside any test. Each argument is evaluated once.
+  let pnode = node
+  let pvm = vm
+  let shown = pnode.texts
+  checkpoint "shown: " & shown.join(" | ")
+  check pvm.name.val in shown
+  check pvm.tripsLabel.val in shown
+  check pvm.countriesLabel.val in shown
+  check pvm.savedLabel.val in shown
+  let img = pnode.findByTag("img")
+  if pvm.avatarUrl.val.len > 0:
+    check img != nil
+    if img != nil:
+      check img.attributes.getOrDefault("src") == pvm.avatarUrl.val
+      check img.attributes.getOrDefault("alt") == pvm.name.val
+    check pvm.initial.val notin shown
+  else:
+    check img == nil
+    check pvm.initial.val in shown
+  for dest in allDestinations():
+    let held = dest.name in pvm.savedDestinations.val.mapIt(it.name)
+    check (dest.name in shown) == held
+  for dest in pvm.savedDestinations.val:
+    check dest.country in shown
+  for trip in allTrips():
+    let held = trip.name in pvm.pastTrips.val.mapIt(it.name)
+    check (trip.name in shown) == held
+  for trip in pvm.pastTrips.val:
+    check trip.destination in shown
+    check (trip.startDate & " \xE2\x86\x92 " & trip.endDate) in shown
+
+suite "wanderlust profile renders from its ViewModel":
+  test "the profile ViewModel derives its initial and its count labels":
+    check initialOf("Alex Rivera") == "A"
+    check initialOf("\xC3\xA9mile Zola") == "\xC3\x89"
+    check initialOf("") == ""
+    check countLabelOf(1, "trip", "trips") == "1 trip"
+    check countLabelOf(0, "trip", "trips") == "0 trips"
+    check countLabelOf(12, "trip", "trips") == "12 trips"
+    let vm = sampleProfileVM()
+    check vm.initial.val == "A"
+    check vm.tripsLabel.val == "12 trips"
+    check vm.countriesLabel.val == "9 countries visited"
+    check vm.savedLabel.val == "2 saved destinations"
+    vm.name.val = "kim Lee"
+    vm.tripsCount.val = 1
+    vm.countriesVisited.val = 1
+    vm.savedDestinations.val = @[kyotoDest()]
+    check vm.initial.val == "K"
+    check vm.tripsLabel.val == "1 trip"
+    check vm.countriesLabel.val == "1 country visited"
+    check vm.savedLabel.val == "1 saved destination"
+    vm.dispose()
+
+  test "the profile view shows exactly what its ViewModel derives":
+    let vm = sampleProfileVM()
+    let node = rendered(renderProfile[MockRenderer, MockNode](r, vm))
+    checkProfileShows(node, vm)
+    vm.dispose()
+
+  test "the profile view changes when its ViewModel's signals change":
+    let vm = sampleProfileVM()
+    let before = rendered(renderProfile[MockRenderer, MockNode](r, vm)).texts
+    check "12 trips" in before
+    check "Santorini" in before
+    vm.name.val = "Kim Lee"
+    vm.tripsCount.val = 1
+    vm.countriesVisited.val = 3
+    vm.savedDestinations.val = @[kyotoDest(), lisbonDest(), banffDest()]
+    vm.pastTrips.val = @[completedTrip(), upcomingTrip()]
+    let node = rendered(renderProfile[MockRenderer, MockNode](r, vm))
+    checkProfileShows(node, vm)
+    let after = node.texts
+    check "1 trip" in after
+    check "12 trips" notin after
+    check "3 countries visited" in after
+    check "3 saved destinations" in after
+    check "Santorini" notin after
+    check "Japan Golden Week" in after
+    vm.avatarUrl.val = "https://example.com/kim.jpg"
+    checkProfileShows(
+      rendered(renderProfile[MockRenderer, MockNode](r, vm)), vm)
+    vm.dispose()
+
+  test "the profile view says so when nothing is saved and no trip is past":
+    let vm = createProfileVM("Kim Lee", "", 0, 0, @[], @[])
+    let node = rendered(renderProfile[MockRenderer, MockNode](r, vm))
+    checkProfileShows(node, vm)
+    check "0 trips" in node.texts
+    check "0 saved destinations" in node.texts
+    vm.dispose()
+
+  test "the profile page shows the profile its ViewModel derives":
+    let vm = sampleProfileVM()
+    let node = rendered(page_views.renderProfilePage[MockRenderer, MockNode](r))
+    checkProfileShows(node, vm)
+    vm.dispose()
+
+  test "the profile ViewModel is disposed with its owner":
+    var vm: ProfileVM
+    createRoot(proc(dispose: proc()) =
+      vm = sampleProfileVM()
       dispose())
     check vm.isDisposed
 
