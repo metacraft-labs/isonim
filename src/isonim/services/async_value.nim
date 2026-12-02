@@ -58,14 +58,22 @@
 ##   its answer is ignored when it arrives; when the service can stop the
 ##   work, pass `cancel`, which is called with the replaced question. No
 ##   answer to a replaced question ever reaches the value, so the ViewModel
-##   keeps no counters of its own. `cancel` is never called for a call that
-##   has already answered. Because a future cannot be cancelled, the work
-##   behind a replaced call runs to its end unless `cancel` stops it at the
-##   service: work that must stop is better served as a stream.
+##   keeps no counters of its own. This holds inside a batch too: the
+##   old question's flight is replaced from the moment the input yields
+##   another question, so an answer, chunk or failure it delivers before
+##   the batch ends writes nothing and runs no hook (a stream is then
+##   cancelled at the producer). A question that comes back within the
+##   batch after another one was read is asked again when the batch ends.
+##   `cancel` is never called for a call that has already answered.
+##   Because a future cannot be cancelled, the work behind a replaced call
+##   runs to its end unless `cancel` stops it at the service: work that
+##   must stop is better served as a stream.
 ## - *Quiet refresh.* `refresh()` asks the current question again without
 ##   changing the status: the old answer stays shown, as `ready`, until the
 ##   new one replaces it. `refresh(pending = true)` shows the wait instead
-##   (`pending`, or `loading` when there is no answer yet).
+##   (`pending`, or `loading` when there is no answer yet). The call is
+##   made untracked, so an effect that refreshes does not come to depend
+##   on what the service call or the settle hook reads.
 ## - *Streams fold into an accumulator.* The value of a stream is an
 ##   accumulator: `init(question)` builds a fresh one at the first chunk of
 ##   each stream (a new question's, or a refresh's), and `fold(acc, chunk)`
@@ -111,10 +119,11 @@
 ##   answer, when it comes, is the truth. Nothing reverts a local write: it
 ##   is not an optimistic overlay, and not meant for a guess that must be
 ##   undone if an action fails. A write made in the batch that changes the
-##   question belongs to the new question. `local` tells a value written so
-##   from the service's answer: true from the write until an answer
-##   replaces the value (for a stream, its next chunk) or the question
-##   changes.
+##   question belongs to the new question, and an answer the old question's
+##   call delivers later in that batch does not replace it. `local` tells a
+##   value written so from the service's answer: true from the write until
+##   an answer replaces the value (for a stream, its next chunk) or the
+##   question changes.
 ## - *Settling* (`onSettled`, `Outcome`). Called with the question and how
 ##   its call settled: `answered` with the whole answer (a future's answer,
 ##   a stream's chunks when it finishes, a `known` answer) or `failed` with
@@ -132,14 +141,23 @@
 ##   reactive graph: it goes to the nearest error handler above the value
 ##   (`onError`), and with none it is raised to the code whose write or
 ##   batch settled the question, as for any computation. A `Defect` it
-##   raises propagates.
+##   raises propagates. The hook runs under the value's own root and
+##   untracked, whatever delivers the answer: what it creates (a reactive
+##   root, an effect) belongs to the value and ends with it, never earlier
+##   because a new question was asked, and what it reads is no dependency
+##   of the code that delivered the answer or called `refresh`. So a hook
+##   of a long-lived value that creates an effect on every answer leaves
+##   one more each time; what belongs to one answer gets a root of its own,
+##   which the hook disposes on the next answer, or the hook writes state
+##   instead.
 ## - *Asking again.* A question equal to the last one asks nothing; to ask
 ##   the same question again use `refresh`. An event that must always be
 ##   answered (a prompt sent twice) is a different question each time only
 ##   if it says what makes it different, such as the place in the
 ##   conversation it was sent at.
 ## - *Batches.* Inside a `batch`, the call for a new question starts when
-##   the batch ends.
+##   the batch ends; the old question's call is replaced at once (see
+##   *Supersession*).
 ## - *Loading boundaries* (`read`). A View under a loading boundary
 ##   (`isonim/core/loading`, a renderer's `Loading`) reads the value with
 ##   `read` instead of `val`: while there is nothing to show (`loading`,
@@ -262,6 +280,9 @@ type
     restart: proc(pending: bool) {.closure.}
     disposeRoot: proc() {.closure.}
     disposed: bool
+    root: OwnerBase
+      ## The value's root: a settle hook runs under it, untracked, so what
+      ## the hook creates lives with the value whatever the service's timing.
     source: ComputationBase
       ## The value's own computation: a settle hook's error is reported as
       ## its error, so it reaches the handlers above the value.
@@ -295,6 +316,20 @@ proc mark[T](av: AsyncValue[T]; complete: bool) =
   if complete: av.marks.markComplete(av.element)
   else: av.marks.markFirst(av.element)
 
+proc superseded[T](av: AsyncValue[T]; f: Flight): bool =
+  ## `f` is live but no longer the current question's flight: the input
+  ## changed inside a batch that has not ended, so the computation that
+  ## replaces `f` has not run yet. The question memo, read untracked, is
+  ## current already, and a question's number only grows (one that comes
+  ## back is numbered anew), so such a flight never becomes current again.
+  ## An input that raises leaves the flight as it is (as the computation
+  ## does), so its answer is taken.
+  try:
+    let a = untrack(proc(): Ask = av.ask.val)
+    a.idle or a.serial != f.serial
+  except CatchableError:
+    false
+
 proc settleAnswer[T](av: AsyncValue[T]; f: Flight; value: T; done: bool;
                      keepValue = false; after: proc() = nil) =
   ## `value` is the (new) answer to `f`'s question; with `keepValue` the
@@ -320,12 +355,17 @@ proc settleAnswer[T](av: AsyncValue[T]; f: Flight; value: T; done: bool;
 
 proc runHook[S, T](av: AsyncValue[T]; hook: SettleHook[S, T]; question: S;
                    outcome: Outcome[T]) =
-  ## Run the settle hook. An ordinary error it raises is an error of the
-  ## graph, reported as the error of the value's own computation: it goes to the
-  ## nearest handler above the value (with none, it is raised, as for any
-  ## computation). A `Defect` is not caught.
+  ## Run the settle hook under the value's own root, untracked: what it
+  ## creates belongs to the value whether the answer came while the
+  ## service was called (inside the value's computation) or later (under
+  ## whatever delivered it), and what it reads is no dependency of the
+  ## deliverer. `runWithOwner` changes neither the batch nor the flush, so
+  ## the hook still runs inside the outcome's batch. An ordinary error it
+  ## raises is an error of the graph, reported as the error of the value's
+  ## own computation: it goes to the nearest handler above the value (with
+  ## none, it is raised, as for any computation). A `Defect` is not caught.
   try:
-    hook(question, outcome)
+    runWithOwner(av.root, proc() = hook(question, outcome))
   except CatchableError as e:
     if av.source != nil: handleError(av.source, e)
     else: raise e
@@ -432,6 +472,7 @@ proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
 
   createRoot proc(dispose: proc()) =
     av.disposeRoot = dispose
+    av.root = getOwner()
     av.ask = createMemo(proc(): Ask =
       # A new question is numbered here, in the propagation that changed
       # the input, so the status below sees it at once.
@@ -470,7 +511,10 @@ proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
       let a = av.ask.val
       not a.idle and av.outcome.val.closed != a.serial)
     av.restart = proc(pending: bool) =
-      start(untrack(proc(): Ask = av.ask.val), pending, false)
+      # Untracked as a whole: neither the read of the question nor what the
+      # service call reads becomes a dependency of a computation that
+      # called `refresh`.
+      untrack(proc() = start(av.ask.val, pending, false))
     # The value's own computation, which starts the call for each new
     # question. It is pure, so in a flush it runs with the memos, before
     # any effect: an answer it writes at once (a known answer, a service
@@ -489,6 +533,7 @@ proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
       # stops and nothing it started writes or settles afterwards.
       av.disposed = true
       av.source = nil
+      av.root = nil
       let f = av.current
       av.current = nil
       f.stop()
@@ -554,11 +599,17 @@ proc createAsync*[S, T](input: proc(): S;
       future.onComplete(
         proc(value: T) =
           if not f.live: return
+          if av.superseded(f):
+            f.finish()   # it answered: no cancel
+            return
           f.finish()
           av.settleAnswer(f, value, done = true,
                           after = av.answeredHook(hook, question, value)),
         proc(message: string) =
           if not f.live: return
+          if av.superseded(f):
+            f.finish()
+            return
           av.settleError(f, message, av.failedHook(hook, question, message))))
 
 proc foldChunk[S, C, A](av: AsyncValue[A]; f: Flight; question: S; chunk: C;
@@ -673,9 +724,15 @@ proc createAsyncStream*[S, C, A](input: proc(): S;
       let subscription = stream(StreamSink[C](
         onChunk: proc(chunk: C) =
           if not f.live: return
+          if av.superseded(f):
+            f.stop()     # cancelled at the producer now, not at the batch end
+            return
           av.foldChunk(f, question, chunk, init, fold, hook),
         onDone: proc() =
           if not f.live: return
+          if av.superseded(f):
+            f.finish()
+            return
           if f.chunked:
             # Nothing to add: the accumulator shown is the answer.
             f.finish()
@@ -695,6 +752,9 @@ proc createAsyncStream*[S, C, A](input: proc(): S;
                           after = av.answeredHook(hook, question, empty)),
         onError: proc(message: string) =
           if not f.live: return
+          if av.superseded(f):
+            f.finish()
+            return
           av.settleError(f, message, av.failedHook(hook, question, message))))
       f.subscription = subscription
       # Replaced while subscribing (a producer that calls back into the
@@ -867,7 +927,9 @@ proc refresh*[T](av: AsyncValue[T]; pending = false) =
   ## arrives. With `pending`, the wait shows (`pending`, or `loading` with
   ## no answer yet). Does nothing when nothing is asked or after dispose.
   ## This is how to ask an equal question again; `known` is not consulted,
-  ## and the replaced flight's late answer never shows.
+  ## and the replaced flight's late answer never shows. The call is made
+  ## untracked: what the service call (and a settle hook it runs at once)
+  ## reads is no dependency of a computation that calls `refresh`.
   if av.disposed: return
   av.restart(pending)
 

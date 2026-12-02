@@ -20,12 +20,18 @@
 ## recording future answers at the next drain (see the helper's header), so
 ## every check between a question and its answer is made right after the
 ## question.
+##
+## The last suite checks the owner and the listener a settle hook runs
+## under, whatever delivers the answer. Its services are `fromCallbacks`
+## producers that answer while they are called (as a fixture source does)
+## or hold their answer for the test to deliver; a service that answers at
+## once is exactly the case under test, so no recording service stands in.
 
 import std/[options, strutils, tables, unittest]
 
 import nim_everywhere
-import isonim/core/[signals, owner, computation]
-import isonim/services/async_value
+import isonim/core/[signals, owner, computation, batch, graph]
+import isonim/services/[async_value, callbacks]
 
 import helpers/async_recording_service
 
@@ -379,3 +385,240 @@ suite "async value: onSettled and Outcome":
     ctx.step(10)
     check av.val == answerFor("b", 1)
     av.dispose()
+
+proc answersAtOnce(): proc(question: string): ServiceStream[string] =
+  ## A stream service that answers while it is called: one chunk, then the
+  ## end, in a batch.
+  result = proc(question: string): ServiceStream[string] =
+    fromCallbacks(proc(sink: Sink[string]): Uninstall =
+      batch proc() =
+        sink.emit("answer of " & question)
+        sink.finish()
+      nil)
+
+proc lastChunk(question: string): string = ""
+proc keepLast(acc: var string; chunk: string) = acc = chunk
+
+suite "async value: the owner and listener of a settle hook":
+  test "what the hook of an answer that came at once creates outlives the next question and ends with the value":
+    var cleaned: seq[string]
+    var disposeAll: proc()
+    var av: AsyncValue[string]
+    let q = createSignal("a")
+    createRoot proc(d: proc()) =
+      disposeAll = d
+      onCleanup proc() = cleaned.add "creator"
+      av = createAsyncStream[string, string, string](
+        proc(): string = q.val, answersAtOnce(), lastChunk, keepLast,
+        onDone = proc(question: string; acc: string) =
+          createRoot proc(d: proc()) =
+            onCleanup proc() = cleaned.add question)
+    check cleaned.len == 0
+    q.val = "b"
+    check cleaned.len == 0
+    # The value's own end ends what its hooks created, while the code that
+    # created the value lives on: they belong to the value, not to its
+    # creator. Siblings are disposed in no guaranteed order.
+    av.dispose()
+    check cleaned.len == 2
+    check "a" in cleaned
+    check "b" in cleaned
+    disposeAll()
+    check cleaned.len > 0 and cleaned[^1] == "creator"
+
+  test "what the hook of a known answer creates outlives the next question":
+    var cleaned: seq[string]
+    var disposeAll: proc()
+    var av: AsyncValue[string]
+    let q = createSignal("a")
+    createRoot proc(d: proc()) =
+      disposeAll = d
+      onCleanup proc() = cleaned.add "creator"
+      av = createAsyncStream[string, string, string](
+        proc(): string = q.val, answersAtOnce(), lastChunk, keepLast,
+        known = proc(question: string): Option[string] =
+          some("known " & question),
+        onDone = proc(question: string; acc: string) =
+          createRoot proc(d: proc()) =
+            onCleanup proc() = cleaned.add question)
+    q.val = "b"
+    check cleaned.len == 0
+    av.dispose()                          # the value's end, not its creator's
+    check cleaned.len == 2
+    check "creator" notin cleaned
+    disposeAll()
+    check cleaned.len == 3
+
+  test "the hook runs under the same owner whether the answer comes at once or later":
+    var owners: seq[OwnerBase]
+    var held: seq[proc()]
+    var disposeAll: proc()
+    var creator: OwnerBase                # the owner the value is created under
+    let q = createSignal("now:a")
+    createRoot proc(d: proc()) =
+      disposeAll = d
+      creator = getOwner()
+      discard createAsyncStream[string, string, string](
+        proc(): string = q.val,
+        proc(question: string): ServiceStream[string] =
+          fromCallbacks(proc(sink: Sink[string]): Uninstall =
+            let answer = sink.wrap(proc() =
+              batch proc() =
+                sink.emit(question)
+                sink.finish())
+            if question.startsWith("now:"): answer() else: held.add answer
+            nil),
+        lastChunk, keepLast,
+        onDone = proc(question: string; acc: string) =
+          owners.add getOwner())
+    q.val = "later:b"
+    held[0]()                             # delivered from the top level
+    check owners.len == 2
+    # Guarded, so that a wrong owner fails the checks below instead of
+    # crashing the suite on an index or a nil dereference.
+    if owners.len == 2:
+      check owners[0] == owners[1]
+      check owners[1] != nil
+      # The value's own root, below the code that created the value.
+      check owners[1] != creator
+      if owners[1] != nil:
+        check owners[1].owner == creator
+    disposeAll()
+
+  test "what a hook creates for an answer delivered later ends when the value ends":
+    var cleaned: seq[string]
+    var held: seq[proc()]
+    var disposeAll: proc()
+    var av: AsyncValue[string]
+    createRoot proc(d: proc()) =
+      disposeAll = d
+      onCleanup proc() = cleaned.add "creator"
+      av = createAsyncStream[string, string, string](
+        proc(): string = "a",
+        proc(question: string): ServiceStream[string] =
+          fromCallbacks(proc(sink: Sink[string]): Uninstall =
+            held.add sink.wrap(proc() =
+              batch proc() =
+                sink.emit(question)
+                sink.finish())
+            nil),
+        lastChunk, keepLast,
+        onDone = proc(question: string; acc: string) =
+          createRoot proc(d: proc()) =
+            onCleanup proc() = cleaned.add question)
+    held[0]()                             # delivered from the top level
+    check cleaned.len == 0
+    av.dispose()
+    check cleaned == @["a"]
+    disposeAll()
+    check cleaned == @["a", "creator"]
+
+  test "an effect a hook creates on every answer accumulates; a root of its own per answer does not":
+    # What a hook creates lives until the value ends, so a hook of a
+    # long-lived value that creates an effect on every answer leaves one
+    # more effect each time. The pattern for something that belongs to one
+    # answer: the hook creates its own root and disposes the previous one.
+    const Answers = 5
+    let tick = createSignal(0)
+    var accumulatingRuns, perAnswerRuns = 0
+    var previous: proc()
+    var disposeAll: proc()
+    var accumulating, perAnswer: AsyncValue[string]
+    createRoot proc(d: proc()) =
+      disposeAll = d
+      accumulating = createAsyncStream[string, string, string](
+        proc(): string = "a", answersAtOnce(), lastChunk, keepLast,
+        onDone = proc(question: string; acc: string) =
+          createEffect proc() =
+            discard tick.val
+            inc accumulatingRuns)
+      perAnswer = createAsyncStream[string, string, string](
+        proc(): string = "a", answersAtOnce(), lastChunk, keepLast,
+        onDone = proc(question: string; acc: string) =
+          if previous != nil: previous()
+          createRoot proc(d: proc()) =
+            previous = d
+            createEffect proc() =
+              discard tick.val
+              inc perAnswerRuns)
+    for _ in 1 ..< Answers:
+      accumulating.refresh()
+      perAnswer.refresh()
+    accumulatingRuns = 0
+    perAnswerRuns = 0
+    tick.val = 1                          # every live effect runs once
+    check accumulatingRuns == Answers
+    check perAnswerRuns == 1
+    disposeAll()
+
+  test "a hook run by refresh from an effect is no dependency of the effect":
+    var effectRuns = 0
+    var disposeAll: proc()
+    let trigger = createSignal(0)
+    let readByHook = createSignal(0)
+    createRoot proc(d: proc()) =
+      disposeAll = d
+      let av = createAsyncStream[string, string, string](
+        proc(): string = "a", answersAtOnce(), lastChunk, keepLast,
+        onDone = proc(question: string; acc: string) =
+          discard readByHook.val)
+      createEffect proc() =
+        inc effectRuns
+        if trigger.val > 0: av.refresh()
+    check effectRuns == 1
+    trigger.val = 1                       # the effect refreshes; the hook runs in it
+    check effectRuns == 2
+    readByHook.val = 1                    # only the hook read it
+    check effectRuns == 2
+    disposeAll()
+
+  test "a hook run by an answer delivered from an effect is no dependency of the effect":
+    var effectRuns = 0
+    var held: seq[proc()]
+    var disposeAll: proc()
+    let deliver = createSignal(false)
+    let readByHook = createSignal(0)
+    createRoot proc(d: proc()) =
+      disposeAll = d
+      discard createAsyncStream[string, string, string](
+        proc(): string = "a",
+        proc(question: string): ServiceStream[string] =
+          fromCallbacks(proc(sink: Sink[string]): Uninstall =
+            held.add sink.wrap(proc() =
+              batch proc() =
+                sink.emit(question)
+                sink.finish())
+            nil),
+        lastChunk, keepLast,
+        onDone = proc(question: string; acc: string) =
+          discard readByHook.val)
+      createEffect proc() =
+        inc effectRuns
+        if deliver.val: held[0]()         # the effect delivers the answer
+    deliver.val = true
+    check effectRuns == 2
+    readByHook.val = 1                    # only the hook read it
+    check effectRuns == 2
+    disposeAll()
+
+  test "the service call made by refresh from an effect is no dependency of the effect":
+    var effectRuns = 0
+    var disposeAll: proc()
+    let trigger = createSignal(0)
+    let readByCall = createSignal(0)
+    createRoot proc(d: proc()) =
+      disposeAll = d
+      let av = createAsyncStream[string, string, string](
+        proc(): string = "a",
+        proc(question: string): ServiceStream[string] =
+          discard readByCall.val
+          answersAtOnce()(question),
+        lastChunk, keepLast)
+      createEffect proc() =
+        inc effectRuns
+        if trigger.val > 0: av.refresh()
+    trigger.val = 1
+    check effectRuns == 2
+    readByCall.val = 1                    # only the service call read it
+    check effectRuns == 2
+    disposeAll()

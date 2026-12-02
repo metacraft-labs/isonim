@@ -27,12 +27,20 @@
 ## The primitive, the ViewModel, signals and effects are the real ones. On
 ## the JS backend a future answers at the next drain rather than after its
 ## latency (see the helper's header); every statement holds on both.
+##
+## The last suite checks statement 4 inside a batch that changes the
+## question, where the replaced flight is still live until the batch ends
+## and the call for the new question has not started yet. Its streams are
+## `fromCallbacks` producers whose callbacks the test holds and calls
+## inside the batch, which is what a host that delivers a held answer
+## does: no mock beyond the recording service above, which its future case
+## uses.
 
 import std/[options, strutils, tables, unittest]
 
 import nim_everywhere
-import isonim/core/[signals, owner, computation]
-import isonim/services/async_value
+import isonim/core/[signals, owner, computation, batch]
+import isonim/services/[async_value, callbacks, readiness]
 import isonim/viewmodel
 
 import helpers/async_recording_service
@@ -282,3 +290,219 @@ suite "what an async value shows":
       check svc.armedTimers == 0
     screen.stop()
     streamScreen.stop()
+
+type HeldCall = object
+  ## One call of a held producer: its question, and the callbacks that
+  ## answer it (one chunk, then the end, in a batch) or fail it, or that
+  ## deliver one chunk alone or the end alone.
+  question: string
+  deliver: proc(answer: string)
+  breakOff: proc(message: string)
+  chunkOnly: proc(chunk: string)
+  endOnly: proc()
+
+proc heldProducer(held: ref seq[HeldCall]):
+    proc(question: string): ServiceStream[string] =
+  ## A stream service that answers only when the test calls back.
+  result = proc(question: string): ServiceStream[string] =
+    fromCallbacks(proc(sink: Sink[string]): Uninstall =
+      held[].add HeldCall(question: question,
+        deliver: sink.wrap(proc(answer: string) =
+          batch proc() =
+            sink.emit(answer)
+            sink.finish()),
+        breakOff: sink.wrap(proc(message: string) = sink.fail(message)),
+        chunkOnly: sink.wrap(proc(chunk: string) = sink.emit(chunk)),
+        endOnly: sink.wrap(proc() = sink.finish()))
+      nil)
+
+proc heldValue(q: Signal[string]; held: ref seq[HeldCall];
+               marks: ReadinessMarks = nil;
+               onSettled: proc(question: string;
+                               outcome: Outcome[string]) = nil):
+    AsyncValue[string] =
+  ## The value of the held producer: the accumulator is the last chunk.
+  createAsyncStream[string, string, string](
+    proc(): string = q.val, heldProducer(held),
+    proc(question: string): string = "",
+    proc(acc: var string; chunk: string) = acc = chunk,
+    marks = marks, element = (if marks == nil: "" else: "item"),
+    onSettled = onSettled)
+
+suite "a replaced question inside the batch that replaces it":
+  test "an answer the replaced flight delivers inside the batch writes nothing, marks nothing and settles nothing":
+    let held = new seq[HeldCall]
+    let marks = newReadinessMarks()
+    var settled: seq[string]
+    let q = createSignal("a")
+    let av = heldValue(q, held, marks,
+      proc(question: string; outcome: Outcome[string]) =
+        settled.add question)
+    check held[].len == 1
+    batch proc() =
+      marks.beginLoad()                   # the load of the new question
+      q.val = "b"
+      held[][0].deliver("answer of a")    # the flight for "a" is still live
+    # No answer was ever given for this value: "loading", showing nothing.
+    check av.status == AsyncStatus.loading
+    check av.val == ""
+    check held[].len == 2                 # "b" was asked when the batch ended
+    check settled.len == 0
+    check marks.firstAt("item") == -1
+    check marks.completeAt("item") == -1
+    held[][1].deliver("answer of b")
+    check av.ready
+    check av.val == "answer of b"
+    check settled == @["b"]
+    av.dispose()
+
+  test "a failure the replaced flight delivers inside the batch settles nothing":
+    let held = new seq[HeldCall]
+    var settled: seq[string]
+    let q = createSignal("a")
+    let av = heldValue(q, held, onSettled =
+      proc(question: string; outcome: Outcome[string]) =
+        settled.add question & ": " & $outcome.kind)
+    batch proc() =
+      q.val = "b"
+      held[][0].breakOff("a broke")
+    check settled.len == 0
+    check av.status == AsyncStatus.loading
+    check av.error == ""
+    av.dispose()
+
+  test "a future the replaced question asked, answering or failing inside the batch, writes and settles nothing":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService(latencyMs = 10)
+    svc.failures["x"] = "x broke"
+    var settled: seq[string]
+    # What each call delivered, recorded by a second subscriber to its
+    # future, and what had been delivered when each batch below ended its
+    # body: the positive control that the replaced call did deliver
+    # inside the batch, so the checks after it are not vacuous.
+    var delivered, insideBatch: seq[string]
+    let fetch = proc(question: string): PlatformFuture[string] =
+      let future = svc.fetch(question)
+      future.onComplete(
+        proc(value: string) = delivered.add(question & ": answered"),
+        proc(message: string) = delivered.add(question & ": failed"))
+      future
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val, fetch,
+      onSettled = proc(question: string; outcome: Outcome[string]) =
+        settled.add question & ": " & $outcome.kind)
+    batch proc() =
+      q.val = "b"
+      ctx.step(20)                        # "a" answers inside the batch
+      insideBatch = delivered
+    check answerFor("a", 1) in svc.answered
+    check "a: answered" in insideBatch
+    check settled.len == 0
+    check av.status == AsyncStatus.loading
+    check av.val == ""
+    ctx.step(20)
+    check av.val == answerFor("b", 1)
+    check settled == @["b: answered"]
+    q.val = "x"                           # asked now; it will fail
+    batch proc() =
+      q.val = "y"
+      ctx.step(20)                        # "x" fails inside the batch
+      insideBatch = delivered
+    check "x: failed" in insideBatch
+    check "x: failed" notin settled
+    check av.error == ""
+    ctx.step(20)
+    check settled[^1] == "y: answered"
+    batch proc() =
+      q.val = "c"
+      av.refresh()                        # asks "c" now, so "c" is current
+      q.val = "d"
+      ctx.step(20)                        # "c" answers inside the batch
+      insideBatch = delivered
+    check "c: answered" in insideBatch
+    check "c: answered" notin settled
+    # "y"'s answer is shown while "d" is asked.
+    check av.status == AsyncStatus.pending
+    ctx.step(20)
+    check av.val == answerFor("d", 1)
+    check settled[^1] == "d: answered"
+    av.dispose()
+
+  test "the end of a replaced stream delivered inside the batch writes nothing and settles nothing":
+    # The end alone: a stream with no chunk, and a stream whose chunks all
+    # came before the batch. Neither is stopped by a dropped chunk first.
+    let held = new seq[HeldCall]
+    var settled: seq[string]
+    let q = createSignal("a")
+    let av = heldValue(q, held, onSettled =
+      proc(question: string; outcome: Outcome[string]) =
+        settled.add question & ": " & $outcome.kind)
+    batch proc() =
+      q.val = "b"
+      held[][0].endOnly()                  # "a" ends with no chunk
+    check settled.len == 0
+    check av.status == AsyncStatus.loading
+    check held[].len == 2
+    held[][1].chunkOnly("chunk of b")         # before the next batch
+    check av.ready
+    check not av.done
+    batch proc() =
+      q.val = "c"
+      held[][1].endOnly()                  # "b" ends after its chunks
+    check settled.len == 0
+    check av.status == AsyncStatus.pending
+    check av.val == "chunk of b"
+    check not av.done
+    check held[].len == 3
+    held[][2].deliver("answer of c")
+    check settled == @["c: answered"]
+    av.dispose()
+
+  test "a local write for the new question survives the replaced flight's answer in the same batch":
+    let held = new seq[HeldCall]
+    let q = createSignal("a")
+    let av = heldValue(q, held)
+    batch proc() =
+      q.val = "b"
+      av.mutate("local for b")            # belongs to "b"
+      held[][0].deliver("answer of a")
+    check av.val == "local for b"
+    check av.local
+    check av.ready
+    av.dispose()
+
+  test "a question moved away and back inside one batch, with its answer delivered between, ends answered":
+    # Guards the move away and back: the dropped answer must be replaced by
+    # a new call, never by a value left loading with no call to answer it.
+    let held = new seq[HeldCall]
+    let q = createSignal("a")
+    let av = heldValue(q, held)
+    batch proc() =
+      q.val = "b"
+      held[][0].deliver("answer of a")
+      q.val = "a"
+    for call in held[][1 .. ^1]:
+      call.deliver("answer of " & call.question & ", asked again")
+    check av.ready
+    check av.val.startsWith("answer of a")
+    av.dispose()
+
+  test "the same move away and back, with the value read between, asks again":
+    # Reading the value inside the batch (as a View's status or a local
+    # write does) numbers the question in between, so "a" is asked anew.
+    let held = new seq[HeldCall]
+    let q = createSignal("a")
+    let av = heldValue(q, held)
+    batch proc() =
+      q.val = "b"
+      discard av.status
+      held[][0].deliver("answer of a")
+      q.val = "a"
+    check held[].len == 2
+    check held[][1].question == "a"
+    held[][1].deliver("answer of a, asked again")
+    check av.ready
+    check av.val == "answer of a, asked again"
+    av.dispose()
