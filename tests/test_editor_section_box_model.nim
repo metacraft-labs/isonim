@@ -39,6 +39,7 @@ import isonim/core/[computation, owner, signals]
 import isonim/testing/mock_dom
 import isonim/editor
 import isonim/editor/demo_workspace
+import isonim/editor/css_patch
 import isonim/editor/views/shell
 import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/section_box_model
@@ -70,7 +71,7 @@ const MappedSides = ["padding-top", "padding-right", "padding-bottom",
 
 proc boxVm(foundation: ref string; writable = true; mapSides = true;
     element = boxElement(); alsoMapped: seq[string] = @[];
-    orderless = false; responsive = false): EditorVM =
+    orderless = false; responsive = false; silentDeclares = false): EditorVM =
   let vector = new(string)
   vector[] = "<svg/>"
   let story = StoryRef(group: "DestinationCard", name: "Default",
@@ -81,6 +82,10 @@ proc boxVm(foundation: ref string; writable = true; mapSides = true;
   if orderless:
     adapter.ruleDeclarations = nil
     adapter.editRule = nil
+  # A writer that names its rule but does not say whether it declares the
+  # edited property.
+  if silentDeclares:
+    adapter.editRuleDeclares = nil
   if mapSides:
     for property in @MappedSides & alsoMapped:
       schema.nodes.add DesignSchemaNode(
@@ -2591,7 +2596,8 @@ suite "the preview resolver's whole answer decides which rule an edit may write"
   # example's real writer and view model.
   proc stated(deciders: seq[string]; homes: seq[string] = @[];
       decider = ""; conditions = ""; via = ""; undecided = "";
-      matched = @[".destination-card", "#wl-card"]): ElementRef =
+      matched = @[".destination-card", "#wl-card"];
+      unsure: seq[string] = @[]): ElementRef =
     result = boxElement()
     result.matchedRules = matched
     for prop in result.properties.mitems:
@@ -2603,6 +2609,7 @@ suite "the preview resolver's whole answer decides which rule an edit may write"
         prop.cascadeConditions = conditions
         prop.cascadeVia = via
         prop.cascadeUndecided = undecided
+        prop.cascadeUnsure = unsure
 
   proc sharedChoice(vm: EditorVM): SourceScopeChoice =
     for prop in vm.inspector.selectedElement.val.properties:
@@ -2720,6 +2727,203 @@ suite "the preview resolver's whole answer decides which rule an edit may write"
         check prop.cascadeDecider == ".destination-card"
         check prop.cascadeDeciders == @[".destination-card"]
     check found == 2
+
+  # isonim-pm issues 2026-11-30-rules-named-alike-in-different-stylesheets-
+  # are-one-name-to-the-cascade-resolver, 2026-11-30-a-host-or-slotted-
+  # important-rule-decides-without-the-resolver-answering and 2026-11-30-all-
+  # revert-layer-is-named-as-the-deciding-declaration. The resolver tells
+  # rules apart by where they are, not by name: a decider whose name another
+  # rule carries, or a shadow tree's rule, is named with its place (`name @in
+  # place`), never the writer's rule name; a name some of whose rules an
+  # edit would decide in and some not is `cascadeUnsure`.
+  test "a decider named like the writer's rule in another style sheet is not the writer's rule":
+    # A later sheet's `.destination-card { padding-block: 3px }` decides, and
+    # both rules of the name declare padding: the writer's `.destination-card`
+    # is not among the homes, and the reason names the deciding rule by its
+    # place, never as deciding "ahead of" a rule of its own name (review F4).
+    refusedWith(stated(@[".destination-card @in rule 1 of style sheet 2"],
+      decider = ".destination-card @in rule 1 of style sheet 2",
+      via = "padding-block-start",
+      matched = @[".destination-card", ".destination-card"]),
+      "A rule named `.destination-card` (rule 1 of style sheet 2) decides " &
+        "padding for this element through its `padding-block-start` " &
+        "declaration, but an edit of padding in no rule named " &
+        "`.destination-card` would decide it")
+
+  test "a writer's rule name some rules of which are homes and some not is refused as undecidable":
+    refusedWith(stated(@[".destination-card @in rule 1 of style sheet 2"],
+      decider = ".destination-card @in rule 1 of style sheet 2",
+      matched = @[".destination-card", ".destination-card"],
+      unsure = @[".destination-card"]),
+      "The preview cannot tell whether changing padding in " &
+        "`.destination-card` would change what this element renders: " &
+        "`.destination-card` names more than one rule that may style it")
+
+  test "a writer's rule name every rule of which is a home is admitted":
+    admitted(stated(@[".destination-card @in rule 1 of style sheet 2"],
+      decider = ".destination-card @in rule 1 of style sheet 2",
+      homes = @[".destination-card"],
+      matched = @[".destination-card", ".destination-card"]))
+
+  test "a name the capture matches twice is not judged without a stated answer":
+    var element = stated(@["#wl-card"], decider = "#wl-card",
+      matched = @[".destination-card", ".destination-card", "#wl-card"])
+    for prop in element.properties.mitems:
+      if prop.name == "padding": prop.cascadeStated = false
+    admitted(element)
+
+  test "a shadow tree's rule is named with its tree":
+    refusedWith(stated(@[":host @in its own shadow tree"],
+      decider = ":host @in its own shadow tree"),
+      "`:host` (its own shadow tree) decides padding for this element ahead " &
+        "of `.destination-card`")
+
+  test "the capture's unsure field is read into the property":
+    let line = "@cascade\tpadding\t\t\t\t.destination-card @in rule 1 of " &
+      "style sheet 2\t\t\t.destination-card\x1f@container (min-width: 1px) .x"
+    let element = previewDomElementRef(StoryRenderMetadata(), "article", "card",
+      "destination-card", "", "", "", "", 1, "", "", "", "", "18px", "", "", "",
+      "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+      computedStyles = "padding-top=18px", sideRules = line)
+    var found = 0
+    for prop in element.properties:
+      if prop.name == "padding":
+        inc found
+        check prop.cascadeStated
+        check prop.cascadeUnsure == @[".destination-card",
+          "@container (min-width: 1px) .x"]
+        check prop.cascadeDeciders == @[".destination-card @in rule 1 of style sheet 2"]
+        check cascadeDeciderRule(prop.cascadeDeciders[0]) == ".destination-card"
+    check found == 1
+
+suite "the writer says whether its rule declares the property (review F6)":
+  # isonim-pm issue 2026-11-30-rules-named-alike-in-different-stylesheets-
+  # are-one-name-to-the-cascade-resolver; resolver2 round-2 review F6. Two
+  # rules carry the writer's name: one the writer writes, and one elsewhere.
+  # The preview answers twice -- with the writer's rule taken to be the one
+  # of its name that declares the property (`cascadeHomes`), and over every
+  # rule of the name (`cascadeHomesAny`, ...). Which holds is the writer's
+  # statement (`editRuleDeclares`): the first where its rule declares the
+  # property, the second where it does not, and both, conservatively, where
+  # it does not say. No mocks: the example's writer and view model.
+  proc twinElement(): ElementRef =
+    # The preview's answer for a later twin that sets padding and decides:
+    # taken as the writer's, its rule is a home; over every rule of the
+    # name, an edit of one decides and of the other does not.
+    result = boxElement()
+    result.matchedRules = @[".destination-card", ".destination-card"]
+    for prop in result.properties.mitems:
+      if prop.name == "padding":
+        prop.cascadeStated = true
+        prop.cascadeDecider = ".destination-card"
+        prop.cascadeDeciders = @[".destination-card"]
+        prop.cascadeHomes = @[".destination-card"]
+        prop.cascadeAnyStated = true
+        prop.cascadeDecidersAny = @[".destination-card @in rule 1 of style sheet 2"]
+        prop.cascadeUnsureAny = @[".destination-card"]
+
+  proc classChoice(vm: EditorVM): SourceScopeChoice =
+    for prop in vm.inspector.selectedElement.val.properties:
+      if prop.name == "padding":
+        for choice in vm.sourceScopeChoices(prop):
+          if choice.kind == sskSharedClass: return choice
+
+  test "the statement reads the rule's declarations by name":
+    check ruleDeclaresStatement(["padding"], "padding-top") == wrdDeclares
+    check ruleDeclaresStatement(["padding-top"], "padding") == wrdDeclares
+    check ruleDeclaresStatement(["all"], "padding-top") == wrdDeclares
+    check ruleDeclaresStatement(["color"], "padding-top") == wrdDeclaresNot
+    check ruleDeclaresStatement(["padding-bottom"], "padding-top") == wrdDeclaresNot
+    check ruleDeclaresStatement(["padding-block"], "padding-top") == wrdUnknown
+    check ruleDeclaresStatement(["padding-inline-start"], "padding") == wrdDeclares
+    check ruleDeclaresStatement(["inline-size"], "width") == wrdUnknown
+
+  test "the example writer reads only its rule's own top-level declarations (review F8)":
+    # resolver2 round-3 review F8 (its cases C1, C9, C2, C3): a `;` or `:`
+    # inside a comment or a string is text, and a nested block's
+    # declarations are not the rule's own; a rule with a nested block does
+    # not say whether it declares the property.
+    let entry = WorkspaceEditableSchemaEntry(key: "classes.destination-card.padding-top",
+      kind: wskSourceMap, file: DemoFoundationSource,
+      path: "classes.destination-card.padding-top", property: "padding-top")
+    let plan = SourceEditPlan(file: DemoFoundationSource, property: "padding-top",
+      schemaKey: entry.key, sourceScope: sskSharedClass, scope: pesShared)
+    for (body, names, nested, statement) in [
+        ("color: rgb(9, 9, 9); /* x; padding-top: 1px */", @["color"], false, wrdDeclaresNot),
+        ("color: rgb(9, 9, 9); --note: \"; padding-top: 1px\";", @["color", "--note"], false, wrdDeclaresNot),
+        ("color: rgb(9, 9, 9) /* padding-top: 1px */;", @["color"], false, wrdDeclaresNot),
+        ("color: rgb(9, 9, 9); & .x { color: red; padding-top: 2px; }", @["color"], true, wrdUnknown),
+        ("color: rgb(9, 9, 9); @media (min-width: 1px) { color: red; padding-top: 2px; }", @["color"], true, wrdUnknown),
+        ("color: rgb(9, 9, 9); &:hover { padding-top: 2px; } margin: 0", @["color", "margin"], true, wrdUnknown),
+        ("/* lead */ padding-top: 1px; color: red", @["padding-top", "color"], false, wrdDeclares)]:
+      let content = DemoFoundationInitialSource.replace(
+        ".destination-card { padding: 18px; }", ".destination-card { " & body & " }")
+      let read = demoRuleDeclarations(content, entry)
+      check read.ok
+      var got: seq[string] = @[]
+      for declaration in read.declarations: got.add declaration.property
+      check got == names
+      check read.nested == nested
+      let foundation = new(string)
+      foundation[] = content
+      let vector = new(string)
+      vector[] = "<svg/>"
+      let adapter = demoVectorEditAdapter(vector, foundation)
+      check adapter.editRuleDeclares(plan, entry) == statement
+
+  test "a writer's rule that declares the property: the twin elsewhere is not the writer's":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = boxVm(foundation, element = twinElement())
+      check vm.classChoice().editable
+      check commitInspectorValue(vm, "padding", "20px", sskSharedClass).ok
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      dispose()
+
+  test "a writer's rule that declares none of it: the twin that does decides, and the edit is refused":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource.replace(
+        ".destination-card { padding: 18px; }", ".destination-card { color: rgb(9, 9, 9); }")
+      let vm = boxVm(foundation, element = twinElement())
+      let shared = vm.classChoice()
+      check not shared.editable
+      check "cannot tell" in shared.reason
+      check "`.destination-card` (rule 1 of style sheet 2)" in shared.reason
+      check vm.editSharedDesignProperty("padding", "20px", sskSharedClass).status == pesRejected
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      dispose()
+
+  test "a writer that does not say: the edit is refused as undecidable":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = boxVm(foundation, element = twinElement(), silentDeclares = true)
+      let shared = vm.classChoice()
+      check not shared.editable
+      check "cannot tell" in shared.reason
+      check vm.editSharedDesignProperty("padding", "20px", sskSharedClass).status == pesRejected
+      dispose()
+
+  test "the capture's answers over every rule of a name are read into the property":
+    let line = "@cascade\tpadding\t.destination-card\t\t.destination-card\t" &
+      ".destination-card\t\t\t\t\t.destination-card\t" &
+      ".destination-card @in rule 1 of style sheet 2"
+    let element = previewDomElementRef(StoryRenderMetadata(), "article", "card",
+      "destination-card", "", "", "", "", 1, "", "", "", "", "18px", "", "", "",
+      "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "",
+      computedStyles = "padding-top=18px", sideRules = line)
+    var found = 0
+    for prop in element.properties:
+      if prop.name == "padding":
+        inc found
+        check prop.cascadeAnyStated
+        check prop.cascadeHomes == @[".destination-card"]
+        check prop.cascadeHomesAny.len == 0
+        check prop.cascadeUnsureAny == @[".destination-card"]
+        check prop.cascadeDecidersAny == @[".destination-card @in rule 1 of style sheet 2"]
+    check found == 1
 
 suite "a canvas gesture is refused at the act where a row's commit would be":
   # isonim-pm issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-

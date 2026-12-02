@@ -4112,43 +4112,55 @@ proc editablePreviewDocument*(documentHtml: string;
   // layer, specificity and order), the declaration blocks it cannot judge
   // (`unjudged`: a rule under a condition this cannot evaluate, nested in a
   // style rule, whose selector cannot be matched or ranked here, or with no
-  // selector), and whether the element sits in or hosts a shadow tree
-  // (`foreign`) or a sheet could not be read (`unread`). `resolveFrom` answers
+  // selector; `unjudgedRules` those of them that are style rules which may
+  // style the element), and whether the element sits in or hosts a shadow
+  // tree (`foreign`) or a sheet could not be read (`unread`); `sheets` lists
+  // the page's own style sheets in the order walked. `resolveFrom` answers
   // one property from it, so the capture can ask every property it reports
   // with one walk (`__isonimCascadeAnswers`).
+  // Cascade layer names and positions, as one tree's style sheets declare
+  // them (each shadow tree has its own: `shadowCascade`).
+  function layerRegistry() {
+    var ordinals = {}, counts = {}, anonymous = 0;
+    return {
+      // Registers a (possibly dotted) layer name, first appearance first,
+      // and returns its full name.
+      name: function (parent, name) {
+        var full = parent;
+        var parts = name === '' ? ['\u0000anonymous' + (anonymous++)] : name.split('.');
+        for (var i = 0; i < parts.length; i++) {
+          var next = full ? full + '.' + parts[i].trim() : parts[i].trim();
+          if (!(next in ordinals)) {
+            ordinals[next] = counts[full] || 0;
+            counts[full] = ordinals[next] + 1;
+          }
+          full = next;
+        }
+        return full;
+      },
+      position: function (full) {
+        var position = [];
+        if (full) {
+          var parts = full.split('.'), name = '';
+          for (var i = 0; i < parts.length; i++) {
+            name = name ? name + '.' + parts[i] : parts[i];
+            position.push(ordinals[name]);
+          }
+        }
+        position.push(Infinity);
+        return position;
+      }
+    };
+  }
   function cascadeCandidates(el) {
-    var walk = { candidates: [], unjudged: [], foreign: false, unread: false };
+    var walk = { candidates: [], unjudged: [], unjudgedRules: [], foreign: false,
+      unread: false, sheets: [] };
     if (el.getRootNode() !== document || el.shadowRoot || el.assignedSlot) {
       walk.foreign = true;
     }
-    var ordinals = {}, counts = {}, anonymous = 0, order = 0;
-    function layerName(parent, name) {
-      // Registers a (possibly dotted) layer name, first appearance first, and
-      // returns its full name.
-      var full = parent;
-      var parts = name === '' ? ['\u0000anonymous' + (anonymous++)] : name.split('.');
-      for (var i = 0; i < parts.length; i++) {
-        var next = full ? full + '.' + parts[i].trim() : parts[i].trim();
-        if (!(next in ordinals)) {
-          ordinals[next] = counts[full] || 0;
-          counts[full] = ordinals[next] + 1;
-        }
-        full = next;
-      }
-      return full;
-    }
-    function layerPosition(full) {
-      var position = [];
-      if (full) {
-        var parts = full.split('.'), name = '';
-        for (var i = 0; i < parts.length; i++) {
-          name = name ? name + '.' + parts[i] : parts[i];
-          position.push(ordinals[name]);
-        }
-      }
-      position.push(Infinity);
-      return position;
-    }
+    var layers = layerRegistry(), order = 0;
+    function layerName(parent, name) { return layers.name(parent, name); }
+    function layerPosition(full) { return layers.position(full); }
     function holds(test) {
       try { return test(); } catch (e) { return null; }
     }
@@ -4170,6 +4182,11 @@ proc editablePreviewDocument*(documentHtml: string;
           }
           if (!judged) {
             walk.unjudged.push(rule.style);
+            // Kept by name where it may style the element (`decideFrom`'s
+            // `unsure`): its selector matches it, or that cannot be told.
+            if (rule.selectorText && holds(function () { return el.matches(rule.selectorText); }) !== false) {
+              walk.unjudgedRules.push(rule);
+            }
           } else if (matching.length) {
             var specificity = null;
             for (var m = 0; m < matching.length; m++) {
@@ -4179,9 +4196,10 @@ proc editablePreviewDocument*(documentHtml: string;
             }
             if (!specificity) {
               walk.unjudged.push(rule.style);
+              walk.unjudgedRules.push(rule);
             } else {
               walk.candidates.push({ rule: rule, layer: layerPosition(layer),
-                specificity: specificity, order: order++ });
+                specificity: specificity, order: order++, context: 0 });
             }
           }
           // Rules nested in this one: their selectors are relative to it.
@@ -4242,6 +4260,7 @@ proc editablePreviewDocument*(documentHtml: string;
     for (var s = 0; s < sheets.length; s++) {
       var sheet = sheets[s];
       if (sheet.disabled || isEditorSheet(sheet)) continue;
+      walk.sheets.push(sheet);
       var applies = holds(function () {
         return !sheet.media || !sheet.media.mediaText || matchMedia(sheet.media.mediaText).matches;
       });
@@ -4291,7 +4310,7 @@ proc editablePreviewDocument*(documentHtml: string;
       try {
         walk.flow = elementFlow(el);
         var answer = decideFrom(walk, el, property);
-        if (answer && (answer.undecided || answer.reached ||
+        if (answer && (answer.undecided || answer.reached || answer.reverted ||
             answer.deciders.some(function (name) { return name.indexOf('@animation') === 0; }))) {
           result.sound = false;
         }
@@ -4526,10 +4545,16 @@ proc editablePreviewDocument*(documentHtml: string;
   }
   var ALL_SKIPS = { 'direction': 1, 'unicode-bidi': 1 };
   // What a declaration block sets, by physical longhand: `sides[longhand]`
-  // lists `{ index, important, name, logical }` for each declaration that
-  // sets it through its own name or a flow-relative one; `all` is the `all`
+  // lists `{ index, important, name, logical, value }` for each declaration
+  // that sets it through its own name or a flow-relative one (`value` its
+  // text, lowercased, to tell a CSS-wide keyword); `all` is the `all`
   // declaration; `unmapped` the flow-relative declarations ``flow`` does
   // not map.
+  function declaredKeyword(style, name) {
+    var text = '';
+    try { text = String(style.getPropertyValue(name) || ''); } catch (e) {}
+    return text.trim().toLowerCase();
+  }
   function blockEntries(style, flow) {
     var entries = { sides: {}, all: null, unmapped: [] };
     if (!style) return entries;
@@ -4538,13 +4563,14 @@ proc editablePreviewDocument*(documentHtml: string;
       var important = style.getPropertyPriority(name) === 'important';
       if (name === 'all') {
         entries.all = { index: i, important: important, name: 'all', logical: false,
-          viaAll: true };
+          viaAll: true, value: declaredKeyword(style, 'all') };
         continue;
       }
       var physical = physicalName(name, flow);
       if (physical === null) { entries.unmapped.push(name); continue; }
       (entries.sides[physical] = entries.sides[physical] || []).push({ index: i,
-        important: important, name: name, logical: physical !== name, viaAll: false });
+        important: important, name: name, logical: physical !== name, viaAll: false,
+        value: declaredKeyword(style, name) });
     }
     return entries;
   }
@@ -4844,23 +4870,309 @@ proc editablePreviewDocument*(documentHtml: string;
     return result;
   }
 
+  // ---------------------------------------------------------------------
+  // Shadow trees. A shadow host is styled also by its shadow tree's `:host`
+  // rules, and an element assigned to a slot by the `::slotted()` rules of
+  // that slot's tree (CSS Scoping 1 §3). Each tree is a cascade context of
+  // its own, with its own layers: for normal declarations the outer context
+  // wins -- the document's, the element's inline style included -- and for
+  // `!important` ones the inner (CSS Cascade 5 §6.1, context; measured in
+  // Chromium). The trees an element is slotted into come after the document
+  // in tree order, outermost first, and a host's own shadow tree after them.
+  //
+  // A rule of such a tree is ranked only where whether it styles the
+  // element can be told: a selector `:host`, `:host(S)` or
+  // `:host-context(S)` in the host's own tree, `P::slotted(S)` in a slot's,
+  // where neither S nor P depends on a state of the page. A rule that may
+  // style it otherwise (another selector naming `:host` or `::slotted`, a
+  // rule nested in one, a condition this cannot evaluate) is `uncertain`,
+  // and a sheet that cannot be read leaves the whole answer `unread`. A
+  // closed shadow tree is not visible to the page, and is not seen here.
+  // ---------------------------------------------------------------------
+  function closingParen(text, at) {
+    // ``text[at]`` is `(`: the index of its matching `)`, or -1.
+    var depth = 0;
+    for (var i = at; i < text.length; i++) {
+      var ch = text[i];
+      if (ch === '\\') { i++; continue; }
+      if (ch === '"' || ch === "'") {
+        for (i++; i < text.length && text[i] !== ch; i++) if (text[i] === '\\') i++;
+        continue;
+      }
+      if (ch === '(') depth++;
+      else if (ch === ')' && --depth === 0) return i;
+    }
+    return -1;
+  }
+  // The text of one selector before its subject compound (up to and with
+  // its last top-level combinator), and the subject compound.
+  function subjectOf(part) {
+    var depth = 0, cut = -1;
+    for (var i = 0; i < part.length; i++) {
+      var ch = part[i];
+      if (ch === '\\') { i++; continue; }
+      if (ch === '"' || ch === "'") {
+        for (i++; i < part.length && part[i] !== ch; i++) if (part[i] === '\\') i++;
+        continue;
+      }
+      if (ch === '(' || ch === '[') depth++;
+      else if (ch === ')' || ch === ']') depth--;
+      else if (depth === 0 && (/\s/.test(ch) || ch === '>' || ch === '+' || ch === '~')) cut = i;
+    }
+    return [part.slice(0, cut + 1), part.slice(cut + 1)];
+  }
+  function mentionsShadow(text) {
+    return /:host|::slotted/i.test(String(text || ''));
+  }
+  function addSpecificity(x, y) { return [x[0] + y[0], x[1] + y[1], x[2] + y[2]]; }
+  // How one selector of a shadow tree's rule reaches ``el`` (``context``
+  // says through which tree): null when it styles another element (or a
+  // pseudo-element), 'uncertain' when whether it styles ``el`` cannot be
+  // told, false when it can and does not match, else its specificity.
+  function shadowReach(part, context, el) {
+    part = part.trim();
+    function evaluate(test) { try { return !!test(); } catch (e) { return null; } }
+    if (context.kind === 'host') {
+      if (!/:host/i.test(part)) return null;
+      var split = subjectOf(part);
+      // `:host .x`, `:host > slot`: the subject is in the shadow tree, and
+      // the featureless host is never one with a compound before it.
+      if (split[0].trim()) return null;
+      var compound = split[1];
+      if (/^:host$/i.test(compound)) return [0, 1, 0];
+      var head = /^:host(-context)?\(/i.exec(compound);
+      if (!head) return /^:host::/i.test(compound) ? null : 'uncertain';
+      var close = closingParen(compound, head[0].length - 1);
+      if (close < 0) return 'uncertain';
+      var tail = compound.slice(close + 1);
+      if (tail) return /^::/.test(tail) ? null : 'uncertain';
+      var argument = compound.slice(head[0].length, close);
+      if (selectorStates(argument).length || mentionsShadow(argument)) return 'uncertain';
+      var argumentSpecificity = listSpecificity(argument);
+      if (!argumentSpecificity) return 'uncertain';
+      var matches = head[1] ? evaluate(function () { return el.closest(argument); })
+        : evaluate(function () { return el.matches(argument); });
+      if (matches === null) return 'uncertain';
+      return matches ? addSpecificity([0, 1, 0], argumentSpecificity) : false;
+    }
+    var lower = part.toLowerCase();
+    var at = lower.lastIndexOf('::slotted(');
+    if (at < 0) return lower.indexOf('::slotted') >= 0 ? 'uncertain' : null;
+    var end = closingParen(part, at + 9);
+    if (end < 0) return 'uncertain';
+    var rest = part.slice(end + 1);
+    // `::slotted(p)::before` styles a pseudo-element of the element.
+    if (rest) return /^::/.test(rest) ? null : 'uncertain';
+    var inner = part.slice(at + 10, end);
+    var before = part.slice(0, at);
+    if (selectorStates(inner).length || selectorStates(before).length ||
+        mentionsShadow(inner) || mentionsShadow(before)) return 'uncertain';
+    var innerSpecificity = listSpecificity(inner);
+    if (!innerSpecificity) return 'uncertain';
+    var slotSelector = !before.trim() ? '' : /[\s>+~]$/.test(before) ? before + '*' : before;
+    var slotSpecificity = slotSelector ? selectorSpecificity(before) : [0, 0, 0];
+    if (!slotSpecificity) return 'uncertain';
+    var assigned = evaluate(function () { return el.matches(inner); });
+    if (assigned && slotSelector) assigned = evaluate(function () { return context.slot.matches(slotSelector); });
+    if (assigned === null) return 'uncertain';
+    return assigned ? addSpecificity(addSpecificity(slotSpecificity, [0, 0, 1]), innerSpecificity) : false;
+  }
+  // The shadow trees whose rules can style ``el``, outermost first, each
+  // with the rules that do (`candidates`, ranked as `cascadeCandidates`
+  // ranks the document's, in the tree's own layers) and those that may
+  // (`uncertain`); `unread` says why a tree's sheets cannot all be read.
+  function shadowCascade(el) {
+    var result = { contexts: [], unread: '' };
+    var found = [];
+    try {
+      for (var slot = el.assignedSlot; slot; slot = slot.assignedSlot) {
+        found.push({ kind: 'slotted', root: slot.getRootNode(), slot: slot,
+          label: found.length ? 'the shadow tree of a slot its slot is assigned to'
+            : 'the shadow tree of the slot it is assigned to' });
+      }
+      if (el.shadowRoot) found.push({ kind: 'host', root: el.shadowRoot, slot: null,
+        label: 'its own shadow tree' });
+    } catch (e) {
+      result.unread = 'its shadow trees cannot be read';
+      return result;
+    }
+    for (var k = 0; k < found.length; k++) {
+      var context = found[k];
+      context.index = k + 1;
+      context.candidates = [];
+      context.uncertain = [];
+      shadowContextRules(context, el, result);
+      result.contexts.push(context);
+    }
+    return result;
+  }
+  function shadowContextRules(context, el, result) {
+    var layers = layerRegistry(), order = 0;
+    function holds(test) { try { return test(); } catch (e) { return null; } }
+    function uncertain(rule, layer) {
+      context.uncertain.push({ rule: rule, style: rule.style, layer: layers.position(layer),
+        order: order++ });
+    }
+    function visit(rules, layer, unknown, inShadowRule) {
+      for (var i = 0; i < rules.length; i++) {
+        var rule = rules[i];
+        var kind = rule.constructor && rule.constructor.name;
+        if (rule.type === CSSRule.STYLE_RULE) {
+          var nested = rule.parentRule && rule.parentRule.type === CSSRule.STYLE_RULE;
+          var parts = rule.selectorText ? splitSelectorList(rule.selectorText) : [];
+          var best = null, unsure = !rule.selectorText, reaches = false;
+          for (var p = 0; p < parts.length; p++) {
+            var reach = shadowReach(parts[p], context, el);
+            if (reach === null || reach === false) continue;
+            reaches = true;
+            if (reach === 'uncertain') { unsure = true; continue; }
+            if (!best || laterSpecificity(reach, best)) best = reach;
+          }
+          var mentions = mentionsShadow(rule.selectorText);
+          if (nested ? (inShadowRule || mentions) : (unknown ? reaches : unsure)) {
+            uncertain(rule, layer);
+          } else if (!nested && best) {
+            context.candidates.push({ rule: rule, layer: layers.position(layer),
+              specificity: best, order: order++, context: context });
+          }
+          if (rule.cssRules && rule.cssRules.length) {
+            visit(rule.cssRules, layer, true, inShadowRule || mentions);
+          }
+          continue;
+        }
+        if (rule.type === CSSRule.MEDIA_RULE) {
+          var media = holds(function () { return matchMedia(rule.conditionText || rule.media.mediaText).matches; });
+          if (media === false) continue;
+          visit(rule.cssRules, layer, unknown || media === null, inShadowRule);
+          continue;
+        }
+        if (rule.type === CSSRule.SUPPORTS_RULE) {
+          var supported = holds(function () { return CSS.supports(rule.conditionText); });
+          if (supported === false) continue;
+          visit(rule.cssRules, layer, unknown || supported === null, inShadowRule);
+          continue;
+        }
+        if (kind === 'CSSLayerStatementRule') {
+          var names = rule.nameList || [];
+          for (var n = 0; n < names.length; n++) layers.name(layer, names[n]);
+          continue;
+        }
+        if (kind === 'CSSLayerBlockRule') {
+          visit(rule.cssRules, layers.name(layer, rule.name || ''), unknown, inShadowRule);
+          continue;
+        }
+        if (rule.type === CSSRule.IMPORT_RULE) {
+          var imported = null;
+          try { imported = rule.styleSheet && rule.styleSheet.cssRules; } catch (e) {}
+          if (!imported) { result.unread = 'a style sheet in ' + context.label + ' cannot be read'; continue; }
+          var importMedia = holds(function () {
+            return !rule.media.mediaText || matchMedia(rule.media.mediaText).matches;
+          });
+          if (importMedia === false) continue;
+          var importLayer = rule.layerName === null || rule.layerName === undefined
+            ? layer : layers.name(layer, rule.layerName);
+          visit(imported, importLayer, unknown || importMedia === null || !!rule.supportsText, inShadowRule);
+          continue;
+        }
+        if (kind === 'CSSStartingStyleRule' || NOT_ELEMENT_STYLE[kind]) continue;
+        if (rule.cssRules) { visit(rule.cssRules, layer, true, inShadowRule); continue; }
+        // Declarations after a nested rule (`CSSNestedDeclarations`) belong to
+        // the rule they are nested in.
+        if (rule.style && inShadowRule) uncertain(rule, layer);
+      }
+    }
+    var sheets = [];
+    try {
+      sheets = [].slice.call(context.root.styleSheets || []).concat(context.root.adoptedStyleSheets || []);
+    } catch (e) {
+      result.unread = 'the style sheets of ' + context.label + ' cannot be read';
+      return;
+    }
+    for (var s = 0; s < sheets.length; s++) {
+      var sheet = sheets[s];
+      if (sheet.disabled) continue;
+      var applies = holds(function () {
+        return !sheet.media || !sheet.media.mediaText || matchMedia(sheet.media.mediaText).matches;
+      });
+      if (applies === false) continue;
+      var rules = null;
+      try { rules = sheet.cssRules; } catch (e) {
+        result.unread = 'a style sheet in ' + context.label + ' cannot be read';
+        continue;
+      }
+      visit(rules, '', applies === null, false);
+    }
+  }
+  // Where a rule of the document's style sheets is: its top-level rule's
+  // place in its sheet, and the sheet's among the page's sheets (or the rule
+  // that imports it, and into which layer), as a message says it.
+  function sheetPlace(sheet, sheets) {
+    var owner = null;
+    try { owner = sheet.ownerRule; } catch (e) {}
+    if (owner && owner.parentStyleSheet) {
+      var layer = owner.layerName;
+      return 'the style sheet imported' +
+        (layer === null || layer === undefined ? '' :
+          layer ? ' into layer `' + layer + '`' : ' into an anonymous layer') +
+        ' by ' + rulePlace(owner, sheets);
+    }
+    var adopted = (document.adoptedStyleSheets || []).indexOf(sheet);
+    if (adopted >= 0) return 'adopted style sheet ' + (adopted + 1);
+    var at = sheets.indexOf(sheet);
+    return at >= 0 ? 'style sheet ' + (at + 1) : 'a style sheet';
+  }
+  function rulePlace(rule, sheets) {
+    var top = rule;
+    while (top.parentRule) top = top.parentRule;
+    var sheet = rule.parentStyleSheet;
+    var index = -1;
+    try { index = [].indexOf.call(sheet.cssRules, top); } catch (e) {}
+    return (index >= 0 ? 'rule ' + (index + 1) + ' of ' : '') + sheetPlace(sheet, sheets);
+  }
+  // A rule as the resolver's answer names it: by `ruleIdentity`, which is
+  // the name a writer gives the rule it writes. Two rules can carry one
+  // name (the same selector in another style sheet, a rule of a sheet
+  // imported into a layer); a deciding rule whose name another rule that
+  // may style the element and declares the property also carries is named
+  // also by where it is (`name @in place`), and a shadow tree's rule always
+  // by its tree, so no answer names one rule for another (`decideFrom`).
+  var PLACE_MARK = ' @in ';
+
   // Which declaration decides ``property`` for ``el`` at rest, from one walk
   // (`cascadeCandidates`), longhand by longhand:
   //
   // - `deciders`: the declarations that decide one of its longhands now --
-  //   rules named by `ruleIdentity`, `style` for the inline style,
-  //   `@animation <name>` for an animation (above) -- and `decider`, the one
-  //   that decides every longhand, "" when they differ;
-  // - `homes`: the matching rules where an edit of the property, made as the
-  //   project's writer makes it (its own declaration changed in place,
-  //   keeping its priority, or a missing one added after the rule's last
-  //   declaration as a normal one), would decide one of its longhands, so
-  //   that the edit changes what the element renders. The deciding rule is
-  //   one unless a later declaration in it still wins (`padding-top: 1px;
-  //   padding-block: 3px`, the edit made to `padding-top`);
+  //   rules named by `ruleIdentity` (with their place where another rule
+  //   that carries the name declares the property too, and a shadow tree's
+  //   rule with its tree, `name @in place`), `style` for the inline style, `@animation <name>` for an
+  //   animation (above) -- and `decider`, the one that decides every
+  //   longhand, "" when they differ;
+  // - `homes`: the names of the matching rules where an edit of the
+  //   property, made as the project's writer makes it (its own declaration
+  //   changed in place, keeping its priority, or a missing one added after
+  //   the rule's last declaration as a normal one), would decide one of its
+  //   longhands, so that the edit changes what the element renders -- every
+  //   rule carrying the name that declares the property (every one carrying
+  //   it, where none does). The deciding rule is one unless a later
+  //   declaration in it still wins (`padding-top: 1px; padding-block: 3px`,
+  //   the edit made to `padding-top`);
+  // - `unsure`: the names carried by rules that declare the property (by
+  //   rules none of which does) of which an edit of one would decide a
+  //   longhand and of another would not, or, none declaring it, by a rule
+  //   this cannot judge (`cascadeCandidates`' `unjudged`): which of them a
+  //   writer's rule of that name is cannot be told here;
+  // - `homesAny`, `unsureAny`, `decidersAny`: `homes`, `unsure` and
+  //   `deciders` over every rule carrying a name, whether it declares the
+  //   property or not, a rule named with its place wherever another rule
+  //   carries its name. The answer for a writer that says its rule does not
+  //   declare the property, or does not say: the rule of its name that does
+  //   is then not taken for the writer's (review F6);
   // - `via`: the flow-relative declaration or `all` the decider decides it
   //   through, "" when through the property, a shorthand or a longhand of it;
   // - `conditions`: each deciding rule's at-rule conditions (`ruleConditions`);
+  // - `reverted`: a `revert-layer` declaration was rolled back to the
+  //   declaration of an earlier layer that decides it (CSS Cascade 5
+  //   §7.3.3), which is the one named;
   // - `undecided`: why the resolver cannot tell which declaration decides it
   //   ("" when it can): then neither `deciders` nor `homes` is stated.
   //
@@ -4876,6 +5188,7 @@ proc editablePreviewDocument*(documentHtml: string;
       return found;
     }
     var animations = walk.animations || (walk.animations = animationDecisions(el, flow));
+    var shadow = walk.shadow || (walk.shadow = shadowCascade(el));
     var longhands = longhandsOf(property);
     for (var u = 0; u < walk.unjudged.length; u++) {
       var unjudged = walk.unjudged[u];
@@ -4886,7 +5199,13 @@ proc editablePreviewDocument*(documentHtml: string;
       }
     }
     var inline = entriesOf(el.style);
-    var answer = { decider: '', deciders: [], homes: [], via: '', conditions: [], undecided: '' };
+    var answer = { decider: '', deciders: [], homes: [], unsure: [], via: '', conditions: [],
+      undecided: '', reached: false, reverted: false, homesAny: [], unsureAny: [],
+      decidersAny: [] };
+    if (shadow.unread) {
+      answer.undecided = shadow.unread;
+      return answer;
+    }
     var vias = [];
     var winners = [];
     var declared = false;
@@ -4894,23 +5213,126 @@ proc editablePreviewDocument*(documentHtml: string;
       return { important: entry.important, layer: candidate.layer,
         specificity: candidate.specificity, order: candidate.order };
     }
-    for (var i = 0; i < longhands.length && !answer.undecided; i++) {
-      var longhand = longhands[i];
+    // The candidate among ``candidates`` (those ``keep`` keeps) whose
+    // declaration wins for ``longhand`` -- with ``edit`` standing for its
+    // candidate's own -- as `{ who, entry }`, or null.
+    function bestOf(candidates, longhand, edit, keep) {
       var best = null, bestEntry = null;
-      for (var c = 0; c < walk.candidates.length; c++) {
-        var candidate = walk.candidates[c];
-        var entries = entriesOf(candidate.rule.style);
-        var unmapped = unmappedSets(entries, longhand);
-        if (unmapped) {
-          answer.undecided = '`' + unmapped + '` in `' + ruleIdentity(candidate.rule) +
-            '` may set it, and the editor does not map flow-relative properties for its writing mode';
-          break;
-        }
-        var entry = blockWinner(sideEntries(entries, longhand));
+      for (var c = 0; c < candidates.length; c++) {
+        var candidate = candidates[c];
+        if (keep && !keep(candidate)) continue;
+        var entry = edit && edit.candidate === candidate ? edit.entry :
+          blockWinner(sideEntries(entriesOf(candidate.rule.style), longhand));
         if (!entry) continue;
         if (!best || cascadeWins(rank(candidate, entry), rank(best, bestEntry))) {
           best = candidate;
           bestEntry = entry;
+        }
+      }
+      return best ? { who: best, entry: bestEntry, context: best.context || null } : null;
+    }
+    // The declaration that decides ``longhand`` at rest, with ``edit``
+    // (`{ candidate, entry }`) in place of a document rule's own: `{ who,
+    // entry, context, reverted }` (`who` a candidate, `style`, an animation
+    // name, or null when nothing declares it), or `{ undecided }`.
+    function winnerFor(longhand, edit) {
+      var doc = bestOf(walk.candidates, longhand, edit, null);
+      var reverted = false;
+      // `revert-layer` rolls the cascade back to the declarations of the
+      // layers before the one it is in (CSS Cascade 5 §7.3.3); with none
+      // there it acts as `revert`, and so names itself as `revert` does.
+      while (doc && doc.entry.value === 'revert-layer') {
+        if (doc.entry.important) {
+          return { undecided: '`' + doc.entry.name + ': revert-layer !important` in `' +
+            ruleIdentity(doc.who.rule) + '` rolls it back to an earlier layer\'s `!important` ' +
+            'declarations, which the editor does not resolve' };
+        }
+        var from = doc;
+        var earlier = bestOf(walk.candidates, longhand, edit, function (candidate) {
+          return compareLayers(candidate.layer, from.who.layer) < 0;
+        });
+        if (!earlier) break;
+        doc = earlier;
+        reverted = true;
+      }
+      var outer = doc;
+      var inlineEntry = blockWinner(sideEntries(inline, longhand));
+      if (inlineEntry && (inlineEntry.important || !doc || !doc.entry.important)) {
+        if (inlineEntry.value === 'revert-layer') {
+          return { undecided: 'its inline style\'s `' + inlineEntry.name + ': revert-layer` rolls ' +
+            'it back to the cascade layers, which the editor does not resolve' };
+        }
+        outer = { who: 'style', entry: inlineEntry, context: null };
+      }
+      var inner = [];
+      for (var k = 0; k < shadow.contexts.length; k++) {
+        var context = shadow.contexts[k];
+        for (var c = 0; c < context.candidates.length; c++) {
+          var unmapped = unmappedSets(entriesOf(context.candidates[c].rule.style), longhand);
+          if (unmapped) {
+            return { undecided: '`' + unmapped + '` in `' + ruleIdentity(context.candidates[c].rule) +
+              '` in ' + context.label + ' may set it, and the editor does not map ' +
+              'flow-relative properties for its writing mode' };
+          }
+        }
+        var found = bestOf(context.candidates, longhand, null, null);
+        if (!found) continue;
+        if (found.entry.value === 'revert-layer') {
+          return { undecided: '`' + found.entry.name + ': revert-layer` in `' + ruleIdentity(found.who.rule) +
+            '` in ' + context.label + ' rolls it back to that tree\'s cascade layers, which ' +
+            'the editor does not resolve' };
+        }
+        inner.push(found);
+      }
+      // `!important`: the innermost context's; then an animation; then the
+      // outermost context's normal declaration.
+      var winner = outer && outer.entry.important ? outer : null;
+      for (var i = 0; i < inner.length; i++) if (inner[i].entry.important) winner = inner[i];
+      if (!winner) {
+        var why = animations.all || animations.unknown[longhand];
+        if (why && !animations.sides[longhand]) return { undecided: why };
+        if (animations.sides[longhand]) {
+          winner = { who: animations.sides[longhand], entry: null, context: null };
+        }
+      }
+      if (!winner) winner = outer || inner[0] || null;
+      // A shadow tree's rule whose reach cannot be told, that sets it, where
+      // it would win if it applies.
+      var winnerContext = winner && winner.context ? winner.context.index : 0;
+      for (var t = 0; t < shadow.contexts.length; t++) {
+        var tree = shadow.contexts[t];
+        for (var r = 0; r < tree.uncertain.length; r++) {
+          var entries = entriesOf(tree.uncertain[r].style);
+          var sets = blockWinner(sideEntries(entries, longhand));
+          var maybe = unmappedSets(entries, longhand);
+          if (!sets && !maybe) continue;
+          var important = sets ? sets.important :
+            tree.uncertain[r].style.getPropertyPriority(maybe) === 'important';
+          var loses = important
+            ? !!(winner && winner.entry && winner.entry.important && winnerContext > tree.index)
+            : !!(winner && (!winner.entry || winner.entry.important || winnerContext < tree.index));
+          if (!loses) {
+            return { undecided: 'a rule in ' + tree.label + ' (`' +
+              String(tree.uncertain[r].rule.selectorText || ruleIdentity(tree.uncertain[r].rule)) +
+              '`) may set it, and the editor cannot tell whether it styles this element' };
+          }
+        }
+      }
+      return { who: winner ? winner.who : null, entry: winner ? winner.entry : null,
+        context: winner ? winner.context : null, reverted: reverted && !!winner && winner === doc };
+    }
+    // Whether an edit of each document rule decides one of the longhands.
+    var homeOf = new Map();
+    walk.candidates.forEach(function (candidate) { homeOf.set(candidate, false); });
+    for (var i = 0; i < longhands.length && !answer.undecided; i++) {
+      var longhand = longhands[i];
+      for (var c = 0; c < walk.candidates.length; c++) {
+        var candidate = walk.candidates[c];
+        var unmapped = unmappedSets(entriesOf(candidate.rule.style), longhand);
+        if (unmapped) {
+          answer.undecided = '`' + unmapped + '` in `' + ruleIdentity(candidate.rule) +
+            '` may set it, and the editor does not map flow-relative properties for its writing mode';
+          break;
         }
       }
       if (answer.undecided) break;
@@ -4920,24 +5342,12 @@ proc editablePreviewDocument*(documentHtml: string;
           'editor does not map flow-relative properties for its writing mode';
         break;
       }
-      var inlineEntry = blockWinner(sideEntries(inline, longhand));
-      var winner = null, winnerEntry = null, important = false;
-      if (inlineEntry && (inlineEntry.important || !bestEntry || !bestEntry.important)) {
-        winner = 'style';
-        winnerEntry = inlineEntry;
-      } else if (best) {
-        winner = best;
-        winnerEntry = bestEntry;
-      }
-      important = !!(winnerEntry && winnerEntry.important);
-      if (!important) {
-        var why = animations.all || animations.unknown[longhand];
-        if (why && !animations.sides[longhand]) { answer.undecided = why; break; }
-        if (animations.sides[longhand]) { winner = animations.sides[longhand]; winnerEntry = null; }
-      }
-      if (winner) declared = true;
-      winners.push(winner);
-      if (winnerEntry && (winnerEntry.logical || winnerEntry.viaAll)) vias.push(winnerEntry.name);
+      var found = winnerFor(longhand, null);
+      if (found.undecided) { answer.undecided = found.undecided; break; }
+      if (found.who) declared = true;
+      winners.push(found);
+      if (found.reverted) answer.reverted = true;
+      if (found.entry && (found.entry.logical || found.entry.viaAll)) vias.push(found.entry.name);
       // Where an edit decides it: each matching rule, the edit made in it.
       for (var h = 0; h < walk.candidates.length; h++) {
         var home = walk.candidates[h];
@@ -4952,21 +5362,13 @@ proc editablePreviewDocument*(documentHtml: string;
           edit = { index: Infinity, important: false };
           rivals = own;
         }
+        edit.name = longhand;
+        edit.logical = false;
+        edit.viaAll = false;
+        edit.value = '';
         if (blockWinner(rivals.concat([edit])) !== edit) continue;
-        var edited = rank(home, edit);
-        var wins = true;
-        for (var o = 0; o < walk.candidates.length && wins; o++) {
-          var other = walk.candidates[o];
-          if (other === home) continue;
-          var theirs = blockWinner(sideEntries(entriesOf(other.rule.style), longhand));
-          if (theirs && cascadeWins(rank(other, theirs), edited)) wins = false;
-        }
-        if (wins && inlineEntry && (inlineEntry.important || !edit.important)) wins = false;
-        if (wins && !edit.important && animations.sides[longhand]) wins = false;
-        if (wins) {
-          var homeName = ruleIdentity(home.rule);
-          if (answer.homes.indexOf(homeName) < 0) answer.homes.push(homeName);
-        }
+        var after = winnerFor(longhand, { candidate: home, entry: edit });
+        if (!after.undecided && after.who === home && after.entry === edit) homeOf.set(home, true);
       }
     }
     if (answer.undecided) {
@@ -4974,27 +5376,105 @@ proc editablePreviewDocument*(documentHtml: string;
       return answer;
     }
     if (!declared) return null;
+    // The rules of each name that declare the property (one of its
+    // longhands, through any declaration that sets it). Of several rules of
+    // one name, the writer's -- edited in place, as the writer edits a rule
+    // that declares the property -- is taken to be the one that declares it;
+    // only where more than one does is which one a writer means unknown.
+    var declaring = {};
+    var carrying = {};
+    walk.candidates.concat(walk.unjudgedRules.map(function (rule) { return { rule: rule }; }))
+      .forEach(function (candidate) {
+        var carryingName = ruleIdentity(candidate.rule);
+        carrying[carryingName] = (carrying[carryingName] || 0) + 1;
+      });
+    walk.candidates.forEach(function (candidate) {
+      var entries = entriesOf(candidate.rule.style);
+      for (var l = 0; l < longhands.length; l++) {
+        if (sideEntries(entries, longhands[l]).length || unmappedSets(entries, longhands[l])) {
+          var declaringName = ruleIdentity(candidate.rule);
+          declaring[declaringName] = (declaring[declaringName] || 0) + 1;
+          return;
+        }
+      }
+    });
     for (var w = 0; w < winners.length; w++) {
       var decided = winners[w];
       var name;
-      if (decided === null) continue;
-      if (typeof decided === 'string') {
-        name = decided;
+      if (decided.who === null) continue;
+      if (typeof decided.who === 'string') {
+        name = decided.who;
       } else {
+        var rule = decided.who.rule;
         // A deciding rule matched only while a state holds that the capture
         // does not hold at rest decides only in that state (the element's
         // own state, a vendor or future pseudo-class): like a condition it
-        // never grounds a refusal.
-        if (!matchedAtRest(decided.rule)) return null;
-        var conditions = ruleConditions(decided.rule);
+        // never grounds a refusal. A shadow tree's rule is ranked only where
+        // its selector depends on no state (`shadowReach`).
+        if (!decided.context && !matchedAtRest(rule)) return null;
+        var conditions = ruleConditions(rule);
         if (conditions === '\u0000') return null;
         if (conditions && answer.conditions.indexOf(conditions) < 0) answer.conditions.push(conditions);
-        name = ruleIdentity(decided.rule);
+        name = ruleIdentity(rule);
+        var place = decided.context ? decided.context.label : rulePlace(rule, walk.sheets);
+        var bare = name;
+        if (decided.context) name += PLACE_MARK + place;
+        else if (declaring[name] > 1) name += PLACE_MARK + place;
+        // Named whenever any other rule carries its name: the answer for a
+        // writer whose rule does not declare the property, or that does not
+        // say (`decidersAny`).
+        var anyName = decided.context || carrying[bare] > 1 ? bare + PLACE_MARK + place : bare;
+        if (answer.decidersAny.indexOf(anyName) < 0) answer.decidersAny.push(anyName);
       }
+      if (typeof decided.who === 'string' && answer.decidersAny.indexOf(name) < 0) answer.decidersAny.push(name);
       if (answer.deciders.indexOf(name) < 0) answer.deciders.push(name);
     }
+    // A name is a home when an edit of every rule carrying it that declares
+    // the property (of every rule carrying it, where none does) decides one
+    // of the longhands; where some do and some do not, or, with none
+    // declaring it, a rule carrying it cannot be judged, which one a writer
+    // means cannot be told.
+    var verdicts = {}, verdictsAny = {};
+    homeOf.forEach(function (isHome, candidate) {
+      var homeName = ruleIdentity(candidate.rule);
+      var any = verdictsAny[homeName] || (verdictsAny[homeName] = { home: false, other: false });
+      if (isHome) any.home = true;
+      else any.other = true;
+      if (declaring[homeName]) {
+        var entries = entriesOf(candidate.rule.style);
+        var declares = longhands.some(function (longhand) {
+          return sideEntries(entries, longhand).length || unmappedSets(entries, longhand);
+        });
+        if (!declares) return;
+      }
+      var verdict = verdicts[homeName] || (verdicts[homeName] = { home: false, other: false });
+      if (isHome) verdict.home = true;
+      else verdict.other = true;
+    });
+    walk.unjudgedRules.forEach(function (rule) {
+      var unjudgedName = ruleIdentity(rule);
+      if (declaring[unjudgedName]) return;
+      if (answer.unsure.indexOf(unjudgedName) < 0) answer.unsure.push(unjudgedName);
+    });
+    Object.keys(verdicts).forEach(function (homeName) {
+      if (answer.unsure.indexOf(homeName) >= 0) return;
+      if (verdicts[homeName].home && verdicts[homeName].other) answer.unsure.push(homeName);
+      else if (verdicts[homeName].home) answer.homes.push(homeName);
+    });
+    // The same over every rule carrying a name, whether it declares the
+    // property or not (`homesAny`, `unsureAny`): the answer for a writer
+    // whose rule does not declare it, or that does not say.
+    walk.unjudgedRules.forEach(function (rule) {
+      var unjudgedName = ruleIdentity(rule);
+      if (answer.unsureAny.indexOf(unjudgedName) < 0) answer.unsureAny.push(unjudgedName);
+    });
+    Object.keys(verdictsAny).forEach(function (homeName) {
+      if (answer.unsureAny.indexOf(homeName) >= 0) return;
+      if (verdictsAny[homeName].home && verdictsAny[homeName].other) answer.unsureAny.push(homeName);
+      else if (verdictsAny[homeName].home) answer.homesAny.push(homeName);
+    });
     answer.reached = vias.length > 0;
-    if (answer.deciders.length === 1 && winners.every(function (x) { return x !== null; })) {
+    if (answer.deciders.length === 1 && winners.every(function (x) { return x.who !== null; })) {
       answer.decider = answer.deciders[0];
       if (vias.length) answer.via = vias[0];
     }
@@ -5003,18 +5483,18 @@ proc editablePreviewDocument*(documentHtml: string;
   // Which declaration decides each of ``properties`` for ``el``, by
   // `decideFrom`, for the capture (`decidingSideRules`), which asks while it
   // holds the document at rest (`holdAtRest`): one
-  // `property<TAB>decider<TAB>conditions<TAB>homes<TAB>deciders<TAB>via<TAB>undecided`
+  // `property<TAB>decider<TAB>conditions<TAB>homes<TAB>deciders<TAB>via<TAB>undecided<TAB>unsure<TAB>homesAny<TAB>unsureAny<TAB>decidersAny`
   // line per property with an answer, lists separated by U+001F. A property
   // no rule, inline style or animation declares, or whose answer is unsound
-  // (a sheet that cannot be read, a declaring block that cannot be judged, a
-  // shadow tree, a deciding rule matched only in a state not held at rest)
-  // has no line. Read into `PropertyInfo.cascadeDecider` and the fields
-  // after it.
+  // (a document sheet that cannot be read, a declaring block that cannot be
+  // judged, an element inside a shadow tree, a deciding rule matched only
+  // in a state not held at rest) has no line. Read into
+  // `PropertyInfo.cascadeDecider` and the fields after it.
   window.__isonimCascadeAnswers = function (el, properties) {
     var lines = [];
     try {
       var walk = cascadeCandidates(el);
-      if (walk.foreign || walk.unread) return '';
+      if (walk.unread || el.getRootNode() !== document) return '';
       walk.flow = elementFlow(el);
       for (var i = 0; i < properties.length; i++) {
         var property = properties[i];
@@ -5022,7 +5502,8 @@ proc editablePreviewDocument*(documentHtml: string;
         if (!answer) continue;
         lines.push([property, answer.decider, answer.conditions.join('\u001f'),
           answer.homes.join('\u001f'), answer.deciders.join('\u001f'), answer.via,
-          answer.undecided].map(function (field) {
+          answer.undecided, answer.unsure.join('\u001f'), answer.homesAny.join('\u001f'),
+          answer.unsureAny.join('\u001f'), answer.decidersAny.join('\u001f')].map(function (field) {
             return String(field).replace(/[\t\n]/g, ' ');
           }).join('\t'));
       }

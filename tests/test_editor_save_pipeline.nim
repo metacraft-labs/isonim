@@ -2395,6 +2395,46 @@ suite "A foundation token edit writes only the token's own declaration":
           sskComponentToken).ok == admitted
         dispose()
 
+  test "a token-scope edit where a rule of the writer's name decides, told apart by place":
+    # isonim-pm issue 2026-11-30-rules-named-alike-in-different-stylesheets-
+    # are-one-name-to-the-cascade-resolver; resolver2 review F1/F2. The
+    # resolver names a deciding rule with its place (`name @in place`) only
+    # where another rule of its name declares the property too: then which
+    # of them carries the token's var() cannot be told, and the token edit is
+    # refused saying so (never "ahead of" a rule of the writer's own name).
+    # Named plainly, the deciding rule is the writer's, also where the
+    # capture matches its name twice (a later twin that sets only `color`),
+    # and the token edit is admitted.
+    for (deciders, matched, admitted) in [
+        (@[".destination-card @in rule 1 of the style sheet imported by " &
+          "rule 1 of style sheet 2"], 1, false),
+        (@[".destination-card @in rule 2 of style sheet 1"], 2, false),
+        (@[".destination-card"], 2, true)]:
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource.replace(
+          ".destination-card { padding: 18px; }", varRule)
+        let vm = wanderlustVm(foundation)
+        var element = cascadeElement("")
+        for i in 1 ..< matched: element.matchedRules.add ".destination-card"
+        for prop in element.properties.mitems:
+          if prop.name == "padding":
+            prop.value = "16px"
+            prop.cascadeStated = true
+            prop.cascadeDeciders = deciders
+            prop.cascadeDecider = deciders[0]
+        check vm.selectInspectorElement(element)
+        let chip = vm.scopeChoice("padding", sskComponentToken)
+        check chip.editable == admitted
+        if not admitted:
+          check chip.reason.startsWith("The preview cannot tell whether " &
+            "changing padding through the token would change what this " &
+            "element renders")
+          check "ahead of" notin chip.reason
+        check vm.commitInspectorValue("padding", "20px",
+          sskComponentToken).ok == admitted
+        dispose()
+
   test "two top-level rules for the element's class: token scope refused at the act":
     # Reviewer case K1: which of the rules owns padding cannot be told.
     createRoot proc(dispose: proc()) =
