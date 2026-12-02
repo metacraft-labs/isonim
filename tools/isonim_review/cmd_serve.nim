@@ -132,6 +132,8 @@ proc newReviewServer*(cfg: ReviewConfig; migDir: string = "";
       customCmd = cfg.agent.command,
       customArgs = cfg.agent.args,
       assistantPromptPath = resolvedAssistantPath,
+      extraPromptPaths = cfg.agent.extraPromptFiles,
+      extraPromptDir = cfg.agent.extraPromptDir,
       primerEnabled = cfg.agent.primerEnabled,
       workspaceRoot = cfg.workspace.root,
       harborUrl = (if cfg.agent.backend == "harbor": cfg.agent.harborUrl else: ""),
@@ -145,6 +147,8 @@ proc newReviewServer*(cfg: ReviewConfig; migDir: string = "";
     customCmd = cfg.agent.command, model = resolvedModel,
     extraArgs = resolvedExtraArgs,
     assistantPromptPath = resolvedAssistantPath,
+    extraPromptFiles = cfg.agent.extraPromptFiles,
+    extraPromptDir = cfg.agent.extraPromptDir,
     primerEnabled = cfg.agent.primerEnabled
 
 proc registerHandler*(srv: ReviewServer; route: string; handler: HandlerProc) =

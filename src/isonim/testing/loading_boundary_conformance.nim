@@ -9,6 +9,9 @@
 ##   the content once it has, in the boundary's place among its siblings;
 ## - a new question for an answer already shown keeps the content, and no
 ##   fallback is built for it;
+## - content already shown that waits again (a second read with no answer
+##   yet) gives its place to the fallback and comes back, the same nodes,
+##   when the read answers;
 ## - a failure read under the boundary goes to the enclosing error boundary
 ##   and never shows the loading fallback;
 ## - of two nested boundaries, the inner one takes the waits under it;
@@ -222,6 +225,62 @@ proc loadingBoundaryConformance*[R, N](
       check s.fallbacks == 1
       s.tearDown()
       av.dispose()
+
+    test "content that waits again comes back, its nodes intact, after frames end":
+      # Content already shown reads a second value that has no answer yet:
+      # the fallback takes the content's place, and the content waits out of
+      # the tree. On a renderer that drops detached nodes at a frame's end,
+      # it survives only if the renderer's placement step keeps it, so
+      # frames end while it waits, and it comes back as the same nodes.
+      let s = setUp()
+      # Still loading when the content first reads it, long after `first`
+      # answered.
+      let slow = ScriptedService(latencyMs: 100)
+      let first = s.svc.valueOf(proc(): string = "a")
+      let second = slow.valueOf(proc(): string = "b")
+      let useSecond = createSignal(false)
+      var title: N
+      var bodies = 0
+      createRoot proc(d: proc()) =
+        s.dispose = d
+        renderer.appendChild(s.parent, label("["))
+        loading(renderer, s.parent,
+          proc(): N =
+            inc bodies
+            # A subtree, not one node: what comes back must be all of it.
+            let box = renderer.createElement("section")
+            title = label("title|")
+            renderer.appendChild(box, title)
+            renderer.appendChild(box, bound(proc(): string =
+              if useSecond.val: second.read else: first.read))
+            box,
+          proc(): N =
+            inc s.fallbacks
+            label("loading"))
+        renderer.appendChild(s.parent, label("]"))
+      frame()
+      s.advance(10)
+      check textOf(s.parent) == "[title|" & answerFor("a") & "]"
+      check s.fallbacks == 1
+      check second.loading
+      `val=`(useSecond, true)
+      check textOf(s.parent) == "[loading]"
+      check s.fallbacks == 2
+      frame()
+      frame()
+      check textOf(s.parent) == "[loading]"
+      s.advance(100)
+      check textOf(s.parent) == "[title|" & answerFor("b") & "]"
+      # The node the body built is the one in the tree: a write to it shows.
+      renderer.setTextContent(title, "again|")
+      check textOf(s.parent) == "[again|" & answerFor("b") & "]"
+      frame()
+      check textOf(s.parent) == "[again|" & answerFor("b") & "]"
+      check bodies == 1
+      check s.fallbacks == 2
+      s.tearDown()
+      first.dispose()
+      second.dispose()
 
     test "a failure goes to the enclosing error boundary":
       let s = setUp()

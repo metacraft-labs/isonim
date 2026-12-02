@@ -164,6 +164,20 @@ type
       ## actionable error; no small placeholder silently replaces the guidance.
       ##   * TOML: ``[agent].assistant_prompt_path = "<abs path>"``
       ##   * Env: ``ISONIM_ASSISTANT_PROMPT_PATH=<abs path>``
+    extraPromptFiles*: seq[string]
+      ## Additional markdown instruction files appended to the AI Assistant
+      ## system prompt in order.  Intended as a generic host/platform
+      ## extensibility hook so deployment layers can advertise extra tools or
+      ## capabilities without modifying the bundled open-source prompt.
+      ##   * TOML: ``[agent].extra_prompt_files = ["<abs path>", ...]``
+      ##   * Env: ``ISONIM_EXTRA_AI_PROMPT_FILE=<path>[:<path>...]``
+    extraPromptDir*: string
+      ## Optional directory whose top-level ``*.md`` files are appended to the
+      ## AI Assistant system prompt in sorted lexicographic order after
+      ## ``extraPromptFiles``.  An existing empty directory appends nothing; a
+      ## missing explicit directory fails closed at session start.
+      ##   * TOML: ``[agent].extra_prompt_dir = "<abs dir>"``
+      ##   * Env: ``ISONIM_EXTRA_AI_PROMPT_DIR=<abs dir>``
     primerEnabled*: bool
       ## Legacy option name controlling genuine role instructions (default true).
       ## Direct ACP installs instructions at session/new; Harbor installs them
@@ -284,6 +298,8 @@ proc defaults*(): ReviewConfig =
       campaignIdleTimeoutMs: DefaultCampaignIdleTimeoutMs,
       campaignHardDeadlineMs: DefaultCampaignHardDeadlineMs,
       assistantPromptPath: "",
+      extraPromptFiles: @[],
+      extraPromptDir: "",
       primerEnabled: DefaultPrimerEnabled,
     ),
     configPath: "",
@@ -514,6 +530,15 @@ proc applyToml(cfg: var ReviewConfig; content: string) =
         if v.kind == tvkInt: cfg.agent.campaignHardDeadlineMs = v.i
       of "assistant_prompt_path":
         if v.kind == tvkString: cfg.agent.assistantPromptPath = expandTilde(v.s)
+      of "extra_prompt_files":
+        if v.kind == tvkStringArray:
+          cfg.agent.extraPromptFiles = @[]
+          for item in v.arr:
+            let expanded = expandTilde(item.strip())
+            if expanded.len > 0 and expanded notin cfg.agent.extraPromptFiles:
+              cfg.agent.extraPromptFiles.add(expanded)
+      of "extra_prompt_dir":
+        if v.kind == tvkString: cfg.agent.extraPromptDir = expandTilde(v.s.strip())
       of "primer_enabled":
         if v.kind == tvkBool: cfg.agent.primerEnabled = v.b
       else:
@@ -710,6 +735,15 @@ proc loadConfig*(explicitPath: string = ""): ReviewConfig =
   let envAssistantPath = getEnv("ISONIM_ASSISTANT_PROMPT_PATH")
   if envAssistantPath.len > 0:
     result.agent.assistantPromptPath = expandTilde(envAssistantPath)
+  let envExtraPromptFiles = getEnv("ISONIM_EXTRA_AI_PROMPT_FILE")
+  if envExtraPromptFiles.len > 0:
+    for rawEntry in envExtraPromptFiles.split(PathSep):
+      let expanded = expandTilde(rawEntry.strip())
+      if expanded.len > 0 and expanded notin result.agent.extraPromptFiles:
+        result.agent.extraPromptFiles.add(expanded)
+  let envExtraPromptDir = getEnv("ISONIM_EXTRA_AI_PROMPT_DIR")
+  if envExtraPromptDir.len > 0:
+    result.agent.extraPromptDir = expandTilde(envExtraPromptDir.strip())
   let envPrimerEnabled = getEnv("ISONIM_ASSISTANT_PRIMER_ENABLED")
   if envPrimerEnabled.len > 0:
     result.agent.primerEnabled = envPrimerEnabled != "0" and

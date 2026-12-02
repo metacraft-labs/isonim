@@ -234,6 +234,20 @@ proc parseSubArgs(args: seq[string]; expectedFlag: string): string =
     inc i
   return ""
 
+proc parseSubArgsAll(args: seq[string]; expectedFlag: string): seq[string] =
+  ## Repeatable argument parser for ``--key value`` or ``--key=value``.
+  result = @[]
+  var i = 0
+  while i < args.len:
+    let a = args[i]
+    if a == "--" & expectedFlag:
+      if i + 1 < args.len:
+        result.add(args[i + 1])
+        inc i
+    elif a.startsWith("--" & expectedFlag & "="):
+      result.add(a[(expectedFlag.len + 3) .. ^1])
+    inc i
+
 proc hasFlag(args: seq[string]; flag: string): bool =
   for a in args:
     if a == "--" & flag:
@@ -375,6 +389,8 @@ proc dispatchServe(rest: seq[string]): int =
   let portFlag = parseSubArgs(rest, "port")
   let workspaceFlag = parseSubArgs(rest, "workspace")
   let promptDefault = parseSubArgs(rest, "default-assistant-prompt")
+  let extraPromptFlags = parseSubArgsAll(rest, "extra-assistant-prompt")
+  let extraPromptDirFlag = parseSubArgs(rest, "extra-assistant-prompt-dir")
   if bindFlag.len > 0: cfg.server.bindAddr = bindFlag
   if portFlag.len > 0:
     try: cfg.server.port = parseInt(portFlag)
@@ -386,6 +402,12 @@ proc dispatchServe(rest: seq[string]): int =
       return 2
   if cfg.agent.assistantPromptPath.len == 0 and promptDefault.len > 0:
     cfg.agent.assistantPromptPath = absolutePath(promptDefault)
+  for rawExtra in extraPromptFlags:
+    let resolved = absolutePath(rawExtra)
+    if resolved notin cfg.agent.extraPromptFiles:
+      cfg.agent.extraPromptFiles.add(resolved)
+  if extraPromptDirFlag.len > 0:
+    cfg.agent.extraPromptDir = absolutePath(extraPromptDirFlag)
   if workspaceFlag.len > 0: cfg.workspace.root = absolutePath(workspaceFlag)
   let agentRoutesOnly = hasFlag(rest, "agent-routes-only")
   cmdServe(cfg, migDir, agentRoutesOnly)
