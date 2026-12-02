@@ -7,7 +7,7 @@
 ## A disconnected response stream is drained without closing the conversation.
 ## Explicit direct ACP backends retain their existing initialization behavior.
 
-import std/[asyncdispatch, asyncnet, asynchttpserver, atomics, base64, json, locks,
+import std/[algorithm, asyncdispatch, asyncnet, asynchttpserver, atomics, base64, json, locks,
             options, os, osproc, sequtils, streams, strutils, tables, times, sha1]
 
 when defined(posix): import std/posix
@@ -80,6 +80,8 @@ type
     ## ``db`` is optional — when nil project context skips the
     ## active-campaigns section.
     assistantPromptPath*: string
+    extraPromptPaths*: seq[string]
+    extraPromptDir*: string
     primerEnabled*: bool
     workspaceRoot*: string
     db*: ReviewDb
@@ -114,6 +116,8 @@ proc newAgentRegistry*(extraArgs: seq[string] = @[];
     customCmd: string = "";
     customArgs: seq[string] = @[];
     assistantPromptPath: string = "";
+    extraPromptPaths: seq[string] = @[];
+    extraPromptDir: string = "";
     primerEnabled: bool = true;
     workspaceRoot: string = "";
     db: ReviewDb = nil;
@@ -124,8 +128,10 @@ proc newAgentRegistry*(extraArgs: seq[string] = @[];
   ##
   ## ``primerEnabled`` is the retained configuration name for provider role
   ## instructions; false deliberately disables them. ``assistantPromptPath``
-  ## selects the complete instruction file. ``workspaceRoot`` is the fallback
-  ## project root and ``db`` provides active campaigns for per-turn project data.
+  ## selects the complete instruction file, and ``extraPromptPaths`` /
+  ## ``extraPromptDir`` supply optional host/platform addenda appended in
+  ## deterministic order. ``workspaceRoot`` is the fallback project root and
+  ## ``db`` provides active campaigns for per-turn project data.
   result = AgentRegistry(
     sessions: initTable[string, AgentSessionState](),
     activePrompts: initTable[string, bool](),
@@ -138,6 +144,8 @@ proc newAgentRegistry*(extraArgs: seq[string] = @[];
     customArgs: customArgs,
     extraArgs: extraArgs,
     assistantPromptPath: assistantPromptPath,
+    extraPromptPaths: extraPromptPaths,
+    extraPromptDir: extraPromptDir,
     primerEnabled: primerEnabled,
     workspaceRoot: workspaceRoot,
     db: db)
@@ -150,6 +158,55 @@ proc newAgentRegistry*(extraArgs: seq[string] = @[];
   of aakCustom:
     info "agent registry initialised", backend = "custom",
       cmd = customCmd
+
+proc resolveExtraPromptPaths*(extraPaths: seq[string];
+    extraDir: string = ""): seq[string] =
+  ## Resolve and validate optional host-provided prompt addenda.
+  ## Explicit files come first in caller order, followed by immediate ``*.md``
+  ## entries from ``extraDir`` sorted lexicographically. Missing explicit files
+  ## or a missing explicit directory fail closed.
+  result = @[]
+  for raw in extraPaths:
+    let p = raw.strip()
+    if p.len == 0:
+      continue
+    if not fileExists(p):
+      raise newException(AgentBackendUnavailableError,
+        "IsoNim extra system instruction file is missing: " & p)
+    if p notin result:
+      result.add(p)
+  let dirPath = extraDir.strip()
+  if dirPath.len > 0:
+    if not dirExists(dirPath):
+      raise newException(AgentBackendUnavailableError,
+        "IsoNim extra system instruction directory is missing: " & dirPath)
+    var dirFiles: seq[string] = @[]
+    for kind, path in walkDir(dirPath):
+      if kind in {pcFile, pcLinkToFile} and
+         path.extractFilename().toLowerAscii().endsWith(".md"):
+        dirFiles.add(path)
+    dirFiles.sort()
+    for p in dirFiles:
+      if p notin result:
+        result.add(p)
+
+proc loadAssistantInstructions*(basePath: string;
+    extraPaths: seq[string] = @[]; extraDir: string = ""): string =
+  ## Load the base AI Assistant role instructions and append any configured
+  ## host/platform prompt addenda separated by a blank line.
+  if basePath.len == 0 or not fileExists(basePath):
+    raise newException(AgentBackendUnavailableError,
+      "IsoNim system instruction file is missing")
+  result = readFile(basePath)
+  if result.strip.len == 0:
+    raise newException(AgentBackendUnavailableError,
+      "IsoNim system instruction file is empty")
+  for extraPath in resolveExtraPromptPaths(extraPaths, extraDir):
+    let extra = readFile(extraPath)
+    if extra.strip.len == 0:
+      raise newException(AgentBackendUnavailableError,
+        "IsoNim extra system instruction file is empty: " & extraPath)
+    result.add "\n\n" & extra
 
 proc attachDb*(reg: AgentRegistry; db: ReviewDb) =
   ## CMP-M5 — late-bind the design-review DB handle onto the agent
@@ -482,11 +539,8 @@ proc createAcpSession*(reg: AgentRegistry; cwd = "";
       if reg.backend != aakClaude:
         raise newException(AgentBackendUnavailableError,
           "System instruction delivery is unsupported for the selected ACP provider; configure a supported provider or explicitly disable instructions")
-      if reg.assistantPromptPath.len == 0 or not fileExists(reg.assistantPromptPath):
-        raise newException(AgentBackendUnavailableError, "IsoNim system instruction file is missing")
-      instructions = readFile(reg.assistantPromptPath)
-      if instructions.strip.len == 0:
-        raise newException(AgentBackendUnavailableError, "IsoNim system instruction file is empty")
+      instructions = loadAssistantInstructions(
+        reg.assistantPromptPath, reg.extraPromptPaths, reg.extraPromptDir)
     var scoped: ControlScope
     var environment: string
     var prefix: seq[string]
@@ -1206,13 +1260,19 @@ proc runAgentTurn*(reg: AgentRegistry; state: AgentSessionState;
           "System instruction delivery is not supported for this provider")
       let launcher = currentSourcePath().parentDir.parentDir.parentDir.parentDir.parentDir /
         "tools" / "agent_session_launcher.py"
-      if instructionEnabled and not fileExists(reg.assistantPromptPath):
-        raise newException(AgentBackendUnavailableError, "IsoNim session instructions are missing")
+      var resolvedExtraPrompts: seq[string] = @[]
+      if instructionEnabled:
+        if reg.assistantPromptPath.len == 0 or not fileExists(reg.assistantPromptPath):
+          raise newException(AgentBackendUnavailableError, "IsoNim session instructions are missing")
+        resolvedExtraPrompts = resolveExtraPromptPaths(reg.extraPromptPaths, reg.extraPromptDir)
       if instructionEnabled or active.controlScope.instance.len > 0 or reg.harborModel.len > 0:
         if not fileExists(launcher):
           raise newException(AgentBackendUnavailableError, "IsoNim provider launcher is missing")
         var launcherArgs = @[launcher]
-        if instructionEnabled: launcherArgs.add @["--instructions", reg.assistantPromptPath]
+        if instructionEnabled:
+          launcherArgs.add @["--instructions", reg.assistantPromptPath]
+          for extraPath in resolvedExtraPrompts:
+            launcherArgs.add @["--extra-instructions", extraPath]
         if active.controlScope.instance.len > 0:
           launcherArgs.add @["--environment", controlEnvironmentPath(active.sessionId)]
         providerArgs = launcherArgs & @["--", binary] & providerArgs

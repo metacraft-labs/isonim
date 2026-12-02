@@ -111,9 +111,28 @@ class ModelSelectionBridge:
         return False
 
 
+def load_instructions(base_path, extra_paths=()):
+    """Read base instructions and optional host-provided addenda files."""
+    if not base_path:
+        return ""
+    with open(base_path, encoding="utf-8") as source:
+        instructions = source.read()
+    if not instructions.strip():
+        raise ValueError("role instructions are empty")
+    parts = [instructions]
+    for extra_path in extra_paths:
+        with open(extra_path, encoding="utf-8") as extra_source:
+            extra = extra_source.read()
+        if not extra.strip():
+            raise ValueError(f"extra role instructions are empty: {extra_path}")
+        parts.append(extra)
+    return "\n\n".join(parts)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--instructions")
+    parser.add_argument("--extra-instructions", action="append", default=[])
     parser.add_argument("--environment", default="")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -122,10 +141,10 @@ def main():
         parser.error("provider command required")
     instructions = ""
     if args.instructions:
-        with open(args.instructions, encoding="utf-8") as source:
-            instructions = source.read()
-        if not instructions.strip():
-            parser.error("role instructions are empty")
+        try:
+            instructions = load_instructions(args.instructions, args.extra_instructions)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
     def forward_signal(signum, _frame):
