@@ -110,8 +110,10 @@ const
     "newSuspenseContext", "useTransition", "startTransition"]
     ## Identifiers of the retired API.
   legacyModules* = ["isonim/core/resource", "isonim/core/suspense",
-    "isonim/core/transition"]
-    ## Modules of the retired API.
+    "isonim/core/transition", "isonim/server/data_loading"]
+    ## Modules of the retired API. `isonim/server/data_loading` held
+    ## `createServerResource`; the `isonim/server` umbrella no longer
+    ## re-exports it, so importing the umbrella is not a use.
   flagWords* = ["loading", "pending", "busy", "fetching", "inflight"]
     ## A `createSignal` whose name contains one of these (any case) is a
     ## hand-written loading flag.
