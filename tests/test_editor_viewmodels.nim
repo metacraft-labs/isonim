@@ -7153,6 +7153,34 @@ suite "Editor ViewModels (detail-view preview wiring)":
       # scene-graph walk itself excludes as editor chrome.
       check "isonim-editor-selection-style" in doc
 
+  test "the closed shadow root hook is the document's first script (resolver3)":
+    ## isonim-pm issue 2026-12-01-a-closed-shadow-roots-important-host-rule-
+    ## lets-an-edit-be-admitted-that-changes-nothing: a closed shadow root is
+    ## null to page script once attached, so the preview keeps it from a hook
+    ## on `attachShadow` that runs before any script of the page's own. It
+    ## goes after the doctype (the document keeps its mode) and the `<html>`
+    ## and `<head>` start tags, before anything else.
+    const hook = "var key = Symbol.for('isonim.editor.closedShadowRoot')"
+    for (html, before) in [
+        ("<!doctype html>\n<html lang=\"en\">\n  <head data-x='a>b'>\n<meta charset=\"utf-8\"><script>page()</script></head><body></body></html>",
+         "\n<meta charset"),
+        ("<!-- a comment --><!DOCTYPE html><HTML><HEAD><script>page()</script></HEAD></HTML>", "<script>page()"),
+        ("<!doctype html><html><header><script>page()</script></header></html>", "<header>"),
+        ("<script>page()</script><p>no head</p>", "<script>page()"),
+        ("plain text", "plain text")]:
+      let at = html.firstScriptPosition()
+      check html[at .. ^1].startsWith(before)
+      let doc = editablePreviewDocument(html, metadataFixture(), emEdit)
+      let hookAt = doc.find(hook)
+      check hookAt >= 0
+      check doc.find("page()") < 0 or hookAt < doc.find("page()")
+      check doc.find("ISONIM_EDITABLE_PROPS") > hookAt
+      # The page's own text is kept, and the hook is installed once.
+      check doc.count(hook) == 1
+      # The getter is reached by a registered symbol, not a named global.
+      check "__isonimClosedShadowRoot" notin doc
+      check doc.startsWith(html[0 ..< at])
+
   test "detail_and_edit_views_compose_the_same_document":
     ## Two copies of "when may we inject" is how the two views drifted apart
     ## in the first place. Outside View mode they must agree exactly.

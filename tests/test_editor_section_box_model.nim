@@ -2925,6 +2925,165 @@ suite "the writer says whether its rule declares the property (review F6)":
         check prop.cascadeDecidersAny == @[".destination-card @in rule 1 of style sheet 2"]
     check found == 1
 
+suite "the example writer's own rule: written twice, and its nested blocks (resolver3)":
+  # isonim-pm issues 2026-12-01-a-write-the-writer-refuses-for-a-duplicated-
+  # top-level-rule-is-previewed-and-refused-only-at-save (review case S7) and
+  # 2026-12-02-a-nested-block-that-sets-the-property-leaves-the-cascade-
+  # resolver-without-an-answer-and-the-edit-is-admitted; editor spec
+  # "Saving": a refusal the editor can know at the act is made at the act,
+  # and a scope the project's writer refuses for the element is shown
+  # disabled with the writer's reason; an edit changes the one declaration
+  # that owns the property. No mocks: the example's writer and view model.
+  proc sideEntry(property: string): WorkspaceEditableSchemaEntry =
+    WorkspaceEditableSchemaEntry(key: "classes.destination-card." & property,
+      kind: wskSourceMap, file: DemoFoundationSource,
+      path: "classes.destination-card." & property, property: property,
+      removable: true)
+
+  proc writer(content: string): WorkspaceEditAdapter =
+    let foundation = new(string)
+    foundation[] = content
+    let vector = new(string)
+    vector[] = "<svg/>"
+    demoVectorEditAdapter(vector, foundation)
+
+  test "a selector written twice at the top level, or not at all, is refused at the act, with the writer's reason (S7)":
+    # Review round 2 (its fault O3): with the card rule only inside an
+    # at-rule, the writer has no top-level rule to write either.
+    for (source, why) in [
+        (DemoFoundationInitialSource & "\n.destination-card { padding-top: 3px; }\n",
+         "has 2 .destination-card rules"),
+        (DemoFoundationInitialSource.replace(".destination-card { padding: 18px; }",
+          "@media (min-width: 1px) { .destination-card { padding: 18px; } }"),
+         "has no .destination-card rule")]:
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = source
+        let before = foundation[]
+        let vm = boxVm(foundation)
+        var shared: SourceScopeChoice
+        for prop in vm.inspector.selectedElement.val.properties:
+          if prop.name == "padding":
+            for choice in vm.sourceScopeChoices(prop):
+              if choice.kind == sskSharedClass: shared = choice
+        check shared.kind == sskSharedClass
+        check not shared.editable
+        check why in shared.reason
+        let edit = vm.editSharedDesignProperty("padding", "20px", sskSharedClass)
+        check edit.status == pesRejected
+        check edit.diagnostics.len == 1 and why in edit.diagnostics[0].message
+        check vm.inspector.pendingSourceEdits.val.len == 0
+        check vm.inspector.undoStack.val.len == 0
+        vm.write()
+        check foundation[] == before
+        dispose()
+
+  test "the writer's statement: one top-level rule, and a responsive override, are not refused":
+    let entry = sideEntry("padding")
+    let plan = SourceEditPlan(file: DemoFoundationSource, property: "padding",
+      schemaKey: entry.key, newValue: "20px", sourceScope: sskSharedClass)
+    check writer(DemoFoundationInitialSource).editRefusal(plan, entry) == ""
+    let twice = DemoFoundationInitialSource & "\n.destination-card { padding-top: 3px; }\n"
+    check "has 2 .destination-card rules" in writer(twice).editRefusal(plan, entry)
+    # No top-level rule at all: the card rule is only inside an at-rule.
+    let none = DemoFoundationInitialSource.replace(".destination-card { padding: 18px; }",
+      "@media (min-width: 1px) { .destination-card { padding: 18px; } }")
+    check "has no .destination-card rule" in writer(none).editRefusal(plan, entry)
+    # An override is written into its own `@media` rule (`setDemoOverride`).
+    var responsive = plan
+    responsive.breakpointCondition = "(max-width: 640px)"
+    check writer(twice).editRefusal(responsive, entry) == ""
+    check writer(none).editRefusal(responsive, entry) == ""
+    # A Reset of the class rule's declaration needs the one rule too.
+    var reset = plan
+    reset.planKind = cspPropertyRemoval
+    reset.newValue = ""
+    check "has 2 .destination-card rules" in writer(twice).editRefusal(reset, entry)
+    check "has no .destination-card rule" in writer(none).editRefusal(reset, entry)
+
+  test "the example writer writes its rule's own declaration, not a nested block's":
+    # A nested block's declaration is another rule's: an edit of the class
+    # rule's side changes or adds the rule's own top-level declaration.
+    let entry = sideEntry("padding-top")
+    let plan = SourceEditPlan(file: DemoFoundationSource, property: "padding-top",
+      schemaKey: entry.key, newValue: "20px")
+    for (before, after) in [
+        ("padding: 18px; padding-top: 1.50em; & .x { padding-top: 2px; }",
+         "padding: 18px; padding-top: 20px; & .x { padding-top: 2px; }"),
+        ("color: red; & .x { padding-top: 2px; }",
+         "color: red; & .x { padding-top: 2px; } padding-top: 20px;"),
+        ("color: red; &:hover { padding-top: 2px; } padding-top: 1.50em;",
+         "color: red; &:hover { padding-top: 2px; } padding-top: 20px;"),
+        ("color: red; @media (min-width: 1px) { padding-top: 2px; }",
+         "color: red; @media (min-width: 1px) { padding-top: 2px; } padding-top: 20px;"),
+        ("color: red; & .x { content: \"}\"; padding-top: 2px; }",
+         "color: red; & .x { content: \"}\"; padding-top: 2px; } padding-top: 20px;"),
+        # A nested block's prelude is not a declaration either, also where
+        # one of the rule's own declarations follows the block (review N3:
+        # the block's braces end the prelude).
+        ("color: red; @media (padding-top: 1px) { & .x { padding-top: 2px; } }",
+         "color: red; @media (padding-top: 1px) { & .x { padding-top: 2px; } } padding-top: 20px;"),
+        ("color: red; @media (padding-top: 1px) { & .x { padding-top: 2px; } } color: blue;",
+         "color: red; @media (padding-top: 1px) { & .x { padding-top: 2px; } } color: blue; padding-top: 20px;"),
+        ("color: red; @media (padding-top: 1px) { color: green; } padding-top: 1.50em;",
+         "color: red; @media (padding-top: 1px) { color: green; } padding-top: 20px;")]:
+      let content = withCardRule(before)
+      let written = writer(content).patchFile(plan, content, entry)
+      check written.ok
+      check written.patch.afterContent == withCardRule(after)
+
+  test "Reset removes the rule's own declaration, never a nested block's":
+    let entry = sideEntry("padding-top")
+    let reset = SourceEditPlan(file: DemoFoundationSource, property: "padding-top",
+      schemaKey: entry.key, planKind: cspPropertyRemoval)
+    let nested = withCardRule("color: red; & .x { padding-top: 2px; }")
+    let refused = writer(nested).patchFile(reset, nested, entry)
+    check not refused.ok
+    check refused.diagnostics.len == 1 and
+      "nested in the .destination-card rule" in refused.diagnostics[0].message
+    let own = withCardRule("color: red; padding-top: 2px; &:hover { color: blue; }")
+    let removed = writer(own).patchFile(reset, own, entry)
+    check removed.ok
+    check removed.patch.afterContent == withCardRule("color: red; &:hover { color: blue; }")
+
+  test "Reset counts only the rule's own top-level declarations, and gives the act's reason (round 2)":
+    # Review residuals 1 and 2: Reset found its declaration across the whole
+    # file, so a nested block's or another rule's declaration of the
+    # property made it "2 declarations", and for a selector written twice
+    # it gave another reason than the act (`editRefusal`) did.
+    let entry = sideEntry("padding-top")
+    let reset = SourceEditPlan(file: DemoFoundationSource, property: "padding-top",
+      schemaKey: entry.key, planKind: cspPropertyRemoval)
+    for (before, after) in [
+        ("padding-top: 1px; &:hover { padding-top: 2px; }",
+         "&:hover { padding-top: 2px; }"),
+        ("color: red; @media (min-width: 1px) { padding-top: 2px; } padding-top: 1px;",
+         "color: red; @media (min-width: 1px) { padding-top: 2px; }")]:
+      let content = withCardRule(before)
+      let removed = writer(content).patchFile(reset, content, entry)
+      check removed.ok
+      check removed.patch.afterContent == withCardRule(after)
+    # Another rule's declaration of the property is not this entry's.
+    let elsewhere = withCardRule("padding-top: 1px;") & ".hero { padding-top: 3px; }\n"
+    let kept = writer(elsewhere).patchFile(reset, elsewhere, entry)
+    check kept.ok
+    check kept.patch.afterContent == elsewhere.replace(
+      ".destination-card { padding-top: 1px; }", ".destination-card { }")
+    # Two declarations in the rule's own top level stay ambiguous.
+    let twice = withCardRule("padding-top: 1px; padding-top: 2px;")
+    let ambiguous = writer(twice).patchFile(reset, twice, entry)
+    check not ambiguous.ok
+    check "the .destination-card rule has 2 padding-top declarations" in
+      ambiguous.diagnostics[0].message
+    # A selector written twice: the write refuses with the act's reason.
+    let twoRules = withCardRule("padding-top: 1px;") &
+      ".destination-card { padding-top: 3px; }\n"
+    let act = writer(twoRules).editRefusal(reset, entry)
+    check "has 2 .destination-card rules" in act
+    let write = writer(twoRules).patchFile(reset, twoRules, entry)
+    check not write.ok
+    check act in write.diagnostics[0].message
+
 suite "a canvas gesture is refused at the act where a row's commit would be":
   # isonim-pm issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-
   # staged-instead-of-refused-at-the-act; editor spec "Saving": a refusal the

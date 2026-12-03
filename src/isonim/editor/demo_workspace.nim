@@ -329,6 +329,33 @@ func demoRules(content, selector: string): seq[DemoRule] =
     else: discard
     inc at
 
+func demoOwnBody(content: string; rule: DemoRule): string =
+  ## ``rule``'s body with the inside of every nested block (`& .x { … }`,
+  ## `&:hover { … }`, `@media … { … }`, CSS Nesting 1) blanked out, so that
+  ## only the rule's own top-level declarations are read in it
+  ## (`demoDeclarations`), at the positions they have in the body. A nested
+  ## block's declarations style other elements, or the rule's elements in
+  ## another state or under a condition: they are not the declaration an
+  ## edit of the rule owns. The block's own braces are kept, so its prelude
+  ## (`@media (width: 600px)`) still ends at its `{` and is never read as a
+  ## declaration. A brace inside a comment, string or unquoted `url(...)` is
+  ## text (`css_patch.skipCssOpaque`), as `demoRuleDeclarations` reads it.
+  result = content[rule.bodyStart ..< rule.bodyEnd]
+  var at = rule.bodyStart
+  var depth = 0
+  while at < rule.bodyEnd:
+    let past = content.skipCssOpaque(at, rule.bodyEnd)
+    if past > at:
+      if depth > 0:
+        for k in at ..< past: result[k - rule.bodyStart] = ' '
+      at = past
+      continue
+    let ch = content[at]
+    if ch == '}' and depth > 0: dec depth
+    if depth > 0: result[at - rule.bodyStart] = ' '
+    if ch == '{': inc depth
+    inc at
+
 func demoPriority(declared: string): DeclarationPriority =
   ## What a writer reports it matched (`WorkspacePatchResult.matchedPriority`).
   declared.cssDeclaredPriority()
@@ -415,8 +442,10 @@ func setDemoDeclaration(plan: SourceEditPlan; content: string;
   # Read as CSS reads a declaration, across line breaks (`demoRowOwner`
   # reads the element's own declaration the same way): a rule that spreads
   # a declaration over lines still declares the property once, and is not
-  # given a second one.
-  let found = body.demoDeclarations(plan.property, multiLine = true)
+  # given a second one. Only the rule's own top-level declarations are read
+  # (`demoOwnBody`): a nested block's is another rule's.
+  let found = content.demoOwnBody(rule).demoDeclarations(plan.property,
+    multiLine = true)
   if found.len > 1:
     return refuse(wedPatchFailed, "the " & selector & " rule has " &
       $found.len & " " & plan.property & " declarations, so the one this " &
@@ -457,11 +486,13 @@ func setDemoDeclaration(plan: SourceEditPlan; content: string;
     if plan.expectedOldValue.len > 0:
       return refuse(wedSourceConflict, "the " & selector & " rule declares " &
         "no " & plan.property & ", not " & plan.expectedOldValue & ".")
-    # Before the closing brace, after the rule's last declaration: one
-    # space on either side, as the rule is written on one line.
+    # Before the closing brace, after the rule's last declaration (or a
+    # nested block): one space on either side, as the rule is written on one
+    # line.
     var stop = rule.bodyEnd
     while stop > rule.bodyStart and content[stop - 1] in Whitespace: dec stop
-    let separator = if stop > rule.bodyStart and content[stop - 1] != ';': "; "
+    let separator =
+      if stop > rule.bodyStart and content[stop - 1] notin {';', '}'}: "; "
       else: " "
     next = content[0 ..< stop] & separator & plan.property & ": " & value &
       "; " & content[rule.bodyEnd .. ^1]
@@ -506,14 +537,52 @@ func removeDemoDeclaration(plan: SourceEditPlan; content: string;
   # Read across line breaks, as CSS reads a declaration and as the value
   # writers read it: a declaration spread over lines is removed whole (its
   # first line to its last), not reported missing.
-  let found = content.demoDeclarations(removing, multiLine = true)
-  if found.len == 0:
-    return refuse(wedPatchFailed, file & " has no " & removing &
-      " declaration to remove.")
-  if found.len > 1:
-    return refuse(wedPatchFailed, file & " has " & $found.len & " " &
-      removing & " declarations, so the one this edit owns cannot be " &
-      "identified.")
+  #
+  # A class rule's declaration is removed only from that rule: the one
+  # top-level rule for its selector, not one its selector shares with others
+  # (`demoRuleRefusal`, the reason the act and a value write give too), and
+  # among that rule's own top-level declarations (`demoOwnBody`), as a value
+  # write finds the one it changes. A declaration of another rule, or of a
+  # block nested in this one, is not this entry's to remove. A token's
+  # definition is found in the whole file, as the token writer finds it.
+  let selector = demoRuleSelector(schema)
+  var found: seq[tuple[start, stop: int; value: string]]
+  if selector.len > 0:
+    let rules = content.demoRules(selector)
+    let refusal = demoRuleRefusal(rules, file, selector, plan.property)
+    if refusal.len > 0: return refuse(wedPatchFailed, refusal)
+    let rule = rules[0]
+    for own in content.demoOwnBody(rule).demoDeclarations(removing,
+        multiLine = true):
+      found.add (start: rule.bodyStart + own.start,
+        stop: rule.bodyStart + own.stop, value: own.value)
+    if found.len == 0:
+      var inRule, anywhere = false
+      for elsewhere in content.demoDeclarations(removing, multiLine = true):
+        anywhere = true
+        if elsewhere.start >= rule.bodyStart and elsewhere.stop <= rule.bodyEnd:
+          inRule = true
+      if inRule:
+        return refuse(wedPatchFailed, "its " & plan.property & " declaration " &
+          "is in a block nested in the " & selector & " rule, not the rule's own.")
+      if anywhere:
+        return refuse(wedPatchFailed, "its " & plan.property & " declaration " &
+          "is not in the " & selector & " rule.")
+      return refuse(wedPatchFailed, file & " has no " & removing &
+        " declaration to remove.")
+    if found.len > 1:
+      return refuse(wedPatchFailed, "the " & selector & " rule has " &
+        $found.len & " " & removing & " declarations, so the one this edit " &
+        "owns cannot be identified.")
+  else:
+    found = content.demoDeclarations(removing, multiLine = true)
+    if found.len == 0:
+      return refuse(wedPatchFailed, file & " has no " & removing &
+        " declaration to remove.")
+    if found.len > 1:
+      return refuse(wedPatchFailed, file & " has " & $found.len & " " &
+        removing & " declarations, so the one this edit owns cannot be " &
+        "identified.")
   let declaration = found[0]
   # Compared exactly as a value write compares it (`css_patch.cssValueMatches`):
   # the value's layout (tabs, runs of spaces, comments between its parts) is
@@ -530,17 +599,6 @@ func removeDemoDeclaration(plan: SourceEditPlan; content: string;
     let priority = plan.demoPriorityRefusal(file, plan.property,
       declaration.value)
     if priority.len > 0: return refuse(wedSourceConflict, priority)
-  # A class rule's declaration is removed only from that rule, and not from
-  # a rule its selector shares with others.
-  let selector = demoRuleSelector(schema)
-  if selector.len > 0:
-    let rules = content.demoRules(selector)
-    let refusal = demoRuleRefusal(rules, file, selector, plan.property)
-    if refusal.len > 0: return refuse(wedPatchFailed, refusal)
-    if declaration.start < rules[0].bodyStart or
-        declaration.stop > rules[0].bodyEnd:
-      return refuse(wedPatchFailed, "its " & plan.property & " declaration " &
-        "is not in the " & selector & " rule.")
   var first = declaration.start
   var last = declaration.stop
   var lineStart = first
@@ -631,8 +689,8 @@ func demoRowOwner(content: string; plan: SourceEditPlan;
       if rules.len > 1:
         result.why = "the source has " & $rules.len & " " & selector & " rules"
         continue
-      let body = content[rules[0].bodyStart ..< rules[0].bodyEnd]
-      let declared = body.demoDeclarations(plan.property, multiLine = true)
+      let declared = content.demoOwnBody(rules[0]).demoDeclarations(
+        plan.property, multiLine = true)
       if declared.len != 1:
         result.why = "the " & selector & " rule declares " & plan.property &
           (if declared.len == 0: " nowhere" else: " " & $declared.len & " times")
@@ -987,6 +1045,16 @@ proc demoVectorEditAdapter*(vectorSource, foundationSource: ref string): Workspa
     if selector.len == 0 or schema.file != DemoFoundationSource: return
     let rules = foundationSource[].demoRules(selector)
     if rules.len == 1 and ',' in rules[0].selector:
+      return demoRuleRefusal(rules, schema.file, selector, plan.property)
+    # A value written into the class rule, or a Reset of its declaration,
+    # needs the one top-level rule for the selector: with none, or two (the
+    # same selector written twice in the file), the write would refuse it
+    # (`setDemoDeclaration`, `removeDemoDeclaration`). That is known now,
+    # from the source as staged, so it is said at the act and the edit never
+    # reaches the preview, the history or the journal (editor spec
+    # "Saving"). A responsive override is written into its own `@media`
+    # rule (`setDemoOverride`) and needs no single base rule.
+    if rules.len != 1 and plan.breakpointCondition.len == 0:
       return demoRuleRefusal(rules, schema.file, selector, plan.property)
   # The rule a class entry's value is written into (`setDemoDeclaration`:
   # the one top-level rule for its selector), from the source this adapter

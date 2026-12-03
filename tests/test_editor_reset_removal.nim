@@ -118,7 +118,11 @@ suite "editor example writer: removal":
     foundation[] = DemoFoundationInitialSource
     let adapter = demoVectorEditAdapter(new(string), foundation)
     let entry = adapter.paddingEntry
-    let twice = DemoFoundationInitialSource & ".hero { padding: 18px; }\n"
+    # Two declarations in the class's own rule. (Another rule's `padding` is
+    # not this entry's and does not make the Reset ambiguous: resolver3
+    # round 2, below.)
+    let twice = DemoFoundationInitialSource.replace(DestinationRule,
+      ".destination-card { padding: 18px; padding: 24px; }\n")
     let ambiguous = adapter.patchFile(removalPlan(), twice, entry)
     check not ambiguous.ok
     check ambiguous.diagnostics.len == 1 and
@@ -685,8 +689,10 @@ suite "removal is admitted per schema entry and refused at the act":
         refused.diagnostics[0].message == reason & " Nothing was changed."
       check vm.inspector.pendingSourceEdits.val.len == 0
       check vm.inspector.undoStack.val.len == 0
-      # Two declarations: which one Reset means is unknowable.
-      foundation[] = DemoFoundationInitialSource & ".hero { padding: 18px; }\n"
+      # Two declarations in the card's rule: which one Reset means is
+      # unknowable.
+      foundation[] = DemoFoundationInitialSource.replace(DestinationRule,
+        ".destination-card { padding: 18px; padding: 24px; }\n")
       check vm.propertyResetRefusal("padding", sskSharedClass).contains(
         "2 padding declarations")
       # A read-only workspace refuses Reset like every other edit.
@@ -1027,11 +1033,12 @@ suite "Fill delete removes the fill's declaration, as Reset does":
       need(row)
       let delete = findByAttr(row, "data-fill-row-delete", "0")
       need(delete)
-      # Two declarations own the fill: neither Reset nor Delete can remove it.
-      # That depends on the file, which is read when the user reaches for
-      # the button.
+      # The `.card` rule is written twice, so the declaration that owns the
+      # fill cannot be identified: neither Reset nor Delete can remove it,
+      # with the reason the act gives too (resolver3 round 2). That depends
+      # on the file, which is read when the user reaches for the button.
       let reason = vm.propertyResetRefusal("background-color", sskLocalInstance)
-      check reason.contains("2 background-color declarations")
+      check reason.contains("2 .card rules")
       delete.fireEvent("pointerenter")
       check delete.attributes.getOrDefault("aria-disabled") == "true"
       check delete.attributes.getOrDefault("title") == reason
