@@ -5731,9 +5731,28 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check recorder.reloadedStories.anyIt(it.group == "Card" and
         it.name == "Default")
 
+      # Two edits of the padding declaration inside one auto-save window are
+      # two history entries, each journaled with its own plan and preview.
+      # Its commit preview is one row with their net change: from the value
+      # on disk before the first edit to the latest one.
+      discard vm.editSharedDesignProperty("padding", "26px", sskSharedClass)
       discard vm.editSharedDesignProperty("padding", "28px", sskSharedClass)
       check vm.inspector.selectedElement.val.properties.anyIt(
         it.name == "padding" and it.value == "28px")
+      checkpoint "source previews: " & $vm.inspector.sourcePreviews.val.mapIt(
+        it.plan.previewBefore & " -> " & it.plan.previewAfter)
+      check vm.inspector.sourcePreviews.val.countIt(
+        it.plan.property == "padding") == 2
+      let paddingPreviews = vm.sharedDesignCommitPreviews().filterIt(
+        it.property == "padding")
+      check paddingPreviews.len == 1
+      if paddingPreviews.len == 1:
+        let diff = paddingPreviews[0].sourceDiff.splitLines()
+        check diff.len == 3
+        check diff.len == 3 and diff[1].startsWith("- ") and
+          diff[1].endsWith("padding: 24px")
+        check diff.len == 3 and diff[2].startsWith("+ ") and
+          diff[2].endsWith("padding: 28px")
       let filterChanged = vm.editSharedDesignProperty("filter", "blur(4px)",
         sskSharedClass)
       check filterChanged.status == pesAccepted

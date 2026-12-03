@@ -9058,26 +9058,52 @@ proc sharedDesignPropertyEditors*(editor: EditorVM; mappedOnly = false): seq[
       if candidate.status != sdesUnsupported or candidate.diagnostics.len > 0:
         result.add candidate
 
+func coalescedSourcePreviewPlans(previews: seq[CSSSourcePreview]): seq[
+    SourceEditPlan] =
+  ## One plan per declaration (`sameSourceJournalSlot`), in the order each
+  ## declaration was first edited: the latest edit's plan, diffed from the
+  ## value before the first edit.
+  ##
+  ## The journal keeps one plan per history entry, because each entry is
+  ## written as its own step (`replacesJournaledPlan`), so two edits of one
+  ## declaration -- choosing a scope, which commits the row's current value
+  ## there, then typing a new value -- leave two previews. A commit preview
+  ## describes what a declaration becomes, so it shows their net change once
+  ## rather than one row per step, the first of which may change nothing.
+  for preview in previews:
+    var slot = -1
+    for i, earlier in result:
+      if earlier.sameSourceJournalSlot(preview.plan):
+        slot = i
+        break
+    if slot < 0:
+      result.add preview.plan
+    else:
+      var combined = preview.plan
+      combined.oldValue = result[slot].oldValue
+      combined.previewBefore = result[slot].previewBefore
+      result[slot] = combined
+
 proc sharedDesignCommitPreviews*(editor: EditorVM): seq[
     SharedDesignCommitPreview] =
-  for preview in editor.inspector.sourcePreviews.val:
-    var choice = SourceScopeChoice(kind: preview.plan.sourceScope,
-      label: preview.plan.sourceScope.sourceScopeChoiceLabel())
-    for candidate in preview.plan.sourceScopeChoices:
-      if candidate.kind == preview.plan.sourceScope:
+  for plan in editor.inspector.sourcePreviews.val.coalescedSourcePreviewPlans():
+    var choice = SourceScopeChoice(kind: plan.sourceScope,
+      label: plan.sourceScope.sourceScopeChoiceLabel())
+    for candidate in plan.sourceScopeChoices:
+      if candidate.kind == plan.sourceScope:
         choice = candidate
         break
-    var prop = PropertyInfo(name: preview.plan.property,
-      value: preview.plan.oldValue,
-      sourceFile: preview.plan.file,
-      sourceLine: preview.plan.line,
-      schemaKey: preview.plan.schemaKey,
-      tokenName: preview.plan.tokenName)
+    var prop = PropertyInfo(name: plan.property,
+      value: plan.oldValue,
+      sourceFile: plan.file,
+      sourceLine: plan.line,
+      schemaKey: plan.schemaKey,
+      tokenName: plan.tokenName)
     for elementProp in editor.inspector.selectedElement.val.properties:
-      if elementProp.name == preview.plan.property:
+      if elementProp.name == plan.property:
         prop = elementProp
         break
-    result.add editor.commitPreviewFor(prop, preview.plan, choice)
+    result.add editor.commitPreviewFor(prop, plan, choice)
 
 proc planSharedDesignEdit*(editor: EditorVM; property, newValue: string;
     sourceScope: SourceScopeChoiceKind): SharedDesignEditResult =
