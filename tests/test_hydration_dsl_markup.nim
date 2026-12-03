@@ -1,0 +1,124 @@
+## Hydrating markup the `ui:` DSL wrote with an inline event-handler
+## attribute, with the same block compiled for the client (`ui(r):`):
+##
+## - a string `on*` attribute stays on the adopted element with the
+##   server's value, gets no listener, and costs no miss;
+## - a proc `on*` value is still a listener after hydration, also next to an
+##   inline handler on the same element.
+##
+## JS backend only (under Node).
+##
+## MOCK POLICY (workspace rule: every mock justified in the header). Node
+## has no DOM, so `hydration_dom_shim` installs a minimal one (see its
+## header); it records which events got a listener instead of dispatching
+## them. `hydrate`, the web renderer, the server renderer and the reactive
+## core are the real ones.
+
+when not defined(js):
+  {.error: "test_hydration_dsl_markup must be compiled with the JS backend".}
+
+import hydration_dom_shim
+import std/unittest
+import isonim/rxcore
+import isonim/dsl/ui
+import isonim/ssr/[renderer, escape]
+import isonim/web/[dom_api, web_renderer, hydration]
+
+proc makeServerContainer(html: string): Element =
+  result = document.createElement("div")
+  {.emit: ["globalThis.__isonimParseInto(", result, ", ", cstring(html), ");"].}
+
+proc startHydration() =
+  ## What the server's hydration script leaves for `hydrate`.
+  sharedConfig.context = nil
+  sharedConfig.registry = nil
+  sharedConfig.done = false
+  {.emit: "globalThis._$HY = {events: [], completed: new WeakSet(), r: {}, fe: function() {}};".}
+
+proc hydrateWith(container: Element; build: proc(r: WebRenderer): Element): proc() =
+  ## Hydrates `container` with `build`; returns the disposer.
+  let r = WebRenderer()
+  var stop: proc()
+  createRoot proc(d: proc()) =
+    stop = d
+    hydrate(proc(): Node = Node(build(r)), container)
+  stop
+
+proc listenerTypes(n: Node): seq[string] =
+  ## The events the shim saw a listener added for, in order.
+  var count: int
+  {.emit: [count, " = (", n, ".__isonimListenerTypes || []).length;"].}
+  for i in 0 ..< count:
+    var t: cstring
+    {.emit: [t, " = ", n, ".__isonimListenerTypes[", i, "];"].}
+    result.add $t
+
+proc attr(n: Node; name: string): string =
+  let v = Element(n).getAttribute(cstring(name))
+  if v.isNil: "<absent>" else: $v
+
+proc formServer(): string =
+  renderToString(proc(): string =
+    ui:
+      form(action = "/delete", onsubmit = "return confirm('Sure?')"):
+        button(`type` = "submit"): text "Delete")
+
+proc formClient(r: WebRenderer): Element =
+  ui(r):
+    form(action = "/delete", onsubmit = "return confirm('Sure?')"):
+      button(`type` = "submit"): text "Delete"
+
+suite "hydrate: inline event-handler attributes":
+  test "a string literal stays the server's attribute, without a listener or a miss":
+    let html = formServer()
+    check html == "<form data-hk=\"1\" action=\"/delete\" onsubmit=\"return confirm('Sure?')\">" &
+      "<button data-hk=\"2\" type=\"submit\">Delete</button></form>"
+    let container = makeServerContainer(html)
+    let serverForm = container.Node.firstChild
+    startHydration()
+    let stop = hydrateWith(container, formClient)
+    check hydrationMismatches() == 0
+    check container.Node.firstChild == serverForm
+    check serverForm.attr("onsubmit") == "return confirm('Sure?')"
+    check serverForm.listenerTypes.len == 0
+    stop()
+
+  test "a string expression is an attribute on both sides, not a listener":
+    let target = "/apps/a"
+    let script = "go(this.dataset.target)"
+    let html = renderToString(proc(): string =
+      ui:
+        button(`data-target` = target, onclick = script): text "Go")
+    check html == "<button data-hk=\"1\" data-target=\"/apps/a\" onclick=\"go(this.dataset.target)\">Go</button>"
+    let container = makeServerContainer(html)
+    let serverButton = container.Node.firstChild
+    startHydration()
+    let stop = hydrateWith(container, proc(r: WebRenderer): Element =
+      ui(r):
+        button(`data-target` = target, onclick = script): text "Go")
+    check hydrationMismatches() == 0
+    check container.Node.firstChild == serverButton
+    check serverButton.attr("onclick") == "go(this.dataset.target)"
+    check serverButton.listenerTypes.len == 0
+    stop()
+
+  test "a proc value is still a listener, also beside an inline handler":
+    var clicks = 0
+    let html = renderToString(proc(): string =
+      ui:
+        input(`type` = "checkbox", onchange = "this.form.submit()",
+              onclick = proc() = inc clicks))
+    check html == "<input data-hk=\"1\" type=\"checkbox\" onchange=\"this.form.submit()\" />"
+    let container = makeServerContainer(html)
+    let serverInput = container.Node.firstChild
+    startHydration()
+    let stop = hydrateWith(container, proc(r: WebRenderer): Element =
+      ui(r):
+        input(`type` = "checkbox", onchange = "this.form.submit()",
+              onclick = proc() = inc clicks))
+    check hydrationMismatches() == 0
+    check container.Node.firstChild == serverInput
+    check serverInput.attr("onchange") == "this.form.submit()"
+    check serverInput.attr("onclick") == "<absent>"
+    check serverInput.listenerTypes == @["click"]
+    stop()

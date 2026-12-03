@@ -639,6 +639,7 @@ test-js: build-tailwind
     nim js -r tests/test_ssr_hydration_e2e.nim
     bash tests/run_hydration_mutants.sh
     nim js -r tests/test_hydration_set_text.nim
+    nim js -r tests/test_hydration_dsl_markup.nim
     nim js -r tests/test_app_e2e.nim
     nim js -r tests/test_web_components_advanced.nim
     nim js -r tests/test_third_party.nim
@@ -722,6 +723,9 @@ test-dsl: build-tailwind
     nim c -r tests/test_dsl.nim
     nim js -r tests/test_dsl.nim
     nim c -r tests/test_dsl_ssr.nim
+    # The client hydrating what the string backend wrote, for the DSL forms
+    # whose two sides differ (inline handlers). JS only (Node).
+    nim js -r tests/test_hydration_dsl_markup.nim
     # Static vocabulary checks. C only: shells out to `nim check`.
     nim c -r tests/test_dsl_vocabulary.nim
     # Backend element hook (a renderer's typed `noteElement` overload), alone

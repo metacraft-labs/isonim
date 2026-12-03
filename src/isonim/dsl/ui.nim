@@ -8,7 +8,9 @@
 ## - ``ui(renderer): body`` — client mode. Creates a reactive element tree
 ##   via the renderer API (createElement, setAttribute, appendChild, etc.).
 ##   Dynamic attributes and text are wrapped in ``createRenderEffect`` for
-##   fine-grained reactivity. Event handlers are attached via addEventListener.
+##   fine-grained reactivity. Event handlers are attached via addEventListener;
+##   an ``on*`` attribute whose value is a ``string`` is an inline handler and
+##   is set as an attribute instead (see "Inline event-handler attributes").
 ##
 ## - ``ui: body`` — SSR string mode. Generates HTML via string concatenation
 ##   (``&`` operator chains). Nim's compiler already folds adjacent string
@@ -146,6 +148,54 @@ proc isHydrationFlag(attrName: string): bool {.compileTime.} =
 proc genName(prefix: string): NimNode {.compileTime.} =
   inc gensymCounter
   result = ident(prefix & $gensymCounter)
+
+# ---------------------------------------------------------------------------
+# Inline event-handler attributes
+# ---------------------------------------------------------------------------
+#
+# An `on*` attribute is classified by the TYPE of its value, not by its
+# syntax. A proc or closure is an event listener: `addEventListener` on the
+# client, nothing in server markup, since a listener cannot be serialised. A
+# `string` is the HTML inline handler (`onsubmit="return confirm(…)"`), an
+# attribute like any other: written, attribute-escaped, by the server
+# backends and set with `setAttribute` by the client. So a page rendered only
+# on the server can carry one, and a hydrating client sets the same
+# attribute (a no-op on the adopted element) instead of binding a listener.
+#
+# The macro sees untyped syntax, so for anything but a string literal the
+# decision is emitted into the generated code (`whenStringTyped`) and made by
+# the compiler once the value has a type. A value whose type cannot be
+# computed on its own -- a sugar lambda `(ev) => …` whose parameter type is
+# inferred from the renderer's `addEventListener` overloads -- fails the
+# `compiles` probe and stays a listener, so every handler that compiled
+# before still compiles to the same listener.
+#
+# The DSL never builds script source: the value is escaped for the HTML
+# attribute only. Escaping for HTML does not make data safe inside a
+# JavaScript string inside the attribute, so data belongs in a `data-*`
+# attribute that a constant handler reads (`this.dataset.url`).
+
+proc isStringLiteral(node: NimNode): bool {.compileTime.} =
+  node.kind in {nnkStrLit, nnkRStrLit, nnkTripleStrLit}
+
+proc whenStringTyped(value, asString, otherwise: NimNode): NimNode {.compileTime.} =
+  ## `asString` when `value` has type `string`, else `otherwise`:
+  ##
+  ##   when compiles(typeof(value)):
+  ##     when typeof(value) is string: asString
+  ##     else: otherwise
+  ##   else: otherwise
+  ##
+  ## Usable as a statement and as an expression (both branches must then be
+  ## expressions of one type). `value` is only typed here, never evaluated:
+  ## the branch that is kept evaluates it once.
+  let probe = newCall(ident"typeof", value.copyNimTree)
+  let inner = nnkWhenStmt.newTree(
+    nnkElifBranch.newTree(infix(probe.copyNimTree, "is", ident"string"), asString),
+    nnkElse.newTree(otherwise.copyNimTree))
+  nnkWhenStmt.newTree(
+    nnkElifBranch.newTree(newCall(ident"compiles", probe), inner),
+    nnkElse.newTree(otherwise))
 
 # ---------------------------------------------------------------------------
 # Scene-graph emission (SGR-M1)
@@ -777,7 +827,8 @@ proc processElement(rendererSym: NimNode; node: NimNode;
 
     # Per-element static vocabulary check. Collects the attribute names
     # (skipping `ref`, which is a macro directive, and `on*` handlers,
-    # which route to addEventListener, not to an attribute slot), split by
+    # which route to addEventListener, or are HTML inline handlers that no
+    # vocabulary lists), split by
     # the same style/attr routing the codegen below uses, and emits a
     # `when compiles` guard that folds away for renderers without the hook.
     var vocabStyles: seq[string] = @[]
@@ -890,11 +941,20 @@ proc processElement(rendererSym: NimNode; node: NimNode;
             # client counts every element anyway.
             discard
           elif isEventHandler(attrName):
-            # Event handler: onclick = proc() = ...
-            let evName = eventName(attrName)
-            stmts.add(newCall(
+            # A proc value is a listener (`onclick = proc() = ...`); a string
+            # value is the inline-handler attribute (see "Inline
+            # event-handler attributes"), set once for a literal and in a
+            # render effect otherwise, as any attribute.
+            let listen = newCall(
               newDotExpr(rendererSym, ident"addEventListener"),
-              elSym, newStrLitNode(evName), attrVal))
+              elSym, newStrLitNode(eventName(attrName)), attrVal)
+            let setAttr = newCall(newDotExpr(rendererSym, ident"setAttribute"),
+              elSym, newStrLitNode(attrName), attrVal.copyNimTree)
+            if isStringLiteral(authoredVal):
+              stmts.add(setAttr)
+            else:
+              stmts.add(whenStringTyped(attrVal,
+                newStmtList(tplEffect(setAttr)), newStmtList(listen)))
           elif attrName == "class" and not isDynamic(attrVal):
             # Static class attribute — always set as attribute (for CSS/debugging),
             # AND expand recognized Tailwind utilities to setStyle calls on native.
@@ -1093,9 +1153,17 @@ proc tplElement(rendererSym, node: NimNode; parent: int;
         continue
       let value = arg[1].copyNimTree
       if isEventHandler(attrName):
-        ensureHole()
-        pending.add newCall(newDotExpr(rendererSym, ident"addEventListener"),
-                            holeSym, newStrLitNode(eventName(attrName)), value)
+        if isStringLiteral(value):
+          # An inline handler (see "Inline event-handler attributes").
+          attrs.add (attrName, value.strVal)
+        else:
+          ensureHole()
+          let listen = newCall(newDotExpr(rendererSym, ident"addEventListener"),
+                               holeSym, newStrLitNode(eventName(attrName)), value)
+          let setAttr = newCall(newDotExpr(rendererSym, ident"setAttribute"),
+                                holeSym, newStrLitNode(attrName), value.copyNimTree)
+          pending.add whenStringTyped(value,
+            newStmtList(tplEffect(setAttr)), newStmtList(listen))
       elif attrName == "class":
         if not isDynamic(value):
           if value.kind notin {nnkStrLit, nnkRStrLit, nnkTripleStrLit}: return false
@@ -1504,8 +1572,15 @@ proc ssrNodeExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
         elif stableIdsEnabled and attrName == "key":
           discard
         elif isEventHandler(attrName):
-          # Event handlers are ignored in SSR
-          discard
+          # A listener has no markup; a string value is the inline-handler
+          # attribute (see "Inline event-handler attributes").
+          let written = newCall(ident"&", newCall(ident"&",
+            newStrLitNode(" " & attrName & "=\""),
+            newCall(ident"escapeAttr", attrVal)), newStrLitNode("\""))
+          if isStringLiteral(authoredVal):
+            tagParts.add(written)
+          else:
+            tagParts.add(whenStringTyped(attrVal, written, newStrLitNode("")))
         elif attrName == "needsId" or attrName == "hydrate":
           # Special: mark for hydration key
           hasHydrationKey = true
@@ -1695,6 +1770,7 @@ type
     sokEscapedAttr  ## Dynamic attribute value (needs attr escaping)
     sokRaw          ## Raw expression (no escaping, e.g. raw "...")
     sokHydrationKey ## The element's hydration key (markers.nim)
+    sokInlineHandler ## A non-literal `on*` value: its attribute when it is a string
     sokNimStmt      ## Pass-through Nim statement (let, var, discard, etc.)
     sokIf           ## if/elif/else control flow
     sokFor          ## for loop
@@ -1708,6 +1784,9 @@ type
       expr*: NimNode
     of sokHydrationKey:
       forceKey*: bool  ## `hydrate = true`: a key even outside a hydratable render
+    of sokInlineHandler:
+      handlerAttr*: string   ## the attribute name as written (`onsubmit`)
+      handlerExpr*: NimNode  ## the authored value
     of sokNimStmt:
       stmt*: NimNode
     of sokIf:
@@ -1869,7 +1948,18 @@ proc collectNode(node: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
         elif stableIdsEnabled and attrName == "key":
           discard
         elif isEventHandler(attrName):
-          discard # Ignored in SSR
+          # A listener has no markup; a string value is the inline-handler
+          # attribute (see "Inline event-handler attributes"). A literal is
+          # escaped now, like a static attribute; any other value is typed
+          # by the compiler in the emitted code.
+          if isStringLiteral(attrVal):
+            openTag.add(" " & attrName & "=\"" & escapeAttrCompileTime(
+                attrVal.strVal) & "\"")
+          else:
+            pendingOps.add(StreamOp(kind: sokStatic, text: openTag))
+            openTag = ""
+            pendingOps.add(StreamOp(kind: sokInlineHandler,
+              handlerAttr: attrName, handlerExpr: attrVal))
         elif attrName == "needsId" or attrName == "hydrate":
           keyOp.forceKey = true
         elif not isDynamic(attrVal):
@@ -1969,6 +2059,14 @@ proc emit(ops: seq[StreamOp]; streamSym: NimNode;
     of sokHydrationKey:
       stmts.add(newCall(newDotExpr(streamSym, ident"write"),
         newCall(bindSym"ssrHydrationKey", newLit(op.forceKey))))
+    of sokInlineHandler:
+      let writes = newStmtList(
+        newCall(newDotExpr(streamSym, ident"write"),
+          newStrLitNode(" " & op.handlerAttr & "=\"")),
+        newCall(ident"writeEscapedAttr", streamSym, op.handlerExpr.copyNimTree),
+        newCall(newDotExpr(streamSym, ident"write"), newStrLitNode("\"")))
+      stmts.add(whenStringTyped(op.handlerExpr, writes,
+        newStmtList(nnkDiscardStmt.newTree(newEmptyNode()))))
     of sokNimStmt:
       stmts.add(op.stmt)
     of sokIf:
@@ -2081,7 +2179,8 @@ macro ui*(body: untyped): untyped =
   ##
   ## This is the same DSL syntax as `ui(renderer): body`, but targeting
   ## string output instead of a renderer element tree. Dynamic expressions
-  ## are evaluated inline (no reactive effects). Event handlers are ignored.
+  ## are evaluated inline (no reactive effects). Event listeners (proc
+  ## values) are omitted; a string `on*` value is written as its attribute.
   result = uiSsrImpl(body)
 
 macro isomorphicUi*(renderer: untyped; body: untyped): untyped =

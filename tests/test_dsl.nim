@@ -684,3 +684,75 @@ suite "DSL — std/sugar interop":
       check clickTarget == root
       check inputTarget == root
       dispose()
+
+suite "DSL — inline event-handler attributes":
+  ## An `on*` attribute whose value has type `string` is an HTML attribute,
+  ## set with `setAttribute`, and gets no listener; a proc value is a
+  ## listener exactly as before.
+  test "a string literal is set as the attribute, without a listener":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let root = ui(renderer):
+        form(action = "/x", onsubmit = "return confirm('a\"&b')"):
+          text "f"
+      check root.attributes["onsubmit"] == "return confirm('a\"&b')"
+      check root.attributes["action"] == "/x"
+      check root.eventListeners.len == 0
+      check root.eventHandlers.len == 0
+      dispose()
+
+  test "a string variable is set as the attribute, without a listener":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let script = "go(this.dataset.url)"
+      let root = ui(renderer):
+        button(`data-url` = "/u", onclick = script):
+          text "b"
+      check root.attributes["onclick"] == script
+      check "click" notin root.eventListeners
+      check root.eventHandlers.len == 0
+      dispose()
+
+  test "a string expression is reactive, as any dynamic attribute":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let script = createSignal("a()")
+      let root = ui(renderer):
+        button(onclick = script.val):
+          text "b"
+      check root.attributes["onclick"] == "a()"
+      script.val = "b()"
+      check root.attributes["onclick"] == "b()"
+      check root.eventListeners.len == 0
+      dispose()
+
+  test "string and proc handlers on one element":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      var clicked = 0
+      let root = ui(renderer):
+        input(`type` = "checkbox", onchange = "this.form.submit()",
+              onclick = proc() = inc clicked)
+      check root.attributes["onchange"] == "this.form.submit()"
+      check "onclick" notin root.attributes
+      check "change" notin root.eventListeners
+      root.fireEvent("click")
+      check clicked == 1
+      dispose()
+
+  test "a proc variable and an event-taking lambda stay listeners":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      var clicked = 0
+      var seen = ""
+      let handler = proc() = inc clicked
+      let root = ui(renderer):
+        button(onclick = handler, onkeydown = (ev: MockEvent) => (seen = ev.`type`)):
+          text "b"
+      check "onclick" notin root.attributes
+      check "onkeydown" notin root.attributes
+      root.fireEvent("click")
+      root.fireEvent("keydown")
+      check clicked == 1
+      check seen == "keydown"
+      dispose()

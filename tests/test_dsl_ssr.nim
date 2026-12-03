@@ -16,6 +16,7 @@ import isonim/core/[signals, owner]
 import isonim/dsl/ui
 import isonim/ssr/escape
 import isonim/ssr/markers
+import isonim/ssr/stream
 import isonim/testing/mock_dom
 import isonim/ssr/renderer
 
@@ -511,3 +512,82 @@ suite "SSR top-level control flow is rejected, not silently dropped":
       h1: text "title"
       p: text "body"
     check html == "<div><h1>title</h1><p>body</p></div>"
+
+# ---------------------------------------------------------------------------
+# Inline event-handler attributes: a string `on*` value is an HTML attribute
+# ---------------------------------------------------------------------------
+#
+# An `on*` attribute whose value has type `string` is written as the
+# attribute, escaped like any other (`"` and `&`); a proc value is still a
+# client listener and writes nothing here. The decision is by type, so a
+# string expression is an attribute as a literal is.
+
+proc confirmScript(what: string): string =
+  ## A string-valued call: an inline handler whose value is computed.
+  "return confirm('Delete " & what & "?')"
+
+suite "ui: inline event-handler attributes on the server":
+  test "a string literal is written as the attribute, escaped":
+    let html = ui:
+      form(action = "/x", onsubmit = "return go(\"a&b<c>'d\")"):
+        text "f"
+    check html == "<form action=\"/x\" onsubmit=\"return go(&quot;a&amp;b<c>'d&quot;)\">f</form>"
+
+  test "a string variable is written as the attribute, escaped":
+    let script = "go(\"x&y<z>'w\")"
+    let html = ui:
+      button(onclick = script): text "b"
+    check html == "<button onclick=\"go(&quot;x&amp;y<z>'w&quot;)\">b</button>"
+
+  test "a string-valued call is written as the attribute":
+    let html = ui:
+      form(onsubmit = confirmScript("app")): text "f"
+    check html == "<form onsubmit=\"return confirm('Delete app?')\">f</form>"
+
+  test "a proc handler still writes nothing":
+    var clicked = 0
+    let handler = proc() = inc clicked
+    let html = ui:
+      button(onclick = handler, ondblclick = proc() = inc clicked): text "b"
+    check html == "<button>b</button>"
+    check clicked == 0
+
+  test "string and proc handlers on one element, in authored order":
+    var clicked = 0
+    let html = renderToString(proc(): string =
+      ui:
+        input(`type` = "checkbox", onchange = "this.form.submit()", name = "m",
+              onclick = (proc() = inc clicked)))
+    check html == "<input data-hk=\"1\" type=\"checkbox\" onchange=\"this.form.submit()\" name=\"m\" />"
+    check clicked == 0
+
+  test "data in a data attribute, a constant handler":
+    ## The recommended form for data: the value is only ever an
+    ## attribute value, never part of the script.
+    let url = "postgres://u:p@h/db?x=\"1\"&y='2'"
+    let html = ui:
+      button(`data-url` = url,
+             onclick = "navigator.clipboard.writeText(this.dataset.url)"):
+        text "Copy"
+    check html == "<button data-url=\"postgres://u:p@h/db?x=&quot;1&quot;&amp;y='2'\" " &
+      "onclick=\"navigator.clipboard.writeText(this.dataset.url)\">Copy</button>"
+
+  test "the stream backend writes the same bytes":
+    let script = "go(\"x&y\")"
+    var clicked = 0
+    let output = newStringOutputStream()
+    uiWrite(output):
+      tdiv:
+        form(onsubmit = "return go(\"a&b<c>'d\")"):
+          button(onclick = script, ondblclick = proc() = inc clicked): text "b"
+          button(onclick = confirmScript("x")): text "c"
+    let stringHtml = ui:
+      tdiv:
+        form(onsubmit = "return go(\"a&b<c>'d\")"):
+          button(onclick = script, ondblclick = proc() = inc clicked): text "b"
+          button(onclick = confirmScript("x")): text "c"
+    check output.getOutput() == stringHtml
+    check stringHtml == "<div><form onsubmit=\"return go(&quot;a&amp;b<c>'d&quot;)\">" &
+      "<button onclick=\"go(&quot;x&amp;y&quot;)\">b</button>" &
+      "<button onclick=\"return confirm('Delete x?')\">c</button></form></div>"
+    check clicked == 0

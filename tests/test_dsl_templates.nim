@@ -104,3 +104,27 @@ suite "static subtree templates":
       # The `ul` holds a loop, so it is built node by node; each `li` is a template.
       check templateCalls == 3
       check dump(templated) == dump(template_plain.mixed(r, items))
+
+  test "an inline handler is an attribute in a template, a listener stays a hole":
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      let script = createSignal("a()")
+      let clicks = createSignal(0)
+      var held: MockNode
+      templateCalls = 0
+      let templated = inlineHandlers(r, script, clicks, held)
+      check templateCalls == 1
+      check templated.attributes["onsubmit"] == "return confirm('ok')"
+      check templated.eventListeners.len == 0
+      check held.attributes["onclick"] == "a()"
+      check held.eventListeners.len == 0
+      script.val = "b()"
+      check held.attributes["onclick"] == "b()"
+      templated.children[1].fireEvent("click")
+      check clicks.val == 1
+      let script2 = createSignal("b()")
+      let clicks2 = createSignal(0)
+      var held2: MockNode
+      let plain = template_plain.inlineHandlers(r, script2, clicks2, held2)
+      check dump(templated) == dump(plain)
+      dispose()

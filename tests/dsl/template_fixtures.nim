@@ -33,3 +33,12 @@ proc mixed(r: MockRenderer; items: seq[string]): MockNode =
         let shown = item
         li(class = "item"):
           span: text shown
+
+proc inlineHandlers(r: MockRenderer; script: Signal[string]; clicks: Signal[int];
+                    held: var MockNode): MockNode =
+  ui(r):
+    form(class = "confirm", onsubmit = "return confirm('ok')"):
+      button(class = "go", onclick = script.val, ref = held):
+        text "go"
+      button(class = "inc", onclick = proc() = clicks.val = clicks.val + 1):
+        text "+"
