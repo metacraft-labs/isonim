@@ -110,8 +110,10 @@ const
     "newSuspenseContext", "useTransition", "startTransition"]
     ## Identifiers of the retired API.
   legacyModules* = ["isonim/core/resource", "isonim/core/suspense",
-    "isonim/core/transition"]
-    ## Modules of the retired API.
+    "isonim/core/transition", "isonim/server/data_loading"]
+    ## Modules of the retired API. `isonim/server/data_loading` held
+    ## `createServerResource`; the `isonim/server` umbrella no longer
+    ## re-exports it, so importing the umbrella is not a use.
   flagWords* = ["loading", "pending", "busy", "fetching", "inflight"]
     ## A `createSignal` whose name contains one of these (any case) is a
     ## hand-written loading flag.
@@ -488,6 +490,21 @@ proc importHits(codeLines: seq[string]): seq[ImportHit] =
     for (x, y) in splitTop(s, a, b):
       expandModules(s, lineOf, x, y, "", result)
 
+proc containsModulePath(code, m: string): bool =
+  ## True when `code` contains the module path `m` as whole path
+  ## components: not preceded by an identifier character (`myisonim/...`)
+  ## and not followed by one or by `/` (`.../resource_view`,
+  ## `.../suspense2`, `.../resource/x`). A blank, `,`, `]`, a quote, a
+  ## pragma, `.nim` or the end of the line may follow it.
+  var at = code.find(m)
+  while at >= 0:
+    let e = at + m.len
+    if (at == 0 or code[at - 1] notin IdentChars) and
+       (e >= code.len or code[e] notin IdentChars + {'/'}):
+      return true
+    at = code.find(m, at + 1)
+  false
+
 proc scanText(file, text: string; product: bool;
               fields: HashSet[string]): seq[LegacyApiFinding] =
   ## `scanSource`, with a stale guard also reported where it reads one of
@@ -510,9 +527,11 @@ proc scanText(file, text: string; product: bool;
     let head = code.strip
     for m in legacyModules:
       # The parsed statement (`importHits`), or, as before it, an import
-      # line that contains the module's path anywhere.
+      # line that contains the module's whole path anywhere (this also
+      # catches forms the parser does not read, such as a pragma after the
+      # path: `import isonim/core/resource {.all.}`).
       if (n, m) in imports or
-         (code.contains(m) and (head.startsWith("import") or
+         (containsModulePath(code, m) and (head.startsWith("import") or
                                 head.startsWith("from") or
                                 head.startsWith("include"))):
         result.add LegacyApiFinding(file: file, line: n, rule: "legacy-import", text: l)

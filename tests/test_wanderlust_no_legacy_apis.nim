@@ -15,7 +15,8 @@
 ##     (`createResource`, `createDeferredResource`, `createServerResource`,
 ##     `ResourceState`, `SuspenseContext`, `newSuspenseContext`,
 ##     `useTransition`, `startTransition`, or an import of
-##     `isonim/core/resource`, `suspense` or `transition`).
+##     `isonim/core/resource`, `suspense` or `transition`, or of
+##     `isonim/server/data_loading`).
 ##  2. No example code keeps a generation counter (an identifier named
 ##     `gen`, `generation`, `epoch` or ending in `Generation`, `Gen` or
 ##     `Epoch` that is incremented) or a stale guard comparing against one,

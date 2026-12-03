@@ -57,6 +57,50 @@ suite "legacy_api_gate -- rule 1, the retired API":
     check rules("import isonim/core/[types,\n    suspense]\nlet a = 1", false) ==
       @["legacy-import"]
 
+  test "the server resource module, in every import form":
+    # `createServerResource` lived in `isonim/server/data_loading`: a file
+    # that keeps the import after its last use still depends on the old API.
+    check rules("import isonim/server/data_loading", false) == @["legacy-import"]
+    check rules("import isonim/server/[data_loading]", false) == @["legacy-import"]
+    check rules("import isonim/server/[pragma, rpc, data_loading]", false) ==
+      @["legacy-import"]
+    let src = "import isonim/server/[\n  pragma,\n  data_loading,\n  rpc\n]\n" &
+      "let a = 1\n"
+    let found = scanSource("x.nim", src, false)
+    check found.len == 1
+    if found.len == 1:
+      check found[0].rule == "legacy-import"
+      check found[0].line == 3
+      check found[0].text == "  data_loading,"
+    check rules("from isonim/server/data_loading import createServerResource",
+                false) == @["legacy-api", "legacy-import"]
+    check rules("from isonim/server/data_loading import nil", false) ==
+      @["legacy-import"]
+
+  test "the server umbrella, and modules that only share the name, are not":
+    check rules("import isonim/server", false).len == 0
+    check rules("import isonim/server/[pragma, rpc, context]", false).len == 0
+    check rules("import myapp/server/data_loading", false).len == 0
+    check rules("import isonim/server/my_data_loading", false).len == 0
+    check rules("import isonim/server/[pragma, data_loading_view]", false).len == 0
+    check rules("import app/data_loading", false).len == 0
+
+  test "a module whose path only extends a retired one is not":
+    # The path must end where the retired module's path ends: a longer
+    # last component (or a longer first one) names another module.
+    check rules("import isonim/server/data_loading_view", false).len == 0
+    check rules("import isonim/core/resource_view", false).len == 0
+    check rules("import isonim/core/resource_view as rv", false).len == 0
+    check rules("from isonim/core/suspense2 import nil", false).len == 0
+    check rules("import myisonim/core/resource", false).len == 0
+    check rules("import isonim/server/[data_loading_view, pragma]", false).len == 0
+    # The whole path still matches, whatever follows it on the line.
+    check rules("import isonim/core/resource {.all.}", false) == @["legacy-import"]
+    check rules("import isonim/core/resource # was here", false) == @["legacy-import"]
+    check rules("import isonim/core/resource, std/os", false) == @["legacy-import"]
+    check rules("include \"isonim/core/suspense\"", false) == @["legacy-import"]
+    check rules("import pkg/isonim/server/data_loading", false) == @["legacy-import"]
+
   test "lists, aliases, except clauses, spaced and quoted paths":
     check rules("import std/os, isonim/core/[types, transition]", false) ==
       @["legacy-import"]
