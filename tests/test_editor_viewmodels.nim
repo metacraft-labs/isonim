@@ -5731,9 +5731,28 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check recorder.reloadedStories.anyIt(it.group == "Card" and
         it.name == "Default")
 
+      # Two edits of the padding declaration inside one auto-save window are
+      # two history entries, each journaled with its own plan and preview.
+      # Its commit preview is one row with their net change: from the value
+      # on disk before the first edit to the latest one.
+      discard vm.editSharedDesignProperty("padding", "26px", sskSharedClass)
       discard vm.editSharedDesignProperty("padding", "28px", sskSharedClass)
       check vm.inspector.selectedElement.val.properties.anyIt(
         it.name == "padding" and it.value == "28px")
+      checkpoint "source previews: " & $vm.inspector.sourcePreviews.val.mapIt(
+        it.plan.previewBefore & " -> " & it.plan.previewAfter)
+      check vm.inspector.sourcePreviews.val.countIt(
+        it.plan.property == "padding") == 2
+      let paddingPreviews = vm.sharedDesignCommitPreviews().filterIt(
+        it.property == "padding")
+      check paddingPreviews.len == 1
+      if paddingPreviews.len == 1:
+        let diff = paddingPreviews[0].sourceDiff.splitLines()
+        check diff.len == 3
+        check diff.len == 3 and diff[1].startsWith("- ") and
+          diff[1].endsWith("padding: 24px")
+        check diff.len == 3 and diff[2].startsWith("+ ") and
+          diff[2].endsWith("padding: 28px")
       let filterChanged = vm.editSharedDesignProperty("filter", "blur(4px)",
         sskSharedClass)
       check filterChanged.status == pesAccepted
@@ -7133,6 +7152,34 @@ suite "Editor ViewModels (detail-view preview wiring)":
       # The bridge is what was injected, identified by the elements the
       # scene-graph walk itself excludes as editor chrome.
       check "isonim-editor-selection-style" in doc
+
+  test "the closed shadow root hook is the document's first script (resolver3)":
+    ## isonim-pm issue 2026-12-01-a-closed-shadow-roots-important-host-rule-
+    ## lets-an-edit-be-admitted-that-changes-nothing: a closed shadow root is
+    ## null to page script once attached, so the preview keeps it from a hook
+    ## on `attachShadow` that runs before any script of the page's own. It
+    ## goes after the doctype (the document keeps its mode) and the `<html>`
+    ## and `<head>` start tags, before anything else.
+    const hook = "var key = Symbol.for('isonim.editor.closedShadowRoot')"
+    for (html, before) in [
+        ("<!doctype html>\n<html lang=\"en\">\n  <head data-x='a>b'>\n<meta charset=\"utf-8\"><script>page()</script></head><body></body></html>",
+         "\n<meta charset"),
+        ("<!-- a comment --><!DOCTYPE html><HTML><HEAD><script>page()</script></HEAD></HTML>", "<script>page()"),
+        ("<!doctype html><html><header><script>page()</script></header></html>", "<header>"),
+        ("<script>page()</script><p>no head</p>", "<script>page()"),
+        ("plain text", "plain text")]:
+      let at = html.firstScriptPosition()
+      check html[at .. ^1].startsWith(before)
+      let doc = editablePreviewDocument(html, metadataFixture(), emEdit)
+      let hookAt = doc.find(hook)
+      check hookAt >= 0
+      check doc.find("page()") < 0 or hookAt < doc.find("page()")
+      check doc.find("ISONIM_EDITABLE_PROPS") > hookAt
+      # The page's own text is kept, and the hook is installed once.
+      check doc.count(hook) == 1
+      # The getter is reached by a registered symbol, not a named global.
+      check "__isonimClosedShadowRoot" notin doc
+      check doc.startsWith(html[0 ..< at])
 
   test "detail_and_edit_views_compose_the_same_document":
     ## Two copies of "when may we inject" is how the two views drifted apart

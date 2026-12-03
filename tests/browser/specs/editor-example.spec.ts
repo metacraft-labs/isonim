@@ -634,6 +634,10 @@ test.describe("IsoNim packaged editor example", () => {
     await page.evaluate(() => localStorage.setItem("isonim-editor-debug", "1"));
     await page.reload();
     await openDestinationComponentEdit(page);
+    // Opening the story drops any selection made before it (an element
+    // belongs to the story it came from), so the source commands below are
+    // judged with the card selected physically, as a person would.
+    await markPreviewSelected(page);
 
     const mod = process.platform === "darwin" ? "Meta" : "Control";
     const sidebarToggle = page.getByRole("button", {
@@ -2854,6 +2858,9 @@ test.describe("IsoNim packaged editor example", () => {
   }) => {
     await page.setViewportSize(desktop);
     await openDestinationComponentEdit(page);
+    // Component properties shows only with an element selected, and opening
+    // the story drops any earlier selection: select the card first.
+    await markPreviewSelected(page);
     await openSourcePropertyRows(page);
     await assertVisibleBox(
       page.locator('iframe[title="Editable component preview"]'),

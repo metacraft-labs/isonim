@@ -1534,25 +1534,27 @@ try {
   // clamp. Once with the scroller in a shadow root of the document, once with
   // it in a shadow root inside another shadow root (the card slotted through
   // both).
-  for(const nested of [false,true]){
+  // Each once more with the shadow roots attached `closed` (resolver3 review
+  // round 1): the capture reaches a closed root through the preview's hook.
+  for(const [nested,mode] of [[false,'open'],[true,'open'],[false,'closed'],[true,'closed']]){
     await open('padding: 16px;','.destination-card:focus-within { padding-bottom: 600px; }\n');
     const offset=nested?450:400;
-    const before=await card().evaluate((n,[nested,offset])=>{const h=document.createElement('div');n.parentElement.insertBefore(h,n);const sr=h.attachShadow({mode:'open'});
+    const before=await card().evaluate((n,[nested,offset,mode])=>{const h=document.createElement('div');n.parentElement.insertBefore(h,n);const sr=h.attachShadow({mode});
       let sc;
       if(nested){sr.innerHTML='<style>.a{max-height:200px;overflow:auto}</style><div class=a><div class=h2><slot></slot></div></div>';
-        const inner=sr.querySelector('.h2').attachShadow({mode:'open'});inner.innerHTML='<style>.b{max-height:80px;overflow:auto}</style><div class=b><slot></slot></div>';sc=inner.querySelector('.b');}
+        const inner=sr.querySelector('.h2').attachShadow({mode});inner.innerHTML='<style>.b{max-height:80px;overflow:auto}</style><div class=b><slot></slot></div>';sc=inner.querySelector('.b');}
       else{sr.innerHTML='<style>.s{max-height:80px;overflow:auto}</style><div class=s><slot></slot></div>';sc=sr.querySelector('.s');}
       h.appendChild(n);
       const i=document.createElement('input');n.appendChild(i);i.focus({preventScroll:true});getComputedStyle(n).height;sc.scrollTop=offset;window.__csScroller=sc;
-      return {st:sc.scrollTop,fw:n.matches(':focus-within')};},[nested,offset]);
-    assert.deepEqual(before,{st:offset,fw:true},(nested?'nested: ':'')+'the shadow-root scroller is scrolled and the card has focus within');
+      return {st:sc.scrollTop,fw:n.matches(':focus-within')};},[nested,offset,mode]);
+    assert.deepEqual(before,{st:offset,fw:true},mode+': '+(nested?'nested: ':'')+'the shadow-root scroller is scrolled and the card has focus within');
     await p.waitForTimeout(400);
     await card().evaluate(()=>{window.__csShift=0;new PerformanceObserver(l=>{for(const e of l.getEntries())window.__csShift+=e.value;}).observe({type:'layout-shift'});});
     await recapture();
     await assertPoll(()=>atRest('padding-bottom').then(x=>x.value),'16px','the capture reads the card at rest');
     await p.waitForTimeout(400);
-    assert.deepEqual(await card().evaluate(()=>({st:window.__csScroller.scrollTop,shift:window.__csShift})),{st:offset,shift:0},(nested?'nested: ':'')+'the shadow-root scroller keeps its offset');
-    cases.push('a scroll container inside an open shadow root'+(nested?' inside another shadow root':'')+' keeps its offset across the capture');
+    assert.deepEqual(await card().evaluate(()=>({st:window.__csScroller.scrollTop,shift:window.__csShift})),{st:offset,shift:0},mode+': '+(nested?'nested: ':'')+'the shadow-root scroller keeps its offset');
+    cases.push('a scroll container inside an '+mode+' shadow root'+(nested?' inside another shadow root':'')+' keeps its offset across the capture');
   }
   // 85. Page code makes Element.prototype.scrollTo throw while the capture
   // runs (a focus-within rule makes the page taller): the offset is assigned instead and nothing is reported; and with
@@ -1865,6 +1867,73 @@ try {
     {what:'all: revert-layer rolls back to a cascade layer\'s declaration',start:R,extra:'@layer rva { '+X+'{ padding-top: 7px; } }\n'+X+'{ all: revert-layer; }\n',cls:'rvx',prop:'padding-top',decider:'@layer rva .destination-card.rvx',refused:true,named:'`@layer rva .destination-card.rvx`'},
     {what:'padding-top: revert-layer rolls back to a cascade layer\'s padding-block',start:R,extra:'@layer rva { '+X+'{ padding-block: 7px; } }\n'+X+'{ padding-top: revert-layer; }\n',cls:'rvx',prop:'padding-top',decider:'@layer rva .destination-card.rvx',via:'padding-block-start',refused:true,named:'`@layer rva .destination-card.rvx`'},
     {what:'an !important revert-layer',start:R,extra:X+'{ padding-top: revert-layer !important; }\n',cls:'rvx',prop:'padding-top',undecided:/revert-layer !important/,refused:true,named:'cannot tell'}])await decides(c);
+
+  // 95. Blocks nested in a style rule, closed shadow trees, and a selector
+  // written twice (isonim-pm issues 2026-12-02-a-nested-block-that-sets-
+  // the-property-leaves-the-cascade-resolver-without-an-answer-and-the-
+  // edit-is-admitted, 2026-12-01-a-closed-shadow-roots-important-host-
+  // rule-lets-an-edit-be-admitted-that-changes-nothing and 2026-12-01-a-
+  // write-the-writer-refuses-for-a-duplicated-top-level-rule-is-previewed-
+  // and-refused-only-at-save, review cases C2, C3, E9t, H10, H11, S7;
+  // editor spec "Visual box model": which rule decides a side is measured
+  // in the preview; "Saving": a refusal the editor can know at the act is
+  // made at the act; CSS Nesting 1 §3; CSS Scoping 1 §3). A nested block
+  // that cannot style the card at rest decides nothing; one that may, sets
+  // the side and could win leaves it undecided ("cannot tell"); the rule's
+  // own declarations after a nested rule are still its own. A closed
+  // shadow tree the page attaches is read through the preview's hook on
+  // `attachShadow`, as an open one is.
+  const closedShadowOf=(css,parent)=>"document.addEventListener('DOMContentLoaded',function(){var n=document.querySelector('.destination-card');"+(parent?'n=n.parentNode;':'')+"var r=n.attachShadow({mode:'closed'});r.innerHTML="+JSON.stringify('<style>'+css+'</style><slot></slot>')+";});";
+  const twin=laterSheet('.destination-card { padding-top: 3px; }');
+  const nestedWhy=/nested in another rule, may set it/;
+  for(const c of [
+    // C2, E9t: a nested rule that does not style the card at rest; the later
+    // rule of the card rule's name decides, as without the nested rule.
+    {what:'a later rule of the card rule\'s name, with a nested `& .x` rule that sets padding-top',start:'color: rgb(9, 9, 9); & .x { color: red; padding-top: 2px; }',script:twin,prop:'padding-top',decider:'.destination-card',refused:true,named:'`.destination-card` (rule 1 of style sheet 2)',says:cannotTell},
+    {what:'a later rule of the card rule\'s name, with a nested `&:hover` rule that sets padding-top',start:'color: rgb(9, 9, 9); &:hover { color: red; padding-top: 2px; }',script:twin,moving:true,prop:'padding-top',decider:'.destination-card',refused:true,named:'`.destination-card` (rule 1 of style sheet 2)',says:cannotTell},
+    // C3: a nested @media block that applies and sets the side is not ranked.
+    {what:'a later rule of the card rule\'s name, with a nested @media block that sets padding-top',start:'color: rgb(9, 9, 9); @media (min-width: 1px) { color: red; padding-top: 2px; }',script:twin,prop:'padding-top',undecided:nestedWhy,refused:true,named:'cannot tell'},
+    {what:'a nested @media block in the card rule that sets padding-top',start:R+' @media (min-width: 1px) { padding-top: 2px; }',prop:'padding-top',undecided:nestedWhy,refused:true,named:'cannot tell'},
+    {what:'a rule nested in another rule whose selector, read against its parent\'s, matches the card',start:R,extra:'body { & .destination-card { padding-top: 2px; } }\n',prop:'padding-top',undecided:nestedWhy,refused:true,named:'cannot tell'},
+    // Not refused for what cannot change the side.
+    {what:'a nested `& .x` rule that sets padding-top and does not match the card',start:R+' & .x { padding-top: 2px; }',prop:'padding-top',decider:'.destination-card'},
+    {what:'a nested @media block that sets only color',start:R+' @media (min-width: 1px) { color: rgb(1, 2, 3); }',prop:'padding-top',decider:'.destination-card'},
+    {what:'a nested @media block that sets padding-top in a rule that does not match the card',start:R,extra:'.rvz { @media (min-width: 1px) { padding-top: 2px; } }\n',prop:'padding-top',decider:'.destination-card'},
+    // Review round 1 (its faults N1, N2): a nested `&` is read as its
+    // parent, not as any element, and a nested condition that does not hold
+    // decides nothing.
+    {what:'a nested `&` rule that sets padding-top in a rule that does not match the card',start:R,extra:'.rvz { & { padding-top: 2px; } }\n',prop:'padding-top',decider:'.destination-card'},
+    {what:'a nested @media block whose condition does not hold sets padding-top',start:R+' @media (max-width: 1px) { padding-top: 2px; }',prop:'padding-top',decider:'.destination-card'},
+    {what:'a nested @supports block whose condition does not hold sets padding-top',start:R+' @supports (not-a-property: 1px) { padding-top: 2px; }',prop:'padding-top',decider:'.destination-card'},
+    {what:'the card rule\'s own padding-top after a nested `&:hover` rule',start:'padding: 18px; &:hover { color: rgb(1, 2, 3); } padding-top: 1.50em;',prop:'padding-top',decider:'.destination-card'},
+    {what:'a nested @media block that sets padding-top under an !important inline side',start:R+' @media (min-width: 1px) { padding-top: 2px; }',script:"document.addEventListener('DOMContentLoaded',function(){document.querySelector('.destination-card').style.setProperty('padding-top','3px','important');});",prop:'padding-top',decider:'style',refused:true,named:'inline style decides'},
+    // H10, H11: closed shadow trees.
+    {what:'an !important :host rule in the card\'s closed shadow tree',start:R,script:closedShadowOf(':host { padding-top: 3px !important; }'),prop:'padding-top',decider:':host @in its own closed shadow tree',refused:true,named:'`:host` (its own closed shadow tree)'},
+    {what:'an !important ::slotted() rule in the closed shadow tree the card is slotted into',start:R,script:closedShadowOf('::slotted(*) { padding-block: 3px !important; }',true),prop:'padding-top',decider:'::slotted(*) @in the closed shadow tree of the slot it is assigned to',via:'padding-block-start',refused:true,named:'`::slotted(*)` (the closed shadow tree of the slot it is assigned to)'},
+    {what:'a normal :host rule in a closed shadow tree, which the page\'s rule overrides',start:R,script:closedShadowOf(':host { padding-block: 3px; }'),prop:'padding-top',decider:'.destination-card'},
+    {what:'an !important :host() rule whose reach cannot be told, in a closed shadow tree',start:R,script:closedShadowOf(':host(:not(:focus)) { padding-top: 3px !important; }'),prop:'padding-top',undecided:/cannot tell whether it styles this element/,refused:true,named:'cannot tell'}])await decides(c);
+  // S7: the writer refuses a selector written twice at the top level of
+  // the file it writes. It says so at the act: the class scope is disabled
+  // with its reason, and a step changes neither the preview nor the source.
+  {
+    const what='a second top-level rule of the card rule\'s selector in the written file';
+    console.log('case:',what);
+    await open(R,'.destination-card { padding-top: 3px; }\n',false,false,'','','','','',{onCard:true});
+    await recapture();
+    await assertPoll(()=>frame().locator('[data-isonim-selected="true"]').first().getAttribute('data-testid'),'component-edit-preview',what+': the card is selected');
+    const chip=classChip('padding-top');
+    await assertPoll(()=>chip.getAttribute('data-source-scope-editable'),'false',what+': the class scope');
+    const reason=await chip.getAttribute('data-source-scope-reason');
+    assert.ok(reason.includes('has 2 .destination-card rules'),what+': the writer\'s reason: '+reason);
+    const before=await source();
+    const shown=await computed('padding-top');
+    const f=field(BOX['padding-top']);await f.click();await p.keyboard.press('ArrowUp');
+    await p.waitForTimeout(1500);
+    assert.equal(await pending(),0,what+': nothing staged');
+    assert.equal(await source(),before,what+': nothing written');
+    assert.equal(await computed('padding-top'),shown,what+': the preview still shows what renders');
+    cases.push('refused at the act where '+what);
+  }
 
   assert.deepEqual(errors,[]);
   console.log('Shorthand order GUI passed:',pub,cases.length);

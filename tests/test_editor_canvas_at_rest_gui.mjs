@@ -438,15 +438,19 @@ try {
     // While a state's limit holds the preview, the readout measures the
     // limits as shown with trial sizes at every move; the scroll offsets
     // inside the card are not moved by them, through the drag and after it: a scrollable child, the card itself made a
-    // scroller, and a scroller in an open shadow root inside the card.
+    // scroller, and a scroller in an open shadow root inside the card, and
+    // in a closed one, which the trial reaches through the preview's hook on
+    // `attachShadow` (isonim-pm resolver3 review round 2).
     // Each scroller holds text that wraps: the 100000px trial lays it out
     // on one line, which would leave nothing to scroll and clamp the offset.
     const scrollers={
       child:(n)=>{const d=document.createElement('div');d.id='at-rest-scroller';d.style.cssText='height:24px;overflow:auto';d.textContent='lorem ipsum dolor sit amet '.repeat(30);n.appendChild(d);d.scrollTop=40;return '#at-rest-scroller';},
       self:(n)=>{const d=document.createElement('p');d.textContent='lorem ipsum dolor sit amet '.repeat(40);n.appendChild(d);n.style.setProperty('height','80px','important');n.style.setProperty('overflow','auto','important');n.scrollTop=40;return '';},
-      shadow:(n)=>{const h=document.createElement('div');h.id='at-rest-host';n.appendChild(h);const r=h.attachShadow({mode:'open'});r.innerHTML='<div style="height:24px;overflow:auto">'+'lorem ipsum dolor sit amet '.repeat(30)+'</div>';r.firstChild.scrollTop=40;return 'shadow';}};
-    const scrollOf=(which)=>card().evaluate((n,which)=>{const t=which==='self'?n:which==='shadow'?document.getElementById('at-rest-host').shadowRoot.firstChild:document.getElementById('at-rest-scroller');return t.scrollTop;},which);
-    for(const which of ['child','self','shadow']){
+      shadow:(n)=>{const h=document.createElement('div');h.id='at-rest-host';n.appendChild(h);const r=h.attachShadow({mode:'open'});r.innerHTML='<div style="height:24px;overflow:auto">'+'lorem ipsum dolor sit amet '.repeat(30)+'</div>';r.firstChild.scrollTop=40;return 'shadow';},
+      // The page keeps its own reference to the closed root, as a component would.
+      closed:(n)=>{const h=document.createElement('div');h.id='at-rest-host';n.appendChild(h);const r=h.attachShadow({mode:'closed'});window.__atRestClosedRoot=r;r.innerHTML='<div style="height:24px;overflow:auto">'+'lorem ipsum dolor sit amet '.repeat(30)+'</div>';r.firstChild.scrollTop=40;return 'closed';}};
+    const scrollOf=(which)=>card().evaluate((n,which)=>{const t=which==='self'?n:which==='shadow'?document.getElementById('at-rest-host').shadowRoot.firstChild:which==='closed'?window.__atRestClosedRoot.firstChild:document.getElementById('at-rest-scroller');return t.scrollTop;},which);
+    for(const which of ['child','self','shadow','closed']){
       await open(base,'.destination-card:target { min-width: 500px; }\n');
       await card().evaluate(new Function('n','return ('+scrollers[which].toString()+')(n)'));
       const before=await scrollOf(which);

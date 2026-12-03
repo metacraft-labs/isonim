@@ -1085,17 +1085,29 @@ __ISONIM_SCENE_GRAPH_WALK__
     }
     return out;
   }
+  // The shadow root ``node`` hosts: its open `shadowRoot`, or the closed
+  // one the preview's hook kept when the page attached it
+  // (`closedShadowHook`), or null.
+  function hostedShadowRoot(node) {
+    if (node.shadowRoot) return node.shadowRoot;
+    try {
+      const kept = window[Symbol.for('isonim.editor.closedShadowRoot')];
+      return typeof kept === 'function' ? kept(node) || null : null;
+    } catch (e) { return null; }
+  }
   // Saves the scroll offsets a trial size on ``el`` can clamp and returns
   // the function that puts them back: the document's and the ancestors'
   // (`scrollSnapshot`), the element's own and those of every scroller
-  // inside it, open shadow roots included. At a move nothing else (no hold)
-  // would put them back. Called after the trial's inline styles are undone.
+  // inside it, shadow roots included (a closed one the preview's hook kept:
+  // `hostedShadowRoot`). At a move nothing else (no hold) would put them
+  // back. Called after the trial's inline styles are undone.
   function trialScrollKeeper(el) {
     const scroll = scrollSnapshot(el);
     const inner = [];
     const visit = function (node) {
       if (node.scrollTop || node.scrollLeft) inner.push([node, node.scrollLeft, node.scrollTop]);
-      if (node.shadowRoot) for (const child of node.shadowRoot.querySelectorAll('*')) visit(child);
+      const hosted = hostedShadowRoot(node);
+      if (hosted) for (const child of hosted.querySelectorAll('*')) visit(child);
     };
     visit(el);
     for (const node of el.querySelectorAll('*')) visit(node);
@@ -2055,9 +2067,10 @@ __ISONIM_SCENE_GRAPH_WALK__
     // Shadow DOM: a custom property can reach a shadow host from its shadow
     // tree (`:host`), and a slotted element inherits from its slot inside
     // another tree, whose sheets (adopted ones included) are not scanned
-    // here. Such an element cannot be judged.
+    // here. Such an element cannot be judged; nor one of a host whose closed
+    // shadow tree the preview's hook kept (`hostedShadowRoot`).
     if (element.getRootNode() !== document ||
-        chain.some((node) => node.shadowRoot || node.assignedSlot)) return true;
+        chain.some((node) => hostedShadowRoot(node) || node.assignedSlot)) return true;
     const reaches = (selector) => {
       if (!selector || selector.indexOf('::') >= 0) return true;
       try {
@@ -2708,9 +2721,11 @@ __ISONIM_SCENE_GRAPH_WALK__
       } catch (e) { hold.still = null; }
       if (hold.still) {
         // Every scroll offset, before anything is laid out at rest: the
-        // document's, every element's, and those of the elements in each open
-        // shadow root (a scroller a slotted element sits in). A closed shadow
-        // root cannot be reached from the page, so its scrollers are not.
+        // document's, every element's, and those of the elements in each
+        // shadow root (a scroller a slotted element sits in): an open one,
+        // and a closed one the preview's hook kept (`hostedShadowRoot`). A
+        // closed root the hook did not see (a declarative one) is not
+        // reached, nor its scrollers.
         const root = document.scrollingElement;
         if (root && (root.scrollTop || root.scrollLeft)) scrolled.push([root, root.scrollTop, root.scrollLeft]);
         const visitScrollers = (scope) => {
@@ -2718,7 +2733,8 @@ __ISONIM_SCENE_GRAPH_WALK__
             if (node !== root && (node.scrollTop || node.scrollLeft)) {
               scrolled.push([node, node.scrollTop, node.scrollLeft]);
             }
-            if (node.shadowRoot) visitScrollers(node.shadowRoot);
+            const hosted = hostedShadowRoot(node);
+            if (hosted) visitScrollers(hosted);
           }
         };
         visitScrollers(document);
@@ -3757,6 +3773,46 @@ __ISONIM_SCENE_GRAPH_WALK__
 """
   bridge.replace("__ISONIM_SCENE_GRAPH_WALK__", sceneGraphWalkJs)
 
+func firstScriptPosition*(html: string): int =
+  ## Where a script placed in ``html`` runs before any script of the
+  ## document's own: after its leading doctype, comments and `<html>` and
+  ## `<head>` start tags, before anything else (an element, text). Placed
+  ## after the doctype, it leaves the document's mode as it is; placed
+  ## before any other content, it is parsed into the head and runs first.
+  var at = 0
+  while true:
+    var i = at
+    while i < html.len and html[i] in Whitespace: inc i
+    if i >= html.len or html[i] != '<': return at
+    if html.continuesWith("<!--", i):
+      let close = html.find("-->", i + 4)
+      if close < 0: return at
+      at = close + 3
+      continue
+    var j = i + 1
+    var name = ""
+    if j < html.len and html[j] == '!':
+      name = "!"
+    else:
+      while j < html.len and html[j] in Letters:
+        name.add html[j].toLowerAscii
+        inc j
+    if name != "!" and (name notin ["html", "head"] or
+        (j < html.len and html[j] notin Whitespace + {'>', '/'})):
+      return at
+    # The tag's end: its `>` outside a quoted attribute value.
+    var quote = '\0'
+    while j < html.len:
+      if quote != '\0':
+        if html[j] == quote: quote = '\0'
+      elif html[j] in {'"', '\''}:
+        quote = html[j]
+      elif html[j] == '>':
+        break
+      inc j
+    if j >= html.len: return at
+    at = j + 1
+
 proc editablePreviewDocument*(documentHtml: string;
     metadata: StoryRenderMetadata; mode: EditMode): string =
   ## Injects editor-only click selection metadata into the project-owned
@@ -4118,6 +4174,22 @@ proc editablePreviewDocument*(documentHtml: string;
   // the page's own style sheets in the order walked. `resolveFrom` answers
   // one property from it, so the capture can ask every property it reports
   // with one walk (`__isonimCascadeAnswers`).
+  //
+  // For the longhand resolver (`decideFrom`) the blocks nested in a style
+  // rule (CSS Nesting 1) are told apart further. A rule nested in another
+  // is matched by its selector read against its parent's (`nestedSelector`:
+  // `&` matches what the parent's selector list matches), and a block of
+  // declarations nested in a group rule (`.card { @media (…) { … } }`)
+  // matches what its parent rule matches, under the group's condition. A
+  // nested block that cannot style the element -- its selector read so does
+  // not match it, its parent's does not, or its condition does not hold --
+  // decides nothing for it and is left out. Of those that may style it,
+  // `nested` lists the blocks whose rank this does not take
+  // (`decideFrom`: one that sets the property and could win leaves it
+  // undecided), except the declarations a matching rule holds after a
+  // nested rule, which are still that rule's own (`trailing`, read with
+  // its declarations: `ownEntries`). `unjudgedTop` is `unjudged` without
+  // the nested blocks told apart so: a block that cannot be judged at all.
   // Cascade layer names and positions, as one tree's style sheets declare
   // them (each shadow tree has its own: `shadowCascade`).
   function layerRegistry() {
@@ -4152,10 +4224,37 @@ proc editablePreviewDocument*(documentHtml: string;
       }
     };
   }
+  // A nested rule's selector read against its parent's (CSS Nesting 1 §3:
+  // `&` matches the elements the parent's selector list matches, as
+  // `:is()` does; a selector with no `&` is relative to it, a descendant),
+  // or null when the parent's cannot be read. Chromium writes the `&` a
+  // relative selector leaves implicit (`.x` as `& .x`).
+  function nestedSelector(text, parent) {
+    if (!text || parent === null || parent === undefined) return null;
+    var whole = ':is(' + parent + ')';
+    return splitSelectorList(text).map(function (part) {
+      var out = '', found = false;
+      for (var i = 0; i < part.length; i++) {
+        var ch = part[i];
+        if (ch === '\\') { out += part.slice(i, i + 2); i++; continue; }
+        if (ch === '"' || ch === "'") {
+          var j = i + 1;
+          for (; j < part.length && part[j] !== ch; j++) if (part[j] === '\\') j++;
+          out += part.slice(i, j + 1);
+          i = j;
+          continue;
+        }
+        if (ch === '&') { out += whole; found = true; continue; }
+        out += ch;
+      }
+      return found ? out : whole + ' ' + out;
+    }).join(', ');
+  }
   function cascadeCandidates(el) {
     var walk = { candidates: [], unjudged: [], unjudgedRules: [], foreign: false,
-      unread: false, sheets: [] };
-    if (el.getRootNode() !== document || el.shadowRoot || el.assignedSlot) {
+      unread: false, sheets: [], unjudgedTop: [], nested: [] };
+    if (el.getRootNode() !== document || el.shadowRoot || el.assignedSlot ||
+        closedRootOf(el) || slotOf(el)) {
       walk.foreign = true;
     }
     var layers = layerRegistry(), order = 0;
@@ -4164,13 +4263,42 @@ proc editablePreviewDocument*(documentHtml: string;
     function holds(test) {
       try { return test(); } catch (e) { return null; }
     }
-    function visit(rules, layer, unknown) {
+    // ``outer``: the style rule the rules visited are nested in, as
+    // `{ rule, selector, reach, candidate, unjudged }` -- its selector read
+    // against its own parents' (null where it cannot be), whether it may
+    // style the element (`true`, `'maybe'` under a condition this cannot
+    // evaluate or where its selector cannot be matched, `false`), its
+    // candidate where it is a matching top-level rule, and `unjudged` for a
+    // top-level rule this cannot judge, whose nested blocks are not judged
+    // either; null at the top level.
+    function nestedRule(rule, layer, unknown, outer) {
+      walk.unjudged.push(rule.style);
+      var context = { rule: rule, selector: null, reach: 'maybe', candidate: null,
+        unjudged: outer.unjudged };
+      if (outer.unjudged) {
+        walk.unjudgedTop.push(rule.style);
+      } else {
+        context.selector = nestedSelector(rule.selectorText, outer.selector);
+        var matches = context.selector === null ? null :
+          holds(function () { return el.matches(context.selector); });
+        if (matches === null) context.selector = null;
+        context.reach = matches === false ? false : matches && !unknown ? true : 'maybe';
+        if (context.reach) walk.nested.push({ style: rule.style, rule: rule });
+      }
+      if (rule.cssRules && rule.cssRules.length) visit(rule.cssRules, layer, unknown, context);
+    }
+    function visit(rules, layer, unknown, outer) {
       for (var i = 0; i < rules.length; i++) {
         var rule = rules[i];
         var kind = rule.constructor && rule.constructor.name;
+        if (rule.type === CSSRule.STYLE_RULE && outer) {
+          nestedRule(rule, layer, unknown, outer);
+          continue;
+        }
         if (rule.type === CSSRule.STYLE_RULE) {
-          var nested = rule.parentRule && rule.parentRule.type === CSSRule.STYLE_RULE;
-          var judged = !unknown && !nested && rule.selectorText;
+          var judged = !unknown && rule.selectorText;
+          var context = { rule: rule, selector: rule.selectorText || null, reach: false,
+            candidate: null, unjudged: false };
           var matching = [];
           if (judged) {
             var parts = splitSelectorList(rule.selectorText);
@@ -4182,6 +4310,8 @@ proc editablePreviewDocument*(documentHtml: string;
           }
           if (!judged) {
             walk.unjudged.push(rule.style);
+            walk.unjudgedTop.push(rule.style);
+            context.unjudged = true;
             // Kept by name where it may style the element (`decideFrom`'s
             // `unsure`): its selector matches it, or that cannot be told.
             if (rule.selectorText && holds(function () { return el.matches(rule.selectorText); }) !== false) {
@@ -4196,26 +4326,30 @@ proc editablePreviewDocument*(documentHtml: string;
             }
             if (!specificity) {
               walk.unjudged.push(rule.style);
+              walk.unjudgedTop.push(rule.style);
               walk.unjudgedRules.push(rule);
+              context.unjudged = true;
             } else {
-              walk.candidates.push({ rule: rule, layer: layerPosition(layer),
-                specificity: specificity, order: order++, context: 0 });
+              context.candidate = { rule: rule, layer: layerPosition(layer),
+                specificity: specificity, order: order++, context: 0, trailing: [] };
+              context.reach = true;
+              walk.candidates.push(context.candidate);
             }
           }
           // Rules nested in this one: their selectors are relative to it.
-          if (rule.cssRules && rule.cssRules.length) visit(rule.cssRules, layer, true);
+          if (rule.cssRules && rule.cssRules.length) visit(rule.cssRules, layer, unknown, context);
           continue;
         }
         if (rule.type === CSSRule.MEDIA_RULE) {
           var media = holds(function () { return matchMedia(rule.conditionText || rule.media.mediaText).matches; });
           if (media === false) continue;
-          visit(rule.cssRules, layer, unknown || media === null);
+          visit(rule.cssRules, layer, unknown || media === null, outer);
           continue;
         }
         if (rule.type === CSSRule.SUPPORTS_RULE) {
           var supported = holds(function () { return CSS.supports(rule.conditionText); });
           if (supported === false) continue;
-          visit(rule.cssRules, layer, unknown || supported === null);
+          visit(rule.cssRules, layer, unknown || supported === null, outer);
           continue;
         }
         if (kind === 'CSSLayerStatementRule') {
@@ -4224,7 +4358,7 @@ proc editablePreviewDocument*(documentHtml: string;
           continue;
         }
         if (kind === 'CSSLayerBlockRule') {
-          visit(rule.cssRules, layerName(layer, rule.name || ''), unknown);
+          visit(rule.cssRules, layerName(layer, rule.name || ''), unknown, outer);
           continue;
         }
         if (rule.type === CSSRule.IMPORT_RULE) {
@@ -4250,10 +4384,25 @@ proc editablePreviewDocument*(documentHtml: string;
         // face's `font-weight`, a keyframe's `padding`, a page's margins).
         if (kind === 'CSSStartingStyleRule' || NOT_ELEMENT_STYLE[kind]) continue;
         // `@container`, `@scope` (proximity), and any grouping rule not known
-        // here: whether its rules apply cannot be told.
-        if (rule.cssRules) { visit(rule.cssRules, layer, true); continue; }
-        // A declaration block with no selector of its own (`CSSNestedDeclarations`).
-        if (rule.style) walk.unjudged.push(rule.style);
+        // here: whether its rules apply cannot be told. In `@scope`, `&`
+        // stands for the scope's root, not for the rule around it.
+        if (rule.cssRules) {
+          visit(rule.cssRules, layer, true, outer && kind === 'CSSScopeRule' ?
+            { rule: outer.rule, selector: null, reach: 'maybe', candidate: null,
+              unjudged: outer.unjudged } : outer);
+          continue;
+        }
+        // A declaration block with no selector of its own (`CSSNestedDeclarations`):
+        // it matches what the style rule it is nested in matches. Directly
+        // in a matching top-level rule, after a nested rule, it is that
+        // rule's own (`trailing`); in a group rule nested in one, it is a
+        // nested block.
+        if (rule.style) {
+          walk.unjudged.push(rule.style);
+          if (!outer || outer.unjudged) walk.unjudgedTop.push(rule.style);
+          else if (outer.candidate && rule.parentRule === outer.rule) outer.candidate.trailing.push(rule.style);
+          else if (outer.reach) walk.nested.push({ style: rule.style, rule: rule });
+        }
       }
     }
     var sheets = [].slice.call(document.styleSheets).concat(document.adoptedStyleSheets || []);
@@ -4267,7 +4416,7 @@ proc editablePreviewDocument*(documentHtml: string;
       if (applies === false) continue;
       var rules = null;
       try { rules = sheet.cssRules; } catch (e) { walk.unread = true; continue; }
-      visit(rules, '', applies === null);
+      visit(rules, '', applies === null, null);
     }
     return walk;
   }
@@ -4887,8 +5036,35 @@ proc editablePreviewDocument*(documentHtml: string;
   // style it otherwise (another selector naming `:host` or `::slotted`, a
   // rule nested in one, a condition this cannot evaluate) is `uncertain`,
   // and a sheet that cannot be read leaves the whole answer `unread`. A
-  // closed shadow tree is not visible to the page, and is not seen here.
+  // closed shadow tree is not visible to the page: it is seen here where the
+  // preview's hook on `attachShadow` kept its root (`closedRootOf`), and is
+  // then resolved as an open one is. A closed tree the hook did not see (one
+  // the HTML parser attaches from a declarative `<template shadowrootmode>`)
+  // is not seen.
   // ---------------------------------------------------------------------
+  // The shadow root ``host`` hosts in `closed` mode, as the hook installed
+  // at the start of the preview document kept it when the page attached it
+  // (`closedShadowHook`), or null.
+  function closedRootOf(host) {
+    try {
+      var kept = window[Symbol.for('isonim.editor.closedShadowRoot')];
+      return host && typeof kept === 'function' ? kept(host) || null : null;
+    } catch (e) { return null; }
+  }
+  // The slot ``node`` is assigned to: its `assignedSlot`, or, for a slot in
+  // a closed shadow tree (which `assignedSlot` does not expose), the slot of
+  // its parent's kept closed root that has it among its assigned nodes.
+  function slotOf(node) {
+    var slot = node.assignedSlot;
+    if (slot) return slot;
+    var root = closedRootOf(node.parentElement);
+    if (!root) return null;
+    var slots = root.querySelectorAll('slot');
+    for (var i = 0; i < slots.length; i++) {
+      if (slots[i].assignedNodes().indexOf(node) >= 0) return slots[i];
+    }
+    return null;
+  }
   function closingParen(text, at) {
     // ``text[at]`` is `(`: the index of its matching `)`, or -1.
     var depth = 0;
@@ -4985,13 +5161,19 @@ proc editablePreviewDocument*(documentHtml: string;
     var result = { contexts: [], unread: '' };
     var found = [];
     try {
-      for (var slot = el.assignedSlot; slot; slot = slot.assignedSlot) {
-        found.push({ kind: 'slotted', root: slot.getRootNode(), slot: slot,
-          label: found.length ? 'the shadow tree of a slot its slot is assigned to'
-            : 'the shadow tree of the slot it is assigned to' });
+      for (var slot = slotOf(el); slot; slot = slotOf(slot)) {
+        var tree = slot.getRootNode();
+        var closed = tree.mode === 'closed' ? 'closed ' : '';
+        found.push({ kind: 'slotted', root: tree, slot: slot,
+          label: found.length ? 'the ' + closed + 'shadow tree of a slot its slot is assigned to'
+            : 'the ' + closed + 'shadow tree of the slot it is assigned to' });
       }
-      if (el.shadowRoot) found.push({ kind: 'host', root: el.shadowRoot, slot: null,
-        label: 'its own shadow tree' });
+      if (el.shadowRoot) {
+        found.push({ kind: 'host', root: el.shadowRoot, slot: null, label: 'its own shadow tree' });
+      } else if (closedRootOf(el)) {
+        found.push({ kind: 'host', root: closedRootOf(el), slot: null,
+          label: 'its own closed shadow tree' });
+      }
     } catch (e) {
       result.unread = 'its shadow trees cannot be read';
       return result;
@@ -5174,10 +5356,14 @@ proc editablePreviewDocument*(documentHtml: string;
   //   declaration of an earlier layer that decides it (CSS Cascade 5
   //   §7.3.3), which is the one named;
   // - `undecided`: why the resolver cannot tell which declaration decides it
-  //   ("" when it can): then neither `deciders` nor `homes` is stated.
+  //   ("" when it can): then neither `deciders` nor `homes` is stated. A
+  //   block nested in a style rule that may style the element, sets the
+  //   property and could win is one such reason (`nestedMayDecide`).
   //
-  // Null where there is no sound answer, as for `resolveFrom`, or where a
-  // deciding rule depends on a state the capture does not hold at rest
+  // Null where there is no sound answer -- a document sheet that cannot be
+  // read, a top-level block that cannot be judged and declares the
+  // property (`cascadeCandidates`' `unjudgedTop`) -- or where a deciding
+  // rule depends on a state the capture does not hold at rest
   // (`matchedAtRest`).
   function decideFrom(walk, el, property) {
     var flow = walk.flow;
@@ -5187,11 +5373,43 @@ proc editablePreviewDocument*(documentHtml: string;
       if (!found) { found = blockEntries(style, flow); memo.set(style, found); }
       return found;
     }
+    // A document rule's own declarations: its block, then those it holds
+    // after a nested rule (`cascadeCandidates`' `trailing`), indexed in
+    // source order as one block. Where no nested block that may style the
+    // element sets a longhand and could win (below: the answer is then
+    // undecided), the nested rules between them decide none of it, so
+    // within the rule the later declaration wins, as in one block.
+    var owned = walk.owned || (walk.owned = new Map());
+    function ownEntries(candidate) {
+      if (!candidate.trailing || !candidate.trailing.length) return entriesOf(candidate.rule.style);
+      var found = owned.get(candidate);
+      if (found) return found;
+      var blocks = [candidate.rule.style].concat(candidate.trailing);
+      found = { sides: {}, all: null, unmapped: [] };
+      var offset = 0;
+      for (var b = 0; b < blocks.length; b++) {
+        var block = entriesOf(blocks[b]);
+        Object.keys(block.sides).forEach(function (side) {
+          block.sides[side].forEach(function (entry) {
+            (found.sides[side] = found.sides[side] || []).push(Object.assign({}, entry,
+              { index: entry.index + offset }));
+          });
+        });
+        if (block.all) {
+          var all = Object.assign({}, block.all, { index: block.all.index + offset });
+          if (!found.all || blockWinner([found.all, all]) === all) found.all = all;
+        }
+        found.unmapped = found.unmapped.concat(block.unmapped);
+        offset += blocks[b].length;
+      }
+      owned.set(candidate, found);
+      return found;
+    }
     var animations = walk.animations || (walk.animations = animationDecisions(el, flow));
     var shadow = walk.shadow || (walk.shadow = shadowCascade(el));
     var longhands = longhandsOf(property);
-    for (var u = 0; u < walk.unjudged.length; u++) {
-      var unjudged = walk.unjudged[u];
+    for (var u = 0; u < walk.unjudgedTop.length; u++) {
+      var unjudged = walk.unjudgedTop[u];
       if (!unjudged) continue;
       var block = entriesOf(unjudged);
       for (var j = 0; j < longhands.length; j++) {
@@ -5222,7 +5440,7 @@ proc editablePreviewDocument*(documentHtml: string;
         var candidate = candidates[c];
         if (keep && !keep(candidate)) continue;
         var entry = edit && edit.candidate === candidate ? edit.entry :
-          blockWinner(sideEntries(entriesOf(candidate.rule.style), longhand));
+          blockWinner(sideEntries(ownEntries(candidate), longhand));
         if (!entry) continue;
         if (!best || cascadeWins(rank(candidate, entry), rank(best, bestEntry))) {
           best = candidate;
@@ -5321,6 +5539,39 @@ proc editablePreviewDocument*(documentHtml: string;
       return { who: winner ? winner.who : null, entry: winner ? winner.entry : null,
         context: winner ? winner.context : null, reverted: reverted && !!winner && winner === doc };
     }
+    // Why a block nested in a style rule that may style the element and
+    // sets ``longhand`` leaves it undecided, or "" (`cascadeCandidates`'
+    // `nested`: such a block is not ranked here). It is a declaration of
+    // the document's, ranked at least as its parent rule's: it could win
+    // unless ``found``, what decides the longhand at rest, outranks every
+    // such declaration of its priority -- an `!important` one, or for an
+    // `!important` block the inline style's or a shadow tree's
+    // `!important` one, or for a normal block also the inline style or an
+    // animation. An edit keeps every priority, so ``found`` would outrank
+    // it after the edit too.
+    function nestedMayDecide(longhand, found) {
+      for (var n = 0; n < walk.nested.length; n++) {
+        var nested = walk.nested[n];
+        var entries = entriesOf(nested.style);
+        var sets = blockWinner(sideEntries(entries, longhand));
+        var maybe = sets ? '' : unmappedSets(entries, longhand);
+        if (!sets && !maybe) continue;
+        var important = sets ? sets.important :
+          nested.style.getPropertyPriority(maybe) === 'important';
+        var over = !!(found.entry && found.entry.important);
+        var wins;
+        if (!found.who) wins = true;
+        else if (found.who === 'style') wins = important && !over;
+        else if (!found.entry) wins = important;
+        else if (found.context) wins = !over;
+        else wins = important || !over;
+        if (wins) {
+          return '`' + ruleIdentity(nested.rule) + '`, nested in another rule, may set it, ' +
+            'and the editor does not rank nested rules';
+        }
+      }
+      return '';
+    }
     // Whether an edit of each document rule decides one of the longhands.
     var homeOf = new Map();
     walk.candidates.forEach(function (candidate) { homeOf.set(candidate, false); });
@@ -5328,7 +5579,7 @@ proc editablePreviewDocument*(documentHtml: string;
       var longhand = longhands[i];
       for (var c = 0; c < walk.candidates.length; c++) {
         var candidate = walk.candidates[c];
-        var unmapped = unmappedSets(entriesOf(candidate.rule.style), longhand);
+        var unmapped = unmappedSets(ownEntries(candidate), longhand);
         if (unmapped) {
           answer.undecided = '`' + unmapped + '` in `' + ruleIdentity(candidate.rule) +
             '` may set it, and the editor does not map flow-relative properties for its writing mode';
@@ -5344,6 +5595,8 @@ proc editablePreviewDocument*(documentHtml: string;
       }
       var found = winnerFor(longhand, null);
       if (found.undecided) { answer.undecided = found.undecided; break; }
+      var unranked = nestedMayDecide(longhand, found);
+      if (unranked) { answer.undecided = unranked; break; }
       if (found.who) declared = true;
       winners.push(found);
       if (found.reverted) answer.reverted = true;
@@ -5351,7 +5604,7 @@ proc editablePreviewDocument*(documentHtml: string;
       // Where an edit decides it: each matching rule, the edit made in it.
       for (var h = 0; h < walk.candidates.length; h++) {
         var home = walk.candidates[h];
-        var own = sideEntries(entriesOf(home.rule.style), longhand);
+        var own = sideEntries(ownEntries(home), longhand);
         var physical = own.filter(function (x) { return !x.logical && !x.viaAll; });
         var edit, rivals;
         if (physical.length) {
@@ -5389,7 +5642,7 @@ proc editablePreviewDocument*(documentHtml: string;
         carrying[carryingName] = (carrying[carryingName] || 0) + 1;
       });
     walk.candidates.forEach(function (candidate) {
-      var entries = entriesOf(candidate.rule.style);
+      var entries = ownEntries(candidate);
       for (var l = 0; l < longhands.length; l++) {
         if (sideEntries(entries, longhands[l]).length || unmappedSets(entries, longhands[l])) {
           var declaringName = ruleIdentity(candidate.rule);
@@ -5441,7 +5694,7 @@ proc editablePreviewDocument*(documentHtml: string;
       if (isHome) any.home = true;
       else any.other = true;
       if (declaring[homeName]) {
-        var entries = entriesOf(candidate.rule.style);
+        var entries = ownEntries(candidate);
         var declares = longhands.some(function (longhand) {
           return sideEntries(entries, longhand).length || unmappedSets(entries, longhand);
         });
@@ -5803,6 +6056,22 @@ proc editablePreviewDocument*(documentHtml: string;
         if (!written) return false;
         style = written.style;
         owner = written;
+        // A rule that holds declarations after a nested rule
+        // (`CSSNestedDeclarations`, CSS Nesting 1) keeps them in blocks of
+        // their own: the edit goes where the writer makes it, in the block
+        // holding the property's own declaration, or, where none does,
+        // after the rule's last declaration -- in its last block.
+        var blocks = [written.style];
+        for (var b = 0; written.cssRules && b < written.cssRules.length; b++) {
+          var part = written.cssRules[b];
+          if (part.style && part.selectorText === undefined && !part.cssRules) blocks.push(part.style);
+        }
+        if (blocks.length > 1) {
+          style = blocks[blocks.length - 1];
+          for (var k = blocks.length - 1; k >= 0; k--) {
+            if (blocks[k].getPropertyValue(property) !== '') { style = blocks[k]; break; }
+          }
+        }
       } else {
         var resolved = resolveRule(el, property, !local);
         if (!resolved.sound) return false;
@@ -5922,11 +6191,56 @@ proc editablePreviewDocument*(documentHtml: string;
 })();
 </script>
 """
+  # Injected FIRST, before anything of the page's: the hook that keeps the
+  # shadow roots the page attaches in `closed` mode, so the cascade
+  # resolver can read a closed tree's `:host` and `::slotted()` rules
+  # (`closedRootOf`) and the capture can put back the scroll offsets inside
+  # it (`hostedShadowRoot`). A closed root is `null` to page script once
+  # attached; only a hook in place before the page's own scripts run sees
+  # it. It wraps `Element.prototype.attachShadow` with the same name, arity
+  # and property attributes, returns the root the page asked for unchanged,
+  # and keeps each closed one by its host in a `WeakMap` (a host the page
+  # drops is not kept alive).
+  #
+  # It is observable in the preview document, and only there (the editor's
+  # own frame and the project's files are untouched): `Function.prototype.
+  # toString` of `attachShadow` shows the wrapper's source, not `[native
+  # code]`; and the getter the editor's scripts read is a non-enumerable,
+  # read-only property of `window` keyed by the registered symbol
+  # `Symbol.for('isonim.editor.closedShadowRoot')` -- no named global, but a
+  # page script that asks the symbol registry for that key can read the
+  # closed root of any host. Not seen: a root the HTML parser attaches from
+  # a declarative `<template shadowrootmode="closed">` (or `setHTMLUnsafe`,
+  # `parseHTMLUnsafe`), and one attached through another realm's
+  # `attachShadow` (an iframe's `Element.prototype.attachShadow.call`).
+  const closedShadowHook = """
+<script>
+(function () {
+  var key = Symbol.for('isonim.editor.closedShadowRoot');
+  if (window[key] || typeof Element === 'undefined') return;
+  var descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'attachShadow');
+  if (!descriptor || typeof descriptor.value !== 'function') return;
+  var attach = descriptor.value;
+  var roots = new WeakMap();
+  descriptor.value = ({ attachShadow(init) {
+    var root = attach.apply(this, arguments);
+    try { if (root && root.mode === 'closed') roots.set(this, root); } catch (e) {}
+    return root;
+  } }).attachShadow;
+  Object.defineProperty(Element.prototype, 'attachShadow', descriptor);
+  Object.defineProperty(window, key, { value: function (host) {
+    try { return roots.get(host) || null; } catch (e) { return null; }
+  } });
+})();
+</script>
+"""
   var withRuntime = documentHtml
   let headClose = documentHtml.find("</head>")
   if headClose >= 0:
     withRuntime = documentHtml[0 ..< headClose] & declarationRuntime &
       documentHtml[headClose .. ^1]
+  let hookAt = withRuntime.firstScriptPosition()
+  withRuntime = withRuntime[0 ..< hookAt] & closedShadowHook & withRuntime[hookAt .. ^1]
 
   let closing = withRuntime.rfind("</body>")
   if closing >= 0:

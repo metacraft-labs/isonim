@@ -1497,16 +1497,20 @@ suite "An accepted proposal asks the questions its commit would":
 
   test "a removal the write could not make is refused at acceptance":
     createRoot proc(dispose: proc()) =
-      # Two `padding` declarations: the writer cannot tell which it owns.
+      # Two `padding` declarations in the card's rule: the writer cannot tell
+      # which it owns. (Another rule's `padding` is not the card rule's, and
+      # does not make the Reset ambiguous: resolver3 round 2.)
       let foundation = new(string)
-      foundation[] = DemoFoundationInitialSource & "\n.other { padding: 2px; }\n"
+      foundation[] = DemoFoundationInitialSource.replace(
+        ".destination-card { padding: 18px; }",
+        ".destination-card { padding: 18px; padding: 2px; }")
       let vm = wanderlustVm(foundation)
       let id = vm.propose(scratchPlan("padding", "", sskSharedClass))
       let accepted = vm.acceptAgentProposedEdit(id)
       check not accepted.ok
       check vm.refusalOf(id).contains("2 padding declarations")
       check vm.inspector.pendingSourceEdits.val.len == 0
-      check foundation[].contains(".destination-card { padding: 18px; }")
+      check foundation[].contains(".destination-card { padding: 18px; padding: 2px; }")
       dispose()
 
   test "an admitted proposal is written and its refusal cleared":
@@ -2887,6 +2891,30 @@ suite "A foundation token edit writes only the token's own declaration":
         if prop.name == "padding": prop.value = "var(--wl-space-card)"
       check vm.selectInspectorElement(element)
       check vm.scopeChoice("padding", sskComponentToken).editable
+      check vm.commitInspectorValue("padding", "20px", sskComponentToken).ok
+      vm.save()
+      check foundation[] == source.replace("--wl-space-card: 16px;",
+        "--wl-space-card: 20px;")
+      dispose()
+
+  test "a row whose declaration is the token's var() is read past a block nested in its rule (resolver3)":
+    # isonim-pm issue 2026-12-02-a-nested-block-that-sets-the-property-
+    # leaves-the-cascade-resolver-without-an-answer-and-the-edit-is-admitted:
+    # a nested block's `padding` is another rule's, not the element's own
+    # declaration, so the token still sets this element's padding.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      let source = DemoFoundationInitialSource.replace(
+        ".destination-card { padding: 18px; }",
+        ".destination-card { padding: var(--wl-space-card); & .x { padding: 3px; } }")
+      foundation[] = source
+      let vm = wanderlustVm(foundation)
+      var element = demoInspectorElement()
+      for prop in element.properties.mitems:
+        if prop.name == "padding": prop.value = "var(--wl-space-card)"
+      check vm.selectInspectorElement(element)
+      let chip = vm.scopeChoice("padding", sskComponentToken)
+      check chip.editable
       check vm.commitInspectorValue("padding", "20px", sskComponentToken).ok
       vm.save()
       check foundation[] == source.replace("--wl-space-card: 16px;",
