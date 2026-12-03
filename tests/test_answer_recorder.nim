@@ -1,0 +1,230 @@
+## The server half of handing async answers over (`isonim/ssr/answers`):
+##
+## - an operation wrapped by `record` passes its answer through unchanged
+##   and records it under its policy; `answersScript` sends every entry once
+##   and then only what changed ("" when nothing did);
+## - a `client` operation is never called on the server, and its entry says
+##   so;
+## - `settled()` completes once nothing is in flight, including a question a
+##   settle hook asked in the outcome's batch (C backend: on JS the future
+##   is a promise, whose callback a synchronous test cannot wait for);
+## - a failure is sent without its message unless the operation opts in;
+## - a stream's chunks and its end are recorded as they arrive;
+## - a call in flight is sent as pending, and as absent by a final script;
+## - the script is one element, carries the nonce, and no answer, operation
+##   name, key or message can end it or appear in it verbatim.
+##
+## Runs on the C backend (ORC, ARC, refc) and on JS.
+##
+## MOCK POLICY (workspace rule: every mock justified in the header). One
+## stand-in: the recording service (`helpers/async_recording_service`),
+## whose futures and streams are settled by timers on the nim-everywhere
+## clock driven by `FakeAsyncContext`, so a test chooses what has answered
+## when the script is written, and which records every question asked (what
+## "the operation was not called" asserts). The recorder, the async values,
+## the reactive core and the serializer are the real ones.
+
+import std/[json, options, strutils, tables, unittest]
+
+import nim_everywhere
+import nim_everywhere/async_compat
+import isonim/core/[signals, owner, computation]
+import isonim/services/[async_value, replayed]
+import isonim/ssr/answers
+
+import helpers/async_recording_service
+
+proc fetchOf(svc: RecordingService): proc(q: string): PlatformFuture[string] =
+  result = proc(q: string): PlatformFuture[string] = svc.fetch(q)
+
+proc streamOf(svc: RecordingService): proc(q: string): ServiceStream[string] =
+  result = proc(q: string): ServiceStream[string] = svc.stream(q)
+
+proc payloadOf(script: string): JsonNode =
+  ## The entries a script carries: entry key to the entry's JSON.
+  result = newJObject()
+  if script.len == 0: return
+  let start = script.rfind("JSON.parse(") + "JSON.parse(".len
+  let stop = script.rfind("))</script>")
+  let text = parseJson(script[start ..< stop]).getStr
+  for key, entry in parseJson(text):
+    result[key] = parseJson(entry.getStr)
+
+proc keyOf(op, question: string): string =
+  answerEntryKey(op, $(%question))
+
+suite "the answer recorder":
+  test "an answer is passed through and recorded under its policy":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let rec = newAnswerRecorder()
+    let load = rec.record("load", svc.fetchOf, HydrationPolicy.hybrid)
+    createRoot proc(dispose: proc()) =
+      let av = createAsync(proc(): string = "a", load)
+      ctx.step(20)
+      check av.ready
+      check av.val == answerFor("a", 1)
+      dispose()
+    check svc.asks == @["a"]
+    let entries = rec.answersScript().payloadOf
+    check entries.len == 1
+    check entries[keyOf("load", "a")] ==
+      %*{"p": "h", "k": "a", "v": answerFor("a", 1)}
+
+  test "each script sends only what changed since the previous one":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let rec = newAnswerRecorder()
+    let load = rec.record("load", svc.fetchOf)
+    let q = createSignal("a")
+    createRoot proc(dispose: proc()) =
+      let av = createAsync(proc(): string = q.val, load)
+      ctx.step(20)
+      check rec.answersScript().payloadOf.len == 1
+      check rec.answersScript() == ""
+      q.val = "b"
+      ctx.step(20)
+      let second = rec.answersScript().payloadOf
+      check second.len == 1
+      check second.hasKey(keyOf("load", "b"))
+      check av.val == answerFor("b", 1)
+      dispose()
+
+  test "a client operation is never called on the server":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let rec = newAnswerRecorder()
+    let load = rec.record("inbox", svc.fetchOf, HydrationPolicy.client)
+    createRoot proc(dispose: proc()) =
+      let av = createAsync(proc(): string = "me", load)
+      ctx.step(50)
+      check av.loading
+      dispose()
+    check svc.asks.len == 0
+    check rec.answersScript().payloadOf[keyOf("inbox", "me")] ==
+      %*{"p": "c", "k": "n"}
+
+  when not defined(js):
+    test "settled waits for every call, including one a settle hook asks":
+      let ctx = newFakeAsyncContext()
+      ctx.install()
+      defer: ctx.uninstall()
+      let svc = newRecordingService()
+      let rec = newAnswerRecorder()
+      let load = rec.record("load", svc.fetchOf)
+      let next = createSignal(none(string))
+      var done = false
+      createRoot proc(dispose: proc()) =
+        let first = createAsync(proc(): string = "a", load,
+          onDone = proc(q: string; v: string) = next.val = some("b"))
+        let second = createAsync(proc(): Option[string] = next.val,
+          proc(q: Option[string]): PlatformFuture[string] = load(q.get))
+        rec.settled().onComplete((proc() = done = true),
+                                 (proc(m: string) = discard))
+        ctx.step(12)
+        check first.ready
+        check second.loading
+        check not done
+        ctx.step(20)
+        check second.ready
+        check done
+        dispose()
+      check rec.answersScript().payloadOf.len == 2
+
+  test "a failure is sent without its message unless the operation opts in":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    svc.failures["a"] = "connect to db at 10.0.0.7 refused"
+    svc.failures["b"] = "no such user"
+    let rec = newAnswerRecorder()
+    let quiet = rec.record("quiet", svc.fetchOf)
+    let told = rec.record("told", svc.fetchOf, replayFailures = true)
+    createRoot proc(dispose: proc()) =
+      let a = createAsync(proc(): string = "a", quiet)
+      let b = createAsync(proc(): string = "b", told)
+      ctx.step(20)
+      check a.status == AsyncStatus.failed
+      check b.error == "no such user"
+      dispose()
+    let script = rec.answersScript()
+    check "10.0.0.7" notin script
+    let entries = script.payloadOf
+    check entries[keyOf("quiet", "a")] == %*{"p": "s", "k": "f"}
+    check entries[keyOf("told", "b")] ==
+      %*{"p": "s", "k": "f", "e": "no such user"}
+
+  test "a stream's chunks and its end are recorded as they arrive":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService(intervalMs = 10, chunkCount = 3)
+    let rec = newAnswerRecorder()
+    let feed = rec.recordStream("feed", svc.streamOf)
+    createRoot proc(dispose: proc()) =
+      let av = createAsyncStream(proc(): string = "f", feed)
+      ctx.step(10)
+      check av.val == @[chunkFor("f", 1)]
+      check rec.answersScript().payloadOf[keyOf("feed", "f")] ==
+        %*{"p": "s", "k": "s", "c": [chunkFor("f", 1)], "d": false}
+      ctx.step(40)
+      check av.done
+      check rec.answersScript().payloadOf[keyOf("feed", "f")] ==
+        %*{"p": "s", "k": "s",
+           "c": [chunkFor("f", 1), chunkFor("f", 2), chunkFor("f", 3)],
+           "d": true}
+      dispose()
+
+  test "a call in flight is sent as pending, and as absent by a final script":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let rec = newAnswerRecorder()
+    let load = rec.record("load", svc.fetchOf, HydrationPolicy.hybrid)
+    createRoot proc(dispose: proc()) =
+      let av = createAsync(proc(): string = "a", load)
+      check av.loading
+      check rec.answersScript().payloadOf[keyOf("load", "a")] ==
+        %*{"p": "h", "k": "p"}
+      check rec.answersScript(final = true).payloadOf[keyOf("load", "a")] ==
+        %*{"k": "x"}
+      dispose()
+
+  test "the script is one element that nothing in it can end":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    const payload = "</script><script>globalThis.injected=1</script><!--  "
+    let rec = newAnswerRecorder()
+    let load = rec.record(payload,
+      proc(q: string): PlatformFuture[string] = newCompletedFuture(payload),
+      questionKey = proc(q: string): string = payload)
+    let fail = rec.record("__proto__",
+      proc(q: string): PlatformFuture[string] =
+        newFailedFuture[string](payload),
+      replayFailures = true)
+    createRoot proc(dispose: proc()) =
+      discard createAsync(proc(): string = "a", load)
+      discard createAsync(proc(): string = "b", fail)
+      ctx.step(20)
+      dispose()
+    let script = rec.answersScript(nonce = "n0")
+    check script.startsWith("<script nonce=\"n0\">")
+    check script.count("</script>") == 1
+    check script.count("<script") == 1
+    check "<!--" notin script
+    check " " notin script
+    check " " notin script
+    check payload notin script
+    let entries = script.payloadOf
+    check entries[answerEntryKey(payload, payload)]["v"].getStr == payload
+    check entries[answerEntryKey("__proto__", $(%"b"))]["e"].getStr == payload
+    check rec.answersScript(nonce = "n0") == ""

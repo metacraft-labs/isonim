@@ -313,6 +313,19 @@ test-c: build-tailwind
     nim c -r --out:build/tests/test_loading_boundary_ssr tests/test_loading_boundary_ssr.nim
     nim c -r --mm:arc --out:build/tests/test_loading_boundary_ssr_arc tests/test_loading_boundary_ssr.nim
     nim c -r --mm:refc --out:build/tests/test_loading_boundary_ssr_refc tests/test_loading_boundary_ssr.nim
+    # Async answers handed from the server's render to hydration: the async
+    # value's synchronous take of a replayed answer (built with its define),
+    # the server's recorder, and a loading boundary streamed after the shell
+    # (their hydration halves run in test-js).
+    nim c -r -d:isonimHydrateAnswers --out:build/tests/test_async_answered_now tests/test_async_answered_now.nim
+    nim c -r -d:isonimHydrateAnswers --mm:arc --out:build/tests/test_async_answered_now_arc tests/test_async_answered_now.nim
+    nim c -r -d:isonimHydrateAnswers --mm:refc --out:build/tests/test_async_answered_now_refc tests/test_async_answered_now.nim
+    nim c -r --out:build/tests/test_answer_recorder tests/test_answer_recorder.nim
+    nim c -r --mm:arc --out:build/tests/test_answer_recorder_arc tests/test_answer_recorder.nim
+    nim c -r --mm:refc --out:build/tests/test_answer_recorder_refc tests/test_answer_recorder.nim
+    nim c -r --out:build/tests/test_stream_loading tests/test_stream_loading.nim
+    nim c -r --mm:arc --out:build/tests/test_stream_loading_arc tests/test_stream_loading.nim
+    nim c -r --mm:refc --out:build/tests/test_stream_loading_refc tests/test_stream_loading.nim
     # The legacy API gate consumers run in their test lists: each rule on
     # planted uses and clean code, a site scan's labels and skips, the
     # anti-vacuity report, and that no runtime module imports it. C only:
@@ -573,6 +586,23 @@ test-js: build-tailwind
     # the server's fallback (or content) without a miss.
     nim js -d:nodejs --out:build/test_loading_boundary_ssr.js tests/test_loading_boundary_ssr.nim
     python3 tools/run_nim_js_test.py build/test_loading_boundary_ssr.js
+    # Async answers handed from the server's render to hydration (see
+    # test-c): the synchronous take, the recorder, the handoff end to end and
+    # the streamed loading boundary's hydration, over a DOM shim; and the
+    # async value and boundary suites built with the handoff's define, which
+    # must not change them.
+    nim js -d:nodejs -d:isonimHydrateAnswers --out:build/test_async_answered_now.js tests/test_async_answered_now.nim
+    python3 tools/run_nim_js_test.py build/test_async_answered_now.js
+    nim js -d:nodejs --out:build/test_answer_recorder.js tests/test_answer_recorder.nim
+    python3 tools/run_nim_js_test.py build/test_answer_recorder.js
+    nim js -d:nodejs -d:isonimHydrateAnswers --out:build/test_answer_handoff.js tests/test_answer_handoff.nim
+    python3 tools/run_nim_js_test.py build/test_answer_handoff.js
+    nim js -d:nodejs -d:isonimHydrateAnswers --out:build/test_stream_loading.js tests/test_stream_loading.nim
+    python3 tools/run_nim_js_test.py build/test_stream_loading.js
+    nim js -d:nodejs -d:isonimHydrateAnswers --out:build/test_async_value_answers.js tests/test_async_value.nim
+    python3 tools/run_nim_js_test.py build/test_async_value_answers.js
+    nim js -d:nodejs -d:isonimHydrateAnswers --out:build/test_loading_boundary_ssr_answers.js tests/test_loading_boundary_ssr.nim
+    python3 tools/run_nim_js_test.py build/test_loading_boundary_ssr_answers.js
     # The timing checks with futures that answer after their latency
     # (asynchronous: promise callbacks run between fake-clock steps).
     nim js -d:nodejs --out:build/test_async_timing_js.js tests/test_async_timing_js.nim

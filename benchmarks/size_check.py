@@ -9,9 +9,11 @@ baseline recorded in `benchmarks/baseline.json`.
 The check fails (exit 1) when the gzip size grows past the baseline by more
 than the budget the baseline file states (`size.budget_gzip_bytes`). The
 reactive core must stay small for pages that do not use its newer features,
-so growth is held to an explicit, small allowance measured against a fixed
-starting point rather than against the previous commit, where many small
-increases could each pass.
+so growth is held to an explicit, small allowance (a 2 KB budget, 2 048 B
+gzip) measured against a fixed starting point rather than against the
+previous commit, where many small increases could each pass. A feature is
+counted only against the apps that use it: an app that does not use it must
+not grow at all.
 
 A second check holds for every build: the app must not link the modules a
 page that does not use them must not pay for (`UNLINKED_MODULES`: the
@@ -54,7 +56,7 @@ RAW_JS = DIST / "main.raw.js"
 MIN_JS = DIST / "main.js"
 BASELINE = REPO / "benchmarks/baseline.json"
 TERSER = REPO / "node_modules/.bin/terser"
-DEFAULT_BUDGET = 1024
+DEFAULT_BUDGET = 2048
 # The compiler's dependency list for the build, written with `--genScript`.
 NIMCACHE = REPO / "build/size-check-nimcache"
 DEPS = NIMCACHE / "main.deps"

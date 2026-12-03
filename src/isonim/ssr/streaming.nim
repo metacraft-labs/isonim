@@ -13,18 +13,34 @@
 ## loading boundary (`isonim/ssr/loading`'s `ssrLoading`, over
 ## `isonim/core/loading`), which decides between its fallback and its
 ## content from the async values read in its body, renders once, and is
-## hydrated by the web renderer's `Loading`. Streaming a loading boundary's
-## content when its value answers, after the shell, is not supported yet.
+## hydrated by the web renderer's `Loading`.
+##
+## For content that must hydrate, use `streamLoading`: a loading boundary
+## whose body waits at the shell sends its fallback with the shell and, once
+## the values it waited for answer on the server, sends its content in a later
+## chunk, keyed as it would have been in the shell (`<n>c<k>`), after the
+## answers the client needs (`StreamOptions.answers`, an `AnswerRecorder` of
+## `isonim/ssr/answers`). The browser swaps the content in only while the
+## client has not hydrated the boundary; a client that hydrated it first keeps
+## its own tree and takes the answers from the chunk. `finishStream` ends the
+## boundaries still waiting. `ssrSuspense` slots are filled by hand and not
+## hydrated.
 
 import std/tables
+import nim_everywhere/time
+import isonim/core/[graph, owner, loading]
 import isonim/ssr/stream
 import isonim/ssr/markers
+import isonim/ssr/answers
 
 type
   StreamOptions* = object
     onCompleteShell*: proc()
     onCompleteAll*: proc()
     nonce*: string
+    answers*: AnswerRecorder
+      ## The recorder of the services the page's ViewModels use, or nil:
+      ## its answers are sent after the shell and in each streamed chunk.
 
   SuspenseBoundary* = object
     id*: string
@@ -42,6 +58,12 @@ type
     nonce*: string
     chunks*: seq[string]
     boundaryCounter: int
+    answers*: AnswerRecorder
+    loadingEnders: seq[proc() {.closure.}]
+      ## The roots of the streamed loading boundaries still waiting.
+    loadingIds: seq[string]
+      ## The streamed loading boundaries that waited at the shell: the
+      ## shell carries the swap function `$dl` when there is one.
 
   StreamResult* = ref object
     ctx*: StreamContext
@@ -66,6 +88,23 @@ proc generateDfScript(nonce: string): string =
     """var next=n.nextSibling;n.parentNode.removeChild(n);n=next;}""" &
     """p.parentNode.removeChild(p);if(n)n.parentNode.removeChild(n);""" &
     """r.insertNode(c);t.parentNode.removeChild(t);}}</script>"""
+
+proc generateDlScript(nonce: string): string =
+  ## The `$dl` function that swaps a streamed loading boundary's content in:
+  ## like `$df`, but only while the page has not been hydrated (`_$HY.done`)
+  ## and the boundary's placeholder is still there; either way the chunk's
+  ## `<template>` is removed, so a client that hydrated the boundary first
+  ## keeps its own tree. Written without `<`, so no HTML parser can read a
+  ## tag in it.
+  result = scriptOpenTag(nonce) &
+    "function $dl(id){var t=document.getElementById(id)," &
+    "p=document.getElementById(\"pl-\"+id),h=globalThis._$HY;" &
+    "if(t&&p&&!(h&&h.done)){var s=p.parentNode,n=p.nextSibling;" &
+    "while(n&&!(n.nodeType===8&&n.data===\"pl-\"+id+\"-end\")){" &
+    "var x=n.nextSibling;s.removeChild(n);n=x;}" &
+    "var c=t.content,k=c.firstChild;while(k){var y=k.nextSibling;" &
+    "s.insertBefore(k,p);k=y;}s.removeChild(p);if(n)s.removeChild(n);}" &
+    "if(t&&t.parentNode)t.parentNode.removeChild(t);}</script>"
 
 proc nextBoundaryId*(ctx: StreamContext): string =
   ## Generates the next unique boundary ID.
@@ -92,9 +131,14 @@ proc emitShell*(ctx: StreamContext) =
   ## Flushes the shell HTML to the output stream.
   if not ctx.shellEmitted:
     ctx.shellEmitted = true
-    # Include $df script if there are Suspense boundaries
-    if ctx.boundaries.len > 0:
+    # Include $df script if there are Suspense boundaries (the streamed
+    # loading boundaries swap with `$dl`)
+    if ctx.boundaries.len > ctx.loadingIds.len:
       ctx.shell.add generateDfScript(ctx.nonce)
+    if ctx.loadingIds.len > 0:
+      ctx.shell.add generateDlScript(ctx.nonce)
+    if ctx.answers != nil:
+      ctx.shell.add ctx.answers.answersScript(ctx.nonce)
     ctx.output.write(ctx.shell)
     ctx.chunks.add(ctx.shell)
     ctx.output.flush()
@@ -126,6 +170,126 @@ proc resolveBoundary*(ctx: StreamContext; id: string; html: string) =
   ctx.output.flush()
   ctx.checkAllResolved()
 
+proc streamLoading*(ctx: StreamContext; body: proc(): string;
+                    fallback: proc(): string): string =
+  ## A loading boundary for a streamed page: its markup for the shell. Call
+  ## it where its markup goes, inline (`raw ctx.streamLoading(...)` in a
+  ## `ui:` block), so that it takes its key in document order.
+  ##
+  ## If `body` does not wait (its values have answers, or placeholders),
+  ## the content is rendered in the shell, keyed `<n>c<k>`, as `ssrLoading`
+  ## renders it, and nothing is streamed. If it waits, the shell gets the
+  ## fallback, keyed `<n>f<k>`, between markers; the boundary stays alive
+  ## and, when the values it waited for answer on the server, its content
+  ## is built again with the keys it would have had in the shell and sent
+  ## once, as one chunk: the answers recorded since the last chunk (when
+  ## the stream has an `answers` recorder), the markup in a `<template>`,
+  ## and the swap. The browser swaps it in only while the page has not been
+  ## hydrated; a client that hydrated the boundary first keeps its own
+  ## nodes, and its replay takes the answers from the chunk. A failure read
+  ## after the shell sends no markup: the fallback stays. `finishStream`
+  ## ends the boundaries still waiting. Not yet a stable API.
+  var slot = ""
+  if hydrationKeysActive():
+    slot = nextHydrationKey()
+  proc keyed(tag: string; build: proc(): string): proc(): string =
+    # The content is built in the shell, or later, outside it: either way
+    # with the keys `<slot><tag><k>`.
+    if slot.len == 0: return build
+    let prefix = slot & tag
+    result = proc(): string =
+      if hydrationKeysActive():
+        withHydrationKeyNamespace(prefix):
+          result = build()
+      else:
+        withHydrationKeys(prefix):
+          result = build()
+  let id = ctx.nextBoundaryId()
+  var inShell = true
+  var html = ""
+  var contentHtml = ""
+  var contentBuilt = false
+  var sent = false
+  var ender: proc() {.closure.}
+  let contentPart = keyed("c", body)
+  let content = proc(): string =
+    contentBuilt = false
+    result = contentPart()
+    contentHtml = result
+    contentBuilt = true
+  proc finishBoundary() =
+    if ender != nil:
+      let e = ender
+      ender = nil
+      e()
+  proc display(node: string) =
+    let isContent = contentBuilt and node == contentHtml
+    if inShell:
+      html = node
+      return
+    if sent or not isContent: return
+    sent = true
+    var chunk = ""
+    if ctx.answers != nil:
+      chunk.add ctx.answers.answersScript(ctx.nonce)
+    chunk.add "<template id=\"" & id & "\">" & node & "</template>" &
+      scriptOpenTag(ctx.nonce) & "$dl(\"" & id & "\")</script>"
+    ctx.output.write(chunk)
+    ctx.chunks.add(chunk)
+    ctx.output.flush()
+    ctx.resolvedBoundaries[id] = node
+    # Ended at the next turn: this runs inside the boundary's own
+    # computation, which is not disposed while it runs.
+    discard scheduleAt(0, proc() = finishBoundary())
+    ctx.checkAllResolved()
+  var dispose: proc() {.closure.}
+  createDetachedRoot proc(d: proc()) =
+    dispose = d
+    # A failure read after the shell (the content's rebuild raised) is not
+    # this page's error: no markup is sent, the fallback stays, and the
+    # boundary ends at the next turn (not inside the computation raising).
+    setErrorBox(getOwner(), ErrorBox(handler:
+      proc(err: ref CatchableError; source: ComputationBase) =
+        if err == nil: return
+        if inShell: raise err
+        if sent: return
+        sent = true
+        discard scheduleAt(0, proc() = finishBoundary())))
+    loadingBoundary(content, keyed("f", fallback), display)
+  inShell = false
+  if contentBuilt and html == contentHtml:
+    dispose()
+    return html
+  # Waiting: the fallback goes in the shell, and the boundary lives until
+  # its content is sent or the stream is finished.
+  ctx.loadingIds.add id
+  ctx.boundaries[id] = SuspenseBoundary(id: id, placeholder: html)
+  ender = dispose
+  ctx.loadingEnders.add proc() = finishBoundary()
+  result = "<template id=\"pl-" & id & "\"></template>" &
+    "<!--!$" & id & "-->" & html & "<!--!$/" & id & "-->" &
+    "<!--pl-" & id & "-end-->"
+
+proc finishStream*(ctx: StreamContext) =
+  ## Ends the stream's loading boundaries that are still waiting (their
+  ## fallback stays in the page), sends a last answers script that marks
+  ## the calls still pending on the server as absent, so the client asks
+  ## for them itself, and runs `onCompleteAll` if it has not run. Not yet a
+  ## stable API.
+  var enders: seq[proc() {.closure.}]
+  swap(enders, ctx.loadingEnders)
+  for e in enders: e()
+  if ctx.answers != nil:
+    let last = ctx.answers.answersScript(ctx.nonce, final = true)
+    if last.len > 0:
+      ctx.output.write(last)
+      ctx.chunks.add(last)
+      ctx.output.flush()
+  if not ctx.allResolved:
+    ctx.allResolved = true
+    if ctx.onCompleteAll != nil:
+      ctx.onCompleteAll()
+
 proc newStreamContext*(options: StreamOptions = StreamOptions()): StreamContext =
   ## Creates a new streaming context.
   StreamContext(
@@ -140,6 +304,7 @@ proc newStreamContext*(options: StreamOptions = StreamOptions()): StreamContext 
     nonce: options.nonce,
     chunks: @[],
     boundaryCounter: 0,
+    answers: options.answers,
   )
 
 when defined(useFaststreams):
@@ -162,6 +327,7 @@ when defined(useFaststreams):
       nonce: options.nonce,
       chunks: @[],
       boundaryCounter: 0,
+      answers: options.answers,
     )
 
   proc renderToStream*(fn: proc(ctx: StreamContext): string;

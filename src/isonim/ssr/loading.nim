@@ -27,7 +27,9 @@
 ## server sends later (`resolveBoundary`), with no reactive value behind it
 ## and no hydration of what it inserts. `ssrLoading` does not stream: it
 ## renders what is known when the page is rendered, and the client takes it
-## from there.
+## from there. In a streamed page, `streamLoading` (`isonim/ssr/streaming`)
+## is the loading boundary that sends its content after the shell, keyed as
+## here, so that it hydrates.
 ##
 ## Imported on its own, so a page that does not use a loading boundary does
 ## not carry it. Not yet a stable API.

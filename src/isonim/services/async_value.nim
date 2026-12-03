@@ -166,6 +166,13 @@
 ##   shown, so the content stays; a failure is raised as an
 ##   `AsyncValueError`, for the nearest error boundary. `val` and the
 ##   status accessors are unchanged by it.
+## - *Hydration* (built with `-d:isonimHydrateAnswers`). While a
+##   server-rendered page is hydrated, the client's services can answer from
+##   what the server sent with the page (`isonim/web/answers`). The future
+##   such a replay returns is taken in the propagation that asks, as a
+##   `known` answer is, so the page shows no loading frame where the server
+##   sent its content; any other future is taken as above. Without the
+##   define this module has none of that code.
 ## - *Ownership.* The value lives in a reactive root created under the
 ##   current owner, so it ends with that owner: created in a ViewModel's
 ##   constructor (`withViewModel`), it ends with the ViewModel. Ending it
@@ -191,6 +198,12 @@ import nim_everywhere/async_compat
 import isonim/core/[signals, computation, owner, batch, graph]
 import ./streams
 import ./readiness
+
+when defined(isonimHydrateAnswers):
+  # The synchronous take of an answer replayed during hydration
+  # (`isonim/web/answers`). Compiled only under the define, so an app that
+  # hands no answers over carries none of it.
+  import ./replayed
 
 type
   AsyncStatus* {.pure.} = enum
@@ -292,6 +305,11 @@ type
       ## of one failure report one error object (an error boundary shows
       ## one fallback). Cleared by each failure (`settleError`), so the next
       ## failure, even with the same message, is an error of its own.
+    when defined(isonimHydrateAnswers):
+      revalidated: bool
+        ## The answer replay has run this value's quiet refresh: a value is
+        ## revalidated once, however often the replay answered it and
+        ## however many refreshes it registered.
 
 proc never[T](a, b: T): bool = false
 
@@ -539,6 +557,22 @@ proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
       f.stop()
   av
 
+when defined(isonimHydrateAnswers):
+  proc registerRevalidation[T](av: AsyncValue[T];
+                               onTaken: proc(refresh: proc()) {.closure.}) =
+    ## Hand the answer replay this value's quiet refresh. The replay keeps
+    ## it only for a `hybrid` answer or an unfinished stream (a pending
+    ## answer keeps it until its entry says which), so every replayed
+    ## answer offers it; the refresh itself runs once per value.
+    if onTaken == nil: return
+    # `refresh()`: a quiet refresh, once, and nothing once the value has
+    # ended. The closure lives in the replay, not on the value, so it makes
+    # no reference cycle.
+    onTaken(proc() =
+      if not av.disposed and not av.revalidated:
+        av.revalidated = true
+        av.restart(false))
+
 proc cancelHookFor[S](cancel: proc(question: S); question: S): proc() =
   ## A hook that captures only `cancel` and `question`, not the flight it
   ## is stored on (which would be a reference cycle under ARC).
@@ -577,6 +611,8 @@ proc createAsync*[S, T](input: proc(): S;
   newAsyncValue[S, T](input, placeholder, marks, element, known, hook,
     proc(av: AsyncValue[T]; question: S; f: Flight) =
       var future: PlatformFuture[T]
+      when defined(isonimHydrateAnswers):
+        clearReplayed()
       try:
         future = call(question)
       except CatchableError as e:
@@ -586,6 +622,25 @@ proc createAsync*[S, T](input: proc(): S;
         const message = "the service returned no future"
         av.settleError(f, message, av.failedHook(hook, question, message))
         return
+      when defined(isonimHydrateAnswers):
+        # A future the answer replay has just returned: its answer is the
+        # server's, taken in this propagation as a known answer is, so a
+        # hydrated page shows no loading frame for it.
+        let replayed = takeReplayed[T](future)
+        if replayed != nil:
+          av.registerRevalidation(replayed.onTaken)
+          if not replayed.pending:
+            if replayed.failed:
+              av.settleError(f, replayed.message,
+                             av.failedHook(hook, question, replayed.message))
+            elif f.live:
+              # As on the `onComplete` path: a call that replaced its own
+              # question while it ran settles nothing.
+              f.finish()
+              av.settleAnswer(f, replayed.value, done = true,
+                              after = av.answeredHook(hook, question,
+                                                      replayed.value))
+            return
       if cancel != nil:
         if not f.live:
           # Replaced while calling (a call that changes the question): the
@@ -712,6 +767,8 @@ proc createAsyncStream*[S, C, A](input: proc(): S;
   newAsyncValue[S, A](input, placeholder, marks, element, known, hook,
     proc(av: AsyncValue[A]; question: S; f: Flight) =
       var stream: ServiceStream[C]
+      when defined(isonimHydrateAnswers):
+        clearReplayed()
       try:
         stream = call(question)
       except CatchableError as e:
@@ -721,6 +778,13 @@ proc createAsyncStream*[S, C, A](input: proc(): S;
         const message = "the service returned no stream"
         av.settleError(f, message, av.failedHook(hook, question, message))
         return
+      when defined(isonimHydrateAnswers):
+        # A stream the answer replay has just returned delivers its chunks
+        # while it is subscribed to (below); it is marked so that the value
+        # can register the refresh the replay runs when it closes.
+        let replayed = takeReplayedStream[C](stream)
+        if replayed != nil:
+          av.registerRevalidation(replayed.onTaken)
       let subscription = stream(StreamSink[C](
         onChunk: proc(chunk: C) =
           if not f.live: return

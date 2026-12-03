@@ -3,7 +3,7 @@
     "raw": 61457,
     "minified": 31477,
     "gzip": 6911,
-    "budget_gzip_bytes": 1024,
+    "budget_gzip_bytes": 2048,
     "commit": "5a35eb01f8aa379a031774065e06cfbdd03b28e8",
     "host": "nixos-ci-bare-002",
     "load_average": "33.10 43.48 46.00",

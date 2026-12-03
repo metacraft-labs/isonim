@@ -3,7 +3,8 @@
 ## Checks the doc comments of the modules a user of the reactive core learns
 ## first (the async value, stream, callback, action, fan-out and optimistic
 ## overlay services, the ViewModel base, the owner, error-routing and flush
-## code of the core, and keyed lists):
+## code of the core, keyed lists, and the hand-over of async answers to
+## hydration):
 ##
 ## 1. every exported symbol of each listed module has a doc comment, and so
 ##    has every exported field of its exported object types;
@@ -57,6 +58,9 @@ const
     "src/isonim/core/keyed.nim",
     "src/isonim/core/loading.nim",
     "src/isonim/ssr/loading.nim",
+    "src/isonim/services/replayed.nim",
+    "src/isonim/ssr/answers.nim",
+    "src/isonim/web/answers.nim",
   ]
     ## The modules checked, relative to the repository root.
 
@@ -68,6 +72,12 @@ const
     ## The compiler configurations each module is documented in. Symbols
     ## under `when defined(...)` exist only in some of them; a symbol is
     ## checked in every configuration that has it.
+  OnlyPasses = [
+    ("src/isonim/web/answers.nim", @["--backend:js -d:isonimHydrateAnswers"]),
+  ]
+    ## The modules that compile in one configuration only (the client's
+    ## answer replay: JS, and only with its define), with the passes they
+    ## are documented in instead of `Passes`.
 
 type
   FindingKind* = enum
@@ -229,7 +239,10 @@ proc checkModule(root, module, docDir: string; specNames: openArray[string];
   var seen = initHashSet[string]()
   var hasModuleDoc = false
   let nimEverywhere = root / ".." / "nim-everywhere" / "src"
-  for p, flags in Passes:
+  var passes = @Passes
+  for (only, flagsOf) in OnlyPasses:
+    if only == module: passes = flagsOf
+  for p, flags in passes:
     let json = docDir / (splitFile(module).name & "_" & $p & ".json")
     var args = @["jsondoc", "--hints:off", "--warnings:on", "--listFullPaths:on",
                  "--index:off", "--path:" & (root / "src"),
