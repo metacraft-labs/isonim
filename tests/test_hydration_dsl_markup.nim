@@ -1,10 +1,14 @@
 ## Hydrating markup the `ui:` DSL wrote with an inline event-handler
-## attribute, with the same block compiled for the client (`ui(r):`):
+## attribute or a `fragment:`, with the same block compiled for the client
+## (`ui(r):`):
 ##
 ## - a string `on*` attribute stays on the adopted element with the
 ##   server's value, gets no listener, and costs no miss;
 ## - a proc `on*` value is still a listener after hydration, also next to an
-##   inline handler on the same element.
+##   inline handler on the same element;
+## - a fragment's children (nested fragments, a loop inside one) are
+##   adopted in order, without a miss, as the children of the element
+##   around the fragment.
 ##
 ## JS backend only (under Node).
 ##
@@ -56,6 +60,12 @@ proc listenerTypes(n: Node): seq[string] =
 proc attr(n: Node; name: string): string =
   let v = Element(n).getAttribute(cstring(name))
   if v.isNil: "<absent>" else: $v
+
+proc children(n: Node): seq[Node] =
+  var c = n.firstChild
+  while not c.isNodeNil:
+    result.add c
+    c = c.nextSibling
 
 proc formServer(): string =
   renderToString(proc(): string =
@@ -121,4 +131,38 @@ suite "hydrate: inline event-handler attributes":
     check serverInput.attr("onchange") == "this.form.submit()"
     check serverInput.attr("onclick") == "<absent>"
     check serverInput.listenerTypes == @["click"]
+    stop()
+
+suite "hydrate: fragments":
+  test "a fragment's children are adopted in order as the parent's children":
+    ## The server's markup is the native string backend's output for the
+    ## same block, checked byte for byte by `test_dsl_ssr.nim` ("the markup
+    ## the hydration test adopts"). It is not rendered here: under JS the
+    ## string backend takes a `for` loop's keys before its enclosing
+    ## element's, with or without a fragment, so its markup is not what a
+    ## server writes.
+    let items = @["b", "c"]
+    let html = "<ul data-hk=\"1\"><li data-hk=\"2\">a</li><li data-hk=\"3\">b</li>" &
+      "<li data-hk=\"4\">c</li><li data-hk=\"5\">d</li><li data-hk=\"6\">e</li></ul>"
+    let container = makeServerContainer(html)
+    let serverList = container.Node.firstChild
+    let serverItems = serverList.children
+    startHydration()
+    let stop = hydrateWith(container, proc(r: WebRenderer): Element =
+      ui(r):
+        ul:
+          li: text "a"
+          fragment:
+            for it in items:
+              let shown = it
+              li: text shown
+            fragment:
+              li: text "d"
+          li: text "e")
+    check hydrationMismatches() == 0
+    check container.Node.firstChild == serverList
+    check serverList.children == serverItems
+    var texts: seq[string]
+    for li in serverList.children: texts.add $li.textContent
+    check texts == @["a", "b", "c", "d", "e"]
     stop()

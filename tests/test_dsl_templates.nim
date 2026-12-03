@@ -128,3 +128,14 @@ suite "static subtree templates":
       let plain = template_plain.inlineHandlers(r, script2, clicks2, held2)
       check dump(templated) == dump(plain)
       dispose()
+
+  test "a fragment inside a template is flattened into its parent":
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      templateCalls = 0
+      let templated = withFragment(r)
+      check templateCalls == 1
+      # ul, three li and their three texts: no node for either fragment.
+      check lastTemplate.nodes.len == 7
+      check dump(templated) == dump(template_plain.withFragment(r))
+      dispose()

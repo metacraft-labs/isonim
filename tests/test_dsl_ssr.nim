@@ -591,3 +591,247 @@ suite "ui: inline event-handler attributes on the server":
       "<button onclick=\"go(&quot;x&amp;y&quot;)\">b</button>" &
       "<button onclick=\"return confirm('Delete x?')\">c</button></form></div>"
     check clicked == 0
+
+# ---------------------------------------------------------------------------
+# `fragment:` (several roots, no wrapper) and `doctype`
+# ---------------------------------------------------------------------------
+
+type FragmentKind = enum fkNone, fkSome
+
+proc fragmentPage(items: seq[string]; kind: FragmentKind): string =
+  ## A root fragment with control flow and statements at its top level.
+  ui:
+    fragment:
+      let title = "Items"
+      h2: text title
+      if items.len == 0:
+        p: text "none"
+      else:
+        for it in items:
+          li: text it
+      case kind
+      of fkNone:
+        p: text "kind none"
+      of fkSome:
+        p: text "kind some"
+
+# The refusals. Each probe is a `string` proc whose body is the block, and a
+# local `doctype` helper proc is in scope, so that the same source COMPILES
+# on a macro that does not know the two nodes (a `fragment(...)` call is an
+# element there, and `doctype()` a helper call): the probes discriminate.
+
+const fragmentWithAttributesRejected = not compiles(
+  block:
+    proc probe(): string =
+      ui:
+        fragment(class = "x"):
+          p: text "a"
+    discard probe()
+)
+
+const doctypeInsideAnElementRejected = not compiles(
+  block:
+    proc doctype(): string = "<!-- helper -->"
+    proc probe(): string =
+      ui:
+        tdiv:
+          doctype()
+          p: text "a"
+    discard probe()
+)
+
+const doctypeAfterMarkupRejected = not compiles(
+  block:
+    proc doctype(): string = "<!-- helper -->"
+    proc probe(): string =
+      ui:
+        fragment:
+          p: text "a"
+          doctype()
+    discard probe()
+)
+
+const doctypeInNestedFragmentRejected = not compiles(
+  block:
+    proc doctype(): string = "<!-- helper -->"
+    proc probe(): string =
+      ui:
+        tdiv:
+          fragment:
+            doctype()
+            p: text "a"
+    discard probe()
+)
+
+const doctypeWithArgumentRejected = not compiles(
+  block:
+    proc doctype(kind: string): string = "<!-- " & kind & " -->"
+    proc probe(): string =
+      ui:
+        fragment:
+          doctype("html")
+          p: text "a"
+    discard probe()
+)
+
+const doctypeInStreamElementRejected = not compiles(
+  block:
+    proc doctype(): string = "<!-- helper -->"
+    proc probe(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          doctype()
+      output.getOutput()
+    discard probe()
+)
+
+const rootFragmentWithDoctypeCompiles = compiles(
+  block:
+    proc probe(): string =
+      ui:
+        fragment:
+          doctype()
+          p: text "a"
+    discard probe()
+)
+
+suite "ui: fragment and doctype":
+  test "a root fragment renders its children without a wrapper":
+    let html = ui:
+      fragment:
+        h1: text "T"
+        p: text "a"
+        hr
+    check html == "<h1>T</h1><p>a</p><hr />"
+
+  test "control flow and statements at the top level of a fragment":
+    check fragmentPage(@["a", "b"], fkSome) ==
+      "<h2>Items</h2><li>a</li><li>b</li><p>kind some</p>"
+    check fragmentPage(@[], fkNone) == "<h2>Items</h2><p>none</p><p>kind none</p>"
+
+  test "keys are those of the same children inside one parent":
+    ## The single-parent form takes the parent's key first; the fragment's
+    ## children take theirs in the same order, so started one later the
+    ## fragment writes exactly the parent's inner markup.
+    let items = @["a", "b"]
+    let parent = renderToString(proc(): string =
+      ui:
+        tdiv:
+          h1: text "T"
+          for it in items:
+            li:
+              span: text it
+          hr)
+    check parent == "<div data-hk=\"1\"><h1 data-hk=\"2\">T</h1>" &
+      "<li data-hk=\"3\"><span data-hk=\"4\">a</span></li>" &
+      "<li data-hk=\"5\"><span data-hk=\"6\">b</span></li><hr data-hk=\"7\" /></div>"
+    let root = renderToString(proc(): string =
+      ui:
+        fragment:
+          h1: text "T"
+          for it in items:
+            li:
+              span: text it
+          hr)
+    check root == "<h1 data-hk=\"1\">T</h1>" &
+      "<li data-hk=\"2\"><span data-hk=\"3\">a</span></li>" &
+      "<li data-hk=\"4\"><span data-hk=\"5\">b</span></li><hr data-hk=\"6\" />"
+    var shifted = ""
+    withHydrationKeysFrom("", 2):
+      shifted = ui:
+        fragment:
+          h1: text "T"
+          for it in items:
+            li:
+              span: text it
+          hr
+    check "<div data-hk=\"1\">" & shifted & "</div>" == parent
+
+  test "nested fragments and a fragment inside an element or a branch":
+    let show = true
+    let html = renderToString(proc(): string =
+      ui:
+        ul:
+          li: text "0"
+          fragment:
+            li: text "1"
+            fragment:
+              li: text "2"
+          if show:
+            fragment:
+              li: text "3"
+              li: text "4"
+          li: text "5")
+    check html == "<ul data-hk=\"1\"><li data-hk=\"2\">0</li><li data-hk=\"3\">1</li>" &
+      "<li data-hk=\"4\">2</li><li data-hk=\"5\">3</li><li data-hk=\"6\">4</li>" &
+      "<li data-hk=\"7\">5</li></ul>"
+
+  test "the markup the hydration test adopts":
+    ## `test_hydration_dsl_markup.nim` hydrates exactly this string with the
+    ## same block compiled for the client.
+    let items = @["b", "c"]
+    let html = renderToString(proc(): string =
+      ui:
+        ul:
+          li: text "a"
+          fragment:
+            for it in items:
+              let shown = it
+              li: text shown
+            fragment:
+              li: text "d"
+          li: text "e")
+    check html == "<ul data-hk=\"1\"><li data-hk=\"2\">a</li><li data-hk=\"3\">b</li>" &
+      "<li data-hk=\"4\">c</li><li data-hk=\"5\">d</li><li data-hk=\"6\">e</li></ul>"
+
+  test "doctype starts a root fragment, with no key":
+    let html = renderToString(proc(): string =
+      ui:
+        fragment:
+          ## The page.
+          doctype
+          html(lang = "en"):
+            body:
+              p: text "x")
+    check html == "<!DOCTYPE html><html data-hk=\"1\" lang=\"en\">" &
+      "<body data-hk=\"2\"><p data-hk=\"3\">x</p></body></html>"
+    let called = ui:
+      fragment:
+        doctype()
+        p: text "y"
+    check called == "<!DOCTYPE html><p>y</p>"
+
+  test "the stream backend writes the same bytes":
+    let items = @["a", "b"]
+    let output = newStringOutputStream()
+    uiWrite(output):
+      fragment:
+        doctype
+        h1: text "T"
+        for it in items:
+          li: text it
+        ul:
+          fragment:
+            li: text "n"
+    check output.getOutput() == "<!DOCTYPE html><h1>T</h1><li>a</li><li>b</li><ul><li>n</li></ul>"
+
+  test "several roots without a fragment are still wrapped":
+    let html = ui:
+      p: text "a"
+      fragment:
+        p: text "b"
+    check html == "<div><p>a</p><p>b</p></div>"
+
+  test "refusals: attributes on a fragment, a misplaced doctype":
+    check fragmentWithAttributesRejected
+    check doctypeInsideAnElementRejected
+    check doctypeAfterMarkupRejected
+    check doctypeInNestedFragmentRejected
+    check doctypeWithArgumentRejected
+    check doctypeInStreamElementRejected
+
+  test "refusals: positive control":
+    ## The same shape, correctly placed, compiles; if it stopped compiling,
+    ## the refusals above would pass for the wrong reason.
+    check rootFragmentWithDoctypeCompiles

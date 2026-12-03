@@ -42,3 +42,12 @@ proc inlineHandlers(r: MockRenderer; script: Signal[string]; clicks: Signal[int]
         text "go"
       button(class = "inc", onclick = proc() = clicks.val = clicks.val + 1):
         text "+"
+
+proc withFragment(r: MockRenderer): MockNode =
+  ui(r):
+    ul(class = "list"):
+      li: text "a"
+      fragment:
+        li: text "b"
+        fragment:
+          li: text "c"

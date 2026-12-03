@@ -198,6 +198,84 @@ proc whenStringTyped(value, asString, otherwise: NimNode): NimNode {.compileTime
     nnkElse.newTree(otherwise))
 
 # ---------------------------------------------------------------------------
+# Fragments and the doctype
+# ---------------------------------------------------------------------------
+#
+# `fragment:` is a node whose block holds children and nothing else: it has
+# no element, takes no hydration key, and renders its children where it
+# stands. Its block is an element body (control flow, `let` / `var`), so
+# markup with several roots needs no wrapper and no second walk of the
+# DSL. Keys follow document order through it exactly as through the body of
+# an element, because the same child walk renders it.
+#
+# - String and stream modes: anywhere a child may appear, and as the only
+#   top-level node of a block, which then evaluates to the children's markup.
+# - Client mode: anywhere a child may appear, appending its children to the
+#   enclosing parent. Not as the root: a `ui(renderer):` block evaluates to
+#   ONE node, and the renderer contract has no fragment node, so a root
+#   fragment is a compile error rather than a silent wrapper.
+#
+# `doctype` (or `doctype()`) writes `<!DOCTYPE html>` and is allowed only as
+# the first node of a root fragment, the one place a document can start. On
+# the client it is always an error: a renderer builds elements inside a
+# document that already exists.
+
+const doctypeMarkup = "<!DOCTYPE html>"
+
+proc isFragmentNode(node: NimNode): bool {.compileTime.} =
+  node.kind in {nnkCall, nnkCommand} and callHeadName(node) == "fragment"
+
+proc fragmentBody(node: NimNode): NimNode {.compileTime.} =
+  ## The children of a `fragment:` node, or a compile error for any other
+  ## spelling of it.
+  if node.len != 2 or node[1].kind != nnkStmtList:
+    error("ui: `fragment` takes only a block of children (`fragment:` " &
+      "followed by an indented block). It has no element, so it takes no " &
+      "attributes and no inline children.", node)
+  node[1]
+
+proc isDoctypeNode(node: NimNode): bool {.compileTime.} =
+  (node.kind in {nnkIdent, nnkSym} and node.eqIdent("doctype")) or
+    (node.kind in {nnkCall, nnkCommand} and callHeadName(node) == "doctype")
+
+proc misplacedDoctype(node: NimNode) {.compileTime.} =
+  error("ui: `doctype` is allowed only as the first node of a `fragment:` " &
+    "that is the whole block (`ui:` then `fragment:` then `doctype`): it " &
+    "writes `<!DOCTYPE html>`, which can only start a document.", node)
+
+proc clientDoctype(node: NimNode) {.compileTime.} =
+  error("ui(renderer): `doctype` has no client-side form: a renderer builds " &
+    "elements inside a document that already exists. Write the page shell " &
+    "in a server block (`ui:` or `uiWrite`).", node)
+
+proc clientRootFragment(node: NimNode) {.compileTime.} =
+  error("ui(renderer): a `fragment:` cannot be the root of a client block. " &
+    "A `ui(renderer):` block evaluates to one node, and a renderer has no " &
+    "fragment node. Put the fragment inside an element, where it appends " &
+    "its children to that element.", node)
+
+proc rootFragmentParts(node: NimNode): tuple[doctype: bool; children: NimNode] {.compileTime.} =
+  ## A root fragment's children, with a leading `doctype` taken out (only
+  ## comments may precede it). A `doctype` anywhere else in the block is an
+  ## error, reported here for this level and by the child walks below it.
+  let body = fragmentBody(node)
+  result.children = newStmtList()
+  var seenMarkup = false
+  for child in body:
+    if isDoctypeNode(child):
+      if seenMarkup:
+        misplacedDoctype(child)
+      if child.kind in {nnkCall, nnkCommand} and child.len > 1:
+        error("ui: `doctype` takes no argument; it always writes " &
+          "`<!DOCTYPE html>`.", child)
+      result.doctype = true
+      seenMarkup = true
+    else:
+      if child.kind != nnkCommentStmt:
+        seenMarkup = true
+      result.children.add child
+
+# ---------------------------------------------------------------------------
 # Scene-graph emission (SGR-M1)
 # ---------------------------------------------------------------------------
 #
@@ -687,7 +765,12 @@ proc processChildren(rendererSym, parentSym: NimNode; body: NimNode;
       # here rather than in `processNode` because the fragment may be any
       # number of sibling nodes, so there is nothing to return and append --
       # it has to append itself, into the parent only this scope knows.
-      if child.kind in {nnkCall, nnkCommand} and child.len == 2 and
+      # `fragment:` appends its children to this parent for the same reason.
+      if isFragmentNode(child):
+        processChildren(rendererSym, parentSym, fragmentBody(child), stmts)
+      elif isDoctypeNode(child):
+        clientDoctype(child)
+      elif child.kind in {nnkCall, nnkCommand} and child.len == 2 and
           callHeadName(child) == "raw":
         let value = scopedInstanceExpr(child, child[1])
         # Raw component results are nodes on the client and markup on the
@@ -705,7 +788,9 @@ proc processChildren(rendererSym, parentSym: NimNode; body: NimNode;
     of nnkIdent:
       # Bare identifier — check if it's a known HTML void element (e.g. `br`, `hr`)
       let tagName = resolveTagName(child.strVal)
-      if isVoidElement(tagName):
+      if isDoctypeNode(child):
+        clientDoctype(child)
+      elif isVoidElement(tagName):
         let elSym = genName("el")
         emitVocabCheck(stmts, rendererSym, tagName, @[], @[], child)
         stmts.add(newLetStmt(elSym,
@@ -738,6 +823,13 @@ proc processNode(rendererSym: NimNode; node: NimNode;
   # Handle `text` calls
   if node.kind in {nnkCall, nnkCommand}:
     let name = callHeadName(node)
+
+    # Where one node is expected (a block's root), a fragment has none to
+    # give; inside a parent, `processChildren` appends its children.
+    if isFragmentNode(node):
+      clientRootFragment(node)
+    if isDoctypeNode(node):
+      clientDoctype(node)
 
     if name == "text":
       # text "literal" or text $expr
@@ -1013,10 +1105,13 @@ proc processElement(rendererSym: NimNode; node: NimNode;
 
       of nnkCall, nnkCommand:
         # Inline child element (no colon block form)
-        let childNode = processNode(rendererSym, arg, stmts)
-        if childNode != nil:
-          stmts.add(newCall(newDotExpr(rendererSym, ident"appendChild"),
-                            elSym, childNode))
+        if isFragmentNode(arg):
+          processChildren(rendererSym, elSym, fragmentBody(arg), stmts)
+        else:
+          let childNode = processNode(rendererSym, arg, stmts)
+          if childNode != nil:
+            stmts.add(newCall(newDotExpr(rendererSym, ident"appendChild"),
+                              elSym, childNode))
       else:
         discard
 
@@ -1092,7 +1187,12 @@ proc tplChildren(rendererSym, body: NimNode; parent: int;
     case child.kind
     of nnkCall, nnkCommand:
       let name = callHeadName(child)
-      if name == "text":
+      if isFragmentNode(child):
+        # Flattened into this parent, as the per-node code does.
+        if not tplChildren(rendererSym, fragmentBody(child), parent, b): return false
+      elif isDoctypeNode(child):
+        return false  # the per-node code reports it
+      elif name == "text":
         if child.len != 2: return false
         let arg = child[1].copyNimTree
         if not isDynamic(arg):
@@ -1261,6 +1361,10 @@ proc buildClientTree(renderer, body: NimNode): NimNode {.compileTime.} =
   var rootSym: NimNode = nil
 
   # The body is a statement list of top-level DSL nodes
+  if body.kind == nnkStmtList:
+    for child in body:
+      if isDoctypeNode(child):
+        clientDoctype(child)
   case body.kind
   of nnkStmtList:
     # Multiple top-level nodes or single node in stmtlist
@@ -1334,7 +1438,9 @@ proc ssrChildrenExpr(body: NimNode; stmts: NimNode): NimNode {.compileTime.} =
     of nnkIdent:
       # Bare identifier — check if it's a known HTML void element (e.g. `br`, `hr`, `img`)
       let tagName = resolveTagName(child.strVal)
-      if isVoidElement(tagName):
+      if isDoctypeNode(child):
+        misplacedDoctype(child)
+      elif isVoidElement(tagName):
         parts.add(ssrVoidElementExpr(tagName))
       else:
         # Not a void element — pass through as Nim code
@@ -1475,6 +1581,12 @@ proc ssrNodeExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
 
   if node.kind in {nnkCall, nnkCommand}:
     let name = callHeadName(node)
+
+    # A fragment's children, rendered where it stands; no element, no key.
+    if isFragmentNode(node):
+      return ssrChildrenExpr(fragmentBody(node), stmts)
+    if isDoctypeNode(node):
+      misplacedDoctype(node)
 
     # Handle `text` calls
     if name == "text":
@@ -1681,9 +1793,13 @@ proc ssrTopLevelExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
         else: "block") &
       "` at the top level of the block: there is no element for its branches " &
       "to be children of, and a `ui:` block must evaluate to markup. Put the " &
-      "control flow inside an element (e.g. `tdiv:`), where it renders " &
+      "control flow inside a `fragment:` (which renders its children with no " &
+      "wrapper) or inside an element (e.g. `tdiv:`), where it renders " &
       "normally, or move it outside the `ui:` block and keep one `ui:` per " &
       "branch.", node)
+
+  if isDoctypeNode(node):
+    misplacedDoctype(node)
 
   # Doc comments survive into the AST and carry no markup; they are the one
   # thing that may legitimately render to nothing.
@@ -1701,6 +1817,14 @@ proc ssrTopLevelExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
       "block. A `ui:` block must evaluate to markup; only element calls, " &
       "`text`, `raw` and bare void elements are renderable here.", node)
 
+proc ssrRootFragmentExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
+  ## A `fragment:` that is the whole block: its children's markup, after
+  ## `<!DOCTYPE html>` when it starts with `doctype`.
+  let (hasDoctype, children) = rootFragmentParts(node)
+  result = ssrChildrenExpr(children, stmts)
+  if hasDoctype:
+    result = newCall(ident"&", newStrLitNode(doctypeMarkup), result)
+
 proc uiSsrImpl(body: NimNode): NimNode {.compileTime.} =
   ## Shared SSR implementation used by both `ui` (no renderer) and `uiString`.
   let registrations = prepareStableIds(body, isElementCall, attrNameStr)
@@ -1710,7 +1834,9 @@ proc uiSsrImpl(body: NimNode): NimNode {.compileTime.} =
 
   case body.kind
   of nnkStmtList:
-    if body.len == 1:
+    if body.len == 1 and isFragmentNode(body[0]):
+      resultExpr = ssrRootFragmentExpr(body[0], stmts)
+    elif body.len == 1:
       resultExpr = ssrTopLevelExpr(body[0], stmts)
     else:
       # Multiple top-level nodes: wrap in a div. The client wraps them in a
@@ -1728,7 +1854,8 @@ proc uiSsrImpl(body: NimNode): NimNode {.compileTime.} =
         resultExpr = newCall(ident"&", resultExpr, parts[i])
 
   of nnkCall, nnkCommand:
-    resultExpr = ssrTopLevelExpr(body, stmts)
+    resultExpr = if isFragmentNode(body): ssrRootFragmentExpr(body, stmts)
+                 else: ssrTopLevelExpr(body, stmts)
 
   else:
     error("ui expects a DSL body block", body)
@@ -1825,7 +1952,9 @@ proc collectChildren(body: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
       collectNode(child, ops)
     of nnkIdent:
       let tagName = resolveTagName(child.strVal)
-      if isVoidElement(tagName):
+      if isDoctypeNode(child):
+        misplacedDoctype(child)
+      elif isVoidElement(tagName):
         ops.add(StreamOp(kind: sokStatic, text: "<" & tagName))
         ops.add(StreamOp(kind: sokHydrationKey))
         ops.add(StreamOp(kind: sokStatic, text: " />"))
@@ -1884,6 +2013,13 @@ proc collectChildren(body: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
 proc collectNode(node: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
   if node.kind in {nnkCall, nnkCommand}:
     let name = callHeadName(node)
+
+    # A fragment's children, written where it stands; no element, no key.
+    if isFragmentNode(node):
+      collectChildren(fragmentBody(node), ops)
+      return
+    if isDoctypeNode(node):
+      misplacedDoctype(node)
 
     if name == "text":
       ops.add(StreamOp(kind: sokEscapedHtml, expr: node[1]))
@@ -2116,8 +2252,19 @@ proc uiStreamImpl*(streamSym: NimNode; body: NimNode): NimNode {.compileTime.} =
   let registrations = prepareStableIds(body, isElementCall, attrNameStr)
   var ops: seq[StreamOp]
 
-  case body.kind
-  of nnkStmtList:
+  let rootFragment =
+    if body.kind == nnkStmtList and body.len == 1 and isFragmentNode(body[0]): body[0]
+    elif isFragmentNode(body): body
+    else: nil
+
+  if rootFragment != nil:
+    # A fragment that is the whole block: its children, after the doctype
+    # when it starts with one.
+    let (hasDoctype, children) = rootFragmentParts(rootFragment)
+    if hasDoctype:
+      ops.add(StreamOp(kind: sokStatic, text: doctypeMarkup))
+    collectChildren(children, ops)
+  elif body.kind == nnkStmtList:
     if body.len == 1:
       collectNode(body[0], ops)
     else:
@@ -2127,7 +2274,7 @@ proc uiStreamImpl*(streamSym: NimNode; body: NimNode): NimNode {.compileTime.} =
       for child in body:
         collectNode(child, ops)
       ops.add(StreamOp(kind: sokStatic, text: "</div>"))
-  of nnkCall, nnkCommand:
+  elif body.kind in {nnkCall, nnkCommand}:
     collectNode(body, ops)
   else:
     error("ui expects a DSL body block", body)

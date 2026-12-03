@@ -724,7 +724,7 @@ test-dsl: build-tailwind
     nim js -r tests/test_dsl.nim
     nim c -r tests/test_dsl_ssr.nim
     # The client hydrating what the string backend wrote, for the DSL forms
-    # whose two sides differ (inline handlers). JS only (Node).
+    # whose two sides differ (inline handlers, fragments). JS only (Node).
     nim js -r tests/test_hydration_dsl_markup.nim
     # Static vocabulary checks. C only: shells out to `nim check`.
     nim c -r tests/test_dsl_vocabulary.nim

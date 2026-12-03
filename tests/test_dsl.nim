@@ -756,3 +756,95 @@ suite "DSL — inline event-handler attributes":
       check clicked == 1
       check seen == "keydown"
       dispose()
+
+# A fragment cannot be the root of `ui(renderer):` (a renderer has no
+# fragment node), and `doctype` has no client form. The probes are written
+# so that they COMPILE on a macro that does not know the two nodes (there a
+# `fragment:` is an element and `doctype()` a helper call): they
+# discriminate.
+
+const clientRootFragmentRejected = not compiles(
+  block:
+    proc probe(r: MockRenderer): MockNode =
+      ui(r):
+        fragment:
+          p: text "a"
+    discard probe(MockRenderer())
+)
+
+const clientNestedFragmentCompiles = compiles(
+  block:
+    proc probe(r: MockRenderer): MockNode =
+      ui(r):
+        tdiv:
+          fragment:
+            p: text "a"
+    discard probe(MockRenderer())
+)
+
+const clientDoctypeRejected = not compiles(
+  block:
+    proc doctype(r: MockRenderer): MockNode = r.createElement("x")
+    proc probe(r: MockRenderer): MockNode =
+      ui(r):
+        tdiv:
+          doctype(r)
+    discard probe(MockRenderer())
+)
+
+const clientHelperCallCompiles = compiles(
+  block:
+    proc helper(r: MockRenderer): MockNode = r.createElement("x")
+    proc probe(r: MockRenderer): MockNode =
+      ui(r):
+        tdiv:
+          helper(r)
+    discard probe(MockRenderer())
+)
+
+proc tagsAndTexts(n: MockNode): seq[string] =
+  for c in n.children:
+    result.add c.tag & ":" & c.textContent
+
+suite "DSL — fragments":
+  test "a fragment's children are appended to the enclosing element, in order":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let items = @["b", "c"]
+      let root = ui(renderer):
+        ul:
+          li: text "a"
+          fragment:
+            for it in items:
+              let shown = it
+              li: text shown
+            fragment:
+              li: text "d"
+          li: text "e"
+      check root.tag == "ul"
+      check root.tagsAndTexts == @["li:a", "li:b", "li:c", "li:d", "li:e"]
+      dispose()
+
+  test "a fragment in a branch, with statements at its top level":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let show = true
+      let root = ui(renderer):
+        tdiv:
+          if show:
+            fragment:
+              let label = "x"
+              span: text label
+              span: text "y"
+          else:
+            span: text "hidden"
+      check root.tagsAndTexts == @["span:x", "span:y"]
+      dispose()
+
+  test "a fragment cannot be the root of a client block":
+    check clientRootFragmentRejected
+    check clientNestedFragmentCompiles
+
+  test "doctype has no client form":
+    check clientDoctypeRejected
+    check clientHelperCallCompiles
