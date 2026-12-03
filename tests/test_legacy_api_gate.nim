@@ -85,6 +85,22 @@ suite "legacy_api_gate -- rule 1, the retired API":
     check rules("import isonim/server/[pragma, data_loading_view]", false).len == 0
     check rules("import app/data_loading", false).len == 0
 
+  test "a module whose path only extends a retired one is not":
+    # The path must end where the retired module's path ends: a longer
+    # last component (or a longer first one) names another module.
+    check rules("import isonim/server/data_loading_view", false).len == 0
+    check rules("import isonim/core/resource_view", false).len == 0
+    check rules("import isonim/core/resource_view as rv", false).len == 0
+    check rules("from isonim/core/suspense2 import nil", false).len == 0
+    check rules("import myisonim/core/resource", false).len == 0
+    check rules("import isonim/server/[data_loading_view, pragma]", false).len == 0
+    # The whole path still matches, whatever follows it on the line.
+    check rules("import isonim/core/resource {.all.}", false) == @["legacy-import"]
+    check rules("import isonim/core/resource # was here", false) == @["legacy-import"]
+    check rules("import isonim/core/resource, std/os", false) == @["legacy-import"]
+    check rules("include \"isonim/core/suspense\"", false) == @["legacy-import"]
+    check rules("import pkg/isonim/server/data_loading", false) == @["legacy-import"]
+
   test "lists, aliases, except clauses, spaced and quoted paths":
     check rules("import std/os, isonim/core/[types, transition]", false) ==
       @["legacy-import"]
