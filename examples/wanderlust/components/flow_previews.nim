@@ -308,7 +308,9 @@ proc renderMiniDayView*[R, E](r: R): E =
                     text "\xE2\x9C\x93 Booked"
 
 proc renderMiniSearch*[R, E](r: R): E =
-  ## Search Results: active search + filters + result cards.
+  ## Search Results: the search for "culture" with the Culture and Food
+  ## filters applied, and the two mock destinations that carry both
+  ## (as `pages/views.renderSearchResultsPage` shows them).
   ui(r):
     tdiv(width = "100%", height = "100%", background_color = colorBgSecondary,
          font_family = fontFamilyBody, overflow = "hidden",
@@ -322,7 +324,7 @@ proc renderMiniSearch*[R, E](r: R): E =
           span(font_size = "11px", color = colorNeutral400):
             text "\xF0\x9F\x94\x8D"
           span(font_size = "10px", color = colorTextPrimary):
-            text "beach"
+            text "culture"
           tdiv(margin_left = "auto", width = "14px", height = "14px",
                border_radius = "7px", background_color = colorNeutral200,
                display = "flex", align_items = "center", justify_content = "center",
@@ -330,8 +332,8 @@ proc renderMiniSearch*[R, E](r: R): E =
             text "\xC3\x97"
       # Filter chips
       tdiv(display = "flex", gap = "4px", padding = "0 14px 8px"):
-        for i, chip in ["Beach", "Budget", "\xE2\x98\x85 4+"]:
-          let isActive = (i == 0)
+        for i, chip in ["Culture", "Food", "Beach", "Budget"]:
+          let isActive = (i < 2)
           tdiv(padding = "3px 8px", border_radius = "10px",
                background_color = (if isActive: colorSecondary else: colorBgPrimary),
                border = "1px solid " & (if isActive: colorSecondary else: colorNeutral300),
@@ -341,14 +343,12 @@ proc renderMiniSearch*[R, E](r: R): E =
       # Results count
       tdiv(padding = "0 14px 6px"):
         span(font_size = "8px", color = colorTextTertiary):
-          text "12 destinations found"
+          text "2 destinations found"
       # Result cards grid
       tdiv(display = "flex", flex_wrap = "wrap", gap = "8px",
            padding = "0 14px", flex = "1"):
-        for i, dest in [("Santorini", "$185", "4.8"),
-                         ("Lisbon", "$95", "4.6"),
-                         ("Bali", "$72", "4.7"),
-                         ("Marrakech", "$78", "4.5")]:
+        for i, dest in [("Marrakech", "$78", "4.5"),
+                         ("Lisbon", "$95", "4.6")]:
           let dName = dest[0]; let dPrice = dest[1]; let dRating = dest[2]
           tdiv(width = "calc(50% - 4px)", border_radius = "6px",
                overflow = "hidden", background_color = colorBgPrimary,

@@ -210,6 +210,16 @@ async function assertVectorPathHandlesVisible(page: Page) {
   await expect(host.locator('[data-vector-anchor="node-0"]')).toBeVisible();
 }
 
+async function expectPagePreviewShows(page: Page, texts: string[]) {
+  // The web page preview shows a page story as its rendered document in the
+  // preview iframe; the title-and-summary card is only the fallback for a
+  // story without one.
+  const frame = page.frameLocator('[data-page-project-frame="true"]').first();
+  for (const text of texts) {
+    await expect(frame.getByText(text, { exact: true }).first()).toBeVisible();
+  }
+}
+
 async function openDestinationComponentDetail(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: "Open Components section" }).click();
@@ -414,10 +424,10 @@ test.describe("IsoNim packaged editor example", () => {
 
     await story.click();
     await expect(story).toHaveAttribute("aria-current", "true");
-    await expect(
-      page.getByText("Pages / Destination Detail").last(),
-    ).toBeVisible();
-    await expect(page.getByText("Santorini detail with reviews")).toBeVisible();
+    // The selected page is shown rendered (its destination and its reviews),
+    // not as the fallback card with its summary line.
+    await expectPagePreviewShows(page, ["Santorini", "Sarah Chen", "Marco Rossi"]);
+    await expect(page.getByText("Santorini detail with reviews")).toBeHidden();
     await expect(page.getByText("Ask for design-system changes")).toBeVisible();
 
     await page
@@ -428,9 +438,7 @@ test.describe("IsoNim packaged editor example", () => {
         name: "Select flow step Taps Santorini card to see details",
       })
       .click();
-    await expect(
-      page.getByText("Pages / Destination Detail").last(),
-    ).toBeVisible();
+    await expectPagePreviewShows(page, ["Santorini", "Sarah Chen", "Marco Rossi"]);
 
     await page.goto("/?view=vector#vector-editor");
     await expect(page.getByText("Vector Editor")).toBeVisible();

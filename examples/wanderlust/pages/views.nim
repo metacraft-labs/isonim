@@ -129,6 +129,65 @@ proc renderHomePage*[R, E](r: R): E =
   page
 
 # ===========================================================================
+# Search Results Page
+# ===========================================================================
+
+proc renderSearchResultsPage*[R, E](r: R): E =
+  ## The search results page: the query in the search bar, the filter chips
+  ## (the applied ones selected), how many destinations match, and the
+  ## matching destinations as cards. A destination matches when it passes
+  ## the applied filters (`matchesFilter`), so the page shows only what the
+  ## mock data says is true.
+  let filter = searchResultsFilter()
+  var results: seq[Destination]
+  for dest in allDestinations():
+    if dest.matchesFilter(filter):
+      results.add dest
+  let resultCount = countLabelOf(results.len, "destination found",
+                                 "destinations found")
+
+  let page = ui(r):
+    tdiv(width = "100%", min_height = "100%",
+         background_color = colorBgSecondary,
+         font_family = fontFamilyBody)
+
+  # Search bar, with the query typed
+  let searchSection = ui(r):
+    tdiv(padding = space6 & "px " & space6 & "px " & space3 & "px")
+  let searchVM = createSearchBarVM()
+  searchVM.query.val = searchResultsQuery()
+  let searchBar = renderSearchBar[R, E](r, searchVM)
+  r.appendChild(searchSection, searchBar)
+  r.appendChild(page, searchSection)
+
+  # Filter chips
+  let chips = ui(r):
+    tdiv(display = "flex", gap = space2 & "px", flex_wrap = "wrap",
+         padding = "0 " & space6 & "px " & space4 & "px")
+  for tag in searchFilterTags():
+    let chip = renderFilterChip[R, E](r, tag, tag in filter.tags)
+    r.appendChild(chips, chip)
+  r.appendChild(page, chips)
+
+  # Result count
+  let count = ui(r):
+    tdiv(padding = "0 " & space6 & "px " & space3 & "px"):
+      span(font_size = fontSizeSm & "px", color = colorTextTertiary):
+        text resultCount
+  r.appendChild(page, count)
+
+  # Result cards
+  let grid = ui(r):
+    tdiv(display = "flex", gap = space4 & "px", flex_wrap = "wrap",
+         padding = "0 " & space6 & "px " & space6 & "px")
+  for dest in results:
+    let card = renderDestinationCard[R, E](r, createDestinationCardVM(dest))
+    r.appendChild(grid, card)
+  r.appendChild(page, grid)
+
+  page
+
+# ===========================================================================
 # Destination Detail Page
 # ===========================================================================
 

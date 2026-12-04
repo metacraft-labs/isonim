@@ -12,7 +12,6 @@ when not defined(js):
   {.error: "The editor must be compiled with `nim js`".}
 
 import examples/wanderlust/stories as wanderlust
-import examples/wanderlust/pages/trip_planner_document
 import isonim/core/signals
 import isonim/editor
 import isonim/editor/browser
@@ -57,14 +56,13 @@ proc mountDemoEditor*(inPageChat = true): EditorVM {.discardable.} =
     initialInspectorElement = some(demoInspectorElement()),
     responsiveBreakpoints = demoResponsiveBreakpoints(foundationSource[]),
     previewHook = proc(story: StoryRef; platform: Platform): ProjectPreview =
+      # The example renders its stories' documents itself. The DestinationCard
+      # stories show the editing demonstration instead: a card rendered from
+      # the demo's editable foundation source, which its edit adapter rewrites.
       result = wanderlust.wanderlustPreviewHook(story, platform)
       if story.kind == skComponent and story.group == "DestinationCard":
         result.documentHtml = demoComponentDocument(foundationSource[],
-          result.title, result.bodyText)
-      elif story.kind == skPage and story.name == "Trip Planner":
-        # The web preview shows a page as its document. Without one it falls
-        # back to the title and summary line, which is what it showed before.
-        result.documentHtml = tripPlannerDocument(),
+          result.title, result.bodyText),
     agentPromptAdapter = proc(prompt: string; context: AgentPromptContext): bool =
       editor.chat.addAgentResponse(
         "Fake adapter streamed response for '" & prompt &
