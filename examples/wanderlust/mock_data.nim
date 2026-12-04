@@ -174,6 +174,23 @@ proc trendingSearches*(): seq[string] =
     "Maldives", "Swiss Alps", "Costa Rica"]
 
 # ===========================================================================
+# Search results
+# ===========================================================================
+
+proc searchResultsQuery*(): string =
+  ## What the traveler typed on the search results page.
+  "culture"
+
+proc searchFilterTags*(): seq[string] =
+  ## The tags the search results page offers as filter chips.
+  @["Culture", "Food", "Beach", "Nature", "Budget"]
+
+proc searchResultsFilter*(): SearchFilter =
+  ## The filters applied on the search results page: culture and food, which
+  ## Marrakech and Lisbon both carry.
+  SearchFilter(tags: @["Culture", "Food"], sortBy: "popular")
+
+# ===========================================================================
 # Weather
 # ===========================================================================
 

@@ -186,6 +186,17 @@ func starsDisplayOf*(filledStars: int): string =
   for i in 1 .. 5:
     result.add(if i <= filledStars: "\xE2\x98\x85" else: "\xE2\x98\x86")
 
+func matchesFilter*(dest: Destination; filter: SearchFilter): bool =
+  ## Whether a destination passes a search filter: it carries every one of
+  ## the filter's tags, its nightly price is at least `minPrice` and, when
+  ## `maxPrice` is set (not 0), at most `maxPrice`, and it is rated at least
+  ## `minRating`.
+  for tag in filter.tags:
+    if tag notin dest.tags: return false
+  dest.pricePerNight >= filter.minPrice and
+    (filter.maxPrice == 0 or dest.pricePerNight <= filter.maxPrice) and
+    dest.rating >= filter.minRating
+
 func totalCostOf*(activities: openArray[Activity]): int =
   ## What a day's activities cost together, in USD.
   for activity in activities:

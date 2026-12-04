@@ -7,19 +7,28 @@
 ## one of them and checks the text a user would read, checks the component
 ## ViewModels' derived values and their ownership, checks that the views
 ## render what the ViewModels derive (the profile view included, before and
-## after its ViewModel's signals change), and checks the trip planner document
-## against the document it is known to produce (a golden file).
+## after its ViewModel's signals change), checks the trip planner document
+## against the document it is known to produce (a golden file), and checks the
+## stories as the editor's web preview shows them: each page and component
+## state with a view is that view rendered as a document (its ViewModels'
+## names, prices and labels, not its summary line), each flow step shows the
+## screen it names, the stories with no view keep their summary line, and
+## nothing a document renders outlives it.
 ##
 ## Mocks: the views render on `MockRenderer` (`isonim/testing/mock_dom`),
 ## the framework's in-memory node tree. Only the display transport is
-## replaced; the DSL, the views and the ViewModels run as they are. No time
-## is involved: the example loads nothing.
+## replaced; the DSL, the views and the ViewModels run as they are. The story
+## documents use no mock: they are the example's own preview hook and
+## document renderer, the code the editor runs. No time is involved: the
+## example loads nothing.
 
 import std/[unittest, strutils, sequtils, tables]
 
 import isonim/core/[owner, signals, computation]
 import isonim/testing/mock_dom
 import isonim/viewmodel
+import isonim/ssr/escape
+import isonim/editor/types
 
 import examples/wanderlust/foundations/tokens
 import examples/wanderlust/components/viewmodels
@@ -28,6 +37,7 @@ import examples/wanderlust/components/flow_previews
 import examples/wanderlust/pages/views as page_views
 import examples/wanderlust/pages/trip_planner_document
 import examples/wanderlust/mock_data
+import examples/wanderlust/stories
 
 proc allText(node: MockNode): string =
   ## The text a node shows: its own and its descendants', in tree order,
@@ -526,3 +536,313 @@ suite "wanderlust trip planner document":
                  "Marrakech &amp; Sahara", "<dt>Day 3 total</dt><dd>$174</dd>"]:
       check part in doc
     check "data-hk" notin doc
+
+# ===========================================================================
+# The stories as the editor's web preview shows them
+# ===========================================================================
+
+proc storyNamed(group, name: string): StoryRef =
+  ## The storyboard's story `name` in group `group`, with its index.
+  for g in buildWanderlustStoryboard():
+    if g.name == group:
+      for i, item in g.items:
+        if item.name == name:
+          return item.storyRefFromItem(i)
+  raise newException(KeyError, "no story " & group & " / " & name)
+
+proc webDocument(group, name: string): string =
+  ## The document the hook gives the web preview for a story.
+  wanderlustPreviewHook(storyNamed(group, name), pbWeb).documentHtml
+
+func isRenderedDocument(html: string): bool =
+  ## A whole document, as the preview's iframe is given it.
+  html.startsWith("<!doctype html><html lang=\"en\">") and
+    html.endsWith("</html>\n")
+
+proc underRoot[T](read: proc(): T): T =
+  ## `read` evaluated in a root disposed after, so the ViewModels it creates
+  ## end with it.
+  var value: T
+  createRoot(proc(dispose: proc()) =
+    try:
+      value = read()
+    finally:
+      dispose())
+  value
+
+proc tripStatusLabel(trip: Trip): string =
+  underRoot(proc(): string = createTripCardVM(trip).statusLabel.val)
+
+proc destinationLabels(dest: Destination): seq[string] =
+  ## The price and the review count the card's ViewModel derives.
+  underRoot(proc(): seq[string] =
+    let vm = createDestinationCardVM(dest)
+    @[vm.priceAmount.val, vm.reviewCountLabel.val])
+
+proc activityIcon(activity: Activity): string =
+  underRoot(proc(): string = createActivityItemVM(activity).categoryIcon.val)
+
+proc activityNamed(name: string): Activity =
+  for activity in moroccoDay3Activities():
+    if activity.name == name: return activity
+  raise newException(KeyError, "no activity " & name)
+
+proc forecastDay(condition: string): WeatherInfo =
+  for weather in santoriniWeather():
+    if weather.condition == condition: return weather
+  raise newException(KeyError, "no " & condition & " day")
+
+proc searchResultsByTags(): (seq[Destination], seq[Destination]) =
+  ## The mock destinations that carry every tag of the search results page's
+  ## applied filters, and the others, read from the destinations' own tags.
+  let applied = searchResultsFilter().tags
+  for dest in allDestinations():
+    if applied.allIt(it in dest.tags): result[0].add dest
+    else: result[1].add dest
+
+template checkShows(html: string; parts: openArray[string]) =
+  ## `html` is a document and shows every one of `parts` as text.
+  check html.isRenderedDocument
+  for part in parts:
+    checkpoint "expects " & part
+    check escapeHtml(part) in html
+
+suite "wanderlust stories render their views":
+  test "every page with a view is its rendered page, not its summary line":
+    var home: seq[string]
+    for dest in allDestinations()[0 ..< 4]: home.add dest.name
+    for trip in allTrips(): home.add trip.name
+    var detail = @[santoriniDest().name, santoriniDest().country,
+      underRoot(proc(): string =
+        createDestinationCardVM(santoriniDest()).displayRating.val),
+      underRoot(proc(): string =
+        createDestinationCardVM(santoriniDest()).priceAmount.val)]
+    for review in santoriniReviews(): detail.add review.authorName
+    let activities = moroccoDay3Activities()
+    var day = @["$" & $underRoot(proc(): int =
+      createItineraryDayVM(3, "2026-04-10", activities).totalCost.val),
+      $activities.len & " activities"]
+    for activity in activities: day.add activity.name
+    var profile = underRoot(proc(): seq[string] =
+      let vm = createProfileVM(travelerName(), "", travelerTripsCount(),
+        travelerCountriesVisited(), savedDestinations(), pastTrips())
+      @[vm.name.val, vm.tripsLabel.val, vm.countriesLabel.val,
+        vm.savedLabel.val])
+    for dest in savedDestinations(): profile.add dest.name
+    for trip in pastTrips(): profile.add trip.name
+    let (results, others) = searchResultsByTags()
+    check results.len > 0
+    var search = @[searchResultsQuery()] & searchFilterTags()
+    for dest in results: search.add @[dest.name, dest.priceAmountOf]
+    search.add countLabelOf(results.len, "destination found",
+                            "destinations found")
+    for (name, parts) in [("Home / Discover", home),
+                          ("Destination Detail", detail),
+                          ("Day View", day), ("Profile", profile),
+                          ("Search Results", search)]:
+      checkpoint "Pages / " & name
+      let preview = wanderlustPreviewHook(storyNamed("Pages", name), pbWeb)
+      checkShows(preview.documentHtml, parts)
+      check preview.bodyText.len > 0
+      check preview.bodyText notin preview.documentHtml
+      check "data-hk" notin preview.documentHtml
+    # The search results show exactly the destinations that carry every
+    # applied filter's tag, checked against the mock data's own tags.
+    let searchDoc = webDocument("Pages", "Search Results")
+    for dest in others:
+      checkpoint "not a result: " & dest.name
+      check escapeHtml(dest.name) notin searchDoc
+    let planner = wanderlustPreviewHook(storyNamed("Pages", "Trip Planner"),
+                                        pbWeb)
+    check planner.documentHtml == tripPlannerDocument()
+    check planner.bodyText ==
+      "Morocco trip planner with itinerary builder and budget summary"
+
+  test "every component state with a view is that state rendered":
+    for (state, trip) in [("Planning", planningTrip()),
+                          ("Upcoming", upcomingTrip()),
+                          ("Active", activeTrip()),
+                          ("Completed", completedTrip())]:
+      checkpoint "TripCard / " & state
+      checkShows(webDocument("TripCard", state),
+        [trip.name, trip.destination, tripStatusLabel(trip)])
+
+    const savedHeart = "\xE2\x9D\xA4"
+    const unsavedHeart = "\xE2\x99\xA1"
+    for (state, dest) in [("Default", santoriniDest()),
+                          ("Unsaved", kyotoDest()),
+                          ("Budget", marrakechDest()),
+                          ("Premium", reykjavikDest())]:
+      checkpoint "DestinationCard / " & state
+      let doc = webDocument("DestinationCard", state)
+      checkShows(doc, @[dest.name, dest.country, dest.tagline] &
+        destinationLabels(dest))
+      check (savedHeart in doc) == dest.isSaved
+      check (unsavedHeart in doc) == not dest.isSaved
+
+    for (state, name) in [("Sightseeing", "Jardin Majorelle"),
+                          ("Food", "Lunch at Nomad"),
+                          ("Rest", "Hammam Spa")]:
+      checkpoint "ActivityItem / " & state
+      let activity = activityNamed(name)
+      check activity.category == state
+      let doc = webDocument("ActivityItem", state)
+      checkShows(doc, [activity.name, activity.location, activity.time,
+        "$" & $activity.price, activityIcon(activity)])
+      check ("Booked" in doc) == activity.isBooked
+
+    let review = santoriniReviews()[0]
+    check review.rating == 5.0
+    checkShows(webDocument("ReviewCard", "5-star"), [review.authorName,
+      review.date, review.text, $review.helpfulCount & " helpful"])
+
+    let emptyBar = webDocument("SearchBar", "Empty")
+    checkShows(emptyBar, ["Where do you want to go?"])
+    let activeBar = webDocument("SearchBar", "Active")
+    checkShows(activeBar, trendingSearches())
+    for suggestion in trendingSearches():
+      check suggestion notin emptyBar
+
+    let unselected = webDocument("FilterChip", "Unselected")
+    let selected = webDocument("FilterChip", "Selected")
+    checkShows(unselected, ["Beach"])
+    checkShows(selected, ["Beach"])
+    check ("background-color:" & colorSecondary) in selected
+    check ("background-color:" & colorBgPrimary) in unselected
+    check ("background-color:" & colorSecondary) notin unselected
+
+    for state in ["Sunny", "Cloudy"]:
+      checkpoint "WeatherBadge / " & state
+      let weather = forecastDay(state)
+      checkShows(webDocument("WeatherBadge", state),
+        [weather.icon, $weather.temp & "\xC2\xB0"])
+
+  test "a flow step shows the document of the screen it names":
+    var withDocument = 0
+    var expected = 0
+    for group in buildWanderlustStoryboard():
+      if group.kind != skFlow: continue
+      for step in group.flowStepsForGroup():
+        checkpoint group.name & " / " & step.action
+        check step.screenRef.kind == skPage
+        let stepDocument = wanderlustPreviewHook(
+          storyNamed(group.name, step.action), pbWeb).documentHtml
+        let screenDocument = webDocument(step.screenRef.group,
+                                         step.screenRef.name)
+        check stepDocument == screenDocument
+        if stepDocument.len > 0: inc withDocument
+        inc expected
+    check expected > 0
+    # Every screen a flow step names has a view.
+    check withDocument == expected
+
+  test "a story with no view keeps its summary line and has no document":
+    var stories: seq[StoryRef]
+    for group in buildWanderlustStoryboard():
+      if group.kind in {skPattern, skFoundation, skGuideline}:
+        for i, item in group.items:
+          stories.add item.storyRefFromItem(i)
+    stories.add storyNamed("DestinationCard", "Hover")
+    stories.add storyNamed("ReviewCard", "Collapsed")
+    check stories.len == 17
+    for story in stories:
+      checkpoint story.group & " / " & story.name
+      let preview = wanderlustPreviewHook(story, pbWeb)
+      check preview.status == ppsRendered
+      check preview.documentHtml == ""
+      check preview.bodyText.len > 0
+
+  test "the search results story, its summary and its flow preview agree":
+    let (results, others) = searchResultsByTags()
+    let summary = wanderlustPreviewHook(storyNamed("Pages", "Search Results"),
+                                        pbWeb).bodyText
+    let mini = rendered(renderMiniSearch[MockRenderer, MockNode](r)).allText
+    check searchResultsQuery() in mini
+    for tag in searchResultsFilter().tags:
+      check tag in summary
+      check tag in mini
+    for dest in results:
+      checkpoint "result " & dest.name
+      check dest.name in summary
+      check dest.name in mini
+      check dest.priceAmountOf in mini
+    check countLabelOf(results.len, "destination found",
+                       "destinations found") in mini
+    for dest in others:
+      checkpoint "not a result " & dest.name
+      check dest.name notin summary
+      check dest.name notin mini
+    # The preview draws no card for a destination the mock data lacks.
+    check "Bali" notin mini
+
+  test "the weather badge stories state the forecast they render":
+    var checked = 0
+    for group in buildWanderlustStoryboard():
+      if group.name == "WeatherBadge":
+        for item in group.items:
+          checkpoint item.name & ": " & item.description
+          check ($forecastDay(item.name).temp & "\xC2\xB0C") in
+            item.description
+          inc checked
+    check checked == 2
+
+  test "only the web preview is given a document":
+    for backend in [pbTui, pbGpui, pbFreya, pbCocoa, pbAndroid, pbIos]:
+      for story in [storyNamed("Pages", "Home / Discover"),
+                    storyNamed("Pages", "Trip Planner"),
+                    storyNamed("TripCard", "Active"),
+                    storyNamed("Plan a Trip", "Adds activities to Day 1")]:
+        checkpoint $backend & " " & story.name
+        let preview = wanderlustPreviewHook(story, backend)
+        check preview.status == ppsRendered
+        check preview.documentHtml == ""
+
+  test "writing the documents leaves nothing alive under the caller":
+    var documents = 0
+    var leftOver = -1
+    createRoot(proc(dispose: proc()) =
+      for group in buildWanderlustStoryboard():
+        for i, item in group.items:
+          let preview = wanderlustPreviewHook(item.storyRefFromItem(i), pbWeb)
+          if preview.documentHtml.len > 0: inc documents
+      leftOver = getOwner().owned.len
+      dispose())
+    check documents > 0
+    check leftOver == 0
+
+# The cases below call the document writer directly.
+import examples/wanderlust/story_documents
+
+suite "wanderlust story documents own what they render":
+  test "a document's ViewModels end when it is written":
+    var vm: TripCardVM
+    let doc = renderStoryDocument("Trip", dlComponent,
+      proc(r: DocumentRenderer): DocumentNode =
+        vm = createTripCardVM(activeTrip())
+        renderTripCard[DocumentRenderer, DocumentNode](r, vm))
+    checkShows(doc, [activeTrip().name])
+    check vm != nil
+    check vm.isDisposed
+
+  test "a view that fails still has its ViewModels disposed":
+    var vm: TripCardVM
+    expect ValueError:
+      discard renderStoryDocument("Trip", dlComponent,
+        proc(r: DocumentRenderer): DocumentNode =
+          vm = createTripCardVM(activeTrip())
+          raise newException(ValueError, "the view failed"))
+    check vm != nil
+    check vm.isDisposed
+
+  test "text, attribute and style values are escaped":
+    let doc = renderStoryDocument("A <b> & \"c\"", dlComponent,
+      proc(r: DocumentRenderer): DocumentNode =
+        result = renderFilterChip[DocumentRenderer, DocumentNode](r,
+          "<b>Beach</b> & \"sea\"", true)
+        r.setAttribute(result, "title", "say \"hi\" & <bye>")
+        r.setStyle(result, "font-family", "\"Inter\", sans-serif"))
+    check "&lt;b&gt;Beach&lt;/b&gt; &amp; \"sea\"" in doc
+    check "<b>" notin doc
+    check "title=\"say &quot;hi&quot; &amp; <bye>\"" in doc
+    check "font-family:&quot;Inter&quot;, sans-serif" in doc
+    check "<title>A &lt;b&gt; &amp; \"c\"</title>" in doc

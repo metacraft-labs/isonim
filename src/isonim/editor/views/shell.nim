@@ -1353,6 +1353,9 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
             const root = owner.closest('[data-isonim-editor="true"]');
             if (!root) continue;
             for (const frame of root.querySelectorAll('iframe')) {
+              // A storyboard flow card's thumbnail is a scaled, inert picture
+              // of a step's screen, not the preview of the selected story.
+              if (frame.hasAttribute('data-flow-mini-preview')) continue;
               if (!frames.includes(frame)) frames.push(frame);
             }
           }
