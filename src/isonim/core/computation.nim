@@ -110,7 +110,9 @@ proc updateComputation*(comp: ComputationBase) =
   Listener = comp
   Owner = comp
   try:
-    comp.fn()
+    # nil: a cleanup above disposed this computation (through an owner's
+    # `dispose`), so it does not run again.
+    if not comp.fn.isNil: comp.fn()
   except CatchableError as e:
     if err == nil: err = e
   finally:
