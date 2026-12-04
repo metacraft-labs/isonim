@@ -21,4 +21,4 @@ macro renderComponentToStream*(output: untyped, body: untyped): untyped =
   ## Render a ui DSL block directly to an OutputStream.
   ## Uses the streaming SSR codegen — no intermediate string allocation.
   ## Each HTML fragment is written via stream.write() as it is generated.
-  result = uiStreamImpl(output, body)
+  result = uiStreamImpl(output, body, "renderComponentToStream")

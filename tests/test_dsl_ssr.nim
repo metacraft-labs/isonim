@@ -19,6 +19,7 @@ import isonim/ssr/markers
 import isonim/ssr/stream
 import isonim/testing/mock_dom
 import isonim/ssr/renderer
+import fixtures/ssr_key_order
 
 suite "ui (SSR string mode)":
   test "static_elements":
@@ -514,6 +515,212 @@ suite "SSR top-level control flow is rejected, not silently dropped":
     check html == "<div><h1>title</h1><p>body</p></div>"
 
 # ---------------------------------------------------------------------------
+# The stream backend (`uiWrite`) rejects top-level control flow too
+# ---------------------------------------------------------------------------
+#
+# The same rule on the other server backend. The probes have the shape of the
+# ones above, for the same reason: a `string` proc that writes the block and
+# returns what was written. A stream backend without the check compiles each
+# of them, dropping the control flow (the proc returns "", or the wrapper
+# `div` without the branch), so they discriminate. Each refusal is paired
+# with a positive control: the same markup inside `fragment:`, which writes
+# it.
+
+const streamTopLevelCaseRejected = not compiles(
+  block:
+    proc probe(s: ProbeStep): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        case s
+        of probeOne:
+          tdiv(class = "a"): text "A"
+        of probeTwo:
+          tdiv(class = "b"): text "B"
+      output.getOutput()
+    discard probe(probeOne)
+)
+
+const streamTopLevelIfRejected = not compiles(
+  block:
+    proc probe(show: bool): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        if show:
+          p: text "shown"
+        else:
+          p: text "hidden"
+      output.getOutput()
+    discard probe(true)
+)
+
+const streamTopLevelForRejected = not compiles(
+  block:
+    proc probe(items: seq[string]): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        for item in items:
+          li: text item
+      output.getOutput()
+    discard probe(@["x"])
+)
+
+const streamTopLevelIfAmongSiblingsRejected = not compiles(
+  block:
+    proc probe(show: bool): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        h1: text "title"
+        if show:
+          p: text "shown"
+      output.getOutput()
+    discard probe(true)
+)
+
+const streamTopLevelStatementRejected = not compiles(
+  block:
+    proc probe(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        h1: text "title"
+        discard "not markup"
+      output.getOutput()
+    discard probe()
+)
+
+const streamCommentOnlyRejected = not compiles(
+  block:
+    proc probe(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        ## Only a comment: no markup to write.
+      output.getOutput()
+    discard probe()
+)
+
+const stringCommentOnlyRejected = not compiles(
+  block:
+    proc probe(): string =
+      ui:
+        ## Only a comment: no markup to write.
+    discard probe()
+)
+
+const streamCommentBesideMarkupCompiles = compiles(
+  block:
+    proc probe(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        ## A comment beside markup is fine.
+        p: text "body"
+      output.getOutput()
+    discard probe()
+)
+
+const streamPlainSiblingsStillCompile = compiles(
+  block:
+    proc probe(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        h1: text "title"
+        p: text "body"
+      output.getOutput()
+    discard probe()
+)
+
+suite "uiWrite top-level control flow is rejected, not silently dropped":
+  test "a top-level case is rejected":
+    check streamTopLevelCaseRejected
+
+  test "positive control: the same case inside fragment: is written":
+    let s = probeTwo
+    let output = newStringOutputStream()
+    uiWrite(output):
+      fragment:
+        case s
+        of probeOne:
+          tdiv(class = "a"): text "A"
+        of probeTwo:
+          tdiv(class = "b"): text "B"
+    check output.getOutput() == "<div class=\"b\">B</div>"
+
+  test "a top-level if is rejected":
+    check streamTopLevelIfRejected
+
+  test "positive control: the same if inside fragment: is written":
+    let show = false
+    let output = newStringOutputStream()
+    uiWrite(output):
+      fragment:
+        if show:
+          p: text "shown"
+        else:
+          p: text "hidden"
+    check output.getOutput() == "<p>hidden</p>"
+
+  test "a top-level for is rejected":
+    check streamTopLevelForRejected
+
+  test "positive control: the same for inside fragment: is written":
+    let items = @["x", "y"]
+    let output = newStringOutputStream()
+    uiWrite(output):
+      fragment:
+        for item in items:
+          li: text item
+    check output.getOutput() == "<li>x</li><li>y</li>"
+
+  test "control flow among top-level siblings is rejected":
+    check streamTopLevelIfAmongSiblingsRejected
+
+  test "positive control: the same siblings inside fragment: are written":
+    let show = true
+    let output = newStringOutputStream()
+    uiWrite(output):
+      fragment:
+        h1: text "title"
+        if show:
+          p: text "shown"
+    check output.getOutput() == "<h1>title</h1><p>shown</p>"
+
+  test "any other statement at the top level is rejected":
+    check streamTopLevelStatementRejected
+
+  test "a block holding only a comment is rejected, as in string mode":
+    check streamCommentOnlyRejected
+    check stringCommentOnlyRejected
+
+  test "positive control: a comment beside markup compiles and writes":
+    check streamCommentBesideMarkupCompiles
+    let output = newStringOutputStream()
+    uiWrite(output):
+      ## A comment beside markup is fine.
+      p: text "body"
+    let html = ui:
+      ## A comment beside markup is fine.
+      p: text "body"
+    check "<p>body</p>" in html
+    check output.getOutput() == html
+
+  test "positive control: plain top-level siblings still compile and write":
+    check streamPlainSiblingsStillCompile
+    let output = newStringOutputStream()
+    uiWrite(output):
+      h1: text "title"
+      p: text "body"
+    check output.getOutput() == "<div><h1>title</h1><p>body</p></div>"
+
+  test "a bare void element at the top level is written, as in string mode":
+    let output = newStringOutputStream()
+    uiWrite(output):
+      h1: text "title"
+      hr
+    check output.getOutput() == "<div><h1>title</h1><hr /></div>"
+    let html = ui:
+      h1: text "title"
+      hr
+    check html == output.getOutput()
+
+# ---------------------------------------------------------------------------
 # Inline event-handler attributes: a string `on*` value is an HTML attribute
 # ---------------------------------------------------------------------------
 #
@@ -768,22 +975,10 @@ suite "ui: fragment and doctype":
       "<li data-hk=\"7\">5</li></ul>"
 
   test "the markup the hydration test adopts":
-    ## `test_hydration_dsl_markup.nim` hydrates exactly this string with the
-    ## same block compiled for the client.
-    let items = @["b", "c"]
-    let html = renderToString(proc(): string =
-      ui:
-        ul:
-          li: text "a"
-          fragment:
-            for it in items:
-              let shown = it
-              li: text shown
-            fragment:
-              li: text "d"
-          li: text "e")
-    check html == "<ul data-hk=\"1\"><li data-hk=\"2\">a</li><li data-hk=\"3\">b</li>" &
-      "<li data-hk=\"4\">c</li><li data-hk=\"5\">d</li><li data-hk=\"6\">e</li></ul>"
+    ## `test_hydration_dsl_markup.nim` renders the same block under JS,
+    ## checks the same bytes and hydrates them with the block compiled for
+    ## the client (`fixtures/ssr_key_order.nim`).
+    check fragmentInList(@["b", "c"]) == fragmentInListMarkup
 
   test "doctype starts a root fragment, with no key":
     let html = renderToString(proc(): string =
@@ -835,3 +1030,24 @@ suite "ui: fragment and doctype":
     ## The same shape, correctly placed, compiles; if it stopped compiling,
     ## the refusals above would pass for the wrong reason.
     check rootFragmentWithDoctypeCompiles
+
+suite "ui: keys in document order after an earlier sibling":
+  ## The blocks and the bytes are `fixtures/ssr_key_order.nim`'s, which
+  ## `test_hydration_dsl_markup.nim` asserts under JS: one expected markup
+  ## for both code generators.
+  test "a loop after a sibling":
+    check loopAfterSibling(@["b", "c"]) == loopAfterSiblingMarkup
+
+  test "an if after a sibling, either branch":
+    check ifAfterSibling(true) == ifTakenMarkup
+    check ifAfterSibling(false) == ifElseMarkup
+
+  test "a case after a sibling, a branch holding a loop":
+    check caseAfterSibling(kokFirst, @["b", "c"]) == caseFirstMarkup
+    check caseAfterSibling(kokSecond, @["b", "c"]) == caseSecondMarkup
+
+  test "a loop after a sibling in a root fragment":
+    check rootFragmentLoop(@["b", "c"]) == rootFragmentLoopMarkup
+
+  test "a loop in a fragment inside an element":
+    check fragmentInList(@["b", "c"]) == fragmentInListMarkup

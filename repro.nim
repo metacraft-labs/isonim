@@ -1083,6 +1083,18 @@ package isonim:
       extraInputs = @["tests/test_editor_admission_gui.mjs", "build/editor-chat"])
     testExecuteActions.add(admissionGuiEdge)
     discard collect("test-editor-admission", @[admissionGuiEdge])
+    # The deferred flush drains before the next paint (headless Chromium).
+    let deferredPaintBuildEdge = sh.shell(
+      command = "just deferred-flush-paint-build",
+      actionId = "isonim.deferred_flush_paint_build.browser",
+      extraInputs = @["src", "tests/helpers/deferred_flush_paint.nim", "tests/config.nims", "Justfile"],
+      extraOutputs = @["build/deferred-flush-paint"])
+    testBuildActions.add(deferredPaintBuildEdge)
+    testExecuteActions.add(sh.shell(
+      command = "\"${ISONIM_SCENARIO_NODE:-node}\" tests/test_deferred_flush_paint.mjs", cacheable = false,
+      actionId = "isonim.deferred_flush_paint_execute.browser",
+      after = @[deferredPaintBuildEdge],
+      extraInputs = @["tests/test_deferred_flush_paint.mjs", "build/deferred-flush-paint", "package.json"]))
     let popupBrowserEdge = sh.shell(
       command = "just editor-popup-build",
       actionId = "isonim.popup_build.browser",
