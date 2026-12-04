@@ -587,6 +587,35 @@ const streamTopLevelStatementRejected = not compiles(
     discard probe()
 )
 
+const streamCommentOnlyRejected = not compiles(
+  block:
+    proc probe(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        ## Only a comment: no markup to write.
+      output.getOutput()
+    discard probe()
+)
+
+const stringCommentOnlyRejected = not compiles(
+  block:
+    proc probe(): string =
+      ui:
+        ## Only a comment: no markup to write.
+    discard probe()
+)
+
+const streamCommentBesideMarkupCompiles = compiles(
+  block:
+    proc probe(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        ## A comment beside markup is fine.
+        p: text "body"
+      output.getOutput()
+    discard probe()
+)
+
 const streamPlainSiblingsStillCompile = compiles(
   block:
     proc probe(): string =
@@ -655,6 +684,22 @@ suite "uiWrite top-level control flow is rejected, not silently dropped":
 
   test "any other statement at the top level is rejected":
     check streamTopLevelStatementRejected
+
+  test "a block holding only a comment is rejected, as in string mode":
+    check streamCommentOnlyRejected
+    check stringCommentOnlyRejected
+
+  test "positive control: a comment beside markup compiles and writes":
+    check streamCommentBesideMarkupCompiles
+    let output = newStringOutputStream()
+    uiWrite(output):
+      ## A comment beside markup is fine.
+      p: text "body"
+    let html = ui:
+      ## A comment beside markup is fine.
+      p: text "body"
+    check "<p>body</p>" in html
+    check output.getOutput() == html
 
   test "positive control: plain top-level siblings still compile and write":
     check streamPlainSiblingsStillCompile
