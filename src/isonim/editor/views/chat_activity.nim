@@ -13,6 +13,82 @@ type
   ChatMarkdownBlock* = object
     kind*, text*, language*: string
 
+proc escapeInlineHtml(s: string): string =
+  result = newStringOfCap(s.len)
+  for ch in s:
+    case ch
+    of '&': result.add "&amp;"
+    of '<': result.add "&lt;"
+    of '>': result.add "&gt;"
+    of '"': result.add "&quot;"
+    else: result.add ch
+
+proc renderInlineMarkdownHtml*(raw: string): string =
+  ## Safely render inline `code` and **bold** spans after HTML-escaping all text.
+  var i = 0
+  let n = raw.len
+  result = newStringOfCap(n + 32)
+  while i < n:
+    if raw[i] == '`':
+      let closePos = raw.find('`', i + 1)
+      if closePos > i + 1:
+        result.add "<code style=\"font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;padding:1px 5px;border-radius:4px;background:rgba(124,122,237,0.16);color:#C7D2FE;white-space:nowrap\">"
+        result.add escapeInlineHtml(raw[i + 1 ..< closePos])
+        result.add "</code>"
+        i = closePos + 1
+        continue
+    if i + 1 < n and raw[i] == '*' and raw[i + 1] == '*':
+      let closePos = raw.find("**", i + 2)
+      if closePos > i + 2:
+        result.add "<strong style=\"font-weight:600;color:#F8FAFC\">"
+        result.add escapeInlineHtml(raw[i + 2 ..< closePos])
+        result.add "</strong>"
+        i = closePos + 2
+        continue
+    case raw[i]
+    of '&': result.add "&amp;"
+    of '<': result.add "&lt;"
+    of '>': result.add "&gt;"
+    of '"': result.add "&quot;"
+    else: result.add raw[i]
+    inc i
+
+proc safeWalkthroughVideoSrc*(raw: string): string =
+  ## Allow only same-origin `/artifacts/*.mp4` paths with safe filename bytes.
+  let trimmed = raw.strip()
+  if not trimmed.startsWith("/artifacts/") or not trimmed.endsWith(".mp4"):
+    return ""
+  if ".." in trimmed or "//" in trimmed or "\\" in trimmed:
+    return ""
+  let rel = trimmed["/artifacts/".len .. ^1]
+  if rel.len <= ".mp4".len or rel.startsWith("/") or rel.startsWith("."):
+    return ""
+  for ch in rel:
+    if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '-', '_', '.', '/'}:
+      return ""
+  trimmed
+
+proc parseVideoBlock(codeLines: seq[string]): tuple[ok: bool; src, caption: string] =
+  var src = ""
+  var caption = "App Walkthrough"
+  for rawLine in codeLines:
+    let line = rawLine.strip()
+    if line.len == 0: continue
+    if src.len == 0:
+      if line.toLowerAscii().startsWith("src:"):
+        src = safeWalkthroughVideoSrc(line[4 .. ^1])
+      else:
+        src = safeWalkthroughVideoSrc(line)
+      if src.len == 0:
+        return (false, "", "")
+    elif line.toLowerAscii().startsWith("title:"):
+      let t = line[6 .. ^1].strip()
+      if t.len > 0: caption = t
+    elif line.toLowerAscii().startsWith("caption:"):
+      let t = line[8 .. ^1].strip()
+      if t.len > 0: caption = t
+  (src.len > 0, src, caption)
+
 proc chatMarkdownBlocks*(text: string): seq[ChatMarkdownBlock] =
   var fenced = false
   var codeLines: seq[string]
@@ -20,7 +96,14 @@ proc chatMarkdownBlocks*(text: string): seq[ChatMarkdownBlock] =
   for line in text.splitLines():
     if line.startsWith("```"):
       if fenced:
-        result.add ChatMarkdownBlock(kind: "code", text: codeLines.join("\n"), language: language)
+        if language.toLowerAscii() == "video":
+          let parsed = parseVideoBlock(codeLines)
+          if parsed.ok:
+            result.add ChatMarkdownBlock(kind: "video", text: parsed.src, language: parsed.caption)
+          else:
+            result.add ChatMarkdownBlock(kind: "code", text: codeLines.join("\n"), language: language)
+        else:
+          result.add ChatMarkdownBlock(kind: "code", text: codeLines.join("\n"), language: language)
         codeLines.setLen(0)
       else: language = line[3 .. ^1].strip()
       fenced = not fenced
@@ -254,8 +337,8 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM) =
   type Row = object
     node, title, body, detail, detailText, status, facts, header, availability: E
     factRows, factLabels, factValues: seq[E]
-    blocks, expandButtons: seq[E]
-    kinds: seq[string]
+    blocks, expandButtons, videoCards, videoPlayers, videoTitles: seq[E]
+    kinds, videoSrcs: seq[string]
     expandInDetail: seq[bool]
   # Retain the registry through render-effect disposal, then release its rows
   # while the owner is still alive. The host's reference release can enter
@@ -445,6 +528,70 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM) =
           row.kinds.add item.kind
           row.expandButtons.add default(E)
           row.expandInDetail.add false
+          row.videoCards.add default(E)
+          row.videoPlayers.add default(E)
+          row.videoTitles.add default(E)
+          row.videoSrcs.add ""
+        if item.kind == "video" and row.videoCards[index] == default(E):
+          let card = r.createElement("div")
+          r.setAttribute(card, "data-chat-video-card", "true")
+          for (key, value) in [("margin-top", "8px"), ("border-radius", "10px"),
+              ("overflow", "hidden"), ("background-color", "#11121A"),
+              ("border", "1px solid #2A2C3A"),
+              ("box-shadow", "0 8px 24px rgba(0,0,0,0.28)")]:
+            r.setStyle(card, key, value)
+          let vHead = r.createElement("div")
+          for (key, value) in [("display", "flex"), ("align-items", "center"),
+              ("justify-content", "space-between"), ("gap", "8px"),
+              ("padding", "8px 12px"), ("background-color", "#1A1B26"),
+              ("border-bottom", "1px solid #2A2C3A")]:
+            r.setStyle(vHead, key, value)
+          let vHeadLeft = r.createElement("div")
+          for (key, value) in [("display", "flex"), ("align-items", "center"),
+              ("gap", "7px"), ("min-width", "0"), ("flex", "1"), ("overflow", "hidden")]:
+            r.setStyle(vHeadLeft, key, value)
+          let vDot = r.createElement("span")
+          for (key, value) in [("width", "7px"), ("height", "7px"),
+              ("border-radius", "999px"), ("background-color", "#7C7AED"),
+              ("display", "inline-block"), ("flex-shrink", "0")]:
+            r.setStyle(vDot, key, value)
+          let vTitle = r.createElement("span")
+          r.setAttribute(vTitle, "data-chat-video-title", "true")
+          for (key, value) in [("font-size", "11px"), ("font-weight", "600"),
+              ("color", textPrimary), ("letter-spacing", "-0.01em"),
+              ("white-space", "nowrap"), ("overflow", "hidden"),
+              ("text-overflow", "ellipsis"), ("min-width", "0")]:
+            r.setStyle(vTitle, key, value)
+          r.setTextContent(vTitle, "App Walkthrough")
+          r.appendChild(vHeadLeft, vDot)
+          r.appendChild(vHeadLeft, vTitle)
+          let vBadge = r.createElement("span")
+          r.setTextContent(vBadge, "TOUR")
+          for (key, value) in [("font-size", "9px"), ("font-weight", "600"),
+              ("letter-spacing", "0.5px"), ("color", "#A5B4FC"),
+              ("background-color", "rgba(124, 122, 237, 0.16)"),
+              ("padding", "2px 7px"), ("border-radius", "999px"),
+              ("white-space", "nowrap"), ("flex-shrink", "0")]:
+            r.setStyle(vBadge, key, value)
+          r.appendChild(vHead, vHeadLeft)
+          r.appendChild(vHead, vBadge)
+          let video = r.createElement("video")
+          r.setAttribute(video, "data-chat-video-player", "true")
+          r.setAttribute(video, "controls", "controls")
+          r.setAttribute(video, "playsinline", "playsinline")
+          r.setAttribute(video, "preload", "auto")
+          for (key, value) in [("display", "block"), ("width", "100%"),
+              ("max-height", "260px"), ("background-color", "#0D0E14")]:
+            r.setStyle(video, key, value)
+          r.appendChild(card, vHead)
+          r.appendChild(card, video)
+          if index + 1 < row.blocks.len:
+            r.insertBefore(row.body, card, row.blocks[index + 1])
+          else:
+            r.appendChild(row.body, card)
+          row.videoCards[index] = card
+          row.videoPlayers[index] = video
+          row.videoTitles[index] = vTitle
         if item.kind == "code" and row.expandButtons[index] == default(E):
           let expand = r.createElement("button")
           r.setAttribute(expand, "type", "button")
@@ -492,10 +639,33 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM) =
             r.setAttribute(reader.overlay, "data-chat-code-language", item.language)
           else: closeReader(true)
         row.kinds[index] = item.kind
-        r.updateStableText(row.blocks[index], if index < inlineBlocks.len: inlineBlocks[index].text else: "")
-        r.setStyle(row.blocks[index], "display", if index < inlineBlocks.len: "block" else: "none")
+        if item.kind == "video" and index < inlineBlocks.len:
+          r.setStyle(row.blocks[index], "display", "none")
+          if row.videoCards[index] != default(E):
+            r.setStyle(row.videoCards[index], "display", "block")
+            r.setAttribute(row.videoCards[index], "data-chat-video-src", item.text)
+            let caption = if item.language.len > 0: item.language else: "App Walkthrough"
+            r.updateStableText(row.videoTitles[index], caption)
+            if row.videoSrcs[index] != item.text:
+              row.videoSrcs[index] = item.text
+              r.setAttribute(row.videoPlayers[index], "src", item.text)
+        else:
+          if row.videoCards[index] != default(E):
+            r.setStyle(row.videoCards[index], "display", "none")
+          let displayText = if index < inlineBlocks.len: inlineBlocks[index].text else: ""
+          when defined(js):
+            if item.kind != "code" and ("**" in displayText or "`" in displayText):
+              let renderedHtml = renderInlineMarkdownHtml(displayText)
+              r.setInnerHtml(row.blocks[index], renderedHtml)
+            else:
+              r.updateStableText(row.blocks[index], displayText)
+          else:
+            r.updateStableText(row.blocks[index], displayText)
+          r.setStyle(row.blocks[index], "display", if index < inlineBlocks.len: "block" else: "none")
       for index in blocks.len ..< row.blocks.len:
         r.setStyle(row.blocks[index], "display", "none")
+        if row.videoCards[index] != default(E):
+          r.setStyle(row.videoCards[index], "display", "none")
         if row.expandButtons[index] != default(E):
           r.removeChild(if row.expandInDetail[index]: row.detail else: row.body, row.expandButtons[index])
           row.expandButtons[index] = default(E)

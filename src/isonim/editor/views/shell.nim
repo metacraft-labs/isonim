@@ -1632,7 +1632,7 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
           # plus `max-height: 45%` kept it from collapsing when the tree was
           # long; now that the tree scrolls itself the panel can simply take
           # its share of the column.
-          flex = "1 1 45%", min_height = "0",
+          flex = "0 1 26%", min_height = "0",
           overflow = "hidden"):
       tdiv(`data-scene-graph-header` = "true",
             display = "flex", align_items = "center", gap = "6px",
@@ -1930,6 +1930,180 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
           });
         })(""", host, ", ", wanted, ");"].}
 
+proc bindSidebarSectionGroups[R, E](r: R; host: E; vm: EditorVM;
+    section: SidebarSection) =
+  ## Reactively mount the story groups belonging to ``section`` inside ``host``.
+  ## Extracted into its own proc so JS closures capture a per-section frame
+  ## rather than sharing a single loop-scoped variable across all five sections.
+  let capturedVm = vm
+  let captHost = host
+  let captSection = section
+  var groupsDispose: proc() = nil
+  onCleanup proc() =
+    if groupsDispose != nil:
+      groupsDispose()
+      groupsDispose = nil
+  createRenderEffect proc() =
+    let currentGroups = capturedVm.sidebar.groups.val
+    if groupsDispose != nil:
+      groupsDispose()
+      groupsDispose = nil
+    r.clearChildren(captHost)
+    untrack proc() =
+      createDetachedRoot proc(dispose: proc()) =
+        groupsDispose = dispose
+        for group in currentGroups:
+          if group.name == "Toggle Setting Flow":
+            continue
+          if groupInSection(group, captSection):
+            let gName = $group.name
+            let gItems = group.items
+            let gShowsStories = groupShowsStoriesInSidebar(group)
+            let gIcon = case group.kind
+              of skFoundation: "\xE2\x97\x87"
+              of skComponent: "\xE2\x97\xBB"
+              of skPattern: "\xE2\x97\xA8"
+              of skPage: "\xE2\x96\xA1"
+              of skFlow: "\xE2\x96\xB7"
+              of skGuideline: "\xE2\x97\x8B"
+              of skVectorSymbol: "\xE2\x9C\x8F"
+            let gExpanded = group.expanded
+            let gChevron = if gExpanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8"
+            var groupNode: E
+            var groupHeader: E
+            var groupBody: E
+            var groupChevron: E
+
+            let renderedGroup = ui(r):
+              tdiv(display = "flex", flex_direction = "column",
+                    ref = groupNode, margin_bottom = "2px"):
+                let toggleGroup = groupToggleHandler(capturedVm, gName)
+                let openJourney = journeyOpenHandler(capturedVm)
+                tdiv(display = "flex", align_items = "center",
+                      ref = groupHeader,
+                      `role` = "button", tabindex = "0",
+                      `aria-label` = (
+                          if gShowsStories: "Toggle " & gName & " stories"
+                          else: "Open " & gName & " journey"),
+                      `aria-expanded` = (
+                          if gShowsStories:
+                            if gExpanded: "true" else: "false"
+                          else: "false"),
+                      onclick = (
+                          if gShowsStories: toggleGroup else: openJourney),
+                      onkeydown = (
+                          if gShowsStories: toggleGroup else: openJourney),
+                      gap = "6px", padding = "8px 8px 8px 18px",
+                      border_radius = "4px", cursor = "pointer"):
+                  span(font_size = sidebarIconFont, color = textMuted,
+                        flex_shrink = "0"):
+                    text gIcon
+                  span(font_size = sidebarBodyFont, font_weight = "500",
+                        color = textPrimary,
+                        white_space = "nowrap",
+                        overflow = "hidden",
+                        text_overflow = "ellipsis",
+                        flex = "1", min_width = "0"):
+                    text gName
+                  span(ref = groupChevron,
+                        font_size = sidebarIconFont, color = textMuted,
+                        margin_left = "auto",
+                        flex_shrink = "0"):
+                    if gShowsStories:
+                      text gChevron
+
+                if gShowsStories:
+                  tdiv(ref = groupBody,
+                        display = (if gExpanded: "flex" else: "none"),
+                        flex_direction = "column", gap = "1px"):
+                    var itemIdx = 0
+                    for item in gItems:
+                      let iName = $item.name
+                      let iGroup = $item.group
+                      let iKind = item.kind
+                      let story = StoryRef(group: iGroup, name: iName,
+                                            kind: iKind, index: itemIdx)
+                      let selectStory = storySelectHandler(capturedVm, story)
+                      let selected = capturedVm.isSelectedStory(story)
+                      let storyBackground =
+                        if selected: accentSoft else: "transparent"
+                      let storyBorderColor =
+                        if selected: accent else: "transparent"
+                      let storyWeight =
+                        if selected: "500" else: "400"
+                      var storyNode: E
+                      var storyEditBtn: E
+                      let isVector = iKind == skVectorSymbol
+
+                      tdiv(display = "flex", flex_direction = "row",
+                            align_items = "center",
+                            ref = storyNode,
+                            `role` = "button", tabindex = "0",
+                            `aria-label` = "Select story " & iGroup &
+                              " / " & iName,
+                            `data-story-row` = iGroup & "/" & iName,
+                            `aria-current` = (
+                                if selected: "true" else: "false"),
+                            onclick = selectStory,
+                            onkeydown = selectStory,
+                            padding = "10px 12px 10px 28px",
+                            border_radius = "4px", cursor = "pointer",
+                            transition = "background-color 0.1s, border-left-color 0.1s",
+                            background_color = storyBackground,
+                            border_left_width = "3px",
+                            border_left_style = "solid",
+                            border_left_color = storyBorderColor):
+                        span(font_size = sidebarBodyFont, line_height = "1.4",
+                              flex = "1", min_width = "0",
+                              overflow = "hidden",
+                              text_overflow = "ellipsis",
+                              white_space = "nowrap",
+                              color = (
+                                  if selected: textPrimary
+                                  else: textSecondary),
+                              font_weight = storyWeight):
+                          text iName
+                        if isVector:
+                          tdiv(ref = storyEditBtn,
+                                `data-vector-edit` = "true",
+                                `data-vector-edit-target` =
+                                  iGroup & "/" & iName,
+                                `role` = "button", tabindex = "0",
+                                `aria-label` =
+                                  "Edit vector symbol " & iName,
+                                margin_left = "8px",
+                                flex_shrink = "0",
+                                padding = "2px 6px",
+                                border_radius = "3px",
+                                font_size = sidebarCaptionFont,
+                                color = textSecondary,
+                                background_color = bgSurface,
+                                border = "1px solid " & border,
+                                cursor = "pointer"):
+                            text "Edit"
+                      block:
+                        r.bindSidebarStoryState(storyNode, capturedVm, story)
+                        r.bindSidebarItemFilter(storyNode, capturedVm, group, item)
+                        if isVector:
+                          let openVec = openVectorEditorHandler(capturedVm, story)
+                          r.addEventListener(storyEditBtn, "click", openVec)
+                          r.addEventListener(storyEditBtn, "keydown", openVec)
+                          when isDomViewHost(E):
+                            {.emit: [storyEditBtn, """.addEventListener('click', function (e) {
+                              e.stopPropagation();
+                            });"""].}
+                            {.emit: [storyEditBtn, """.addEventListener('keydown', function (e) {
+                              if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+                            });"""].}
+                      itemIdx += 1
+                else:
+                  tdiv(ref = groupBody, display = "none")
+            r.appendChild(captHost, renderedGroup)
+            r.bindSidebarGroupFilter(groupNode, capturedVm, group)
+            if gShowsStories:
+              r.bindSidebarGroupState(groupHeader, groupBody,
+                groupChevron, capturedVm, gName)
+
 proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
   ## Left panel: storyboard navigation tree.
   ## Built entirely with the ui DSL — if/for inside the body.
@@ -2100,7 +2274,9 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
               r.setAttribute(iconNode, "title", cLabel)
               r.bindQuickNavIcon(iconNode, vm, cKind)
 
-      # Story sections
+      # Story sections (section shells + empty notes stay stable across
+      # catalog refreshes; each section's group list reactively follows
+      # ``vm.sidebar.groups``).
       tdiv(`data-sidebar-story-tree` = "true", role = "region",
             tabindex = "0", `aria-label` = "Stories",
             display = "flex", flex_direction = "column",
@@ -2110,7 +2286,7 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
             # off the bottom instead.
             # Allocate from the shared viewport, not the long tree's intrinsic
             # height; otherwise this sibling squeezes Layers down to one row.
-            flex = "1 1 55%", min_height = "0",
+            flex = "1 1 74%", min_height = "0",
             overflow_y = "auto", overflow_x = "hidden"):
         for section in sidebarSections:
           let sLabel = sectionLabel(section)
@@ -2122,10 +2298,11 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
           var sectionHeader: E
           var sectionDisclosure: E
           var sectionBody: E
+          var sectionGroupsHost: E
           var sectionEmptyNote: E
           let sEmptyText = sectionEmptyText(section)
-
           let qnSectionId = quickNavSectionId(sectionToQuickNavKind(section))
+
           tdiv(display = "flex", flex_direction = "column", gap = "2px",
                 margin_bottom = "6px",
                 `data-quicknav-section` = qnSectionId):
@@ -2164,181 +2341,8 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
             tdiv(ref = sectionBody,
                   display = (if sExpanded: "flex" else: "none"),
                   flex_direction = "column", gap = "2px"):
-              for group in vm.sidebar.groups.val:
-                # M-EVP-14 Wave Chrome CR-5: suppress the
-                # "Toggle Setting Flow" pseudo-story from the sidebar
-                # tree. The Settings-app demo references its three flow
-                # steps from the settings storyboard but the flow itself
-                # is not a navigable demo from the sidebar — leaving it
-                # in the User Journeys section ghosts a non-functional
-                # entry. The flow's `StoryItem` records (used by the
-                # storyboard + launcher tests) are unaffected.
-                if group.name == "Toggle Setting Flow":
-                  continue
-                if groupInSection(group, section):
-                  let gName = $group.name
-                  let gItems = group.items
-                  let gShowsStories = groupShowsStoriesInSidebar(group)
-                  let gIcon = case group.kind
-                    of skFoundation: "\xE2\x97\x87"
-                    of skComponent: "\xE2\x97\xBB"
-                    of skPattern: "\xE2\x97\xA8"
-                    of skPage: "\xE2\x96\xA1"
-                    of skFlow: "\xE2\x96\xB7"
-                    of skGuideline: "\xE2\x97\x8B"
-                    of skVectorSymbol: "\xE2\x9C\x8F" # pencil — M-EVP-8 affordance hint
-                  let gExpanded = group.expanded
-                  let gChevron = if gExpanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8"
-                  var groupNode: E
-                  var groupHeader: E
-                  var groupBody: E
-                  var groupChevron: E
-
-                  tdiv(display = "flex", flex_direction = "column",
-                        ref = groupNode, margin_bottom = "2px"):
-                    let toggleGroup = groupToggleHandler(vm, gName)
-                    let openJourney = journeyOpenHandler(vm)
-                    tdiv(display = "flex", align_items = "center",
-                          ref = groupHeader,
-                          `role` = "button", tabindex = "0",
-                          `aria-label` = (
-                              if gShowsStories: "Toggle " & gName & " stories"
-                              else: "Open " & gName & " journey"),
-                          `aria-expanded` = (
-                              if gShowsStories:
-                                if gExpanded: "true" else: "false"
-                              else: "false"),
-                          onclick = (
-                              if gShowsStories: toggleGroup else: openJourney),
-                          onkeydown = (
-                              if gShowsStories: toggleGroup else: openJourney),
-                          gap = "6px", padding = "8px 8px 8px 18px",
-                          border_radius = "4px", cursor = "pointer"):
-                      span(font_size = sidebarIconFont, color = textMuted,
-                            flex_shrink = "0"):
-                        text gIcon
-                      # v4: group names are typically "App / Story" — they
-                      # wrap awkwardly to two lines at laptop width. Lock
-                      # the row to a single line with ellipsis so the
-                      # sidebar reads as a clean list rather than a
-                      # rag-right scroll.
-                      span(font_size = sidebarBodyFont, font_weight = "500",
-                            color = textPrimary,
-
-                            white_space = "nowrap",
-                            overflow = "hidden",
-                            text_overflow = "ellipsis",
-                            flex = "1", min_width = "0"):
-                        text gName
-                      span(ref = groupChevron,
-                            font_size = sidebarIconFont, color = textMuted,
-                            margin_left = "auto",
-                            flex_shrink = "0"):
-                        if gShowsStories:
-                          text gChevron
-
-                    if gShowsStories:
-                      tdiv(ref = groupBody,
-                            display = (if gExpanded: "flex" else: "none"),
-                            flex_direction = "column", gap = "1px"):
-                        var itemIdx = 0
-                        for item in gItems:
-                          let iName = $item.name
-                          let iGroup = $item.group
-                          let iKind = item.kind
-                          let story = StoryRef(group: iGroup, name: iName,
-                                                kind: iKind, index: itemIdx)
-                          let selectStory = storySelectHandler(vm, story)
-                          let selected = vm.isSelectedStory(story)
-                          # M-EVP-4: every story row declares the SAME left
-                          # padding and the SAME 3 px left border (accent
-                          # for selected, transparent for unselected), so
-                          # the rhythm doesn't shift when selection toggles.
-                          let storyBackground =
-                            if selected: accentSoft else: "transparent"
-                          let storyBorderColor =
-                            if selected: accent else: "transparent"
-                          let storyWeight =
-                            if selected: "500" else: "400"
-                          var storyNode: E
-                          var storyEditBtn: E
-                          let isVector = iKind == skVectorSymbol
-
-                          tdiv(display = "flex", flex_direction = "row",
-                                align_items = "center",
-                                ref = storyNode,
-                                `role` = "button", tabindex = "0",
-                                `aria-label` = "Select story " & iGroup &
-                                  " / " & iName,
-                                `data-story-row` = iGroup & "/" & iName,
-                                `aria-current` = (
-                                    if selected: "true" else: "false"),
-                                onclick = selectStory,
-                                onkeydown = selectStory,
-                                # M-EVP-14 Wave Chrome CR-1: bumped vertical
-                                # padding from 7px → 10px each side so story
-                                # rows have visible breathing room (~40 px
-                                # row height vs the previous ~28 px). The
-                                # horizontal padding (28 px left, 12 px
-                                # right) is unchanged so the indent rhythm
-                                # against the section / group headers is
-                                # preserved.
-                                padding = "10px 12px 10px 28px",
-                                border_radius = "4px", cursor = "pointer",
-                                transition = "background-color 0.1s, border-left-color 0.1s",
-                                background_color = storyBackground,
-                                border_left_width = "3px",
-                                border_left_style = "solid",
-                                border_left_color = storyBorderColor):
-                            span(font_size = sidebarBodyFont, line_height = "1.4",
-                                  flex = "1", min_width = "0",
-                                  overflow = "hidden",
-                                  text_overflow = "ellipsis",
-                                  white_space = "nowrap",
-                                  color = (
-                                      if selected: textPrimary
-                                      else: textSecondary),
-                                  font_weight = storyWeight):
-                              text iName
-                            # M-EVP-8: vector-symbol rows expose an inline
-                            # "Edit" affordance that opens the vector editor
-                            # for the symbol. The button stops click
-                            # propagation so the surrounding row's click
-                            # handler (which would route to the default
-                            # ``viewForStory`` view) does not also fire.
-                            if isVector:
-                              tdiv(ref = storyEditBtn,
-                                    `data-vector-edit` = "true",
-                                    `data-vector-edit-target` =
-                                      iGroup & "/" & iName,
-                                    `role` = "button", tabindex = "0",
-                                    `aria-label` =
-                                      "Edit vector symbol " & iName,
-                                    margin_left = "8px",
-                                    flex_shrink = "0",
-                                    padding = "2px 6px",
-                                    border_radius = "3px",
-                                    font_size = sidebarCaptionFont,
-                                    color = textSecondary,
-                                    background_color = bgSurface,
-                                    border = "1px solid " & border,
-                                    cursor = "pointer"):
-                                text "Edit"
-                          block:
-                            r.bindSidebarStoryState(storyNode, vm, story)
-                            r.bindSidebarItemFilter(storyNode, vm, group, item)
-                            if isVector:
-                              let openVec = openVectorEditorHandler(vm, story)
-                              r.addEventListener(storyEditBtn, "click", openVec)
-                              r.addEventListener(storyEditBtn, "keydown", openVec)
-                          itemIdx += 1
-                    else:
-                      tdiv(ref = groupBody, display = "none")
-                  block:
-                    r.bindSidebarGroupFilter(groupNode, vm, group)
-                    if gShowsStories:
-                      r.bindSidebarGroupState(groupHeader, groupBody,
-                        groupChevron, vm, gName)
+              tdiv(ref = sectionGroupsHost,
+                    display = "flex", flex_direction = "column", gap = "2px")
               # Shown, by ``bindSidebarSectionState``, only while the
               # section has no stories: it says what belongs here and how
               # a workspace declares it, so an expanded empty section is
@@ -2353,6 +2357,7 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
           block:
             r.bindSidebarSectionState(sectionHeader, sectionDisclosure,
               sectionBody, sectionEmptyNote, vm, section)
+            r.bindSidebarSectionGroups(sectionGroupsHost, vm, section)
 
   # 2026-05-28: drag-resize handle. A 4 px-wide strip pinned to the
   # right edge of the sidebar; cursor: col-resize. The JS-side
@@ -5513,6 +5518,184 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
 
   r.appendChild(toolbar, modeWrapper)
 
+  # Refined Publish action — triggers standalone live site materialization and
+  # shows a compact anchored confirmation popover with an "Open live site" link.
+  block publishAction:
+    let publishOpen = createSignal(false)
+    let publishBusy = createSignal(false)
+    let defaultDomain =
+      if capturedVm.workspaceId.toLowerAscii().startsWith("sunroom"):
+        "sunroom.isonim.app"
+      elif capturedVm.workspaceId.len > 0:
+        capturedVm.workspaceId.toLowerAscii() & ".isonim.app"
+      else:
+        "app.isonim.app"
+    let publishDomain = createSignal(defaultDomain)
+    let publishUrl = createSignal("/live/")
+    let publishPosRev = createSignal(0)
+    var publishBtn: E
+    var publishPopover: E
+    var publishTitleEl: E
+    var publishLinkEl: E
+    let publishWrap = ui(r):
+      tdiv(display = "inline-flex", align_items = "center", flex_shrink = "0",
+           position = "relative"):
+        button(ref = publishBtn,
+               `type` = "button",
+               `aria-label` = "Publish live site",
+               `aria-expanded` = "false",
+               `aria-haspopup` = "dialog",
+               `data-preview-publish-button` = "true",
+               display = "inline-flex", align_items = "center",
+               justify_content = "center", gap = "5px",
+               height = "26px", padding = "0 10px",
+               border_radius = "6px",
+               background_color = "#1F2130",
+               border = "1px solid #31344A",
+               color = "#ECEDF3",
+               font_size = "11px", font_weight = "500",
+               font_family = "inherit", line_height = "1",
+               white_space = "nowrap", cursor = "pointer"):
+          span(width = "6px", height = "6px", border_radius = "999px",
+               background_color = "#34D399", flex_shrink = "0")
+          text "Publish"
+        tdiv(ref = publishPopover,
+             `role` = "dialog",
+             `aria-label` = "Published site status",
+             `data-preview-publish-popover` = "true",
+             position = "fixed", left = "0", top = "48px",
+             width = "268px", padding = "14px",
+             background_color = "#15161F",
+             border = "1px solid #2A2C3A",
+             border_radius = "10px",
+             box_shadow = "0 16px 40px rgba(0, 0, 0, 0.44)",
+             z_index = "45",
+             display = "none", flex_direction = "column", gap = "10px"):
+          tdiv(display = "flex", align_items = "center",
+               justify_content = "space-between", gap = "8px"):
+            tdiv(display = "flex", align_items = "center", gap = "7px"):
+              span(width = "7px", height = "7px", border_radius = "999px",
+                   background_color = "#34D399", flex_shrink = "0")
+              span(font_size = "11px", font_weight = "600",
+                   color = "#34D399", letter_spacing = "0.02em"):
+                text "Live"
+            span(font_size = "10px", color = "#6B6F80"):
+              text "IsoNim Hosting"
+          span(ref = publishTitleEl,
+               `data-preview-publish-domain` = "true",
+               font_size = "12px", font_weight = "500",
+               color = "#ECEDF3", line_height = "1.45"):
+            text "Published — " & defaultDomain
+          a(ref = publishLinkEl,
+            `data-preview-publish-live-link` = "true",
+            href = "/live/", target = "_blank", rel = "noopener",
+            display = "inline-flex", align_items = "center",
+            justify_content = "center", gap = "6px",
+            height = "32px", padding = "0 12px",
+            border_radius = "6px",
+            background_color = "#7C7AED",
+            color = "#FFFFFF",
+            font_size = "12px", font_weight = "500",
+            text_decoration = "none"):
+            text "Open live site \xE2\x86\x97"
+    r.appendChild(toolbar, publishWrap)
+
+    proc triggerPublish() =
+      if publishOpen.val:
+        publishOpen.val = false
+        return
+      publishBusy.val = true
+      publishOpen.val = true
+      publishPosRev.val = publishPosRev.val + 1
+      when isDomViewHost(E):
+        let onDone = proc(domain, url: cstring) =
+          let d = $domain
+          let u = $url
+          if d.len > 0: publishDomain.val = d
+          if u.len > 0: publishUrl.val = u
+          publishBusy.val = false
+          publishPosRev.val = publishPosRev.val + 1
+        let fallbackDomain = defaultDomain.cstring
+        {.emit: ["""
+          fetch('/api/editor/publish', { method: 'POST' })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .then(function (data) {
+              if (data && data.ok) {
+                """, onDone, """(data.domain || """, fallbackDomain, """, data.url || '/live/');
+              } else {
+                """, onDone, """(""", fallbackDomain, """, '/live/');
+              }
+            })
+            .catch(function () {
+              """, onDone, """(""", fallbackDomain, """, '/live/');
+            });
+        """].}
+      else:
+        publishBusy.val = false
+
+    r.addEventListener(publishBtn, "click", triggerPublish)
+    r.addEventListener(publishBtn, "isonim-close-publish", proc() =
+      publishOpen.val = false)
+
+    when isDomViewHost(E):
+      let pBtn = publishBtn
+      let pPop = publishPopover
+      {.emit: ["""
+        (function (bar, trigger, popover) {
+          if (!trigger || !popover) return;
+          function close() {
+            trigger.dispatchEvent(new Event('isonim-close-publish'));
+          }
+          function onOutside(event) {
+            if (!trigger.contains(event.target) && !popover.contains(event.target)) {
+              close();
+            }
+          }
+          function onKey(event) {
+            if (event.key === 'Escape' && trigger.getAttribute('aria-expanded') === 'true') {
+              event.preventDefault();
+              close();
+              trigger.focus();
+            }
+          }
+          document.addEventListener('mousedown', onOutside);
+          document.addEventListener('keydown', onKey);
+          bar.__isonimPublishCleanup = function () {
+            document.removeEventListener('mousedown', onOutside);
+            document.removeEventListener('keydown', onKey);
+          };
+        })(""", toolbar, ", ", pBtn, ", ", pPop, ");"].}
+      onCleanup proc() =
+        {.emit: ["if (", toolbar, ".__isonimPublishCleanup) ", toolbar, ".__isonimPublishCleanup();"].}
+
+    let pBtnRef = publishBtn
+    let pPopRef = publishPopover
+    let pTitleRef = publishTitleEl
+    let pLinkRef = publishLinkEl
+    createRenderEffect proc() =
+      let open = publishOpen.val
+      let domain = publishDomain.val
+      let url = publishUrl.val
+      discard publishBusy.val
+      discard publishPosRev.val
+      r.setTextContent(pTitleRef, "Published \xE2\x80\x94 " & domain)
+      r.setAttribute(pLinkRef, "href", url)
+      r.setAttribute(pBtnRef, "aria-expanded", if open: "true" else: "false")
+      when isDomViewHost(E):
+        if open:
+          var popLeft = 0.0
+          var popTop = 48.0
+          {.emit: ["""
+            if (""", pBtnRef, """.getBoundingClientRect) {
+              var b = """, pBtnRef, """.getBoundingClientRect();
+              """, popLeft, """ = Math.max(12, Math.min(b.right - 268, window.innerWidth - 280));
+              """, popTop, """ = b.bottom + 6;
+            }
+          """].}
+          r.setStyle(pPopRef, "left", $popLeft & "px")
+          r.setStyle(pPopRef, "top", $popTop & "px")
+      r.setStyle(pPopRef, "display", if open: "flex" else: "none")
+
   # Phase Q (2026-05-29): right-sidebar toggle button — the trailing
   # bookend symmetrical to the leading left-sidebar toggle. Promoted
   # from the bottom status bar; see comment near the leading toggle
@@ -6599,6 +6782,10 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
         return ""
       # PSZ-M2: full screen shows no right-hand panel.
       if capturedVm.previewFullScreenActive():
+        return ""
+      # Vector editor has its own Properties + Usage Context panels; hide the
+      # shell right rail so the artboard gets spacious studio canvas width.
+      if capturedVm.activeView.val == evVectorEditor:
         return ""
       if capturedVm.editMode.val == emEdit:
         "inspector"

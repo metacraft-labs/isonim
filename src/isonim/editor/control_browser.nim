@@ -16,6 +16,7 @@ type
     pollTimer: int
     acked: Table[string, string]  ## operation ID -> outcome ACKed or in flight
     onClosed*: proc(conversation: string) {.closure.}
+    onRegistered*: proc() {.closure.}
 
 const AckTimeoutMs = 5000
   ## An ACK with no answer by then is abandoned and counts as lost, so a hung
@@ -428,6 +429,10 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
         vm.controlActivity.val = @[]
         bridge.connected = true
         vm.controlConnected = true
+        if bridge.onRegistered != nil:
+          let cb = bridge.onRegistered
+          bridge.onRegistered = nil
+          cb()
         schedulePoll())
   proc pollBrowser() =
     if bridge.disposed: return

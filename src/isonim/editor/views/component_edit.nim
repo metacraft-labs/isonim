@@ -1916,9 +1916,8 @@ __ISONIM_SCENE_GRAPH_WALK__
         crumb.appendChild(chip);
       }
     }
-    placeFixed(frame, crumb, Math.max(6, Math.min(rect.left, window.innerWidth - 280)),
-      Math.min(window.innerHeight - 30, rect.bottom + 8));
-    crumb.hidden = false;
+    placeFixed(frame, crumb, 12, Math.max(8, window.innerHeight - 36));
+    crumb.hidden = (position <= 0);
     // Last, after the guides and the breadcrumb are in place: a handle is
     // tested against where they are now.
     separateHandles(box);
@@ -3605,16 +3604,15 @@ __ISONIM_SCENE_GRAPH_WALK__
     const position = drill.index;
     const labelText = label.firstChild && label.firstChild.nodeType === 3 &&
       label.childNodes.length === 1 ? label.firstChild : null;
-    const text = el.tagName.toLowerCase() + ' ' +
-      Math.round(rect.width) + 'x' + Math.round(rect.height) +
-      ' p:' + style.padding + ' • click selects, repeat-click climbs' +
+    const text = el.tagName.toLowerCase() + ' · ' +
+      Math.round(rect.width) + ' × ' + Math.round(rect.height) +
       (position > 0
         ? ' (' + (position + 1) + '/' + drill.chain.length + ')'
         : '');
     if (labelText) { if (labelText.data !== text) labelText.data = text; }
     else label.textContent = text;
     label.style.left = Math.max(6, rect.left) + 'px';
-    label.style.top = Math.max(18, rect.top - 6) + 'px';
+    label.style.top = Math.max(8, rect.top - 24) + 'px';
     label.hidden = false;
     if (window.__isonimSelectedElement) placeHandles(window.__isonimSelectedElement);
     else syncOutlines();

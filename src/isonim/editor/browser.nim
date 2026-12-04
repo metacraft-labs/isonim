@@ -280,6 +280,62 @@ proc injectEditorStyles*() =
       border-color: #2A2C3A !important;
       color: #F1F5F9 !important;
     }
+
+    /* Progressive surface reveal & chrome polish */
+    @keyframes isonim-panel-reveal {
+      from { opacity: 0; transform: translateY(4px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes isonim-studio-pulse {
+      0%, 100% { opacity: 0.45; transform: scale(0.95); }
+      50%      { opacity: 1;    transform: scale(1.06); }
+    }
+    .editor-sidebar,
+    .editor-ai-assistant,
+    .editor-manual-inspector {
+      animation: isonim-panel-reveal 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    [data-studio-welcome-dot="true"] {
+      animation: isonim-studio-pulse 2.2s ease-in-out infinite;
+    }
+    [data-preview-publish-button="true"] {
+      transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, transform 100ms ease-out;
+    }
+    [data-preview-publish-button="true"]:hover {
+      background-color: #2D2F45 !important;
+      border-color: #7C7AED !important;
+      color: #FFFFFF !important;
+    }
+    [data-preview-publish-button="true"]:active {
+      transform: scale(0.97);
+    }
+    [data-preview-publish-live-link="true"] {
+      transition: background-color 140ms ease-out, color 140ms ease-out;
+    }
+    [data-preview-publish-live-link="true"]:hover {
+      background-color: #6B69E5 !important;
+    }
+    [data-chat-scroll="true"] {
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 18px, #000 100%);
+      mask-image: linear-gradient(to bottom, transparent 0px, #000 18px, #000 100%);
+      padding-top: 14px !important;
+    }
+    [data-chat-video-card="true"] video:focus-visible {
+      outline: 2px solid #7C7AED;
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .editor-sidebar,
+      .editor-ai-assistant,
+      .editor-manual-inspector,
+      [data-studio-welcome-dot="true"] {
+        animation: none !important;
+      }
+      [data-preview-publish-button="true"],
+      [data-preview-publish-live-link="true"] {
+        transition: none !important;
+      }
+    }
   """
   document.head.appendChild(style)
 
@@ -1301,10 +1357,33 @@ proc mountEditor*(vm: EditorVM; root: Element = document.body;
     # Configure every retained/new chat by the same policy on each UI mount;
     # existing daemon clients bind to this mount's fresh control bridge.
 
+    let handoffPrompt = routeParam("prompt").strip()
+    let handoffAutoSubmit = routeParam("autoSubmit").strip().toLowerAscii() in ["1", "true", "yes"]
+    if handoffPrompt.len > 0:
+      {.emit: """
+        (function () {
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('prompt');
+            url.searchParams.delete('autoSubmit');
+            const next = url.pathname + (url.search ? url.search : '') + (url.hash ? url.hash : '');
+            window.history.replaceState(null, '', next);
+          } catch (_) {}
+        })();
+      """.}
+
     vm.setTelemetryOverlayVisible(editorDebugEnabled())
     if useHashRoute:
       installEditorHistorySync(vm)
     installEditorKeyboardShortcuts(vm)
+
+    if handoffPrompt.len > 0:
+      # Progressive surface reveal: open cleanly with only the right-hand AI
+      # assistant active and the left sidebar tucked until work begins.
+      vm.panels.val = PanelVisibility(sidebar: false, inspector: true)
+      vm.setEditMode(emView)
+      vm.activeChat().inputText.val = handoffPrompt
+      vm.chat.inputText.val = handoffPrompt
 
     let r = DomRenderer()
     let shell = renderEditorShell[DomRenderer, DomElement](r, vm)
@@ -1325,6 +1404,33 @@ proc mountEditor*(vm: EditorVM; root: Element = document.body;
         {.emit: ["globalThis.__isonimEditorAgentClients.set(", chat, ", ", client, ");"].}
       controlBridge.bindClient(client)
     for session in vm.chats.val: vm.configureChat(session.vm)
+    if handoffPrompt.len > 0 and handoffAutoSubmit:
+      var handoffAlive = true
+      var handoffSubmitted = false
+      var bridgeReady = vm.controlConnected
+      onCleanup proc() = handoffAlive = false
+      proc trySubmitHandoff() =
+        if not handoffAlive or handoffSubmitted or not bridgeReady: return
+        # If a source project was attached right after mountEditor(), wait until
+        # its initial catalog fetch finishes so the first agent `build` does not
+        # race the initial catalog refresh and trigger a revision conflict.
+        if vm.hasAsyncSourceProject and not vm.sourceAdapterReady.val: return
+        handoffSubmitted = true
+        vm.activeChat().inputText.val = handoffPrompt
+        vm.chat.inputText.val = handoffPrompt
+        discard vm.sendAgentPrompt()
+      createRenderEffect proc() =
+        discard vm.sourceAdapterReady.val
+        let fire = trySubmitHandoff
+        {.emit: ["setTimeout(", fire, ", 80);"].}
+      if bridgeReady:
+        let fire = trySubmitHandoff
+        {.emit: ["setTimeout(", fire, ", 80);"].}
+      else:
+        controlBridge.onRegistered = proc() =
+          bridgeReady = true
+          let fire = trySubmitHandoff
+          {.emit: ["setTimeout(", fire, ", 80);"].}
     # REV-M2: expose a tiny window-level handle so Playwright e2e
     # tests can drive story selection without having to scrape the
     # sidebar DOM (which omits stories that aren't part of the demo

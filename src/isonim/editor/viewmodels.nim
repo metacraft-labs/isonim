@@ -1028,6 +1028,7 @@ func commandLabel*(kind: EditorCommandKind): string =
   of eckOpenStory: "Open story"
   of eckSetViewport: "Choose viewport"
   of eckOpenPanel: "Open panel"
+  of eckClosePanel: "Close panel"
   of eckSelectItem: "Select item"
   of eckFocusTarget: "Move focus"
   of eckHighlightItem: "Highlight item"
@@ -1090,7 +1091,7 @@ func commandShortcut*(kind: EditorCommandKind): string =
   of eckOpenCommandPalette: "Mod+K"
   of eckNavigateLayersUp: "ArrowUp"
   of eckNavigateLayersDown: "ArrowDown"
-  of eckOpenStory, eckSetViewport, eckOpenPanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview: ""
+  of eckOpenStory, eckSetViewport, eckOpenPanel, eckClosePanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview: ""
 
 func commandScope*(kind: EditorCommandKind): string =
   case kind
@@ -1137,6 +1138,7 @@ func commandDescription*(kind: EditorCommandKind): string =
   of eckOpenStory: "Open a named story in the workspace."
   of eckSetViewport: "Choose a supported preview viewport."
   of eckOpenPanel: "Open an editor panel."
+  of eckClosePanel: "Close an editor panel."
   of eckSelectItem: "Select a named element without moving keyboard focus."
   of eckFocusTarget: "Move keyboard focus to a named editor control."
   of eckBuildProject: "Build the current project and refresh its story catalog."
@@ -3091,6 +3093,11 @@ proc openVectorEditor*(editor: EditorVM; story: StoryRef): bool {.discardable.} 
   if editor.activeView.val != evVectorEditor:
     editor.previousView.val = editor.activeView.val
   editor.vectorEditorTarget.val = some(story)
+  let symbols = editor.vectorEditor.symbols.val
+  for i, sym in symbols:
+    if sym.name == story.name:
+      editor.vectorEditor.selectedSymbol.val = i
+      break
   editor.vectorEditorUsages.val =
     editor.computeVectorEditorUsages(story.name)
   editor.vectorEditorUsageIndex.val = 0
@@ -4337,7 +4344,7 @@ proc commandRequirementFailure(editor: EditorVM;
     if editor.sourceBindingMetadataSave == nil: return "Binding metadata connection unavailable."
     return ""
 
-  if kind in {eckOpenStory, eckSetViewport, eckOpenPanel, eckSelectItem,
+  if kind in {eckOpenStory, eckSetViewport, eckOpenPanel, eckClosePanel, eckSelectItem,
       eckFocusTarget, eckHighlightItem}:
     return "This command requires a typed target payload."
 
@@ -4446,7 +4453,7 @@ proc commandRequirementFailure(editor: EditorVM;
       eckFocusInspector, eckIncrementProperty, eckDecrementProperty, eckUndo,
       eckRedo, eckToggleSidebar, eckToggleInspector, eckOpenCommandPalette,
       eckNavigateLayersUp, eckNavigateLayersDown, eckOpenStory, eckSetViewport,
-      eckOpenPanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview:
+      eckOpenPanel, eckClosePanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview:
     ""
 
 proc evaluateCommand*(editor: EditorVM;
@@ -4642,7 +4649,7 @@ proc runEditorCommand*(editor: EditorVM;
   of eckInspect:
     editor.setEditMode(emView)
     editor.recordEditorTiming(epbkModeSwitch, 1, "command:view")
-  of eckOpenStory, eckSetViewport, eckOpenPanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview:
+  of eckOpenStory, eckSetViewport, eckOpenPanel, eckClosePanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview:
     return editor.failCommand(kind, "This command requires a typed target payload.")
   of eckApply:
     discard
@@ -16819,6 +16826,21 @@ proc commitVectorSourceSnapshot*(editor: EditorVM; operation: VectorOperationKin
 
 proc commitBrowserVectorSvg*(editor: EditorVM;
     exportedSvg: string): VectorOperationResult {.discardable.} =
+  if editor.workspacePermissions.val.writeSource and editor.hasAsyncSourceProject:
+    let normalized = exportedSvg.optimizeVectorSvg
+    if normalized.len > 0 and "<svg" in normalized:
+      let selected = editor.vectorEditor.selectedSymbol.val
+      var syms = editor.vectorEditor.symbols.val
+      if selected >= 0 and selected < syms.len:
+        syms[selected].svgContent = normalized
+        editor.vectorEditor.symbols.val = syms
+      var doc = editor.vectorEditor.document.val
+      if doc.symbols.len > 0:
+        doc.symbols[0].svgContent = normalized
+      editor.vectorEditor.document.val = doc
+      editor.vectorEditor.diagnostics.val = @[]
+      return VectorOperationResult(ok: true, operation: vokExportSvg,
+        document: doc, diagnostics: @[])
   editor.commitVectorSourceSnapshot(vokExportSvg, exportedSvg,
     requireExpectedOldValue = false)
 

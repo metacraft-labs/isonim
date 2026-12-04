@@ -48,10 +48,16 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     host.dataset.vectorAdapterStatus = 'missing-fabric';
     return;
   }
+  const symbolKey = `${symbolName}|${initialSvg && initialSvg.trim().includes('<svg') ? 'svg' : 'empty'}`;
   if (host.__isonimVectorEditor) {
     host.__isonimVectorEditor.setTool(activeTool);
+    if (host.__isonimVectorSymbolKey !== symbolKey) {
+      host.__isonimVectorSymbolKey = symbolKey;
+      host.__isonimVectorEditor.loadSymbol(symbolName, initialSvg);
+    }
     return;
   }
+  host.__isonimVectorSymbolKey = symbolKey;
   if (!globalThis.__isonimVectorDelegatesInstalled) {
     globalThis.__isonimVectorDelegatesInstalled = true;
     const runDelegatedAction = (event) => {
@@ -75,7 +81,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       if (action === 'zoom-in') editor.zoomBy(1.2);
       if (action === 'zoom-out') editor.zoomBy(0.8);
       if (action === 'pan-right') editor.panBy(48, 24);
-      if (action === 'set-fill') editor.setSelectedProperty('fill', '#EF4444');
+      if (action === 'set-fill') editor.setSelectedProperty('fill', editor.hasSymbolArtboard ? '#D97A2B' : '#EF4444');
       if (action === 'set-stroke') editor.setSelectedProperty('stroke', '#22C55E');
       if (action === 'transform-selection') editor.transformSelected();
       if (action === 'boolean-unite') editor.runPaperBoolean('unite');
@@ -115,12 +121,15 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   host.setAttribute('role', 'application');
   host.setAttribute('aria-label', 'Fabric vector editor canvas');
 
+  const hasInitialSvg = Boolean(initialSvg && initialSvg.trim().includes('<svg'));
+  const canvasW = hasInitialSvg ? 380 : 720;
+  const canvasH = hasInitialSvg ? 380 : 420;
   const canvasEl = document.createElement('canvas');
-  canvasEl.width = 720;
-  canvasEl.height = 420;
+  canvasEl.width = canvasW;
+  canvasEl.height = canvasH;
   canvasEl.setAttribute('data-vector-canvas', 'fabric');
-  canvasEl.style.width = '720px';
-  canvasEl.style.height = '420px';
+  canvasEl.style.width = `${canvasW}px`;
+  canvasEl.style.height = `${canvasH}px`;
   canvasEl.style.display = 'block';
   host.appendChild(canvasEl);
   const overlay = document.createElement('div');
@@ -128,39 +137,46 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   overlay.style.position = 'absolute';
   overlay.style.left = '0';
   overlay.style.top = '0';
-  overlay.style.width = '720px';
-  overlay.style.height = '420px';
+  overlay.style.width = `${canvasW}px`;
+  overlay.style.height = `${canvasH}px`;
   overlay.style.pointerEvents = 'none';
   overlay.style.zIndex = '3';
+  if (hasInitialSvg) overlay.style.display = 'none';
   host.appendChild(overlay);
 
   const canvas = new fabricLib.Canvas(canvasEl, {
     selection: true,
     preserveObjectStacking: true,
-    backgroundColor: '#111827'
+    backgroundColor: hasInitialSvg ? '#15161F' : '#111827'
   });
   canvas.isDrawingMode = false;
 
-  const title = new fabricLib.Textbox(symbolName || 'Vector symbol', {
-    left: 36, top: 28, width: 220, fontSize: 18, fill: '#e5e7eb',
-    selectable: true, name: 'title'
-  });
-  const rect = new fabricLib.Rect({
-    left: 72, top: 96, width: 180, height: 112, rx: 10, ry: 10,
-    fill: 'rgba(59,130,246,0.22)', stroke: '#3B82F6', strokeWidth: 3,
-    selectable: true, name: 'card'
-  });
-  const path = new fabricLib.Path('M 100 160 L 148 205 L 232 108', {
-    fill: '', stroke: '#F59E0B', strokeWidth: 8, strokeLineCap: 'round',
-    strokeLineJoin: 'round', selectable: true, name: 'check-path'
-  });
-  const ellipse = new fabricLib.Circle({
-    left: 300, top: 124, radius: 44, fill: 'rgba(16,185,129,0.24)',
-    stroke: '#10B981', strokeWidth: 3, selectable: true, name: 'badge'
-  });
-  canvas.add(rect, path, ellipse, title);
-  canvas.setActiveObject(rect);
-  canvas.renderAll();
+  let artboardBounds = null;
+  if (hasInitialSvg) {
+    artboardBounds = { x: 46, y: 46, size: 288 };
+    canvas.renderAll();
+  } else {
+    const title = new fabricLib.Textbox(symbolName || 'Vector symbol', {
+      left: 36, top: 28, width: 220, fontSize: 18, fill: '#e5e7eb',
+      selectable: true, name: 'title'
+    });
+    const rect = new fabricLib.Rect({
+      left: 72, top: 96, width: 180, height: 112, rx: 10, ry: 10,
+      fill: 'rgba(59,130,246,0.22)', stroke: '#3B82F6', strokeWidth: 3,
+      selectable: true, name: 'card'
+    });
+    const path = new fabricLib.Path('M 100 160 L 148 205 L 232 108', {
+      fill: '', stroke: '#F59E0B', strokeWidth: 8, strokeLineCap: 'round',
+      strokeLineJoin: 'round', selectable: true, name: 'check-path'
+    });
+    const ellipse = new fabricLib.Circle({
+      left: 300, top: 124, radius: 44, fill: 'rgba(16,185,129,0.24)',
+      stroke: '#10B981', strokeWidth: 3, selectable: true, name: 'badge'
+    });
+    canvas.add(rect, path, ellipse, title);
+    canvas.setActiveObject(rect);
+    canvas.renderAll();
+  }
 
   const state = {
     backend: 'fabric',
@@ -953,6 +969,34 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       this.recordSourceChange('ungroup');
       return true;
     },
+    hasSymbolArtboard: hasInitialSvg,
+    loadSymbol(nextName, nextSvg) {
+      const isSvg = Boolean(nextSvg && nextSvg.trim().includes('<svg'));
+      this.initialSvg = nextSvg || '';
+      this.hasSymbolArtboard = isSvg;
+      host.dataset.vectorSymbolName = nextName || 'Vector symbol';
+      canvas.clear();
+      overlay.innerHTML = '';
+      if (isSvg) {
+        const size = 380;
+        canvas.setDimensions({ width: size, height: size });
+        canvasEl.style.width = `${size}px`;
+        canvasEl.style.height = `${size}px`;
+        overlay.style.width = `${size}px`;
+        overlay.style.height = `${size}px`;
+        overlay.style.display = 'none';
+        canvas.backgroundColor = '#15161F';
+        artboardBounds = { x: 46, y: 46, size: 288 };
+        this.setPaperPathData(this.extractEditablePathData(nextSvg) || this.fallbackPathData, 'path-load');
+        this.importSvg(nextSvg, { silent: true, accept: true, centerArtboard: true });
+      } else {
+        canvas.setDimensions({ width: 720, height: 420 });
+        overlay.style.display = 'block';
+        canvas.backgroundColor = '#111827';
+        artboardBounds = null;
+        canvas.renderAll();
+      }
+    },
     importSvg(svgText, options = {}) {
       const wrapped = svgText && svgText.includes('<svg')
         ? svgText
@@ -961,19 +1005,59 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         host.dataset.vectorImportBacked = 'false';
         return false;
       }
-      fabricLib.loadSVGFromString(wrapped).then(({ objects }) => {
+      fabricLib.loadSVGFromString(wrapped).then(({ objects, options: svgOpts }) => {
         if (host.__isonimViewDisposed) return;
         const imported = (objects || []).filter(Boolean);
-        imported.forEach((obj, index) => {
-          obj.set({
-            left: (obj.left || 0) + 72 + index * 12,
-            top: (obj.top || 0) + 238,
-            selectable: true,
-            name: obj.name || obj.id || `imported-${obj.type || 'object'}-${index + 1}`
+        if (options.centerArtboard && artboardBounds && imported.length > 0) {
+          let vbX = 0, vbY = 0, vbW = 64, vbH = 64;
+          const vbMatch = wrapped.match(/viewBox=["']\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*["']/i);
+          if (vbMatch) {
+            vbX = parseFloat(vbMatch[1]) || 0;
+            vbY = parseFloat(vbMatch[2]) || 0;
+            vbW = parseFloat(vbMatch[3]) || 64;
+            vbH = parseFloat(vbMatch[4]) || 64;
+          } else if (svgOpts && svgOpts.width && svgOpts.height) {
+            vbW = Number(svgOpts.width) || 64;
+            vbH = Number(svgOpts.height) || 64;
+          }
+          const scale = artboardBounds.size / Math.max(vbW, vbH, 1);
+          const offX = artboardBounds.x + (artboardBounds.size - vbW * scale) / 2;
+          const offY = artboardBounds.y + (artboardBounds.size - vbH * scale) / 2;
+          let primaryTarget = null;
+          imported.forEach((obj, index) => {
+            const origLeft = typeof obj.left === 'number' ? obj.left : 0;
+            const origTop = typeof obj.top === 'number' ? obj.top : 0;
+            obj.set({
+              left: offX + (origLeft - vbX) * scale,
+              top: offY + (origTop - vbY) * scale,
+              scaleX: (obj.scaleX || 1) * scale,
+              scaleY: (obj.scaleY || 1) * scale,
+              selectable: true,
+              cornerSize: 6,
+              cornerColor: '#7C7AED',
+              borderColor: '#7C7AED',
+              transparentCorners: false,
+              name: obj.name || obj.id || `symbol-layer-${index + 1}`
+            });
+            obj.setCoords();
+            canvas.add(obj);
+            if (!primaryTarget && index > 0 && obj.fill && obj.fill !== 'none' && obj.fill !== 'transparent') {
+              primaryTarget = obj;
+            }
           });
-          canvas.add(obj);
-        });
-        if (imported.length > 0) canvas.setActiveObject(imported[0]);
+          canvas.setActiveObject(primaryTarget || imported[0]);
+        } else {
+          imported.forEach((obj, index) => {
+            obj.set({
+              left: (obj.left || 0) + 72 + index * 12,
+              top: (obj.top || 0) + 238,
+              selectable: true,
+              name: obj.name || obj.id || `imported-${obj.type || 'object'}-${index + 1}`
+            });
+            canvas.add(obj);
+          });
+          if (imported.length > 0) canvas.setActiveObject(imported[0]);
+        }
         canvas.renderAll();
         host.dataset.vectorImportBacked = 'fabric';
         host.dataset.vectorImportedCount = String(imported.length);
@@ -1111,8 +1195,27 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       this.recordSourceChange('transform');
       return true;
     },
+    rawSvg() {
+      if (artboardBounds) {
+        const prevBg = canvas.backgroundColor;
+        canvas.backgroundColor = '';
+        const exported = canvas.toSVG({
+          viewBox: {
+            x: artboardBounds.x,
+            y: artboardBounds.y,
+            width: artboardBounds.size,
+            height: artboardBounds.size
+          },
+          width: 64,
+          height: 64
+        });
+        canvas.backgroundColor = prevBg;
+        return exported;
+      }
+      return canvas.toSVG();
+    },
     exportSvg() {
-      const exported = canvas.toSVG();
+      const exported = this.rawSvg();
       const optimized = this.svgoOptimize
         ? this.svgoOptimize(exported, { plugins: ['preset-default'] }).data
         : exported;
@@ -1122,7 +1225,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       return optimized;
     },
     sourceSvg() {
-      const exported = canvas.toSVG();
+      const exported = this.rawSvg();
       host.dataset.vectorSvgLength = String(exported.length);
       host.dataset.vectorExportHasSvg = exported.includes('<svg') ? 'true' : 'false';
       return exported;
@@ -1203,11 +1306,15 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       event.preventDefault();
     }
   });
-  state.initEditablePath();
+  if (!hasInitialSvg) {
+    state.initEditablePath();
+  } else {
+    state.setPaperPathData(state.extractEditablePathData(initialSvg) || state.fallbackPathData, 'path-load');
+  }
   // The loaded symbol is the first accepted canvas (taken again once the
   // asynchronous import has added its objects).
   state.acceptCurrent();
-  state.importSvg(initialSvg, { silent: true, accept: true });
+  state.importSvg(initialSvg, { silent: true, accept: true, centerArtboard: hasInitialSvg });
   state.setTool(activeTool);
   state.syncSelection();
   import('./svgo.browser.js').then((svgo) => {

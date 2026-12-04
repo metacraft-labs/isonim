@@ -131,6 +131,7 @@ type
     eckOpenStory
     eckSetViewport
     eckOpenPanel
+    eckClosePanel
     eckSelectItem
     eckFocusTarget
     eckHighlightItem

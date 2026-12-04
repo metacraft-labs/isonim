@@ -7,7 +7,7 @@ import isonim/editor/views/view_lifecycle
 
 import std/[options, sequtils, strutils]
 
-import isonim/core/[signals, computation]
+import isonim/core/[signals, computation, owner, batch]
 import isonim/dsl/ui
 import isonim/editor/viewmodels
 import isonim/editor/types
@@ -16,17 +16,150 @@ when defined(js):
   import isonim/editor/browser_vector_adapter
 
 const
-  bgBase = "#0B1120"
-  bgSurface = "#1E293B"
-  bgSidebar = "#111827"
-  bgCard = "#151D2E"
-  border = "#334155"
-  borderFaint = "#1E293B"
-  textPrimary = "#F1F5F9"
-  textSecondary = "#94A3B8"
-  textMuted = "#64748B"
-  textDim = "#475569"
-  accent = "#3B82F6"
+  bgBase = "#0D0E14"
+  bgSurface = "#1A1B26"
+  bgSidebar = "#11121A"
+  bgCard = "#15161F"
+  border = "#2A2C3A"
+  borderFaint = "#1F212C"
+  textPrimary = "#ECEDF3"
+  textSecondary = "#9CA0B0"
+  textMuted = "#6B6F80"
+  textDim = "#4A4D5C"
+  accent = "#7C7AED"
+
+proc extractSvgAttrValue(tag, attrName: string): string =
+  let needle1 = attrName & "=\""
+  let pos1 = tag.find(needle1)
+  if pos1 >= 0:
+    let startIdx = pos1 + needle1.len
+    let endIdx = tag.find('"', startIdx)
+    if endIdx > startIdx: return tag[startIdx ..< endIdx]
+  let needle2 = attrName & "='"
+  let pos2 = tag.find(needle2)
+  if pos2 >= 0:
+    let startIdx = pos2 + needle2.len
+    let endIdx = tag.find('\'', startIdx)
+    if endIdx > startIdx: return tag[startIdx ..< endIdx]
+  ""
+
+proc extractSvgLayers(svg: string): seq[string] =
+  if "<svg" notin svg.toLowerAscii:
+    return @["Circle", "Rectangle", "Line"]
+  var pos = 0
+  var pathIdx = 0
+  var rectIdx = 0
+  var lineIdx = 0
+  var circleIdx = 0
+  while pos < svg.len:
+    let lt = svg.find('<', pos)
+    if lt < 0: break
+    let gt = svg.find('>', lt + 1)
+    if gt < 0: break
+    let rawTag = svg[lt + 1 ..< gt].strip()
+    pos = gt + 1
+    if rawTag.len == 0 or rawTag[0] in {'/', '!', '?'}: continue
+    let spaceIdx = rawTag.find({' ', '\t', '\n', '\r', '/'})
+    let tagName = (if spaceIdx >= 0: rawTag[0 ..< spaceIdx] else: rawTag).toLowerAscii
+    if tagName notin ["rect", "path", "circle", "ellipse", "line", "polygon", "polyline"]:
+      continue
+    let dn = extractSvgAttrValue(rawTag, "data-name")
+    let explicitName = if dn.len > 0: dn else: extractSvgAttrValue(rawTag, "id")
+    if explicitName.len > 0:
+      result.add explicitName
+    else:
+      case tagName
+      of "rect":
+        inc rectIdx
+        result.add (if rectIdx == 1: "Artboard Frame" else: "Rectangle " & $rectIdx)
+      of "path":
+        inc pathIdx
+        result.add "Path " & $pathIdx
+      of "circle", "ellipse":
+        inc circleIdx
+        result.add (if circleIdx == 1: "Circle" else: "Circle " & $circleIdx)
+      of "line":
+        inc lineIdx
+        result.add (if lineIdx == 1: "Line" else: "Line " & $lineIdx)
+      else:
+        result.add tagName.capitalizeAscii
+    if result.len >= 8: break
+  if result.len == 0:
+    result = @["Circle", "Rectangle", "Line"]
+
+proc normalizeCssColorToHex(raw: string): string =
+  let c = raw.strip()
+  if c.len == 0: return ""
+  let lc = c.toLowerAscii
+  if lc in ["none", "transparent", "currentcolor"]: return ""
+  if c.startsWith("#"): return c.toUpperAscii
+  if lc.startsWith("rgb(") and lc.endsWith(")"):
+    let inner = c[4 .. ^2]
+    let parts = inner.split(',')
+    if parts.len >= 3:
+      try:
+        let rv = clamp(parseInt(parts[0].strip()), 0, 255)
+        let gv = clamp(parseInt(parts[1].strip()), 0, 255)
+        let bv = clamp(parseInt(parts[2].strip()), 0, 255)
+        return "#" & toHex(rv, 2) & toHex(gv, 2) & toHex(bv, 2)
+      except ValueError:
+        discard
+  c
+
+proc extractStyleProp(tag, propName: string): string =
+  let styleAttr = extractSvgAttrValue(tag, "style")
+  if styleAttr.len == 0: return ""
+  for decl in styleAttr.split(';'):
+    let colon = decl.find(':')
+    if colon > 0:
+      let k = decl[0 ..< colon].strip().toLowerAscii
+      if k == propName.toLowerAscii:
+        return decl[colon + 1 .. ^1].strip()
+  ""
+
+proc extractSvgPrimaryColor(svg, attrName, fallback: string): string =
+  var pos = 0
+  var candidates: seq[string] = @[]
+  while pos < svg.len:
+    let lt = svg.find('<', pos)
+    if lt < 0: break
+    let gt = svg.find('>', lt + 1)
+    if gt < 0: break
+    let rawTag = svg[lt + 1 ..< gt].strip()
+    pos = gt + 1
+    if rawTag.len == 0 or rawTag[0] in {'/', '!', '?'}: continue
+    let spaceIdx = rawTag.find({' ', '\t', '\n', '\r', '/'})
+    let tagName = (if spaceIdx >= 0: rawTag[0 ..< spaceIdx] else: rawTag).toLowerAscii
+    if tagName notin ["rect", "path", "circle", "ellipse", "line", "polygon", "polyline"]:
+      continue
+    var rawCol = extractSvgAttrValue(rawTag, attrName)
+    if rawCol.len == 0:
+      rawCol = extractStyleProp(rawTag, attrName)
+    let hexCol = normalizeCssColorToHex(rawCol)
+    if hexCol.len > 0:
+      candidates.add hexCol
+  if candidates.len >= 2 and attrName == "fill":
+    return candidates[1] # Prefer foreground artwork fill over background frame fill
+  if candidates.len > 0:
+    return candidates[0]
+  fallback
+
+proc extractSvgViewBoxSize(svg: string): tuple[w, h: string] =
+  let lt = svg.find("<svg")
+  if lt >= 0:
+    let gt = svg.find('>', lt)
+    if gt > lt:
+      let svgTag = svg[lt ..< gt]
+      let wAttr = extractSvgAttrValue(svgTag, "width").replace("px", "").strip()
+      let hAttr = extractSvgAttrValue(svgTag, "height").replace("px", "").strip()
+      if wAttr.len > 0 and hAttr.len > 0 and "%" notin wAttr and "%" notin hAttr:
+        return (wAttr, hAttr)
+      let vb = extractSvgAttrValue(svgTag, "viewBox")
+      if vb.len > 0:
+        let parts = vb.splitWhitespace()
+        if parts.len == 4:
+          return (parts[2], parts[3])
+  ("64", "64")
 
 type
   ToolDef = object
@@ -308,6 +441,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
   r.appendChild(mainArea, toolPalette)
 
   # Center: Fabric-backed SVG Canvas
+  var artboardMetaEl: E
+  var layersListHost: E
   let canvas = ui(r):
     tdiv(flex = "1", display = "flex", flex_direction = "column",
           overflow = "hidden"):
@@ -318,83 +453,46 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
             " 1px, transparent 1px), linear-gradient(90deg, " & borderFaint &
             " 1px, transparent 1px)",
             background_size = "16px 16px",
-            overflow = "auto", padding = "28px 28px 40px 28px"):
+            display = "flex", flex_direction = "column",
+            align_items = "center", justify_content = "center",
+            overflow = "auto", padding = "28px 24px 28px 36px"):
 
-        # The column takes the canvas area's width, up to the canvas's own
-        # width and margin: its action row wraps to the width that is on
-        # screen, so no action is out of view and reaching one never
-        # scrolls the canvas. The canvas keeps its size; a narrower area
-        # scrolls to show the rest of it.
-        tdiv(display = "flex", flex_direction = "column", gap = "8px",
-              width = "100%", max_width = "760px", min_width = "0"):
+        tdiv(display = "flex", flex_direction = "column", gap = "12px",
+              align_items = "center", width = "100%", max_width = "420px",
+              min_width = "0"):
           tdiv(display = "flex", align_items = "center",
-                justify_content = "space-between", flex_wrap = "wrap",
-                gap = "8px"):
-            span(font_size = "11px", color = textMuted):
-              text "Fabric.js adapter handles selection, hit testing, transforms, grouping, drawing, and SVG export."
-            # M-EVP-12 fix-cycle 3 (Finding C): cluster the 20 action
-            # buttons into 5 semantic groups (View / Fill+Stroke /
-            # Object / Path / History+Export) separated by 1px hairline
-            # dividers so the row reads as labelled tool clusters rather
-            # than one continuous wall of identical pills.
-            # The clusters wrap inside the column, and a cluster wraps its
-            # buttons, so every action is on screen: on one row, the action
-            # row was more than twice the column's width, and reaching a
-            # button scrolled the canvas sideways out of view.
-            tdiv(display = "flex", align_items = "center", gap = "0",
-                  flex_wrap = "wrap", row_gap = "8px",
+                justify_content = "space-between", width = "380px",
+                gap = "10px", padding = "0 2px"):
+            span(ref = artboardMetaEl, font_size = "11px", font_weight = "500",
+                  color = textSecondary, letter_spacing = "0.01em",
+                  white_space = "nowrap"):
+              text "Artboard · 64 × 64 px"
+            tdiv(display = "flex", align_items = "center", gap = "4px",
+                  flex_shrink = "0",
                   `data-vector-action-row` = "true"):
-              const actionClusters: array[5, seq[string]] = [
-                @["import-sample", "zoom-in", "zoom-out", "pan-right"],
-                @["set-fill", "set-stroke"],
-                @["duplicate", "delete", "group", "ungroup",
-                  "transform-selection"],
-                @["move-segment", "path-insert", "path-delete-node",
-                  "path-convert-smooth", "path-handle-drag",
-                  "path-nudge-right"],
-                @["path-undo", "path-redo", "export"],
-              ]
-              for ci, cluster in actionClusters:
-                let isLast = ci == actionClusters.high
-                # M-EVP-12 fix-cycle 4 (review pass 4): bump inter-cluster
-                # padding/margin from 10px to 14px and thicken the hairline
-                # from borderFaint to border so the 5 semantic groups read
-                # as distinct clusters at thumb scale.
-                tdiv(display = "flex", gap = "4px", flex_wrap = "wrap",
-                      padding = "0 14px 0 0",
-                      margin_right = (if isLast: "0" else: "14px"),
-                      border_right = (
-                        if isLast: "0"
-                        else: "1px solid " & border),
-                      `data-vector-action-cluster` = $ci):
-                  for action in cluster:
-                    let actionName = action
-                    var actionBtn: E
-                    # M-EVP-12 fix-cycle 4 (review pass 4): white-space:
-                    # nowrap stops two-word labels (import-sample, zoom-in,
-                    # set-fill, transform-selection, move-segment,
-                    # path-insert) from wrapping to two lines. The empty
-                    # state has enough horizontal space; the buttons just
-                    # need to stay on one line.
-                    tdiv(ref = actionBtn,
-                          `role` = "button", tabindex = "0",
-                          `aria-label` = "Vector " & actionName,
-                          `data-vector-action` = actionName,
-                          padding = "4px 8px", border_radius = "4px",
-                          background_color = bgSurface,
-                          border = "1px solid " & border,
-                          color = textSecondary, font_size = "11px",
-                          white_space = "nowrap",
-                          cursor = "pointer"):
-                      text actionName
+              for item in @[("set-fill", "Recolor Fill"), ("path-undo", "Undo"), ("path-redo", "Redo")]:
+                let actionName = item[0]
+                let actionLabel = item[1]
+                tdiv(`role` = "button", tabindex = "0",
+                      `aria-label` = "Vector " & actionName,
+                      `data-vector-action` = actionName,
+                      padding = "3px 9px", border_radius = "5px",
+                      background_color = bgSurface,
+                      border = "1px solid " & border,
+                      color = textSecondary, font_size = "11px",
+                      font_weight = "500",
+                      white_space = "nowrap",
+                      cursor = "pointer"):
+                  text actionLabel
 
           tdiv(ref = fabricHost,
                 `data-vector-adapter` = "fabric",
                 `data-vector-library-backed` = "pending",
-                width = "720px", height = "420px",
+                width = "380px", height = "380px",
                 background_color = bgCard,
                 border = "1px solid " & border,
-                border_radius = "4px",
+                border_radius = "12px",
+                box_shadow = "0 14px 36px rgba(0, 0, 0, 0.42)",
                 overflow = "hidden")
           # A refused canvas edit's reason (a workspace read-only for source
           # changes), under the canvas until the next accepted edit.
@@ -413,8 +511,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
               width = "20px", background_color = bgSurface,
               border_right = "1px solid " & border, opacity = "0.8")
 
-      # Bottom: Layers panel
-      tdiv(height = "120px", min_height = "120px",
+      # Bottom: Layers panel (reactively populated from active SVG symbol)
+      tdiv(height = "156px", min_height = "156px",
             background_color = bgSidebar,
             border_top = "1px solid " & border,
             display = "flex", flex_direction = "column"):
@@ -427,34 +525,79 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
             text "Layers"
           tdiv(font_size = "12px", color = textMuted, cursor = "pointer"):
             text "+"
-        # Layer list
-        tdiv(flex = "1", overflow_y = "auto", padding = "4px 0"):
-          for i, layer in ["Circle", "Rectangle", "Line"]:
-            let lName = layer
-            let selectLayer = vectorLayerHandler(vm, i)
+        # Reactive layer list
+        tdiv(ref = layersListHost, flex = "1", overflow_y = "auto",
+              padding = "4px 0 10px 0")
+
+  block:
+    let captLayersHost = layersListHost
+    let captMetaEl = artboardMetaEl
+    var layersDispose: proc() = nil
+    var cachedSymName = ""
+    var cachedSemanticLayers: seq[string] = @[]
+    let activeLayerSig = createSignal(1)
+    onCleanup proc() =
+      if layersDispose != nil:
+        layersDispose()
+        layersDispose = nil
+    createRenderEffect proc() =
+      let symbols = vm.vectorEditor.symbols.val
+      let selected = vm.vectorEditor.selectedSymbol.val
+      var symName = "Artboard"
+      var svgStr = ""
+      if selected >= 0 and selected < symbols.len:
+        symName = symbols[selected].name
+        svgStr = symbols[selected].svgContent
+      let (vbW, vbH) = extractSvgViewBoxSize(svgStr)
+      r.setTextContent(captMetaEl, symName & " · " & vbW & " × " & vbH & " px · SVG Symbol")
+      if layersDispose != nil:
+        layersDispose()
+        layersDispose = nil
+      r.clearChildren(captLayersHost)
+      let parsedLayers = extractSvgLayers(svgStr)
+      let hasSemantic = "data-name=" in svgStr or "id=" in svgStr
+      if symName != cachedSymName:
+        cachedSymName = symName
+        cachedSemanticLayers = if hasSemantic: parsedLayers else: @[]
+        activeLayerSig.val = if parsedLayers.len >= 2 and hasSemantic: 1 else: 0
+      elif hasSemantic:
+        cachedSemanticLayers = parsedLayers
+      let layerNames =
+        if cachedSemanticLayers.len > 0: cachedSemanticLayers
+        else: parsedLayers
+      untrack proc() =
+        createDetachedRoot proc(dispose: proc()) =
+          layersDispose = dispose
+          for i, lName in layerNames:
+            let idx = i
+            let isSel = activeLayerSig.val == idx
             var layerNode: E
-            tdiv(display = "flex", align_items = "center", gap = "8px",
-                  ref = layerNode,
-                  `role` = "button", tabindex = "0",
-                  `aria-label` = "Select vector layer " & lName,
-                  `aria-selected` = (if vm.isSelectedVectorLayer(
-                      i): "true" else: "false"),
-                  onclick = selectLayer,
-                  onkeydown = selectLayer,
-                  padding = "4px 12px", cursor = "pointer",
-                  background_color = (if vm.isSelectedVectorLayer(i): accent &
-                      "22" else: "transparent")):
-              span(font_size = "10px", color = textMuted):
-                text "\xE2\x97\x8B"
-              span(font_size = "11px",
-                    color = (if vm.isSelectedVectorLayer(
-                        i): textPrimary else: textSecondary)):
-                text lName
-              tdiv(margin_left = "auto", font_size = "10px",
-                    color = textDim, cursor = "pointer"):
-                text "\xF0\x9F\x91\x81"
+            let row = ui(r):
+              tdiv(display = "flex", align_items = "center", gap = "8px",
+                    ref = layerNode,
+                    `role` = "button", tabindex = "0",
+                    `aria-label` = "Select vector layer " & lName,
+                    `aria-selected` = (if isSel: "true" else: "false"),
+                    onclick = proc() = activeLayerSig.val = idx,
+                    onkeydown = proc() = activeLayerSig.val = idx,
+                    padding = "4px 12px", cursor = "pointer",
+                    background_color = (if isSel: accent & "22" else: "transparent")):
+                span(font_size = "10px", color = textMuted):
+                  text "\xE2\x97\x8B"
+                span(font_size = "11px",
+                      color = (if isSel: textPrimary else: textSecondary)):
+                  text lName
+                tdiv(margin_left = "auto", font_size = "10px",
+                      color = textDim, cursor = "pointer"):
+                  text "\xF0\x9F\x91\x81"
+            r.appendChild(captLayersHost, row)
             block:
-              r.bindVectorLayerState(layerNode, vm, i)
+              let captNode = layerNode
+              let captIdx = idx
+              createRenderEffect proc() =
+                let on = activeLayerSig.val == captIdx
+                r.setAttribute(captNode, "aria-selected", if on: "true" else: "false")
+                r.setStyle(captNode, "background-color", if on: accent & "22" else: "transparent")
 
   r.appendChild(mainArea, canvas)
   when isDomViewHost(E):
@@ -500,7 +643,15 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         if reason.len > 0: "true" else: "false")
       r.setStyle(refusalNote, "display", if reason.len > 0: "block" else: "none")
 
-  # Right: Properties panel
+  # Right: Properties panel (reactively bound to active symbol)
+  var propWVal: E
+  var propHVal: E
+  var propFillSwatch: E
+  var propFillLabel: E
+  var propStrokeSwatch: E
+  var propStrokeLabel: E
+  var propA11yTitle: E
+  var propA11yDesc: E
   let propsPanel = ui(r):
     tdiv(width = "220px", min_width = "220px",
           display = "flex", flex_direction = "column",
@@ -514,7 +665,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         span(font_size = "10px", font_weight = "600", color = textSecondary,
               text_transform = "uppercase", letter_spacing = "0.5px"):
           text "Transform"
-        for prop in [("X", "100"), ("Y", "80"), ("W", "80"), ("H", "80"), ("R", "0\xC2\xB0")]:
+        for prop in [("X", "0"), ("Y", "0")]:
           let pLabel = prop[0]
           let pVal = prop[1]
           tdiv(display = "flex", align_items = "center", gap = "6px"):
@@ -526,6 +677,33 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
               span(font_size = "10px", color = textPrimary,
                     font_family = "monospace"):
                 text pVal
+        tdiv(display = "flex", align_items = "center", gap = "6px"):
+          span(font_size = "10px", color = textMuted, width = "16px"):
+            text "W"
+          tdiv(flex = "1", height = "24px", background_color = bgSurface,
+                border = "1px solid " & border, border_radius = "3px",
+                display = "flex", align_items = "center", padding = "0 6px"):
+            span(ref = propWVal, font_size = "10px", color = textPrimary,
+                  font_family = "monospace"):
+              text "64"
+        tdiv(display = "flex", align_items = "center", gap = "6px"):
+          span(font_size = "10px", color = textMuted, width = "16px"):
+            text "H"
+          tdiv(flex = "1", height = "24px", background_color = bgSurface,
+                border = "1px solid " & border, border_radius = "3px",
+                display = "flex", align_items = "center", padding = "0 6px"):
+            span(ref = propHVal, font_size = "10px", color = textPrimary,
+                  font_family = "monospace"):
+              text "64"
+        tdiv(display = "flex", align_items = "center", gap = "6px"):
+          span(font_size = "10px", color = textMuted, width = "16px"):
+            text "R"
+          tdiv(flex = "1", height = "24px", background_color = bgSurface,
+                border = "1px solid " & border, border_radius = "3px",
+                display = "flex", align_items = "center", padding = "0 6px"):
+            span(font_size = "10px", color = textPrimary,
+                  font_family = "monospace"):
+              text "0\xC2\xB0"
 
       # Fill section
       tdiv(padding = "12px", display = "flex", flex_direction = "column",
@@ -534,10 +712,12 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
               text_transform = "uppercase", letter_spacing = "0.5px"):
           text "Fill"
         tdiv(display = "flex", align_items = "center", gap = "8px"):
-          tdiv(width = "24px", height = "24px", border_radius = "4px",
+          tdiv(ref = propFillSwatch, width = "24px", height = "24px",
+                border_radius = "4px",
                 background_color = "transparent",
-                border = "2px solid " & textDim)
-          span(font_size = "11px", color = textMuted):
+                border = "1px solid " & border)
+          span(ref = propFillLabel, font_size = "11px", color = textPrimary,
+                font_family = "monospace"):
             text "No fill"
 
       # Stroke section
@@ -547,12 +727,14 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
               text_transform = "uppercase", letter_spacing = "0.5px"):
           text "Stroke"
         tdiv(display = "flex", align_items = "center", gap = "8px"):
-          tdiv(width = "24px", height = "24px", border_radius = "4px",
-                background_color = accent)
-          span(font_size = "11px", color = textPrimary,
+          tdiv(ref = propStrokeSwatch, width = "24px", height = "24px",
+                border_radius = "4px",
+                background_color = accent,
+                border = "1px solid " & border)
+          span(ref = propStrokeLabel, font_size = "11px", color = textPrimary,
                 font_family = "monospace"):
             text accent
-        for prop in [("Width", "2"), ("Cap", "Round"), ("Join", "Miter")]:
+        for prop in [("Width", "2.4"), ("Cap", "Round"), ("Join", "Round")]:
           let pLabel = prop[0]
           let pVal = prop[1]
           tdiv(display = "flex", align_items = "center", gap = "6px"):
@@ -575,17 +757,58 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
             text "Title"
           tdiv(height = "24px", background_color = bgSurface,
                 border = "1px solid " & border, border_radius = "3px",
-                display = "flex", align_items = "center", padding = "0 6px"):
-            span(font_size = "10px", color = textDim, font_style = "italic"):
-              text "Check icon"
+                display = "flex", align_items = "center", padding = "0 6px",
+                overflow = "hidden"):
+            span(ref = propA11yTitle, font_size = "10px", color = textPrimary,
+                  white_space = "nowrap", overflow = "hidden",
+                  text_overflow = "ellipsis"):
+              text "Vector Symbol"
         tdiv(display = "flex", flex_direction = "column", gap = "4px"):
           span(font_size = "10px", color = textMuted):
             text "Description"
           tdiv(height = "24px", background_color = bgSurface,
                 border = "1px solid " & border, border_radius = "3px",
-                display = "flex", align_items = "center", padding = "0 6px"):
-            span(font_size = "10px", color = textDim, font_style = "italic"):
-              text "Indicates completion"
+                display = "flex", align_items = "center", padding = "0 6px",
+                overflow = "hidden"):
+            span(ref = propA11yDesc, font_size = "10px", color = textSecondary,
+                  white_space = "nowrap", overflow = "hidden",
+                  text_overflow = "ellipsis"):
+              text "Brand emblem"
+
+  block:
+    let captW = propWVal
+    let captH = propHVal
+    let captFillSw = propFillSwatch
+    let captFillLbl = propFillLabel
+    let captStrokeSw = propStrokeSwatch
+    let captStrokeLbl = propStrokeLabel
+    let captTitle = propA11yTitle
+    let captDesc = propA11yDesc
+    createRenderEffect proc() =
+      let symbols = vm.vectorEditor.symbols.val
+      let selected = vm.vectorEditor.selectedSymbol.val
+      var symName = "Vector Symbol"
+      var svgStr = ""
+      if selected >= 0 and selected < symbols.len:
+        symName = symbols[selected].name
+        svgStr = symbols[selected].svgContent
+      let (vbW, vbH) = extractSvgViewBoxSize(svgStr)
+      r.setTextContent(captW, vbW)
+      r.setTextContent(captH, vbH)
+      let fillCol = extractSvgPrimaryColor(svgStr, "fill", "")
+      if fillCol.len > 0:
+        r.setStyle(captFillSw, "background-color", fillCol)
+        r.setTextContent(captFillLbl, fillCol)
+        r.setStyle(captFillLbl, "color", textPrimary)
+      else:
+        r.setStyle(captFillSw, "background-color", "transparent")
+        r.setTextContent(captFillLbl, "No fill")
+        r.setStyle(captFillLbl, "color", textMuted)
+      let strokeCol = extractSvgPrimaryColor(svgStr, "stroke", accent)
+      r.setStyle(captStrokeSw, "background-color", strokeCol)
+      r.setTextContent(captStrokeLbl, strokeCol)
+      r.setTextContent(captTitle, symName)
+      r.setTextContent(captDesc, symName & " brand mark")
 
   r.appendChild(mainArea, propsPanel)
 
@@ -687,34 +910,176 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
     r.addEventListener(carouselNext, "click", proc() = capturedVm.nextVectorUsage())
     r.addEventListener(carouselNext, "keydown", proc() = capturedVm.nextVectorUsage())
 
-    proc renderUsageRow(label: string; usage: VectorSymbolUsage): E =
-      ui(r):
+    proc normalizeVectorUsageSvg(rawSvg: string): string =
+      let trimmed = rawSvg.strip()
+      if trimmed.len == 0:
+        return "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" width=\"100%\" height=\"100%\" style=\"display:block\"><circle cx=\"32\" cy=\"32\" r=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"3\"/></svg>"
+      let lower = trimmed.toLowerAscii()
+      if "<script" in lower or "javascript:" in lower:
+        return ""
+      if lower.startsWith("<svg"):
+        # Ensure the root svg scales cleanly inside any preview box.
+        let gt = trimmed.find('>')
+        if gt > 0:
+          let openTag = trimmed[0 ..< gt]
+          let rest = trimmed[gt .. ^1]
+          if "style=" in openTag.toLowerAscii():
+            return trimmed
+          return openTag & " style=\"width:100%;height:100%;display:block\"" & rest
+        return trimmed
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\" width=\"100%\" height=\"100%\" style=\"display:block\">" &
+        trimmed & "</svg>"
+
+    proc currentLiveVectorSvg(): string =
+      let symbols = capturedVm.vectorEditor.symbols.val
+      let selected = capturedVm.vectorEditor.selectedSymbol.val
+      let doc = capturedVm.vectorEditor.document.val
+      var raw = ""
+      if selected >= 0 and selected < symbols.len and symbols[selected].svgContent.len > 0:
+        raw = symbols[selected].svgContent
+      elif doc.symbols.len > 0 and doc.symbols[0].svgContent.len > 0:
+        raw = doc.symbols[0].svgContent
+      elif symbols.len > 0:
+        raw = symbols[0].svgContent
+      normalizeVectorUsageSvg(raw)
+
+    proc usageContextVariant(usage: VectorSymbolUsage; slotIdx: int): int =
+      let lower = (usage.story.group & " " & usage.story.name).toLowerAscii()
+      if "home" in lower or "nav" in lower or "header" in lower: 0
+      elif "order" in lower or "card" in lower or "menu" in lower or "pastry" in lower: 1
+      elif "confirm" in lower or "pass" in lower or "icon" in lower or "mobile" in lower: 2
+      else: slotIdx mod 3
+
+    proc renderUsageRow(label: string; usage: VectorSymbolUsage;
+                        svgMarkup: string; slotIdx: int): E =
+      let variant = usageContextVariant(usage, slotIdx)
+      var svgHost: E
+      let contextTag =
+        case variant
+        of 0: "Navigation Header"
+        of 1: "Order Card Emblem"
+        else: "App Icon & Pass"
+      result = ui(r):
         tdiv(`data-vector-usage` = "true",
               `data-vector-usage-label` = label,
               `data-vector-usage-story` =
                 usage.story.group & "/" & usage.story.name,
+              `data-vector-usage-context` = contextTag,
               display = "flex", flex_direction = "column",
-              gap = "4px", padding = "10px 12px",
+              gap = "8px", padding = "10px 12px",
               border = "1px solid " & border,
-              border_radius = "6px",
+              border_radius = "8px",
               background_color = bgCard,
               # Read-only — clicks in usage previews must NOT bubble
               # into selection in the main vector editor.
               pointer_events = "none"):
-          span(font_size = "10px", font_weight = "600",
-                color = textSecondary,
-                text_transform = "uppercase",
-                letter_spacing = "0.5px"):
-            text label
-          tdiv(min_height = "80px",
-                background_color = bgSurface,
-                border_radius = "4px",
-                padding = "8px",
-                color = textMuted, font_size = "11px"):
-            text usage.story.group & " / " & usage.story.name
+          tdiv(display = "flex", align_items = "center",
+                justify_content = "space-between", gap = "6px"):
+            span(font_size = "10px", font_weight = "600",
+                  color = textSecondary,
+                  text_transform = "uppercase",
+                  letter_spacing = "0.5px"):
+              text label
+            span(font_size = "9px", font_weight = "500",
+                  color = textMuted,
+                  padding = "1px 6px", border_radius = "999px",
+                  background_color = bgSurface,
+                  border = "1px solid " & borderFaint):
+              text contextTag
+          if variant == 0:
+            # Miniature light storefront navigation header lockup
+            tdiv(display = "flex", flex_direction = "column", gap = "8px",
+                  padding = "10px", border_radius = "6px",
+                  background_color = "#FAF6F0",
+                  border = "1px solid #E8DFD1",
+                  color = "#2B241E"):
+              tdiv(display = "flex", align_items = "center",
+                    justify_content = "space-between", gap = "8px"):
+                tdiv(display = "flex", align_items = "center", gap = "7px"):
+                  tdiv(ref = svgHost, `data-vector-usage-live-svg` = "true",
+                        width = "24px", height = "24px", flex_shrink = "0",
+                        display = "flex", align_items = "center",
+                        justify_content = "center")
+                  span(font_size = "11px", font_weight = "700",
+                        color = "#2B241E", letter_spacing = "-0.01em"):
+                    text "Sunroom Bakehouse"
+                tdiv(display = "flex", align_items = "center", gap = "6px"):
+                  span(font_size = "9px", color = "#7A6F64"):
+                    text "Menu"
+                  span(font_size = "9px", color = "#7A6F64"):
+                    text "Hours"
+                  span(font_size = "9px", font_weight = "600",
+                        padding = "2px 6px", border_radius = "999px",
+                        background_color = "#B85A3A", color = "#FAF6F0"):
+                    text "Order"
+              tdiv(height = "1px", background_color = "#E8DFD1")
+              tdiv(display = "flex", align_items = "center",
+                    justify_content = "space-between"):
+                span(font_size = "9px", color = "#7A6F64"):
+                  text "Warm sourdough & morning pastries"
+                span(font_size = "9px", font_weight = "600", color = "#B85A3A"):
+                  text "Open 7:00 AM"
+          elif variant == 1:
+            # Miniature order card with emblem
+            tdiv(display = "flex", align_items = "center", gap = "10px",
+                  padding = "10px", border_radius = "6px",
+                  background_color = "#FFFFFF",
+                  border = "1px solid #E6E0D6",
+                  color = "#2B241E"):
+              tdiv(width = "40px", height = "40px", border_radius = "10px",
+                    background_color = "#FAF6F0",
+                    border = "1px solid #EADFD0",
+                    display = "flex", align_items = "center",
+                    justify_content = "center", flex_shrink = "0",
+                    padding = "6px"):
+                tdiv(ref = svgHost, `data-vector-usage-live-svg` = "true",
+                      width = "26px", height = "26px",
+                      display = "flex", align_items = "center",
+                      justify_content = "center")
+              tdiv(display = "flex", flex_direction = "column", gap = "3px",
+                    flex = "1", min_width = "0"):
+                span(font_size = "11px", font_weight = "600", color = "#2B241E"):
+                  text "Morning Pastry Box"
+                span(font_size = "9px", color = "#7A6F64"):
+                  text "Ready for 8:30 AM pickup"
+              span(font_size = "10px", font_weight = "600",
+                    padding = "3px 7px", border_radius = "6px",
+                    background_color = "#F3EAE0", color = "#2B241E"):
+                text "Add +"
+          else:
+            # Mobile app icon + dark contrast pickup badge
+            tdiv(display = "flex", align_items = "center",
+                  justify_content = "space-between", gap = "10px",
+                  padding = "10px 12px", border_radius = "6px",
+                  background_color = "#1B1917",
+                  border = "1px solid #322E2A",
+                  color = "#FAF6F0"):
+              tdiv(display = "flex", align_items = "center", gap = "10px"):
+                tdiv(width = "44px", height = "44px", border_radius = "12px",
+                      background_color = "#FAF6F0",
+                      box_shadow = "0 4px 12px rgba(0,0,0,0.28)",
+                      display = "flex", align_items = "center",
+                      justify_content = "center", flex_shrink = "0",
+                      padding = "7px"):
+                  tdiv(ref = svgHost, `data-vector-usage-live-svg` = "true",
+                        width = "30px", height = "30px",
+                        display = "flex", align_items = "center",
+                        justify_content = "center")
+                tdiv(display = "flex", flex_direction = "column", gap = "2px"):
+                  span(font_size = "11px", font_weight = "600", color = "#FAF6F0"):
+                    text "Pickup Pass #SB-204"
+                  span(font_size = "9px", color = "#B7ADA2"):
+                    text "Sunroom Bakehouse · 8:30 AM"
+              span(font_size = "9px", font_weight = "600",
+                    padding = "2px 6px", border_radius = "999px",
+                    background_color = "rgba(184, 90, 58, 0.25)",
+                    color = "#F4A484"):
+                text "Ready"
+      r.setInnerHtml(svgHost, svgMarkup)
 
     createRenderEffect proc() =
       let usages = capturedVm.vectorEditorUsages.val
+      let liveSvg = currentLiveVectorSvg()
       let count = usages.len
       let visible = count > 0 and
         capturedVm.activeView.val == evVectorEditor
@@ -729,9 +1094,9 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       # Rebuild stacked variant: <=3 usages stacked vertically.
       r.clearChildren(stackedPanel)
       if visible and not useCarousel:
-        for usage in usages:
+        for slotIdx, usage in usages:
           let label = usage.story.group & " / " & usage.story.name
-          let row = renderUsageRow(label, usage)
+          let row = renderUsageRow(label, usage, liveSvg, slotIdx)
           r.appendChild(stackedPanel, row)
 
       # Rebuild carousel variant: only the active index is shown.
@@ -746,7 +1111,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         r.clearChildren(carouselContent)
         let usage = usages[idx]
         let label = usage.story.group & " / " & usage.story.name
-        r.appendChild(carouselContent, renderUsageRow(label, usage))
+        r.appendChild(carouselContent, renderUsageRow(label, usage, liveSvg, idx))
         # Boundary state on prev / next buttons.
         let atFirst = idx <= 0
         let atLast = idx >= count - 1

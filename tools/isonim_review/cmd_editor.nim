@@ -6,7 +6,7 @@ const EditorUsage* = """
 isonim editor <operation> [options]
 Operations:
   instances | state | capabilities | stories | elements
-  open-story <story-id> | viewport <slug> | open-panel <name>
+  open-story <story-id> | viewport <slug> | open-panel <name> | close-panel <name>
   select <element-id> [--focus] [--highlight] | highlight <element-id> | focus <target>
   command <view|edit|comment|save|revert|undo|redo>
   create-story <component> --variant <key> --state <key>
@@ -98,7 +98,7 @@ proc cmdEditor*(args: seq[string]): int =
       params["operationId"] = %operand
       methodName = "editor.wait"
       waitRequested = true
-    of "create-story", "build", "capture-preview", "open-story", "viewport", "open-panel", "select", "highlight", "focus", "command":
+    of "create-story", "build", "capture-preview", "open-story", "viewport", "open-panel", "close-panel", "select", "highlight", "focus", "command":
       if commandId.len == 0 or (operand.len == 0 and operation notin ["build", "capture-preview"]):
         raise newException(ValueError, "Mutation requires a target and --command-id.")
       methodName = "editor.command"
@@ -111,7 +111,7 @@ proc cmdEditor*(args: seq[string]): int =
         params["stateKey"] = %stateKey
       of "open-story": params["storyId"] = %operand
       of "viewport": params["viewport"] = %operand
-      of "open-panel", "select", "highlight", "focus": params["target"] = %operand
+      of "open-panel", "close-panel", "select", "highlight", "focus": params["target"] = %operand
       else: discard
       if highlight: params["highlight"] = %true
       if focus: params["focus"] = %true

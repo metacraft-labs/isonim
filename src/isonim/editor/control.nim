@@ -49,7 +49,7 @@ proc controlState*(vm: EditorVM): JsonNode =
     elements.add(%* {"id": row.id, "parentId": row.parentId, "label": row.label,
       "tag": row.tag, "sourceFile": row.sourceFile, "sourceLine": row.sourceLine})
   var capabilities = %*["state", "stories", "elements", "open-story", "viewport",
-    "open-panel", "select", "command", "wait"]
+    "open-panel", "close-panel", "select", "command", "wait"]
   if vm.controlFocusAdapter != nil: capabilities.add %"focus"
   if vm.controlHighlightAdapter != nil: capabilities.add %"highlight"
   # Typed source creation/build require an explicitly durable host boundary.
@@ -131,6 +131,7 @@ proc commandRequest*(node: JsonNode): EditorCommandRequest =
   of "open-story": result.kind = eckOpenStory
   of "viewport": result.kind = eckSetViewport
   of "open-panel": result.kind = eckOpenPanel
+  of "close-panel": result.kind = eckClosePanel
   of "select": result.kind = eckSelectItem
   of "focus": result.kind = eckFocusTarget
   of "highlight": result.kind = eckHighlightItem
@@ -180,6 +181,9 @@ proc evaluateCommand*(vm: EditorVM; request: EditorCommandRequest): EditorComman
     if not found: failure = "Unknown viewport."
   of eckOpenPanel:
     if request.target notin ["assistant", "inspector", "sidebar", "preview"]:
+      failure = "Unknown panel."
+  of eckClosePanel:
+    if request.target notin ["assistant", "inspector", "sidebar"]:
       failure = "Unknown panel."
   of eckFocusTarget:
     if vm.controlFocusAdapter == nil: failure = "This host has no focus renderer."
@@ -305,6 +309,12 @@ proc runEditorCommand*(vm: EditorVM; request: EditorCommandRequest): EditorComma
       vm.panels.val = PanelVisibility(sidebar: panels.sidebar, inspector: true)
       vm.setEditMode(emEdit)
     else: vm.surfaceSig.val = sPreview
+  of eckClosePanel:
+    let panels = vm.panels.val
+    if request.target == "sidebar":
+      vm.panels.val = PanelVisibility(sidebar: false, inspector: panels.inspector)
+    elif request.target in ["assistant", "inspector"]:
+      vm.panels.val = PanelVisibility(sidebar: panels.sidebar, inspector: false)
   of eckFocusTarget:
     if vm.controlFocusAdapter != nil and not vm.controlFocusAdapter(request.target):
       result.status = ecsFailed
@@ -426,7 +436,7 @@ proc admitControlOperation*(vm: EditorVM; request: JsonNode): JsonNode =
       result["error"] = %"capability_or_permission"
       result["diagnostic"] = %evaluated.diagnostic
     elif vm.agentControlApproval.val and typed.kind in
-        {eckOpenStory, eckSetViewport, eckOpenPanel, eckFocusTarget, eckSelectItem, eckHighlightItem}:
+        {eckOpenStory, eckSetViewport, eckOpenPanel, eckClosePanel, eckFocusTarget, eckSelectItem, eckHighlightItem}:
       result["status"] = %"pending"
     else:
       return vm.applyControlOperation(result)

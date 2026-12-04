@@ -80,7 +80,7 @@ proc mountSectionAppearance*[R, E](r: R; parent: E; vm: EditorVM) =
     # written, as every numeric row shows one; only a ratio is a percentage.
     if parseNumericDimension(authored.strip()).value.isNone: return authored.strip()
     formatExactNumber(opacityPercent(parseLeadingFloat(authored, 1.0))) & "%"
-  discard r.mountPropertyRowPair(parent,
+  discard r.mountPropertyRow(parent,
     propertyRowNumeric(
     name = "Opacity", value = opacity, unit = opacityUnit,
     units = @[pctUnit],
@@ -88,7 +88,8 @@ proc mountSectionAppearance*[R, E](r: R; parent: E; vm: EditorVM) =
     bindingReactive = vm.inspectorBindingThunk("opacity"),
     onBindRequest = vm.inspectorBindRequestHandler("opacity"),
     onDetachRequest = vm.inspectorDetachRequestHandler("opacity"),
-    wiring = opacityWiring),
+    wiring = opacityWiring))
+  discard r.mountPropertyRow(parent,
     propertyRowNumeric(
     name = "Corner radius", value = radius, unit = radiusUnit,
     units = @[pxUnit], minValue = some(0.0),

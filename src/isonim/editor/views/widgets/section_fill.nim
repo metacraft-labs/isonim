@@ -159,7 +159,11 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
   let sourceChoices = renderCompactChoiceRow[R,E](r,"","Choose fill source scope",
     proc(): seq[CompactChoiceOption] = fillWiringNow().scopeOptions(), visibleLimit = 1)
   r.setAttribute(sourceChoices.root,"data-fill-source-scope","true")
-  r.appendChild(body,sourceChoices.root)
+  let sourceScopeWrap = ui(r):
+    tdiv(display = "inline-flex", align_self = "flex-end",
+         width = "fit-content", max_width = "100%", margin_top = "2px")
+  r.appendChild(sourceScopeWrap, sourceChoices.root)
+  r.appendChild(body, sourceScopeWrap)
   let sourceImpact = ui(r):
     tdiv(`data-fill-source-impact` = "true", role = "note",
       font_size = "10px", line_height = "1.35", color = textMuted)

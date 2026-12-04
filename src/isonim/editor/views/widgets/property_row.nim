@@ -2446,6 +2446,10 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       r.setTextContent(messageNode, text)
       r.setAttribute(messageNode, "data-property-row-message-visible",
         if text.len > 0: "true" else: "false")
+      r.setStyle(messageNode, "color",
+        if refusal.len > 0: prMessageColor else: "#7A7F94")
+      r.setStyle(messageNode, "opacity",
+        if refusal.len > 0: "1" else: "0.78")
       r.setStyle(messageNode, "display", if text.len > 0: "block" else: "none")
 
   if cfg.readOnlyReason != nil:
