@@ -222,6 +222,10 @@ test-c: build-tailwind
     nim c -r tests/test_signals.nim
     nim c -r tests/test_effects.nim
     nim c -r tests/test_glitch_free.nim
+    # The opt-in deferred flush, under every memory manager.
+    nim c -r --out:build/tests/test_deferred_flush tests/test_deferred_flush.nim
+    nim c -r --mm:arc --out:build/tests/test_deferred_flush_arc tests/test_deferred_flush.nim
+    nim c -r --mm:refc --out:build/tests/test_deferred_flush_refc tests/test_deferred_flush.nim
     nim c -r tests/test_error_routing.nim
     # A Defect must stay unrouted under every memory manager, not only ORC.
     nim c -r --mm:arc --out:build/tests/test_error_routing_arc tests/test_error_routing.nim
@@ -538,6 +542,8 @@ test-js: build-tailwind
     nim js -r --out:build/test_frame_renderer.js tests/test_frame_renderer.nim
     nim js -r tests/test_effects.nim
     nim js -r tests/test_glitch_free.nim
+    nim js -d:nodejs --out:build/test_deferred_flush.js tests/test_deferred_flush.nim
+    python3 tools/run_nim_js_test.py build/test_deferred_flush.js
     nim js -r tests/test_error_routing.nim
     nim js -r tests/test_owned_roots.nim
     nim js -d:nodejs --out:build/test_viewmodel_dispose.js tests/test_viewmodel_dispose.nim

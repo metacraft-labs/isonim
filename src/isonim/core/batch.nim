@@ -283,7 +283,9 @@ proc batch*(fn: proc()) =
   ## current: reading it brings it up to date first. Effects run after the
   ## batch, once each, and never see some derived values updated and
   ## others not. Why synchronous: a read always sees the write before it,
-  ## unlike frameworks that defer the update to a microtask.
+  ## unlike frameworks that defer the update to a microtask. The exception
+  ## is opt-in: while a deferred flush is pending (`core/deferred`), a batch
+  ## joins it and its effects run at that flush.
   ##
   ## If a computation of the flush raised an ordinary error that no handler
   ## took, `batch` raises it, the same object, after the whole flush has

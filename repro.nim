@@ -434,6 +434,8 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   # Keyed lists: rows kept by key and updated in place; emptying in one call.
   spec("test_map_keyed"),
   spec("test_keyed_clear"),
+  # The opt-in deferred flush: a pending flush drained by the async layer.
+  spec("test_deferred_flush"),
   # Async answers handed over to hydration: the synchronous take (under its
   # define), the recorder, a loading boundary streamed after the shell.
   spec("test_async_answered_now"),
@@ -624,6 +626,8 @@ const isonimJsTestSpecs: seq[string] = @[
   # Keyed lists (dual-backend), and emptying one in the browser renderer
   # over a DOM shim (JS-only).
   "test_map_keyed", "test_keyed_clear", "test_keyed_clear_web",
+  # The opt-in deferred flush (dual-backend).
+  "test_deferred_flush",
   # Async answers handed over to hydration (dual-backend), and the handoff
   # end to end over a DOM shim (JS-only).
   "test_async_answered_now", "test_answer_recorder", "test_answer_handoff",
@@ -1571,7 +1575,7 @@ package isonim:
       jsBuildActions.add(jsCompileEdge)
       let guardedC2 = stem in ["test_effects", "test_editor_widget_property_row", "test_editor_color_popover", "test_editor_section_fill", "test_editor_source_scope_row"]
       let jsExecuteEdge =
-        if stem in ["test_editor_shell_views", "test_editor_shell_controls", "test_editor_renderer_boundaries", "test_editor_preview_mount", "test_editor_source_markup", "test_editor_workspace_refresh", "test_editor_source_write_receipts", "test_editor_save_pipeline", "test_editor_act_time_refusals", "test_editor_inspector_controls", "test_editor_reset_removal", "test_editor_section_raw_css", "test_editor_section_box_model", "test_editor_section_layout_controls", "test_editor_compound_values", "test_editor_specialized_editors"] or guardedC2 or stem in ["test_editor_chat_view_lifetime", "test_editor_chat_tabs_vm", "test_editor_chat_activity"] or stem == "test_editor_color_picker" or stem in ["test_editor_section_source", "test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"] or stem in ["test_map_keyed", "test_keyed_clear", "test_keyed_clear_web"] or stem in ["test_async_answered_now", "test_answer_recorder", "test_answer_handoff", "test_stream_loading"]:
+        if stem in ["test_editor_shell_views", "test_editor_shell_controls", "test_editor_renderer_boundaries", "test_editor_preview_mount", "test_editor_source_markup", "test_editor_workspace_refresh", "test_editor_source_write_receipts", "test_editor_save_pipeline", "test_editor_act_time_refusals", "test_editor_inspector_controls", "test_editor_reset_removal", "test_editor_section_raw_css", "test_editor_section_box_model", "test_editor_section_layout_controls", "test_editor_compound_values", "test_editor_specialized_editors"] or guardedC2 or stem in ["test_editor_chat_view_lifetime", "test_editor_chat_tabs_vm", "test_editor_chat_activity"] or stem == "test_editor_color_picker" or stem in ["test_editor_section_source", "test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"] or stem in ["test_map_keyed", "test_keyed_clear", "test_keyed_clear_web", "test_deferred_flush"] or stem in ["test_async_answered_now", "test_answer_recorder", "test_answer_handoff", "test_stream_loading"]:
           sh.shell(command = "python3 tools/run_nim_js_test.py " & jsOut, cacheable = false,
             actionId = "isonim.js_execute." & stem, after = @[jsCompileEdge],
             extraInputs = @[jsOut, "tools/run_nim_js_test.py"])
