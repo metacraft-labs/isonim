@@ -1766,6 +1766,42 @@ const topLevelControlFlow = {
   ## Statement kinds that are valid DSL *children* but not valid DSL *roots*.
   ## See `ssrTopLevelExpr` for why they are rejected rather than rendered.
 
+proc quotedBlockName(macroName: string): string {.compileTime.} =
+  ## How a refusal names the block: "`ui:`", "`uiWrite`".
+  if macroName == "ui": "`ui:`" else: "`" & macroName & "`"
+
+proc checkTopLevelNode(node: NimNode; macroName: string) {.compileTime.} =
+  ## The checks every server backend makes on a node at the top level of a
+  ## block before rendering it: control flow there is a compile error (it has
+  ## no element to be a child of), and so is a `doctype` outside a root
+  ## fragment. `macroName` is the macro the block belongs to, for the message.
+  let name = quotedBlockName(macroName)
+  if node.kind in topLevelControlFlow:
+    error(macroName & ": cannot render a `" & (case node.kind
+        of nnkIfStmt, nnkIfExpr: "if"
+        of nnkCaseStmt: "case"
+        of nnkForStmt: "for"
+        of nnkWhileStmt: "while"
+        of nnkWhenStmt: "when"
+        of nnkTryStmt: "try"
+        else: "block") &
+      "` at the top level of the block: there is no element for its branches " &
+      "to be children of, and a " & name & " block must evaluate to markup. Put the " &
+      "control flow inside a `fragment:` (which renders its children with no " &
+      "wrapper) or inside an element (e.g. `tdiv:`), where it renders " &
+      "normally, or move it outside the " & name & " block and keep one " & name & " per " &
+      "branch.", node)
+
+  if isDoctypeNode(node):
+    misplacedDoctype(node)
+
+proc rejectUnrenderableTopLevel(node: NimNode; macroName: string) {.compileTime.} =
+  ## Any other node a server backend cannot render at the top level of a block.
+  let name = quotedBlockName(macroName)
+  error(macroName & ": cannot render " & $node.kind & " at the top level of the " &
+    "block. A " & name & " block must evaluate to markup; only element calls, " &
+    "`text`, `raw` and bare void elements are renderable here.", node)
+
 proc ssrTopLevelExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
   ## Render one node appearing at the top level of a `ui:` block, or reject it
   ## at compile time.
@@ -1781,25 +1817,9 @@ proc ssrTopLevelExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
   ## The rule is therefore: a `ui:` block that cannot be rendered does not
   ## compile. Control flow gets its own message because it is both the common
   ## mistake and the one with a mechanical fix — nest it one level inside an
-  ## element, where `ssrChildrenExpr` already renders it correctly.
-  if node.kind in topLevelControlFlow:
-    error("ui: cannot render a `" & (case node.kind
-        of nnkIfStmt, nnkIfExpr: "if"
-        of nnkCaseStmt: "case"
-        of nnkForStmt: "for"
-        of nnkWhileStmt: "while"
-        of nnkWhenStmt: "when"
-        of nnkTryStmt: "try"
-        else: "block") &
-      "` at the top level of the block: there is no element for its branches " &
-      "to be children of, and a `ui:` block must evaluate to markup. Put the " &
-      "control flow inside a `fragment:` (which renders its children with no " &
-      "wrapper) or inside an element (e.g. `tdiv:`), where it renders " &
-      "normally, or move it outside the `ui:` block and keep one `ui:` per " &
-      "branch.", node)
-
-  if isDoctypeNode(node):
-    misplacedDoctype(node)
+  ## element, where `ssrChildrenExpr` already renders it correctly. The stream
+  ## backend (`collectTopLevel`) makes the same checks.
+  checkTopLevelNode(node, "ui")
 
   # Doc comments survive into the AST and carry no markup; they are the one
   # thing that may legitimately render to nothing.
@@ -1813,9 +1833,7 @@ proc ssrTopLevelExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
 
   result = ssrNodeExpr(node, stmts)
   if result == nil:
-    error("ui: cannot render " & $node.kind & " at the top level of the " &
-      "block. A `ui:` block must evaluate to markup; only element calls, " &
-      "`text`, `raw` and bare void elements are renderable here.", node)
+    rejectUnrenderableTopLevel(node, "ui")
 
 proc ssrRootFragmentExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
   ## A `fragment:` that is the whole block: its children's markup, after
@@ -1943,6 +1961,12 @@ proc escapeAttrCompileTime(s: string): string {.compileTime.} =
 
 proc collectNode(node: NimNode; ops: var seq[StreamOp]) {.compileTime.}
 
+proc collectVoidElement(tagName: string; ops: var seq[StreamOp]) {.compileTime.} =
+  ## A bare void element (`br`, `hr`): `<br />`, with its hydration key.
+  ops.add(StreamOp(kind: sokStatic, text: "<" & tagName))
+  ops.add(StreamOp(kind: sokHydrationKey))
+  ops.add(StreamOp(kind: sokStatic, text: " />"))
+
 proc collectChildren(body: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
   var i = 0
   while i < body.len:
@@ -1955,9 +1979,7 @@ proc collectChildren(body: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
       if isDoctypeNode(child):
         misplacedDoctype(child)
       elif isVoidElement(tagName):
-        ops.add(StreamOp(kind: sokStatic, text: "<" & tagName))
-        ops.add(StreamOp(kind: sokHydrationKey))
-        ops.add(StreamOp(kind: sokStatic, text: " />"))
+        collectVoidElement(tagName, ops)
       else:
         ops.add(StreamOp(kind: sokNimStmt, stmt: child))
     of nnkStmtList:
@@ -2135,6 +2157,27 @@ proc collectNode(node: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
 
       ops.add(StreamOp(kind: sokStatic, text: "</" & htmlTag & ">"))
 
+proc collectTopLevel(node: NimNode; ops: var seq[StreamOp];
+    macroName: string) {.compileTime.} =
+  ## One node at the top level of a stream-mode block, or a compile error.
+  ##
+  ## The same rule as the string backend's (`ssrTopLevelExpr`): a node that
+  ## cannot be written there does not compile. `collectNode` writes only
+  ## calls and returns without an op for anything else, so before this check
+  ## a top-level `if` / `case` / `for` (or a `let`) compiled and wrote
+  ## nothing: a blank page, or a branch missing from the wrapper `div`.
+  checkTopLevelNode(node, macroName)
+  # A doc comment carries no markup, and writes none.
+  if node.kind == nnkCommentStmt:
+    return
+  # Bare void-element idents (`br`, `hr`), as in an element's body.
+  if node.kind == nnkIdent and isVoidElement(resolveTagName(node.strVal)):
+    collectVoidElement(resolveTagName(node.strVal), ops)
+    return
+  if node.kind notin {nnkCall, nnkCommand}:
+    rejectUnrenderableTopLevel(node, macroName)
+  collectNode(node, ops)
+
 # ---------------------------------------------------------------------------
 # Phase 2: Optimize — coalesce adjacent sokStatic ops
 # ---------------------------------------------------------------------------
@@ -2245,10 +2288,12 @@ proc emit(ops: seq[StreamOp]; streamSym: NimNode;
 # Pipeline entry point
 # ---------------------------------------------------------------------------
 
-proc uiStreamImpl*(streamSym: NimNode; body: NimNode): NimNode {.compileTime.} =
+proc uiStreamImpl*(streamSym: NimNode; body: NimNode;
+    macroName = "uiWrite"): NimNode {.compileTime.} =
   ## Streaming SSR codegen pipeline: DSL → collect → coalesce → emit.
   ## Adjacent static string writes are coalesced into a single write call
-  ## at compile time.
+  ## at compile time. `macroName` names the calling macro in the compile
+  ## errors for a node that cannot be written at the top level.
   let registrations = prepareStableIds(body, isElementCall, attrNameStr)
   var ops: seq[StreamOp]
 
@@ -2266,16 +2311,16 @@ proc uiStreamImpl*(streamSym: NimNode; body: NimNode): NimNode {.compileTime.} =
     collectChildren(children, ops)
   elif body.kind == nnkStmtList:
     if body.len == 1:
-      collectNode(body[0], ops)
+      collectTopLevel(body[0], ops, macroName)
     else:
       ops.add(StreamOp(kind: sokStatic, text: "<div"))
       ops.add(StreamOp(kind: sokHydrationKey))
       ops.add(StreamOp(kind: sokStatic, text: ">"))
       for child in body:
-        collectNode(child, ops)
+        collectTopLevel(child, ops, macroName)
       ops.add(StreamOp(kind: sokStatic, text: "</div>"))
   elif body.kind in {nnkCall, nnkCommand}:
-    collectNode(body, ops)
+    collectTopLevel(body, ops, macroName)
   else:
     error("ui expects a DSL body block", body)
 
