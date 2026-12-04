@@ -217,8 +217,10 @@ proc configureAgentAdaptersWithClient*(chat: AgentChatVM;
         let sid = $sessionId
         if sid.len == 0:
           if pendingClose != nil:
-            let done = pendingClose
-            pendingClose = nil
+            # `move`, not a `let` copy: ARC and ORC make a copy of a
+            # captured variable a borrowed cursor, which clearing the
+            # variable can free before the call.
+            let done = move(pendingClose)
             capturedChat.closingSession = false
             done(true)
           # The error path was already invoked from inside
@@ -234,8 +236,8 @@ proc configureAgentAdaptersWithClient*(chat: AgentChatVM;
         capturedChat.controlConversationId.val = sid
         if pendingClose != nil:
           capturedChat.promptInFlight = false
-          let done = pendingClose
-          pendingClose = nil
+          # `move`, as above: clearing would free a `let` copy before its use.
+          let done = move(pendingClose)
           closeBackend(done)
           return
         capturedChat.connectionState.val = $acsStreaming

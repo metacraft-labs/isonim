@@ -714,6 +714,9 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   # ``nim_agents`` sibling defines (and qualifies the newly-ambiguous
   # ``types.AgentFileDiff``). Pure VM test, no service.
   dr("test_design_review_editor_agent_adapter_vm"),
+  # The adapter's close requested while a session is created: the held
+  # close callback runs once, with its captured state. Pure VM test.
+  dr("test_editor_agent_adapter_close_pending"),
   dr("test_design_review_class_quota"),
   dr("test_migrated_task_app_brief_parses"),
   dr("test_migrated_settings_app_brief_parses"),

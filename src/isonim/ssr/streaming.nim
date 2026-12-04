@@ -219,8 +219,10 @@ proc streamLoading*(ctx: StreamContext; body: proc(): string;
     contentBuilt = true
   proc finishBoundary() =
     if ender != nil:
-      let e = ender
-      ender = nil
+      # `move`, not a `let` copy: ARC and ORC make a copy of a captured
+      # variable a borrowed cursor, which clearing the variable can free
+      # before the call.
+      let e = move(ender)
       e()
   proc display(node: string) =
     let isContent = contentBuilt and node == contentHtml

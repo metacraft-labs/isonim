@@ -277,6 +277,19 @@ test-c: build-tailwind
     nim c -r --out:build/tests/test_design_review_editor_agent_adapter_vm tests/test_design_review_editor_agent_adapter_vm.nim
     nim c -r --mm:arc --out:build/tests/test_design_review_editor_agent_adapter_vm_arc tests/test_design_review_editor_agent_adapter_vm.nim
     nim c -r --mm:refc --out:build/tests/test_design_review_editor_agent_adapter_vm_refc tests/test_design_review_editor_agent_adapter_vm.nim
+    # The adapter's close requested while a session is created: the held
+    # close callback runs once, on live memory, under every memory manager.
+    nim c -r --out:build/tests/test_editor_agent_adapter_close_pending tests/test_editor_agent_adapter_close_pending.nim
+    nim c -r --mm:arc --out:build/tests/test_editor_agent_adapter_close_pending_arc tests/test_editor_agent_adapter_close_pending.nim
+    nim c -r --mm:refc --out:build/tests/test_editor_agent_adapter_close_pending_refc tests/test_editor_agent_adapter_close_pending.nim
+    # The same under AddressSanitizer (flags as test-asan-compact-choice): a
+    # callback taken from a captured variable must not be freed before it
+    # runs. ORC checks leaks too. ARC does not: it has no cycle collector, and
+    # the reactive graph's closures capture the computations that hold them
+    # (a cycle by design), so ARC's leak report is expected and is not a
+    # memory error.
+    nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_editor_agent_adapter_close_pending_asan_orc tests/test_editor_agent_adapter_close_pending.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp build/tests/test_editor_agent_adapter_close_pending_asan_orc
+    nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_editor_agent_adapter_close_pending_asan_arc tests/test_editor_agent_adapter_close_pending.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 build/tests/test_editor_agent_adapter_close_pending_asan_arc
     # The preview's layer-tree payload: a malformed one yields no rows.
     nim c -r --out:build/tests/test_editor_layer_tree_payload tests/test_editor_layer_tree_payload.nim
     # Actions on lanes: queue, coalesce and refuse, a failure cancelling
@@ -569,6 +582,8 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_callbacks_editor_example.js
     nim js -d:nodejs --out:build/test_design_review_editor_agent_adapter_vm.js tests/test_design_review_editor_agent_adapter_vm.nim
     python3 tools/run_nim_js_test.py build/test_design_review_editor_agent_adapter_vm.js
+    nim js -d:nodejs --out:build/test_editor_agent_adapter_close_pending.js tests/test_editor_agent_adapter_close_pending.nim
+    python3 tools/run_nim_js_test.py build/test_editor_agent_adapter_close_pending.js
     nim js -d:nodejs --out:build/test_editor_layer_tree_payload.js tests/test_editor_layer_tree_payload.nim
     python3 tools/run_nim_js_test.py build/test_editor_layer_tree_payload.js
     nim js -d:nodejs --out:build/test_actions.js tests/test_actions.nim
