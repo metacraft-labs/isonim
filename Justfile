@@ -2183,6 +2183,16 @@ test-dev-shell:
     bash tests/test_dev_shell_linked_worktree.sh
     bash tests/test_dev_shell_keeps_repro_hooks.sh
 
+# The opt-in deferred flush drains before the next paint, in headless
+# Chromium: the page alone, and with the nondeterminism seam's clock hook.
+deferred-flush-paint-build:
+    mkdir -p build/deferred-flush-paint
+    nim js --path:src --path:../nim-everywhere/src --out:build/deferred-flush-paint/page.js tests/helpers/deferred_flush_paint.nim
+    nim js -d:deferredPaintWithNondet --path:src --path:../nim-everywhere/src --out:build/deferred-flush-paint/page-nondet.js tests/helpers/deferred_flush_paint.nim
+
+test-deferred-flush-paint: _require-dev-chromium node-deps deferred-flush-paint-build
+    "${ISONIM_SCENARIO_NODE:-node}" tests/test_deferred_flush_paint.mjs
+
 # Functional inspector popup geometry, focus and private-source acceptance.
 editor-popup-build:
     mkdir -p build/editor-popup

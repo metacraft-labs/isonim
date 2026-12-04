@@ -4,13 +4,15 @@
 ## current meanwhile; inside a batch or a running flush it is a `batch`;
 ## errors leave with the pending flush closed; a disposed computation does
 ## not run at the drain; a fake clock swapped under a pending flush still
-## drains it; every drain is requested through one place. Without the
-## opt-in every write flushes synchronously, as before.
+## drains it; every drain is requested through one place, as one microtask
+## that runs before any timer. Without the opt-in every write flushes
+## synchronously, as before. (That the drain also runs before the browser's
+## next paint is `tests/test_deferred_flush_paint.mjs`.)
 ##
 ## MOCK POLICY (workspace rule: every mock justified in the header). Time is
 ## nim-everywhere's `FakeAsyncContext` (and, in one case, isonim's own test
-## clock backend), because the drain is a timer of the async layer and the
-## cases must fire it at a chosen point. One case uses the recording service
+## clock backend), because the drain is a microtask of the async layer and
+## the cases must fire it at a chosen point. One case uses the recording service
 ## of `helpers/async_recording_service` to count the calls an async value
 ## makes. The signals, memos, effects, owners and the flush are the real
 ## ones, and one C case runs the drain on the real asyncdispatch loop.
@@ -111,6 +113,35 @@ suite "deferred flush: the opt-in":
       ctx.runPending()
       check probe.runs == 2
       check probe.seen[^1] == 3
+      dispose()
+
+  test "the one drain request is one microtask, and no timer":
+    withFakeClock ctx:
+      let a = createSignal(0)
+      let b = createSignal(0)
+      let (probe, dispose) = watch(@[a, b])
+      let before = deferredDrainRequests()
+      deferFlush proc() = a.val = 1
+      deferFlush proc() = b.val = 2
+      check deferredDrainRequests() - before == 1
+      check ctx.microtasks.len == 1
+      check ctx.scheduled.len == 0
+      ctx.runMicrotasks()         # microtasks only: no timer fires
+      check probe.runs == 2
+      check probe.seen[^1] == 3
+      check not deferredFlushPending()
+      dispose()
+
+  test "the drain runs before a 0 ms timer scheduled before the window":
+    withFakeClock ctx:
+      let a = createSignal(0)
+      let (probe, dispose) = watch(@[a])
+      var runsSeenByTimer = -1
+      discard scheduleAt(0, proc() = runsSeenByTimer = probe.runs)
+      deferFlush proc() = a.val = 1
+      ctx.runPending()
+      check runsSeenByTimer == 2
+      check probe.seen[^1] == 1
       dispose()
 
   test "a plain write and a batch inside the window join it":
@@ -380,6 +411,21 @@ suite "deferred flush: errors, owners and clocks":
         drainPlatformCallbacks()
         inc polls
       check probe.runs == 2
+      check not deferredFlushPending()
+      flush()
+      dispose()
+
+    test "on asyncdispatch with no fake clock the drain runs before a 0 ms timer":
+      let a = createSignal(0)
+      let (probe, dispose) = watch(@[a])
+      var runsSeenByTimer = -1
+      discard scheduleAt(0, proc() = runsSeenByTimer = probe.runs)
+      deferFlush proc() = a.val = 1
+      var polls = 0
+      while runsSeenByTimer == -1 and polls < 100:
+        drainPlatformCallbacks()
+        inc polls
+      check runsSeenByTimer == 2
       check not deferredFlushPending()
       flush()
       dispose()
