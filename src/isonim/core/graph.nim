@@ -79,6 +79,11 @@ type
       ## Its last run ended in an error that went to a handler (or was
       ## reported as unhandled). The next run that succeeds tells the
       ## handlers above it that it recovered (see `computation.handleError`).
+    runMark*: int8
+      ## 0 unless the code running as `fn` marked its run running
+      ## (`computation.markRunning`): then 1, and 2 once a write reached the
+      ## computation during the run and a re-run is wanted. While it is not
+      ## 0, `computation.updateComputation` neither cleans nor runs it.
 
   ErrorHandler* = proc(err: ref CatchableError)
     ## Receives an error raised by a computation (or one of its cleanups)

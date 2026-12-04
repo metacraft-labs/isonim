@@ -433,6 +433,8 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_rxcore"),
   # Re-entrant disposal: a cleanup that disposes the node being cleaned.
   spec("test_reentrant_disposal"),
+  # A running computation is not re-run inside its own run.
+  spec("test_running_computation"),
   # Keyed lists: rows kept by key and updated in place; emptying in one call.
   spec("test_map_keyed"),
   spec("test_keyed_clear"),
@@ -626,6 +628,7 @@ const isonimJsTestSpecs: seq[string] = @[
   # Reactive core (dual-backend; also in the native corpus above).
   "test_signals", "test_effects", "test_clock", "test_context", "test_rxcore",
   "test_reentrant_disposal",
+  "test_running_computation",
   # Keyed lists (dual-backend), and emptying one in the browser renderer
   # over a DOM shim (JS-only).
   "test_map_keyed", "test_keyed_clear", "test_keyed_clear_web",
