@@ -19,6 +19,7 @@ import isonim/ssr/markers
 import isonim/ssr/stream
 import isonim/testing/mock_dom
 import isonim/ssr/renderer
+import fixtures/ssr_key_order
 
 suite "ui (SSR string mode)":
   test "static_elements":
@@ -929,22 +930,10 @@ suite "ui: fragment and doctype":
       "<li data-hk=\"7\">5</li></ul>"
 
   test "the markup the hydration test adopts":
-    ## `test_hydration_dsl_markup.nim` hydrates exactly this string with the
-    ## same block compiled for the client.
-    let items = @["b", "c"]
-    let html = renderToString(proc(): string =
-      ui:
-        ul:
-          li: text "a"
-          fragment:
-            for it in items:
-              let shown = it
-              li: text shown
-            fragment:
-              li: text "d"
-          li: text "e")
-    check html == "<ul data-hk=\"1\"><li data-hk=\"2\">a</li><li data-hk=\"3\">b</li>" &
-      "<li data-hk=\"4\">c</li><li data-hk=\"5\">d</li><li data-hk=\"6\">e</li></ul>"
+    ## `test_hydration_dsl_markup.nim` renders the same block under JS,
+    ## checks the same bytes and hydrates them with the block compiled for
+    ## the client (`fixtures/ssr_key_order.nim`).
+    check fragmentInList(@["b", "c"]) == fragmentInListMarkup
 
   test "doctype starts a root fragment, with no key":
     let html = renderToString(proc(): string =
@@ -996,3 +985,24 @@ suite "ui: fragment and doctype":
     ## The same shape, correctly placed, compiles; if it stopped compiling,
     ## the refusals above would pass for the wrong reason.
     check rootFragmentWithDoctypeCompiles
+
+suite "ui: keys in document order after an earlier sibling":
+  ## The blocks and the bytes are `fixtures/ssr_key_order.nim`'s, which
+  ## `test_hydration_dsl_markup.nim` asserts under JS: one expected markup
+  ## for both code generators.
+  test "a loop after a sibling":
+    check loopAfterSibling(@["b", "c"]) == loopAfterSiblingMarkup
+
+  test "an if after a sibling, either branch":
+    check ifAfterSibling(true) == ifTakenMarkup
+    check ifAfterSibling(false) == ifElseMarkup
+
+  test "a case after a sibling, a branch holding a loop":
+    check caseAfterSibling(kokFirst, @["b", "c"]) == caseFirstMarkup
+    check caseAfterSibling(kokSecond, @["b", "c"]) == caseSecondMarkup
+
+  test "a loop after a sibling in a root fragment":
+    check rootFragmentLoop(@["b", "c"]) == rootFragmentLoopMarkup
+
+  test "a loop in a fragment inside an element":
+    check fragmentInList(@["b", "c"]) == fragmentInListMarkup

@@ -1412,195 +1412,150 @@ macro ui*(renderer: untyped; body: untyped): untyped =
 
 
 # ---------------------------------------------------------------------------
-# SSR mode (string concatenation)
+# SSR mode (string building)
+#
+# A block builds its markup by appending to one result string, with
+# sequential statements in document order (`ssrAdd`): an element's opening
+# tag, its children (a loop or a branch is a statement that appends its own
+# children), its closing tag. Keys are taken while the markup is built, so
+# this order IS the key order, and it must be the same on every backend.
+#
+# It is not one `&` expression. The C code generator evaluates such a chain
+# left to right, but the JS code generator evaluates a statement-list
+# expression inside it (a `for` loop's `block:`, an `if` or `case`
+# expression) before the rest of the chain, so under `nim js` a loop's
+# elements took their keys before the enclosing element's and its earlier
+# siblings'. Statements that are not markup (`let`, `var`, calls) are still
+# hoisted to the start of the block, or of the branch or loop body they are
+# written in (`stmts`).
 # ---------------------------------------------------------------------------
 
-proc ssrNodeExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.}
+proc ssrNodeInto(node, stmts, acc, res: NimNode): bool {.compileTime.}
 
-proc ssrVoidElementExpr(tagName: string): NimNode {.compileTime.} =
+proc ssrAdd(acc, res, part: NimNode) {.compileTime.} =
+  ## Appends `part` (a string expression) to the result `res`, as the next
+  ## statement of `acc`. A literal right after a literal append is merged
+  ## into it, so the static parts of the markup cost one append each.
+  if part.kind == nnkStrLit and acc.len > 0:
+    let last = acc[^1]
+    if last.kind == nnkCall and last.len == 2 and last[0].kind == nnkDotExpr and
+        last[0][0] == res and last[1].kind == nnkStrLit:
+      last[1] = newStrLitNode(last[1].strVal & part.strVal)
+      return
+  acc.add(newCall(newDotExpr(res, ident"add"), part))
+
+proc ssrVoidElementInto(tagName: string; acc, res: NimNode) {.compileTime.} =
   ## A bare void element (`br`, `hr`): `<br />`, with its hydration key.
-  newCall(ident"&", newCall(ident"&", newStrLitNode("<" & tagName),
-                            newCall(bindSym"ssrHydrationKey", newLit(false))),
-          newStrLitNode(" />"))
+  ssrAdd(acc, res, newStrLitNode("<" & tagName))
+  ssrAdd(acc, res, newCall(bindSym"ssrHydrationKey", newLit(false)))
+  ssrAdd(acc, res, newStrLitNode(" />"))
 
-proc ssrChildrenExpr(body: NimNode; stmts: NimNode): NimNode {.compileTime.} =
-  ## Generates a string expression for a list of SSR children.
-  ## Returns a NimNode representing the concatenated HTML string.
-  var parts: seq[NimNode] = @[]
-  var i = 0
-  while i < body.len:
-    let child = body[i]
+proc ssrChildrenInto(body, stmts, acc, res: NimNode) {.compileTime.}
+
+proc ssrBranchBody(body, res: NimNode): NimNode {.compileTime.} =
+  ## The statements of a branch or loop body: its own non-markup statements,
+  ## then the appends of its markup.
+  let branchStmts = newStmtList()
+  let branchAcc = newStmtList()
+  ssrChildrenInto(body, branchStmts, branchAcc, res)
+  result = newStmtList()
+  for s in branchStmts:
+    result.add(s)
+  for s in branchAcc:
+    result.add(s)
+  if result.len == 0:
+    result.add(nnkDiscardStmt.newTree(newEmptyNode()))
+
+proc ssrChildrenInto(body, stmts, acc, res: NimNode) {.compileTime.} =
+  ## Appends the markup of a list of SSR children to `res` (statements into
+  ## `acc`); the children's other statements go to `stmts`.
+  for child in body:
     case child.kind
     of nnkCall, nnkCommand:
-      let expr = ssrNodeExpr(child, stmts)
-      if expr != nil:
-        parts.add(expr)
+      discard ssrNodeInto(child, stmts, acc, res)
     of nnkIdent:
       # Bare identifier — check if it's a known HTML void element (e.g. `br`, `hr`, `img`)
       let tagName = resolveTagName(child.strVal)
       if isDoctypeNode(child):
         misplacedDoctype(child)
       elif isVoidElement(tagName):
-        parts.add(ssrVoidElementExpr(tagName))
+        ssrVoidElementInto(tagName, acc, res)
       else:
         # Not a void element — pass through as Nim code
         stmts.add(child)
     of nnkStmtList:
-      let expr = ssrChildrenExpr(child, stmts)
-      if expr != nil:
-        parts.add(expr)
+      ssrChildrenInto(child, stmts, acc, res)
     of nnkIfStmt:
-      # Handle plain `if` statements whose branches contain DSL nodes.
-      # Transform into an if-expression that returns the concatenated HTML
-      # string for each branch, so DSL nodes inside branches are rendered.
-      var ifExpr = newNimNode(nnkIfExpr)
+      # A plain `if` whose branches contain DSL nodes: an `if` statement
+      # whose branches append their markup.
+      let ifStmt = newNimNode(nnkIfStmt)
       for branch in child:
         case branch.kind
         of nnkElifBranch:
-          let cond = branch[0]
-          let branchBody = branch[^1]
-          let branchStmts = newStmtList()
-          let branchHtml = ssrChildrenExpr(branchBody, branchStmts)
-          var branchBlock: NimNode
-          if branchStmts.len > 0:
-            branchBlock = newStmtList()
-            for s in branchStmts:
-              branchBlock.add(s)
-            branchBlock.add(branchHtml)
-          else:
-            branchBlock = branchHtml
-          ifExpr.add(newNimNode(nnkElifExpr).add(cond, branchBlock))
+          ifStmt.add(nnkElifBranch.newTree(branch[0], ssrBranchBody(branch[^1], res)))
         of nnkElse:
-          let branchBody = branch[^1]
-          let branchStmts = newStmtList()
-          let branchHtml = ssrChildrenExpr(branchBody, branchStmts)
-          var branchBlock: NimNode
-          if branchStmts.len > 0:
-            branchBlock = newStmtList()
-            for s in branchStmts:
-              branchBlock.add(s)
-            branchBlock.add(branchHtml)
-          else:
-            branchBlock = branchHtml
-          ifExpr.add(newNimNode(nnkElseExpr).add(branchBlock))
+          ifStmt.add(nnkElse.newTree(ssrBranchBody(branch[^1], res)))
         else:
           discard
-      # If there's no else branch, add one that returns ""
-      var hasElse = false
-      for branch in child:
-        if branch.kind == nnkElse:
-          hasElse = true
-          break
-      if not hasElse:
-        ifExpr.add(newNimNode(nnkElseExpr).add(newStrLitNode("")))
-      parts.add(ifExpr)
+      acc.add(ifStmt)
     of nnkForStmt:
-      # Handle plain `for` loops whose body contains DSL nodes.
-      # Transform into: block: var res = ""; for vars in iter: res.add(childHtml); res
-      let forBody = child[^1]
-      let forIter = child[^2]
-      let resSym = genName("forRes")
-      let innerStmts = newStmtList()
-      let childExpr = ssrChildrenExpr(forBody, innerStmts)
-
-      let loopBody = newStmtList()
-      for s in innerStmts:
-        loopBody.add(s)
-      loopBody.add(newCall(newDotExpr(resSym, ident"add"), childExpr))
-
-      var forLoop = newNimNode(nnkForStmt)
+      # A plain `for` loop whose body contains DSL nodes: the same loop,
+      # appending its body's markup on each iteration.
+      let forLoop = newNimNode(nnkForStmt)
       for j in 0 ..< child.len - 2:
         forLoop.add(child[j])
-      forLoop.add(forIter)
-      forLoop.add(loopBody)
-
-      let blockBody = newStmtList(
-        newVarStmt(resSym, newStrLitNode("")),
-        forLoop,
-        resSym
-      )
-      parts.add(newBlockStmt(blockBody))
+      forLoop.add(child[^2])
+      forLoop.add(ssrBranchBody(child[^1], res))
+      acc.add(forLoop)
     of nnkCaseStmt:
-      # Handle plain `case` statements whose branches contain DSL nodes.
-      # Transform into a case-expression that returns concatenated HTML.
-      var caseExpr = newNimNode(nnkCaseStmt)
-      caseExpr.add(child[0]) # case expression
+      # A plain `case` whose branches contain DSL nodes: a `case` statement
+      # whose branches append their markup.
+      let caseStmt = newNimNode(nnkCaseStmt)
+      caseStmt.add(child[0]) # case expression
       for j in 1 ..< child.len:
         let branch = child[j]
         case branch.kind
         of nnkOfBranch:
-          let branchBody = branch[^1]
-          let branchStmts = newStmtList()
-          let branchHtml = ssrChildrenExpr(branchBody, branchStmts)
-          var branchBlock: NimNode
-          if branchStmts.len > 0:
-            branchBlock = newStmtList()
-            for s in branchStmts:
-              branchBlock.add(s)
-            branchBlock.add(branchHtml)
-          else:
-            branchBlock = branchHtml
-          var newBranch = newNimNode(nnkOfBranch)
+          let newBranch = newNimNode(nnkOfBranch)
           for k in 0 ..< branch.len - 1:
             newBranch.add(branch[k])
-          newBranch.add(branchBlock)
-          caseExpr.add(newBranch)
+          newBranch.add(ssrBranchBody(branch[^1], res))
+          caseStmt.add(newBranch)
         of nnkElse:
-          let branchBody = branch[^1]
-          let branchStmts = newStmtList()
-          let branchHtml = ssrChildrenExpr(branchBody, branchStmts)
-          var branchBlock: NimNode
-          if branchStmts.len > 0:
-            branchBlock = newStmtList()
-            for s in branchStmts:
-              branchBlock.add(s)
-            branchBlock.add(branchHtml)
-          else:
-            branchBlock = branchHtml
-          caseExpr.add(newNimNode(nnkElse).add(branchBlock))
+          caseStmt.add(nnkElse.newTree(ssrBranchBody(branch[^1], res)))
         else:
-          caseExpr.add(branch)
-      parts.add(caseExpr)
+          caseStmt.add(branch)
+      acc.add(caseStmt)
     else:
       # Pass through arbitrary Nim statements
       stmts.add(child)
-    inc i
 
-  if parts.len == 0:
-    return newStrLitNode("")
-  elif parts.len == 1:
-    return parts[0]
-  else:
-    # Concatenate all parts with &
-    result = parts[0]
-    for i in 1 ..< parts.len:
-      result = newCall(ident"&", result, parts[i])
-
-proc ssrNodeExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
-  ## Generates a string expression for a single SSR node.
+proc ssrNodeInto(node, stmts, acc, res: NimNode): bool {.compileTime.} =
+  ## Appends the markup of a single SSR node to `res` (statements into
+  ## `acc`); false, with nothing appended, for a node that is not a call.
 
   if node.kind in {nnkCall, nnkCommand}:
     let name = callHeadName(node)
 
     # A fragment's children, rendered where it stands; no element, no key.
     if isFragmentNode(node):
-      return ssrChildrenExpr(fragmentBody(node), stmts)
+      ssrChildrenInto(fragmentBody(node), stmts, acc, res)
+      return true
     if isDoctypeNode(node):
       misplacedDoctype(node)
 
     # Handle `text` calls
     if name == "text":
-      let arg = node[1]
-      if not isDynamic(arg):
-        return newCall(ident"escapeHtml", arg)
-      else:
-        return newCall(ident"escapeHtml", arg)
+      ssrAdd(acc, res, newCall(ident"escapeHtml", node[1]))
+      return true
 
     # Handle `raw` calls - insert pre-rendered HTML without escaping
     if name == "raw":
-      return scopedInstanceExpr(node, node[1])
+      ssrAdd(acc, res, scopedInstanceExpr(node, node[1]))
+      return true
     if name.len == 0 or not isElementCall(name, node):
-      return scopedInstanceExpr(node, node)
+      ssrAdd(acc, res, scopedInstanceExpr(node, node))
+      return true
 
     # Handle element nodes
     let htmlTag = resolveTagName(name)
@@ -1736,35 +1691,32 @@ proc ssrNodeExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
     if hasHydrationKey:
       keyCall[1] = newLit(true)
 
-    if isVoid:
-      tagParts.add(newStrLitNode(" />"))
-    else:
-      tagParts.add(newStrLitNode(">"))
+    # The opening tag, then the children, then the closing tag: appended in
+    # document order, so the children's keys follow this element's.
+    tagParts.add(newStrLitNode(if isVoid: " />" else: ">"))
+    for part in tagParts:
+      ssrAdd(acc, res, part)
 
+    if not isVoid:
       # Process children. SGR-M1b: this element is their parent.
       if childBody != nil:
         parentIdStack.add ssrSceneId
-        let childExpr = ssrChildrenExpr(childBody, stmts)
+        ssrChildrenInto(childBody, stmts, acc, res)
         discard parentIdStack.pop()
-        if childExpr != nil:
-          tagParts.add(childExpr)
 
-      tagParts.add(newStrLitNode("</" & htmlTag & ">"))
+      ssrAdd(acc, res, newStrLitNode("</" & htmlTag & ">"))
 
-    # Concatenate all tag parts
-    result = tagParts[0]
-    for i in 1 ..< tagParts.len:
-      result = newCall(ident"&", result, tagParts[i])
+    result = true
 
   else:
-    return nil
+    return false
 
 const topLevelControlFlow = {
   nnkIfStmt, nnkIfExpr, nnkCaseStmt, nnkForStmt, nnkWhileStmt,
   nnkWhenStmt, nnkTryStmt, nnkBlockStmt,
 }
   ## Statement kinds that are valid DSL *children* but not valid DSL *roots*.
-  ## See `ssrTopLevelExpr` for why they are rejected rather than rendered.
+  ## See `ssrTopLevelInto` for why they are rejected rather than rendered.
 
 proc quotedBlockName(macroName: string): string {.compileTime.} =
   ## How a refusal names the block: "`ui:`", "`uiWrite`".
@@ -1802,13 +1754,13 @@ proc rejectUnrenderableTopLevel(node: NimNode; macroName: string) {.compileTime.
     "block. A " & name & " block must evaluate to markup; only element calls, " &
     "`text`, `raw` and bare void elements are renderable here.", node)
 
-proc ssrTopLevelExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
+proc ssrTopLevelInto(node, stmts, acc, res: NimNode): bool {.compileTime.} =
   ## Render one node appearing at the top level of a `ui:` block, or reject it
-  ## at compile time.
+  ## at compile time. False for a node that carries no markup (a comment).
   ##
   ## The string backend can only turn *elements* into an HTML expression. Until
   ## this proc existed, anything else at the top level was dropped in silence:
-  ## `ssrNodeExpr` returned nil, `uiSsrImpl` emitted an empty `block:`, and the
+  ## the node walk returned nothing, `uiSsrImpl` emitted an empty `block:`, and the
   ## enclosing proc returned its default "" — no error, no warning, a blank
   ## page. The failure mode reached production: `isonim-platform`'s
   ## `dashboard/src/onboarding_pages.nim` opened `stepCard`'s `ui:` block with
@@ -1817,63 +1769,69 @@ proc ssrTopLevelExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
   ## The rule is therefore: a `ui:` block that cannot be rendered does not
   ## compile. Control flow gets its own message because it is both the common
   ## mistake and the one with a mechanical fix — nest it one level inside an
-  ## element, where `ssrChildrenExpr` already renders it correctly. The stream
+  ## element, where `ssrChildrenInto` already renders it correctly. The stream
   ## backend (`collectTopLevel`) makes the same checks.
   checkTopLevelNode(node, "ui")
 
   # Doc comments survive into the AST and carry no markup; they are the one
   # thing that may legitimately render to nothing.
   if node.kind == nnkCommentStmt:
-    return nil
+    return false
 
   # Bare void-element idents (`br`, `hr`) are legal children; accept them as
   # roots too rather than rejecting a form the nested path already allows.
   if node.kind == nnkIdent and isVoidElement(resolveTagName(node.strVal)):
-    return ssrVoidElementExpr(resolveTagName(node.strVal))
+    ssrVoidElementInto(resolveTagName(node.strVal), acc, res)
+    return true
 
-  result = ssrNodeExpr(node, stmts)
-  if result == nil:
+  if not ssrNodeInto(node, stmts, acc, res):
     rejectUnrenderableTopLevel(node, "ui")
+  result = true
 
-proc ssrRootFragmentExpr(node: NimNode; stmts: NimNode): NimNode {.compileTime.} =
+proc ssrRootFragmentInto(node, stmts, acc, res: NimNode) {.compileTime.} =
   ## A `fragment:` that is the whole block: its children's markup, after
   ## `<!DOCTYPE html>` when it starts with `doctype`.
   let (hasDoctype, children) = rootFragmentParts(node)
-  result = ssrChildrenExpr(children, stmts)
   if hasDoctype:
-    result = newCall(ident"&", newStrLitNode(doctypeMarkup), result)
+    ssrAdd(acc, res, newStrLitNode(doctypeMarkup))
+  ssrChildrenInto(children, stmts, acc, res)
 
 proc uiSsrImpl(body: NimNode): NimNode {.compileTime.} =
   ## Shared SSR implementation used by both `ui` (no renderer) and `uiString`.
+  ##
+  ## The block evaluates to the markup: `block: <statements>; var res = "";
+  ## <appends>; res` (see "SSR mode (string building)" above).
   let registrations = prepareStableIds(body, isElementCall, attrNameStr)
   let stmts = newStmtList()
   stmts.add(registrations)
-  var resultExpr: NimNode = nil
+  let res = genSym(nskVar, "ssrHtml")
+  let acc = newStmtList()
+  var rendered = false
 
   case body.kind
   of nnkStmtList:
     if body.len == 1 and isFragmentNode(body[0]):
-      resultExpr = ssrRootFragmentExpr(body[0], stmts)
+      ssrRootFragmentInto(body[0], stmts, acc, res)
+      rendered = true
     elif body.len == 1:
-      resultExpr = ssrTopLevelExpr(body[0], stmts)
+      rendered = ssrTopLevelInto(body[0], stmts, acc, res)
     else:
       # Multiple top-level nodes: wrap in a div. The client wraps them in a
       # div too (`buildClientTree`), so the wrapper takes the first key.
-      var parts: seq[NimNode] = @[newCall(ident"&", newCall(ident"&",
-        newStrLitNode("<div"), newCall(bindSym"ssrHydrationKey", newLit(false))),
-        newStrLitNode(">"))]
+      ssrAdd(acc, res, newStrLitNode("<div"))
+      ssrAdd(acc, res, newCall(bindSym"ssrHydrationKey", newLit(false)))
+      ssrAdd(acc, res, newStrLitNode(">"))
       for child in body:
-        let expr = ssrTopLevelExpr(child, stmts)
-        if expr != nil:
-          parts.add(expr)
-      parts.add(newStrLitNode("</div>"))
-      resultExpr = parts[0]
-      for i in 1 ..< parts.len:
-        resultExpr = newCall(ident"&", resultExpr, parts[i])
+        discard ssrTopLevelInto(child, stmts, acc, res)
+      ssrAdd(acc, res, newStrLitNode("</div>"))
+      rendered = true
 
   of nnkCall, nnkCommand:
-    resultExpr = if isFragmentNode(body): ssrRootFragmentExpr(body, stmts)
-                 else: ssrTopLevelExpr(body, stmts)
+    if isFragmentNode(body):
+      ssrRootFragmentInto(body, stmts, acc, res)
+      rendered = true
+    else:
+      rendered = ssrTopLevelInto(body, stmts, acc, res)
 
   else:
     error("ui expects a DSL body block", body)
@@ -1881,10 +1839,13 @@ proc uiSsrImpl(body: NimNode): NimNode {.compileTime.} =
   # An empty block would compile to `block: discard`, leave the enclosing
   # proc's `result` at "" and render nothing — the silent blank this whole
   # path exists to prevent. A `ui:` block with no markup in it is an error.
-  if resultExpr == nil:
+  if not rendered:
     error("ui: the block contains no markup, so it cannot produce HTML.", body)
 
-  stmts.add(resultExpr)
+  stmts.add(newVarStmt(res, newStrLitNode("")))
+  for s in acc:
+    stmts.add(s)
+  stmts.add(res)
 
   result = newBlockStmt(stmts)
 
@@ -1896,9 +1857,8 @@ proc uiSsrImpl(body: NimNode): NimNode {.compileTime.} =
 # The IR enables a coalescing pass that merges adjacent static string
 # fragments into a single write call at compile time.
 #
-# The string-mode backend (above) does NOT use this IR because Nim's
-# compiler already optimises string concatenation chains in native code,
-# making a macro-level coalescing pass redundant. The client-mode backend
+# The string-mode backend (above) does NOT use this IR: it appends to one
+# result string, and merges adjacent literal appends as it goes (`ssrAdd`). The client-mode backend
 # (further above) also doesn't use it because createElement/appendChild
 # calls have no meaningful merge semantics.
 #
@@ -2161,7 +2121,7 @@ proc collectTopLevel(node: NimNode; ops: var seq[StreamOp];
     macroName: string) {.compileTime.} =
   ## One node at the top level of a stream-mode block, or a compile error.
   ##
-  ## The same rule as the string backend's (`ssrTopLevelExpr`): a node that
+  ## The same rule as the string backend's (`ssrTopLevelInto`): a node that
   ## cannot be written there does not compile. `collectNode` writes only
   ## calls and returns without an op for anything else, so before this check
   ## a top-level `if` / `case` / `for` (or a `let`) compiled and wrote

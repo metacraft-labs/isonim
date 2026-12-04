@@ -8,7 +8,11 @@
 ##   inline handler on the same element;
 ## - a fragment's children (nested fragments, a loop inside one) are
 ##   adopted in order, without a miss, as the children of the element
-##   around the fragment.
+##   around the fragment;
+## - the string backend, compiled to JS, takes keys in document order when
+##   a loop or a branch follows an earlier sibling: it writes the same bytes
+##   as under C (`fixtures/ssr_key_order.nim`, also asserted by
+##   `test_dsl_ssr.nim`).
 ##
 ## JS backend only (under Node).
 ##
@@ -27,6 +31,7 @@ import isonim/rxcore
 import isonim/dsl/ui
 import isonim/ssr/[renderer, escape]
 import isonim/web/[dom_api, web_renderer, hydration]
+import fixtures/ssr_key_order
 
 proc makeServerContainer(html: string): Element =
   result = document.createElement("div")
@@ -135,15 +140,12 @@ suite "hydrate: inline event-handler attributes":
 
 suite "hydrate: fragments":
   test "a fragment's children are adopted in order as the parent's children":
-    ## The server's markup is the native string backend's output for the
-    ## same block, checked byte for byte by `test_dsl_ssr.nim` ("the markup
-    ## the hydration test adopts"). It is not rendered here: under JS the
-    ## string backend takes a `for` loop's keys before its enclosing
-    ## element's, with or without a fragment, so its markup is not what a
-    ## server writes.
+    ## The server's markup is rendered here, under JS, by the same block as
+    ## `test_dsl_ssr.nim` renders under C ("the markup the hydration test
+    ## adopts"); both check the same bytes.
     let items = @["b", "c"]
-    let html = "<ul data-hk=\"1\"><li data-hk=\"2\">a</li><li data-hk=\"3\">b</li>" &
-      "<li data-hk=\"4\">c</li><li data-hk=\"5\">d</li><li data-hk=\"6\">e</li></ul>"
+    let html = fragmentInList(items)
+    check html == fragmentInListMarkup
     let container = makeServerContainer(html)
     let serverList = container.Node.firstChild
     let serverItems = serverList.children
@@ -166,3 +168,22 @@ suite "hydrate: fragments":
     for li in serverList.children: texts.add $li.textContent
     check texts == @["a", "b", "c", "d", "e"]
     stop()
+
+suite "renderToString under JS: keys in document order":
+  ## The same blocks and bytes as `test_dsl_ssr.nim` under C.
+  test "a loop after a sibling":
+    check loopAfterSibling(@["b", "c"]) == loopAfterSiblingMarkup
+
+  test "an if after a sibling, either branch":
+    check ifAfterSibling(true) == ifTakenMarkup
+    check ifAfterSibling(false) == ifElseMarkup
+
+  test "a case after a sibling, a branch holding a loop":
+    check caseAfterSibling(kokFirst, @["b", "c"]) == caseFirstMarkup
+    check caseAfterSibling(kokSecond, @["b", "c"]) == caseSecondMarkup
+
+  test "a loop after a sibling in a root fragment":
+    check rootFragmentLoop(@["b", "c"]) == rootFragmentLoopMarkup
+
+  test "a loop in a fragment inside an element":
+    check fragmentInList(@["b", "c"]) == fragmentInListMarkup
