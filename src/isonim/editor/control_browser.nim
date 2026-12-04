@@ -3,7 +3,7 @@
 when not defined(js): {.error: "Browser control transport requires JS".}
 import std/[dom, json, tables]
 import isonim/core/[signals, computation, owner, batch]
-import isonim/editor/[control, viewmodels]
+import isonim/editor/[control, viewmodels, preview_identity]
 import isonim/editor/design_review/[browser_agent_client, editor_daemon_url]
 
 type
@@ -339,10 +339,10 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
     let captureShell = root
     let expectedStory = controlStoryId(vm.selectedStory.val).cstring
     let expectedGeneration = vm.livePreviewReloadGeneration.val
+    let frameSelector = cstring(selectedStoryPreviewFrameSelector)
     var capture: cstring
     {.emit: ["""
-      const candidates = [...""", captureShell, """.querySelectorAll(
-        'iframe[data-component-project-frame],iframe[data-component-edit-frame],iframe[data-page-project-frame],iframe[data-foundation-project-frame]')]
+      const candidates = [...""", captureShell, """.querySelectorAll(""", frameSelector, """)]
         .filter(frame=>frame.getClientRects().length);
       let captureResult={ready:false,format:'text/html',diagnostic:'The current preview document is not rendered yet.'};
       for(const frame of candidates) {

@@ -14,6 +14,7 @@ import isonim/viewmodel  # AsyncState (asIdle/asLoading/asReady/asError)
 import isonim/editor/viewmodels
 import isonim/editor/types
 import isonim/editor/preview_zoom
+import isonim/editor/preview_identity
 import isonim/editor/element_semantics
 import isonim/editor/views/choice_row
 import isonim/editor/views/storyboard
@@ -1311,9 +1312,10 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
     # lives at the producer, where the timing information is.
     capturedVm.inspector.setSelectionTree(parsed)
   let walkSource: cstring = cstring(sceneGraphWalkJs)
+  let frameSelector: cstring = cstring(selectedStoryPreviewFrameSelector)
   when isDomViewHost(E):
     {.emit: ["""
-      (function(ingest, host, walkSource, model) {
+      (function(ingest, host, walkSource, frameSelector, model) {
         if (!host || typeof host.closest !== 'function') return;
         // One parent producer per model; UI mounts own their registrations.
         // A replacement mount joins before old cleanup without losing its
@@ -1321,8 +1323,12 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
         const runtime = window.__isonimSceneGraphReaderRuntime ||= {records: new Map()};
         const existing = runtime.records.get(model);
         if (existing && !existing.closed) { existing.register(host); return; }
+        // `polls` counts the reader's timed polls (not the notification
+        // walks). It is read-only state for tests and tooling that need to
+        // know the reader has looked at the current frames, rather than
+        // waiting a guessed interval.
         const record = {owners: new Set(), preferred: host, closed: false,
-          frame: null, doc: null, docObserver: null, roots: new Map()};
+          frame: null, doc: null, docObserver: null, roots: new Map(), polls: 0};
         runtime.records.set(model, record);
         window.__isonimSceneGraphReaderInstalled = true;
         // The walk is a Nim const shared with the injected preview bridge.
@@ -1339,12 +1345,26 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
         }
         var lastSignature = '';
         function previewDoc() {
-          // Several iframes exist at once (the canvas preview, the detail
-          // view, and hidden ones kept mounted). Pick by VISIBILITY first and
-          // element count only as a tie-break: choosing the frame with the
-          // most elements alone kept returning a still-mounted previous
-          // story, so switching stories left the tree showing the old page --
-          // measured, not hypothetical.
+          // The tree describes the SELECTED story, so only the views' frames
+          // that preview the selected story are candidates
+          // (`selectedStoryPreviewFrameSelector`, preview_identity.nim, the
+          // same list the control host's capture reads). It is a list of the
+          // frames that qualify, not every iframe minus the ones known not
+          // to: any other frame on screen pictures some other screen, and
+          // picking among all of them let a storyboard flow card's rendered
+          // page stand in for the selected story because it was larger.
+          //
+          // Several of these frames exist at once (the detail view, the edit
+          // view, and hidden ones kept mounted). Only a VISIBLE one is the
+          // preview the user is looking at: a hidden one is a still-mounted
+          // previous story, and returning it left the tree showing the old
+          // page when stories switched -- measured, not hypothetical. With no
+          // visible candidate there is no selected story's document on
+          // screen, and the reader publishes the empty state.
+          //
+          // Among visible candidates, a frame under the most recently
+          // registered or loaded editor root wins, and element count is only
+          // the tie-break after that.
           var frames = [];
           const preferredRoot = record.preferred && record.preferred.isConnected &&
             record.preferred.closest('[data-isonim-editor="true"]');
@@ -1352,10 +1372,7 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
             if (!owner.isConnected || owner.__isonimViewDisposed) continue;
             const root = owner.closest('[data-isonim-editor="true"]');
             if (!root) continue;
-            for (const frame of root.querySelectorAll('iframe')) {
-              // A storyboard flow card's thumbnail is a scaled, inert picture
-              // of a step's screen, not the preview of the selected story.
-              if (frame.hasAttribute('data-flow-mini-preview')) continue;
+            for (const frame of root.querySelectorAll(frameSelector)) {
               if (!frames.includes(frame)) frames.push(frame);
             }
           }
@@ -1370,10 +1387,9 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
               var rect = f.getBoundingClientRect();
               var visible = rect.width > 1 && rect.height > 1 &&
                 f.offsetParent !== null;
-              // Visibility dominates: a visible frame always outranks a
-              // hidden one however many elements the hidden one carries.
-              var score = (visible ? 1000000 : 0) + n;
-              if (visible && preferredRoot && preferredRoot.contains(f)) score += 10000000;
+              if (!visible) continue;
+              var score = n;
+              if (preferredRoot && preferredRoot.contains(f)) score += 10000000;
               if (score > bestScore) { bestScore = score; best = d; }
             } catch (e) {}
           }
@@ -1394,6 +1410,7 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
         var emptyPolls = 0;
         function tick(notificationOnly) {
           if (record.closed) return;
+          if (notificationOnly !== true) record.polls++;
           updateRoots();
           try {
             var doc = previewDoc();
@@ -1535,7 +1552,7 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
           schedule();
         };
         record.register(host);
-      })(""", ingest, """, """, host, """, """, walkSource, """, """, capturedVm, """);
+      })(""", ingest, """, """, host, """, """, walkSource, """, """, frameSelector, """, """, capturedVm, """);
     """].}
     onCleanup proc() =
       {.emit: ["if (", host, ".__isonimSceneGraphCleanup) ", host, ".__isonimSceneGraphCleanup();"].}

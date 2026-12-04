@@ -475,6 +475,7 @@ test-c: build-tailwind
     nim c -r --out:build/tests/test_editor_no_document_html_for_non_web tests/test_editor_no_document_html_for_non_web.nim
     nim c -r --out:build/tests/test_editor_page_layout_invariance tests/test_editor_page_layout_invariance.nim
     nim c -r --out:build/tests/test_editor_preview_frame_source_label tests/test_editor_preview_frame_source_label.nim
+    nim c -r --out:build/tests/test_editor_story_preview_frames tests/test_editor_story_preview_frames.nim
     nim c -r --out:build/tests/test_editor_preview_fullscreen tests/test_editor_preview_fullscreen.nim
     nim c -r --out:build/tests/test_editor_preview_renderer_fell_back tests/test_editor_preview_renderer_fell_back.nim
     nim c -r --out:build/tests/test_editor_preview_zoom tests/test_editor_preview_zoom.nim

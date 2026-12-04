@@ -458,6 +458,111 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(page.locator(".editor-chat")).toBeHidden();
   });
 
+  test("e2e_layers_panel_walks_only_the_selected_story_preview", async ({
+    page,
+  }) => {
+    // The Layers panel describes the selected story. At start-up the
+    // storyboard is on screen and its flow cards are iframes holding rendered
+    // pages, but none of them is the selected story's preview frame, so the
+    // panel must stay empty however large a card's document is.
+    const layerRows = page.locator("[data-scene-graph-row]");
+    const flowCards = page.locator("iframe[data-flow-mini-preview]");
+    await expect(page.locator('[data-figma-canvas="true"]')).toBeVisible();
+    await expect.poll(() => flowCards.count()).toBeGreaterThan(0);
+    // Positive control: a flow card has a loaded document with content, so a
+    // walk that took any iframe would have something to list.
+    await expect
+      .poll(() =>
+        flowCards.evaluateAll((frames) =>
+          Math.max(
+            0,
+            ...frames.map((frame) => {
+              const doc = (frame as HTMLIFrameElement).contentDocument;
+              return doc && doc.body
+                ? doc.body.querySelectorAll("*").length
+                : 0;
+            }),
+          ),
+        ),
+      )
+      .toBeGreaterThan(20);
+    // Wait for the reader to poll the loaded cards, not for a guessed time:
+    // two empty polls publish the empty state, so three polls after the
+    // cards loaded is past any publication the reader would make.
+    const readerPolls = () =>
+      page.evaluate(() => {
+        const runtime = (
+          window as unknown as {
+            __isonimSceneGraphReaderRuntime?: {
+              records: Map<unknown, { polls: number; closed: boolean }>;
+            };
+          }
+        ).__isonimSceneGraphReaderRuntime;
+        if (!runtime) return -1;
+        let polls = -1;
+        for (const record of runtime.records.values()) {
+          if (!record.closed) polls = Math.max(polls, record.polls);
+        }
+        return polls;
+      });
+    const pollsAtLoad = await readerPolls();
+    expect(pollsAtLoad, "the Layers reader is installed").toBeGreaterThanOrEqual(0);
+    await expect.poll(readerPolls).toBeGreaterThanOrEqual(pollsAtLoad + 3);
+    await expect(layerRows).toHaveCount(0);
+    await expect(page.locator('[data-scene-graph-empty="true"]')).toBeVisible();
+
+    // Selecting a page story puts its preview frame on screen; Layers then
+    // lists that page's elements.
+    const story = page.getByRole("button", {
+      name: "Select story Pages / Destination Detail",
+    });
+    await story.click();
+    await expect(story).toHaveAttribute("aria-current", "true");
+    await expectPagePreviewShows(page, ["Santorini", "Sarah Chen"]);
+    await expect.poll(() => layerRows.count()).toBeGreaterThan(0);
+    await expect(page.locator('[data-scene-graph-empty="true"]')).toHaveCount(0);
+    // Every listed row is an element of the page preview's document: the
+    // walk stamps the id it lists on the element it walked.
+    const rowIds = await layerRows.evaluateAll((rows) =>
+      rows.map((row) => row.getAttribute("data-scene-graph-row") ?? ""),
+    );
+    const missing = await page.evaluate((ids) => {
+      const frame = document.querySelector(
+        'iframe[data-page-project-frame="true"]',
+      ) as HTMLIFrameElement | null;
+      const doc = frame && frame.contentDocument;
+      if (!doc) return ids;
+      const stamped = new Set(
+        Array.from(doc.querySelectorAll("[data-isonim-element-id]")).map(
+          (el) => el.getAttribute("data-isonim-element-id"),
+        ),
+      );
+      return ids.filter((id) => !stamped.has(id));
+    }, rowIds);
+    expect(missing, "rows not found in the page preview").toEqual([]);
+    // And a row is this page's own content: searching the layers for a
+    // reviewer the page shows finds the element that shows the name.
+    await page
+      .locator('[data-scene-graph="true"]')
+      .getByRole("textbox", { name: "Search layers", exact: true })
+      .fill("Sarah Chen");
+    await expect(layerRows.first()).toBeVisible();
+    const matchId = await layerRows.first().getAttribute("data-scene-graph-row");
+    const matchText = await page.evaluate((id) => {
+      const frame = document.querySelector(
+        'iframe[data-page-project-frame="true"]',
+      ) as HTMLIFrameElement | null;
+      const doc = frame && frame.contentDocument;
+      const el =
+        doc &&
+        Array.from(doc.querySelectorAll("[data-isonim-element-id]")).find(
+          (node) => node.getAttribute("data-isonim-element-id") === id,
+        );
+      return el ? el.textContent ?? "" : null;
+    }, matchId);
+    expect(matchText).toContain("Sarah Chen");
+  });
+
   test("e2e_agent_assisted_edit_flow", async ({ page }) => {
     await expect(page.getByText("Ask for design-system changes")).toBeVisible();
     await expect(page.getByText("Fake adapter streamed response", { exact: false })).toHaveCount(0);

@@ -75,3 +75,28 @@ proc identifiedPreviewDocument*(html: string; story: StoryRef; generation: int):
   let identity = "<meta name=\"isonim-rendered-story\" content=\"" &
     escapeAttr(story.group & " / " & story.name) & "\"><meta name=\"isonim-rendered-generation\" content=\"" & $generation & "\">"
   stampedPreviewDocument(html, identity)
+
+const selectedStoryPreviewFrameAttributes* = [
+  "data-component-project-frame",   # views/component_detail.nim
+  "data-component-edit-frame",      # views/component_edit.nim
+  "data-page-project-frame",        # views/page_preview.nim
+  "data-foundation-project-frame"]  # views/foundations_page.nim
+  ## The attribute each view stamps on the iframe that previews the SELECTED
+  ## story, one per view. These are the only frames whose document is the
+  ## selected story's: every other iframe the editor mounts (a storyboard
+  ## flow card's thumbnail, for one) pictures some other screen. Readers that
+  ## need "the selected story's document" list these frames instead of taking
+  ## every iframe and excluding the ones known not to qualify, so a frame
+  ## added later is left out until a view declares it here.
+
+func iframeAttributeSelector(attributes: openArray[string]): string =
+  for attribute in attributes:
+    if result.len > 0: result.add ','
+    result.add "iframe[" & attribute & "]"
+
+const selectedStoryPreviewFrameSelector* =
+  iframeAttributeSelector(selectedStoryPreviewFrameAttributes)
+  ## CSS selector list matching exactly the frames in
+  ## `selectedStoryPreviewFrameAttributes`. Shared by the Layers producer
+  ## (`installSceneGraphReader` in views/shell.nim) and the control host's
+  ## preview capture (control_browser.nim), so both read the same frames.
