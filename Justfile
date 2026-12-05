@@ -311,6 +311,11 @@ test-c: build-tailwind
     nim c -r --out:build/tests/test_async_settled_future_timing tests/test_async_settled_future_timing.nim
     nim c -r --mm:arc --out:build/tests/test_async_settled_future_timing_arc tests/test_async_settled_future_timing.nim
     nim c -r --mm:refc --out:build/tests/test_async_settled_future_timing_refc tests/test_async_settled_future_timing.nim
+    # A server function's answer held for a page the server renders: a
+    # complete answer is shown in the render that asks (createServerValue).
+    nim c -r --out:build/tests/test_server_value tests/test_server_value.nim
+    nim c -r --mm:arc --out:build/tests/test_server_value_arc tests/test_server_value.nim
+    nim c -r --mm:refc --out:build/tests/test_server_value_refc tests/test_server_value.nim
     # Async values, overlays and `mapKeyed` used from a module that does not
     # import `isonim/core/signals`: their generic signal writes compile there.
     nim c -r --out:build/tests/test_imports_without_signals tests/test_imports_without_signals.nim
@@ -643,6 +648,8 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_async_fold.js
     nim js -d:nodejs --out:build/test_async_settled_future_timing.js tests/test_async_settled_future_timing.nim
     python3 tools/run_nim_js_test.py build/test_async_settled_future_timing.js
+    nim js -d:nodejs --out:build/test_server_value.js tests/test_server_value.nim
+    python3 tools/run_nim_js_test.py build/test_server_value.js
     nim js -d:nodejs --out:build/test_imports_without_signals.js tests/test_imports_without_signals.nim
     python3 tools/run_nim_js_test.py build/test_imports_without_signals.js
     nim js -d:nodejs --out:build/test_callbacks.js tests/test_callbacks.nim
