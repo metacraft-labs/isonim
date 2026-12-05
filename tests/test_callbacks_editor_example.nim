@@ -3,9 +3,9 @@
 ## expressed through `fromCallbacks`, under fake time.
 ##
 ## The adapter installs four callbacks on its client per prompt (`onUpdate`,
-## `onEnd`, `onInterrupted`, `onError`), and each begins with the same
-## liveness test: return if the client is closed or the chat has moved on to
-## a later prompt. Here a turn is the question of an async value, each turn
+## `onEnd`, `onInterrupted`, `onError`). Before the adapter was ported to
+## this shape, each began with the same liveness test: return if the client
+## is closed or the chat has moved on to a later prompt. Here a turn is the question of an async value, each turn
 ## is one flight of `fromCallbacks`, and every callback is passed through
 ## `sink.wrap`. The callback bodies below keep the adapter's writes (the
 ## reply, the connection state, the stop reason, the draft restored on a
@@ -29,8 +29,8 @@
 ## `closed` flag. The test fires the transport's events itself, at chosen
 ## times on the fake clock, because the cases are events arriving after
 ## their turn stopped. The chat state is a small object of real signals in
-## place of the editor's chat ViewModel, which the real port (a later step)
-## changes; the async value, the adapter, the stream protocol and the owner
+## place of the editor's chat ViewModel, so the example does not depend on
+## it; the async value, the adapter, the stream protocol and the owner
 ## are the real ones.
 
 import std/[options, unittest]
@@ -83,9 +83,9 @@ proc addMessage(chat: Chat; text: string) =
 
 proc installTurn(chat: Chat; client: FakeAgentClient; turn: Turn):
     ServiceStream[string] =
-  ## One turn's callbacks. Compare `installAdapterCallbacks`: the same
-  ## writes, without its four `if client.closed or ... promptGeneration ...:
-  ## return` lines. Nothing to undo: the turn's set stays on the client,
+  ## One turn's callbacks. Compare `installAdapterCallbacks`, which has
+  ## this shape since its port: the same writes, with no test of a prompt
+  ## number in any callback. Nothing to undo: the turn's set stays on the client,
   ## silent once the turn stopped, until the next turn replaces it.
   fromCallbacks(proc(sink: Sink[string]): Uninstall =
     client.callbacks = AgentCallbacks(
