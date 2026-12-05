@@ -106,3 +106,25 @@ proc getHydrationKey*(): cstring =
   inc ctx.count
   let key = ctx.id & $ctx.count
   return cstring(key)
+
+# ---- The split effect (compute and apply) ----
+# Declared last, so that the generated names of the symbols above do not
+# change for renderers that do not use it.
+
+import isonim/core/split_effect
+export split_effect.EffectCleanup, graph.ErrorHandler
+
+proc splitEffect*[T](compute: proc(): T; apply: proc(value: T): EffectCleanup;
+                     skipInitial = false) =
+  ## An effect in two parts (`core/split_effect.createSplitEffect`):
+  ## `compute` runs tracked and may wait or raise; `apply` runs untracked
+  ## with its value, only when compute returned. One effect, like `effect`.
+  createSplitEffect(compute, apply, skipInitial)
+
+proc splitEffectWithErrorArm*[T](compute: proc(): T;
+                                 apply: proc(value: T): EffectCleanup;
+                                 onError: ErrorHandler; skipInitial = false) =
+  ## `splitEffect` with an error arm
+  ## (`core/split_effect.createSplitEffectWithErrorArm`): the effect's
+  ## errors go to `onError` before the handlers above it.
+  createSplitEffectWithErrorArm(compute, apply, onError, skipInitial)

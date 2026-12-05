@@ -74,6 +74,11 @@ type
       ## True for memos and `createComputed` (queued and run before
       ## effects), false for effects.
     fn*: proc()                       ## The computation function (type-erased)
+      ## nil once the computation is disposed (`cleanNode` with `dispose`),
+      ## and only then: the core never runs it again, and the loading and
+      ## error boundaries read nil as disposed. A run that must not be
+      ## re-run from inside itself marks itself running instead
+      ## (`computation.markRunning`).
     memoSignal*: SignalStateBase      ## When non-nil, this computation acts as a memo
     errored*: bool
       ## Its last run ended in an error that went to a handler (or was
@@ -199,6 +204,11 @@ proc cleanNode*(node: OwnerBase; dispose: bool = false) =
   ## Re-entrant: a cleanup (this node's, or a child's) may dispose this node
   ## or one of its owners while it is being cleaned. The nested call
   ## finishes what is left, in the same order, and the node still ends once.
+  ##
+  ## Guaranteed: cleanups registered on this node during the walk (by a
+  ## cleanup, or by a child being cleaned) run before it returns, once each,
+  ## after the ones registered before them. Code that must observe the end
+  ## of a clean, such as whether it disposed the node, relies on this.
   if isComputationNode(node):
     let comp = asComputation(node)
     for i in 0 ..< comp.sources.len:

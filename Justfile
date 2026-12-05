@@ -226,6 +226,17 @@ test-c: build-tailwind
     nim c -r --out:build/tests/test_deferred_flush tests/test_deferred_flush.nim
     nim c -r --mm:arc --out:build/tests/test_deferred_flush_arc tests/test_deferred_flush.nim
     nim c -r --mm:refc --out:build/tests/test_deferred_flush_refc tests/test_deferred_flush.nim
+    # The split effect (compute and apply), under every memory manager.
+    nim c -r --out:build/tests/test_split_effects tests/test_split_effects.nim
+    nim c -r --mm:arc --out:build/tests/test_split_effects_arc tests/test_split_effects.nim
+    nim c -r --mm:refc --out:build/tests/test_split_effects_refc tests/test_split_effects.nim
+    # The split effect under AddressSanitizer (flags as test-asan-compact-choice):
+    # a cleanup taken from a captured variable must not be freed before it
+    # runs. ORC checks leaks too. ARC does not: it has no cycle collector, and
+    # the graph's closures capture the computations that hold them (a cycle by
+    # design), so ARC's leak report is expected and is not a memory error.
+    nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_split_effects_asan_orc tests/test_split_effects.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp build/tests/test_split_effects_asan_orc
+    nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_split_effects_asan_arc tests/test_split_effects.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 build/tests/test_split_effects_asan_arc
     nim c -r tests/test_error_routing.nim
     # A Defect must stay unrouted under every memory manager, not only ORC.
     nim c -r --mm:arc --out:build/tests/test_error_routing_arc tests/test_error_routing.nim
@@ -577,6 +588,8 @@ test-js: build-tailwind
     nim js -r tests/test_glitch_free.nim
     nim js -d:nodejs --out:build/test_deferred_flush.js tests/test_deferred_flush.nim
     python3 tools/run_nim_js_test.py build/test_deferred_flush.js
+    nim js -d:nodejs --out:build/test_split_effects.js tests/test_split_effects.nim
+    python3 tools/run_nim_js_test.py build/test_split_effects.js
     nim js -r tests/test_error_routing.nim
     nim js -r tests/test_owned_roots.nim
     nim js -r tests/test_reentrant_disposal.nim

@@ -27,8 +27,23 @@ passes it while budget is left, and this check fails on the import itself.
 The gzip count is computed in-process (level 9, no file name, mtime 0), so it
 depends only on the minified bytes and is reproducible between hosts.
 
+A third check is optional (`--reference DIST`): the build is compared with a
+reference build of the same app, the `dist` directory this script wrote in
+the reference tree (for example the base commit of a change). It holds when
+the change adds no code to the app: the raw and minified outputs have the
+same lengths, the raw output is the same once the compiler-assigned numbers
+in generated names are ignored, and the gzip sizes differ by at most
+`REFERENCE_GZIP_TOLERANCE` bytes. It gates size, not code identity: with the
+numbers ignored, a swap of two generated names of the same length (a call
+that now names another procedure) passes it. Those numbers are why exact equality is
+too strict: a module added to the import graph, even one that emits no code,
+renumbers the generated names of the modules loaded after it, and their
+digits compress slightly differently. Anything larger fails (exit 1).
+
 Usage:
   python3 benchmarks/size_check.py            # build, print, compare
+  python3 benchmarks/size_check.py --reference ../base/benchmarks/keyed/isonim/dist
+                                              # also compare with a reference build
   python3 benchmarks/size_check.py --record   # build, print, and write the
                                               # size section of the baseline
 
@@ -44,6 +59,7 @@ import datetime as _dt
 import gzip
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -70,6 +86,15 @@ UNLINKED_MODULES = (
                                           # readiness marks, async values
     "src/nim_everywhere/time.nim",        # the clock the services schedule on
 )
+
+
+# The reference comparison (`--reference`): how far the gzip size may move
+# when only the compiler's numbering of generated names differs, and the
+# pattern of those numbers (`name_1493172238`, `name_u11`). The tolerance is
+# measured name-numbering noise (+3 B for an added module that emits no code,
+# at isonim cf25484a); do not widen it without asking the maintainers.
+REFERENCE_GZIP_TOLERANCE = 3
+NAME_NUMBER = re.compile(r"_u?[0-9]+")
 
 
 class SizeCheckError(Exception):
@@ -123,6 +148,41 @@ def linked_unwanted_modules() -> list[str]:
     return sorted(set(linked))
 
 
+def compare_reference(reference: Path, sizes: dict[str, int]) -> bool:
+    """Compare the build with the reference build in `reference` (a `dist`
+    directory this script wrote); print the result and return whether the
+    build adds no code (see the module documentation)."""
+    ref_raw_path = reference / RAW_JS.name
+    ref_min_path = reference / MIN_JS.name
+    if not ref_raw_path.exists() or not ref_min_path.exists():
+        raise SizeCheckError(f"{reference} has no {RAW_JS.name} and {MIN_JS.name}")
+    ref_raw = ref_raw_path.read_text()
+    ref_min = ref_min_path.read_bytes()
+    ref_gzip = len(gzip.compress(ref_min, compresslevel=9, mtime=0))
+    raw = RAW_JS.read_text()
+    problems = []
+    if len(raw.encode()) != len(ref_raw.encode()):
+        problems.append(f"raw length {sizes['raw']} differs from the reference's "
+                        f"{len(ref_raw.encode())}")
+    elif NAME_NUMBER.sub("_N", raw) != NAME_NUMBER.sub("_N", ref_raw):
+        problems.append("raw output differs from the reference beyond the "
+                        "numbers in generated names")
+    if sizes["minified"] != len(ref_min):
+        problems.append(f"minified length {sizes['minified']} differs from the "
+                        f"reference's {len(ref_min)}")
+    delta = sizes["gzip"] - ref_gzip
+    if abs(delta) > REFERENCE_GZIP_TOLERANCE:
+        problems.append(f"gzip {sizes['gzip']} differs from the reference's "
+                        f"{ref_gzip} by {delta:+d}, more than "
+                        f"{REFERENCE_GZIP_TOLERANCE} bytes")
+    print(f"size-check reference raw={len(ref_raw.encode())} minified={len(ref_min)} "
+          f"gzip={ref_gzip} delta_gzip={delta:+d} "
+          f"tolerance={REFERENCE_GZIP_TOLERANCE} {'FAIL' if problems else 'ok'}")
+    for problem in problems:
+        print(f"size-check: {problem}", file=sys.stderr)
+    return not problems
+
+
 def git_head() -> str:
     out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO,
                          capture_output=True, text=True, check=True)
@@ -160,6 +220,9 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--record", action="store_true",
                         help="write the measured size into the baseline file")
+    parser.add_argument("--reference", type=Path, metavar="DIST",
+                        help="also compare with a reference build of the app "
+                             "(a dist directory this script wrote)")
     args = parser.parse_args(argv)
 
     try:
@@ -179,6 +242,8 @@ def main(argv: list[str]) -> int:
             return 1
         print(f"size-check unlinked-modules ok ({len(UNLINKED_MODULES)} "
               "module groups not linked)")
+        if args.reference is not None and not compare_reference(args.reference, sizes):
+            return 1
         baseline = read_baseline()
 
         if args.record:
