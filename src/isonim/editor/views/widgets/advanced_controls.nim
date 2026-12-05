@@ -35,14 +35,14 @@ when defined(js):
   import isonim/web/dom_api
 
 const
-  advTextPrimary* = "#ECEDF3"
-  advTextMuted* = "#6B6F80"
+  advTextPrimary* = "var(--isonim-text-primary, #1D1C1A)"
+  advTextMuted* = "var(--isonim-text-muted, #6B675F)"
   advTextDisabled* = "#3A3D4D"
-  advBorder* = "#2A2C3A"
-  advAccent* = "#7C7AED"
+  advBorder* = "var(--isonim-border, #E5E0D7)"
+  advAccent* = "var(--isonim-accent, #0F766E)"
   advDanger* = "#F87171"
-  advTrough* = "#1A1B22"
-  advPressed* = "#262838"
+  advTrough* = "var(--isonim-bg-input, #FFFFFF)"
+  advPressed* = "var(--isonim-bg-surface, #F2EFE9)"
   scrubThreshold* = 3.0
     ## Pointer travel before a press becomes a drag; less is a click.
 

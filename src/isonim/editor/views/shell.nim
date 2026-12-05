@@ -12,6 +12,7 @@ from isonim/core/batch import untrack
 import isonim/dsl/ui
 import isonim/viewmodel  # AsyncState (asIdle/asLoading/asReady/asError)
 import isonim/editor/viewmodels
+import isonim/editor/control
 import isonim/editor/types
 import isonim/editor/preview_zoom
 import isonim/editor/preview_identity
@@ -50,49 +51,26 @@ import isonim/editor/views/spec_comment_chat as spec_comment_chat_view
 const
   editorProductName = "IsoNim Editor"
   editorVersion = "0.1.0"
-  bgBase = "#0D0E14"
-  bgSurface = "#1A1B26"
-  bgSidebar = "#15161F"
-  bgToolbar = "#16171F"
-  bgEdgeStrip = "#0B0C12"
-  # v4: dedicated preview-pane background, ~+4L lighter than bgSidebar so the
-  # three panels (sidebar / preview / inspector) read as distinct surfaces
-  # rather than one continuous dark slab. The previous bgBase value sat darker
-  # than bgSidebar, which made the centre panel disappear into the sidebar.
-  bgPreview* = "#1F2030"
-    ## M-EVP-5: exported so the preview-canvas surface-contrast test can
-    ## compare the canvas background against the surrounding pane without
-    ## hardcoding the hex literal.
-  bgCanvas* = "#262838"
-    ## M-EVP-5: the preview canvas itself sits one luminance step
-    ## lighter than `bgPreview` so the canvas reads as the visible focal
-    ## area inside the preview pane rather than blending into the panel
-    ## surface (or into `bgBase`, the global shell void). Exported so
-    ## the surface-contrast test can refer to it without duplicating the
-    ## hex.
-  border* = "#2A2C3A"
-    ## M-EVP-5: exported so the preview-canvas hairline-border test can
-    ## refer to the canonical border token rather than hardcoding the
-    ## hex; matches the M-EVP-4 export pattern for `accent`.
-  borderStrong = "#363849"
-  borderFaint = "#1F212C"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  textMuted = "#6B6F80"
-  # The left sidebar's type scale. TWO text sizes and one icon size, because
-  # it had eight: 9px quicknav captions, 10px section headers, 10px and 13px
-  # icons, 11px layer rows, 12px story rows, and 12px group rows with 0.1px
-  # of tracking that nothing else used. A list row and a list row two panels
-  # down were different sizes for no reason either could state.
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface* = "var(--isonim-bg-surface, #F2EFE9)"
+  bgSidebar = "var(--isonim-bg-sidebar, #FAF8F4)"
+  bgToolbar = "var(--isonim-bg-toolbar, #FCFBF8)"
+  bgEdgeStrip = "var(--isonim-bg-edge, #EFECE5)"
+  bgPreview* = "var(--isonim-bg-preview, #F2EFE9)"
+  bgCanvas* = "var(--isonim-bg-canvas, #E9E5DC)"
+  border* = "var(--isonim-border, #E5E0D7)"
+  borderStrong = "var(--isonim-border-strong, #D5CFC5)"
+  borderFaint* = "var(--isonim-border-faint, #ECE8E1)"
+  textPrimary* = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary* = "var(--isonim-text-secondary, #4A4742)"
+  textMuted* = "var(--isonim-text-muted, #6B675F)"
   sidebarCaptionFont = "10px"   ## section headers, quicknav captions
   sidebarBodyFont    = "12px"   ## every row, and the search inputs
   sidebarIconFont    = "12px"   ## every glyph that is not text
-  textDim = "#4A4D5C"
-  accent* = "#7C7AED"
-    ## M-EVP-4: exported so tests (and any sibling editor view) can refer
-    ## to the indigo selection-state token without hardcoding the hex.
-  accentSoft* = "#272752"
-  accentHot = "#A5A4F3"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  accent* = "var(--isonim-accent, #0F766E)"
+  accentSoft* = "var(--isonim-accent-soft, #E2F2F0)"
+  accentHot = "var(--isonim-accent-hot, #0B5C56)"
 
 const inspectorSections = [
   isLayout, isSize, isSpacing, isPosition, isFill, isStroke, isTypography,
@@ -574,7 +552,7 @@ proc bindQuickNavIcon[R, E](r: R; node: E; vm: EditorVM; kind: StoryKind) =
   ## ``box-shadow`` so we don't need to mutate child markup) as a
   ## redundant cue for unambiguous active read.
   let captured = kind
-  const accentActiveBg = "rgba(124,122,237,0.35)"
+  const accentActiveBg = "var(--isonim-accent-soft, #E2F2F0)"
     ## ``accent`` (#7C7AED) at 35 % alpha — the saturated tint that
     ## reads as "selected" against ``#0F1018`` / ``bgBase``.
   createRenderEffect proc() =
@@ -593,7 +571,7 @@ proc bindQuickNavIcon[R, E](r: R; node: E; vm: EditorVM; kind: StoryKind) =
       if active and hasStories: "true" else: "false")
     r.setStyle(node, "color",
       if not hasStories: textDim
-      elif active: accent
+      elif active: accentHot
       else: textMuted)
     r.setStyle(node, "background-color",
       if active and hasStories: accentActiveBg
@@ -1833,7 +1811,7 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
       let rowExpanded = rowChildCount == 0 or rowId in expanded or
         (searching and rows[i].expanded)
       let indent = 8 + rowDepth * 12
-      let bg = if rowSelected: "rgba(124,122,237,0.35)"
+      let bg = if rowSelected: accentSoft
                elif rowHovered: "rgba(255,255,255,0.04)"
                else: "transparent"
       let fg = if rowSelected: textPrimary else: textSecondary
@@ -1939,12 +1917,33 @@ proc bindSidebarSectionGroups[R, E](r: R; host: E; vm: EditorVM;
   let captHost = host
   let captSection = section
   var groupsDispose: proc() = nil
+  var lastStructureKey = ""
+  var mountedOnce = false
   onCleanup proc() =
     if groupsDispose != nil:
       groupsDispose()
       groupsDispose = nil
   createRenderEffect proc() =
     let currentGroups = capturedVm.sidebar.groups.val
+    var structureKey = ""
+    for group in currentGroups:
+      if group.name == "Toggle Setting Flow":
+        continue
+      if groupInSection(group, captSection):
+        structureKey.add(group.name)
+        structureKey.add('\x1e')
+        structureKey.add($ord(group.kind))
+        structureKey.add('\x1e')
+        for item in group.items:
+          structureKey.add(item.group)
+          structureKey.add('/')
+          structureKey.add(item.name)
+          structureKey.add('\x1f')
+        structureKey.add('\x1d')
+    if mountedOnce and structureKey == lastStructureKey:
+      return
+    mountedOnce = true
+    lastStructureKey = structureKey
     if groupsDispose != nil:
       groupsDispose()
       groupsDispose = nil
@@ -4537,8 +4536,8 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
          # pinned over the row (PSZ-M3 had it sticky at the trailing edge), so
          # it never covers the viewport strip or any other control. When the
          # row does not fit, the row scrolls, as for every other control.
-         background_color = "#22232e", border_radius = "6px",
-         padding = "2px")
+         background_color = bgSurface, border = "1px solid " & border,
+         border_radius = "6px", padding = "2px")
   proc textControl(label, glyph: string; action: proc() {.closure.}): E =
     result = ui(r):
       button(`type` = "button", tabindex = "0", `aria-label` = label,
@@ -5550,14 +5549,14 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                justify_content = "center", gap = "5px",
                height = "26px", padding = "0 10px",
                border_radius = "6px",
-               background_color = "#1F2130",
-               border = "1px solid #31344A",
-               color = "#ECEDF3",
+               background_color = bgSurface,
+               border = "1px solid " & borderStrong,
+               color = textPrimary,
                font_size = "11px", font_weight = "500",
                font_family = "inherit", line_height = "1",
                white_space = "nowrap", cursor = "pointer"):
           span(width = "6px", height = "6px", border_radius = "999px",
-               background_color = "#34D399", flex_shrink = "0")
+               background_color = "var(--isonim-ok, #1F7738)", flex_shrink = "0")
           text "Publish"
         tdiv(ref = publishPopover,
              `role` = "dialog",
@@ -5565,26 +5564,26 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
              `data-preview-publish-popover` = "true",
              position = "fixed", left = "0", top = "48px",
              width = "268px", padding = "14px",
-             background_color = "#15161F",
-             border = "1px solid #2A2C3A",
+             background_color = bgToolbar,
+             border = "1px solid " & border,
              border_radius = "10px",
-             box_shadow = "0 16px 40px rgba(0, 0, 0, 0.44)",
+             box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
              z_index = "45",
              display = "none", flex_direction = "column", gap = "10px"):
           tdiv(display = "flex", align_items = "center",
                justify_content = "space-between", gap = "8px"):
             tdiv(display = "flex", align_items = "center", gap = "7px"):
               span(width = "7px", height = "7px", border_radius = "999px",
-                   background_color = "#34D399", flex_shrink = "0")
+                   background_color = "var(--isonim-ok, #1F7738)", flex_shrink = "0")
               span(font_size = "11px", font_weight = "600",
-                   color = "#34D399", letter_spacing = "0.02em"):
+                   color = "var(--isonim-ok, #1F7738)", letter_spacing = "0.02em"):
                 text "Live"
-            span(font_size = "10px", color = "#6B6F80"):
+            span(font_size = "10px", color = textMuted):
               text "IsoNim Hosting"
           span(ref = publishTitleEl,
                `data-preview-publish-domain` = "true",
                font_size = "12px", font_weight = "500",
-               color = "#ECEDF3", line_height = "1.45"):
+               color = textPrimary, line_height = "1.45"):
             text "Published — " & defaultDomain
           a(ref = publishLinkEl,
             `data-preview-publish-live-link` = "true",
@@ -5593,8 +5592,8 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
             justify_content = "center", gap = "6px",
             height = "32px", padding = "0 12px",
             border_radius = "6px",
-            background_color = "#7C7AED",
-            color = "#FFFFFF",
+            background_color = accent,
+            color = "var(--isonim-accent-on, #FFFFFF)",
             font_size = "12px", font_weight = "500",
             text_decoration = "none"):
             text "Open live site \xE2\x86\x97"
@@ -5695,6 +5694,157 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
           r.setStyle(pPopRef, "left", $popLeft & "px")
           r.setStyle(pPopRef, "top", $popTop & "px")
       r.setStyle(pPopRef, "display", if open: "flex" else: "none")
+
+  # Settings button + Theme Selector popover (Warm Light Editorial / Studio Dark)
+  block:
+    let capturedVm = vm
+    let settingsOpen = createSignal(false)
+    let settingsPosRev = createSignal(0)
+    var settingsBtn: E
+    var settingsPopover: E
+    var lightBtn: E
+    var darkBtn: E
+    var settingsIconHost: E
+    let settingsWrap = ui(r):
+      tdiv(display = "inline-flex", align_items = "center", flex_shrink = "0",
+           position = "relative"):
+        button(ref = settingsBtn,
+               `type` = "button",
+               `aria-label` = "Editor settings",
+               `aria-expanded` = "false",
+               `aria-haspopup` = "dialog",
+               `data-editor-settings-button` = "true",
+               title = "Editor settings & theme",
+               display = "inline-flex", align_items = "center",
+               justify_content = "center",
+               width = "26px", height = "26px",
+               border_radius = "6px",
+               background_color = bgSurface,
+               border = "1px solid " & borderStrong,
+               color = textSecondary,
+               cursor = "pointer", padding = "0"):
+          span(ref = settingsIconHost, `aria-hidden` = "true",
+               display = "inline-flex", align_items = "center",
+               justify_content = "center", width = "14px", height = "14px")
+        tdiv(ref = settingsPopover,
+             `role` = "dialog",
+             `aria-label` = "Editor settings",
+             `data-editor-settings-popover` = "true",
+             position = "fixed", left = "0", top = "48px",
+             width = "256px", padding = "14px",
+             background_color = bgToolbar,
+             border = "1px solid " & border,
+             border_radius = "10px",
+             box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
+             z_index = "46",
+             display = "none", flex_direction = "column", gap = "10px"):
+          tdiv(display = "flex", align_items = "center",
+               justify_content = "space-between", gap = "8px"):
+            span(font_size = "12px", font_weight = "600", color = textPrimary):
+              text "Editor Settings"
+            span(font_size = "10px", color = textMuted):
+              text "Appearance"
+          tdiv(display = "grid", grid_template_columns = "1fr 1fr", gap = "6px",
+               padding = "3px", border_radius = "8px",
+               background_color = bgSurface, border = "1px solid " & border):
+            button(ref = lightBtn, `type` = "button",
+                   `data-theme-option` = "light",
+                   `aria-pressed` = "true",
+                   display = "inline-flex", align_items = "center",
+                   justify_content = "center", gap = "6px",
+                   height = "30px", padding = "0 8px",
+                   border_radius = "6px", border = "0",
+                   font_size = "11px", font_weight = "600",
+                   font_family = "inherit", cursor = "pointer"):
+              text "Warm Light"
+            button(ref = darkBtn, `type` = "button",
+                   `data-theme-option` = "dark",
+                   `aria-pressed` = "false",
+                   display = "inline-flex", align_items = "center",
+                   justify_content = "center", gap = "6px",
+                   height = "30px", padding = "0 8px",
+                   border_radius = "6px", border = "0",
+                   font_size = "11px", font_weight = "600",
+                   font_family = "inherit", cursor = "pointer"):
+              text "Studio Dark"
+          span(font_size = "11px", color = textMuted, line_height = "1.45"):
+            text "Matches isonim.com warm paper palette or switches to studio dark."
+    when defined(js):
+      r.setInnerHtml(settingsIconHost,
+        "<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z\"/></svg>")
+    else:
+      r.setTextContent(settingsIconHost, "S")
+    r.appendChild(toolbar, settingsWrap)
+
+    r.addEventListener(settingsBtn, "click", proc() =
+      settingsOpen.val = not settingsOpen.val
+      settingsPosRev.val = settingsPosRev.val + 1)
+    r.addEventListener(settingsBtn, "isonim-close-settings", proc() =
+      settingsOpen.val = false)
+    r.addEventListener(lightBtn, "click", proc() =
+      capturedVm.setEditorTheme("light"))
+    r.addEventListener(darkBtn, "click", proc() =
+      capturedVm.setEditorTheme("dark"))
+
+    when isDomViewHost(E):
+      let sBtn = settingsBtn
+      let sPop = settingsPopover
+      {.emit: ["""
+        (function (bar, trigger, popover) {
+          if (!trigger || !popover) return;
+          function close() {
+            trigger.dispatchEvent(new Event('isonim-close-settings'));
+          }
+          function onOutside(event) {
+            if (!trigger.contains(event.target) && !popover.contains(event.target)) close();
+          }
+          function onKey(event) {
+            if (event.key === 'Escape' && trigger.getAttribute('aria-expanded') === 'true') {
+              event.preventDefault();
+              close();
+              trigger.focus();
+            }
+          }
+          document.addEventListener('mousedown', onOutside);
+          document.addEventListener('keydown', onKey);
+          bar.__isonimSettingsCleanup = function () {
+            document.removeEventListener('mousedown', onOutside);
+            document.removeEventListener('keydown', onKey);
+          };
+        })(""", toolbar, ", ", sBtn, ", ", sPop, ");"].}
+      onCleanup proc() =
+        {.emit: ["if (", toolbar, ".__isonimSettingsCleanup) ", toolbar, ".__isonimSettingsCleanup();"].}
+
+    let sBtnRef = settingsBtn
+    let sPopRef = settingsPopover
+    let sLightRef = lightBtn
+    let sDarkRef = darkBtn
+    createRenderEffect proc() =
+      let open = settingsOpen.val
+      let theme = capturedVm.editorTheme.val
+      discard settingsPosRev.val
+      let isLight = theme != "dark"
+      r.setAttribute(sBtnRef, "aria-expanded", if open: "true" else: "false")
+      r.setAttribute(sLightRef, "aria-pressed", if isLight: "true" else: "false")
+      r.setAttribute(sDarkRef, "aria-pressed", if not isLight: "true" else: "false")
+      r.setStyle(sLightRef, "background-color", if isLight: accent else: "transparent")
+      r.setStyle(sLightRef, "color", if isLight: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
+      r.setStyle(sDarkRef, "background-color", if not isLight: accent else: "transparent")
+      r.setStyle(sDarkRef, "color", if not isLight: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
+      when isDomViewHost(E):
+        if open:
+          var popLeft = 0.0
+          var popTop = 48.0
+          {.emit: ["""
+            if (""", sBtnRef, """.getBoundingClientRect) {
+              var b = """, sBtnRef, """.getBoundingClientRect();
+              """, popLeft, """ = Math.max(12, Math.min(b.right - 256, window.innerWidth - 268));
+              """, popTop, """ = b.bottom + 6;
+            }
+          """].}
+          r.setStyle(sPopRef, "left", $popLeft & "px")
+          r.setStyle(sPopRef, "top", $popTop & "px")
+      r.setStyle(sPopRef, "display", if open: "flex" else: "none")
 
   # Phase Q (2026-05-29): right-sidebar toggle button — the trailing
   # bookend symmetrical to the leading left-sidebar toggle. Promoted
@@ -6246,11 +6396,16 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
   ## (`renderPreviewChromeBar`). The shell row sits edge-to-edge at the
   ## top of the viewport.
   let shellRoot = ui(r):
-    tdiv(`data-isonim-editor` = "true", display = "flex", flex_direction = "column",
+    tdiv(`data-isonim-editor` = "true", `data-theme` = vm.editorTheme.val,
+          display = "flex", flex_direction = "column",
           width = "100%", height = "100%",
           font_family = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif",
           font_size = "14px", background_color = bgBase,
           color = textPrimary, overflow = "hidden")
+  block:
+    let capturedVm = vm
+    createRenderEffect proc() =
+      r.setAttribute(shellRoot, "data-theme", capturedVm.editorTheme.val)
   let shell = ui(r):
     tdiv(`data-shell-row` = "true",
           display = "flex", flex = "1", min_height = "0",
@@ -6974,5 +7129,27 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
 
     onCleanup proc() =
       {.emit: ["if (", escKeyNode, ".__isonimEscapeCleanup) ", escKeyNode, ".__isonimEscapeCleanup();"].}
+
+    let handleScreenNav = proc(route, storyId, device: cstring) =
+      discard vm.openScreenLink($route, $storyId, $device)
+    {.emit: ["""
+      (function () {
+        const node = """, escKeyNode, """;
+        const navigate = """, handleScreenNav, """;
+        if (!node || node.__isonimScreenNavBound) return;
+        node.__isonimScreenNavBound = true;
+        function onMessage(event) {
+          const data = event && event.data;
+          if (!data || data.type !== 'isonim-open-screen') return;
+          if (event.origin && event.origin !== 'null' && event.origin !== window.location.origin) return;
+          navigate(String(data.route || ''), String(data.story || ''), String(data.device || ''));
+        }
+        window.addEventListener('message', onMessage);
+        node.__isonimScreenNavCleanup = () => window.removeEventListener('message', onMessage);
+      })();
+    """].}
+
+    onCleanup proc() =
+      {.emit: ["if (", escKeyNode, ".__isonimScreenNavCleanup) ", escKeyNode, ".__isonimScreenNavCleanup();"].}
 
   shellRoot

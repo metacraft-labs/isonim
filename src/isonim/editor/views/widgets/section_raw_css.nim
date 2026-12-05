@@ -396,11 +396,11 @@ proc commitSectionRawCss*(vm: EditorVM; registry: InspectorSectionCss;
 # --------------------------------------------------------------------------- #
 
 const
-  textPrimary = "#ECEDF3"
-  textMuted = "#6B6F80"
-  border = "#2A2C3A"
-  accent = "#7C7AED"
-  bgInput = "#1A1B22"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #0F766E)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
   danger = "#F87171"
 
 when defined(js):

@@ -24,8 +24,8 @@ import isonim/editor/views/scene_graph_walk
 import isonim/editor/style_provenance_decode
 
 const
-  bgBase = "#0B1120"
-  bgPreview = "#0D1525"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgPreview = "var(--isonim-bg-preview, #F2EFE9)"
 
 func htmlEscape(value: string): string =
   value.replace("&", "&amp;")

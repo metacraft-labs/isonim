@@ -44,13 +44,13 @@ const
   # ``choice_group`` import) — keep these in sync with
   # ``views/widgets/choice_group.nim`` constants ``cgGroupBg``,
   # ``cgPillBgOn``, ``cgPillBorderOn``, ``cgTextOn``, ``cgTextDim``.
-  hbTroughBg      = "#22232e"   # cgGroupBg — strip background
+  hbTroughBg      = "var(--isonim-bg-surface, #F2EFE9)"
   hbPillBg        = "transparent"
-  hbPillBgOn      = "#7c7aed"   # cgPillBgOn — active accent fill
+  hbPillBgOn      = "var(--isonim-accent, #0F766E)"
   hbPillBorder    = "transparent"
-  hbPillBorderOn  = "#7c7aed"   # cgPillBorderOn
-  hbTextDim       = "#A0A2B0"   # cgTextDim — inactive label
-  hbTextOn        = "#FFFFFF"   # cgTextOn — active label
+  hbPillBorderOn  = "var(--isonim-accent, #0F766E)"
+  hbTextDim       = "var(--isonim-text-secondary, #4A4742)"
+  hbTextOn        = "var(--isonim-accent-on, #FFFFFF)"
   hbPillRadius    = "4px"
   hbPillPadding   = "2px"
   hbPillMinHeight = "22px"

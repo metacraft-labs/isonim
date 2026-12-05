@@ -49,6 +49,7 @@ type
     description*: string
     kind*: StoryKind
     group*: string ## Parent group name
+    route*: string ## Optional app route path (e.g. "/", "/admin") for screen-link navigation
     usesVectorSymbols*: seq[string]
       ## M-EVP-8: names of vector symbols this story references. The
       ## vector editor's usage-context companion reads this to surface

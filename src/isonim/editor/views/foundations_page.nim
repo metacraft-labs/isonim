@@ -12,15 +12,15 @@ import isonim/editor/streaming_preview
 import isonim/editor/views/canvas_mount
 
 const
-  bgBase = "#0B1120"
-  bgSurface = "#1E293B"
-  bgCard = "#151D2E"
-  border = "#334155"
-  textPrimary = "#F1F5F9"
-  textSecondary = "#94A3B8"
-  textMuted = "#64748B"
-  textDim = "#475569"
-  accent = "#3B82F6"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgCard = "var(--isonim-bg-card, #FCFBF8)"
+  border = "var(--isonim-border, #E5E0D7)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  accent = "var(--isonim-accent, #0F766E)"
   danger = "#F87171"
 
 proc categoryButtonHandler[R, E](r: R; node: E; vm: EditorVM;

@@ -23,11 +23,11 @@ import isonim/editor/css_color_literal
 import isonim/editor/views/widgets/[property_commit, property_row, anchored_popover, variable_chip]
 
 const
-  textMuted = "#6B6F80"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  border = "#2A2C3A"
-  bgInput = "#1A1B22"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  border = "var(--isonim-border, #E5E0D7)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
 
 const colorPropertyNames = [
   "background-color", "color", "border-color", "outline-color",

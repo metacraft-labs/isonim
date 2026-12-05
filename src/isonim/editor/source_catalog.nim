@@ -72,7 +72,7 @@ proc sourceCatalogWorkspace*(catalog, manifest: JsonNode; base: EditorWorkspace)
         if sym.kind == JString and sym.getStr().len > 0:
           usesVec.add sym.getStr()
     let item = StoryItem(group: group, name: row{"name"}.getStr(), kind: kind,
-      usesVectorSymbols: usesVec)
+      route: row{"route"}.getStr(), usesVectorSymbols: usesVec)
     var found = -1
     for index, existing in result.storyGroups:
       if existing.name == group and existing.kind == kind: found = index

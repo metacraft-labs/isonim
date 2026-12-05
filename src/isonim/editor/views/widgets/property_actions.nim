@@ -72,10 +72,10 @@ const
   propertyResetUnavailableReason* =
     "Reset returns the property to its token, class or inherited value. " &
     "This property is not connected to a source writer, so Reset is unavailable."
-  menuBg = "#16171F"
+  menuBg = "var(--isonim-bg-toolbar, #FCFBF8)"
   menuBorder = "#2D2D3A"
-  itemColor = "#F1F5F9"
-  itemDisabledColor = "#6B6F80"
+  itemColor = "var(--isonim-text-primary, #1D1C1A)"
+  itemDisabledColor = "var(--isonim-text-muted, #6B675F)"
   copyNothingReason = "This property has no value to copy."
   pasteEmptyReason = "Copy a property first."
 

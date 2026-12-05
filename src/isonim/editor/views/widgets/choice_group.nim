@@ -249,23 +249,19 @@ const
   # = #16171F) so the strip reads as a distinct surface. The active
   # pill sits inset with breathing room on all sides — the user
   # should clearly see the pill is INSIDE the strip, not edge-to-edge.
-  cgGroupBg     = "#22232e"  # lifted from bgToolbar so the strip is seen
-  cgGroupBorder = "#2d2d3a"
+  cgGroupBg     = "var(--isonim-bg-surface, #F2EFE9)"
+  cgGroupBorder = "var(--isonim-border, #E5E0D7)"
 
   # Pill chrome — matches settings_app ChoiceItem.
-  # Demo render: pills sit inside the trough with NO inter-pill gap
-  # and NO inactive fill — inactive pills are just text on the trough
-  # background. Only the active pill carries the indigo accent fill.
-  # The trough itself provides the cluster's visible shape.
-  cgPillBg        = "transparent"  # inactive pills are JUST text
-  cgPillBgOn      = "#7c7aed"      # active accent (settings_app demo)
-  cgPillBorder    = "transparent"  # no individual pill outlines
-  cgPillBorderOn  = "#7c7aed"      # active border matches fill
+  cgPillBg        = "transparent"
+  cgPillBgOn      = "var(--isonim-accent, #0F766E)"
+  cgPillBorder    = "transparent"
+  cgPillBorderOn  = "var(--isonim-accent, #0F766E)"
   cgPillBorderDis = "transparent"
-  cgTextDim       = "#A0A2B0"  # inactive muted (readable, not greyed)
-  cgTextOn        = "#FFFFFF"  # active text
-  cgTextPrim      = "#F1F5F9"  # primary (chevron trigger label)
-  cgTextDisabled  = "#475569"  # disabled — visibly lower contrast
+  cgTextDim       = "var(--isonim-text-secondary, #4A4742)"
+  cgTextOn        = "var(--isonim-accent-on, #FFFFFF)"
+  cgTextPrim      = "var(--isonim-text-primary, #1D1C1A)"
+  cgTextDisabled  = "var(--isonim-text-dim, #8D887E)"
 
   # Pill geometry — every property below is 1:1 with the filterBar.
   # 2026-05-28: tightened across the board so all four chrome-bar

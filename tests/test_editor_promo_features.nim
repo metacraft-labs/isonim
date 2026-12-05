@@ -178,3 +178,103 @@ suite "Editor promo-polish features":
       collectByAttr(shell, "data-flow-card", "true", cards)
       check cards.len == 3
       dispose()
+
+  test "safeScreenRoute and safeScreenDevice validate safe app routes and devices":
+    check safeScreenRoute("/") == "/"
+    check safeScreenRoute("/admin") == "/admin"
+    check safeScreenRoute("/orders/today") == "/orders/today"
+    check safeScreenRoute("https://evil.example/admin") == ""
+    check safeScreenRoute("javascript:alert(1)") == ""
+    check safeScreenRoute("/admin/../secret") == ""
+    check safeScreenRoute("admin") == ""
+    check safeScreenDevice("mobile") == "phone"
+    check safeScreenDevice("phone") == "phone"
+    check safeScreenDevice("desktop") == "desktop"
+    check safeScreenDevice("tablet") == "tablet"
+    check safeScreenDevice("invalid-size") == ""
+
+  test "chat screen link cards switch story and viewport cleanly on click":
+    createRoot proc(dispose: proc()) =
+      let ws = newEditorWorkspace(
+        "Sunroom Bakehouse",
+        @[
+          StoryGroup(name: "Pages", kind: skPage, expanded: true, items: @[
+            StoryItem(group: "Pages", name: "Home", kind: skPage, route: "/"),
+            StoryItem(group: "Pages", name: "Counter Admin", kind: skPage, route: "/admin"),
+          ]),
+        ],
+        id = "sunroom-bakehouse")
+      let vm = createEditorVM(ws)
+      discard vm.selectStory(StoryRef(group: "Pages", name: "Home", kind: skPage, index: 0))
+      vm.changeViewport(builtinViewportFromSlug("desktop"))
+
+      let r = MockRenderer()
+      let host = r.createElement("div")
+      r.renderActivityTimeline(host, vm.chat,
+        onOpenScreen = proc(route, storyId, device: string) =
+          discard vm.openScreenLink(route, storyId, device))
+
+      var state = vm.chat.activity.val
+      state.entries.add ActivityEntry(
+        id: "msg-admin-link", role: arAssistant, kind: aekMessageChunk, turn: 1,
+        text: "I built a mobile Counter Admin screen for your phone:\n\n" &
+          "```screen\nroute: /admin\nstory: Pages / Counter Admin\ndevice: mobile\ntitle: Counter Admin\nsubtitle: Tap to mark pastries sold out\n```\n\n" &
+          "[Back to Storefront (/)](isonim-screen:///?device=desktop)\n\n" &
+          "[Bad Link](isonim-screen://javascript:alert(1))")
+      vm.chat.activity.val = state
+
+      var linkCards: seq[MockNode]
+      collectByAttr(host, "data-chat-screen-link", "true", linkCards)
+      check linkCards.len == 2
+      check linkCards[0].attributes.getOrDefault("data-chat-screen-route") == "/admin"
+      check linkCards[0].attributes.getOrDefault("data-chat-screen-device") == "phone"
+      check linkCards[1].attributes.getOrDefault("data-chat-screen-route") == "/"
+      check linkCards[1].attributes.getOrDefault("data-chat-screen-device") == "desktop"
+
+      # Click the /admin link card -> switches story to Counter Admin AND viewport to phone!
+      linkCards[0].fireEvent("click")
+      check vm.selectedStory.val.name == "Counter Admin"
+      check vm.viewport.val.slug == "phone"
+
+      # Click the / storefront link card -> switches back to Home AND desktop!
+      linkCards[1].fireEvent("click")
+      check vm.selectedStory.val.name == "Home"
+      check vm.viewport.val.slug == "desktop"
+      dispose()
+
+  test "editor defaults to Warm Light theme and Settings picker switches light/dark cleanly":
+    createRoot proc(dispose: proc()) =
+      let ws = newEditorWorkspace("Sunroom Bakehouse", @[], id = "sunroom-bakehouse")
+      let vm = createEditorVM(ws)
+      check vm.editorTheme.val == "light"
+      let r = MockRenderer()
+      let shell = renderEditorShell[MockRenderer, MockNode](r, vm)
+      check shell.attributes.getOrDefault("data-theme") == "light"
+
+      let settingsBtn = findByAttr(shell, "data-editor-settings-button", "true")
+      let settingsPop = findByAttr(shell, "data-editor-settings-popover", "true")
+      let lightOpt = findByAttr(shell, "data-theme-option", "light")
+      let darkOpt = findByAttr(shell, "data-theme-option", "dark")
+      check settingsBtn != nil
+      check settingsPop != nil
+      check lightOpt != nil
+      check darkOpt != nil
+      check settingsPop.styles.getOrDefault("display") == "none"
+      check lightOpt.attributes.getOrDefault("aria-pressed") == "true"
+      check darkOpt.attributes.getOrDefault("aria-pressed") == "false"
+
+      # Open Settings popover and switch to Studio Dark
+      settingsBtn.fireEvent("click")
+      check settingsPop.styles.getOrDefault("display") == "flex"
+      darkOpt.fireEvent("click")
+      check vm.editorTheme.val == "dark"
+      check shell.attributes.getOrDefault("data-theme") == "dark"
+      check darkOpt.attributes.getOrDefault("aria-pressed") == "true"
+      check lightOpt.attributes.getOrDefault("aria-pressed") == "false"
+
+      # Switch back to Warm Light
+      lightOpt.fireEvent("click")
+      check vm.editorTheme.val == "light"
+      check shell.attributes.getOrDefault("data-theme") == "light"
+      check lightOpt.attributes.getOrDefault("aria-pressed") == "true"
+      dispose()

@@ -16,17 +16,17 @@ when defined(js):
   import isonim/editor/browser_vector_adapter
 
 const
-  bgBase = "#0D0E14"
-  bgSurface = "#1A1B26"
-  bgSidebar = "#11121A"
-  bgCard = "#15161F"
-  border = "#2A2C3A"
-  borderFaint = "#1F212C"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  textMuted = "#6B6F80"
-  textDim = "#4A4D5C"
-  accent = "#7C7AED"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgSidebar = "var(--isonim-bg-sidebar, #FAF8F4)"
+  bgCard = "var(--isonim-bg-card, #FCFBF8)"
+  border = "var(--isonim-border, #E5E0D7)"
+  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  accent = "var(--isonim-accent, #0F766E)"
 
 proc extractSvgAttrValue(tag, attrName: string): string =
   let needle1 = attrName & "=\""
@@ -197,6 +197,28 @@ func vectorToolAt(index: int): VectorTool =
 proc vectorToolHandler(vm: EditorVM; tool: VectorTool): proc() =
   let captured = tool
   result = proc() = vm.setVectorTool(captured)
+
+proc makeVectorLayerSelectHandler(sig: Signal[int]; vm: EditorVM;
+    index: int; syncVmSymbol: bool): proc() =
+  let capturedSig = sig
+  let capturedVm = vm
+  let capturedIdx = index
+  let capturedSync = syncVmSymbol
+  result = proc() =
+    capturedSig.val = capturedIdx
+    if capturedSync:
+      discard capturedVm.selectVectorSymbol(capturedIdx)
+
+proc bindVectorLayerRowState[R, E](r: R; node: E; sig: Signal[int];
+    index: int) =
+  let capturedNode = node
+  let capturedSig = sig
+  let capturedIdx = index
+  createRenderEffect proc() =
+    let on = capturedSig.val == capturedIdx
+    r.setAttribute(capturedNode, "aria-selected", if on: "true" else: "false")
+    r.setStyle(capturedNode, "background-color",
+      if on: accent & "22" else: "transparent")
 
 proc vectorLayerHandler(vm: EditorVM; index: int): proc() =
   let captured = index
@@ -535,6 +557,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
     var layersDispose: proc() = nil
     var cachedSymName = ""
     var cachedSemanticLayers: seq[string] = @[]
+    var lastRenderedLayersKey = ""
+    var layersMounted = false
     let activeLayerSig = createSignal(1)
     onCleanup proc() =
       if layersDispose != nil:
@@ -550,27 +574,37 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         svgStr = symbols[selected].svgContent
       let (vbW, vbH) = extractSvgViewBoxSize(svgStr)
       r.setTextContent(captMetaEl, symName & " · " & vbW & " × " & vbH & " px · SVG Symbol")
-      if layersDispose != nil:
-        layersDispose()
-        layersDispose = nil
-      r.clearChildren(captLayersHost)
       let parsedLayers = extractSvgLayers(svgStr)
       let hasSemantic = "data-name=" in svgStr or "id=" in svgStr
-      if symName != cachedSymName:
+      let symChanged = symName != cachedSymName
+      if symChanged:
         cachedSymName = symName
         cachedSemanticLayers = if hasSemantic: parsedLayers else: @[]
-        activeLayerSig.val = if parsedLayers.len >= 2 and hasSemantic: 1 else: 0
       elif hasSemantic:
         cachedSemanticLayers = parsedLayers
       let layerNames =
         if cachedSemanticLayers.len > 0: cachedSemanticLayers
         else: parsedLayers
+      let syncVmSymbol = selected < 0 or selected >= symbols.len
+      let renderKey = symName & "\x1e" & $syncVmSymbol & "\x1e" & layerNames.join("\x1f")
+      if layersMounted and renderKey == lastRenderedLayersKey:
+        return
+      layersMounted = true
+      lastRenderedLayersKey = renderKey
+      if layersDispose != nil:
+        layersDispose()
+        layersDispose = nil
+      if symChanged:
+        activeLayerSig.val = if parsedLayers.len >= 2 and hasSemantic: 1 else: 0
+      r.clearChildren(captLayersHost)
       untrack proc() =
         createDetachedRoot proc(dispose: proc()) =
           layersDispose = dispose
           for i, lName in layerNames:
             let idx = i
             let isSel = activeLayerSig.val == idx
+            let onSelect = makeVectorLayerSelectHandler(
+              activeLayerSig, vm, idx, syncVmSymbol)
             var layerNode: E
             let row = ui(r):
               tdiv(display = "flex", align_items = "center", gap = "8px",
@@ -578,8 +612,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                     `role` = "button", tabindex = "0",
                     `aria-label` = "Select vector layer " & lName,
                     `aria-selected` = (if isSel: "true" else: "false"),
-                    onclick = proc() = activeLayerSig.val = idx,
-                    onkeydown = proc() = activeLayerSig.val = idx,
+                    onclick = onSelect,
+                    onkeydown = onSelect,
                     padding = "4px 12px", cursor = "pointer",
                     background_color = (if isSel: accent & "22" else: "transparent")):
                 span(font_size = "10px", color = textMuted):
@@ -591,13 +625,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                       color = textDim, cursor = "pointer"):
                   text "\xF0\x9F\x91\x81"
             r.appendChild(captLayersHost, row)
-            block:
-              let captNode = layerNode
-              let captIdx = idx
-              createRenderEffect proc() =
-                let on = activeLayerSig.val == captIdx
-                r.setAttribute(captNode, "aria-selected", if on: "true" else: "false")
-                r.setStyle(captNode, "background-color", if on: accent & "22" else: "transparent")
+            r.bindVectorLayerRowState(layerNode, activeLayerSig, idx)
 
   r.appendChild(mainArea, canvas)
   when isDomViewHost(E):

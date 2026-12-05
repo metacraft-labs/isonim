@@ -27,11 +27,11 @@ type
     visible*: bool
 
 const
-  textPrimary = "#ECEDF3"
-  textMuted = "#6B6F80"
-  textDim = "#4A4D5C"
-  border = "#2A2C3A"
-  accent = "#7C7AED"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #0F766E)"
 
 func effectKindLabel*(kind: EffectEntryKind): string =
   case kind

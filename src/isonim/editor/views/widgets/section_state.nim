@@ -24,8 +24,8 @@ import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/property_row
 
 const
-  textMuted = "#6B6F80"
-  textPrimary = "#ECEDF3"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
 
 func isReactiveStateProperty*(prop: PropertyInfo): bool =
   ## Heuristic: a property is "Signal-backed" when its origin is

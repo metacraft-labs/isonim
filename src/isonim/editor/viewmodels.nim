@@ -484,6 +484,9 @@ type
       ## ``sSpec`` shows the brief markdown viewer and hides the
       ## right-side property panel.
     panels*: Signal[PanelVisibility]
+    editorTheme*: Signal[string]
+      ## Active editor UI theme: `"light"` (Warm Light Editorial, default) or `"dark"` (Studio Dark).
+      ## Persisted to localStorage under `isonim-editor-theme` and mirrored onto `data-theme`.
     leftSidebarWidth*: Signal[int]
       ## 2026-05-28: drag-resizable left sidebar width. Clamps to
       ## [180, 420] via ``clampLeftSidebarWidth``. The shell.nim
@@ -3998,6 +4001,22 @@ proc changeViewport*(editor: EditorVM; viewport: PreviewViewport) =
   ## updates the signal so the iframe / streaming bridge picks the new
   ## extent on its next render.
   editor.viewport.val = viewport
+
+proc normalizeEditorTheme*(raw: string): string =
+  case raw.strip().toLowerAscii()
+  of "dark", "studio-dark": "dark"
+  else: "light"
+
+proc setEditorTheme*(editor: EditorVM; theme: string) =
+  ## Switch between `"light"` (Warm Light Editorial) and `"dark"` (Studio Dark).
+  let next = normalizeEditorTheme(theme)
+  editor.editorTheme.val = next
+  when defined(js):
+    try:
+      nondet.storageSet("isonim-editor-theme", next)
+    except: discard
+    let jsTheme = cstring(next)
+    {.emit: ["if (typeof document !== 'undefined' && document.documentElement) { document.documentElement.setAttribute('data-theme', ", jsTheme, "); }"].}
 
 proc setPreviewZoomFit*(editor: EditorVM) =
   ## PSZ-M1: show the device frame fitted to the preview area. The fixed level
@@ -16834,6 +16853,18 @@ proc commitBrowserVectorSvg*(editor: EditorVM;
       if selected >= 0 and selected < syms.len:
         syms[selected].svgContent = normalized
         editor.vectorEditor.symbols.val = syms
+        when defined(js):
+          let symNameJs = cstring(syms[selected].name)
+          let symSvgJs = cstring(normalized)
+          {.emit: ["""
+            try {
+              fetch('/api/editor/vector-symbol', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: """, symNameJs, """, svgContent: """, symSvgJs, """ })
+              }).catch(function () {});
+            } catch (_) {}
+          """].}
       var doc = editor.vectorEditor.document.val
       if doc.symbols.len > 0:
         doc.symbols[0].svgContent = normalized
@@ -17743,6 +17774,15 @@ proc createEditorVM*(): EditorVM =
   # ``sPreview`` and ``sSpec``.
   let surfaceSig = createSignal(sPreview)
   let panels = createSignal(PanelVisibility(sidebar: true, inspector: true))
+  let editorTheme = createSignal("light")
+  when defined(js):
+    try:
+      let savedTheme = nondet.storageGet("isonim-editor-theme").strip()
+      if savedTheme.len > 0:
+        editorTheme.val = normalizeEditorTheme(savedTheme)
+    except: discard
+    let initTheme = cstring(editorTheme.val)
+    {.emit: ["if (typeof document !== 'undefined' && document.documentElement) { document.documentElement.setAttribute('data-theme', ", initTheme, "); }"].}
   # 2026-05-28: left sidebar starts at the historical 260 px (same
   # value the shell.nim DSL declared as the static ``width`` literal
   # before the resize affordance landed). Drag-resize updates this
@@ -17905,6 +17945,7 @@ proc createEditorVM*(): EditorVM =
     editMode: editMode,
     surfaceSig: surfaceSig,
     panels: panels,
+    editorTheme: editorTheme,
     leftSidebarWidth: leftSidebarWidth,
     rightPanelWidth: rightPanelWidth,
     rightSidebarTab: rightSidebarTab,
