@@ -2,7 +2,8 @@
 ## the node being cleaned, or one of its owners, while that node is being
 ## cleaned. The node still ends once: every child and every cleanup runs
 ## exactly once, in the unwind order (children first, the last one first,
-## then the owner's own cleanups in registration order), an effect that a
+## then the owner's own cleanups in registration order, and a cleanup
+## registered during the clean before it returns), an effect that a
 ## cleanup disposed does not run again, and a later `dispose` does nothing.
 ##
 ## These shapes once recursed until the call-depth limit (a cleanup that is
@@ -14,7 +15,7 @@
 
 import std/algorithm
 import unittest
-import isonim/core/[signals, owner, computation]
+import isonim/core/[signals, owner, computation, graph]
 
 suite "Re-entrant disposal":
   test "an effect whose cleanup disposes its own root ends once":
@@ -210,6 +211,31 @@ suite "Re-entrant disposal":
     a.val = 3      # "first 2" disposes the root: "second 2" still runs first
     check log == @["first 1", "second 1", "first 2", "second 2", "root 1",
                    "root 2"]
+
+  test "a cleanup registered during the clean runs before it returns, once":
+    # A cleanup of the node registers another one on the same node while
+    # the node is cleaned, both for a re-run and at disposal: the added one
+    # runs in that clean, after the cleanup that added it, and only once.
+    let a = createSignal(1)
+    var log: seq[string]
+    var node: OwnerBase
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      createEffect proc() =
+        let v = a.val
+        node = getOwner()
+        log.add "run " & $v
+        onCleanup proc() =
+          log.add "cleanup " & $v
+          runWithOwner node, proc() =
+            onCleanup proc() = log.add "added " & $v
+    a.val = 2
+    check log == @["run 1", "cleanup 1", "added 1", "run 2"]
+    dispose()
+    check log == @["run 1", "cleanup 1", "added 1", "run 2",
+                   "cleanup 2", "added 2"]
+    check node.cleanups.len == 0
 
   test "cleaning a cleaned node does nothing":
     let a = createSignal(1)
