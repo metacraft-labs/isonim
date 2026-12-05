@@ -7,11 +7,21 @@ import subprocess
 
 
 def workspace_root(project):
+    """The nearest Reprobuild workspace root above ``project``, or None.
+
+    Mirrors ``workspaceRoot`` in workspace_roles.nim: the settings file
+    ``repro-workspace.toml``, or a state file ``.repro/workspace-state.toml``
+    beside ``projects/`` and ``repos/``. The retired names still mark a root
+    so Reprobuild's report refuses there with its remedy.
+    """
     for candidate in (project, *project.parents):
-        if ((candidate / '.repro-workspace.toml').is_file() or
-                ((candidate / '.repro/workspace.toml').is_file()
-                 and (candidate / 'projects').is_dir()
-                 and (candidate / 'repos').is_dir())):
+        has_state = ((candidate / '.repro/workspace-state.toml').is_file()
+                     or (candidate / '.repro/workspace.toml').is_file())
+        if ((candidate / 'repro-workspace.toml').is_file()
+                or (candidate / '.repro-workspace.toml').is_file()
+                or (has_state
+                    and (candidate / 'projects').is_dir()
+                    and (candidate / 'repos').is_dir())):
             return candidate
     return None
 

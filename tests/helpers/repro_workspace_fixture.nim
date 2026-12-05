@@ -5,11 +5,20 @@
 ##   <scratch>/
 ##     origins/<repo>.git          bare "remote" per repo
 ##     ws/                         the workspace root
-##       .repro/workspace.toml     active project set: <project> [, <otherProject>]
-##       projects/<project>.toml   declares one remote + repo per name
+##       .repro/workspace-state.toml  active project set: <project> [, <otherProject>]
+##       projects/<project>.toml   declares one remote + member repo per name
 ##       projects/<otherProject>.toml  (optional) an unrelated second project
-##       repos/<repo>.toml
+##       repos/<repo>.toml         fragment, mainline ``main``
 ##       <repo>/                   clone of origins/<repo>.git, one pushed commit
+##       .repro/records/           (``addRecordStore`` only) the lock record store
+##
+## The files are in the shape the ``repro`` this repository pins reads:
+## the state file is
+## ``.repro/workspace-state.toml`` (``reprobuild.workspace.state.v1``; the
+## retired ``.repro/workspace.toml`` is refused), repo fragments are
+## ``reprobuild.workspace.repo.v2`` and name their ``mainline``, and a
+## project lists ``member_repos`` and no branch keys (``trunk`` and
+## ``default_revision`` are retired: a repo's branch is its own mainline).
 ##
 ## ``project`` defaults to ``isonim`` — the project the design review gates
 ## and pins by default — so CLI-level tests need no extra configuration.
@@ -69,21 +78,20 @@ proc configureIdentity(repo: string) =
 proc writeProjectManifest(ws: ReproWorkspace; project: string;
                           repos: openArray[string]) =
   var text = "schema = \"reprobuild.workspace.project.v1\"\n\n" &
-    "[project]\nname = \"" & project & "\"\n" &
-    "default_revision = \"main\"\ntrunk = \"main\"\n"
+    "[project]\nname = \"" & project & "\"\n"
   for name in repos:
     text.add "\n[[remote]]\nname = \"" & name & "-origin\"\nfetch = \"" &
       fileUrlOf(ws.scratch / "origins" / (name & ".git")) & "\"\n"
-  text.add "\nincludes = [\n"
+  text.add "\nmember_repos = [\n"
   for name in repos:
-    text.add "  \"repos/" & name & ".toml\",\n"
+    text.add "  \"" & name & "\",\n"
   text.add "]\n"
   writeFile(ws.root / "projects" / (project & ".toml"), text)
   for name in repos:
     writeFile(ws.root / "repos" / (name & ".toml"),
-      "schema = \"reprobuild.workspace.repo.v1\"\n\n[repo]\n" &
+      "schema = \"reprobuild.workspace.repo.v2\"\n\n[repo]\n" &
       "name = \"" & name & "\"\npath = \"" & name & "\"\n" &
-      "remote = \"" & name & "-origin\"\nrevision = \"main\"\n")
+      "remote = \"" & name & "-origin\"\nmainline = \"main\"\n")
 
 proc writeWorkspaceMetadata(ws: ReproWorkspace) =
   createDir(ws.root / "projects")
@@ -94,8 +102,8 @@ proc writeWorkspaceMetadata(ws: ReproWorkspace) =
   if ws.otherProject.len > 0:
     ws.writeProjectManifest(ws.otherProject, ws.otherRepos)
     active.add ", \"" & ws.otherProject & "\""
-  writeFile(ws.root / ".repro" / "workspace.toml",
-    "schema = \"reprobuild.workspace.local.v1\"\n\n[workspace]\n" &
+  writeFile(ws.root / ".repro" / "workspace-state.toml",
+    "schema = \"reprobuild.workspace.state.v1\"\n\n[workspace]\n" &
     "project = \"" & ws.project & "\"\n" &
     "projects = [" & active & "]\nbranch = \"main\"\n")
 
@@ -163,11 +171,13 @@ proc newReproWorkspace*(suffix: string; repos: openArray[string];
   result.writeWorkspaceMetadata()
 
 proc recordStore*(ws: ReproWorkspace): string =
-  ws.root / ".repro" / "manifests"
+  ## Where reprobuild looks for the record store first (``.repro/records``;
+  ## ``.repro/manifests`` is the legacy second choice).
+  ws.root / ".repro" / "records"
 
 proc addRecordStore*(ws: ReproWorkspace) =
   ## Give the workspace a lock record store: a checkout at
-  ## ``.repro/manifests`` whose upstream is a bare repo inside the
+  ## ``.repro/records`` whose upstream is a bare repo inside the
   ## fixture's own scratch dir.
   let origin = ws.scratch / "origins" / "record-store.git"
   discard git(["init", "-q", "--bare", "-b", "main", origin], ws.scratch)

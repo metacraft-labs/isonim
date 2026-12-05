@@ -3,11 +3,21 @@
 import std/[json, os, strutils]
 
 proc workspaceRoot*(project: string): string =
+  ## The nearest ancestor of ``project`` that is a Reprobuild workspace root:
+  ## one holding the settings file ``repro-workspace.toml``, or a state file
+  ## ``.repro/workspace-state.toml`` beside ``projects/`` and ``repos/``.
+  ## The retired names (``.repro-workspace.toml``, ``.repro/workspace.toml``)
+  ## still mark a root, as they do for Reprobuild itself, so the report it
+  ## is asked for next refuses there with its remedy instead of this search
+  ## walking past the workspace.
   var candidate = absolutePath(project)
   while true:
-    if fileExists(candidate / ".repro-workspace.toml") or
-        (fileExists(candidate / ".repro" / "workspace.toml") and
-         dirExists(candidate / "projects") and dirExists(candidate / "repos")):
+    let hasState = fileExists(candidate / ".repro" / "workspace-state.toml") or
+      fileExists(candidate / ".repro" / "workspace.toml")
+    if fileExists(candidate / "repro-workspace.toml") or
+        fileExists(candidate / ".repro-workspace.toml") or
+        (hasState and dirExists(candidate / "projects") and
+         dirExists(candidate / "repos")):
       return candidate
     let parent = candidate.parentDir
     if parent == candidate: return ""
