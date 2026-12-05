@@ -836,6 +836,20 @@ package isonim:
     # Recipes run through `just`; CI admits the Windows binary for this role
     # (ci/admit-native-windows-just-tool.ps1).
     "just >=1"
+    # The tools the shell edges run besides the ones above. A shell edge gets
+    # exactly this package's `uses:` tools on its PATH, so each one it calls
+    # is named here:
+    #   * the editor bundle edges (`just editor-*-build`,
+    #     `just source-editor-build`): `mkdir -p` and `cp` for the bundle
+    #     directory and its static files;
+    #   * their `build-tailwind` prerequisite: `yarn install` when
+    #     `node_modules` is missing, and `npx tailwindcss`, which
+    #     `tools/tailwind-extract.mjs` starts;
+    #   * `isonim.tool_build.isonim`: `cp`.
+    "mkdir"
+    "cp"
+    "yarn"
+    "npx"
 
     # The five landed sibling Nim-library producers (SC-11 develop-mode
     # from-source consumption). ``src/isonim/editor/*`` import each of these;
