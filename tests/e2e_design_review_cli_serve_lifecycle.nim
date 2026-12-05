@@ -107,14 +107,21 @@ proc runLifecycle() =
   check waitForReady(pgPort, 60)
   check waitForMigrated(pgPort, 60)
 
-  # Spawn the daemon.
+  # Spawn the daemon from this run's own copy of the CLI, so the orphan
+  # probe below matches only processes this test started: other tests that
+  # run concurrently (under `repro test`, every GUI suite) start daemons
+  # from the shared build/bin/isonim-review, and a probe by that path
+  # counted theirs as this daemon's leftovers.
+  let ownCli = tmpRoot / ("cli-" & $getCurrentProcessId()) / "isonim-review"
+  createDir(ownCli.parentDir)
+  copyFileWithPermissions(CliPath, ownCli)
   var environ = newStringTable(modeCaseSensitive)
   for kv in envPairs():
     environ[kv.key] = kv.value
   environ["ISONIM_REVIEW_PGHOST"] = "127.0.0.1"
   environ["ISONIM_REVIEW_PGPORT"] = $pgPort
   environ["ISONIM_REVIEW_PORT"] = $httpPort
-  let daemon = startProcess(CliPath,
+  let daemon = startProcess(ownCli,
     args = @["serve", "--migrations", MigDir],
     env = environ,
     options = {poStdErrToStdOut, poUsePath})
@@ -169,7 +176,7 @@ proc runLifecycle() =
   var leftoverGone = false
   let leftoverDeadline = epochTime() + 5.0
   while epochTime() < leftoverDeadline:
-    if leftoverCliProcesses(CliPath) == 0:
+    if leftoverCliProcesses(ownCli) == 0:
       leftoverGone = true
       break
     sleep(80)

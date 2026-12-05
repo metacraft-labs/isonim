@@ -25,6 +25,14 @@ package testHarbor:
   uses:
     "sh"
     "python3 >=3.9"
+    # The shell action's PATH holds only these tools, so each program the
+    # build command and the build.sh variants below run is named here.
+    "mkdir"
+    "cmp"
+    "cp"
+    "chmod"
+    "rm"
+    "ln"
   executable ah:
     name: "ah"
   build:

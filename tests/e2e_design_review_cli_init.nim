@@ -20,6 +20,17 @@ import db_connector/db_postgres
 const RepoRoot = currentSourcePath().parentDir().parentDir()
 const ComposeFile = RepoRoot / "process-compose.yaml"
 const MigDir = RepoRoot / "db" / "migrations"
+
+proc shippedMigrationCount(): int =
+  ## The numbered migrations in ``MigDir`` (``NNN_*.sql``; ``lib.sql`` is
+  ## shared helpers, not a migration).
+  for kind, path in walkDir(MigDir):
+    let name = path.extractFilename
+    if kind == pcFile and name.endsWith(".sql") and name.len > 3 and
+        name[0 .. 2].allCharsInSet(Digits):
+      inc result
+
+let ShippedMigrations = shippedMigrationCount()
 const CliPath = RepoRoot / "build" / "bin" / "isonim-review"
 
 proc pickFreePort(): int =
@@ -86,8 +97,11 @@ proc runEndToEnd() =
     try:
       let v = conn.getValue(sql"""
         SELECT count(*) FROM public.schema_migrations""")
-      # REV-M8 added migration 004 (``fetch_layout``).
-      return parseInt(v) >= 4
+      # Every shipped migration, not a prefix of them: ``init`` below must
+      # run after the ``postgres-migrate`` step has finished, or the two
+      # apply the later migrations concurrently and ``init`` fails on a
+      # half-applied schema (observed: exit 7 with 11 of 12 rows).
+      return parseInt(v) >= ShippedMigrations
     except DbError:
       return false
   let migrateDeadline = epochTime() + 60.0
