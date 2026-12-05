@@ -306,6 +306,11 @@ test-c: build-tailwind
     nim c -r tests/test_async_fold.nim
     nim c -r --mm:arc --out:build/tests/test_async_fold_arc tests/test_async_fold.nim
     nim c -r --mm:refc --out:build/tests/test_async_fold_refc tests/test_async_fold.nim
+    # Async values, overlays and `mapKeyed` used from a module that does not
+    # import `isonim/core/signals`: their generic signal writes compile there.
+    nim c -r --out:build/tests/test_imports_without_signals tests/test_imports_without_signals.nim
+    nim c -r --mm:arc --out:build/tests/test_imports_without_signals_arc tests/test_imports_without_signals.nim
+    nim c -r --mm:refc --out:build/tests/test_imports_without_signals_refc tests/test_imports_without_signals.nim
     # Callback services adapted to async values (late callbacks dropped,
     # Uninstall once, a stopped flight's callbacks left installed and silent
     # until the next flight's), and the editor's agent-turn callbacks
@@ -631,6 +636,8 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_async_outcome.js
     nim js -d:nodejs --out:build/test_async_fold.js tests/test_async_fold.nim
     python3 tools/run_nim_js_test.py build/test_async_fold.js
+    nim js -d:nodejs --out:build/test_imports_without_signals.js tests/test_imports_without_signals.nim
+    python3 tools/run_nim_js_test.py build/test_imports_without_signals.js
     nim js -d:nodejs --out:build/test_callbacks.js tests/test_callbacks.nim
     python3 tools/run_nim_js_test.py build/test_callbacks.js
     nim js -d:nodejs --out:build/test_callbacks_editor_example.js tests/test_callbacks_editor_example.nim
