@@ -11633,6 +11633,26 @@ proc stageComponentVariantJournal(editor: EditorVM;
       sourceEdit: staged)
   editor.variants.redoStack.val = @[]
 
+proc componentWriterRefusal(editor: EditorVM;
+    variant: ComponentVariantDefinition;
+    plan: SourceEditPlan): seq[ComponentVariantDiagnostic] =
+  ## What the project's writer states against ``plan``, the plan of a
+  ## component-variant edit (`writerEditRefusal`), as the diagnostic the edit
+  ## is refused with, or none.
+  ##
+  ## Asked when the edit is committed, before the variant, the journal or the
+  ## history move, as the Foundations page and the inspector's rows ask it. A
+  ## value the writer states it cannot write (a line break in a writer's
+  ## single-line `key=value` entry, say) is then refused at the act with the
+  ## writer's reason, instead of being shown and staged and refused only by
+  ## the write afterwards.
+  let refusal = editor.writerEditRefusal(plan)
+  if refusal.len > 0:
+    result.add ComponentVariantDiagnostic(kind: cvdMissingVariantSchema,
+      message: refusal & " Nothing was changed.",
+      component: variant.component, variantKey: variant.variantKey,
+      field: plan.property, file: plan.file, line: plan.line)
+
 func sourcePlan(variant: ComponentVariantDefinition;
     field: ComponentVariantField; newValue: string): SourceEditPlan =
   let targetKind = field.kind.componentFieldTargetKind()
@@ -11722,6 +11742,13 @@ proc editComponentVariantField*(editor: EditorVM; component, variantKey, fieldNa
   var plan = variant.sourcePlan(field, newValue)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
+  # And what the project's writer states against writing it
+  # (`componentWriterRefusal`), before anything moves.
+  let refused = editor.componentWriterRefusal(variant, plan)
+  if refused.len > 0:
+    editor.variants.diagnostics.val = refused
+    return ComponentVariantEditResult(status: pesRejected,
+      diagnostics: refused, affectedStory: variant.story)
   let selectedBefore = editor.variants.selectedVariant.val
   var updated = editor.variants.variants.val
   updated[variantIndex].fields[fieldIndex].value = newValue.strip()
@@ -11786,6 +11813,13 @@ proc editComponentProperty*(editor: EditorVM; component, variantKey,
   var plan = variant.sourcePlan(prop, newValue, mode)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
+  # And what the project's writer states against writing it
+  # (`componentWriterRefusal`), before anything moves.
+  let refused = editor.componentWriterRefusal(variant, plan)
+  if refused.len > 0:
+    editor.variants.diagnostics.val = refused
+    return ComponentVariantEditResult(status: pesRejected,
+      diagnostics: refused, affectedStory: variant.story)
   let selectedBefore = editor.variants.selectedVariant.val
   var updated = editor.variants.variants.val
   updated[variantIndex].properties[propIndex].value = newValue.strip()
@@ -11846,6 +11880,13 @@ proc editComponentStateControl*(editor: EditorVM; component, variantKey,
   var plan = variant.sourcePlan(state, newValue, mode)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
+  # And what the project's writer states against writing it
+  # (`componentWriterRefusal`), before anything moves.
+  let refused = editor.componentWriterRefusal(variant, plan)
+  if refused.len > 0:
+    editor.variants.diagnostics.val = refused
+    return ComponentVariantEditResult(status: pesRejected,
+      diagnostics: refused, affectedStory: variant.story)
   let selectedBefore = editor.variants.selectedVariant.val
   var updated = editor.variants.variants.val
   updated[variantIndex].stateControls[stateIndex].value = newValue.strip()
