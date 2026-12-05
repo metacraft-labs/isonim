@@ -2169,6 +2169,12 @@ _editor-scenarios-stress: test-editor-preparation-clock isonim-review-build sour
 
 test-editor-scenarios: test-editor-scenarios-native test-editor-scenarios-gui test-editor-scenarios-stress
 
+# The `full-workspace` opt-in collection of repro.nim: the edges that need a
+# complete workspace (every repository the isonim project declares checked
+# out). Not part of `just test`; see AGENTS.md.
+full-workspace: test-editor-scenarios test-editor-harbor-output-modes test-editor-harbor-scenario test-editor-preparation-clock
+    python3 tests/test_editor_scenario_cleanup.py
+
 
 # Opt-in real Claude authoring acceptance; missing credentials/provider FAIL this
 # explicitly requested gate. It never substitutes playback for model inference.

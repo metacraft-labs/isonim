@@ -120,9 +120,23 @@ repro build test-editor-server-metacraft-web  #   as does this one
 repro build editor-authoring-runtime     # needs a supported Claude ACP provider
 repro build test-editor-sdk-native       #   and its account, as do
 repro build test-editor-authoring-real   #   these two
+repro build full-workspace               # needs a complete workspace (below)
 ```
 
 The Justfile recipes of the same names run them without `repro`.
+
+`full-workspace` holds the edges that resolve the Agent Harbor producer
+(`agent-harbor`) through the workspace declaration: the official Harbor
+scenarios (`isonim.scenario_execute.native`, `.harbor_output_modes`,
+`.stream_ownership`, `.gui`, `.resource_visibility`), the scenario cleanup
+(`isonim.authoring_execute.cleanup`), the process observer
+(`isonim.chat_execute.process_observer`) and the Harbor scenario
+(`isonim.chat_execute.harbor_scenario`). They need a complete workspace for
+the `isonim` project: every repository its manifest declares checked out
+(`repro ws enable isonim` checks them out). In a workspace that declares a
+repository it has not checked out they fail with `Declared required workspace
+checkout missing: <repo>`. That refusal is deliberate, so the edges are left
+out of `repro build` and `repro test` rather than relaxed.
 
 ## Server functions, the route manifest and SSR hydration against nginx
 
