@@ -95,6 +95,25 @@ method schedule*(clock: RealClock; callback: proc(); delayMs: float64): int =
     callback())
   id
 
+method scheduleMicrotask*(clock: ClockBase; callback: proc()): int {.base.} =
+  ## Queues `callback` to run soon, after the current synchronous code and
+  ## before any timer; `cancel(id)` stops it. A clock that drives time
+  ## itself (TestClock) takes it as a 0 ms timer, so its `advance(0)` fires
+  ## it like any other callback it owns.
+  clock.schedule(callback, 0.0)
+
+method scheduleMicrotask*(clock: RealClock; callback: proc()): int =
+  ## The platform's microtask queue (`queueMicrotask` on JS). A microtask
+  ## belongs to the dispatch that queued it, so it counts no dispatch of its
+  ## own. Raw delegation avoids recursion when this clock is installed as
+  ## the platform hook.
+  inc clock.lastTimerId
+  let id = clock.lastTimerId
+  clock.platformTimers[id] = neTime.scheduleMicrotaskRaw(neTime.rawBackendAccess, proc() =
+    clock.platformTimers.del(id)
+    callback())
+  id
+
 method cancel*(clock: RealClock; id: int) =
   if id in clock.platformTimers:
     neTime.cancelTimer(clock.platformTimers[id])

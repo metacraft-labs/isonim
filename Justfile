@@ -231,6 +231,25 @@ test-c: build-tailwind
     nim c -r --mm:arc --out:build/tests/test_error_routing_arc tests/test_error_routing.nim
     nim c -r --mm:refc --out:build/tests/test_error_routing_refc tests/test_error_routing.nim
     nim c -r tests/test_owned_roots.nim
+    # A cleanup that disposes the node being cleaned, or its owner: each node
+    # ends once, in the unwind order, under every memory manager, and under
+    # AddressSanitizer, since such a disposal must not free what the outer
+    # one still walks. ORC checks leaks too; ARC does not, for the reason
+    # given at the close-pending lines below (the graph's closures capture
+    # the computations that hold them, a cycle ARC cannot collect).
+    nim c -r --out:build/tests/test_reentrant_disposal tests/test_reentrant_disposal.nim
+    nim c -r --mm:arc --out:build/tests/test_reentrant_disposal_arc tests/test_reentrant_disposal.nim
+    nim c -r --mm:refc --out:build/tests/test_reentrant_disposal_refc tests/test_reentrant_disposal.nim
+    nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_reentrant_disposal_asan_orc tests/test_reentrant_disposal.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp build/tests/test_reentrant_disposal_asan_orc
+    nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_reentrant_disposal_asan_arc tests/test_reentrant_disposal.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 build/tests/test_reentrant_disposal_asan_arc
+    # A computation whose run is marked running is not re-run inside that run:
+    # a nested flush leaves it as it is and the run re-runs it once after.
+    # The same memory managers and AddressSanitizer lines as above.
+    nim c -r --out:build/tests/test_running_computation tests/test_running_computation.nim
+    nim c -r --mm:arc --out:build/tests/test_running_computation_arc tests/test_running_computation.nim
+    nim c -r --mm:refc --out:build/tests/test_running_computation_refc tests/test_running_computation.nim
+    nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_asan_orc tests/test_running_computation.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp build/tests/test_running_computation_asan_orc
+    nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_asan_arc tests/test_running_computation.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 build/tests/test_running_computation_asan_arc
     nim c -r tests/test_viewmodel_dispose.nim
     nim c -r --mm:refc --out:build/tests/test_viewmodel_dispose_refc tests/test_viewmodel_dispose.nim
     # The async value primitive (futures, streams, placeholders, readiness
@@ -560,6 +579,8 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_deferred_flush.js
     nim js -r tests/test_error_routing.nim
     nim js -r tests/test_owned_roots.nim
+    nim js -r tests/test_reentrant_disposal.nim
+    nim js -r tests/test_running_computation.nim
     nim js -d:nodejs --out:build/test_viewmodel_dispose.js tests/test_viewmodel_dispose.nim
     python3 tools/run_nim_js_test.py build/test_viewmodel_dispose.js
     nim js -d:nodejs --out:build/test_async_value.js tests/test_async_value.nim
@@ -726,6 +747,10 @@ test-effects:
     nim js -r tests/test_error_routing.nim
     nim c -r tests/test_owned_roots.nim
     nim js -r tests/test_owned_roots.nim
+    nim c -r tests/test_reentrant_disposal.nim
+    nim js -r tests/test_reentrant_disposal.nim
+    nim c -r tests/test_running_computation.nim
+    nim js -r tests/test_running_computation.nim
 
 # Run only rxcore/renderer/mock-dom tests
 test-rxcore:
@@ -2168,6 +2193,16 @@ test-dev-shell:
     bash tests/test_dev_shell_writes_nothing_elsewhere.sh
     bash tests/test_dev_shell_linked_worktree.sh
     bash tests/test_dev_shell_keeps_repro_hooks.sh
+
+# The opt-in deferred flush drains before the next paint, in headless
+# Chromium: the page alone, and with the nondeterminism seam's clock hook.
+deferred-flush-paint-build:
+    mkdir -p build/deferred-flush-paint
+    nim js --path:src --path:../nim-everywhere/src --out:build/deferred-flush-paint/page.js tests/helpers/deferred_flush_paint.nim
+    nim js -d:deferredPaintWithNondet --path:src --path:../nim-everywhere/src --out:build/deferred-flush-paint/page-nondet.js tests/helpers/deferred_flush_paint.nim
+
+test-deferred-flush-paint: _require-dev-chromium node-deps deferred-flush-paint-build
+    "${ISONIM_SCENARIO_NODE:-node}" tests/test_deferred_flush_paint.mjs
 
 # Functional inspector popup geometry, focus and private-source acceptance.
 editor-popup-build:

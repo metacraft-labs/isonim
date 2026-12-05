@@ -94,7 +94,16 @@ proc updateComputation*(comp: ComputationBase) =
   ## A `Defect` (and, on JS, an exception that is not a Nim exception) is
   ## not caught here: it leaves the computation and abandons the rest of the
   ## flush (see `batch.flushUpdates`).
+  ##
+  ## A computation whose run is marked running (`markRunning`) is left as
+  ## it is, neither cleaned nor run: a re-run is recorded instead, and the
+  ## code that marked the run performs it once the run returns (see
+  ## `runFinished`). Every re-run, from the flush, the owner walk or a memo
+  ## read, comes through here, so this is the only test of the mark.
   if comp.fn == nil:
+    return
+  if comp.runMark != 0:
+    comp.runMark = 2
     return
   var err: ref CatchableError
   # Clean old dependencies and run cleanup callbacks. A Defect from a
@@ -110,7 +119,9 @@ proc updateComputation*(comp: ComputationBase) =
   Listener = comp
   Owner = comp
   try:
-    comp.fn()
+    # nil: a cleanup above disposed this computation (through an owner's
+    # `dispose`), so it does not run again.
+    if not comp.fn.isNil: comp.fn()
   except CatchableError as e:
     if err == nil: err = e
   finally:
@@ -122,6 +133,36 @@ proc updateComputation*(comp: ComputationBase) =
   if err != nil or comp.errored:
     comp.errored = err != nil
     handleError(comp, err)
+
+proc markRunning*(comp: ComputationBase) {.inline.} =
+  ## Marks the run of `comp` that is in progress as running (provisional
+  ## API, for the code that runs as `comp.fn`): until `runFinished`, the
+  ## core does not run `comp` again from inside this run. A write to
+  ## something `comp` read still marks and queues it as usual, but when a
+  ## nested flush, the owner walk or a memo read would re-run it, it is left
+  ## as it is (its sources, cleanups and children stay, and it does not
+  ## run), and one re-run is recorded however many writes reach it.
+  ##
+  ## Only the code running as `fn` sets the mark, for the length of its
+  ## run; a computation that never sets it behaves as if this did not
+  ## exist. That code must end the run with `runFinished`, on every exit
+  ## (also when the run raises), because while the mark is set the core
+  ## never runs `comp`.
+  comp.runMark = 1
+
+proc runFinished*(comp: ComputationBase): bool =
+  ## Clears the mark `markRunning` set and returns whether a re-run was
+  ## recorded during the run, and `comp` was not disposed by it. On true,
+  ## the caller re-runs `comp` once, now, on the current values, by the
+  ## steps of `updateComputation`: `cleanNode(comp)`, then `comp.state =
+  ## csClean`, then `markRunning(comp)` and the run again.
+  ##
+  ## False does not mean `comp` is clean: a write made while the run was
+  ## inside a `batch` (or a pending deferred flush) that did not flush
+  ## during the run left it marked and queued as usual, and that flush runs
+  ## it. So the caller must not set it clean itself.
+  result = comp.runMark == 2 and comp.fn != nil
+  comp.runMark = 0
 
 proc refresh(comp: ComputationBase) =
   ## Bring `comp` up to date. A stale computation re-runs. A pending one first

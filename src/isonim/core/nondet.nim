@@ -308,6 +308,12 @@ proc installBridge() =
       let selected = backend()
       let id = selected.schedule(cb, ms.float64)
       result = proc() = selected.cancel(id),
+    microtask: proc(cb: proc()): proc() =
+      # The selected clock decides: RealClock uses the platform's microtask
+      # queue, a TestClock a 0 ms timer of its own.
+      let selected = backend()
+      let id = selected.scheduleMicrotask(cb)
+      result = proc() = selected.cancel(id),
     fetch: proc(request: HttpRequest): PlatformFuture[HttpResponse] = fetch(request)))
 
 proc install*(b: NondetBackend) =

@@ -79,6 +79,11 @@ type
       ## Its last run ended in an error that went to a handler (or was
       ## reported as unhandled). The next run that succeeds tells the
       ## handlers above it that it recovered (see `computation.handleError`).
+    runMark*: int8
+      ## 0 unless the code running as `fn` marked its run running
+      ## (`computation.markRunning`): then 1, and 2 once a write reached the
+      ## computation during the run and a re-run is wanted. While it is not
+      ## 0, `computation.updateComputation` neither cleans nor runs it.
 
   ErrorHandler* = proc(err: ref CatchableError)
     ## Receives an error raised by a computation (or one of its cleanups)
@@ -171,6 +176,15 @@ proc asComputation*(node: OwnerBase): ComputationBase {.inline.} =
   else:
     result = ComputationBase(node)
 
+template dropLastOwned(p: OwnerBase; last: int) =
+  ## Shrinks `p.owned` to its first `last` children. On JS, only the
+  ## shrinking half of the generic `setLen`, which would also carry the code
+  ## that grows a seq.
+  when defined(js):
+    {.emit: [p, ".owned.length = ", last, ";"].}
+  else:
+    p.owned.setLen(last)
+
 proc cleanNode*(node: OwnerBase; dispose: bool = false) =
   ## Removes a node from the reactive graph.
   ## For computations: unlinks from sources' observer lists.
@@ -181,6 +195,10 @@ proc cleanNode*(node: OwnerBase; dispose: bool = false) =
   ## exactly once), then this node's own cleanups in registration order.
   ## Every child and every cleanup runs even when one of them raises; the
   ## first exception is raised once all have run.
+  ##
+  ## Re-entrant: a cleanup (this node's, or a child's) may dispose this node
+  ## or one of its owners while it is being cleaned. The nested call
+  ## finishes what is left, in the same order, and the node still ends once.
   if isComputationNode(node):
     let comp = asComputation(node)
     for i in 0 ..< comp.sources.len:
@@ -201,30 +219,47 @@ proc cleanNode*(node: OwnerBase; dispose: bool = false) =
   # Drain every established resource once, then propagate the first failure.
   # Children first, from the end of the list (the last created first,
   # until a root released by hand moves the last child into its place),
-  # then this node's own cleanups: disposal unwinds. By index from the
-  # end, because a child's cleanup may release a sibling root by hand
-  # (`unlinkRoot`), which moves the last child into the released one's
-  # place: every child is still visited, at worst twice, and cleaning a
-  # cleaned node does nothing.
+  # then this node's own cleanups: disposal unwinds.
+  #
+  # A cleanup may dispose this node, or an owner of it, while it is being
+  # cleaned (an effect's cleanup that disposes its own root), so this call
+  # can be entered again for a node it is walking. Each child therefore
+  # leaves the list only once it is clean: a nested call reaches the child
+  # in progress and the ones after it, and finishes them before running this
+  # node's cleanups, which keeps the order. A child's cleanup may also
+  # release a sibling root by hand (`unlinkRoot`), which moves the last
+  # child into the released one's place: the walk takes whatever is last,
+  # so every child is still visited, at worst twice, and cleaning a cleaned
+  # node does nothing. `child` is assigned in the loop, so it is a counted
+  # reference and not a cursor: a nested call may drop the child from the
+  # list while it is still being cleaned here.
   var firstCleanupError: ref Exception
-  var i = node.owned.len
-  while i > 0:
-    dec i
-    if i < node.owned.len:
-      try:
-        cleanNode(node.owned[i], dispose = true)
-      except Exception:
-        if firstCleanupError == nil: firstCleanupError = getCurrentException()
-  node.owned.setLen(0)
+  var child: OwnerBase
+  while node.owned.len > 0:
+    child = node.owned[node.owned.len - 1]
+    try:
+      cleanNode(child, dispose = true)
+    except Exception:
+      if firstCleanupError == nil: firstCleanupError = getCurrentException()
+    let last = node.owned.len - 1
+    if last >= 0 and node.owned[last] == child:
+      dropLastOwned(node, last)
   when defined(isonimRecordable):
     for entry in node.checkpointSignals: entry.active = false
     node.checkpointSignals.setLen(0)
 
-  for cleanup in node.cleanups:
-    try:
-      cleanup()
-    except Exception:
-      if firstCleanupError == nil: firstCleanupError = getCurrentException()
+  # Each cleanup is moved out of its slot before it runs, so a nested call
+  # skips it and runs only the ones after it, in order, and the closure
+  # stays alive while it runs (the nested call empties the list).
+  var i = 0
+  while i < node.cleanups.len:
+    let cleanup = move(node.cleanups[i])
+    inc i
+    if not cleanup.isNil:
+      try:
+        cleanup()
+      except Exception:
+        if firstCleanupError == nil: firstCleanupError = getCurrentException()
   node.cleanups.setLen(0)
   if firstCleanupError != nil:
     raise firstCleanupError
@@ -244,12 +279,7 @@ proc unlinkRoot*(root: OwnerBase) =
       let moved = p.owned[last]
       moved.ownerSlot = i
       p.owned[i] = moved
-      when defined(js):
-        # Shrinking only: the generic `setLen` would also carry the code
-        # that grows a seq.
-        {.emit: [p, ".owned.length = ", last, ";"].}
-      else:
-        p.owned.setLen(last)
+      dropLastOwned(p, last)
 
 # The wait the error handlers pass on (see `errorBox`). Declared at the end
 # of `types`, so that adding it left the generated names of the core's

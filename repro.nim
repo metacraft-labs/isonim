@@ -431,6 +431,10 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_clock"),
   spec("test_context"),
   spec("test_rxcore"),
+  # Re-entrant disposal: a cleanup that disposes the node being cleaned.
+  spec("test_reentrant_disposal"),
+  # A running computation is not re-run inside its own run.
+  spec("test_running_computation"),
   # Keyed lists: rows kept by key and updated in place; emptying in one call.
   spec("test_map_keyed"),
   spec("test_keyed_clear"),
@@ -623,6 +627,8 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_browser_agent_lifecycle",
   # Reactive core (dual-backend; also in the native corpus above).
   "test_signals", "test_effects", "test_clock", "test_context", "test_rxcore",
+  "test_reentrant_disposal",
+  "test_running_computation",
   # Keyed lists (dual-backend), and emptying one in the browser renderer
   # over a DOM shim (JS-only).
   "test_map_keyed", "test_keyed_clear", "test_keyed_clear_web",
@@ -1091,6 +1097,18 @@ package isonim:
       extraInputs = @["tests/test_editor_admission_gui.mjs", "build/editor-chat"])
     testExecuteActions.add(admissionGuiEdge)
     discard collect("test-editor-admission", @[admissionGuiEdge])
+    # The deferred flush drains before the next paint (headless Chromium).
+    let deferredPaintBuildEdge = sh.shell(
+      command = "just deferred-flush-paint-build",
+      actionId = "isonim.deferred_flush_paint_build.browser",
+      extraInputs = @["src", "tests/helpers/deferred_flush_paint.nim", "tests/config.nims", "Justfile"],
+      extraOutputs = @["build/deferred-flush-paint"])
+    testBuildActions.add(deferredPaintBuildEdge)
+    testExecuteActions.add(sh.shell(
+      command = "\"${ISONIM_SCENARIO_NODE:-node}\" tests/test_deferred_flush_paint.mjs", cacheable = false,
+      actionId = "isonim.deferred_flush_paint_execute.browser",
+      after = @[deferredPaintBuildEdge],
+      extraInputs = @["tests/test_deferred_flush_paint.mjs", "build/deferred-flush-paint", "package.json"]))
     let popupBrowserEdge = sh.shell(
       command = "just editor-popup-build",
       actionId = "isonim.popup_build.browser",
