@@ -13,6 +13,8 @@
 ## Port of SolidJS signal.ts computation creation and update logic.
 
 import types, graph, batch
+when isonimDiagnostics:
+  import diagnostics
 
 proc storeReactiveValue[T](dest: var T; value: T) {.inline.} =
   ## Avoid JS backend deep-copy corruption for seqs of value objects stored
@@ -63,6 +65,10 @@ proc handleError*(source: ComputationBase; err: ref CatchableError) =
       let prevOwner = Owner
       Listener = nil
       Owner = o
+      when isonimDiagnostics:
+        # A handler is not part of the run its error came from.
+        let prevRunning = runningComputation
+        runningComputation = nil
       err = nil
       try:
         ErrorBox(o.contextTable[errorHandlerKey]).handler(e, source)
@@ -71,6 +77,7 @@ proc handleError*(source: ComputationBase; err: ref CatchableError) =
       finally:
         Listener = prevListener
         Owner = prevOwner
+        when isonimDiagnostics: runningComputation = prevRunning
       # Handled, unless the handler raised; a recovery goes on upwards.
       if e != nil and err == nil: return
     o = o.owner
@@ -118,6 +125,11 @@ proc updateComputation*(comp: ComputationBase) =
   let prevOwner = Owner
   Listener = comp
   Owner = comp
+  when isonimDiagnostics:
+    # The run, not the cleanups above, is what a diagnostic attributes to
+    # this computation.
+    let prevRunning = runningComputation
+    runningComputation = comp
   try:
     # nil: a cleanup above disposed this computation (through an owner's
     # `dispose`), so it does not run again.
@@ -127,6 +139,7 @@ proc updateComputation*(comp: ComputationBase) =
   finally:
     Listener = prevListener
     Owner = prevOwner
+    when isonimDiagnostics: runningComputation = prevRunning
 
   # A failure, or the first success after one (`errored` is set only
   # while the last run failed, so the common case costs one test).
@@ -207,6 +220,8 @@ proc runTop*(comp: ComputationBase) =
 
 proc createComputation(fn: proc(); pure: bool; initial: bool = true) =
   ## Internal: creates a computation node attached to current Owner.
+  when isonimDiagnostics:
+    if Owner == nil: diagnoseNoOwner("an effect")
   let comp = ComputationBase(
     sources: @[],
     sourceSlots: @[],
@@ -219,6 +234,7 @@ proc createComputation(fn: proc(); pure: bool; initial: bool = true) =
     memoSignal: nil,
     contextTable: nil,
   )
+  when isonimDiagnostics: inheritLifetime(comp, Owner)
   if Owner != nil:
     Owner.owned.add(comp)
   if initial:
@@ -351,6 +367,7 @@ proc createMemo*[T](fn: proc(): T; equals: EqualityFn[T] = nil): Memo[T] =
     contextTable: nil,
   )
   memoSig.memoComputation = comp
+  when isonimDiagnostics: inheritLifetime(comp, Owner)
 
   if Owner != nil:
     Owner.owned.add(comp)
@@ -370,7 +387,10 @@ proc createMemo*[T](fn: proc(): T; equals: EqualityFn[T] = nil): Memo[T] =
   cleanNode(comp)
   comp.state = csClean
   try:
-    initialFn()
+    # Through a procedure, not a local: a local declared in this generic
+    # body would be numbered even where the branch is compiled out.
+    when isonimDiagnostics: runAsRunning(comp, initialFn)
+    else: initialFn()
   finally:
     Listener = prevListener
     Owner = prevOwner

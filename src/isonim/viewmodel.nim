@@ -18,6 +18,8 @@
 ## Works on both C and JS backends.
 
 import isonim/core/owner
+when isonimDiagnostics:
+  import isonim/core/[graph, diagnostics]
 import isonim/services/streams
 import nim_everywhere/async_compat
 
@@ -112,6 +114,19 @@ proc own*[T](vm: ViewModel; future: PlatformFuture[T];
     proc(message: string) =
       if not vm.disposed and onError != nil: onError(message))
 
+when isonimDiagnostics:
+  proc endWithRelease(base: ViewModel) =
+    # Registers the release on the current owner, the ViewModel's root, and
+    # ends the root's lifetime with it, also when a stream's cancel raises.
+    # Not generic, so that its locals do not renumber the generated names
+    # of `withViewModel` where the diagnostics are compiled out.
+    let lifetime = Owner.diagLifetime
+    onCleanup proc() =
+      try:
+        base.release()
+      finally:
+        lifetime.ended = true
+
 proc withViewModel*[T: ViewModel](create: proc(dispose: proc()): T): T =
   ## Creates a ViewModel inside a reactive root. The root's dispose
   ## proc is stored on the ViewModel for later cleanup. Created under an
@@ -120,8 +135,13 @@ proc withViewModel*[T: ViewModel](create: proc(dispose: proc()): T): T =
   ## Created with no current owner, it lives until its own `dispose`.
   var vm: T
   createRoot proc(dispose: proc()) =
+    when isonimDiagnostics:
+      # The signals created from here on, under this root, are the
+      # ViewModel's: a write to one after its release is recorded.
+      discard beginViewModelLifetime(Owner)
     vm = create(dispose)
     vm.disposeProc = dispose
     let base = ViewModel(vm)
-    onCleanup proc() = base.release()
+    when isonimDiagnostics: endWithRelease(base)
+    else: onCleanup proc() = base.release()
   result = vm

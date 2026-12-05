@@ -261,6 +261,23 @@ test-c: build-tailwind
     nim c -r --mm:refc --out:build/tests/test_running_computation_refc tests/test_running_computation.nim
     nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_asan_orc tests/test_running_computation.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp build/tests/test_running_computation_asan_orc
     nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_asan_arc tests/test_running_computation.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 build/tests/test_running_computation_asan_arc
+    # Development diagnostics: on (the default of a debug build), off, and
+    # compiled out of a release build.
+    nim c -r --out:build/tests/test_diagnostics tests/test_diagnostics.nim
+    nim c -r --mm:arc --out:build/tests/test_diagnostics_arc tests/test_diagnostics.nim
+    nim c -r --mm:refc --out:build/tests/test_diagnostics_refc tests/test_diagnostics.nim
+    nim c -r -d:isonimDiagnostics=false --out:build/tests/test_diagnostics_off tests/test_diagnostics.nim
+    nim c -r -d:release --out:build/tests/test_diagnostics_release tests/test_diagnostics.nim
+    nim c -r -d:isonimDiagnosticsEcho --out:build/tests/test_diagnostics_echo tests/test_diagnostics.nim
+    nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_diagnostics_asan_orc tests/test_diagnostics.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp build/tests/test_diagnostics_asan_orc
+    nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_diagnostics_asan_arc tests/test_diagnostics.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 build/tests/test_diagnostics_asan_arc
+    nim c -r --out:build/tests/test_diagnostics_census tests/test_diagnostics_census.nim
+    nim c -r --mm:arc --out:build/tests/test_diagnostics_census_arc tests/test_diagnostics_census.nim
+    nim c -r --mm:refc --out:build/tests/test_diagnostics_census_refc tests/test_diagnostics_census.nim
+    nim c -r -d:isonimDiagnostics=false --out:build/tests/test_diagnostics_census_off tests/test_diagnostics_census.nim
+    nim c -r -d:release --out:build/tests/test_diagnostics_census_release tests/test_diagnostics_census.nim
+    nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_diagnostics_census_asan_orc tests/test_diagnostics_census.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp build/tests/test_diagnostics_census_asan_orc
+    nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_diagnostics_census_asan_arc tests/test_diagnostics_census.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 build/tests/test_diagnostics_census_asan_arc
     nim c -r tests/test_viewmodel_dispose.nim
     nim c -r --mm:refc --out:build/tests/test_viewmodel_dispose_refc tests/test_viewmodel_dispose.nim
     # The async value primitive (futures, streams, placeholders, readiness
@@ -594,6 +611,10 @@ test-js: build-tailwind
     nim js -r tests/test_owned_roots.nim
     nim js -r tests/test_reentrant_disposal.nim
     nim js -r tests/test_running_computation.nim
+    nim js -r tests/test_diagnostics.nim
+    nim js -r -d:isonimDiagnostics=false tests/test_diagnostics.nim
+    nim js -r -d:isonimDiagnosticsEcho tests/test_diagnostics.nim
+    nim js -r tests/test_diagnostics_census.nim
     nim js -d:nodejs --out:build/test_viewmodel_dispose.js tests/test_viewmodel_dispose.nim
     python3 tools/run_nim_js_test.py build/test_viewmodel_dispose.js
     nim js -d:nodejs --out:build/test_async_value.js tests/test_async_value.nim
@@ -764,6 +785,8 @@ test-effects:
     nim js -r tests/test_reentrant_disposal.nim
     nim c -r tests/test_running_computation.nim
     nim js -r tests/test_running_computation.nim
+    nim c -r tests/test_diagnostics.nim
+    nim js -r tests/test_diagnostics.nim
 
 # Run only rxcore/renderer/mock-dom tests
 test-rxcore:

@@ -20,6 +20,13 @@ type ContextTable* = HashMapRef[int, RootRef]
   ## first value (or error handler) is set, so an owner without one pays
   ## no allocation.
 
+when isonimDiagnostics:
+  type DiagLifetime* = ref object
+    ## Development builds only: the life of one ViewModel, shared by the
+    ## nodes and signals created under its root.
+    ended*: bool
+      ## True once the ViewModel has been disposed.
+
 type
   SignalStateBase* = ref object of RootObj
     ## Type-erased base for signals in the dependency graph.
@@ -37,6 +44,14 @@ type
       ## For a memo's signal: the computation that produces its value, so a
       ## reader can bring it up to date before reading (pull). Nil for a
       ## plain signal.
+    when isonimDiagnostics:
+      diagLifetime*: DiagLifetime
+        ## Development builds only: the lifetime of the ViewModel the
+        ## signal was created under, or nil.
+      diagMark*: int
+        ## Development builds only: the count of `clearDiagnostics` calls,
+        ## plus one, when a write after its ViewModel's disposal was last
+        ## recorded; 0 if never.
 
   OwnerBase* = ref object of RootObj
     ## Base of the disposal tree. Owner tracks child computations and cleanup callbacks.
@@ -51,6 +66,10 @@ type
     cleanups*: seq[proc()]            ## Cleanup callbacks
     owner*: OwnerBase                 ## Parent owner
     contextTable*: ContextTable       ## Context values keyed by ContextId
+    when isonimDiagnostics:
+      diagLifetime*: DiagLifetime
+        ## Development builds only: the lifetime of the ViewModel this node
+        ## belongs to, inherited from its owner, or nil.
     ownerSlot*: int
       ## For a root registered in its owner's `owned`: its index there, so
       ## that disposing it by hand takes it out of that list in constant
@@ -89,6 +108,19 @@ type
       ## (`computation.markRunning`): then 1, and 2 once a write reached the
       ## computation during the run and a re-run is wanted. While it is not
       ## 0, `computation.updateComputation` neither cleans nor runs it.
+    when isonimDiagnostics:
+      diagCompute*: bool
+        ## Development builds only: true while the node is a split effect
+        ## running its compute half.
+      diagWriteMark*: int
+        ## Development builds only: when a write in its run was last
+        ## recorded (see `SignalStateBase.diagMark`).
+      diagOwnMark*: int
+        ## Development builds only: when a write to its own source was last
+        ## recorded.
+      diagVisit*: int
+        ## Development builds only: the last walk over the graph that
+        ## visited it.
 
   ErrorHandler* = proc(err: ref CatchableError)
     ## Receives an error raised by a computation (or one of its cleanups)
@@ -294,4 +326,4 @@ proc unlinkRoot*(root: OwnerBase) =
 # The wait the error handlers pass on (see `errorBox`). Declared at the end
 # of `types`, so that adding it left the generated names of the core's
 # other symbols unchanged; exported here, with the error handling.
-export types.NotReadyError
+export types.NotReadyError, types.isonimDiagnostics
