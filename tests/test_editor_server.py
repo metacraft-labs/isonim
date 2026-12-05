@@ -321,70 +321,80 @@ class LauncherTests(unittest.TestCase):
         with self.assertRaises(OSError): request(port)
 
     def test_consumer_bridges_keep_agent_streams_and_existing_routes(self):
+        self.consumer_bridge_keeps_agent_streams_and_existing_routes(
+            'isonim-examples', 'tools/editor-server.mjs')
+
+    def metacraft_web_consumer_bridge_keeps_agent_streams_and_existing_routes(self):
+        # The same contract against the private metacraft-web consumer. Not a
+        # ``test_`` method, so the default run (``repro test``) does not
+        # collect it: a public checkout has no ../metacraft-web. It runs only
+        # through tests/test_editor_server_metacraft_web.py, the explicit
+        # ``test-editor-server-metacraft-web`` acceptance edge, where an
+        # absent sibling fails the run instead of being skipped.
+        self.consumer_bridge_keeps_agent_streams_and_existing_routes(
+            'metacraft-web', 'tools/serve_editor_dev_bridge.mjs')
+
+    def consumer_bridge_keeps_agent_streams_and_existing_routes(self, consumer, script):
         node = shutil.which('node')
         self.assertIsNotNone(node, 'Node is required by the consumer bridge tests')
-        for consumer, script in (
-            ('isonim-examples', 'tools/editor-server.mjs'),
-            ('metacraft-web', 'tools/serve_editor_dev_bridge.mjs')):
-            with self.subTest(consumer=consumer):
-                extra = ['--command', node, str(ROOT.parent / consumer / script)]
-                if consumer == 'metacraft-web': extra += [str(self.directory), '0']
-                # The consumer bridge's CLI port must be the same public port.
-                if consumer == 'metacraft-web':
-                    child, port, output = self.launch(('--daemon-url',
-                        f'http://127.0.0.1:{self.peer.server_port}', *extra))
-                    # Node bridge supports PORT when supervised; standalone CLI
-                    # remains available for its existing tests and users.
-                    self.wait_ready(child, port, output)
-                else:
-                    child, port, output = self.external(extra)
-                status, html = request(port)
-                self.assertEqual(status, 200)
-                self.assertNotIn(str(self.peer.server_port).encode(), html)
-                self.assertIn(b'isonim-review-api', html)
-                self.assertEqual(request(port, '/api/failure'), (409, b'{"error":"conflict"}'))
-                connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
-                connection.request('GET', '/api/stream')
-                response = connection.getresponse()
-                self.assertEqual(response.readline(), b'data: first\n')
-                self.assertFalse(self.allow_end.is_set())
-                self.allow_end.set()
-                self.assertIn(b'data: second', response.read())
-                connection.close(); self.allow_end.clear()
-                if consumer == 'metacraft-web':
-                    status, health = request(port, '/__isonim-dev-bridge/health')
-                    self.assertEqual(status, 200)
-                    self.assertTrue(json.loads(health)['ok'])
-                    status, state = request(port, '/__isonim-dev-bridge/status', 'POST', {})
-                    self.assertEqual(status, 200)
-                    self.assertEqual(json.loads(state)['workspaceRoot'], str(self.directory))
-                else:
-                    # Real upgrade byte forwarding to the established GPUI
-                    # route, using a controlled TCP peer only for the bridge.
-                    # The consumer's bridge table fixes 8103; it reads no
-                    # port override. SO_REUSEADDR: the GPUI upgrade test just
-                    # before this one leaves its 8103 connections in TIME_WAIT.
-                    with socket.socket() as listener:
-                        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                        try:
-                            listener.bind(('127.0.0.1', 8103))
-                        except OSError as error:
-                            self.fail(f'GPUI bridge port 8103 is held by another listener: {error}')
-                        listener.listen()
-                        captured = []
-                        def upgrade_peer():
-                            stream, _ = listener.accept()
-                            with stream:
-                                captured.append(stream.recv(4096))
-                                stream.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
-                        thread = threading.Thread(target=upgrade_peer, daemon=True); thread.start()
-                        with socket.create_connection(('127.0.0.1', port), timeout=2) as client:
-                            client.sendall(b'GET /bridge/gpui HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
-                            self.assertIn(b'101 Switching Protocols', client.recv(4096))
-                        thread.join(2)
-                        self.assertIn(b'GET / HTTP/1.1', captured[0])
-                child.terminate(); self.assertEqual(child.wait(10), 143)
-                with self.assertRaises(OSError): request(port)
+        extra = ['--command', node, str(ROOT.parent / consumer / script)]
+        if consumer == 'metacraft-web': extra += [str(self.directory), '0']
+        # The consumer bridge's CLI port must be the same public port.
+        if consumer == 'metacraft-web':
+            child, port, output = self.launch(('--daemon-url',
+                f'http://127.0.0.1:{self.peer.server_port}', *extra))
+            # Node bridge supports PORT when supervised; standalone CLI
+            # remains available for its existing tests and users.
+            self.wait_ready(child, port, output)
+        else:
+            child, port, output = self.external(extra)
+        status, html = request(port)
+        self.assertEqual(status, 200)
+        self.assertNotIn(str(self.peer.server_port).encode(), html)
+        self.assertIn(b'isonim-review-api', html)
+        self.assertEqual(request(port, '/api/failure'), (409, b'{"error":"conflict"}'))
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+        connection.request('GET', '/api/stream')
+        response = connection.getresponse()
+        self.assertEqual(response.readline(), b'data: first\n')
+        self.assertFalse(self.allow_end.is_set())
+        self.allow_end.set()
+        self.assertIn(b'data: second', response.read())
+        connection.close(); self.allow_end.clear()
+        if consumer == 'metacraft-web':
+            status, health = request(port, '/__isonim-dev-bridge/health')
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(health)['ok'])
+            status, state = request(port, '/__isonim-dev-bridge/status', 'POST', {})
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(state)['workspaceRoot'], str(self.directory))
+        else:
+            # Real upgrade byte forwarding to the established GPUI
+            # route, using a controlled TCP peer only for the bridge.
+            # The consumer's bridge table fixes 8103; it reads no
+            # port override. SO_REUSEADDR: the GPUI upgrade test just
+            # before this one leaves its 8103 connections in TIME_WAIT.
+            with socket.socket() as listener:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    listener.bind(('127.0.0.1', 8103))
+                except OSError as error:
+                    self.fail(f'GPUI bridge port 8103 is held by another listener: {error}')
+                listener.listen()
+                captured = []
+                def upgrade_peer():
+                    stream, _ = listener.accept()
+                    with stream:
+                        captured.append(stream.recv(4096))
+                        stream.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+                thread = threading.Thread(target=upgrade_peer, daemon=True); thread.start()
+                with socket.create_connection(('127.0.0.1', port), timeout=2) as client:
+                    client.sendall(b'GET /bridge/gpui HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+                    self.assertIn(b'101 Switching Protocols', client.recv(4096))
+                thread.join(2)
+                self.assertIn(b'GET / HTTP/1.1', captured[0])
+        child.terminate(); self.assertEqual(child.wait(10), 143)
+        with self.assertRaises(OSError): request(port)
 
     def test_bridge_gpui_upgrade_returns_101_and_pipes_frames(self):
         # The GPUI bridge route (BRIDGE_PORTS, the same port

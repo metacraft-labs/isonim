@@ -1026,6 +1026,11 @@ test-editor-server: isonim-review-build
     python3 tests/test_editor_server_binds_loopback_by_default.py
     python3 tests/test_editor_native_acp_shutdown.py
 
+# Explicit required sibling: the launcher's consumer-bridge contract against
+# metacraft-web's dev bridge. A missing ../metacraft-web fails; never skipped.
+test-editor-server-metacraft-web: isonim-review-build
+    python3 tests/test_editor_server_metacraft_web.py
+
 # Real editor routes and sibling producer, official deterministic agent only.
 # Public workspaces skip only when the optional private checkout is absent.
 # Private workspaces set ISONIM_HARBOR_SCENARIO_PROVIDER to built mock-agent.

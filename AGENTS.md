@@ -110,11 +110,13 @@ repro exec -- bash -lc 'cd tests/browser && npx playwright test --project=metacr
 ## Acceptance edges outside the default build
 
 A bare `repro build` builds every edge of `repro.nim` except the `test` runs
-and the acceptance edges that need what a normal host does not have. Those
+and the acceptance edges that need what a normal host does not have; `repro
+test` (the `test` collection) leaves those acceptance edges out as well. They
 run only when their collection is named:
 
 ```sh
-repro build test-editor-color-source     # needs the private ../metacraft-web sibling
+repro build test-editor-color-source     # needs the private ../metacraft-web sibling,
+repro build test-editor-server-metacraft-web  #   as does this one
 repro build editor-authoring-runtime     # needs a supported Claude ACP provider
 repro build test-editor-sdk-native       #   and its account, as do
 repro build test-editor-authoring-real   #   these two

@@ -1422,6 +1422,19 @@ package isonim:
       after = @[reviewToolEdge.action],
       extraInputs = @["tests/test_editor_server.py", "tools/editor_server.py", "tools/editor_shutdown.json", drReviewBin,
         "examples/source_project", "tools/build_source_catalog.py", "tests/helpers/editor_control_peer.py", "src"]))
+    # The launcher's consumer-bridge contract against the private
+    # metacraft-web consumer (../metacraft-web). Outside default tests, as
+    # ``colorSourceEdge`` is: an explicit acceptance edge that fails, never
+    # skips, when the sibling is absent. Uncacheable because its subject is a
+    # sibling this graph does not declare.
+    let editorServerMetacraftWebEdge = sh.shell(
+      command = "python3 tests/test_editor_server_metacraft_web.py", cacheable = false,
+      actionId = "isonim.chat_execute.editor_server_metacraft_web",
+      after = @[reviewToolEdge.action],
+      extraInputs = @["tests/test_editor_server_metacraft_web.py", "tests/test_editor_server.py",
+        "tools/editor_server.py", "tools/editor_shutdown.json", drReviewBin, "examples/source_project",
+        "tools/build_source_catalog.py", "tests/helpers/editor_control_peer.py", "src"])
+    discard collect("test-editor-server-metacraft-web", @[editorServerMetacraftWebEdge])
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_server_binds_loopback_by_default.py",
       actionId = "isonim.chat_execute.editor_server_loopback",
@@ -1811,9 +1824,9 @@ package isonim:
     # --- What a bare ``repro build`` builds --------------------------------
     # Without a default, a bare ``repro build`` builds every edge outside the
     # ``test`` collection, which takes in the acceptance edges that only run
-    # with what a normal host does not have: the metacraft-web consumer check
-    # (``test-editor-color-source``: the private ``../metacraft-web`` sibling)
-    # and the real-account authoring chain (``editor-authoring-runtime``,
+    # with what a normal host does not have: the metacraft-web consumer checks
+    # (``test-editor-color-source``, ``test-editor-server-metacraft-web``: the
+    # private ``../metacraft-web`` sibling) and the real-account authoring chain (``editor-authoring-runtime``,
     # ``test-editor-sdk-native``, ``test-editor-authoring-real``: a supported
     # Claude ACP provider and its account). The default is therefore every
     # edge except the ``test`` runs and that chain. Each of them still runs,
@@ -1822,7 +1835,7 @@ package isonim:
     # collection is the opt-in; a switch read from the environment would not
     # be one, because the graph is cached across invocations that differ
     # only in their environment.
-    let optInAcceptance = [colorSourceEdge, sdkRuntimeEdge,
+    let optInAcceptance = [colorSourceEdge, editorServerMetacraftWebEdge, sdkRuntimeEdge,
       sdkRuntimeValidationEdge, sdkNativeEdge, authoringRealEdge]
     var notDefault: seq[string] = @[]
     for action in testExecuteActions: notDefault.add action.id
