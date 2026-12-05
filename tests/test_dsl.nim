@@ -848,3 +848,100 @@ suite "DSL — fragments":
   test "doctype has no client form":
     check clientDoctypeRejected
     check clientHelperCallCompiles
+
+# Control flow inside an element. A `when` keeps its compile-time choice of
+# branch on the client (the branches not taken are not compiled), as on the
+# server backends (`test_dsl_ssr.nim`). Markup inside a `while`, a `try` or a
+# `block` renders on no backend, and is refused with one error naming the
+# construct; the error's text is checked by `nim check` over the fixtures in
+# `tests/dsl/control_flow/` (`test_dsl_ssr.nim`).
+
+const clientWhileMarkupRejected = not compiles(
+  block:
+    proc probe(r: MockRenderer): MockNode =
+      ui(r):
+        tdiv:
+          var n = 0
+          while n < 1:
+            inc n
+            p: text "inside"
+    discard probe(MockRenderer())
+)
+
+const clientTryMarkupRejected = not compiles(
+  block:
+    proc probe(r: MockRenderer): MockNode =
+      ui(r):
+        tdiv:
+          try:
+            p: text "inside"
+          except CatchableError:
+            discard
+    discard probe(MockRenderer())
+)
+
+const clientBlockMarkupRejected = not compiles(
+  block:
+    proc probe(r: MockRenderer): MockNode =
+      ui(r):
+        tdiv:
+          block:
+            p: text "inside"
+    discard probe(MockRenderer())
+)
+
+suite "DSL — control flow inside an element":
+  test "a when renders the branch chosen at compile time, in place":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let root = ui(renderer):
+        tdiv:
+          h1: text "t"
+          when false:
+            p: text notDeclaredAnywhere
+          elif true:
+            p:
+              span: text "inside"
+          else:
+            p: text "never"
+          hr
+      check root.tagsAndTexts == @["h1:t", "p:inside", "hr:"]
+      check root.children[1].children.len == 1
+      check root.children[1].children[0].tag == "span"
+      dispose()
+
+  test "a when with no branch taken adds nothing":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let root = ui(renderer):
+        ul:
+          li: text "a"
+          when false:
+            li: text notDeclaredAnywhere
+          li: text "c"
+      check root.tagsAndTexts == @["li:a", "li:c"]
+      dispose()
+
+  test "markup inside a while, a try or a block is refused":
+    check clientWhileMarkupRejected
+    check clientTryMarkupRejected
+    check clientBlockMarkupRejected
+
+  test "positive control: the same constructs without markup compile and render":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      var n = 0
+      let root = ui(renderer):
+        tdiv:
+          while n < 2:
+            inc n
+          try:
+            n = n * 10
+          except CatchableError:
+            discard
+          block:
+            inc n
+          p: text "shown"
+      check n == 21
+      check root.tagsAndTexts == @["p:shown"]
+      dispose()

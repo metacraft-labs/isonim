@@ -13,6 +13,8 @@
 ##   a loop or a branch follows an earlier sibling: it writes the same bytes
 ##   as under C (`fixtures/ssr_key_order.nim`, also asserted by
 ##   `test_dsl_ssr.nim`).
+## - a `when` inside an element renders the branch chosen at compile time on
+##   both sides, so the client adopts the server's elements without a miss.
 ##
 ## JS backend only (under Node).
 ##
@@ -187,3 +189,35 @@ suite "renderToString under JS: keys in document order":
 
   test "a loop in a fragment inside an element":
     check fragmentInList(@["b", "c"]) == fragmentInListMarkup
+
+  test "a when after a sibling":
+    check whenAfterSibling() == whenAfterSiblingMarkup
+
+suite "hydrate: a when inside an element":
+  test "the branch chosen at compile time is adopted without a miss":
+    ## The server's markup is the string backend's, rendered here under JS
+    ## by the block `test_dsl_ssr.nim` renders under C; the client block is
+    ## the same, compiled for the client.
+    let html = whenAfterSibling()
+    check html == whenAfterSiblingMarkup
+    let container = makeServerContainer(html)
+    let serverDiv = container.Node.firstChild
+    let serverChildren = serverDiv.children
+    startHydration()
+    let stop = hydrateWith(container, proc(r: WebRenderer): Element =
+      ui(r):
+        tdiv:
+          h1: text "t"
+          when false:
+            p: text notDeclaredAnywhere
+          elif true:
+            p:
+              span: text "inside"
+          else:
+            p: text "never"
+          hr)
+    check hydrationMismatches() == 0
+    check container.Node.firstChild == serverDiv
+    check serverDiv.children == serverChildren
+    check $serverDiv.textContent == "tinside"
+    stop()
