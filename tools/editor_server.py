@@ -131,7 +131,15 @@ def shutdown_signals():
         yield
     finally:
         for signum, handler in previous.items():
-            signal.signal(signum, handler)
+            # `signal.signal` answers None when the previous handler was not
+            # installed from Python (a library loaded into the process, such
+            # as a build monitor's LD_PRELOAD shim, set it). Python cannot
+            # reinstate such a handler, and passing None back raises
+            # TypeError, which replaced the shutdown's 128+signum exit status
+            # with 1. `stop` stays installed then; it ignores repeats.
+            # https://docs.python.org/3/library/signal.html#signal.signal
+            if handler is not None:
+                signal.signal(signum, handler)
 
 
 class ShutdownBudget:

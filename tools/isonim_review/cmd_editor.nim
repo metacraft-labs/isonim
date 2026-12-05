@@ -23,6 +23,12 @@ Exit codes: 0 applied/observable operation, 2 usage, 3 transport/RPC,
 4 denied/unsupported, 5 timeout, 6 revision or command-ID conflict.
 """
 
+type
+  ControlTimeoutError = object of IOError
+    ## The wait deadline expired. Recognised by its type, never by its
+    ## message: an exception that crosses an ``{.async.}`` boundary has the
+    ## async traceback appended to ``msg`` in builds without ``-d:release``.
+
 proc exchange(url, token: string; body: JsonNode; timeout: int): Future[JsonNode] {.async.} =
   let client = newAsyncHttpClient(headers = newHttpHeaders([
     ("Content-Type", "application/json"), ("X-IsoNim-Control", token)]))
@@ -34,7 +40,7 @@ proc exchange(url, token: string; body: JsonNode; timeout: int): Future[JsonNode
   let delivery = deliver()
   if not await withTimeout(delivery, timeout):
     client.close()
-    raise newException(IOError, "control_timeout")
+    raise newException(ControlTimeoutError, "control_timeout")
   return parseJson(await delivery)
 
 proc cmdEditor*(args: seq[string]): int =
@@ -113,7 +119,7 @@ proc cmdEditor*(args: seq[string]): int =
     let started = getMonoTime()
     proc call(name: string; data: JsonNode): JsonNode =
       let remaining = timeout - int((getMonoTime() - started).inMilliseconds)
-      if remaining <= 0: raise newException(IOError, "control_timeout")
+      if remaining <= 0: raise newException(ControlTimeoutError, "control_timeout")
       let reply = waitFor exchange(endpoint.strip(chars={'/'}), token,
         %* {"jsonrpc": "2.0", "id": "isonim-cli", "method": name, "params": data}, min(3000, remaining))
       if reply{"error"} != nil:
@@ -148,14 +154,14 @@ proc cmdEditor*(args: seq[string]): int =
   except ValueError as error:
     echo $(%* {"error": "usage", "message": error.msg})
     return 2
+  except ControlTimeoutError:
+    var failure = %* {"error": "control_timeout"}
+    if observedOperation != nil: failure["operation"] = observedOperation
+    echo $failure
+    return 5
   except CatchableError as error:
     # Exceptions never contain request headers or environment values.
     let message = error.msg
-    if message == "control_timeout":
-      var failure = %* {"error": message}
-      if observedOperation != nil: failure["operation"] = observedOperation
-      echo $failure
-      return 5
     echo $(%* {"error": message})
     if "revision_conflict" in message or "command_id_collision" in message: return 6
     return 3
