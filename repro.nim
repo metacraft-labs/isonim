@@ -435,6 +435,10 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_reentrant_disposal"),
   # A running computation is not re-run inside its own run.
   spec("test_running_computation"),
+  # Development diagnostics: stable codes, and the framework's own
+  # workloads recording none.
+  spec("test_diagnostics"),
+  spec("test_diagnostics_census"),
   # Keyed lists: rows kept by key and updated in place; emptying in one call.
   spec("test_map_keyed"),
   spec("test_keyed_clear"),
@@ -631,6 +635,7 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_signals", "test_effects", "test_clock", "test_context", "test_rxcore",
   "test_reentrant_disposal",
   "test_running_computation",
+  "test_diagnostics", "test_diagnostics_census",
   # Keyed lists (dual-backend), and emptying one in the browser renderer
   # over a DOM shim (JS-only).
   "test_map_keyed", "test_keyed_clear", "test_keyed_clear_web",

@@ -6,6 +6,8 @@
 ## Port of SolidJS signal.ts signal creation and write propagation.
 
 import types, graph, batch
+when isonimDiagnostics:
+  import diagnostics
 when defined(isonimRecordable):
   import checkpoint_registry
   import std/typetraits
@@ -40,9 +42,12 @@ proc writeSignal[T](state: SignalState[T]; value: T) =
   ## Uses runUpdates to queue observer execution when batching.
   if state.comparator != nil:
     if state.comparator(state.value, value):
+      when isonimDiagnostics: diagnoseWrite(state, accepted = false)
       return
   elif state.value == value:
+    when isonimDiagnostics: diagnoseWrite(state, accepted = false)
     return
+  when isonimDiagnostics: diagnoseWrite(state, accepted = true)
   storeReactiveValue(state.value, value)
   when defined(isonimRecordable):
     inc state.checkpointLease.registration.writes
@@ -80,6 +85,7 @@ proc createSignal*[T](value: T; equals: EqualityFn[T] = nil): Signal[T] =
     observerSlots: @[]
   )
   storeReactiveValue(result.value, value)
+  when isonimDiagnostics: inheritLifetime(result, Owner)
   when defined(isonimRecordable):
     when defined(js):
       var jsValue: JsObject
@@ -117,6 +123,7 @@ proc notifyChanged*[T](s: Signal[T]) =
   ##
   ## A reader that kept the value from an earlier read sees the change only
   ## if the value is a reference; a copy it kept stays as it was.
+  when isonimDiagnostics: diagnoseWrite(s, accepted = true)
   when defined(isonimRecordable):
     inc s.checkpointLease.registration.writes
   notifySignalWrite(s)

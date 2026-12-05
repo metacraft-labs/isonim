@@ -30,3 +30,10 @@ type
       ## nil. A loading boundary whose body raised the wait while it was
       ## being built calls it from a computation, so it builds the body
       ## again once the value is no longer loading.
+
+const isonimDiagnostics* {.booldefine.} = not defined(release)
+  ## Whether the build has the development diagnostics (`core/diagnostics`):
+  ## by default every build that does not define `release` (`-d:danger`
+  ## defines it too). `-d:isonimDiagnostics=false` turns them off in a debug
+  ## build, and `-d:isonimDiagnostics` turns them on in a release build.
+  ## Without them every check is compiled out.

@@ -3,7 +3,8 @@
 ## Checks the doc comments of the modules a user of the reactive core learns
 ## first (the async value, stream, callback, action, fan-out and optimistic
 ## overlay services, the ViewModel base, the owner, error-routing and flush
-## code of the core, the opt-in deferred flush, the split effect, keyed
+## code of the core, the opt-in deferred flush, the split effect, the
+## development diagnostics, keyed
 ## lists, and the hand-over of async answers to hydration):
 ##
 ## 1. every exported symbol of each listed module has a doc comment, and so
@@ -58,6 +59,7 @@ const
     "src/isonim/core/keyed.nim",
     "src/isonim/core/deferred.nim",
     "src/isonim/core/split_effect.nim",
+    "src/isonim/core/diagnostics.nim",
     "src/isonim/core/loading.nim",
     "src/isonim/ssr/loading.nim",
     "src/isonim/services/replayed.nim",

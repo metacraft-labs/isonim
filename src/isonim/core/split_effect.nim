@@ -184,7 +184,12 @@ proc createSplitEffect*[T](compute: proc(): T;
         try:
           let isFirst = first
           first = false
-          let value = compute()
+          when isonimDiagnostics:
+            # A write while compute runs is a write in a derivation.
+            node.diagCompute = true
+            let value = (try: compute() finally: node.diagCompute = false)
+          else:
+            let value = compute()
           if not (isFirst and skipInitial) and not node.fn.isNil and
               not outOfDate():
             var cleanupError: ref CatchableError

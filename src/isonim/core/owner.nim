@@ -17,6 +17,9 @@
 ## Port of SolidJS signal.ts owner/root management.
 
 import graph
+when isonimDiagnostics:
+  import diagnostics
+export graph.isonimDiagnostics
 
 proc createRoot*(fn: proc(dispose: proc())) =
   ## Creates a new reactive root and runs `fn` in it, untracked. `fn`
@@ -38,6 +41,7 @@ proc createRoot*(fn: proc(dispose: proc())) =
   let prevOwner = Owner
   let prevListener = Listener
   let root = OwnerBase(owner: prevOwner)
+  when isonimDiagnostics: inheritLifetime(root, prevOwner)
   if prevOwner != nil:
     root.ownerSlot = prevOwner.owned.len
     prevOwner.owned.add(root)
@@ -70,6 +74,8 @@ proc createDetachedRoot*(fn: proc(dispose: proc())) =
   ## while it lives.
   createRoot(proc(dispose: proc()) =
     unlinkRoot(Owner)
+    # Its lifetime is managed by hand, not with a ViewModel above it.
+    when isonimDiagnostics: Owner.diagLifetime = nil
     fn(dispose))
 
 proc onCleanup*(fn: proc()) =
@@ -77,7 +83,10 @@ proc onCleanup*(fn: proc()) =
   ## the owner is disposed, or before the owner runs again when it is a
   ## computation; after the owner's children have been disposed, and in
   ## registration order among the owner's cleanups. Ignored when there is no
-  ## current owner.
+  ## current owner (a development build records the diagnostic `NO_OWNER`,
+  ## see `core/diagnostics`).
+  when isonimDiagnostics:
+    if Owner == nil: diagnoseNoOwner("a cleanup (onCleanup)")
   if Owner != nil:
     Owner.cleanups.add(fn)
 
