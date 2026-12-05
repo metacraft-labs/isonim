@@ -11,6 +11,13 @@
 ## - a failure is sent without its message unless the operation opts in;
 ## - a stream's chunks and its end are recorded as they arrive;
 ## - a call in flight is sent as pending, and as absent by a final script;
+## - on the C target, a call whose future has already settled when it
+##   returns is never in flight: a page rendered in one pass with
+##   `createServerValue` shows the answer and the script written in the same
+##   pass sends it as an answer (a failure as a failure), while a future
+##   still pending is sent as pending and as its answer once the loop has
+##   delivered it; on JS such a call is recorded when the loop delivers it,
+##   as the page shows the fallback there;
 ## - the script is one element, carries the nonce, and no answer, operation
 ##   name, key or message can end it or appear in it verbatim.
 ##
@@ -30,7 +37,8 @@ import nim_everywhere
 import nim_everywhere/async_compat
 import isonim/core/[signals, owner, computation]
 import isonim/services/[async_value, replayed]
-import isonim/ssr/answers
+import isonim/ssr/[answers, loading]
+import isonim/server/server_value
 
 import helpers/async_recording_service
 
@@ -52,6 +60,20 @@ proc payloadOf(script: string): JsonNode =
 
 proc keyOf(op, question: string): string =
   answerEntryKey(op, $(%question))
+
+proc onePassPage(rec: AnswerRecorder;
+                 call: proc(q: string): PlatformFuture[string]): string =
+  ## A page rendered in one synchronous pass, with nothing driving the event
+  ## loop: the recorded call's answer held by `createServerValue` under a
+  ## loading boundary.
+  let recorded = rec.record("count", call)
+  var html = ""
+  createRoot proc(dispose: proc()) =
+    defer: dispose()
+    let v = createServerValue(proc(): string = "q", recorded)
+    html = ssrLoading(proc(): string = "<b>" & v.read & "</b>",
+                      proc(): string = "<i>loading</i>")
+  html
 
 suite "the answer recorder":
   test "an answer is passed through and recorded under its policy":
@@ -197,6 +219,60 @@ suite "the answer recorder":
       check rec.answersScript(final = true).payloadOf[keyOf("load", "a")] ==
         %*{"k": "x"}
       dispose()
+
+  when not defined(js):
+    test "an answer complete on return is sent as an answer in the same pass":
+      let rec = newAnswerRecorder()
+      let html = rec.onePassPage(proc(q: string): PlatformFuture[string] =
+        newCompletedFuture("seven"))
+      check html == "<b>seven</b>"
+      check rec.answersScript().payloadOf[keyOf("count", "q")] ==
+        %*{"p": "s", "k": "a", "v": "seven"}
+      # Recorded once: the loop delivers nothing more for it.
+      drainPlatformCallbacks()
+      check rec.answersScript() == ""
+      check rec.answersScript(final = true) == ""
+
+    test "a failure complete on return is sent as a failure in the same pass":
+      let rec = newAnswerRecorder()
+      let load = rec.record("count",
+        proc(q: string): PlatformFuture[string] =
+          newFailedFuture[string]("no such count"),
+        replayFailures = true)
+      let future = load("q")
+      check future.finished
+      check future.failed
+      check future.readError.msg == "no such count"
+      check rec.answersScript().payloadOf[keyOf("count", "q")] ==
+        %*{"p": "s", "k": "f", "e": "no such count"}
+      drainPlatformCallbacks()
+      check rec.answersScript(final = true) == ""
+
+    test "a future pending on return stays pending until the loop answers it":
+      let ctx = newFakeAsyncContext()
+      ctx.install()
+      defer: ctx.uninstall()
+      let svc = newRecordingService()
+      let rec = newAnswerRecorder()
+      let html = rec.onePassPage(svc.fetchOf)
+      check html == "<i>loading</i>"
+      check rec.answersScript().payloadOf[keyOf("count", "q")] ==
+        %*{"p": "s", "k": "p"}
+      ctx.step(12)
+      check rec.answersScript().payloadOf[keyOf("count", "q")] ==
+        %*{"p": "s", "k": "a", "v": answerFor("q", 1)}
+      check svc.asks == @["q"]
+  else:
+    test "on JS an answer complete on return is recorded when the loop delivers it":
+      let rec = newAnswerRecorder()
+      let html = rec.onePassPage(proc(q: string): PlatformFuture[string] =
+        newCompletedFuture("seven"))
+      check html == "<i>loading</i>"
+      check rec.answersScript().payloadOf[keyOf("count", "q")] ==
+        %*{"p": "s", "k": "p"}
+      drainPlatformCallbacks()
+      check rec.answersScript().payloadOf[keyOf("count", "q")] ==
+        %*{"p": "s", "k": "a", "v": "seven"}
 
   test "the script is one element that nothing in it can end":
     let ctx = newFakeAsyncContext()
