@@ -306,6 +306,11 @@ test-c: build-tailwind
     nim c -r tests/test_async_fold.nim
     nim c -r --mm:arc --out:build/tests/test_async_fold_arc tests/test_async_fold.nim
     nim c -r --mm:refc --out:build/tests/test_async_fold_refc tests/test_async_fold.nim
+    # A future that has already settled is shown on a later turn, before
+    # anything has created the event loop's dispatcher as after.
+    nim c -r --out:build/tests/test_async_settled_future_timing tests/test_async_settled_future_timing.nim
+    nim c -r --mm:arc --out:build/tests/test_async_settled_future_timing_arc tests/test_async_settled_future_timing.nim
+    nim c -r --mm:refc --out:build/tests/test_async_settled_future_timing_refc tests/test_async_settled_future_timing.nim
     # Async values, overlays and `mapKeyed` used from a module that does not
     # import `isonim/core/signals`: their generic signal writes compile there.
     nim c -r --out:build/tests/test_imports_without_signals tests/test_imports_without_signals.nim
@@ -636,6 +641,8 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_async_outcome.js
     nim js -d:nodejs --out:build/test_async_fold.js tests/test_async_fold.nim
     python3 tools/run_nim_js_test.py build/test_async_fold.js
+    nim js -d:nodejs --out:build/test_async_settled_future_timing.js tests/test_async_settled_future_timing.nim
+    python3 tools/run_nim_js_test.py build/test_async_settled_future_timing.js
     nim js -d:nodejs --out:build/test_imports_without_signals.js tests/test_imports_without_signals.nim
     python3 tools/run_nim_js_test.py build/test_imports_without_signals.js
     nim js -d:nodejs --out:build/test_callbacks.js tests/test_callbacks.nim
