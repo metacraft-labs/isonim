@@ -70,13 +70,6 @@ proc call(rp: Replay): proc(q: string): PlatformFuture[string] =
     markReplayed(box)
     box.future
 
-proc ensureDispatcher() =
-  ## On the C backend a future that has already settled calls back at once
-  ## while no dispatcher exists yet (`callSoon` runs the callback directly),
-  ## and later only once the dispatcher runs. Draining creates it, so every
-  ## test sees the documented timing whatever test ran before it.
-  drainPlatformCallbacks()
-
 proc statusTrail[T](av: AsyncValue[T]): ref seq[AsyncStatus] =
   ## Every status a View effect over `av` renders.
   let trail = new seq[AsyncStatus]
@@ -88,7 +81,6 @@ suite "the synchronous take of a replayed answer":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
-    ensureDispatcher()
     let rp = Replay(open: true, svc: newRecordingService())
     let marks = newReadinessMarks()
     marks.beginLoad()
@@ -120,7 +112,6 @@ suite "the synchronous take of a replayed answer":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
-    ensureDispatcher()
     createRoot proc(dispose: proc()) =
       let av = createAsync(proc(): string = "a",
                            proc(q: string): PlatformFuture[string] =
@@ -135,7 +126,6 @@ suite "the synchronous take of a replayed answer":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
-    ensureDispatcher()
     createRoot proc(dispose: proc()) =
       let av = createAsync(proc(): string = "a",
         proc(q: string): PlatformFuture[string] =
@@ -152,7 +142,6 @@ suite "the synchronous take of a replayed answer":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
-    ensureDispatcher()
     let stale = ReplayedFuture[string](value: "stale")
     stale.future = settled("stale")
     markReplayed(stale)
@@ -168,7 +157,6 @@ suite "the synchronous take of a replayed answer":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
-    ensureDispatcher()
     var outcomes: seq[OutcomeKind]
     createRoot proc(dispose: proc()) =
       let av = createAsync(proc(): string = "a",
@@ -189,7 +177,6 @@ suite "the synchronous take of a replayed answer":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
-    ensureDispatcher()
     let rp = Replay(open: true, svc: newRecordingService(), hybrid: true)
     var dones = 0
     createRoot proc(dispose: proc()) =
@@ -224,7 +211,6 @@ suite "the synchronous take of a replayed answer":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
-    ensureDispatcher()
     let q = createSignal("a")
     var dones: seq[string]
     createRoot proc(dispose: proc()) =
@@ -245,7 +231,6 @@ suite "the synchronous take of a replayed answer":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
-    ensureDispatcher()
     let rp = Replay(open: true, svc: newRecordingService(), hybrid: true)
     createRoot proc(dispose: proc()) =
       let av = createAsync(proc(): string = "a", rp.call)
@@ -261,7 +246,6 @@ suite "the synchronous take of a replayed answer":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
-    ensureDispatcher()
     var registered: seq[proc() {.closure.}]
     let d = newDeferred[string]("pending")
     createRoot proc(dispose: proc()) =
@@ -286,7 +270,6 @@ suite "the synchronous take of a replayed answer":
     let ctx = newFakeAsyncContext()
     ctx.install()
     defer: ctx.uninstall()
-    ensureDispatcher()
     var registered: seq[proc() {.closure.}]
     createRoot proc(dispose: proc()) =
       let av = createAsyncStream(proc(): string = "a",

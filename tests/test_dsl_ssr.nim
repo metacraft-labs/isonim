@@ -11,7 +11,7 @@
 ## client/server mode split.
 
 import unittest
-import std/[strutils, tables]
+import std/[os, osproc, strutils, tables]
 import isonim/core/[signals, owner]
 import isonim/dsl/ui
 import isonim/ssr/escape
@@ -1051,3 +1051,284 @@ suite "ui: keys in document order after an earlier sibling":
 
   test "a loop in a fragment inside an element":
     check fragmentInList(@["b", "c"]) == fragmentInListMarkup
+
+  test "a when after a sibling":
+    ## The branch is chosen at compile time: the first one names an
+    ## identifier declared nowhere, which compiles only because it is not
+    ## taken.
+    check whenAfterSibling() == whenAfterSiblingMarkup
+
+# ---------------------------------------------------------------------------
+# Control flow inside an element. A `when` renders on the server backends as
+# on the client: its branch is chosen at compile time and renders in place.
+# Markup inside a `while`, a `try` or a `block` renders on no backend, and is
+# refused with one error that names the construct (the client's side of both
+# is in `test_dsl.nim`).
+
+const stringWhileMarkupRejected = not compiles(
+  block:
+    proc probe(): string =
+      ui:
+        tdiv:
+          var n = 0
+          while n < 1:
+            inc n
+            p: text "inside"
+    discard probe()
+)
+
+const stringTryMarkupRejected = not compiles(
+  block:
+    proc probe(): string =
+      ui:
+        tdiv:
+          try:
+            p: text "inside"
+          except CatchableError:
+            discard
+    discard probe()
+)
+
+const stringBlockMarkupRejected = not compiles(
+  block:
+    proc probe(): string =
+      ui:
+        fragment:
+          block:
+            p: text "inside"
+    discard probe()
+)
+
+const streamWhileMarkupRejected = not compiles(
+  block:
+    proc probe(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          var n = 0
+          while n < 1:
+            inc n
+            p: text "inside"
+      output.getOutput()
+    discard probe()
+)
+
+const streamTryMarkupRejected = not compiles(
+  block:
+    proc probe(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          try:
+            p: text "inside"
+          except CatchableError:
+            discard
+      output.getOutput()
+    discard probe()
+)
+
+const streamBlockMarkupRejected = not compiles(
+  block:
+    proc probe(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        fragment:
+          block:
+            p: text "inside"
+      output.getOutput()
+    discard probe()
+)
+
+const serverMarkuplessControlFlowCompiles = compiles(
+  block:
+    proc probe(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          var n = 0
+          while n < 1:
+            inc n
+          try:
+            inc n
+          except CatchableError:
+            discard
+          block:
+            inc n
+          p: text $n
+      output.getOutput()
+    discard probe()
+)
+
+suite "ui: a when inside an element, on the server backends":
+  test "stream mode writes the string mode's bytes, keys included":
+    ## The block of `fixtures/ssr_key_order.nim`'s `whenAfterSibling`,
+    ## written by `uiWrite` inside the same hydratable render.
+    let html = renderToString(proc(): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          h1: text "t"
+          when false:
+            p: text notDeclaredAnywhere
+          elif true:
+            p:
+              span: text "inside"
+          else:
+            p: text "never"
+          hr
+      output.getOutput())
+    check html == whenAfterSiblingMarkup
+
+  test "in a fragment, both backends write the same bytes":
+    let html = ui:
+      fragment:
+        h1: text "a"
+        when not declared(notDeclaredAnywhere):
+          p: text "b"
+          when false:
+            p: text notDeclaredAnywhere
+        hr
+    let output = newStringOutputStream()
+    uiWrite(output):
+      fragment:
+        h1: text "a"
+        when not declared(notDeclaredAnywhere):
+          p: text "b"
+          when false:
+            p: text notDeclaredAnywhere
+        hr
+    check html == "<h1>a</h1><p>b</p><hr />"
+    check output.getOutput() == html
+
+  test "a when with no branch taken renders nothing in its place":
+    let html = ui:
+      ul:
+        li: text "a"
+        when false:
+          li: text notDeclaredAnywhere
+        li: text "c"
+    check html == "<ul><li>a</li><li>c</li></ul>"
+
+suite "ui: markup inside a while, a try or a block is refused":
+  test "string mode refuses each":
+    check stringWhileMarkupRejected
+    check stringTryMarkupRejected
+    check stringBlockMarkupRejected
+
+  test "stream mode refuses each":
+    check streamWhileMarkupRejected
+    check streamTryMarkupRejected
+    check streamBlockMarkupRejected
+
+  test "positive control: the same constructs without markup compile and render":
+    check serverMarkuplessControlFlowCompiles
+    let html = ui:
+      tdiv:
+        var n = 0
+        while n < 2:
+          inc n
+        var parsed = 0
+        try:
+          parsed = parseInt("12")
+        except ValueError:
+          discard
+        block:
+          inc parsed
+        p: text $n & "/" & $parsed
+    check html == "<div><p>2/13</p></div>"
+    let output = newStringOutputStream()
+    uiWrite(output):
+      tdiv:
+        var n = 0
+        while n < 2:
+          inc n
+        var parsed = 0
+        try:
+          parsed = parseInt("12")
+        except ValueError:
+          discard
+        block:
+          inc parsed
+        p: text $n & "/" & $parsed
+    check output.getOutput() == html
+
+  test "positive control: names of void elements and nested blocks are not markup":
+    ## A void element's name used as an identifier in a condition or a
+    ## label, and a nested `ui:` / `uiWrite` block inside a `block` or a
+    ## `try`, which renders its own markup: none of them is refused.
+    var nested = ""
+    let html = ui:
+      tdiv:
+        var col = 0
+        let input = "ab"
+        while col < input.len:
+          inc col
+        block link:
+          inc col
+        block:
+          nested = ui:
+            p: text "nested"
+        p: text $col
+    check html == "<div><p>3</p></div>"
+    check nested == "<p>nested</p>"
+    let output = newStringOutputStream()
+    uiWrite(output):
+      tdiv:
+        try:
+          uiWrite(output):
+            p: text "nested"
+        except CatchableError:
+          discard
+    check output.getOutput() == "<div><p>nested</p></div>"
+
+const testsDir = parentDir(currentSourcePath())
+const repoRoot = parentDir(testsDir)
+
+proc nimCheck(path: string): tuple[output: string, exitCode: int] =
+  ## `nim check` of one fixture, from the repository root (its config).
+  let nim = findExe("nim")
+  doAssert nim.len > 0, "nim not on PATH (run under the dev shell)"
+  execCmdEx(nim & " check --hints:off " & quoteShell(path) & " 2>&1",
+    workingDir = repoRoot)
+
+proc fixtureExpect(path: string): tuple[wants: seq[string], line: int] =
+  ## The `# expect:` texts and the `# expect-line:` of a fixture.
+  for line in lines(path):
+    if line.startsWith("# expect:"):
+      result.wants.add line[len("# expect:") .. ^1].strip()
+    elif line.startsWith("# expect-line:"):
+      result.line = parseInt(line[len("# expect-line:") .. ^1].strip())
+  doAssert result.wants.len > 0 and result.line > 0,
+    path & ": missing '# expect:' or '# expect-line:'"
+
+suite "markup inside a while, a try or a block: one error on every backend":
+  test "each fixture fails with one error naming its construct":
+    ## `tests/dsl/control_flow/compile_fail/<backend>_<construct>.nim`, for
+    ## the string, stream and client backends and `while`, `try`, `block`.
+    var count = 0
+    for path in walkFiles(testsDir / "dsl" / "control_flow" / "compile_fail" /
+        "*.nim"):
+      checkpoint extractFilename(path)
+      let exp = fixtureExpect(path)
+      let (output, exitCode) = nimCheck(path)
+      checkpoint output
+      check exitCode != 0
+      var errors: seq[string]
+      for line in output.splitLines:
+        if " Error: " in line:
+          errors.add line
+      check errors.len == 1
+      if errors.len > 0:
+        check errors[0].startsWith(path & "(" & $exp.line & ", ")
+        for want in exp.wants:
+          check want in errors[0]
+      check "undeclared routine" notin output
+      inc count
+    check count == 9
+
+  test "positive control: the same shapes without markup pass nim check":
+    let path = testsDir / "dsl" / "control_flow" / "compile_ok" /
+      "all_backends.nim"
+    let (output, exitCode) = nimCheck(path)
+    checkpoint output
+    check exitCode == 0

@@ -196,6 +196,14 @@ import std/options
 import nim_everywhere/async_compat
 
 import isonim/core/[signals, computation, owner, batch, graph]
+
+# Signal writes in this module's generic procs are spelled as calls,
+# `` `val=`(s, v) ``, not as `s.val = v`. The assignment form is resolved
+# where the outermost generic is instantiated, in the caller's module, so it
+# would not compile unless the caller imported `isonim/core/signals` too
+# ("'val(...)' cannot be assigned to"). A call binds the setter here, where
+# `signals` is imported.
+
 import ./streams
 import ./readiness
 
@@ -366,8 +374,8 @@ proc settleAnswer[T](av: AsyncValue[T]; f: Flight; value: T; done: bool;
   o.refreshing = false
   if done: o.closed = f.serial
   batch proc() =
-    if not keepValue: av.answer.val = value
-    av.outcome.val = o
+    if not keepValue: `val=`(av.answer, value)
+    `val=`(av.outcome, o)
     av.mark(done)
     if after != nil: after()
 
@@ -432,7 +440,7 @@ proc settleError[T](av: AsyncValue[T]; f: Flight; message: string;
   o.closed = f.serial
   batch proc() =
     if changed: av.answer.notifyChanged()
-    av.outcome.val = o
+    `val=`(av.outcome, o)
     if after != nil: after()
 
 proc isNoQuestion[S](question: S): bool =
@@ -470,7 +478,7 @@ proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
       var o = av.outcome.value
       o.closed = 0
       if pending: o.refreshing = true
-      av.outcome.val = o
+      `val=`(av.outcome, o)
     let f = Flight(serial: a.serial, live: true)
     av.current = f
     if fresh and known != nil:
@@ -708,9 +716,9 @@ proc foldChunk[S, C, A](av: AsyncValue[A]; f: Flight; question: S; chunk: C;
     return
   f.chunked = true
   batch proc() =
-    if first: av.answer.val = fresh
+    if first: `val=`(av.answer, fresh)
     else: av.answer.notifyChanged()
-    av.outcome.val = o
+    `val=`(av.outcome, o)
     av.mark(false)
 
 proc createAsyncStream*[S, C, A](input: proc(): S;
@@ -1036,8 +1044,8 @@ proc mutate*[T](av: AsyncValue[T]; value: T) =
   o.refreshing = false
   o.local = true
   batch proc() =
-    av.answer.val = value
-    av.outcome.val = o
+    `val=`(av.answer, value)
+    `val=`(av.outcome, o)
 
 proc isDisposed*[T](av: AsyncValue[T]): bool = av.disposed
   ## True once `av` has ended, by `dispose` or with its owner.

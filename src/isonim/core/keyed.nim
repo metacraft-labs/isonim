@@ -25,6 +25,13 @@
 import std/tables
 import types, graph, signals, computation, owner, batch
 
+# Signal writes in this module's generic procs are spelled as calls,
+# `` `val=`(s, v) ``, not as `s.val = v`. The assignment form is resolved
+# where the outermost generic is instantiated, in the caller's module, so it
+# would not compile unless the caller imported `isonim/core/signals` too
+# ("'val(...)' cannot be assigned to"). A call binds the setter here, where
+# `signals` is imported.
+
 type
   KeyedRows[T, K, U] = ref object
     ## The rows of one keyed list, in the list's order. Shared by `mapKeyed`
@@ -168,8 +175,8 @@ proc update[T, K, U](rows: KeyedRows[T, K, U]; newItems: seq[T];
   batch proc() =
     for j in 0 ..< newLen:
       if source[j] >= 0:
-        newItemSignals[j].val = newItems[j]
-        newIndexSignals[j].val = j
+        `val=`(newItemSignals[j], newItems[j])
+        `val=`(newIndexSignals[j], j)
     rows.keys = newKeys
     rows.items = newItemSignals
     rows.indexes = newIndexSignals
@@ -234,5 +241,5 @@ proc mapKeyed*[T, K, U](each: proc(): seq[T];
   createComputed proc() =
     let items = each()
     rows.update(items, build, proc(changed: bool) =
-      if changed: list.val = rows.values)
+      if changed: `val=`(list, rows.values))
   result = proc(): seq[U] = list.val

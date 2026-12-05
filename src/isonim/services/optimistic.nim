@@ -152,6 +152,14 @@
 import nim_everywhere/time
 
 import isonim/core/[signals, computation, owner, batch, graph]
+
+# Signal writes in this module's generic procs are spelled as calls,
+# `` `val=`(s, v) ``, not as `s.val = v`. The assignment form is resolved
+# where the outermost generic is instantiated, in the caller's module, so it
+# would not compile unless the caller imported `isonim/core/signals` too
+# ("'val(...)' cannot be assigned to"). A call binds the setter here, where
+# `signals` is imported.
+
 import ./async_value
 # The private run machinery of the action module, instantiated here for
 # actions whose runs guess; nothing else in IsoNim instantiates it.
@@ -271,9 +279,9 @@ proc finish[T](g: Guess[T]; state: GuessState) =
   let at = o.guesses.find(g)
   if at >= 0: o.guesses.delete(at)
   batch proc() =
-    g.stateSignal.val = state
+    `val=`(g.stateSignal, state)
     o.layers.bump()
-    o.live.val = o.guesses.len
+    `val=`(o.live, o.guesses.len)
     if g.onEnd != nil and state != GuessState.dropped:
       o.runOnEnd(g.onEnd, state)
 
@@ -290,8 +298,8 @@ proc endOverlay[T](o: Overlay[T]) =
       if g.timer != nil:
         cancelTimer(g.timer)
         g.timer = nil
-      g.stateSignal.val = GuessState.dropped
-    o.live.val = 0
+      `val=`(g.stateSignal, GuessState.dropped)
+    `val=`(o.live, 0)
 
 proc fold[T](o: Overlay[T]; value: var T): int =
   ## Fold the base through the applied layers into `value`; returns how
@@ -543,7 +551,7 @@ proc guess*[T](o: Overlay[T]; edit: Edit[T];
     for h in replaced: h.finish(GuessState.superseded)
     o.guesses.add g
     o.layers.bump()
-    o.live.val = o.guesses.len
+    `val=`(o.live, o.guesses.len)
   g
 
 proc armTimer[T](g: Guess[T])
@@ -582,7 +590,7 @@ proc succeeded*[T](g: Guess[T]) =
     g.finish(GuessState.confirmed)
     return
   batch proc() =
-    g.stateSignal.val = GuessState.confirming
+    `val=`(g.stateSignal, GuessState.confirming)
     g.armTimer()
     if refreshes and
         g.question == untrack(proc(): int = o.currentQuestion()):

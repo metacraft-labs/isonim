@@ -3,9 +3,11 @@
 ## Checks the doc comments of the modules a user of the reactive core learns
 ## first (the async value, stream, callback, action, fan-out and optimistic
 ## overlay services, the ViewModel base, the owner, error-routing and flush
-## code of the core, the opt-in deferred flush, the split effect, the
-## development diagnostics, keyed
-## lists, and the hand-over of async answers to hydration):
+## code of the core and its shared types, the opt-in deferred flush, the
+## split effect, the development diagnostics, keyed lists and the list
+## reconciliation, the loading boundary on the core, the server and the web
+## renderer, the renderers' entry to the core, streamed server rendering, and
+## the hand-over of async answers to hydration):
 ##
 ## 1. every exported symbol of each listed module has a doc comment, and so
 ##    has every exported field of its exported object types;
@@ -18,8 +20,9 @@
 ##    (`ABC-M1`, `ABC-G1`) or a design-record entry identifier (`D` and a
 ##    number, as a whole word). When a project-management repository is
 ##    checked out next to this one, the names of its specification files
-##    (hyphenated, and not the name of a checked-out repository) are refused
-##    too, with or without `.md`.
+##    (hyphenated, not the name of a checked-out repository, and not one of
+##    the ordinary terms in `OrdinaryTerms`) are refused too, with or without
+##    `.md`.
 ##
 ## The symbols come from the compiler itself: each module is run through
 ## `nim jsondoc`, whose entries are the module's exported symbols with their
@@ -34,8 +37,10 @@
 ## unmodified copy passes, then applies one mutation at a time (a doc comment
 ## deleted, a field's doc comment deleted, a broken doc comment, a Markdown
 ## file name, a requirement identifier, a milestone identifier, an entry
-## identifier, a project-management repository name, a specification name)
-## and requires the check to reject each with the expected finding. It also
+## identifier, a project-management repository name, a specification name,
+## a specification name that contains an ordinary term) and requires the check
+## to reject each with the expected finding, and one more (an ordinary term
+## that a specification file is named after) that it requires to pass. It also
 ## requires the module list to be non-empty and every module to export at
 ## least one symbol, which the plain run checks as well. Exit status: 0 when
 ## everything passes, 1 otherwise.
@@ -65,6 +70,11 @@ const
     "src/isonim/services/replayed.nim",
     "src/isonim/ssr/answers.nim",
     "src/isonim/web/answers.nim",
+    "src/isonim/core/types.nim",
+    "src/isonim/core/reconcile.nim",
+    "src/isonim/rxcore.nim",
+    "src/isonim/ssr/streaming.nim",
+    "src/isonim/web/loading.nim",
   ]
     ## The modules checked, relative to the repository root.
 
@@ -78,10 +88,12 @@ const
     ## checked in every configuration that has it.
   OnlyPasses = [
     ("src/isonim/web/answers.nim", @["--backend:js -d:isonimHydrateAnswers"]),
+    ("src/isonim/web/loading.nim", @["--backend:js"]),
   ]
     ## The modules that compile in one configuration only (the client's
-    ## answer replay: JS, and only with its define), with the passes they
-    ## are documented in instead of `Passes`.
+    ## answer replay: JS, and only with its define; the web renderer's
+    ## loading boundary: JS), with the passes they are documented in instead
+    ## of `Passes`.
 
 type
   FindingKind* = enum
@@ -176,11 +188,29 @@ proc scanText*(text: string; specNames: openArray[string]): seq[(FindingKind, st
         result.add((fkSpecName, "line " & $lineOf(text, at) & ": " & name))
       at = text.find(name, at + 1)
 
+const OrdinaryTerms* = ["Objective-C"]
+  ## Ordinary terms that a specification file may be named after but that,
+  ## written in a comment, name no document, so public code may use them. A
+  ## file name is the name of a private document only when the name points at
+  ## that document; a language's or a technology's own name (a file of
+  ## conventions for a language may be named after the language) points at
+  ## the thing itself, and refusing it would make the check depend on which
+  ## project-management repositories happen to be checked out beside this one.
+  ## The match is exact: a longer name that contains a term (`Objective-C-`
+  ## and more words) is still a specification name. Add a term only when it
+  ## is ordinary vocabulary outside every specification, never to let a
+  ## document's own title through.
+
+proc isSpecName*(stem: string; repos: HashSet[string]): bool =
+  ## Whether the file name `stem` of a specification counts as the name of
+  ## that specification: hyphenated, not the name of a checked-out repository
+  ## (which public code may name) and not an ordinary term.
+  '-' in stem and stem notin repos and stem notin OrdinaryTerms
+
 proc siblingSpecNames*(workspace: string): seq[string] =
   ## The names of the specification files of every project-management
   ## repository checked out in `workspace` (a directory ending in `-pm` with a
-  ## `spec/` directory), keeping only hyphenated names that are not also the
-  ## name of a checked-out repository (which public code may name). Empty
+  ## `spec/` directory), keeping only those that `isSpecName` accepts. Empty
   ## when there is none, as in a clone of this repository on its own.
   var repos = initHashSet[string]()
   for kind, path in walkDir(workspace):
@@ -193,7 +223,7 @@ proc siblingSpecNames*(workspace: string): seq[string] =
     if not dirExists(spec): continue
     for file in walkDirRec(spec):
       let (_, stem, ext) = splitFile(file)
-      if ext == ".md" and '-' in stem and stem notin repos:
+      if ext == ".md" and isSpecName(stem, repos):
         names.incl stem
   for n in names: result.add n
   result.sort()
@@ -335,12 +365,26 @@ type Mutation = object
   module: string
   find: string     ## Replaced by `replace`; empty: `replace` is appended.
   replace: string
-  expect: set[FindingKind]
+  expect: set[FindingKind] ## Empty: the mutated module must pass.
   expectDetail: string
 
-proc selfTest(repo: string; specNames: seq[string]): bool =
+const
+  OrdinaryProbe = "Objective-C"
+    ## An ordinary term that is also a specification's file name in some
+    ## checkouts, added to the self-test's names whatever is checked out.
+  ContainingProbe = "Objective-C-Probe-Notes"
+    ## A specification name that contains `OrdinaryProbe`.
+
+proc selfTest(repo: string; siblingNames: seq[string]): bool =
   ## Runs the check on a copy of `src/` and on one mutation of it at a time.
+  ## The names are the sibling checkouts' plus two probe file names put
+  ## through the same `isSpecName` filter, so the ordinary-term controls run
+  ## whichever project-management repositories are checked out.
   result = true
+  var specNames = siblingNames
+  for probe in [OrdinaryProbe, ContainingProbe]:
+    if isSpecName(probe, initHashSet[string]()) and probe notin specNames:
+      specNames.add probe
   let tmp = createTempDir("check_design_notes_self", "")
   try:
     # The copy sits beside a link to the sibling the modules import, at the
@@ -399,16 +443,26 @@ proc selfTest(repo: string; specNames: seq[string]): bool =
         replace: "\n# Planned in acme-pm.\n", expect: {fkPrivateRepo},
         expectDetail: "acme-pm"),
     ]
-    if specNames.len > 0:
+    # An ordinary term in a comment passes even when a specification file is
+    # named after it; a longer specification name containing it does not.
+    mutations.add Mutation(name: "an ordinary term that names a specification file",
+      module: "src/isonim/services/fan_out.nim",
+      replace: "\n# An " & OrdinaryProbe & " object pointer is compared by identity.\n",
+      expect: {})
+    mutations.add Mutation(name: "a specification name containing an ordinary term",
+      module: "src/isonim/services/fan_out.nim",
+      replace: "\n# See " & ContainingProbe & ".\n", expect: {fkSpecName},
+      expectDetail: ContainingProbe)
+    if siblingNames.len > 0:
       # A real specification name, without its extension, so only the
       # specification-name rule can catch it.
       mutations.add Mutation(name: "a specification named without .md",
         module: "src/isonim/services/streams.nim",
-        replace: "\n# See " & specNames[0] & ".\n", expect: {fkSpecName},
-        expectDetail: specNames[0])
+        replace: "\n# See " & siblingNames[0] & ".\n", expect: {fkSpecName},
+        expectDetail: siblingNames[0])
     else:
       echo "  note no project-management checkout beside this repository: the ",
-        "specification-name rule is not exercised"
+        "specification-name rule is exercised on the probe names only"
     for m in mutations:
       let path = root / m.module
       let original = readFile(path)
@@ -424,6 +478,14 @@ proc selfTest(repo: string; specNames: seq[string]): bool =
       writeFile(path, mutated)
       try:
         let r = check(root, [m.module], specNames)
+        if m.expect == {}:
+          if r.findings.len == 0:
+            echo "  ok   accepted: ", m.name
+          else:
+            echo "  FAIL not accepted: ", m.name
+            printReport(r)
+            result = false
+          continue
         var caught = false
         for f in r.findings:
           if f.kind in m.expect and m.expectDetail in f.detail: caught = true

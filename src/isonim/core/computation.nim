@@ -256,6 +256,12 @@ proc createEffect*(fn: proc()) =
   ## A `CatchableError` it raises goes to the nearest handler on its owner
   ## chain (`owner.onError`, an error boundary), and the rest of the flush
   ## still runs; a `Defect` is not routed (see `owner.onError`).
+  ##
+  ## In a development build (see `core/diagnostics`), an effect that writes
+  ## a signal it read earlier in the same run, directly or through a memo,
+  ## is recorded as `EFFECT_WRITES_OWN_SOURCE` (the write runs it again),
+  ## and one created with no current owner as `NO_OWNER` (nothing would
+  ## dispose it). Recording one never changes what runs.
   createComputation(fn, pure = false, initial = true)
 
 proc createEffectWithErrorArm*(fn: proc(); onError: ErrorHandler) =
@@ -317,6 +323,11 @@ proc createMemo*[T](fn: proc(): T; equals: EqualityFn[T] = nil): Memo[T] =
   ## reader). A later successful run clears it and tells the readers again,
   ## even when the value equals the last good one. A `Defect` is not kept
   ## and is not routed (see `owner.onError`).
+  ##
+  ## `fn` is meant to derive a value: in a development build (see
+  ## `core/diagnostics`) a signal written while it runs is recorded as
+  ## `WRITE_IN_COMPUTE`. Derive the value with another memo, or write from
+  ## an effect, an event handler or `createComputed`.
   let memoSig = MemoSignalState[T](
     observers: @[],
     observerSlots: @[],
