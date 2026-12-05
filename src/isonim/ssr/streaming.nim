@@ -35,30 +35,52 @@ import isonim/ssr/answers
 
 type
   StreamOptions* = object
+    ## The options of a streamed render.
     onCompleteShell*: proc()
+      ## Called once the shell has been written, or nil.
     onCompleteAll*: proc()
+      ## Called once every boundary has been resolved or the stream is
+      ## finished (`finishStream`), or nil.
     nonce*: string
+      ## The response's Content-Security-Policy nonce, carried by every
+      ## script the stream writes, or "".
     answers*: AnswerRecorder
       ## The recorder of the services the page's ViewModels use, or nil:
       ## its answers are sent after the shell and in each streamed chunk.
 
   SuspenseBoundary* = object
+    ## A boundary whose fallback went into the shell and whose content is
+    ## sent in a later chunk.
     id*: string
+      ## The boundary's id in the page (`S:` and a number by default).
     placeholder*: string
+      ## The fallback markup sent with the shell.
 
   StreamContext* = ref object
+    ## The state of one streamed render.
     output*: OutputStream
+      ## Where the shell and the chunks are written.
     shell*: string
+      ## The shell's markup, as rendered.
     boundaries*: Table[string, SuspenseBoundary]
+      ## The boundaries whose fallback is in the shell, by id.
     resolvedBoundaries*: Table[string, string]
+      ## The markup each resolved boundary sent, by id.
     shellEmitted*: bool
+      ## True once the shell has been written.
     allResolved*: bool
+      ## True once every boundary is resolved or the stream is finished.
     onCompleteShell*: proc()
+      ## See `StreamOptions.onCompleteShell`.
     onCompleteAll*: proc()
+      ## See `StreamOptions.onCompleteAll`.
     nonce*: string
+      ## See `StreamOptions.nonce`.
     chunks*: seq[string]
+      ## Everything written so far, the shell first, one entry per write.
     boundaryCounter: int
     answers*: AnswerRecorder
+      ## See `StreamOptions.answers`.
     loadingEnders: seq[proc() {.closure.}]
       ## The roots of the streamed loading boundaries still waiting.
     loadingIds: seq[string]
@@ -66,9 +88,13 @@ type
       ## shell carries the swap function `$dl` when there is one.
 
   StreamResult* = ref object
+    ## What `renderToStream` returns, to resolve boundaries and read the
+    ## output.
     ctx*: StreamContext
+      ## The render's context.
 
 var currentStreamContext* {.threadvar.}: StreamContext
+  ## The context of the streamed render started last on this thread.
 
 proc scriptOpenTag(nonce: string): string =
   ## `<script>`, with the response's CSP nonce when there is one.  A page

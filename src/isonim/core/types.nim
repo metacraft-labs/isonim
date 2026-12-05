@@ -1,19 +1,24 @@
 ## isonim/core/types.nim
 ##
-## Core type definitions: Accessor[T], Setter[T], ComputationState enum.
+## Core type definitions: `Accessor[T]`, `Setter[T]`, `ComputationState` enum.
 ## These are the foundational types used throughout the reactive system.
 ##
 ## Port of SolidJS signal.ts type definitions.
 
 type
   ComputationState* = enum
+    ## Whether a computation is up to date, as the flush sees it.
     csClean = 0    ## No pending updates
     csStale = 1    ## Definitely needs re-execution
     csPending = 2  ## May need update (ancestor changed)
 
   Accessor*[T] = proc(): T {.closure.}
+    ## A read of a reactive value; tracked when it reads a signal or a memo.
   Setter*[T] = proc(value: T) {.closure.}
+    ## A write of a reactive value.
   EqualityFn*[T] = proc(prev, next: T): bool
+    ## A comparator: true when `next` equals `prev`, so the write or the
+    ## new value of a memo does not notify the readers.
 
 type
   NotReadyError* = object of CatchableError

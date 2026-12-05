@@ -133,6 +133,11 @@ proc withViewModel*[T: ViewModel](create: proc(dispose: proc()): T): T =
   ## owner, the root is one of its children (see `createRoot`), so the
   ## ViewModel is disposed with that owner too, its streams cancelled.
   ## Created with no current owner, it lives until its own `dispose`.
+  ##
+  ## In a development build (see `core/diagnostics`), a write to a signal
+  ## created under the ViewModel's root, made after the ViewModel was
+  ## disposed, is recorded as `VIEWMODEL_WRITE_AFTER_DISPOSE`: stop such
+  ## work when the ViewModel ends (`track`, `own`, or `isDisposed`).
   var vm: T
   createRoot proc(dispose: proc()) =
     when isonimDiagnostics:

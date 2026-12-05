@@ -3,9 +3,11 @@
 ## Checks the doc comments of the modules a user of the reactive core learns
 ## first (the async value, stream, callback, action, fan-out and optimistic
 ## overlay services, the ViewModel base, the owner, error-routing and flush
-## code of the core, the opt-in deferred flush, the split effect, the
-## development diagnostics, keyed
-## lists, and the hand-over of async answers to hydration):
+## code of the core and its shared types, the opt-in deferred flush, the
+## split effect, the development diagnostics, keyed lists and the list
+## reconciliation, the loading boundary on the core, the server and the web
+## renderer, the renderers' entry to the core, streamed server rendering, and
+## the hand-over of async answers to hydration):
 ##
 ## 1. every exported symbol of each listed module has a doc comment, and so
 ##    has every exported field of its exported object types;
@@ -65,6 +67,11 @@ const
     "src/isonim/services/replayed.nim",
     "src/isonim/ssr/answers.nim",
     "src/isonim/web/answers.nim",
+    "src/isonim/core/types.nim",
+    "src/isonim/core/reconcile.nim",
+    "src/isonim/rxcore.nim",
+    "src/isonim/ssr/streaming.nim",
+    "src/isonim/web/loading.nim",
   ]
     ## The modules checked, relative to the repository root.
 
@@ -78,10 +85,12 @@ const
     ## checked in every configuration that has it.
   OnlyPasses = [
     ("src/isonim/web/answers.nim", @["--backend:js -d:isonimHydrateAnswers"]),
+    ("src/isonim/web/loading.nim", @["--backend:js"]),
   ]
     ## The modules that compile in one configuration only (the client's
-    ## answer replay: JS, and only with its define), with the passes they
-    ## are documented in instead of `Passes`.
+    ## answer replay: JS, and only with its define; the web renderer's
+    ## loading boundary: JS), with the passes they are documented in instead
+    ## of `Passes`.
 
 type
   FindingKind* = enum

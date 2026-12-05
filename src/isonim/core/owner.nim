@@ -37,6 +37,10 @@ proc createRoot*(fn: proc(dispose: proc())) =
   ## computations, each disposed exactly once), then the cleanups registered
   ## on the root itself, in registration order. The order among siblings is
   ## not their creation order once a root has been released by hand.
+  ## Disposal is re-entrant: a cleanup under the root (its own, or one of a
+  ## child) may call `dispose`, or dispose an owner of the root, while the
+  ## root is being disposed. The root still ends once: every child and every
+  ## cleanup runs exactly once, in the order above.
   ## (Owned nested roots are not yet a stable API.)
   let prevOwner = Owner
   let prevListener = Listener
