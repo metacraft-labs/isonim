@@ -107,6 +107,21 @@ repro exec -- nim c -r tests/test_editor_shell_views.nim
 repro exec -- bash -lc 'cd tests/browser && npx playwright test --project=metacraft-web-editor'
 ```
 
+## Acceptance edges outside the default build
+
+A bare `repro build` builds every edge of `repro.nim` except the `test` runs
+and the acceptance edges that need what a normal host does not have. Those
+run only when their collection is named:
+
+```sh
+repro build test-editor-color-source     # needs the private ../metacraft-web sibling
+repro build editor-authoring-runtime     # needs a supported Claude ACP provider
+repro build test-editor-sdk-native       #   and its account, as do
+repro build test-editor-authoring-real   #   these two
+```
+
+The Justfile recipes of the same names run them without `repro`.
+
 ## Server functions, the route manifest and SSR hydration against nginx
 
 `just test-nginx` runs server functions over HTTP, the typed route manifest

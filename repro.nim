@@ -1764,6 +1764,29 @@ package isonim:
     discard collect("test-content-c", contentNativeActions)
     discard collect("test-content-js", contentJsActions)
     discard collect("test", testExecuteActions)
+    # --- What a bare ``repro build`` builds --------------------------------
+    # Without a default, a bare ``repro build`` builds every edge outside the
+    # ``test`` collection, which takes in the acceptance edges that only run
+    # with what a normal host does not have: the metacraft-web consumer check
+    # (``test-editor-color-source``: the private ``../metacraft-web`` sibling)
+    # and the real-account authoring chain (``editor-authoring-runtime``,
+    # ``test-editor-sdk-native``, ``test-editor-authoring-real``: a supported
+    # Claude ACP provider and its account). The default is therefore every
+    # edge except the ``test`` runs and that chain. Each of them still runs,
+    # unchanged, when its collection is named:
+    # ``repro build test-editor-color-source`` and so on. Naming the
+    # collection is the opt-in; a switch read from the environment would not
+    # be one, because the graph is cached across invocations that differ
+    # only in their environment.
+    let optInAcceptance = [colorSourceEdge, sdkRuntimeEdge,
+      sdkRuntimeValidationEdge, sdkNativeEdge, authoringRealEdge]
+    var notDefault: seq[string] = @[]
+    for action in testExecuteActions: notDefault.add action.id
+    for action in optInAcceptance: notDefault.add action.id
+    var defaultActions: seq[BuildActionDef] = @[]
+    for action in registeredBuildActions():
+      if action.id notin notDefault: defaultActions.add action
+    defaultBuildAction(collect("default", defaultActions))
     discard collect("test-builds", testBuildActions)
     discard collect("js-test", jsExecuteActions)
     discard collect("js-test-builds", jsBuildActions)
