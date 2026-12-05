@@ -189,6 +189,16 @@
               # orchestrates the local dev cluster (see process-compose.yaml).
               postgresql_16
               process-compose
+              # Programs the test graph starts (repro.nim `uses:` names each
+              # one, and path-mode provisioning resolves it here, so a test
+              # never depends on what the host happens to install):
+              # ``git`` (GUI proofs record HEAD; the workspace fixtures build
+              # real repositories), ``perl`` for ``shasum -a 256`` (capture
+              # digests; the same spelling works on macOS), and ``curl``
+              # (the design-review HTTP route tests).
+              git
+              perl
+              curl
               # Phase A: ACP-speaking Claude Code adapter. Exposes both
               # ``claude-code-acp`` (legacy/expected name) and
               # ``claude-agent-acp`` (current upstream name) on $PATH.
@@ -210,6 +220,10 @@
               [
                 chromium
                 chromedriver
+                # ``ps`` / ``pgrep`` for the owned-process tests. Linux only:
+                # macOS ships BSD ``ps``/``pgrep`` in /bin and /usr/bin, which
+                # is what those tests expect there.
+                procps
               ]
             );
 

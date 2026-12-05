@@ -860,6 +860,28 @@ package isonim:
     "cp"
     "yarn"
     "npx"
+    # The programs the test edges themselves start (the `test` collection):
+    #   * `git`: the GUI proofs record `git rev-parse HEAD`
+    #     (`tests/test_editor_*_gui.mjs`, `test_editor_color_parity.mjs`),
+    #     `tests/helpers/native_literal_fixture.py` lists the protected tracked
+    #     sources, and the design-review workspace fixtures and the
+    #     clean-tree gate read and build real repositories;
+    #   * `shasum`: the gallery / list-history tests digest their seeded
+    #     captures with `shasum -a 256`, as `campaign_routes.nim` does;
+    #   * `ps`, `pgrep`: the owned-process tests enumerate and reap the
+    #     process trees they start (`tests/test_editor_server.py`,
+    #     `test_design_review_harbor_preparation.py`,
+    #     `test_editor_source_bindings_gui.mjs`,
+    #     `e2e_design_review_cli_serve_lifecycle.nim`);
+    #   * `curl`: the design-review HTTP route tests drive the serve daemon
+    #     with it (`tests/helpers/design_review_http_fixture.nim`).
+    # The flake dev shell provides each of them (`flake.nix`), so path-mode
+    # provisioning resolves them to the shell's packages, not the host's.
+    "git"
+    "shasum"
+    "ps"
+    "pgrep"
+    "curl"
 
     # The five landed sibling Nim-library producers (SC-11 develop-mode
     # from-source consumption). ``src/isonim/editor/*`` import each of these;
