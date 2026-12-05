@@ -1586,6 +1586,14 @@ class NativeReSetAndSelectorListTests(InspectorSourceTransactionTests):
                 self.assertEqual(sorted(back["values"]), rows)
 
     def test_a_selector_list_rule_is_refused_for_edit_and_removal(self):
+        def other_edits():
+            return {other["key"]: other.get("edits", {}) for other in self.metadata()
+                    if other["key"] != "style.secondary-action"}
+        # What the other entries state before the selector list exists: the
+        # fixture's own #action declares every padding and radius longhand
+        # after its shorthand, so those shorthands are refused there already
+        # (5a1384fb). The list must not change any of it.
+        before = other_edits()
         listed = self.original.replace(b"#secondary-action { width:160px;", b"#secondary-action, .ghost { width:160px;", 1)
         self.assertNotEqual(listed, self.original)
         self.source.write_bytes(listed)
@@ -1599,9 +1607,11 @@ class NativeReSetAndSelectorListTests(InspectorSourceTransactionTests):
         self.assertEqual(row.get("edits", {}).get("width"), reason)
         self.assertEqual(row["removals"]["width"], reason)
         self.assertEqual(set(row.get("edits", {})), set(row["values"]))
-        # Every other entry states nothing against its edits.
-        self.assertTrue(all(not reason for other in self.metadata() if other["key"] != "style.secondary-action"
-                            for reason in other.get("edits", {}).values()))
+        # Every other entry states exactly what it stated without the list,
+        # and none of it is the selector-list refusal.
+        self.assertEqual(other_edits(), before)
+        self.assertFalse(any("selector list" in reason for edits in before.values()
+                             for reason in edits.values()))
         for value in ["170px", ""]:
             with self.subTest(value=value):
                 refused = self.operate(self.edit(row, "secondary-action", "width", value, "160px"), expected=4)

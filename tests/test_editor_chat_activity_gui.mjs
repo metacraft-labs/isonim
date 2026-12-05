@@ -270,7 +270,17 @@ try{
       assert.equal(result.status,'applied');
       const node=visibleFrame.locator(`[data-isonim-element-id="${target}"]`);
       assert.equal(await node.getAttribute('data-editor-agent-highlight'),'true');
-      assert.equal(await node.evaluate(el=>getComputedStyle(el).outlineWidth),'2px');
+      // The agent highlight is editor chrome (637fde32): one overlay in the
+      // highlighted element's own document, drawn over its border box with a
+      // 2px ring. The element's own outline is not touched.
+      await visibleFrame.waitForFunction(id=>{
+        const el=document.querySelector(`[data-isonim-element-id="${id}"]`),ring=document.getElementById('isonim-editor-agent-highlight');
+        if(!el||!ring||ring.hidden)return false;
+        const a=el.getBoundingClientRect(),b=ring.getBoundingClientRect();
+        return Math.abs(a.left-b.left)<0.5&&Math.abs(a.top-b.top)<0.5&&Math.abs(a.width-b.width)<0.5&&Math.abs(a.height-b.height)<0.5;
+      },target,{timeout:5000});
+      assert.equal(await visibleFrame.locator('#isonim-editor-agent-highlight').count(),1,'one agent highlight overlay');
+      assert.equal(await visibleFrame.locator('#isonim-editor-agent-highlight').evaluate(el=>getComputedStyle(el).outlineWidth),'2px');
       const after=JSON.parse(await previewPage.evaluate(()=>window.__chatTest.controlState()));
       if(command==='select'){
         assert(await node.evaluate(el=>el.ownerDocument.activeElement===el));assert.equal(after.selection,'primary');

@@ -139,11 +139,15 @@ suite "editor Agent Harbor adapter":
     check node["prompt"].kind == JString
     check node["prompt"].getStr.contains("Make it clearer")
     check node["prompt"].getStr.contains("story: TaskRow/Active")
-    # nim-agents' harborPromptText renders each resource as
-    # `Resource: <uri> (<mimeType>)`.
-    let resourceLines = node["prompt"].getStr.split("\n\n").filterIt(it.startsWith("Resource: "))
+    # nim-agents' harborPromptText renders each resource as one
+    # `resource: {"uri": ..., "mimeType": ...}` JSON block (nim-agents
+    # 3a57431, "keep resource identities in Harbor prompt text").
+    const resourcePrefix = "resource: "
+    let resourceLines = node["prompt"].getStr.split("\n\n").filterIt(it.startsWith(resourcePrefix))
     doAssert resourceLines.len == 1, "exactly one selected source resource is required"
-    check resourceLines[0] == "Resource: file:///work/isonim/src/Button.nim#L42 (text/x-nim)"
+    let resource = parseJson(resourceLines[0][resourcePrefix.len .. ^1])
+    check resource == %*{"uri": "file:///work/isonim/src/Button.nim#L42",
+                         "mimeType": "text/x-nim"}
     check node["agents"][0]["type"].getStr() == "acp"
     check node["agents"][0]["acpStdioLaunchCommand"]["binary"].getStr() == "mock-agent"
 
