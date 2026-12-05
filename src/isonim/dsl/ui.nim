@@ -541,6 +541,97 @@ proc isElementCall(name: string; node: NimNode): bool {.compileTime.} =
   return false
 
 # ---------------------------------------------------------------------------
+# Control flow inside an element
+# ---------------------------------------------------------------------------
+#
+# Every backend renders the markup in an `if`, a `case`, a `for` and a
+# `when` inside an element or a `fragment:` (a `when` keeps its compile-time
+# choice of branch: the branches not taken are not compiled). A `while`, a
+# `try` or a `block` is passed through as a plain Nim statement, so markup in
+# it would reach the compiler as calls of undeclared routines (`p`, `text`).
+# `rejectMarkupInStatement` turns that into one error naming the construct,
+# on all three backends. The same constructs without markup (a counting
+# loop, a `try` around a computation) are plain statements and still compile.
+
+const markuplessControlFlow = {nnkWhileStmt, nnkTryStmt, nnkBlockStmt}
+  ## Control flow whose body no backend renders as markup.
+
+proc controlFlowKeyword(node: NimNode): string {.compileTime.} =
+  ## The keyword a control-flow node is written with, for messages.
+  case node.kind
+  of nnkIfStmt, nnkIfExpr: "if"
+  of nnkCaseStmt: "case"
+  of nnkForStmt: "for"
+  of nnkWhileStmt: "while"
+  of nnkWhenStmt: "when"
+  of nnkTryStmt: "try"
+  else: "block"
+
+proc isMarkupStatement(node: NimNode): bool {.compileTime.} =
+  ## A statement written in one of the DSL's markup forms: `text`, `raw` or
+  ## `fragment:`, a known tag with attributes or a child block
+  ## (`p: text "x"`, `a(href = u)`), or a bare void element (`hr`). A known
+  ## tag called like a proc (`del(s, 0)`) is not counted, since it is plain
+  ## Nim inside a `while` today.
+  case node.kind
+  of nnkCall, nnkCommand:
+    let name = callHeadName(node)
+    if name in ["text", "raw", "fragment"]:
+      return true
+    if isHtmlElement(resolveTagName(name)):
+      for i in 1 ..< node.len:
+        if node[i].kind in {nnkExprEqExpr, nnkStmtList}:
+          return true
+    false
+  of nnkIdent:
+    isVoidElement(resolveTagName(node.strVal))
+  else:
+    false
+
+proc markupInside(node: NimNode): NimNode {.compileTime.} =
+  ## The first statement in markup form in `node`'s bodies, or nil.
+  ##
+  ## Only statements are tested: a void element's name in an expression is
+  ## an identifier, not markup (`while col < n`, `block link:`,
+  ## `i < input.len`). Nested control flow is searched (an `if` or a `for`
+  ## inside a `while` has bodies of its own). A call that is not markup is
+  ## not looked into: a block passed to it belongs to that call (a nested
+  ## `ui:` or `uiWrite` renders its own markup, a template decides what its
+  ## body means), and refusing it would reject code that compiles.
+  case node.kind
+  of nnkStmtList:
+    for stmt in node:
+      if isMarkupStatement(stmt):
+        return stmt
+      let found = markupInside(stmt)
+      if found != nil:
+        return found
+    nil
+  of nnkCall, nnkCommand, nnkIdent, nnkSym, nnkLetSection, nnkVarSection,
+      nnkConstSection, nnkAsgn, nnkProcDef, nnkFuncDef, nnkLambda,
+      nnkTemplateDef, nnkMacroDef, nnkIteratorDef:
+    nil
+  else:
+    for child in node:
+      let found = markupInside(child)
+      if found != nil:
+        return found
+    nil
+
+proc rejectMarkupInStatement(node: NimNode) {.compileTime.} =
+  ## A `while`, `try` or `block` inside an element (or a `fragment:`) that
+  ## holds markup: a compile error naming the construct and what works.
+  if node.kind notin markuplessControlFlow: return
+  if markupInside(node) == nil: return
+  let keyword = controlFlowKeyword(node)
+  error("ui: cannot render markup inside a `" & keyword & "`: no backend " &
+    "renders the markup in a `while`, a `try` or a `block`. Markup renders " &
+    "inside an `if`, a `case`, a `for` or a `when`. Compute what the " &
+    "markup needs before it (a `try` or a loop that builds a value, then a " &
+    "`for` over that value), or move the `" & keyword & "` into a helper " &
+    "proc that returns the markup.", node)
+
+# ---------------------------------------------------------------------------
 # Static-vocabulary check: per-element compile-time validation
 # ---------------------------------------------------------------------------
 
@@ -686,8 +777,10 @@ proc processChildren(rendererSym, parentSym: NimNode; body: NimNode;
 
 proc processIfStmt(rendererSym, parentSym: NimNode; node: NimNode;
     stmts: NimNode) {.compileTime.} =
-  ## Process an if/elif/else statement, transforming DSL children in each branch.
-  var newIf = newNimNode(nnkIfStmt)
+  ## Process an if/elif/else statement, or a `when`, transforming DSL
+  ## children in each branch. A `when` stays a `when`: the branch is chosen
+  ## at compile time, and the branches not taken are not compiled.
+  var newIf = newNimNode(node.kind)
   for branch in node:
     case branch.kind
     of nnkElifBranch:
@@ -809,6 +902,7 @@ proc processChildren(rendererSym, parentSym: NimNode; body: NimNode;
       processCaseStmt(rendererSym, parentSym, child, stmts)
     else:
       # Pass through arbitrary Nim statements (let, var, discard, etc.)
+      rejectMarkupInStatement(child)
       stmts.add(child)
     inc i
 
@@ -1485,10 +1579,11 @@ proc ssrChildrenInto(body, stmts, acc, res: NimNode) {.compileTime.} =
         stmts.add(child)
     of nnkStmtList:
       ssrChildrenInto(child, stmts, acc, res)
-    of nnkIfStmt:
+    of nnkIfStmt, nnkWhenStmt:
       # A plain `if` whose branches contain DSL nodes: an `if` statement
-      # whose branches append their markup.
-      let ifStmt = newNimNode(nnkIfStmt)
+      # whose branches append their markup. A `when` stays a `when`, so its
+      # branch is chosen at compile time, as on the client.
+      let ifStmt = newNimNode(child.kind)
       for branch in child:
         case branch.kind
         of nnkElifBranch:
@@ -1528,6 +1623,7 @@ proc ssrChildrenInto(body, stmts, acc, res: NimNode) {.compileTime.} =
       acc.add(caseStmt)
     else:
       # Pass through arbitrary Nim statements
+      rejectMarkupInStatement(child)
       stmts.add(child)
 
 proc ssrNodeInto(node, stmts, acc, res: NimNode): bool {.compileTime.} =
@@ -1729,28 +1825,21 @@ proc checkTopLevelNode(node: NimNode; macroName: string) {.compileTime.} =
   ## fragment. `macroName` is the macro the block belongs to, for the message.
   let name = quotedBlockName(macroName)
   if node.kind in topLevelControlFlow:
-    let keyword = case node.kind
-      of nnkIfStmt, nnkIfExpr: "if"
-      of nnkCaseStmt: "case"
-      of nnkForStmt: "for"
-      of nnkWhileStmt: "while"
-      of nnkWhenStmt: "when"
-      of nnkTryStmt: "try"
-      else: "block"
-    # Only suggest what works for this kind. The server backends render the
-    # markup in an `if`, a `case` or a `for` inside an element or a
-    # `fragment:`; a `when`, `while`, `try` or `block` is passed through
-    # there as a plain statement, so its markup does not compile anywhere in
-    # a server block, and the one fix is to move it out of the block.
+    let keyword = controlFlowKeyword(node)
+    # Only suggest what works for this kind. Every backend renders the
+    # markup in an `if`, a `case`, a `for` or a `when` inside an element or
+    # a `fragment:`; a `while`, `try` or `block` holding markup is refused
+    # there too (`rejectMarkupInStatement`), so the one fix is to move it
+    # out of the block.
     let fix =
-      if node.kind in {nnkIfStmt, nnkIfExpr, nnkCaseStmt, nnkForStmt}:
+      if node.kind notin markuplessControlFlow:
         "Put the control flow inside a `fragment:` (which renders its " &
         "children with no wrapper) or inside an element (e.g. `tdiv:`), " &
         "where it renders normally, or move it outside the " & name &
         " block and keep one " & name & " per branch."
       else:
-        "The server backends render markup inside an `if`, a `case` or a " &
-        "`for`, but not inside a `" & keyword & "`, so neither a " &
+        "The DSL renders markup inside an `if`, a `case`, a `for` or a " &
+        "`when`, but not inside a `" & keyword & "`, so neither a " &
         "`fragment:` nor an enclosing element helps here. Move the `" &
         keyword & "` outside the " & name & " block and keep one " & name &
         " per branch (or per iteration)."
@@ -1913,6 +2002,9 @@ type
     of sokIf:
       ifBranches*: seq[tuple[cond: NimNode; body: seq[StreamOp]]]
         ## cond is nil for the else branch
+      ifIsWhen*: bool
+        ## a `when`: emitted as a `when`, so the branch is chosen at
+        ## compile time
     of sokFor:
       forVars*: seq[NimNode]   ## loop variables
       forIter*: NimNode        ## iterator expression
@@ -1960,7 +2052,7 @@ proc collectChildren(body: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
         ops.add(StreamOp(kind: sokNimStmt, stmt: child))
     of nnkStmtList:
       collectChildren(child, ops)
-    of nnkIfStmt:
+    of nnkIfStmt, nnkWhenStmt:
       var branches: seq[tuple[cond: NimNode; body: seq[StreamOp]]]
       for branch in child:
         case branch.kind
@@ -1973,7 +2065,8 @@ proc collectChildren(body: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
           collectChildren(branch[^1], branchOps)
           branches.add((cond: NimNode(nil), body: branchOps))
         else: discard
-      ops.add(StreamOp(kind: sokIf, ifBranches: branches))
+      ops.add(StreamOp(kind: sokIf, ifBranches: branches,
+        ifIsWhen: child.kind == nnkWhenStmt))
     of nnkForStmt:
       var forBody: seq[StreamOp]
       collectChildren(child[^1], forBody)
@@ -2005,6 +2098,7 @@ proc collectChildren(body: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
         caseOfBranches: ofBranches,
         caseElse: elseOps))
     else:
+      rejectMarkupInStatement(child)
       ops.add(StreamOp(kind: sokNimStmt, stmt: child))
     inc i
 
@@ -2177,7 +2271,8 @@ proc coalesce(ops: seq[StreamOp]): seq[StreamOp] {.compileTime.} =
         var newBranches: seq[tuple[cond: NimNode; body: seq[StreamOp]]]
         for branch in op.ifBranches:
           newBranches.add((cond: branch.cond, body: coalesce(branch.body)))
-        result.add(StreamOp(kind: sokIf, ifBranches: newBranches))
+        result.add(StreamOp(kind: sokIf, ifBranches: newBranches,
+          ifIsWhen: op.ifIsWhen))
       of sokFor:
         result.add(StreamOp(kind: sokFor,
           forVars: op.forVars, forIter: op.forIter,
@@ -2227,7 +2322,7 @@ proc emit(ops: seq[StreamOp]; streamSym: NimNode;
     of sokNimStmt:
       stmts.add(op.stmt)
     of sokIf:
-      var ifNode = newNimNode(nnkIfStmt)
+      var ifNode = newNimNode(if op.ifIsWhen: nnkWhenStmt else: nnkIfStmt)
       for branch in op.ifBranches:
         let branchStmts = newStmtList()
         emit(branch.body, streamSym, branchStmts)

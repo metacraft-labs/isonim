@@ -105,3 +105,24 @@ proc fragmentInList*(items: seq[string]): string =
 const fragmentInListMarkup* =
   "<ul data-hk=\"1\"><li data-hk=\"2\">a</li><li data-hk=\"3\">b</li>" &
   "<li data-hk=\"4\">c</li><li data-hk=\"5\">d</li><li data-hk=\"6\">e</li></ul>"
+
+proc whenAfterSibling*(): string =
+  ## A `when` between siblings: the branch chosen at compile time renders
+  ## in place, with a nested element. The branches not taken are not
+  ## compiled: the first names an identifier declared nowhere.
+  renderToString(proc(): string =
+    ui:
+      tdiv:
+        h1: text "t"
+        when false:
+          p: text notDeclaredAnywhere
+        elif true:
+          p:
+            span: text "inside"
+        else:
+          p: text "never"
+        hr)
+
+const whenAfterSiblingMarkup* =
+  "<div data-hk=\"1\"><h1 data-hk=\"2\">t</h1><p data-hk=\"3\">" &
+  "<span data-hk=\"4\">inside</span></p><hr data-hk=\"5\" /></div>"

@@ -223,10 +223,15 @@ proc indexEach*[T, R, N](
       currentNodes.setLen(newLen)
       itemSignals.setLen(newLen)
 
-    # Update existing item signals -- these fire the body effects
+    # Update existing item signals -- these fire the body effects. The
+    # write is a call, `` `val=`(s, v) ``, not `s.val = v`: the assignment
+    # form is resolved where this generic is instantiated, in the caller's
+    # module, so it would not compile unless the caller imported
+    # `isonim/core/signals` too ("'val(...)' cannot be assigned to"). A call
+    # binds the setter here, where `signals` is imported.
     let updateLen = min(oldLen, newLen)
     for i in 0 ..< updateLen:
-      itemSignals[i].val = newItems[i]
+      `val=`(itemSignals[i], newItems[i])
 
 proc show*[R, N](
     renderer: R;

@@ -56,6 +56,16 @@
 ## so a rejection at acceptance is otherwise unreachable. The hook only
 ## reads the drafted patches; the writer and everything else are the
 ## production code.
+##
+## The component-variant refusal cases give the in-memory writer an
+## `editRefusal` statement that refuses the one value it is given, and
+## records each plan it is asked about, as a project's writer states what it
+## cannot write (a writer of one-line `key=value` entries cannot hold a
+## value with a line break). The in-memory writer states nothing, and the
+## example's writer states nothing against a component's schema value, so
+## without it a writer's refusal of a component-variant edit is
+## unreachable. The statement reads only the plan and the schema entry it is
+## asked about; the writing and everything else are the production code.
 
 import std/[options, random, strutils, tables, unittest]
 
@@ -2640,6 +2650,153 @@ suite "A native-inspector composition refuses at the act what it cannot write":
         properties: @[topbarPad("0px")]))
       check vm.applyDirectCanvasSpacing("padding-top", "8px").ok
       check vm.inspector.pendingSourceEdits.val.len == 1
+      dispose()
+
+suite "A component-variant edit the project's writer refuses is refused at the act":
+  ## A project's writer may state, without a write, why it cannot write an
+  ## edit (`WorkspaceEditAdapter.editRefusal`), and the editor asks it when
+  ## an edit is committed. A component variant's field, property or state
+  ## edit the writer refuses is refused there, with the writer's reason, as
+  ## a Foundations token edit is ("a Foundations edit of a token declared
+  ## twice is refused at the act", below): nothing is staged, previewed,
+  ## journaled or written. The statement is the stand-in the header
+  ## describes. The positive control makes the same edits, with the same
+  ## values, where the writer accepts them.
+  const SampleOriginal = ComponentOriginal & "badge.sampleLabel=Weekly report\n"
+
+  type StatingWriter = ref object
+    refuses: string
+      ## The one value the writer states it cannot write; "" refuses none.
+    asked: seq[SourceEditPlan]
+      ## Each plan the editor asked it about, in order.
+
+  func statement(file, property: string): string =
+    ## What the writer states against the value it refuses.
+    file & " cannot hold this " & property & " value."
+
+  proc statingEditor(project: MemoryProject; writer: StatingWriter): EditorVM =
+    ## The pipeline's editor and writer, with a sample-data field on the
+    ## badge, on a line of its own in the file, and the writer's statement.
+    result = newEditor(project)
+    project.files[ComponentFile] = SampleOriginal
+    var badge = badgeVariant()
+    badge.fields = @[ComponentVariantField(name: "sampleLabel",
+      kind: cvfkSampleData, value: "Weekly report",
+      sourceFile: ComponentFile, sourceLine: 5,
+      schemaKey: "badge.sampleLabel")]
+    result.variants.variants.val = @[badge]
+    result.workspaceEditAdapter.editRefusal = proc(plan: SourceEditPlan;
+        schema: WorkspaceEditableSchemaEntry): string =
+      writer.asked.add plan
+      if writer.refuses.len > 0 and plan.newValue == writer.refuses:
+        statement(schema.file, plan.property)
+      else:
+        ""
+
+  template refusedByTheWriter(vm: EditorVM; writer: StatingWriter;
+      edited: ComponentVariantEditResult; planProperty: string;
+      sourceLine: int) =
+    ## Refused, where the edit was made, with what the writer stated about
+    ## this edit's plan. (The parameters are not named after the fields
+    ## read here: a template substitutes its parameters after a dot too.)
+    check edited.status == pesRejected
+    check writer.asked.len == 1
+    if writer.asked.len == 1:
+      check writer.asked[0].property == planProperty
+      check writer.asked[0].newValue == writer.refuses
+    check edited.diagnostics.len == 1
+    if edited.diagnostics.len == 1:
+      check edited.diagnostics[0].message ==
+        statement(ComponentFile, planProperty) & " Nothing was changed."
+      check edited.diagnostics[0].field == planProperty
+      check edited.diagnostics[0].file == ComponentFile
+      check edited.diagnostics[0].line == sourceLine
+    check vm.variants.diagnostics.val == edited.diagnostics
+
+  template nothingMoved(vm: EditorVM; project: MemoryProject;
+      variantsBefore: seq[ComponentVariantDefinition]) =
+    ## Nothing previewed (the variant the preview renders is as it was),
+    ## journaled, put in history, scheduled or written.
+    check vm.variants.variants.val == variantsBefore
+    check vm.inspector.sourcePreviews.val.len == 0
+    check vm.chat.accumulatedEdits.val.len == 0
+    check vm.inspector.pendingSourceEdits.val.len == 0
+    check vm.variants.undoStack.val.len == 0
+    check vm.autoSaveGeneration.val == 0
+    check vm.workspaceEditStage.val != wesDirty
+    check project.writes == 0
+    check project.files[ComponentFile] == SampleOriginal
+
+  test "a variant field value the writer refuses is refused, nothing staged":
+    # A sample label pasted with a line break, which a writer of one-line
+    # `key=value` entries cannot hold.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let writer = StatingWriter(refuses: "Weekly\nreport")
+      let vm = statingEditor(project, writer)
+      let before = vm.variants.variants.val
+      let edited = vm.editComponentVariantField("StatusBadge", "default",
+        "sampleLabel", "Weekly\nreport")
+      vm.refusedByTheWriter(writer, edited, "sampleLabel", 5)
+      vm.nothingMoved(project, before)
+      dispose()
+
+  test "a component property value the writer refuses is refused, nothing staged":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let writer = StatingWriter(refuses: "All\ncustomers")
+      let vm = statingEditor(project, writer)
+      let before = vm.variants.variants.val
+      let edited = vm.editComponentProperty("StatusBadge", "default", "label",
+        "All\ncustomers")
+      vm.refusedByTheWriter(writer, edited, "label", 2)
+      vm.nothingMoved(project, before)
+      dispose()
+
+  test "a component state value the writer refuses is refused, nothing staged":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let writer = StatingWriter(refuses: "true")
+      let vm = statingEditor(project, writer)
+      let before = vm.variants.variants.val
+      let edited = vm.editComponentStateControl("StatusBadge", "default",
+        "loading", "true")
+      vm.refusedByTheWriter(writer, edited, "state.loading", 3)
+      vm.nothingMoved(project, before)
+      dispose()
+
+  test "the same edits are staged and written where the writer accepts them":
+    # The positive control: the writer is asked about each edit's plan, as
+    # above, and states nothing against it.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let writer = StatingWriter()
+      let vm = statingEditor(project, writer)
+      check vm.editComponentVariantField("StatusBadge", "default",
+        "sampleLabel", "Weekly\nreport").status == pesAccepted
+      check vm.editComponentProperty("StatusBadge", "default", "label",
+        "All\ncustomers").status == pesAccepted
+      check vm.editComponentStateControl("StatusBadge", "default", "loading",
+        "true").status == pesAccepted
+      var asked: seq[string]
+      for plan in writer.asked:
+        asked.add plan.property & "=" & plan.newValue
+      check asked == @["sampleLabel=Weekly\nreport", "label=All\ncustomers",
+        "state.loading=true"]
+      check vm.variants.diagnostics.val.len == 0
+      let badge = vm.variants.variants.val[0]
+      check badge.fields[0].value == "Weekly\nreport"
+      check badge.properties[1].value == "All\ncustomers"
+      check badge.stateControls[0].value == "true"
+      check vm.inspector.pendingSourceEdits.val.len == 3
+      check vm.variants.undoStack.val.len == 3
+      check vm.autoSaveGeneration.val == 3
+      vm.save()
+      check project.files[ComponentFile] == SampleOriginal
+        .replace("badge.sampleLabel=Weekly report",
+          "badge.sampleLabel=Weekly\nreport")
+        .replace("badge.label=Customers", "badge.label=All\ncustomers")
+        .replace("badge.loading=false", "badge.loading=true")
       dispose()
 
 suite "A foundation token edit writes only the token's own declaration":
