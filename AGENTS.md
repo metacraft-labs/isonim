@@ -164,6 +164,13 @@ The submodule is the load-bearing one: `.gitmodules` declares
 `repro exec` itself fails — which is also what puts node on PATH, since there
 is no ambient node.
 
+The GUI suites under `tests/*.mjs` (`just test-editor-vector-canvas-gui`
+and the other `test-editor-*-gui` recipes) need no extra step: they import
+Playwright from the root `node_modules`, and each recipe depends on
+`just node-deps`, which runs `yarn install --frozen-lockfile` when the root
+packages are missing. Use that rather than `npm ci`, which refuses the
+out-of-date `package-lock.json`.
+
 Then:
 
 ```sh

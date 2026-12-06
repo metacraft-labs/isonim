@@ -1358,7 +1358,7 @@ editor-bake-briefs-snapshot:
 # REV-M2: pre-runs `editor-bake-briefs` and compiles the index it wrote into
 # the JS bundle, so the bundle carries a fresh build-time snapshot of the
 # project's brief index.
-editor-build: editor-bake-briefs
+editor-build: node-deps editor-bake-briefs
     mkdir -p build/editor
     nim js -d:isonimBriefIndexJson="{{brief_index_json}}" --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor/editor.js src/isonim/editor/main.nim
     cp src/isonim/editor/index.html build/editor/index.html
@@ -1412,7 +1412,7 @@ test-design-review-brief-tab:
 # without its adapter (`editor-daemon-chat-build`). The adapter tests also run
 # in `test-c` (ORC, ARC, refc) and `test-js` (Node); their context cases need
 # the Tailwind table.
-test-design-review-editor-chat: _require-dev-chromium build-tailwind isonim-review-build fake-acp-agent-build editor-daemon-chat-build
+test-design-review-editor-chat: _require-dev-chromium node-deps build-tailwind isonim-review-build fake-acp-agent-build editor-daemon-chat-build
     nim c -r --path:. --path:src \
         --path:vendor/db_connector/src --path:vendor/chronicles \
         --path:vendor/serialization --path:vendor/json_serialization \
@@ -1442,7 +1442,7 @@ test-design-review-editor-chat: _require-dev-chromium build-tailwind isonim-revi
 # in-process shims.  The ViewModel + source-scan tests run pure-Nim
 # under the MockRenderer.  The Playwright e2e spins up the daemon and
 # drives Chromium against a minimal mount page.
-test-design-review-gallery: _require-dev-chromium isonim-review-build
+test-design-review-gallery: _require-dev-chromium node-deps isonim-review-build
     nim c -r --path:src --path:. --path:../nim-everywhere/src --hints:off \
         tests/test_design_review_gallery_vm.nim
     nim c -r --path:src --path:. --hints:off \
@@ -1467,7 +1467,7 @@ test-design-review-gallery: _require-dev-chromium isonim-review-build
     node --test tests/e2e_design_review_gallery_overlay.mjs
 
 # REV-M8: Layout-persistence API + CLI + drag/multi-select VM tests.
-test-design-review-layouts: _require-dev-chromium isonim-review-build
+test-design-review-layouts: _require-dev-chromium node-deps isonim-review-build
     nim c -r --path:src --path:. --path:../nim-everywhere/src --hints:off \
         tests/test_design_review_gallery_drag_rearrange_vm.nim
     nim c -r --path:src --path:. --path:../nim-everywhere/src --hints:off \
@@ -1500,7 +1500,7 @@ test-design-review-layouts: _require-dev-chromium isonim-review-build
     node --test tests/e2e_design_review_gallery_side_by_side.mjs
 
 # REV-M8: Production-mount (real editor bundle + daemon discovery) tests.
-test-design-review-gallery-production: _require-dev-chromium isonim-review-build editor-build
+test-design-review-gallery-production: _require-dev-chromium node-deps isonim-review-build editor-build
     nim c -r --path:src --path:. --path:../nim-everywhere/src --hints:off \
         tests/test_design_review_daemon_discovery.nim
     nim c -r --path:src --path:. --path:../nim-everywhere/src \
@@ -1516,23 +1516,23 @@ editor-serve bind="127.0.0.1": editor-build
     python3 tools/editor_server.py --directory build/editor --project-root examples/wanderlust --port 8090 --bind "{{bind}}"
 
 # Screenshot all views at all sizes → build/editor/screenshots/
-editor-screenshot:
+editor-screenshot: node-deps
     node tools/editor-screenshot.mjs
 
 # Screenshot a specific view (shell, sidebar-only, inspector-only, preview-only)
-editor-screenshot-view view:
+editor-screenshot-view view: node-deps
     node tools/editor-screenshot.mjs --view {{view}}
 
 # Screenshot at a specific size (wide, laptop, medium, tablet, narrow, mobile)
-editor-screenshot-size size:
+editor-screenshot-size size: node-deps
     node tools/editor-screenshot.mjs --size {{size}}
 
 # Screenshot a specific view at a specific size
-editor-shot view size:
+editor-shot view size: node-deps
     node tools/editor-screenshot.mjs --view {{view}} --size {{size}}
 
 # Quick screenshot — shell at wide, skip rebuild
-editor-quick:
+editor-quick: node-deps
     node tools/editor-screenshot.mjs --view shell --size wide --no-build
 
 # List available views and sizes
@@ -1546,14 +1546,14 @@ test-editor-story-navigation: build-tailwind
     python3 tools/run_nim_js_test.py build/test_editor_story_navigation.js
 
 # Real component preview document generations preserve selection restoration.
-test-editor-preview-generation: build-tailwind
+test-editor-preview-generation: node-deps build-tailwind
     mkdir -p build/editor-generation
     nim js --out:build/editor-generation/fixture.js tests/test_editor_component_generation_fixture.nim
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" node tests/test_editor_component_generation.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" python3 tools/test_editor_preview_generation_mutants.py
 
 # Run editor ViewModel tests
-test-editor: test-design-review-local-harbor test-design-review-harbor-build test-editor-control test-editor-source test-editor-chat-activity test-editor-story-navigation test-editor-preview-generation test-editor-choice-group
+test-editor: node-deps test-design-review-local-harbor test-design-review-harbor-build test-editor-control test-editor-source test-editor-chat-activity test-editor-story-navigation test-editor-preview-generation test-editor-choice-group
     nim c -r tests/test_editor_workspace.nim
     nim c -r tests/test_wanderlust_example.nim
     nim js -d:nodejs --out:build/test_wanderlust_example.js tests/test_wanderlust_example.nim
@@ -1589,7 +1589,7 @@ test-editor: test-design-review-local-harbor test-design-review-harbor-build tes
     nim c -r tests/test_style_provenance.nim
 
 # Run packaged editor browser tests.
-test-browser-editor-example: editor-build
+test-browser-editor-example: node-deps editor-build
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_example_reset_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_undo_batch_gui.mjs
     cd tests/browser && npm install && PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" npx playwright test --project=editor-example
@@ -1754,8 +1754,14 @@ bench-size:
     @echo "Minified: $(wc -c < benchmarks/keyed/isonim/dist/main.js) bytes"
     @echo "Gzipped:  $(gzip -c benchmarks/keyed/isonim/dist/main.js | wc -c) bytes"
 
-# Install the root package.json dependencies (terser among them) from
-# yarn.lock, once, with the same command `build-tailwind` uses.
+# Install the root package.json dependencies from yarn.lock, once, with the
+# same command `build-tailwind` uses; a no-op when they are installed. Every
+# recipe that runs a script importing from the root node_modules (Playwright
+# in the tests/*.mjs GUI suites, acorn and parse5 in the client-routing
+# checks, terser in the bundler) or copies from it (fabric, paper and svgo
+# into the editor hosts) depends on this, so a fresh checkout installs the
+# locked packages instead of failing at the import. yarn.lock is the
+# canonical lock: `npm ci` refuses package-lock.json, which is out of date.
 node-deps:
     @test -x node_modules/.bin/terser || yarn install --frozen-lockfile
 
@@ -1971,7 +1977,7 @@ _require-dev-chromium:
     fi
 
 # Build everything, then run the six static in-repo Playwright projects (51 tests).
-test-browser-all: browser-test-deps test-editor-vector-canvas-gui test-editor-agent-highlight-fallback-gui
+test-browser-all: node-deps browser-test-deps test-editor-vector-canvas-gui test-editor-agent-highlight-fallback-gui
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_example_reset_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_undo_batch_gui.mjs
     cd tests/browser && PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" npx playwright test --project=demo-app --project=hmr --project=hmr-parametric --project=hmr-transport --project=web-worker --project=worker-steps --project=editor-example
@@ -2004,7 +2010,7 @@ test-browser-demo: demo-build
 # negative control with the same module linked into the page script
 # (main.inline.js), each recorded in the directory's bundle manifest, whose
 # size report closes the recipe.
-build-web-worker-fixture:
+build-web-worker-fixture: node-deps
     rm -rf build/web-worker-fixture
     node tools/isonim-bundle.mjs build --kind worker --minify --entry tests/browser/web_worker_fixture/preview_worker.nim --out build/web-worker-fixture/preview.worker.js -- --path:src --path:../nim-everywhere/src
     node tools/isonim-bundle.mjs build --kind main --minify --entry tests/browser/web_worker_fixture/main.nim --out build/web-worker-fixture/main.js -- --path:src --path:../nim-everywhere/src
@@ -2015,7 +2021,7 @@ build-web-worker-fixture:
 # The Web Worker target's stepwise handler and supervised bridge
 # (tests/browser/specs/worker-steps.spec.ts): a stepwise worker chunk and the
 # page script driving it through a supervised bridge.
-build-worker-steps-fixture:
+build-worker-steps-fixture: node-deps
     rm -rf build/worker-steps-fixture
     node tools/isonim-bundle.mjs build --kind worker --minify --entry tests/browser/worker_steps_fixture/steps_worker.nim --out build/worker-steps-fixture/steps.worker.js -- --path:src --path:../nim-everywhere/src
     node tools/isonim-bundle.mjs build --kind main --minify --entry tests/browser/worker_steps_fixture/steps_main.nim --out build/worker-steps-fixture/steps_main.js -- --path:src --path:../nim-everywhere/src
@@ -2092,7 +2098,7 @@ lint: build-tailwind check-design-notes
     python3 tools/lint_source_syntax.py
 
 # Shared typed command host, native scoped RPC and real mounted browser/CLI gate.
-test-editor-control: isonim-review-build editor-control-build
+test-editor-control: node-deps isonim-review-build editor-control-build
     nim c -r tests/test_editor_control.nim
     nim js -r --out:build/test_editor_control.js tests/test_editor_control.nim
     nim c -r tests/test_editor_control_routes.nim
@@ -2103,7 +2109,7 @@ test-editor-control: isonim-review-build editor-control-build
     node tests/test_editor_control_gui.mjs
 
 # Isolated mounted control acceptance bundle; does not bake/alter project briefs.
-editor-control-build:
+editor-control-build: node-deps
     mkdir -p build/editor-control
     nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-control/editor.js tests/helpers/editor_control_workspace.nim
     node --check build/editor-control/editor.js
@@ -2113,7 +2119,7 @@ editor-control-build:
     cp node_modules/svgo/dist/svgo.browser.js build/editor-control/svgo.browser.js
 
 # Real source-project consumer, isolated from all existing editor assets.
-source-editor-build:
+source-editor-build: node-deps
     mkdir -p build/editor-source
     python3 tools/build_source_catalog.py examples/source_project
     nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-source/editor.js examples/source_project/editor.nim
@@ -2128,7 +2134,7 @@ source-editor-serve bind="127.0.0.1": isonim-review-build source-editor-build
     python3 tools/editor_server.py --directory build/editor-source --project-root examples/source_project --port 8095 --bind "{{bind}}"
 
 # Native persistence/compiler and full mounted GUI acceptance, no substitute compiler.
-test-editor-source: isonim-review-build source-editor-build
+test-editor-source: node-deps isonim-review-build source-editor-build
     nim c -r tests/test_editor_workspace_refresh.nim
     nim js -d:nodejs --out:build/test_editor_workspace_refresh.js tests/test_editor_workspace_refresh.nim
     python3 tools/run_nim_js_test.py build/test_editor_workspace_refresh.js
@@ -2144,7 +2150,7 @@ test-editor-choice-group:
     python3 tools/run_nim_js_test.py build/test_editor_choice_group_vm.js
 
 # Production mounted chat state/keyboard/layout verification, isolated assets.
-editor-chat-build:
+editor-chat-build: node-deps
     mkdir -p build/editor-chat
     nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-chat/editor.js tests/helpers/editor_chat_workspace.nim
     node --check build/editor-chat/editor.js
@@ -2153,7 +2159,7 @@ editor-chat-build:
     cp node_modules/paper/dist/paper-core.min.js build/editor-chat/paper-core.min.js
     cp node_modules/svgo/dist/svgo.browser.js build/editor-chat/svgo.browser.js
 
-test-editor-chat-activity: _require-dev-chromium editor-chat-build
+test-editor-chat-activity: _require-dev-chromium node-deps editor-chat-build
     nim c -r tests/test_editor_chat_activity.nim
     nim js -r --out:build/test_editor_chat_activity.js tests/test_editor_chat_activity.nim
     nim c -r tests/test_editor_preview_toolbar.nim
@@ -2207,7 +2213,7 @@ full-workspace: test-editor-scenarios test-editor-harbor-output-modes test-edito
 
 # Opt-in real Claude authoring acceptance; missing credentials/provider FAIL this
 # explicitly requested gate. It never substitutes playback for model inference.
-editor-authoring-build:
+editor-authoring-build: node-deps
     mkdir -p build/editor-authoring
     nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-authoring/editor.js tests/helpers/editor_authoring_workspace.nim
     node --check build/editor-authoring/editor.js
@@ -2252,7 +2258,7 @@ test-editor-chat-visual-tools output="build/chat-visual-campaign":
     just test-editor-chat-visual-readiness "{{output}}"
     python3 tests/test_chat_visual_tools.py --captures "{{output}}"
 
-test-editor-chat-visual-readiness output="build/chat-visual-readiness":
+test-editor-chat-visual-readiness output="build/chat-visual-readiness": node-deps
     mkdir -p "{{output}}"
     rm -f "{{output}}/readiness.cid"
     docker run --rm --cidfile "{{output}}/readiness.cid" --platform linux/amd64 --network none --ipc private --shm-size 1g --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$(pwd):/workspace:ro" -w /workspace mcr.microsoft.com/playwright@sha256:eac9b0a5312cdab40ee8c2429df5bf19bffdccf8f3bf3c42268e173f97541645 node --test tests/test_chat_capture_frames.mjs
@@ -2288,7 +2294,7 @@ editor-popup-build:
     nim js --path:src --path:. --path:../nim-everywhere/src -o:build/editor-popup/core-owner-hmr.js tests/helpers/core_owner_hmr.nim
     "${ISONIM_SCENARIO_NODE:-node}" --check build/editor-popup/core-owner-hmr.js
 
-test-editor-popup: _require-dev-chromium isonim-review-build editor-popup-build
+test-editor-popup: _require-dev-chromium node-deps isonim-review-build editor-popup-build
     nim c -r --out:build/test_editor_color_popover tests/test_editor_color_popover.nim
     nim js -d:nodejs --out:build/test_editor_color_popover.js tests/test_editor_color_popover.nim
     python3 tools/run_nim_js_test.py build/test_editor_color_popover.js
@@ -2302,7 +2308,7 @@ test-editor-popup: _require-dev-chromium isonim-review-build editor-popup-build
 
 # Sidebar drags that cross onto the preview iframe, and inspector focus across
 # browser Back/Forward, in the mounted production editor (also in test-editor-popup).
-test-editor-history-focus-resize: _require-dev-chromium isonim-review-build editor-popup-build
+test-editor-history-focus-resize: _require-dev-chromium node-deps isonim-review-build editor-popup-build
     "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_history_focus_resize_gui.mjs
 
 # Explicit required sibling: metacraft-web's production adapter is imported;
@@ -2329,7 +2335,7 @@ test-editor-c2-headless:
     done
 
 # Genuine temporary source, authenticated native transactions/compiler/preview.
-test-editor-c2-source: _require-dev-chromium isonim-review-build editor-inspector-build
+test-editor-c2-source: _require-dev-chromium node-deps isonim-review-build editor-inspector-build
     "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_fill_readonly_gui.mjs
     "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_source_gui.mjs
     "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_source_lease_stall_gui.mjs
@@ -2337,7 +2343,7 @@ test-editor-c2-source: _require-dev-chromium isonim-review-build editor-inspecto
     "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_native_compiled_reset_gui.mjs
     "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_native_compiled_scope_sides_gui.mjs
 
-test-editor-c2-lifetime: _require-dev-chromium isonim-review-build editor-popup-build
+test-editor-c2-lifetime: _require-dev-chromium node-deps isonim-review-build editor-popup-build
     "${ISONIM_SCENARIO_NODE:-node}" tests/test_core_owner_hmr.mjs
     "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_popover_geometry.mjs
     "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_selection_restore_gui.mjs
@@ -2354,7 +2360,7 @@ test-editor-c3-headless:
     python3 tools/run_nim_js_test.py build/test_editor_color_popover.js
 
 # Actual default-native ColorPicker/source/compiler acceptance.
-test-editor-c3-source: _require-dev-chromium isonim-review-build editor-inspector-build
+test-editor-c3-source: _require-dev-chromium node-deps isonim-review-build editor-inspector-build
     "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_color_picker_gui.mjs
 
 test-editor-c3: test-editor-c3-headless test-editor-c3-source test-editor-popup
@@ -2370,7 +2376,7 @@ test-editor-flex-metadata-headless: build-tailwind
     nim js -d:nodejs --out:build/test_editor_flex_metadata.js tests/test_editor_flex_metadata.nim
     python3 tools/run_nim_js_test.py build/test_editor_flex_metadata.js
 
-test-editor-flex-metadata-source: _require-dev-chromium isonim-review-build editor-flex-metadata-build
+test-editor-flex-metadata-source: _require-dev-chromium node-deps isonim-review-build editor-flex-metadata-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_flex_metadata_gui.mjs
 
 test-editor-flex-metadata: test-editor-flex-metadata-headless test-editor-flex-metadata-source
@@ -2386,17 +2392,17 @@ test-editor-c4a-headless: build-tailwind
     done
 
 # Actual source/compiler/preview/undo controls; each original GUI bound retained.
-test-editor-c4a-compounds: _require-dev-chromium isonim-review-build editor-inspector-build
+test-editor-c4a-compounds: _require-dev-chromium node-deps isonim-review-build editor-inspector-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_compounds_gui.mjs
 
 # Additive bounded ordinary-property matrix: 39 real source/compiler edits,
 # undo/redo/reload and refusal. Original compounds/gesture bounds stay 180s.
-test-editor-c4a-properties: _require-dev-chromium isonim-review-build editor-inspector-build
+test-editor-c4a-properties: _require-dev-chromium node-deps isonim-review-build editor-inspector-build
     timeout --signal=TERM --kill-after=15s 240s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_properties_gui.mjs
 
 # Remaining ordinary controls and actual DSL schema/state admission:21 source
 # edits plus undo/redo/reload/refusal. Existing GUI bounds are unchanged.
-test-editor-c4a-remaining: _require-dev-chromium isonim-review-build editor-inspector-build
+test-editor-c4a-remaining: _require-dev-chromium node-deps isonim-review-build editor-inspector-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_remaining_gui.mjs
 
 # Catalog-only actual inline declaration ownership and physical State workflow.
@@ -2406,7 +2412,7 @@ test-editor-inline-preview-headless:
     nim js -d:nodejs --out:build/test_editor_section_state.js tests/test_editor_section_state.nim
     python3 tools/run_nim_js_test.py build/test_editor_section_state.js
 
-test-editor-inline-preview: _require-dev-chromium test-editor-inline-preview-headless isonim-review-build editor-popup-build
+test-editor-inline-preview: _require-dev-chromium node-deps test-editor-inline-preview-headless isonim-review-build editor-popup-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inline_preview_gui.mjs
 
 # The vector canvas (editor spec "Opening the vector editor", and the drag
@@ -2418,7 +2424,7 @@ test-editor-inline-preview: _require-dev-chromium test-editor-inline-preview-hea
 # refused in a workspace read-only for source changes (refusal). The editor
 # example's real vector view, Fabric adapter and writer, in the shorthand
 # host. Run nightly by `test-browser-all`.
-test-editor-vector-canvas-gui: _require-dev-chromium
+test-editor-vector-canvas-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_drag_cancel_gui.mjs
@@ -2431,7 +2437,7 @@ test-editor-vector-canvas-gui: _require-dev-chromium
 # frame, hidden while the element is out of the document, removed with its
 # frame loop when the highlight moves on. The shorthand host's real control
 # bridge. Run nightly by `test-browser-all`.
-test-editor-agent-highlight-fallback-gui: _require-dev-chromium
+test-editor-agent-highlight-fallback-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_agent_highlight_fallback_gui.mjs
@@ -2445,7 +2451,7 @@ test-editor-agent-highlight-fallback-gui: _require-dev-chromium
 # refused at the press; margin, padding and spacing handles follow a zoomed
 # card and a percentage gap; Escape and pointer cancellation restore. The
 # editor example's real writer.
-test-editor-canvas-resize-gui: _require-dev-chromium
+test-editor-canvas-resize-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_canvas_resize_gui.mjs
@@ -2455,7 +2461,7 @@ test-editor-canvas-resize-gui: _require-dev-chromium
 # 2026-11-28-context-menu-payload-and-canvas-drag-start-values-read-live-style):
 # a hover, focus or fragment-target rule, or a transition the pointer leaving
 # the element set going, gives neither. The editor example's real writer.
-test-editor-canvas-at-rest-gui: _require-dev-chromium
+test-editor-canvas-at-rest-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_canvas_at_rest_gui.mjs
@@ -2466,7 +2472,7 @@ test-editor-canvas-at-rest-gui: _require-dev-chromium
 # alone that cannot be put back keeps the selection (isonim-pm issue
 # 2026-11-28-a-capture-that-cannot-restore-the-page-reports-it-only-on-the-
 # preview-console). The editor example's real writer.
-test-editor-capture-fault-gui: _require-dev-chromium
+test-editor-capture-fault-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_capture_fault_gui.mjs
@@ -2484,7 +2490,7 @@ test-editor-capture-fault-notice:
 # that follows an undo or a redo (isonim-pm issue 2026-11-16-the-preview-does-
 # not-follow-a-write-that-repeats-content-written-before-an-undo; editor spec
 # "Visual box model"). Same host as the canvas resize cases.
-test-editor-preview-follows-write-gui: _require-dev-chromium
+test-editor-preview-follows-write-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_preview_follows_write_gui.mjs
@@ -2493,19 +2499,19 @@ test-editor-preview-follows-write-gui: _require-dev-chromium
 # without a write, View then Edit, in a document preview and a mounted one
 # (isonim-pm issue 2026-11-18-after-a-reset-the-preview-shows-the-removed-
 # declaration-again-on-view-then-edit; editor spec "Visual box model").
-test-editor-reset-rebuild-gui: _require-dev-chromium
+test-editor-reset-rebuild-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand build/editor-reset-mount
     nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-reset-mount/editor.js tests/helpers/editor_reset_mount_browser.nim
     timeout --signal=TERM --kill-after=15s 3600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_reset_rebuild_gui.mjs
 
-test-editor-c4a-gestures: _require-dev-chromium isonim-review-build editor-inspector-build
+test-editor-c4a-gestures: _require-dev-chromium node-deps isonim-review-build editor-inspector-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_gestures_gui.mjs
 
-test-editor-c4a-color: _require-dev-chromium build-tailwind
+test-editor-c4a-color: _require-dev-chromium node-deps build-tailwind
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_color_parity.mjs
 
-test-editor-c4a-grip: _require-dev-chromium isonim-review-build build-tailwind
+test-editor-c4a-grip: _require-dev-chromium node-deps isonim-review-build build-tailwind
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_source_style_gui.mjs
     # The values case runs a native catalog build, `--describe` and the GUI
     # scrub. The editor-stabilisation run `source-style-values-gui-t600`
@@ -2623,7 +2629,7 @@ test-editor-specialized-editors: build-tailwind
 # Reset, set, undo, undo in the packaged editor example: its real example
 # writer, served from build/editor, physical pointer and keyboard input. Then
 # edits made within one debounce, undone and redone one by one.
-test-editor-example-reset-gui: editor-build
+test-editor-example-reset-gui: node-deps editor-build
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_example_reset_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_undo_batch_gui.mjs
 
@@ -2646,7 +2652,7 @@ editor-source-labels-build: build-tailwind
     nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-source-labels/editor.js tests/helpers/editor_source_scope_browser.nim
     "${ISONIM_SCENARIO_NODE:-node}" --check build/editor-source-labels/editor.js
 
-test-editor-source-labels-gui: _require-dev-chromium editor-source-labels-build
+test-editor-source-labels-gui: _require-dev-chromium node-deps editor-source-labels-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_source_scope_gui.mjs
 
 # Captured callback ownership; no provider/worker/filesystem outcomes.
@@ -2666,7 +2672,7 @@ editor-chat-lifetime-build: build-tailwind
     nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-chat-lifetime/editor.js tests/helpers/editor_chat_lifetime_browser.nim
     "${ISONIM_SCENARIO_NODE:-node}" --check build/editor-chat-lifetime/editor.js
 
-test-editor-chat-lifetime-gui: _require-dev-chromium editor-chat-lifetime-build
+test-editor-chat-lifetime-gui: _require-dev-chromium node-deps editor-chat-lifetime-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_chat_lifetime_gui.mjs
 
 # Logical renderer mounts execute without browser globals; DOM peers stay real.
@@ -2682,7 +2688,7 @@ editor-renderer-boundaries-build: build-tailwind
     nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-renderer-boundaries/editor.js tests/helpers/editor_renderer_boundary_browser.nim
     "${ISONIM_SCENARIO_NODE:-node}" --check build/editor-renderer-boundaries/editor.js
 
-test-editor-renderer-boundaries-gui: _require-dev-chromium editor-renderer-boundaries-build
+test-editor-renderer-boundaries-gui: _require-dev-chromium node-deps editor-renderer-boundaries-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_renderer_boundary_gui.mjs
 
 # Current full shell logical controls: native and strict executed Node JS.
@@ -2701,7 +2707,7 @@ editor-preview-mount-build: build-tailwind
     nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-preview-mount/editor.js tests/helpers/editor_preview_mount_browser.nim
     "${ISONIM_SCENARIO_NODE:-node}" --check build/editor-preview-mount/editor.js
 
-test-editor-preview-mount-gui: _require-dev-chromium editor-preview-mount-build
+test-editor-preview-mount-gui: _require-dev-chromium node-deps editor-preview-mount-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_preview_mount_gui.mjs
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_page_preview_mount_gui.mjs
 
@@ -2724,7 +2730,7 @@ test-editor-inspector: test-editor-shell-current test-editor-inspector-native-so
     python3 tools/run_nim_js_test.py build/test_editor_source_markup.js
 
 # Real native guarded-source transactions and disposable compiled GRIP provider.
-test-editor-inspector-native-source: _require-dev-chromium isonim-review-build build-tailwind
+test-editor-inspector-native-source: _require-dev-chromium node-deps isonim-review-build build-tailwind
     #!/usr/bin/env bash
     set -euo pipefail
     export PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}"
@@ -2739,7 +2745,7 @@ test-editor-selection-keys-headless: build-tailwind
     nim js -d:nodejs --out:build/test_editor_section_selection_colors.js tests/test_editor_section_selection_colors.nim
     python3 tools/run_nim_js_test.py build/test_editor_section_selection_colors.js
 
-test-editor-selection-keys: _require-dev-chromium test-editor-selection-keys-headless isonim-review-build
+test-editor-selection-keys: _require-dev-chromium node-deps test-editor-selection-keys-headless isonim-review-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_selection_keys_gui.mjs
 
 # Structural IDs and compiler manifest parity, both real backends.
@@ -2792,7 +2798,7 @@ test-nondet: test-scripted-rpc-body test-http-response test-http-response-mutant
     python3 tools/test_history_observation.py
 
 # Production browser adapter composition, retained chats and control bridge.
-test-editor-workspace-adapters-gui: editor-build
+test-editor-workspace-adapters-gui: node-deps editor-build
     mkdir -p build/editor-workspace-adapters
     nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-workspace-adapters/editor.js tests/helpers/editor_workspace_adapters_browser.nim
     cp src/isonim/editor/index.html build/editor-workspace-adapters/index.html
@@ -3035,7 +3041,7 @@ test-client-creation-used-ordinary: build-tailwind
     python3 tools/test_client_creation_used_ordinary.py
 
 # Explicit typed renderer/context and shared-source Link, using native Chromium.
-test-client-routing:
+test-client-routing: node-deps
     python3 tools/test_client_routing.py
 
 # Effects, native omission and exact dormant ordinary output.
@@ -3043,7 +3049,7 @@ test-client-routing-contract:
     python3 tools/test_client_routing_contract.py
 
 # Fixed entry/source/output admission and genuine refusal inverses.
-test-client-routing-admission:
+test-client-routing-admission: node-deps
     python3 tools/test_client_routing_admission.py
 
 # Actual production branded app, real DOM input/lifetime and source inverses.
