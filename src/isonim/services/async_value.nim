@@ -469,8 +469,7 @@ proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
   proc start(a: Ask; pending: bool; fresh: bool) =
     ## Replace the flight in progress with a call for the current question
     ## (`fresh`: a new question, which `known` may answer at once).
-    let previous = av.current
-    av.current = nil
+    let previous = move(av.current)
     previous.stop()
     if a.idle or av.disposed: return
     if not fresh:
@@ -560,8 +559,7 @@ proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
       av.disposed = true
       av.source = nil
       av.root = nil
-      let f = av.current
-      av.current = nil
+      let f = move(av.current)
       f.stop()
   av
 
