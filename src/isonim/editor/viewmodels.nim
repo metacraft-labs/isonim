@@ -329,6 +329,12 @@ type
     diagnostics*: Signal[seq[VectorDiagnostic]]
     undoStack*: Signal[seq[VectorEditTransaction]]
     redoStack*: Signal[seq[VectorEditTransaction]]
+    historySteps*: Signal[int]
+      ## Counts the undo and redo steps of the vector history, written once
+      ## a step is complete (its document and both stacks are current), so a
+      ## reader sees an undo or redo as such: a commit changes the stacks
+      ## but not this count. The vector view follows it to load the open
+      ## symbol again from its file after a step it holds no canvas for.
     searchFilter*: Signal[string]
     filteredSymbols*: Memo[seq[VectorSymbol]]
     selectedSymbol*: Signal[int] ## Index into symbols (-1 = none)
@@ -17460,6 +17466,7 @@ proc undoVectorEdit*(editor: EditorVM): bool {.discardable.} =
     result.add tx
   editor.vectorEditor.document.val = tx.beforeDocument
   editor.applySourceHistoryStep(step, tx.sourceEdit, replaceExisting = false)
+  editor.vectorEditor.historySteps.val = editor.vectorEditor.historySteps.val + 1
   true
 
 proc redoVectorEdit*(editor: EditorVM): bool {.discardable.} =
@@ -17476,7 +17483,25 @@ proc redoVectorEdit*(editor: EditorVM): bool {.discardable.} =
     result.add tx
   editor.vectorEditor.document.val = tx.afterDocument
   editor.applySourceHistoryStep(step, tx.sourceEdit, replaceExisting = false)
+  editor.vectorEditor.historySteps.val = editor.vectorEditor.historySteps.val + 1
   true
+
+proc openVectorSymbolSource*(editor: EditorVM): tuple[owned: bool; svg: string] =
+  ## The open vector symbol's content as the vector history says its file
+  ## holds it now: the vector document's symbol content, when the document
+  ## is the open symbol's (`owned`). After an undo or redo the document is
+  ## the step's before or after document, so this is what the step left in
+  ## the symbol's file. When the document is another symbol's (an edit made
+  ## on a symbol opened earlier), `owned` is false and the open symbol's
+  ## file is not what the step changed.
+  let symbols = editor.vectorEditor.symbols.val
+  let selected = editor.vectorEditor.selectedSymbol.val
+  if selected < 0 or selected >= symbols.len:
+    return
+  let doc = editor.vectorEditor.document.val
+  if doc.source.symbolKey != symbols[selected].name or doc.symbols.len == 0:
+    return
+  (true, doc.symbols[0].svgContent)
 
 proc createVectorEditorVM*(): VectorEditorVM =
   let activeTool = createSignal(vtSelect)
@@ -17486,6 +17511,7 @@ proc createVectorEditorVM*(): VectorEditorVM =
   let diagnostics = createSignal[seq[VectorDiagnostic]](@[])
   let undoStack = createSignal[seq[VectorEditTransaction]](@[])
   let redoStack = createSignal[seq[VectorEditTransaction]](@[])
+  let historySteps = createSignal(0)
   let searchFilter = createSignal("")
   let selectedSymbol = createSignal(-1)
   let zoom = createSignal(1.0)
@@ -17530,6 +17556,7 @@ proc createVectorEditorVM*(): VectorEditorVM =
     diagnostics: diagnostics,
     undoStack: undoStack,
     redoStack: redoStack,
+    historySteps: historySteps,
     searchFilter: searchFilter,
     filteredSymbols: filteredSymbols,
     selectedSymbol: selectedSymbol,

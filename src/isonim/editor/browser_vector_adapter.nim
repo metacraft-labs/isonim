@@ -230,6 +230,9 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     acceptedSnapshot: null,
     historySnapshots: new Map(),
     shownHistoryId: undefined,
+    // The entry on top that `showHistory` adopted without holding a canvas
+    // for it (undefined when the canvas shown is one it accepted).
+    adoptedHistoryId: undefined,
     applyingSnapshot: false,
     fallbackPathData: 'M 100 160 L 148 205 L 232 108',
     nodeId(index) {
@@ -752,6 +755,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       if (historyId !== undefined && historyId !== null && historyId >= 0) {
         this.historySnapshots.set(historyId, snapshot);
         this.shownHistoryId = historyId;
+        this.adoptedHistoryId = undefined;
       } else if (this.shownHistoryId !== undefined) {
         this.historySnapshots.set(this.shownHistoryId, snapshot);
       }
@@ -809,19 +813,45 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     // now shown was loaded) changes nothing on the canvas: the entry is
     // adopted as the one on top, with the canvas as it is, so
     // `shownHistoryId` always names the top of the history -- an edit made
-    // from there, and its undo, come back to this canvas.
+    // from there, and its undo, come back to this canvas. When the step
+    // changed the open symbol's own file, `followHistoryStep` then loads
+    // the symbol again from it.
     showHistory(historyId) {
       if (historyId === this.shownHistoryId) return false;
       const snapshot = this.historySnapshots.get(historyId);
       if (!snapshot) {
         this.shownHistoryId = historyId;
+        this.adoptedHistoryId = historyId;
         if (this.acceptedSnapshot) this.historySnapshots.set(historyId, this.acceptedSnapshot);
         return false;
       }
       if (!this.applySnapshot(snapshot)) return false;
       this.acceptedSnapshot = snapshot;
       this.shownHistoryId = historyId;
+      this.adoptedHistoryId = undefined;
       host.dataset.vectorHistoryShown = String(historyId);
+      return true;
+    },
+    // The editor's undo or redo is complete, with `historyId` on top of the
+    // vector history. `owned` says the step changed the open symbol's file,
+    // and `svg` is the symbol's content as the step left it there. When the
+    // canvas holds a canvas for that entry, `showHistory` has shown it. When
+    // it holds none (the edit was made before this canvas showed the
+    // symbol: before it was mounted, or before the symbol was loaded again),
+    // the canvas would keep showing the symbol as it was before the step,
+    // and the next edit -- which stages the whole canvas as the symbol's
+    // source -- would write an undone edit back or take a redone one back.
+    // So the symbol is loaded again from that content, as opening it does;
+    // the loaded canvas becomes the accepted one for the entry on top
+    // (`loadSymbol` keeps `shownHistoryId` and drops the other canvases,
+    // which an undo or redo back to them now reloads in the same way). An
+    // edit of another symbol (`owned` false) leaves the canvas as it is.
+    followHistoryStep(historyId, owned, svg) {
+      this.showHistory(historyId);
+      if (!owned || this.adoptedHistoryId !== historyId) return false;
+      this.adoptedHistoryId = undefined;
+      this.loadSymbol(host.dataset.vectorSymbolName, svg);
+      host.dataset.vectorHistoryReloaded = String(historyId);
       return true;
     },
     // A move, resize, rotation or skew of canvas objects with the Select
@@ -1139,16 +1169,27 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         if (host.__isonimViewDisposed) return;
         const imported = (objects || []).filter(Boolean);
         if (options.centerArtboard && artboardBounds && imported.length > 0) {
+          // The space the imported objects are in. fabric maps the svg's
+          // viewBox into its viewport -- (0, 0) to its width and height,
+          // the viewBox's size when it states none -- before it returns
+          // the objects (`applyViewboxTransform` in fabric's parser), and
+          // returns that viewport as `width`/`height`. So the objects are
+          // in viewport space, not viewBox space: an `<svg>` whose
+          // viewBox does not start at 0, or that states a size of its own
+          // (the canvas's export does both: the artboard's viewBox at
+          // 64 x 64), would otherwise be drawn scaled and shifted on the
+          // artboard. The viewBox is read only when fabric reports no
+          // viewport.
           let vbX = 0, vbY = 0, vbW = 64, vbH = 64;
           const vbMatch = wrapped.match(/viewBox=["']\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*["']/i);
-          if (vbMatch) {
+          if (svgOpts && Number(svgOpts.width) > 0 && Number(svgOpts.height) > 0) {
+            vbW = Number(svgOpts.width);
+            vbH = Number(svgOpts.height);
+          } else if (vbMatch) {
             vbX = parseFloat(vbMatch[1]) || 0;
             vbY = parseFloat(vbMatch[2]) || 0;
             vbW = parseFloat(vbMatch[3]) || 64;
             vbH = parseFloat(vbMatch[4]) || 64;
-          } else if (svgOpts && svgOpts.width && svgOpts.height) {
-            vbW = Number(svgOpts.width) || 64;
-            vbH = Number(svgOpts.height) || 64;
           }
           const scale = artboardBounds.size / Math.max(vbW, vbH, 1);
           const offX = artboardBounds.x + (artboardBounds.size - vbW * scale) / 2;
@@ -1523,6 +1564,20 @@ proc showFabricVectorHistory*[E](host: E; historyId: int) =
 (() => {
   const editor = """, host, """ && """, host, """.__isonimVectorEditor;
   if (editor) editor.showHistory(""", historyId, """);
+})()
+  """].}
+
+proc followFabricVectorHistoryStep*[E](host: E; historyId: int; owned: bool;
+    svg: string) =
+  ## The editor's undo or redo is complete with the vector history entry
+  ## `historyId` on top (0: none). `owned`: the step changed the open
+  ## symbol's file, which now holds `svg`; with no canvas held for the entry,
+  ## the canvas loads the symbol again from it.
+  let content = svg.cstring
+  {.emit: ["""
+(() => {
+  const editor = """, host, """ && """, host, """.__isonimVectorEditor;
+  if (editor) editor.followHistoryStep(""", historyId, """, """, owned, """, """, content, """);
 })()
   """].}
 

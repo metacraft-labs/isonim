@@ -702,6 +702,26 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       let history = vm.vectorEditor.undoStack.val
       showFabricVectorHistory(fabricHost,
         if history.len > 0: history[^1].sourceEdit.historyId else: 0)
+    # An undo or redo, once complete (`historySteps` is written after the
+    # step's document and stacks): when the canvas holds no canvas for the
+    # entry now on top and the step changed the open symbol's file, the
+    # canvas loads the symbol again from what the file now holds (editor
+    # spec "Opening the vector editor"). A commit does not move the count,
+    # so the canvas it just accepted is never reloaded; nor does the first
+    # run, at the mount, which shows the symbol as it is opened.
+    var stepsSeen = -1
+    createRenderEffect proc() =
+      let steps = vm.vectorEditor.historySteps.val
+      if stepsSeen < 0 or steps == stepsSeen:
+        stepsSeen = steps
+        return
+      stepsSeen = steps
+      untrack proc() =
+        let history = vm.vectorEditor.undoStack.val
+        let source = vm.openVectorSymbolSource()
+        followFabricVectorHistoryStep(fabricHost,
+          if history.len > 0: history[^1].sourceEdit.historyId else: 0,
+          source.owned, source.svg)
     # The refusal's reason, beside the canvas, until the next accepted edit.
     createRenderEffect proc() =
       let reason = vectorRefusal.val

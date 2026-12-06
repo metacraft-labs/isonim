@@ -36,7 +36,14 @@
  * and make it again on the canvas, and of the edit made on the previous
  * symbol revert and reapply that file while the canvas keeps showing the
  * open symbol: its size, its path and none of the previous symbol's
- * shapes ("Opening the vector editor").
+ * shapes ("Opening the vector editor"). (11) An undo or redo of an edit
+ * of the open symbol made before the canvas showed it (the symbol was
+ * opened again from the sidebar since) loads the symbol again from its
+ * file as the step left it: after a redo the canvas shows the redone
+ * nudge and the next edit writes exactly what the same edit wrote on top
+ * of the nudge before; after an undo it shows the symbol as opened and
+ * the next edit writes exactly what that edit wrote there, without the
+ * undone nudge (the same spec section).
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -523,6 +530,78 @@ try {
     assert.equal(await events(),n+1,'undo and redo record no canvas edit of their own');
     svgSymbol='';pinSymbol='';
     cases.push('after another symbol is opened, undo and redo of its own edit follow on the canvas, and of the previous symbol\'s edit change only that file while the canvas keeps the open symbol');
+  }
+
+  // 11. The editor's undo and redo of an edit of the open symbol made
+  // before the canvas showed it (the symbol was opened again since): the
+  // canvas loads the symbol again from its file as the step left it, so
+  // the next edit builds on that content -- it neither takes a redone edit
+  // back nor writes an undone one back.
+  {
+    svgSymbol='1';pinSymbol='1';
+    await openVector(false);
+    const r=(v)=>Math.round(v*10)/10;
+    const nodes=()=>p.evaluate(()=>document.querySelector('[data-vector-adapter="fabric"][role="application"]').__isonimVectorEditor.pathSegments().map(n=>[n.x,n.y]));
+    const nodesNow=async()=>(await nodes()).map(([x,y])=>[r(x),r(y)]);
+    const nudge=()=>p.locator('[data-vector-action="path-nudge-right"]').first().click();
+    const stroke=()=>p.locator('[data-vector-action="set-stroke"]').first().click();
+    // Reopen the Compass symbol from the sidebar, through the Pin symbol, so
+    // the canvas holds no state for the edits made before.
+    async function reopenCompass(what){
+      await p.locator('[data-vector-editor-back="true"]').click();
+      await p.locator('[data-vector-edit-target="Vector Symbols/Pin"]').click();
+      await assertPoll(()=>host().getAttribute('data-vector-symbol-name'),'Pin',what+': the Pin symbol is opened');
+      await p.locator('[data-vector-editor-back="true"]').click();
+      await p.locator('[data-vector-edit-target="Vector Symbols/Compass"]').click();
+      await assertPoll(()=>host().getAttribute('data-vector-symbol-name'),'Compass',what+': the Compass symbol is opened again');
+      await assertPoll(async()=>(await host().getAttribute('data-vector-accepted-count'))===(await host().getAttribute('data-vector-object-count'))&&(await count())>0,true,what+': the Compass symbol is drawn and accepted');
+      await p.waitForTimeout(500);
+    }
+    // References, each made on the canvas as loaded: a stroke edit on the
+    // symbol as opened (wF), and the same stroke edit after one nudge (wN).
+    const c0=await sources();
+    const fresh=await nodesNow();
+    await stroke();
+    const wF=await written(c0,'the reference stroke');
+    await editorKey('Control+z');
+    await settledAt(c0,'the undo of the reference stroke');
+    await nudge();
+    const c1=await written(c0,'the Compass nudge');
+    const once=await nodesNow();
+    assert.notDeepEqual(once,fresh,'the nudge moves the Compass path');
+    await stroke();
+    const wN=await written(c1,'the reference stroke after the nudge');
+    assert.notEqual(wN,wF,'the two references differ by the nudge');
+    await editorKey('Control+z');
+    await settledAt(c1,'the undo of the stroke after the nudge');
+    await editorKey('Control+z');
+    await settledAt(c0,'the undo of the nudge');
+    await assertPoll(nodesNow,fresh,'the undo of the nudge puts the path back on the canvas');
+    const n=await events();
+    // Redo, after the symbol is opened again: the file holds the nudge
+    // again, and so does the canvas.
+    await reopenCompass('before the redo');
+    await editorKey('Control+Shift+z');
+    await settledAt(c1,'the redo of the nudge');
+    await assertPoll(nodesNow,once,'the redo of the nudge shows the Compass symbol as its file holds it');
+    // The next edit builds on the redone nudge: the file is the stroke
+    // reference made after the nudge, exactly.
+    await stroke();
+    await settledAt(wN,'the stroke after the redo keeps the redone nudge');
+    // Undo of the stroke, then of the nudge, after the symbol is opened
+    // again: the canvas follows the file to the symbol as opened, and the
+    // next edit does not write the undone nudge back.
+    await editorKey('Control+z');
+    await settledAt(c1,'the undo of the stroke');
+    await reopenCompass('before the undo');
+    await editorKey('Control+z');
+    await settledAt(c0,'the undo of the nudge after the symbol is opened again');
+    await assertPoll(nodesNow,fresh,'the undo shows the Compass symbol as its file holds it');
+    await stroke();
+    await settledAt(wF,'the stroke after the undo does not write the undone nudge back');
+    assert.equal(await events(),n+2,'undo, redo and opening a symbol record no canvas edit of their own');
+    svgSymbol='';pinSymbol='';
+    cases.push('an undo or redo of an edit of the open symbol made before it was opened again loads the symbol from its file, and the next edit neither takes back the redone edit nor writes the undone one back');
   }
 
   assert.deepEqual(errors,[]);
