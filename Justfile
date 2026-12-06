@@ -257,10 +257,15 @@ test-c: build-tailwind
     # a nested flush leaves it as it is and the run re-runs it once after.
     # The same memory managers and AddressSanitizer lines as above.
     nim c -r --out:build/tests/test_running_computation tests/test_running_computation.nim
+    nim c -r --out:build/tests/test_running_computation_env tests/test_running_computation_env.nim
     nim c -r --mm:arc --out:build/tests/test_running_computation_arc tests/test_running_computation.nim
+    nim c -r --mm:arc --out:build/tests/test_running_computation_env_arc tests/test_running_computation_env.nim
     nim c -r --mm:refc --out:build/tests/test_running_computation_refc tests/test_running_computation.nim
+    nim c -r --mm:refc --out:build/tests/test_running_computation_env_refc tests/test_running_computation_env.nim
     nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_asan_orc tests/test_running_computation.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp build/tests/test_running_computation_asan_orc
+    nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_env_asan_orc tests/test_running_computation_env.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp build/tests/test_running_computation_env_asan_orc
     nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_asan_arc tests/test_running_computation.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 build/tests/test_running_computation_asan_arc
+    nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_env_asan_arc tests/test_running_computation_env.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 build/tests/test_running_computation_env_asan_arc
     # Development diagnostics: on (the default of a debug build), off, and
     # compiled out of a release build.
     nim c -r --out:build/tests/test_diagnostics tests/test_diagnostics.nim
@@ -626,6 +631,7 @@ test-js: build-tailwind
     nim js -r tests/test_owned_roots.nim
     nim js -r tests/test_reentrant_disposal.nim
     nim js -r tests/test_running_computation.nim
+    nim js -r tests/test_running_computation_env.nim
     nim js -r tests/test_diagnostics.nim
     nim js -r -d:isonimDiagnostics=false tests/test_diagnostics.nim
     nim js -r -d:isonimDiagnosticsEcho tests/test_diagnostics.nim
@@ -805,7 +811,9 @@ test-effects:
     nim c -r tests/test_reentrant_disposal.nim
     nim js -r tests/test_reentrant_disposal.nim
     nim c -r tests/test_running_computation.nim
+    nim c -r tests/test_running_computation_env.nim
     nim js -r tests/test_running_computation.nim
+    nim js -r tests/test_running_computation_env.nim
     nim c -r tests/test_diagnostics.nim
     nim js -r tests/test_diagnostics.nim
 

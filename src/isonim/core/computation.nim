@@ -88,6 +88,23 @@ proc handleError*(source: ComputationBase; err: ref CatchableError) =
     if flushDepth == 0: raise err
     if flushError == nil: flushError = err
 
+proc runOwned(fn: sink proc()) {.inline.} =
+  ## Runs `fn` holding a reference of its own for the length of the call.
+  ## A run may dispose its own computation (directly, through an owner's
+  ## `dispose`, or through a nested flush), and disposal clears `comp.fn`.
+  ## Called through the field, the closure's environment, with the captures
+  ## the rest of the run still reads, would be freed under it (ARC/ORC) when
+  ## the field held the last reference. A `sink` parameter is a counted
+  ## reference; a plain `let` copy of the field may be inferred as a borrowed
+  ## cursor and is not. See https://nim-lang.org/docs/destructors.html.
+  ##
+  ## The call goes through a local the parameter is moved into, not through
+  ## the parameter itself: when `fn` raises, a `sink` parameter called
+  ## directly is not released under ARC/ORC (Nim 2.2.4), and the environment
+  ## leaks. The local is released on every exit, the raising one included.
+  let held = fn
+  held()
+
 proc updateComputation*(comp: ComputationBase) =
   ## Re-executes a computation: cleans old dependencies, sets Listener,
   ## calls fn, collects new dependencies.
@@ -133,7 +150,7 @@ proc updateComputation*(comp: ComputationBase) =
   try:
     # nil: a cleanup above disposed this computation (through an owner's
     # `dispose`), so it does not run again.
-    if not comp.fn.isNil: comp.fn()
+    if not comp.fn.isNil: runOwned(comp.fn)
   except CatchableError as e:
     if err == nil: err = e
   finally:

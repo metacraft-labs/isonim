@@ -435,6 +435,8 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_reentrant_disposal"),
   # A running computation is not re-run inside its own run.
   spec("test_running_computation"),
+  # A computation disposed while it runs keeps its captures.
+  spec("test_running_computation_env"),
   # Development diagnostics: stable codes, and the framework's own
   # workloads recording none.
   spec("test_diagnostics"),
@@ -634,7 +636,7 @@ const isonimJsTestSpecs: seq[string] = @[
   # Reactive core (dual-backend; also in the native corpus above).
   "test_signals", "test_effects", "test_clock", "test_context", "test_rxcore",
   "test_reentrant_disposal",
-  "test_running_computation",
+  "test_running_computation", "test_running_computation_env",
   "test_diagnostics", "test_diagnostics_census",
   # Keyed lists (dual-backend), and emptying one in the browser renderer
   # over a DOM shim (JS-only).
