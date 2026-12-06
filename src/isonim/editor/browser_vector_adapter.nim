@@ -146,6 +146,12 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   const hasInitialSvg = Boolean(initialSvg && initialSvg.trim().includes('<svg'));
   const canvasW = hasInitialSvg ? 380 : 720;
   const canvasH = hasInitialSvg ? 380 : 420;
+  // The host is exactly the canvas's size: a symbol's artboard and the demo
+  // canvas differ in size, and a host smaller than its canvas would clip
+  // part of the canvas out of reach (the canvas keeps its size; the canvas
+  // area, not the host, scrolls to show the rest).
+  const sizeHost = (w, h) => { host.style.width = `${w}px`; host.style.height = `${h}px`; };
+  sizeHost(canvasW, canvasH);
   const canvasEl = document.createElement('canvas');
   canvasEl.width = canvasW;
   canvasEl.height = canvasH;
@@ -1009,13 +1015,19 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         overlay.style.width = `${size}px`;
         overlay.style.height = `${size}px`;
         overlay.style.display = 'none';
+        sizeHost(size, size);
         canvas.backgroundColor = '#15161F';
         artboardBounds = { x: 46, y: 46, size: 288 };
         this.setPaperPathData(this.extractEditablePathData(nextSvg) || this.fallbackPathData, 'path-load');
         this.importSvg(nextSvg, { silent: true, accept: true, centerArtboard: true });
       } else {
         canvas.setDimensions({ width: 720, height: 420 });
+        canvasEl.style.width = '720px';
+        canvasEl.style.height = '420px';
+        overlay.style.width = '720px';
+        overlay.style.height = '420px';
         overlay.style.display = 'block';
+        sizeHost(720, 420);
         canvas.backgroundColor = '#111827';
         artboardBounds = null;
         canvas.renderAll();

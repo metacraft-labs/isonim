@@ -476,41 +476,80 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
             " 1px, transparent 1px)",
             background_size = "16px 16px",
             display = "flex", flex_direction = "column",
-            align_items = "center", justify_content = "center",
+            # `safe` centring: a canvas wider or taller than the area
+            # overflows towards the end, where the area scrolls to it,
+            # never past the start, where no scrolling reaches.
+            align_items = "safe center", justify_content = "safe center",
             overflow = "auto", padding = "28px 24px 28px 36px"):
 
+        # The column takes the canvas area's width, up to the widest
+        # canvas's own width and margin: its action row wraps to the width
+        # that is on screen, so no action is out of view and reaching one
+        # never scrolls the canvas. The canvas keeps its size (the adapter
+        # sizes the host to it); a narrower area scrolls to show the rest.
         tdiv(display = "flex", flex_direction = "column", gap = "12px",
-              align_items = "center", width = "100%", max_width = "420px",
+              align_items = "safe center", width = "100%", max_width = "760px",
               min_width = "0"):
           tdiv(display = "flex", align_items = "center",
-                justify_content = "space-between", width = "380px",
-                gap = "10px", padding = "0 2px"):
+                justify_content = "space-between", flex_wrap = "wrap",
+                width = "100%", gap = "10px", padding = "0 2px"):
             span(ref = artboardMetaEl, font_size = "11px", font_weight = "500",
                   color = textSecondary, letter_spacing = "0.01em",
                   white_space = "nowrap"):
               text "Artboard · 64 × 64 px"
-            tdiv(display = "flex", align_items = "center", gap = "4px",
-                  flex_shrink = "0",
+            # Every toolbar action of the editor spec's vector editor (fill,
+            # stroke, duplicate, delete, transform, import, the path-node
+            # edits and the path history, zoom and export), in five clusters
+            # (View / Fill+Stroke / Object / Path / History+Export) divided
+            # by hairlines. The clusters wrap inside the column, and a
+            # cluster wraps its buttons, so every action stays on screen.
+            tdiv(display = "flex", align_items = "center", gap = "0",
+                  flex_wrap = "wrap", row_gap = "8px",
                   `data-vector-action-row` = "true"):
-              for item in @[("set-fill", "Recolor Fill"), ("path-undo", "Undo"), ("path-redo", "Redo")]:
-                let actionName = item[0]
-                let actionLabel = item[1]
-                tdiv(`role` = "button", tabindex = "0",
-                      `aria-label` = "Vector " & actionName,
-                      `data-vector-action` = actionName,
-                      padding = "3px 9px", border_radius = "5px",
-                      background_color = bgSurface,
-                      border = "1px solid " & border,
-                      color = textSecondary, font_size = "11px",
-                      font_weight = "500",
-                      white_space = "nowrap",
-                      cursor = "pointer"):
-                  text actionLabel
+              const actionClusters: array[5, seq[(string, string)]] = [
+                @[("import-sample", "Import"), ("zoom-in", "Zoom in"),
+                  ("zoom-out", "Zoom out"), ("pan-right", "Pan")],
+                @[("set-fill", "Recolor Fill"), ("set-stroke", "Stroke")],
+                @[("duplicate", "Duplicate"), ("delete", "Delete"),
+                  ("group", "Group"), ("ungroup", "Ungroup"),
+                  ("transform-selection", "Transform")],
+                @[("move-segment", "Move segment"), ("path-insert", "Add node"),
+                  ("path-delete-node", "Delete node"),
+                  ("path-convert-smooth", "Smooth node"),
+                  ("path-handle-drag", "Drag handle"),
+                  ("path-nudge-right", "Nudge node")],
+                @[("path-undo", "Undo"), ("path-redo", "Redo"),
+                  ("export", "Export")],
+              ]
+              for ci, cluster in actionClusters:
+                let isLast = ci == actionClusters.high
+                tdiv(display = "flex", gap = "4px", flex_wrap = "wrap",
+                      padding = "0 10px 0 0",
+                      margin_right = (if isLast: "0" else: "10px"),
+                      border_right = (
+                        if isLast: "0"
+                        else: "1px solid " & border),
+                      `data-vector-action-cluster` = $ci):
+                  for item in cluster:
+                    let actionName = item[0]
+                    let actionLabel = item[1]
+                    tdiv(`role` = "button", tabindex = "0",
+                          `aria-label` = "Vector " & actionName,
+                          `data-vector-action` = actionName,
+                          padding = "3px 9px", border_radius = "5px",
+                          background_color = bgSurface,
+                          border = "1px solid " & border,
+                          color = textSecondary, font_size = "11px",
+                          font_weight = "500",
+                          white_space = "nowrap",
+                          cursor = "pointer"):
+                      text actionLabel
 
           tdiv(ref = fabricHost,
                 `data-vector-adapter` = "fabric",
                 `data-vector-library-backed` = "pending",
-                width = "380px", height = "380px",
+                # The adapter sets the host to its canvas's size.
+                width = "720px", height = "420px", flex_shrink = "0",
                 background_color = bgCard,
                 border = "1px solid " & border,
                 border_radius = "12px",

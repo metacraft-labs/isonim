@@ -1963,7 +1963,7 @@ _require-dev-chromium:
     fi
 
 # Build everything, then run the six static in-repo Playwright projects (51 tests).
-test-browser-all: browser-test-deps
+test-browser-all: browser-test-deps test-editor-vector-canvas-gui
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_example_reset_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_undo_batch_gui.mjs
     cd tests/browser && PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" npx playwright test --project=demo-app --project=hmr --project=hmr-parametric --project=hmr-transport --project=web-worker --project=worker-steps --project=editor-example
@@ -2400,6 +2400,23 @@ test-editor-inline-preview-headless:
 
 test-editor-inline-preview: _require-dev-chromium test-editor-inline-preview-headless isonim-review-build editor-popup-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inline_preview_gui.mjs
+
+# The vector canvas (editor spec "Opening the vector editor", and the drag
+# contract of "Visual box model"): a drag, rotation, resize, skew or Pencil
+# stroke cancelled by Escape, pointer cancellation or a lost capture records
+# nothing (drag-cancel); the Select tool's moves and transforms are one edit
+# each (move); Pencil and Text edits, the one undo timeline, and every
+# toolbar action on screen at 1440, 900 and 769px (canvas-edits); edits
+# refused in a workspace read-only for source changes (refusal). The editor
+# example's real vector view, Fabric adapter and writer, in the shorthand
+# host. Run nightly by `test-browser-all`.
+test-editor-vector-canvas-gui: _require-dev-chromium
+    mkdir -p build/editor-shorthand
+    nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_drag_cancel_gui.mjs
+    timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_move_gui.mjs
+    timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_canvas_edits_gui.mjs
+    timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_refusal_gui.mjs
 
 # The selection overlay's canvas handles (editor spec "Edit Mode" and "Visual
 # box model": the handles' drag contract): the width and height handles move
