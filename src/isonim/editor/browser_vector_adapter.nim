@@ -805,16 +805,20 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     // The editor's undo or redo of a vector edit: the canvas shows what was
     // accepted with the entry now on top of the vector history, recording no
     // source change (the undo or redo stages its own). An entry this canvas
-    // did not accept (one made before it was mounted) changes nothing.
+    // did not accept (one made before it was mounted, or before the symbol
+    // now shown was loaded) changes nothing on the canvas: the entry is
+    // adopted as the one on top, with the canvas as it is, so
+    // `shownHistoryId` always names the top of the history -- an edit made
+    // from there, and its undo, come back to this canvas.
     showHistory(historyId) {
-      if (this.shownHistoryId === undefined) {
+      if (historyId === this.shownHistoryId) return false;
+      const snapshot = this.historySnapshots.get(historyId);
+      if (!snapshot) {
         this.shownHistoryId = historyId;
         if (this.acceptedSnapshot) this.historySnapshots.set(historyId, this.acceptedSnapshot);
         return false;
       }
-      if (historyId === this.shownHistoryId) return false;
-      const snapshot = this.historySnapshots.get(historyId);
-      if (!snapshot || !this.applySnapshot(snapshot)) return false;
+      if (!this.applySnapshot(snapshot)) return false;
       this.acceptedSnapshot = snapshot;
       this.shownHistoryId = historyId;
       host.dataset.vectorHistoryShown = String(historyId);
@@ -1077,6 +1081,13 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       host.dataset.vectorSymbolName = nextName || 'Vector symbol';
       canvas.clear();
       overlay.innerHTML = '';
+      // The canvases accepted with the vector history's entries are the
+      // previous symbol's: an undo or redo back to one of them reverts that
+      // symbol's file, and must not put its shapes on this canvas. They are
+      // dropped; `shownHistoryId` (the entry on top now) is kept, so the
+      // canvas accepted below -- this symbol as loaded -- is the one for
+      // that entry, and an undo of this symbol's first edit comes back to it.
+      this.historySnapshots = new Map();
       if (isSvg) {
         const size = 380;
         canvas.setDimensions({ width: size, height: size });
@@ -1089,6 +1100,10 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         canvas.backgroundColor = '#15161F';
         artboardBounds = { x: 46, y: 46, size: 288 };
         this.clearEditablePath();
+        // As the mount does: the cleared artboard is accepted at once, so
+        // nothing of the previous symbol stays accepted while the import
+        // runs, and again once the symbol's shapes are on it.
+        this.acceptCurrent();
         this.importSvg(nextSvg, { silent: true, accept: true, centerArtboard: true });
       } else {
         canvas.setDimensions({ width: 720, height: 420 });

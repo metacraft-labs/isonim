@@ -31,7 +31,12 @@
  * "Edit" on it) after an `<svg>` symbol: the overlay shows that symbol's
  * path nodes and none of the previous symbol's, no path history is carried
  * over, and a node nudge moves the new symbol's path and draws no leftover
- * of the previous one (the same spec sections).
+ * of the previous one (the same spec sections). (10) After that switch,
+ * the editor's undo and redo of an edit of the open symbol take it back
+ * and make it again on the canvas, and of the edit made on the previous
+ * symbol revert and reapply that file while the canvas keeps showing the
+ * open symbol: its size, its path and none of the previous symbol's
+ * shapes ("Opening the vector editor").
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -446,6 +451,78 @@ try {
     assert.equal(nudged.paths.length,pin.paths.length,'the nudge adds no path to the canvas');
     svgSymbol='';pinSymbol='';
     cases.push('opening a bare-path symbol after an <svg> symbol shows only its own path nodes, with no carried-over history, and a node edit moves its path');
+  }
+
+  // 10. The editor's undo and redo after another symbol is opened: an edit
+  // of the open symbol is taken back and made again on its canvas; an edit
+  // of the symbol open before it is taken back and made again in the file,
+  // and the canvas keeps showing the open symbol.
+  {
+    svgSymbol='1';pinSymbol='1';
+    await openVector(false);
+    // The canvas: its size, the editable path's nodes, the canvas path
+    // drawing it, and every canvas path's nodes (canvas coordinates).
+    const state=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');const e=h.__isonimVectorEditor;const r=(v)=>Math.round(v*100)/100;
+      const drawn=(o)=>fabric.util.transformPath(o.path,o.calcTransformMatrix(),o.pathOffset).map(cmd=>cmd.length>=3?[r(cmd[cmd.length-2]),r(cmd[cmd.length-1])]:null).filter(Boolean);
+      return {width:e.canvas.getWidth(),height:e.canvas.getHeight(),name:h.dataset.vectorSymbolName,
+        nodes:e.pathSegments().map(n=>[r(n.x),r(n.y)]),
+        editable:e.editablePathObject&&e.canvas.getObjects().includes(e.editablePathObject)?drawn(e.editablePathObject):null,
+        paths:e.canvas.getObjects().filter(o=>o instanceof fabric.Path).map(drawn)};});
+    const compassAt=(st)=>st.paths.filter(ps=>ps.some(([x,y])=>Math.abs(x-190)<=1&&Math.abs(y-70)<=1||Math.abs(x-194)<=1&&Math.abs(y-70)<=1));
+    // An edit of the Compass symbol (on its artboard).
+    const c0=await sources();
+    await p.locator('[data-vector-action="path-nudge-right"]').first().click();
+    const c1=await written(c0,'the Compass nudge');
+    // The Pin symbol, from the sidebar's "Edit".
+    await p.locator('[data-vector-editor-back="true"]').click();
+    await p.locator('[data-vector-edit-target="Vector Symbols/Pin"]').click();
+    await assertPoll(()=>host().getAttribute('data-vector-symbol-name'),'Pin','the Pin symbol is opened');
+    await assertPoll(async()=>(await state()).width,720,'the Pin symbol is drawn on the demo canvas');
+    await assertPoll(async()=>(await host().getAttribute('data-vector-accepted-count'))===(await host().getAttribute('data-vector-object-count'))&&(await count())>0,true,'the Pin symbol is drawn and taken as the accepted canvas');
+    await p.waitForTimeout(500);
+    const pin=await state();
+    const pinNodes=[[60,300],[100,340],[140,300]];
+    assert.deepEqual(pin.nodes,pinNodes,'the editable path is the Pin symbol\'s');
+    assert.deepEqual(pin.editable,pinNodes,'the canvas draws the Pin path');
+    assert.deepEqual(compassAt(pin),[],'no canvas path is the Compass symbol\'s');
+    // The Pin symbol's own edit: the editor's undo and redo take it back
+    // and make it again on the canvas.
+    const n=await events();
+    await p.locator('[data-vector-action="path-nudge-right"]').first().click();
+    const p1=await written(c1,'the Pin nudge');
+    const nudgedNodes=[[64,300],[100,340],[140,300]];
+    const nudged=await state();
+    assert.deepEqual(nudged.editable,nudgedNodes,'the canvas draws the nudged Pin path');
+    await editorKey('Control+z');
+    await settledAt(c1,'the undo of the Pin nudge');
+    await assertPoll(async()=>(await state()).editable,pinNodes,'the undo of the Pin nudge puts the Pin path back on the canvas');
+    assert.deepEqual((await state()).nodes,pinNodes,'and its editable path\'s nodes');
+    // The Compass symbol's edit, made before the Pin symbol was opened: the
+    // undo takes it back in the file, and the canvas keeps the Pin symbol.
+    await editorKey('Control+z');
+    await settledAt(c0,'the undo of the Compass nudge reverts the file');
+    await p.waitForTimeout(800);
+    const kept=await state();
+    assert.equal(kept.name,'Pin','the Pin symbol is still the open one');
+    assert.deepEqual([kept.width,kept.height],[pin.width,pin.height],'the canvas keeps the Pin symbol\'s size');
+    assert.deepEqual(kept.nodes,pinNodes,'the editable path stays the Pin symbol\'s');
+    assert.deepEqual(kept.editable,pinNodes,'the canvas still draws the Pin path');
+    assert.deepEqual(compassAt(kept),[],'no Compass shape is put back on the Pin canvas');
+    assert.deepEqual(kept.paths,pin.paths,'the canvas shows the Pin symbol\'s paths as opened');
+    // Redo makes the Compass edit again in the file, the canvas unchanged;
+    // the next redo makes the Pin edit again on the canvas.
+    await editorKey('Control+Shift+z');
+    await settledAt(c1,'the redo of the Compass nudge');
+    await p.waitForTimeout(800);
+    const redone=await state();
+    assert.deepEqual([redone.width,redone.nodes,redone.editable],[pin.width,pinNodes,pinNodes],'the redo of the Compass nudge leaves the Pin canvas as it is');
+    assert.deepEqual(compassAt(redone),[],'and puts no Compass shape on it');
+    await editorKey('Control+Shift+z');
+    await settledAt(p1,'the redo of the Pin nudge');
+    await assertPoll(async()=>(await state()).editable,nudgedNodes,'the redo of the Pin nudge draws it again');
+    assert.equal(await events(),n+1,'undo and redo record no canvas edit of their own');
+    svgSymbol='';pinSymbol='';
+    cases.push('after another symbol is opened, undo and redo of its own edit follow on the canvas, and of the previous symbol\'s edit change only that file while the canvas keeps the open symbol');
   }
 
   assert.deepEqual(errors,[]);
