@@ -100,17 +100,17 @@ type
 const
   vieWidth         = "320px"
   vieZIndex        = "1200"
-  vieBg            = "#16171F"
+  vieBg            = "var(--isonim-bg-toolbar, #FCFBF8)"
   vieBorder        = "1px solid #2D2D3A"
   vieRadius        = "8px"
   vieShadow        = "0 24px 80px rgba(0, 0, 0, 0.42)"
   viePadding       = "12px"
   vieGap           = "10px"
 
-  vieTextPrimary   = "#F1F5F9"
-  vieTextMuted     = "#A0A2B0"
-  vieTextDim       = "#6B6F80"
-  vieAccent        = "#7C7AED"
+  vieTextPrimary   = "var(--isonim-text-primary, #1D1C1A)"
+  vieTextMuted     = "var(--isonim-text-secondary, #4A4742)"
+  vieTextDim       = "var(--isonim-text-muted, #6B675F)"
+  vieAccent        = "var(--isonim-accent, #0F766E)"
   vieWarning       = "#F59E0B"
   vieError         = "#F87171"
 

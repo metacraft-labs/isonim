@@ -365,7 +365,7 @@ suite "Editor Shell Views (M2)":
       check label != nil
       check label.textContent == "Nothing selected"
       check label.styles.getOrDefault("color").toLowerAscii() ==
-        "#6b6f80"  # textMuted
+        textMuted.toLowerAscii()  # textMuted
       let chevron = findByAttr(
         panel, "data-inspector-selection-chevron", "true")
       check chevron != nil
@@ -400,7 +400,7 @@ suite "Editor Shell Views (M2)":
       vm.inspector.selectedElement.val = ElementRef(tag: "div")
       check label.textContent == "Group"
       check label.styles.getOrDefault("color").toLowerAscii() ==
-        "#ecedf3"  # textPrimary
+        textPrimary.toLowerAscii()  # textPrimary
       check chevron.styles.getOrDefault("display") == "inline"
       vm.inspector.selectedElement.val = ElementRef(tag: "h2")
       check label.textContent == "Text"
@@ -1549,7 +1549,7 @@ suite "Layers header search":
       check search.attributes["placeholder"] == "Search layers"
       let field = panel.findByAttr("data-sidebar-search-field", "layers")
       check field != nil
-      check field.styles["background-color"] == "#1A1B26"
+      check field.styles["background-color"] == bgSurface
       check field.styles["border"] == "1px solid " & border
       check field.styles["height"] == "28px"
       check search.styles["background-color"] == "transparent"
@@ -1813,8 +1813,8 @@ suite "Phase N — sidebar header consistency":
     # don't break the contract.
     check (height == "44px" or minHeight == "44px")
     let borderBottom = node.styles.getOrDefault("border-bottom")
-    # ``borderFaint`` is the canonical separator token (#1F212C).
-    check borderBottom.toLowerAscii.contains("#1f212c")
+    # ``borderFaint`` is the canonical separator token.
+    check borderBottom.toLowerAscii.contains(borderFaint.toLowerAscii)
 
   test "left sidebar header is 44 px tall with a borderFaint separator":
     createRoot do (dispose: proc()):
@@ -1958,7 +1958,7 @@ suite "Phase Q — chrome bar height aligns with sidebar headers":
       let vm = createEditorVM()
       let bar = renderPreviewChromeBar[MockRenderer, MockNode](r, vm)
       let borderBottom = bar.styles.getOrDefault("border-bottom")
-      check borderBottom.toLowerAscii.contains("#1f212c")
+      check borderBottom.toLowerAscii.contains(borderFaint.toLowerAscii)
       dispose()
 
   test "chrome bar bookends carry the sidebar toggle buttons":
@@ -2223,7 +2223,7 @@ suite "Per-item shell effects":
       require chips.len == 2
       for i, chip in chips:
         chip.fireEvent("mouseenter")
-        check chip.styles["color"] == "#9CA0B0"
+        check chip.styles["color"] == textSecondary
         check chips[1-i].styles["color"] != chip.styles["color"]
         chip.fireEvent("mouseleave")
         check chip.styles["color"] == chips[1-i].styles["color"]

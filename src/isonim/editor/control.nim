@@ -1,7 +1,7 @@
 ## Shared typed editor command/control host. Owns validation, revision tracking,
 ## deduplication and user approval; renderer and HTTP layers only deliver requests.
 ## No browser script evaluation and no synthetic source-operation success.
-import std/[json, options, tables]
+import std/[json, options, strutils, tables]
 import isonim/core/signals
 import isonim/editor/[types, viewmodels]
 import isonim/editor/streaming_preview
@@ -49,7 +49,7 @@ proc controlState*(vm: EditorVM): JsonNode =
     elements.add(%* {"id": row.id, "parentId": row.parentId, "label": row.label,
       "tag": row.tag, "sourceFile": row.sourceFile, "sourceLine": row.sourceLine})
   var capabilities = %*["state", "stories", "elements", "open-story", "viewport",
-    "open-panel", "select", "command", "wait"]
+    "open-panel", "close-panel", "select", "command", "wait"]
   if vm.controlFocusAdapter != nil: capabilities.add %"focus"
   if vm.controlHighlightAdapter != nil: capabilities.add %"highlight"
   # Typed source creation/build require an explicitly durable host boundary.
@@ -131,6 +131,7 @@ proc commandRequest*(node: JsonNode): EditorCommandRequest =
   of "open-story": result.kind = eckOpenStory
   of "viewport": result.kind = eckSetViewport
   of "open-panel": result.kind = eckOpenPanel
+  of "close-panel": result.kind = eckClosePanel
   of "select": result.kind = eckSelectItem
   of "focus": result.kind = eckFocusTarget
   of "highlight": result.kind = eckHighlightItem
@@ -180,6 +181,9 @@ proc evaluateCommand*(vm: EditorVM; request: EditorCommandRequest): EditorComman
     if not found: failure = "Unknown viewport."
   of eckOpenPanel:
     if request.target notin ["assistant", "inspector", "sidebar", "preview"]:
+      failure = "Unknown panel."
+  of eckClosePanel:
+    if request.target notin ["assistant", "inspector", "sidebar"]:
       failure = "Unknown panel."
   of eckFocusTarget:
     if vm.controlFocusAdapter == nil: failure = "This host has no focus renderer."
@@ -305,6 +309,12 @@ proc runEditorCommand*(vm: EditorVM; request: EditorCommandRequest): EditorComma
       vm.panels.val = PanelVisibility(sidebar: panels.sidebar, inspector: true)
       vm.setEditMode(emEdit)
     else: vm.surfaceSig.val = sPreview
+  of eckClosePanel:
+    let panels = vm.panels.val
+    if request.target == "sidebar":
+      vm.panels.val = PanelVisibility(sidebar: false, inspector: panels.inspector)
+    elif request.target in ["assistant", "inspector"]:
+      vm.panels.val = PanelVisibility(sidebar: panels.sidebar, inspector: false)
   of eckFocusTarget:
     if vm.controlFocusAdapter != nil and not vm.controlFocusAdapter(request.target):
       result.status = ecsFailed
@@ -426,7 +436,7 @@ proc admitControlOperation*(vm: EditorVM; request: JsonNode): JsonNode =
       result["error"] = %"capability_or_permission"
       result["diagnostic"] = %evaluated.diagnostic
     elif vm.agentControlApproval.val and typed.kind in
-        {eckOpenStory, eckSetViewport, eckOpenPanel, eckFocusTarget, eckSelectItem, eckHighlightItem}:
+        {eckOpenStory, eckSetViewport, eckOpenPanel, eckClosePanel, eckFocusTarget, eckSelectItem, eckHighlightItem}:
       result["status"] = %"pending"
     else:
       return vm.applyControlOperation(result)
@@ -496,3 +506,80 @@ proc deliverControlOperation*(vm: EditorVM; operation: JsonNode): JsonNode =
   if operation{"status"}.getStr() == "rejected" and operation{"approvalDecision"} != nil and
       not operation["approvalDecision"].getBool():
     return vm.resolveControlApproval(id, false)
+
+proc normalizeScreenRoute*(raw: string): string =
+  let trimmed = raw.strip()
+  if trimmed.len == 0:
+    return ""
+  var r = trimmed
+  let qIdx = r.find('?')
+  if qIdx >= 0:
+    r = r[0 ..< qIdx]
+  let hIdx = r.find('#')
+  if hIdx >= 0:
+    r = r[0 ..< hIdx]
+  if not r.startsWith("/"):
+    r = "/" & r
+  while r.len > 1 and r.endsWith("/"):
+    r.setLen(r.len - 1)
+  r.toLowerAscii()
+
+proc resolveScreenViewportSlug*(raw: string): string =
+  case raw.strip().toLowerAscii()
+  of "mobile", "phone": "phone"
+  of "phone-sm", "phonesm": "phone-sm"
+  of "phone-xl", "phonexl": "phone-xl"
+  of "tablet": "tablet"
+  of "laptop": "laptop"
+  of "desktop": "desktop"
+  of "wide": "wide"
+  of "ultrawide": "ultrawide"
+  else: ""
+
+proc findStoryForRoute*(vm: EditorVM; route: string): Option[StoryRef] =
+  let norm = normalizeScreenRoute(route)
+  if norm.len == 0:
+    return none(StoryRef)
+  # Pass 1: exact explicit `StoryItem.route` match, preferring skPage.
+  var fallback = none(StoryRef)
+  for group in vm.sidebar.groups.val:
+    for index, item in group.items:
+      if item.route.len > 0 and normalizeScreenRoute(item.route) == norm:
+        let candidate = StoryRef(group: item.group, name: item.name, kind: item.kind, index: index)
+        if item.kind == skPage:
+          return some(candidate)
+        if fallback.isNone:
+          fallback = some(candidate)
+  if fallback.isSome:
+    return fallback
+  # Pass 2: convention-based fallback for pages without an explicit `route`.
+  let slug = if norm == "/": "home" else: norm[1 .. ^1].replace("/", "-").replace("_", "-")
+  for group in vm.sidebar.groups.val:
+    for index, item in group.items:
+      if item.kind != skPage:
+        continue
+      let itemSlug = item.name.toLowerAscii().replace(" ", "-").replace("_", "-")
+      if itemSlug == slug or (norm == "/" and itemSlug in ["home", "index", "storefront"]) or
+          (slug.len > 0 and slug in itemSlug):
+        return some(StoryRef(group: item.group, name: item.name, kind: item.kind, index: index))
+  none(StoryRef)
+
+proc openScreenLink*(vm: EditorVM; route, storyId, device: string): bool {.discardable.} =
+  ## Navigate the live Preview pane to an app screen (by explicit storyId or
+  ## normalized route path) and optionally switch the viewport preset (e.g.
+  ## `mobile`/`phone` or `desktop`). Safe and generic across all IsoNim apps.
+  var target = none(StoryRef)
+  if storyId.strip().len > 0:
+    target = vm.findControlStory(storyId.strip())
+  if target.isNone and route.strip().len > 0:
+    target = vm.findStoryForRoute(route)
+  if target.isNone:
+    return false
+  let story = target.get
+  discard vm.selectStory(story)
+  vm.revealControlStory(story)
+  let vpSlug = resolveScreenViewportSlug(device)
+  if vpSlug.len > 0:
+    vm.changeViewport(builtinViewportFromSlug(vpSlug))
+  discard vm.refreshControlRevision()
+  true

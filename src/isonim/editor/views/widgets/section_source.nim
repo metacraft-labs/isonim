@@ -16,12 +16,12 @@ import isonim/editor/types
 import isonim/editor/viewmodels
 
 const
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  textMuted = "#6B6F80"
-  textDim = "#4A4D5C"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
   warn = "#F59E0B"
-  border = "#2A2C3A"
+  border = "var(--isonim-border, #E5E0D7)"
 
 proc propertyScopeLabel(schema: DesignSystemSchema; element: ElementRef;
     prop: PropertyInfo): string =

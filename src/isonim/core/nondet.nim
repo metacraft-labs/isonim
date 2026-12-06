@@ -446,6 +446,22 @@ proc matchMedia*(query: string): bool {.tags: [LayoutEffect].} =
     note("matchMedia")
     readValue("matchMedia", query).getBool()
 when defined(js):
+  proc rawWindowMatchMedia(win: JsObject; query: cstring): bool
+      {.importjs: "#.matchMedia(#).matches", tags: [RawNondet].}
+  proc matchMedia*(win: JsObject; query: string): bool {.tags: [LayoutEffect].} =
+    ## `matchMedia(query)` evaluated in another window, such as a preview
+    ## iframe's `contentWindow`, whose viewport and media features differ from
+    ## the main window's. The same seam as `matchMedia(query)`: the same note
+    ## name, a scripted backend answers it from its script, a real backend
+    ## asks `win`. Read replay holds only main-window answers, so it refuses a
+    ## targeted read rather than answer it from the main window's log. JS
+    ## only: there is no native target window.
+    {.cast(tags: []).}:
+      refuseReadReplay(currentClock, "matchMedia(win)")
+      note("matchMedia")
+      let b = backend()
+      if b.scripted: return b.read("matchMedia").getBool()
+      rawWindowMatchMedia(win, query.cstring)
   proc measure*(el: JsObject): Rect {.tags: [LayoutEffect].} =
     {.cast(tags: []).}:
       when defined(isonimInternalReplayReads):

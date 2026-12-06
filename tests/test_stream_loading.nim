@@ -12,6 +12,9 @@
 ## - `finishStream` ends a waiting boundary and sends the pending answers as
 ##   absent; a failure after the shell sends no markup; every script carries
 ##   the nonce;
+## - a shell that shows an answer complete when its call returned
+##   (`createServerValue`) sends that answer as an answer in the shell's
+##   answers script, and never again;
 ## - on JS, hydrating after the swap adopts the content with no miss and no
 ##   client call; hydrating before the chunk keeps the client's nodes (the
 ##   swap leaves them alone and removes its template) and the content shows
@@ -90,6 +93,7 @@ proc entriesOf(chunk: string): seq[string] =
 
 when not defined(js):
   import std/unittest
+  import isonim/server/server_value
 
   suite "streamLoading on the server":
     test "a body that waits: the fallback with the shell, the content once, later":
@@ -172,6 +176,29 @@ when not defined(js):
         check sr.ctx.chunks[1].entriesOf == @["{\"k\":\"x\"}"]
         ctx.step(200)
         check sr.ctx.chunks.len == 2
+        dispose()
+
+    test "a shell showing an answer complete on return sends it once, as an answer":
+      let ctx = newFakeAsyncContext()
+      ctx.install()
+      defer: ctx.uninstall()
+      let rec = newAnswerRecorder()
+      var calls = 0
+      let load = rec.record("load", proc(q: string): PlatformFuture[string] =
+        inc calls
+        newCompletedFuture("seven"))
+      createRoot proc(dispose: proc()) =
+        let av = createServerValue(proc(): string = "a", load)
+        let sr = streamPage(av, StreamOptions(answers: rec))
+        let shell = sr.ctx.chunks[0]
+        check ">seven</span>" in shell
+        check ">loading</span>" notin shell
+        check sr.ctx.chunks.len == 1
+        check shell.entriesOf == @["{\"p\":\"s\",\"k\":\"a\",\"v\":\"seven\"}"]
+        ctx.step(20)
+        sr.ctx.finishStream()
+        check sr.getFullOutput().entriesOf.len == 1
+        check calls == 1
         dispose()
 
     test "a failure after the shell sends no markup":

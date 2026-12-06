@@ -419,6 +419,21 @@ when defined(js):
     doAssert measure(el).height == 29
     doAssert viewport().width > 0
     doAssert matchMedia("(min-width: 1px)")
+    # matchMedia(win, q) asks the target window: a 300px iframe answers a
+    # max-width query true where the main window, wider than 400px, answers
+    # false. A scripted backend answers it from its script, not the window.
+    proc narrowFrameWindow(): JsObject {.importjs: "(function(){var f=document.createElement('iframe');f.style.cssText='width:300px;height:200px;border:0';document.body.appendChild(f);void f.offsetWidth;return f.contentWindow;})()".}
+    proc mainWindowWidth(): int {.importjs: "(window.innerWidth)".}
+    let frameWin = narrowFrameWindow()
+    doAssert mainWindowWidth() > 400, "the main window is wider than the query"
+    doAssert matchMedia(frameWin, "(max-width: 400px)"), "the frame's own viewport answers"
+    doAssert not matchMedia("(max-width: 400px)"), "the main window's viewport answers"
+    let scriptedWin = newTestBackend()
+    install(scriptedWin)
+    scriptedWin.script("matchMedia", @[%false])
+    doAssert not matchMedia(frameWin, "(max-width: 400px)"), "a scripted backend answers from its script"
+    install(b)
+    echo "targeted-browser-media: PASS"
     {.emit: "localStorage.removeItem('xr-storage-missing'); localStorage.setItem('xr-storage-empty', '');".}
     doAssert storageGet("xr-storage-missing") == ""
     doAssert storageGet("xr-storage-empty") == ""

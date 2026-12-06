@@ -2,7 +2,9 @@
 ## belong to a single mounted shell; browser application ACK is the completion edge.
 when not defined(js): {.error: "Browser control transport requires JS".}
 import std/[dom, json, tables]
+from std/jsffi import JsObject
 import isonim/core/[signals, computation, owner, batch]
+import isonim/core/nondet as nondet
 import isonim/editor/[control, viewmodels, preview_identity]
 import isonim/editor/design_review/[browser_agent_client, editor_daemon_url]
 
@@ -16,6 +18,7 @@ type
     pollTimer: int
     acked: Table[string, string]  ## operation ID -> outcome ACKed or in flight
     onClosed*: proc(conversation: string) {.closure.}
+    onRegistered*: proc() {.closure.}
 
 const AckTimeoutMs = 5000
   ## An ACK with no answer by then is abandoned and counts as lost, so a hung
@@ -37,17 +40,26 @@ proc fetchRpc(bridge: BrowserControlBridge; methodName: string; params: JsonNode
     if bridge.disposed: return
     try: done(parseJson($value))
     except CatchableError: done(newJNull())
-  let receiveCallback = receive
-  let limit = timeoutMs
+  # A request with a time limit is aborted when it runs out. The limit is a
+  # timer of the nondet timer seam, cancelled when the request settles first.
+  var abort: JsObject = nil
+  var abortTimer = 0
+  if timeoutMs > 0:
+    {.emit: [abort, " = new AbortController();"].}
+    let controller = abort
+    abortTimer = nondet.scheduleAt(float64(timeoutMs), proc() =
+      {.emit: [controller, ".abort();"].})
+  let settle = proc(value: cstring) =
+    if abortTimer != 0:
+      nondet.cancel(abortTimer)
+      abortTimer = 0
+    receive(value)
   {.emit: ["""
-    const abort = """, limit, """ > 0 ? new AbortController() : null;
-    const abortTimer = abort ? setTimeout(function(){abort.abort();}, """, limit, """) : 0;
-    fetch(""", url, """, {method:'POST', credentials:'omit', signal: abort ? abort.signal : undefined,
+    fetch(""", url, """, {method:'POST', credentials:'omit', signal: """, abort, """ ? """, abort, """.signal : undefined,
       headers:{'Content-Type':'application/json','X-IsoNim-Control':""", token, """},
       body:""", raw, """}).then(function(r){return r.text();}).then(function(body){
-        clearTimeout(abortTimer);
-        """, receiveCallback, """(body);
-      }).catch(function(){clearTimeout(abortTimer); """, receiveCallback, """('null');});
+        """, settle, """(body);
+      }).catch(function(){""", settle, """('null');});
   """].}
 
 proc scope(bridge: BrowserControlBridge): JsonNode =
@@ -98,7 +110,13 @@ proc bindClient*(bridge: BrowserControlBridge; client: BrowserAgentClient) =
 proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
   let bridge = BrowserControlBridge(vm: vm, root: root, endpoint: resolveDaemonUrl())
   result = bridge
-  {.emit: """globalThis.__isonimApplyAgentHighlight = (function (shell, node) {
+  # The fallback overlay follows its element through the nondet seams: the
+  # element's box through `measure`, and the next placement through
+  # `requestFrame` (cancelled through `cancel` when the highlight moves on).
+  let measureBox = proc(node: JsObject): nondet.Rect = nondet.measure(node)
+  let nextFrame = proc(cb: proc()): int = nondet.requestFrame(cb)
+  let cancelFrame = proc(id: int) = nondet.cancel(id)
+  {.emit: ["""globalThis.__isonimApplyAgentHighlight = (function (measureBox, nextFrame, cancelFrame) { return function (shell, node) {
     // The agent's highlight (select --highlight). On a page element it is
     // chrome drawn over the element, never a style on it: an inline outline
     // was a change to the page's own element, so a page transition animated
@@ -139,20 +157,20 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
       const place = function () {
         frame = 0;
         if (!node.isConnected) { overlay.hidden = true; return; }
-        const r = node.getBoundingClientRect();
+        const r = measureBox(node);
         overlay.hidden = false;
-        overlay.style.left = r.left + 'px'; overlay.style.top = r.top + 'px';
+        overlay.style.left = r.x + 'px'; overlay.style.top = r.y + 'px';
         overlay.style.width = r.width + 'px'; overlay.style.height = r.height + 'px';
-        frame = win.requestAnimationFrame(place);
+        frame = nextFrame(place);
       };
       (doc.body || doc.documentElement).appendChild(overlay);
       place();
       record.overlay = overlay;
-      record.stop = function () { if (frame) win.cancelAnimationFrame(frame); frame = 0; };
+      record.stop = function () { if (frame) cancelFrame(frame); frame = 0; };
     }
     shell.__isonimControlHighlights = [record];
     node.setAttribute('data-editor-agent-highlight', 'true');
-  });""".}
+  }; })(""", measureBox, ", ", nextFrame, ", ", cancelFrame, ");"].}
   # DOM focus requires a visible control in this exact mounted editor. Human focus
   # events update the same signal, including focus within its preview iframe.
   vm.controlStoryRevealAdapter = proc() =
@@ -428,6 +446,10 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
         vm.controlActivity.val = @[]
         bridge.connected = true
         vm.controlConnected = true
+        if bridge.onRegistered != nil:
+          let cb = bridge.onRegistered
+          bridge.onRegistered = nil
+          cb()
         schedulePoll())
   proc pollBrowser() =
     if bridge.disposed: return

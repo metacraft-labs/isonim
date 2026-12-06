@@ -364,7 +364,9 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
     r.setStyle(suggestionsHeading, "display", if hidden: "none" else: "flex")
     for node in suggestionNodes:
       r.setStyle(node, "display", if hidden: "none" else: "flex")
-  r.renderActivityTimeline(messagesArea, chat)
+  r.renderActivityTimeline(messagesArea, chat,
+    onOpenScreen = proc(route, storyId, device: string) =
+      discard vm.openScreenLink(route, storyId, device))
   # Adapter/admission errors that predate the normalized activity path remain
   # recognizable, without flattening assistant chunks or duplicating context.
   var errorCount = 0

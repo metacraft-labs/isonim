@@ -118,10 +118,10 @@ const
   vcChipPadding     = "0 4px 0 6px"
   vcChipGap         = "4px"
 
-  vcAccent          = "#7C7AED"           ## Indigo accent (diamond glyph)
+  vcAccent          = "var(--isonim-accent, #0F766E)"           ## Indigo accent (diamond glyph)
   vcAccentMissing   = "#F87171"           ## Red — broken-link state
-  vcTextPrimary     = "#F1F5F9"           ## Variable name
-  vcTextMuted       = "#A0A2B0"           ## Chevron + detach idle colour
+  vcTextPrimary     = "var(--isonim-text-primary, #1D1C1A)"           ## Variable name
+  vcTextMuted       = "var(--isonim-text-secondary, #4A4742)"           ## Chevron + detach idle colour
 
   vcGlyphFont       = "14px"
   vcChevronFont     = "10px"

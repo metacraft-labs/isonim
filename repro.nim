@@ -435,6 +435,8 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_reentrant_disposal"),
   # A running computation is not re-run inside its own run.
   spec("test_running_computation"),
+  # A computation disposed while it runs keeps its captures.
+  spec("test_running_computation_env"),
   # Development diagnostics: stable codes, and the framework's own
   # workloads recording none.
   spec("test_diagnostics"),
@@ -634,7 +636,7 @@ const isonimJsTestSpecs: seq[string] = @[
   # Reactive core (dual-backend; also in the native corpus above).
   "test_signals", "test_effects", "test_clock", "test_context", "test_rxcore",
   "test_reentrant_disposal",
-  "test_running_computation",
+  "test_running_computation", "test_running_computation_env",
   "test_diagnostics", "test_diagnostics_census",
   # Keyed lists (dual-backend), and emptying one in the browser renderer
   # over a DOM shim (JS-only).
@@ -971,6 +973,12 @@ package isonim:
     var inspectorFoundationActions: seq[BuildActionDef] = @[]
     var chatLifetimeActions: seq[BuildActionDef] = @[]
     var testExecuteActions: seq[BuildActionDef] = @[]
+    # Execute edges that resolve the private Agent Harbor producer through the
+    # workspace declaration and refuse, by design, a workspace that declares a
+    # repository it has not checked out. They form the ``full-workspace``
+    # opt-in collection, outside the default build and ``repro test``; see
+    # "What a bare ``repro build`` builds" at the end of this recipe.
+    var fullWorkspaceActions: seq[BuildActionDef] = @[]
     var contentNativeActions: seq[BuildActionDef] = @[]
     var contentJsActions: seq[BuildActionDef] = @[]
     var popupHeadlessActions: seq[BuildActionDef] = @[]
@@ -1251,7 +1259,7 @@ package isonim:
       args = @["tests/test_editor_close_ack.mjs"],
       actionId = "isonim.authoring_execute.close_ack",
       extraInputs = @["tests/test_editor_close_ack.mjs", "tests/helpers/editor_close_ack.mjs"])
-    testExecuteActions.add(scenarioCleanupEdge)
+    fullWorkspaceActions.add(scenarioCleanupEdge)
     testExecuteActions.add(closeAckEdge)
     let authoringResponsesEdge = pythonUnittest.run(
       source = "tests/test_editor_authoring_responses.py",
@@ -1349,7 +1357,7 @@ package isonim:
         "tests/scenarios/agent-harbor/editor-workflows.yaml", "tests/scenarios/agent-harbor/README.md", "tools/editor_server.py",
         "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md", "examples/source_project", "build/bin/editor-scenario-host",
         "build/bin/isonim", "build/editor-source"])
-    testExecuteActions.add(scenarioNativeEdge)
+    fullWorkspaceActions.add(scenarioNativeEdge)
     let harborOutputModesEdge = pythonUnittest.run(
       source = "tests/test_editor_harbor_output_modes.py",
       actionId = "isonim.scenario_execute.harbor_output_modes",
@@ -1362,7 +1370,7 @@ package isonim:
         "tests/scenarios/agent-harbor/editor-workflows.yaml", "tools/editor_server.py", "tools/editor_agent_env.py",
         "tools/agent_session_launcher.py", "tools/build_source_catalog.py", "examples/source_project",
         "prompts/ai-assistant.md", drReviewBin, "build/bin/isonim", "build/editor-source", "repro.nim"])
-    testExecuteActions.add(harborOutputModesEdge)
+    fullWorkspaceActions.add(harborOutputModesEdge)
     discard collect("test-editor-harbor-output-modes", @[harborOutputModesEdge])
     let scenarioStressEdge = pythonUnittest.run(
       source = "tests/test_editor_scenario_stress.py",
@@ -1373,7 +1381,7 @@ package isonim:
         "tests/helpers/editor_scenario_network_probe.py", "tests/helpers/editor_scenario_filesystem_probe.py", "tests/helpers/editor_scenario_registration.py", "repro.nim", "tests/scenarios/agent-harbor/editor-workflows.yaml",
         "tests/scenarios/agent-harbor/README.md", "tools/editor_server.py", "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md",
         "examples/source_project", "build/bin/editor-scenario-host", "build/bin/isonim", "build/editor-source"])
-    testExecuteActions.add(scenarioStressEdge)
+    fullWorkspaceActions.add(scenarioStressEdge)
     let scenarioGuiEdge = pythonUnittest.run(
       source = "tests/run_editor_scenarios_gui.py",
       actionId = "isonim.scenario_execute.gui",
@@ -1384,7 +1392,7 @@ package isonim:
         "tests/scenarios/agent-harbor/editor-workflows.yaml", "tests/scenarios/agent-harbor/README.md",
         "tools/editor_server.py", "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md", "examples/source_project",
         "build/bin/isonim", "build/editor-source"])
-    testExecuteActions.add(scenarioGuiEdge)
+    fullWorkspaceActions.add(scenarioGuiEdge)
 
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_source_project.py",
@@ -1456,7 +1464,7 @@ package isonim:
       extraInputs = @["tests/test_harbor_route_lifecycle.py", "tests/helpers/editor_context_snapshot.nim",
         "tests/helpers/editor_context_evidence.py", "tests/helpers/editor_context_wire.nim",
         "tests/test_design_review_class_quota.nim", "tools/tailwind-extract.mjs", "package.json", "src", drReviewBin]))
-    testExecuteActions.add(pythonUnittest.run(
+    fullWorkspaceActions.add(pythonUnittest.run(
       source = "tests/test_editor_process_observer.py",
       actionId = "isonim.chat_execute.process_observer",
       extraInputs = @["tests/test_editor_process_observer.py", "tests/helpers/editor_process_observer.py",
@@ -1472,7 +1480,7 @@ package isonim:
       after = @[controlCliEdge],
       extraInputs = @["tests/test_design_review_harbor_preparation.py", "tools/isonim_review", drReviewBin, "build/bin/isonim"]))
 
-    testExecuteActions.add(pythonUnittest.run(
+    fullWorkspaceActions.add(pythonUnittest.run(
       source = "tests/test_editor_harbor_scenario.py",
       actionId = "isonim.chat_execute.harbor_scenario",
       after = @[reviewToolEdge.action],
@@ -1778,7 +1786,7 @@ package isonim:
         "tests/scenarios/agent-harbor/editor-workflows.yaml", "tools/editor_server.py",
         "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md",
         "examples/source_project", "build/bin/editor-scenario-host", "build/bin/isonim", "build/editor-source"])
-    testExecuteActions.add(scenarioResourcesEdge)
+    fullWorkspaceActions.add(scenarioResourcesEdge)
     discard collect("test-editor-scenarios-native", @[scenarioNativeEdge, scenarioResourcesEdge])
     discard collect("test-editor-scenarios-stress", @[scenarioStressEdge])
     discard collect("test-editor-scenarios-gui", @[scenarioGuiEdge])
@@ -1826,6 +1834,7 @@ package isonim:
     discard collect("test-content-c", contentNativeActions)
     discard collect("test-content-js", contentJsActions)
     discard collect("test", testExecuteActions)
+    discard collect("full-workspace", fullWorkspaceActions)
     # --- What a bare ``repro build`` builds --------------------------------
     # Without a default, a bare ``repro build`` builds every edge outside the
     # ``test`` collection, which takes in the acceptance edges that only run
@@ -1840,11 +1849,24 @@ package isonim:
     # collection is the opt-in; a switch read from the environment would not
     # be one, because the graph is cached across invocations that differ
     # only in their environment.
+    #
+    # The ``full-workspace`` collection is the same kind of opt-in. Its edges
+    # (the official Agent Harbor scenarios, the scenario cleanup, the process
+    # observer and the Harbor scenario) resolve the ``agent-harbor`` producer
+    # through the workspace declaration, and the product refuses a workspace
+    # in which a declared repository is not checked out
+    # (``tools/isonim_review/workspace_roles.py``). That refusal is correct and
+    # stays; these edges therefore run only in a complete workspace, when
+    # ``repro build full-workspace`` is named. Their build prerequisites
+    # (``isonim.scenario_build.native_host`` and the shared producers) stay in
+    # the default build, as ``isonim.authoring_build.browser`` does for the
+    # real-account chain.
     let optInAcceptance = [colorSourceEdge, editorServerMetacraftWebEdge, sdkRuntimeEdge,
       sdkRuntimeValidationEdge, sdkNativeEdge, authoringRealEdge]
     var notDefault: seq[string] = @[]
     for action in testExecuteActions: notDefault.add action.id
     for action in optInAcceptance: notDefault.add action.id
+    for action in fullWorkspaceActions: notDefault.add action.id
     var defaultActions: seq[BuildActionDef] = @[]
     for action in registeredBuildActions():
       if action.id notin notDefault: defaultActions.add action

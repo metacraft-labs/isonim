@@ -18,17 +18,17 @@ import isonim/editor/views/choice_row
 import isonim/editor/views/preview_mount
 
 const
-  bgBase = "#0D0E14"
-  bgSurface = "#1A1B26"
-  bgCard = "#15161F"
-  bgPreview = "#0F1018"
-  border = "#2A2C3A"
-  borderFaint = "#1F212C"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  textMuted = "#6B6F80"
-  textDim = "#4A4D5C"
-  accent = "#7C7AED"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgCard = "var(--isonim-bg-card, #FCFBF8)"
+  bgPreview = "var(--isonim-bg-preview, #F2EFE9)"
+  border = "var(--isonim-border, #E5E0D7)"
+  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  accent = "var(--isonim-accent, #0F766E)"
   green = "#22C55E"
   red = "#EF4444"
 

@@ -148,7 +148,10 @@ proc record*[S, T](rec: AnswerRecorder; op: string;
                    replayFailures = false): proc(question: S): PlatformFuture[T] =
   ## `call` wrapped so that its answers are recorded under `op` (see the
   ## module documentation). Under `server` and `hybrid` the call is made and
-  ## its future returned unchanged; its outcome is recorded when it arrives.
+  ## its future returned unchanged; its outcome is recorded when it arrives,
+  ## and on the C target at once when the future has already settled when
+  ## `call` returns (such a call is never in flight, so a script written in
+  ## the same pass sends its outcome, not pending).
   ## Under `client` the call is not made and the future never settles.
   ## `encode` turns an answer into JSON (default: std/json `%`);
   ## `questionKey` names a question (default: its JSON text); with
@@ -164,19 +167,45 @@ proc record*[S, T](rec: AnswerRecorder; op: string;
       return newDeferred[T]("answers.client-only").future
     let future = call(question)
     if future.isNil: return future
+    proc recordAnswer(value: T) =
+      try:
+        let encoded = if encode != nil: encode(value) else: %value
+        rec.entries[key] = %*{"p": pol, "k": "a", "v": encoded}
+      except CatchableError:
+        rec.entries.del(key)
+    proc recordFailure(message: string) =
+      var entry = %*{"p": pol, "k": "f"}
+      if replayFailures: entry["e"] = %message
+      rec.entries[key] = entry
+    when not defined(js):
+      # A future that has already settled when `call` returns (a server
+      # function that awaited nothing still pending) is recorded now, not in
+      # an `onComplete` callback: that callback runs on a later turn of the
+      # event loop even for a settled future, and a page rendered in one
+      # pass (`createServerValue`), or a streamed shell, already shows the
+      # answer and writes its answers script before any later turn. Such a
+      # call is never in flight. On JS `createServerValue` is a plain
+      # `createAsync`, which takes no answer in the propagation that asks, so
+      # a page rendered in one pass shows the fallback; the entry then stays
+      # pending until the loop delivers the outcome, as for any other future,
+      # and agrees with the page.
+      if future.finished:
+        # As `onComplete` reports it: a `read` that raises (a future
+        # cancelled under chronos is finished but not failed) is a failure
+        # with that message, not an exception out of the wrapper.
+        try:
+          if future.failed: recordFailure(future.readError.msg)
+          else: recordAnswer(future.read)
+        except CatchableError as exc:
+          recordFailure(exc.msg)
+        return future
     rec.begin(key, pol)
     future.onComplete(
       proc(value: T) =
-        try:
-          let encoded = if encode != nil: encode(value) else: %value
-          rec.entries[key] = %*{"p": pol, "k": "a", "v": encoded}
-        except CatchableError:
-          rec.entries.del(key)
+        recordAnswer(value)
         rec.ended(key),
       proc(message: string) =
-        var entry = %*{"p": pol, "k": "f"}
-        if replayFailures: entry["e"] = %message
-        rec.entries[key] = entry
+        recordFailure(message)
         rec.ended(key))
     future
 

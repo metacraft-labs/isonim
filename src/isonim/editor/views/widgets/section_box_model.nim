@@ -80,12 +80,12 @@ const
     ## Horizontal travel before a press on a field becomes a scrub; less is a
     ## click, which focuses the field.
 
-  textPrimary = "#ECEDF3"
-  textMuted = "#6B6F80"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "#4B4F60"
-  border = "#2A2C3A"
-  accent = "#7C7AED"
-  bgInput = "#1A1B22"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #0F766E)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
   danger = "#F87171"
   marginTint = "rgba(251, 191, 36, 0.06)"
   paddingTint = "rgba(52, 211, 153, 0.07)"

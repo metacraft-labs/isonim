@@ -66,17 +66,39 @@ proc sourceCatalogWorkspace*(catalog, manifest: JsonNode; base: EditorWorkspace)
   for row in catalog{"stories"}:
     let kind = sourceStoryKind(row)
     let group = row{"group"}.getStr()
-    let item = StoryItem(group: group, name: row{"name"}.getStr(), kind: kind)
+    var usesVec: seq[string] = @[]
+    if row{"usesVectorSymbols"} != nil and row["usesVectorSymbols"].kind == JArray:
+      for sym in row["usesVectorSymbols"]:
+        if sym.kind == JString and sym.getStr().len > 0:
+          usesVec.add sym.getStr()
+    let item = StoryItem(group: group, name: row{"name"}.getStr(), kind: kind,
+      route: row{"route"}.getStr(), usesVectorSymbols: usesVec)
     var found = -1
     for index, existing in result.storyGroups:
       if existing.name == group and existing.kind == kind: found = index
     if found < 0:
-      result.storyGroups.add StoryGroup(name: group, kind: kind, expanded: true)
+      let gDesc = row{"groupDescription"}.getStr()
+      result.storyGroups.add StoryGroup(name: group, kind: kind,
+        description: gDesc, expanded: true)
       found = result.storyGroups.high
     var duplicate = false
     for existing in result.storyGroups[found].items:
       if existing.name == item.name: duplicate = true
     if not duplicate: result.storyGroups[found].items.add item
+  if catalog{"vectorSymbols"} != nil and catalog["vectorSymbols"].kind == JArray:
+    var symbols = result.vectorSymbols
+    for sym in catalog["vectorSymbols"]:
+      let symName = sym{"name"}.getStr()
+      let svgContent = sym{"svgContent"}.getStr()
+      if symName.len == 0: continue
+      var replaced = false
+      for existing in symbols.mitems:
+        if existing.name == symName:
+          existing.svgContent = svgContent
+          replaced = true
+      if not replaced:
+        symbols.add VectorSymbol(name: symName, svgContent: svgContent)
+    result.vectorSymbols = symbols
   for index, variant in result.componentVariants:
     for stateIndex, state in variant.stateControls:
       for group in result.storyGroups:

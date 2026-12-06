@@ -257,10 +257,15 @@ test-c: build-tailwind
     # a nested flush leaves it as it is and the run re-runs it once after.
     # The same memory managers and AddressSanitizer lines as above.
     nim c -r --out:build/tests/test_running_computation tests/test_running_computation.nim
+    nim c -r --out:build/tests/test_running_computation_env tests/test_running_computation_env.nim
     nim c -r --mm:arc --out:build/tests/test_running_computation_arc tests/test_running_computation.nim
+    nim c -r --mm:arc --out:build/tests/test_running_computation_env_arc tests/test_running_computation_env.nim
     nim c -r --mm:refc --out:build/tests/test_running_computation_refc tests/test_running_computation.nim
+    nim c -r --mm:refc --out:build/tests/test_running_computation_env_refc tests/test_running_computation_env.nim
     nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_asan_orc tests/test_running_computation.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp build/tests/test_running_computation_asan_orc
+    nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_env_asan_orc tests/test_running_computation_env.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp build/tests/test_running_computation_env_asan_orc
     nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_asan_arc tests/test_running_computation.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 build/tests/test_running_computation_asan_arc
+    nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --out:build/tests/test_running_computation_env_asan_arc tests/test_running_computation_env.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 build/tests/test_running_computation_env_asan_arc
     # Development diagnostics: on (the default of a debug build), off, and
     # compiled out of a release build.
     nim c -r --out:build/tests/test_diagnostics tests/test_diagnostics.nim
@@ -311,6 +316,11 @@ test-c: build-tailwind
     nim c -r --out:build/tests/test_async_settled_future_timing tests/test_async_settled_future_timing.nim
     nim c -r --mm:arc --out:build/tests/test_async_settled_future_timing_arc tests/test_async_settled_future_timing.nim
     nim c -r --mm:refc --out:build/tests/test_async_settled_future_timing_refc tests/test_async_settled_future_timing.nim
+    # A server function's answer held for a page the server renders: a
+    # complete answer is shown in the render that asks (createServerValue).
+    nim c -r --out:build/tests/test_server_value tests/test_server_value.nim
+    nim c -r --mm:arc --out:build/tests/test_server_value_arc tests/test_server_value.nim
+    nim c -r --mm:refc --out:build/tests/test_server_value_refc tests/test_server_value.nim
     # Async values, overlays and `mapKeyed` used from a module that does not
     # import `isonim/core/signals`: their generic signal writes compile there.
     nim c -r --out:build/tests/test_imports_without_signals tests/test_imports_without_signals.nim
@@ -621,6 +631,7 @@ test-js: build-tailwind
     nim js -r tests/test_owned_roots.nim
     nim js -r tests/test_reentrant_disposal.nim
     nim js -r tests/test_running_computation.nim
+    nim js -r tests/test_running_computation_env.nim
     nim js -r tests/test_diagnostics.nim
     nim js -r -d:isonimDiagnostics=false tests/test_diagnostics.nim
     nim js -r -d:isonimDiagnosticsEcho tests/test_diagnostics.nim
@@ -643,6 +654,8 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_async_fold.js
     nim js -d:nodejs --out:build/test_async_settled_future_timing.js tests/test_async_settled_future_timing.nim
     python3 tools/run_nim_js_test.py build/test_async_settled_future_timing.js
+    nim js -d:nodejs --out:build/test_server_value.js tests/test_server_value.nim
+    python3 tools/run_nim_js_test.py build/test_server_value.js
     nim js -d:nodejs --out:build/test_imports_without_signals.js tests/test_imports_without_signals.nim
     python3 tools/run_nim_js_test.py build/test_imports_without_signals.js
     nim js -d:nodejs --out:build/test_callbacks.js tests/test_callbacks.nim
@@ -798,7 +811,9 @@ test-effects:
     nim c -r tests/test_reentrant_disposal.nim
     nim js -r tests/test_reentrant_disposal.nim
     nim c -r tests/test_running_computation.nim
+    nim c -r tests/test_running_computation_env.nim
     nim js -r tests/test_running_computation.nim
+    nim js -r tests/test_running_computation_env.nim
     nim c -r tests/test_diagnostics.nim
     nim js -r tests/test_diagnostics.nim
 
@@ -1963,7 +1978,7 @@ _require-dev-chromium:
     fi
 
 # Build everything, then run the six static in-repo Playwright projects (51 tests).
-test-browser-all: browser-test-deps
+test-browser-all: browser-test-deps test-editor-vector-canvas-gui test-editor-agent-highlight-fallback-gui
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_example_reset_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_undo_batch_gui.mjs
     cd tests/browser && PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" npx playwright test --project=demo-app --project=hmr --project=hmr-parametric --project=hmr-transport --project=web-worker --project=worker-steps --project=editor-example
@@ -2192,6 +2207,12 @@ _editor-scenarios-stress: test-editor-preparation-clock isonim-review-build sour
 
 test-editor-scenarios: test-editor-scenarios-native test-editor-scenarios-gui test-editor-scenarios-stress
 
+# The `full-workspace` opt-in collection of repro.nim: the edges that need a
+# complete workspace (every repository the isonim project declares checked
+# out). Not part of `just test`; see AGENTS.md.
+full-workspace: test-editor-scenarios test-editor-harbor-output-modes test-editor-harbor-scenario test-editor-preparation-clock
+    python3 tests/test_editor_scenario_cleanup.py
+
 
 # Opt-in real Claude authoring acceptance; missing credentials/provider FAIL this
 # explicitly requested gate. It never substitutes playback for model inference.
@@ -2396,6 +2417,33 @@ test-editor-inline-preview-headless:
 
 test-editor-inline-preview: _require-dev-chromium test-editor-inline-preview-headless isonim-review-build editor-popup-build
     timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inline_preview_gui.mjs
+
+# The vector canvas (editor spec "Opening the vector editor", and the drag
+# contract of "Visual box model"): a drag, rotation, resize, skew or Pencil
+# stroke cancelled by Escape, pointer cancellation or a lost capture records
+# nothing (drag-cancel); the Select tool's moves and transforms are one edit
+# each (move); Pencil and Text edits, the one undo timeline, and every
+# toolbar action on screen at 1440, 900 and 769px (canvas-edits); edits
+# refused in a workspace read-only for source changes (refusal). The editor
+# example's real vector view, Fabric adapter and writer, in the shorthand
+# host. Run nightly by `test-browser-all`.
+test-editor-vector-canvas-gui: _require-dev-chromium
+    mkdir -p build/editor-shorthand
+    nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_drag_cancel_gui.mjs
+    timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_move_gui.mjs
+    timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_canvas_edits_gui.mjs
+    timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_refusal_gui.mjs
+
+# The agent highlight in a document without the preview's bridge: the
+# control bridge's fixed overlay at the element's box, following it every
+# frame, hidden while the element is out of the document, removed with its
+# frame loop when the highlight moves on. The shorthand host's real control
+# bridge. Run nightly by `test-browser-all`.
+test-editor-agent-highlight-fallback-gui: _require-dev-chromium
+    mkdir -p build/editor-shorthand
+    nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_agent_highlight_fallback_gui.mjs
 
 # The selection overlay's canvas handles (editor spec "Edit Mode" and "Visual
 # box model": the handles' drag contract): the width and height handles move

@@ -12,6 +12,7 @@ import functools
 import http.client
 import http.server
 import ipaddress
+import mimetypes
 import os
 from pathlib import Path
 import shutil
@@ -376,11 +377,81 @@ class EditorHTTPServer(http.server.ThreadingHTTPServer):
         self.source_jobs_lock = threading.Lock()
         self.source_recovery = None
         self.source_closing = False
+        self.app_backend_lock = threading.Lock()
+        self.app_backend_proc = None
+        self.app_backend_url = ""
+        self.app_backend_cmd = None
         super().__init__(*args, **kwargs)
+
+    def ensure_app_backend(self, source_root: Path, command: list[str]) -> str:
+        with self.app_backend_lock:
+            if self.app_backend_proc is not None and self.app_backend_proc.poll() is None and self.app_backend_cmd == command:
+                return self.app_backend_url
+            if self.app_backend_proc is not None:
+                try:
+                    os.killpg(self.app_backend_proc.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    self.app_backend_proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(self.app_backend_proc.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                self.app_backend_proc = None
+                self.app_backend_url = ""
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                backend_port = probe.getsockname()[1]
+            resolved_cmd = [str(part).replace("{port}", str(backend_port)) for part in command]
+            env = {**os.environ, "PORT": str(backend_port), "ISONIM_APP_BACKEND_PORT": str(backend_port)}
+            proc = subprocess.Popen(
+                resolved_cmd, cwd=source_root, env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                start_new_session=True,
+            )
+            deadline = time.monotonic() + 8.0
+            ready = False
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    err = (proc.stderr.read() if proc.stderr else "").strip()
+                    raise RuntimeError(f"App backend exited with {proc.returncode}: {err[-500:]}")
+                try:
+                    with socket.create_connection(("127.0.0.1", backend_port), timeout=0.25):
+                        ready = True
+                        break
+                except OSError:
+                    time.sleep(0.05)
+            if not ready:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise TimeoutError("App backend did not become ready in time")
+            self.app_backend_proc = proc
+            self.app_backend_url = f"http://127.0.0.1:{backend_port}"
+            self.app_backend_cmd = list(command)
+            return self.app_backend_url
 
     def server_close(self):
         # Source producers belong to this editor service, including jobs whose
         # browser disconnected. Reclaim their process groups before recovery.
+        with self.app_backend_lock:
+            backend = self.app_backend_proc
+            self.app_backend_proc = None
+        if backend is not None and backend.poll() is None:
+            try:
+                os.killpg(backend.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                backend.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(backend.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
         with self.source_jobs_lock:
             self.source_closing = True
             jobs = list(self.source_jobs)
@@ -449,8 +520,270 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             self.close_connection = True
             conn.close()
 
+    def resolve_safe_subpath(self, base: Path, rel: str) -> Path | None:
+        clean = urllib.parse.unquote(rel).lstrip("/")
+        if not clean or ".." in clean.split("/") or "\\" in clean:
+            return None
+        base_resolved = base.resolve()
+        candidate = (base_resolved / clean).resolve()
+        if not candidate.is_relative_to(base_resolved) or not candidate.is_file():
+            return None
+        return candidate
+
+    def serve_file_with_range(self, target: Path, head_only: bool = False) -> None:
+        size = target.stat().st_size
+        ctype, _ = mimetypes.guess_type(str(target))
+        if target.suffix.lower() == ".mp4":
+            ctype = "video/mp4"
+        elif target.suffix.lower() == ".webm":
+            ctype = "video/webm"
+        elif target.suffix.lower() == ".svg":
+            ctype = "image/svg+xml"
+        ctype = ctype or "application/octet-stream"
+        range_header = self.headers.get("Range")
+        start, end = 0, size - 1
+        status = 200
+        if range_header and range_header.startswith("bytes="):
+            spec = range_header[6:].split(",", 1)[0].strip()
+            parts = spec.split("-", 1)
+            try:
+                if parts[0] == "":
+                    suffix = int(parts[1])
+                    if suffix <= 0:
+                        raise ValueError("invalid suffix")
+                    start = max(0, size - suffix)
+                    end = size - 1
+                else:
+                    start = int(parts[0])
+                    end = int(parts[1]) if len(parts) > 1 and parts[1] != "" else size - 1
+                if start < 0 or end < start or start >= size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                end = min(end, size - 1)
+                status = 206
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        length = max(0, end - start + 1) if size > 0 else 0
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        if head_only or length == 0:
+            return
+        try:
+            with target.open("rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def resolve_artifact_file(self, rel: str) -> Path | None:
+        roots = []
+        if self.source_root:
+            roots.append(self.source_root / ".isonim" / "artifacts")
+        roots.append(Path(self.directory) / "artifacts")
+        for root in roots:
+            if root.is_dir():
+                found = self.resolve_safe_subpath(root, rel)
+                if found is not None:
+                    return found
+        return None
+
+    def resolve_asset_file(self, rel: str) -> Path | None:
+        roots = []
+        if self.source_root:
+            roots.append(self.source_root / "assets")
+            roots.append(self.source_root / ".isonim" / "assets")
+        roots.append(Path(self.directory) / "assets")
+        for root in roots:
+            if root.is_dir():
+                found = self.resolve_safe_subpath(root, rel)
+                if found is not None:
+                    return found
+        return None
+
+    def save_vector_symbol(self) -> tuple[bool, dict]:
+        if not self.source_root:
+            return False, {"ok": False, "diagnostic": "No source project root configured"}
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length < 1 or length > 262144:
+                return False, {"ok": False, "diagnostic": "Invalid vector payload size"}
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            name = str(body.get("name") or "").strip()
+            svg = str(body.get("svgContent") or "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+                return False, {"ok": False, "diagnostic": "Invalid vector symbol name"}
+            if "<svg" not in svg.lower() or "</svg>" not in svg.lower() or "<script" in svg.lower():
+                return False, {"ok": False, "diagnostic": "Invalid SVG payload"}
+            out_dir = self.source_root / ".isonim" / "vector-symbols"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            out_path = out_dir / f"{name}.svg"
+            out_path.write_text(svg + "\n", encoding="utf-8")
+            return True, {"ok": True, "name": name, "path": str(out_path.relative_to(self.source_root))}
+        except (OSError, ValueError, KeyError) as error:
+            return False, {"ok": False, "diagnostic": str(error)}
+
+    def materialize_live_site(self) -> tuple[bool, dict]:
+        domain = "app.isonim.app"
+        if not self.source_root:
+            return False, {"ok": False, "diagnostic": "No source project root configured"}
+        manifest_path = self.source_root / ".isonim" / "source-project.json"
+        manifest = {}
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text())
+            except (OSError, ValueError):
+                manifest = {}
+        slug = str(manifest.get("publishDomain") or "").strip()
+        if not slug:
+            ws = str(manifest.get("workspace") or self.source_root.name or "app").strip().lower()
+            ws = re.sub(r"[^a-z0-9-]+", "-", ws).strip("-") or "app"
+            if ws.startswith("sunroom"):
+                slug = "sunroom.isonim.app"
+            else:
+                slug = f"{ws}.isonim.app"
+        domain = slug
+        live_dir = self.source_root / ".isonim" / "live"
+        live_dir.mkdir(parents=True, exist_ok=True)
+        publish_cmd = manifest.get("publish")
+        if isinstance(publish_cmd, list) and publish_cmd:
+            proc = subprocess.run([str(x) for x in publish_cmd], cwd=self.source_root,
+                                  capture_output=True, text=True, timeout=60)
+            if proc.returncode != 0:
+                return False, {"ok": False, "diagnostic": proc.stderr[-2000:] or proc.stdout[-2000:] or "Publish command failed"}
+        elif not (live_dir / "index.html").is_file():
+            catalog_rel = manifest.get("catalog", ".isonim/catalog.json")
+            catalog_path = (self.source_root / catalog_rel).resolve()
+            html = ""
+            if catalog_path.is_relative_to(self.source_root.resolve()) and catalog_path.is_file():
+                try:
+                    catalog = json.loads(catalog_path.read_text())
+                    stories = catalog.get("stories", [])
+                    preferred = next((s for s in stories if s.get("kind") == "page" and s.get("documentHtml")), None)
+                    if preferred is None:
+                        preferred = next((s for s in stories if s.get("documentHtml")), None)
+                    if preferred:
+                        html = preferred["documentHtml"]
+                except (OSError, ValueError, KeyError):
+                    html = ""
+            if not html:
+                html = "<!doctype html><html><body><h1>Published with IsoNim</h1></body></html>"
+            (live_dir / "index.html").write_text(html, encoding="utf-8")
+        return True, {"ok": True, "url": "/live/", "domain": domain}
+
+    def match_app_backend_url(self, path: str) -> str | None:
+        if not self.source_root:
+            return None
+        if path.startswith(("/api/editor/", "/api/agent/", "/api/review/")):
+            return None
+        manifest_path = self.source_root / ".isonim" / "source-project.json"
+        if not manifest_path.is_file():
+            return None
+        try:
+            manifest = json.loads(manifest_path.read_text())
+        except (OSError, ValueError):
+            return None
+        cfg = manifest.get("appBackend")
+        if not isinstance(cfg, dict):
+            return None
+        cmd = cfg.get("command")
+        if not isinstance(cmd, list) or not cmd:
+            return None
+        prefixes = cfg.get("apiPrefixes")
+        if not isinstance(prefixes, list) or not prefixes:
+            prefixes = ["/api/"]
+        for prefix in prefixes:
+            p = str(prefix)
+            if p and (path == p.rstrip("/") or path.startswith(p)):
+                return self.server.ensure_app_backend(self.source_root, [str(x) for x in cmd])
+        return None
+
+    def serve_live_request(self, path: str, head_only: bool = False) -> None:
+        if path == "/live":
+            self.send_response(302)
+            self.send_header("Location", "/live/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        rel = path[len("/live/"):] or "index.html"
+        rel_clean = rel.strip("/")
+        rel_candidates = [rel]
+        if rel_clean and not rel_clean.endswith(".html"):
+            rel_candidates.append(rel_clean + ".html")
+            rel_candidates.append(rel_clean + "/index.html")
+        candidates = []
+        if self.source_root:
+            candidates.append(self.source_root / ".isonim" / "live")
+            candidates.append(self.source_root / "live")
+        for root in candidates:
+            if root.is_dir():
+                for candidate_rel in rel_candidates:
+                    found = self.resolve_safe_subpath(root, candidate_rel)
+                    if found is not None:
+                        return self.serve_file_with_range(found, head_only=head_only)
+        # Fallback: materialize on demand for /live/
+        if rel_clean in ("", "index.html", "admin") and self.source_root:
+            ok, _ = self.materialize_live_site()
+            if ok:
+                for candidate_rel in rel_candidates:
+                    found = self.resolve_safe_subpath(self.source_root / ".isonim" / "live", candidate_rel)
+                    if found is not None:
+                        return self.serve_file_with_range(found, head_only=head_only)
+        self.send_error(404, "Live preview not published yet")
+
+    def do_HEAD(self) -> None:
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/artifacts/"):
+            target = self.resolve_artifact_file(path[len("/artifacts/"):])
+            if target is None:
+                return self.send_error(404, "Artifact not found")
+            return self.serve_file_with_range(target, head_only=True)
+        if path.startswith("/assets/"):
+            target = self.resolve_asset_file(path[len("/assets/"):])
+            if target is None:
+                return self.send_error(404, "Asset not found")
+            return self.serve_file_with_range(target, head_only=True)
+        if path == "/live" or path.startswith("/live/"):
+            return self.serve_live_request(path, head_only=True)
+        super().do_HEAD()
+
     def do_GET(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
+        if path in ("/favicon.ico", "/__isonim/hmr") and not (Path(self.directory) / path.lstrip("/")).is_file():
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path.startswith("/artifacts/"):
+            target = self.resolve_artifact_file(path[len("/artifacts/"):])
+            if target is None:
+                return self.send_error(404, "Artifact not found")
+            return self.serve_file_with_range(target, head_only=False)
+        if path.startswith("/assets/"):
+            target = self.resolve_asset_file(path[len("/assets/"):])
+            if target is None:
+                return self.send_error(404, "Asset not found")
+            return self.serve_file_with_range(target, head_only=False)
+        if path == "/live" or path.startswith("/live/"):
+            return self.serve_live_request(path, head_only=False)
         if path == "/api/editor/source/catalog" and self.source_root:
             manifest_path = self.source_root / ".isonim/source-project.json"
             if not manifest_path.exists() and not manifest_path.is_symlink():
@@ -506,6 +839,13 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(data)
             return
         if path.startswith("/api/"):
+            try:
+                backend_url = self.match_app_backend_url(path)
+            except (OSError, RuntimeError, TimeoutError) as error:
+                self.log_error("app backend startup failed: %s", error)
+                return self.send_error(502, "Project app backend unavailable")
+            if backend_url:
+                return self.api_request(backend_url)
             return self.api_request()
         if self.headers.get("Upgrade", "").lower() == "websocket":
             # A launcher's stream is a same-origin bridge route, whether or
@@ -616,9 +956,37 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(data)
 
     def do_POST(self) -> None:
+        if self.path == "/api/editor/publish":
+            ok, payload = self.materialize_live_site()
+            data = json.dumps(payload).encode()
+            self.send_response(200 if ok else 500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if self.path == "/api/editor/vector-symbol":
+            ok, payload = self.save_vector_symbol()
+            data = json.dumps(payload).encode()
+            self.send_response(200 if ok else 400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == "/api/editor/source/operation" and self.source_root and self.source_binary:
             return self.source_operation()
-        if self.path.startswith("/api/"):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/api/"):
+            try:
+                backend_url = self.match_app_backend_url(path)
+            except (OSError, RuntimeError, TimeoutError) as error:
+                self.log_error("app backend startup failed: %s", error)
+                return self.send_error(502, "Project app backend unavailable")
+            if backend_url:
+                return self.api_request(backend_url)
             return self.api_request()
         if self.frontend_url:
             return self.api_request(self.frontend_url)
@@ -657,7 +1025,14 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             if upstream: upstream.close()
 
     def do_OPTIONS(self) -> None:
-        if self.path.startswith("/api/"):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/api/"):
+            try:
+                backend_url = self.match_app_backend_url(path)
+            except (OSError, RuntimeError, TimeoutError):
+                backend_url = None
+            if backend_url:
+                return self.api_request(backend_url)
             return self.api_request()
         self.send_error(404)
 

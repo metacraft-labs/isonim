@@ -130,7 +130,7 @@ const
   vpWidth          = "320px"
   vpMaxHeight      = "480px"
   vpZIndex         = "1100"
-  vpBg             = "#16171F"
+  vpBg             = "var(--isonim-bg-toolbar, #FCFBF8)"
   vpBorder         = "1px solid #2D2D3A"
   vpRadius         = "8px"
   vpShadow         = "0 24px 80px rgba(0, 0, 0, 0.42)"
@@ -143,10 +143,10 @@ const
   vpRowHeight      = "32px"
   vpRowPadding     = "0 12px"
   vpRowHoverBg     = "rgba(124, 122, 237, 0.10)"
-  vpTextPrimary    = "#F1F5F9"
-  vpTextMuted      = "#A0A2B0"
-  vpTextDim        = "#6B6F80"
-  vpAccent         = "#7C7AED"
+  vpTextPrimary    = "var(--isonim-text-primary, #1D1C1A)"
+  vpTextMuted      = "var(--isonim-text-secondary, #4A4742)"
+  vpTextDim        = "var(--isonim-text-muted, #6B675F)"
+  vpAccent         = "var(--isonim-accent, #0F766E)"
   vpSwatchSize     = "16px"
   vpSwatchBorder   = "1px solid rgba(255, 255, 255, 0.12)"
   vpSwatchRadius   = "3px"
@@ -162,7 +162,7 @@ const
   vpUsageFont      = "10px"
   vpFooterBg       = "#0F0F18"
   vpFooterBorder   = "1px solid #2F3140"
-  vpEmptyColor     = "#6B6F80"
+  vpEmptyColor     = "var(--isonim-text-muted, #6B675F)"
 
 # --------------------------------------------------------------------------- #
 #  Constructors + state helpers.
@@ -487,7 +487,7 @@ proc mountVariablePicker*[R, E](r: R; parent: E; vm: EditorVM;
               min_width = vpSwatchSize,
               height = vpSwatchSize,
               padding = "0 4px",
-              background_color = "#1A1B22",
+              background_color = "var(--isonim-bg-input, #FFFFFF)",
               border = "1px solid #2A2B36",
               border_radius = vpSwatchRadius,
               color = vpTextMuted,

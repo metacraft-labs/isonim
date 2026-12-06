@@ -62,7 +62,7 @@ when defined(js):
     )
 
 const
-  bgBase = "#0B1120"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
 
 proc vectorTargetDblclickHandler(vm: EditorVM; symbolName: string): proc() =
   ## M-EVP-8: open the vector editor for the symbol whose hit-test
@@ -122,8 +122,8 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
           class = "editor-preview-scroll",
           flex = "1", overflow = "auto", display = "flex",
           align_items = "flex-start", justify_content = "flex-start",
-          padding = "16px", background_color = "#0D1525",
-          background_image = "radial-gradient(circle, #1a2236 1px, transparent 1px)",
+          padding = "16px", background_color = "var(--isonim-bg-preview, #F2EFE9)",
+          background_image = "radial-gradient(circle, var(--isonim-preview-dots, rgba(29,28,26,0.11)) 1px, transparent 1px)",
           background_size = "20px 20px"):
       discard
 
@@ -149,8 +149,8 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
           `aria-label` = "Preview device frame",
           `data-preview-zoom-frame` = "true",
           background_color = "#FFFFFF",
-          border = "1px solid rgba(255,255,255,0.12)",
-          box_shadow = "0 20px 60px rgba(0,0,0,0.38)",
+          border = "1px solid var(--isonim-border-strong, #D5CFC5)",
+          box_shadow = "var(--isonim-shadow-frame, 0 18px 48px rgba(29,28,26,0.11))",
           overflow = "hidden", display = "flex",
           flex_direction = "column", flex = "0 0 auto",
           position = "absolute", top = "0", left = "0",
@@ -608,6 +608,45 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
             vm.selectedStory.value == pageStory)
     else:
       mountState.cancelPendingPreviewMount()
+
+  # Sync live Vector Editor symbol edits into any matching `[data-vector-symbol]`
+  # slots inside the rendered page preview iframe (immediately and after srcdoc load).
+  when isDomViewHost(E):
+    block:
+      let capturedVm = vm
+      let frameEl = previewFrame
+      createRenderEffect proc() =
+        discard pageSrcdocGeneration.val
+        discard capturedVm.activeView.val
+        let symbols = capturedVm.vectorEditor.symbols.val
+        for sym in symbols:
+          if sym.name.len == 0 or sym.svgContent.len == 0:
+            continue
+          let sName = cstring(sym.name)
+          let sSvg = cstring(sym.svgContent)
+          # The frame's `load` listener registers through the nondet listen
+          # seam (`previewListenOn`); a later effect run disposes the one it
+          # replaces.
+          let listenOn = previewListenOn
+          {.emit: ["""
+            (function (frame, name, svg, listenOn) {
+              function apply() {
+                try {
+                  var doc = frame && frame.contentDocument;
+                  if (!doc) return;
+                  var nodes = doc.querySelectorAll('[data-vector-symbol="' + name + '"]');
+                  for (var i = 0; i < nodes.length; i++) {
+                    nodes[i].innerHTML = svg;
+                  }
+                } catch (_) {}
+              }
+              apply();
+              if (frame && !frame.__isonimVecSync) frame.__isonimVecSync = {};
+              if (frame) {
+                if (frame.__isonimVecSync[name]) frame.__isonimVecSync[name]();
+                frame.__isonimVecSync[name] = listenOn(frame, 'load', apply);
+              }
+            })(""", frameEl, ", ", sName, ", ", sSvg, ", ", listenOn, ");"].}
 
   # M-EVP-13: overlay positioning effect — hover label, selection
   # outline, breadcrumb, edit-mode handles. Shared with component_detail

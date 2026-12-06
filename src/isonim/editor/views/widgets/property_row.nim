@@ -261,8 +261,8 @@ const
   # input reads as a quiet rounded pill (Figma's pattern); the input
   # gets a subtle hover border via the injected stylesheet so
   # affordance is preserved without a constant 1px line.
-  prInputBg      = "#1A1B22"
-  prInputColor   = "#F1F5F9"
+  prInputBg      = "var(--isonim-bg-input, #FFFFFF)"
+  prInputColor   = "var(--isonim-text-primary, #1D1C1A)"
   prInputBorder  = "1px solid transparent"
   prInputRadius  = "6px"
   prInputPadding = "0 8px"
@@ -271,14 +271,14 @@ const
 
   # Inline prefix glyph (the "X" / "Y" / "W" / "H" letter sitting
   # inside the input). Faded so the value reads loudest.
-  prPrefixColor   = "#6B6F80"
+  prPrefixColor   = "var(--isonim-text-muted, #6B675F)"
   prPrefixFont    = "11px"
   prPrefixWidth   = "12px"
 
   # Label scrubber (outer). Phase H: now a thin gutter — the property
   # name is rendered inside the input as a prefix; the outer slot
   # only exists to host the scrub-drag affordance.
-  prLabelColor   = "#6B6F80"
+  prLabelColor   = "var(--isonim-text-muted, #6B675F)"
   prLabelFont    = "11px"
 
   # Unit chip. Phase H: dropped background — the chip reads as plain
@@ -289,18 +289,18 @@ const
   prMessageColor = "#FBBF24"
 
   prUnitBg       = "transparent"
-  prUnitColor    = "#6B6F80"
+  prUnitColor    = "var(--isonim-text-muted, #6B675F)"
   prUnitPadding  = "0 2px"
   prUnitFont     = "11px"
   prUnitRadius   = "0"
 
   # Bind affordance. Phase H: hidden by default; CSS rule in
   # ``injectEditorStyles`` flips opacity to 1 on row hover/focus.
-  prBindColor    = "#6B6F80"
+  prBindColor    = "var(--isonim-text-muted, #6B675F)"
   prBindFont     = "13px"
 
   # More affordance. Same hover-reveal behaviour.
-  prMoreColor    = "#6B6F80"
+  prMoreColor    = "var(--isonim-text-muted, #6B675F)"
   prMoreFont     = "13px"
 
   # Section-search hit (editor spec "Section catalogue": sections with
@@ -2446,6 +2446,10 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       r.setTextContent(messageNode, text)
       r.setAttribute(messageNode, "data-property-row-message-visible",
         if text.len > 0: "true" else: "false")
+      r.setStyle(messageNode, "color",
+        if refusal.len > 0: prMessageColor else: "#7A7F94")
+      r.setStyle(messageNode, "opacity",
+        if refusal.len > 0: "1" else: "0.78")
       r.setStyle(messageNode, "display", if text.len > 0: "block" else: "none")
 
   if cfg.readOnlyReason != nil:

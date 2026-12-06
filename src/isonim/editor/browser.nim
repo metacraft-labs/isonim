@@ -9,6 +9,7 @@ when not defined(js):
 import std/[dom, strutils]
 
 import isonim/core/[batch, computation, owner, signals]
+import isonim/core/nondet as nondet
 import isonim/editor/control_browser
 import isonim/editor/dom_renderer
 import isonim/editor/streaming_preview
@@ -32,37 +33,123 @@ var
   lastSyncedRoute = ""
 
 proc injectEditorStyles*() =
-  ## Inject base responsive styles required by the editor shell.
+  ## Inject base responsive styles and Warm Light Editorial (default) / Studio Dark
+  ## theme custom properties required by the editor shell.
   let style = document.createElement("style")
   style.textContent = cstring"""
-    /* Discreet scrollbars, editor-wide.
-     *
-     * The platform default is a 15px light-grey bar that reads as chrome in
-     * its own right -- in a dark tool it is the brightest thing on screen,
-     * and the editor stacks several scroll regions, so the defaults compete
-     * with the content for attention.
-     *
-     * Overlay-style: thin, transparent track, thumb only, and only visibly
-     * darker on hover. Firefox gets `scrollbar-width` / `scrollbar-color`,
-     * which is the whole of what it offers.
-     */
+    :root,
+    [data-theme="light"] {
+      color-scheme: light;
+      --isonim-bg-base: #F7F5F0;
+      --isonim-bg-sidebar: #FAF8F4;
+      --isonim-bg-toolbar: #FCFBF8;
+      --isonim-bg-edge: #EFECE5;
+      --isonim-bg-surface: #F2EFE9;
+      --isonim-bg-input: #FFFFFF;
+      --isonim-bg-card: #FCFBF8;
+      --isonim-bg-preview: #F2EFE9;
+      --isonim-bg-canvas: #E9E5DC;
+      --isonim-bg-activity: #F4F1EA;
+      --isonim-bg-hover: #EAE6DD;
+      --isonim-preview-dots: rgba(29, 28, 26, 0.11);
+      --isonim-border: #E5E0D7;
+      --isonim-border-strong: #D5CFC5;
+      --isonim-border-faint: #ECE8E1;
+      --isonim-text-primary: #1D1C1A;
+      --isonim-text-secondary: #4A4742;
+      --isonim-text-muted: #646058;
+      --isonim-text-dim: #66625A;
+      --isonim-text-body: #2B2926;
+      --isonim-accent: #0F766E;
+      --isonim-accent-soft: #E2F2F0;
+      --isonim-accent-hot: #0B5C56;
+      --isonim-accent-on: #FFFFFF;
+      --isonim-accent-pill-bg: rgba(15, 118, 110, 0.11);
+      --isonim-accent-pill-ink: #0B5C56;
+      --isonim-accent-border: rgba(15, 118, 110, 0.34);
+      --isonim-ok: #1F7738;
+      --isonim-warn: #995C00;
+      --isonim-error: #BE302A;
+      --isonim-shadow-frame: 0 18px 48px rgba(29, 28, 26, 0.11);
+      --isonim-shadow-popover: 0 16px 40px rgba(29, 28, 26, 0.14);
+      --isonim-scrollbar: rgba(29, 28, 26, 0.18);
+      --isonim-scrollbar-hover: rgba(29, 28, 26, 0.32);
+    }
+
+    [data-theme="dark"] {
+      color-scheme: dark;
+      --isonim-bg-base: #0D0E14;
+      --isonim-bg-sidebar: #15161F;
+      --isonim-bg-toolbar: #16171F;
+      --isonim-bg-edge: #0B0C12;
+      --isonim-bg-surface: #1A1B26;
+      --isonim-bg-input: #0F172A;
+      --isonim-bg-card: #171926;
+      --isonim-bg-preview: #1F2030;
+      --isonim-bg-canvas: #262838;
+      --isonim-bg-activity: #151F31;
+      --isonim-bg-hover: #1F212C;
+      --isonim-preview-dots: #1A2236;
+      --isonim-border: #2A2C3A;
+      --isonim-border-strong: #363849;
+      --isonim-border-faint: #1F212C;
+      --isonim-text-primary: #F1F3F9;
+      --isonim-text-secondary: #B4B8C8;
+      --isonim-text-muted: #989DB2;
+      --isonim-text-dim: #8D92A8;
+      --isonim-text-body: #D6DDF0;
+      --isonim-accent: #5B58D6;
+      --isonim-accent-soft: #262552;
+      --isonim-accent-hot: #C4C6FF;
+      --isonim-accent-on: #FFFFFF;
+      --isonim-accent-pill-bg: rgba(124, 122, 237, 0.22);
+      --isonim-accent-pill-ink: #D8DFFF;
+      --isonim-accent-border: rgba(124, 122, 237, 0.42);
+      --isonim-ok: #34D399;
+      --isonim-warn: #F59E0B;
+      --isonim-error: #FCA5A5;
+      --isonim-shadow-frame: 0 20px 60px rgba(0, 0, 0, 0.38);
+      --isonim-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.44);
+      --isonim-scrollbar: rgba(255, 255, 255, 0.16);
+      --isonim-scrollbar-hover: rgba(255, 255, 255, 0.28);
+    }
+
+    html, body {
+      background-color: var(--isonim-bg-base);
+      color: var(--isonim-text-primary);
+    }
+    input::placeholder,
+    textarea::placeholder {
+      color: var(--isonim-text-muted) !important;
+      opacity: 1 !important;
+    }
+    [data-theme="dark"] input::placeholder,
+    [data-theme="dark"] textarea::placeholder {
+      color: #989DB2 !important;
+      opacity: 1 !important;
+    }
+    textarea:focus-visible,
+    input:focus-visible {
+      outline: 2px solid var(--isonim-accent);
+      outline-offset: -1px;
+    }
+
+    /* Discreet scrollbars, editor-wide. */
     * {
       scrollbar-width: thin;
-      scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+      scrollbar-color: var(--isonim-scrollbar) transparent;
     }
     ::-webkit-scrollbar { width: 8px; height: 8px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-corner { background: transparent; }
     ::-webkit-scrollbar-thumb {
-      background-color: rgba(255, 255, 255, 0.14);
+      background-color: var(--isonim-scrollbar);
       border-radius: 4px;
-      /* Inset with a transparent border so the thumb reads as 4px of colour
-       * inside an 8px track rather than a slab against the content. */
       border: 2px solid transparent;
       background-clip: padding-box;
     }
     ::-webkit-scrollbar-thumb:hover {
-      background-color: rgba(255, 255, 255, 0.28);
+      background-color: var(--isonim-scrollbar-hover);
     }
 
     .editor-tabbar::-webkit-scrollbar { display: none; }
@@ -77,8 +164,6 @@ proc injectEditorStyles*() =
     .editor-preview-scroll {
       scrollbar-width: thin;
     }
-    /* Use platform-sized, visible scrollbars in high-contrast mode. Keep
-     * the same specificity as panel rules and override legacy hidden tabs. */
     @media (forced-colors: active) {
       *, .editor-sidebar, .editor-chat, .editor-manual-inspector,
       .editor-preview-scroll {
@@ -90,14 +175,14 @@ proc injectEditorStyles*() =
       .editor-tabbar::-webkit-scrollbar { display: revert; }
     }
     .editor-sidebar::-webkit-resizer {
-      background: #334155;
+      background: var(--isonim-border-strong);
     }
     .editor-statusbar [role="button"]:hover,
     .editor-tabbar [role="tab"]:hover {
-      background: #1E293B !important;
+      background: var(--isonim-bg-hover) !important;
     }
     .editor-manual-inspector details {
-      border-top: 1px solid #1E293B;
+      border-top: 1px solid var(--isonim-border-faint);
       padding-top: 2px;
     }
     .editor-manual-inspector details:not([open]) > *:not(summary) {
@@ -253,32 +338,90 @@ proc injectEditorStyles*() =
     }
     [data-property-row]:hover [data-property-row-pill="true"],
     [data-property-row]:focus-within [data-property-row-pill="true"] {
-      border-color: #2A2C3A !important;
+      border-color: var(--isonim-border-strong) !important;
     }
     /* The inspector chrome itself — hover affordances on selection
        header icons + section header. */
     [data-inspector-selection-action]:hover {
-      background-color: #1F212C !important;
-      color: #ECEDF3 !important;
+      background-color: var(--isonim-bg-hover) !important;
+      color: var(--isonim-text-primary) !important;
     }
     [data-inspector-section-header]:hover [data-inspector-section-title] {
-      color: #FFFFFF !important;
+      color: var(--isonim-text-primary) !important;
     }
     [data-inspector-section-action="add"]:not([aria-disabled="true"]):hover {
-      background-color: #1F212C !important;
-      color: #ECEDF3 !important;
+      background-color: var(--isonim-bg-hover) !important;
+      color: var(--isonim-text-primary) !important;
     }
 
-    /* Soften the segmented-choice active pill INSIDE inspector
-       property rows — the shared widget paints the active state in
-       indigo (#7c7aed), which competes with the variable-binding
-       accent elsewhere. Inspector rows want a quiet raised inset
-       instead, matching the Layout mode strip's Phase H treatment. */
     [data-property-row] [data-choice-group="segmented"]
       [data-choice-group-pill][aria-pressed="true"] {
-      background-color: #262838 !important;
-      border-color: #2A2C3A !important;
-      color: #F1F5F9 !important;
+      background-color: var(--isonim-bg-surface) !important;
+      border-color: var(--isonim-border-strong) !important;
+      color: var(--isonim-text-primary) !important;
+    }
+
+    /* Progressive surface reveal & chrome polish */
+    @keyframes isonim-panel-reveal {
+      from { opacity: 0; transform: translateY(4px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes isonim-studio-pulse {
+      0%, 100% { opacity: 0.45; transform: scale(0.95); }
+      50%      { opacity: 1;    transform: scale(1.06); }
+    }
+    .editor-sidebar,
+    .editor-ai-assistant,
+    .editor-manual-inspector {
+      animation: isonim-panel-reveal 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    [data-studio-welcome-dot="true"] {
+      animation: isonim-studio-pulse 2.2s ease-in-out infinite;
+    }
+    [data-preview-publish-button="true"],
+    [data-editor-settings-button="true"] {
+      transition: background-color 140ms ease-out, border-color 140ms ease-out, color 140ms ease-out, transform 100ms ease-out;
+    }
+    [data-preview-publish-button="true"]:hover,
+    [data-editor-settings-button="true"]:hover {
+      background-color: var(--isonim-bg-hover) !important;
+      border-color: var(--isonim-accent) !important;
+      color: var(--isonim-text-primary) !important;
+    }
+    [data-preview-publish-button="true"]:active,
+    [data-editor-settings-button="true"]:active {
+      transform: scale(0.97);
+    }
+    [data-preview-publish-live-link="true"] {
+      transition: background-color 140ms ease-out, color 140ms ease-out;
+    }
+    [data-preview-publish-live-link="true"]:hover {
+      background-color: var(--isonim-accent-hot) !important;
+    }
+    [data-chat-screen-link="true"]:hover {
+      border-color: var(--isonim-accent) !important;
+      background-color: var(--isonim-bg-surface) !important;
+    }
+    [data-chat-scroll="true"] {
+      -webkit-mask-image: linear-gradient(to bottom, transparent 0px, #000 18px, #000 100%);
+      mask-image: linear-gradient(to bottom, transparent 0px, #000 18px, #000 100%);
+      padding-top: 14px !important;
+    }
+    [data-chat-video-card="true"] video:focus-visible {
+      outline: 2px solid var(--isonim-accent);
+      outline-offset: 2px;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .editor-sidebar,
+      .editor-ai-assistant,
+      .editor-manual-inspector,
+      [data-studio-welcome-dot="true"] {
+        animation: none !important;
+      }
+      [data-preview-publish-button="true"],
+      [data-preview-publish-live-link="true"] {
+        transition: none !important;
+      }
     }
   """
   document.head.appendChild(style)
@@ -1282,6 +1425,8 @@ proc mountEditor*(vm: EditorVM; root: Element = document.body;
     raise newException(ValueError, "Another editor UI is already mounted.")
   if injectStyles:
     injectEditorStyles()
+  let initialTheme = cstring(vm.editorTheme.val)
+  {.emit: ["if (typeof document !== 'undefined' && document.documentElement) { document.documentElement.setAttribute('data-theme', ", initialTheme, "); }"].}
 
   when defined(js):
     # RS-M11 Pattern A: the JS bundle needs the streaming-preview
@@ -1301,10 +1446,33 @@ proc mountEditor*(vm: EditorVM; root: Element = document.body;
     # Configure every retained/new chat by the same policy on each UI mount;
     # existing daemon clients bind to this mount's fresh control bridge.
 
+    let handoffPrompt = routeParam("prompt").strip()
+    let handoffAutoSubmit = routeParam("autoSubmit").strip().toLowerAscii() in ["1", "true", "yes"]
+    if handoffPrompt.len > 0:
+      {.emit: """
+        (function () {
+          try {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('prompt');
+            url.searchParams.delete('autoSubmit');
+            const next = url.pathname + (url.search ? url.search : '') + (url.hash ? url.hash : '');
+            window.history.replaceState(null, '', next);
+          } catch (_) {}
+        })();
+      """.}
+
     vm.setTelemetryOverlayVisible(editorDebugEnabled())
     if useHashRoute:
       installEditorHistorySync(vm)
     installEditorKeyboardShortcuts(vm)
+
+    if handoffPrompt.len > 0:
+      # Progressive surface reveal: open cleanly with only the right-hand AI
+      # assistant active and the left sidebar tucked until work begins.
+      vm.panels.val = PanelVisibility(sidebar: false, inspector: true)
+      vm.setEditMode(emView)
+      vm.activeChat().inputText.val = handoffPrompt
+      vm.chat.inputText.val = handoffPrompt
 
     let r = DomRenderer()
     let shell = renderEditorShell[DomRenderer, DomElement](r, vm)
@@ -1325,6 +1493,31 @@ proc mountEditor*(vm: EditorVM; root: Element = document.body;
         {.emit: ["globalThis.__isonimEditorAgentClients.set(", chat, ", ", client, ");"].}
       controlBridge.bindClient(client)
     for session in vm.chats.val: vm.configureChat(session.vm)
+    if handoffPrompt.len > 0 and handoffAutoSubmit:
+      var handoffAlive = true
+      var handoffSubmitted = false
+      var bridgeReady = vm.controlConnected
+      onCleanup proc() = handoffAlive = false
+      proc trySubmitHandoff() =
+        if not handoffAlive or handoffSubmitted or not bridgeReady: return
+        # If a source project was attached right after mountEditor(), wait until
+        # its initial catalog fetch finishes so the first agent `build` does not
+        # race the initial catalog refresh and trigger a revision conflict.
+        if vm.hasAsyncSourceProject and not vm.sourceAdapterReady.val: return
+        handoffSubmitted = true
+        vm.activeChat().inputText.val = handoffPrompt
+        vm.chat.inputText.val = handoffPrompt
+        discard vm.sendAgentPrompt()
+      # Each attempt runs a moment later, on a timer of the nondet timer seam.
+      createRenderEffect proc() =
+        discard vm.sourceAdapterReady.val
+        discard nondet.scheduleAt(80, trySubmitHandoff)
+      if bridgeReady:
+        discard nondet.scheduleAt(80, trySubmitHandoff)
+      else:
+        controlBridge.onRegistered = proc() =
+          bridgeReady = true
+          discard nondet.scheduleAt(80, trySubmitHandoff)
     # REV-M2: expose a tiny window-level handle so Playwright e2e
     # tests can drive story selection without having to scrape the
     # sidebar DOM (which omits stories that aren't part of the demo

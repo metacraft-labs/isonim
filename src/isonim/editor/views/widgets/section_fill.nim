@@ -39,12 +39,12 @@ type
     alpha*: float
 
 const
-  textMuted = "#6B6F80"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  border = "#2A2C3A"
-  accent = "#7C7AED"
-  bgInput = "#1A1B22"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #0F766E)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
 
   # Phase G+1 refusal copy. Held as constants so the closures that
   # raise them stay single-statement — a multi-line `&` as the last
@@ -159,7 +159,11 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
   let sourceChoices = renderCompactChoiceRow[R,E](r,"","Choose fill source scope",
     proc(): seq[CompactChoiceOption] = fillWiringNow().scopeOptions(), visibleLimit = 1)
   r.setAttribute(sourceChoices.root,"data-fill-source-scope","true")
-  r.appendChild(body,sourceChoices.root)
+  let sourceScopeWrap = ui(r):
+    tdiv(display = "inline-flex", align_self = "flex-end",
+         width = "fit-content", max_width = "100%", margin_top = "2px")
+  r.appendChild(sourceScopeWrap, sourceChoices.root)
+  r.appendChild(body, sourceScopeWrap)
   let sourceImpact = ui(r):
     tdiv(`data-fill-source-impact` = "true", role = "note",
       font_size = "10px", line_height = "1.35", color = textMuted)

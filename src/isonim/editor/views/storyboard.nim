@@ -7,27 +7,28 @@ import isonim/editor/views/view_lifecycle
 ## pattern: canvas shows spatial relationships, sidebar shows details.
 
 import std/[math, strutils]
-import isonim/core/[signals, computation]
+import isonim/core/[signals, computation, owner]
 from isonim/core/batch import untrack
 import isonim/core/nondet as nondet
 when defined(js):
   import std/jsffi
 import isonim/dsl/ui
+import isonim/viewmodel
 import isonim/editor/viewmodels
 import isonim/editor/types
 
 const
-  bgBase = "#0D0E14"
-  bgSurface = "#1A1B26"
-  bgCard = "#15161F"
-  border = "#2A2C3A"
-  borderFaint = "#1F212C"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  textMuted = "#6B6F80"
-  textDim = "#4A4D5C"
-  accent = "#7C7AED"
-  accentSoft = "#272752"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgCard = "var(--isonim-bg-card, #FCFBF8)"
+  border = "var(--isonim-border, #E5E0D7)"
+  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  accent = "var(--isonim-accent, #0F766E)"
+  accentSoft = "var(--isonim-accent-soft, #E2F2F0)"
 
 const
   storyboardMinZoom* = 0.25
@@ -494,8 +495,6 @@ proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
   ## (``renderFlowControls`` in shell.nim). This canvas carries out their
   ## zoom and Fit requests and shows the current step's annotation (editor
   ## spec "Canvas Features", "Canvas Navigation", "Interactive Play Mode").
-  let flows = layoutFlows(vm.sidebar.groups.val, vm.flowPlayer.steps.val)
-
   let canvas = ui(r):
     tdiv(class = "editor-preview",
           `data-storyboard-canvas` = "true",
@@ -524,178 +523,265 @@ proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
     r.setStyle(inner, "transform",
       "translate(" & $panX & "px, " & $panY & "px) scale(" & $zoom & ")")
 
-  # Flow headers, measured by Fit (a header can be wider than its cards).
-  var headers: seq[E]
-  # Render each flow as a labeled row of connected cards
-  var rowY = 0.0
-  for fi, flow in flows:
-    let fName = flow.flowName
-    let fDesc = flow.flowDesc
-    let rowTop = int(rowY)
+  # Minimap — shows scaled overview thumbnails for every flow frame; hidden when empty.
+  var minimapNodes: E
+  let minimap = ui(r):
+    tdiv(position = "absolute", bottom = "14px", right = "14px",
+          width = "148px", height = "74px",
+          background_color = bgCard,
+          border = "1px solid " & border,
+          border_radius = "8px", overflow = "hidden",
+          padding = "8px 10px",
+          display = "none", flex_direction = "column", gap = "6px",
+          box_shadow = "0 6px 20px rgba(0,0,0,0.35)"):
+      tdiv(display = "flex", align_items = "center", justify_content = "space-between"):
+        span(font_size = "9px", font_weight = "600", color = textMuted,
+              text_transform = "uppercase", letter_spacing = "0.6px"):
+          text "Overview"
+        span(font_size = "9px", color = textDim):
+          text "Canvas"
+      tdiv(ref = minimapNodes, flex = "1", display = "flex",
+            flex_direction = "column", gap = "4px", justify_content = "center")
 
-    # Flow title + description
-    var titleRow: E
-    let flowHeader = ui(r):
-      tdiv(position = "absolute", left = "0px",
-            display = "flex", flex_direction = "column", gap = "2px"):
-        tdiv(ref = titleRow, display = "flex", align_items = "center",
-              gap = "8px"):
-          tdiv(width = "20px", height = "20px", border_radius = "10px",
-                background_color = accent, opacity = "0.2",
-                display = "flex", align_items = "center",
-                justify_content = "center"):
-            span(font_size = "10px", color = accent, font_weight = "700"):
-              text $(fi + 1)
-          span(font_size = "13px", font_weight = "600", color = textPrimary):
-            text fName
-        span(font_size = "11px", color = textMuted, margin_left = "28px"):
-          text fDesc
-    r.setStyle(flowHeader, "top", $rowTop & "px")
-    r.setAttribute(flowHeader, "data-flow-header", fName)
-    # Editor spec "Interactive Play Mode": each user flow has a Play
-    # button; it starts playback at the flow's first step.
-    let flowStart = flow.firstStep
-    if flowStart >= 0:
-      let flowPlay = storyboardControlButton[R, E](r, "Play flow " & fName,
-        "\xE2\x96\xB6 Play", playFlowHandler(vm, flowStart))
-      r.setAttribute(flowPlay, "data-flow-play", fName)
-      # Editor spec "Canvas Navigation": double-clicking a flow enters flow
-      # playback. The flow's header is the flow (a single click on a step
-      # card already opens that step's story).
-      r.addEventListener(flowHeader, "dblclick", playFlowHandler(vm, flowStart))
-      r.setAttribute(flowHeader, "title", "Double-click to play " & fName)
-      r.setStyle(flowPlay, "background-color", bgSurface)
-      r.setStyle(flowPlay, "margin-left", "8px")
-      # The title row's own height, so the header stays inside its 40 px
-      # slot above the cards.
-      r.setStyle(flowPlay, "height", "20px")
-      r.setStyle(flowPlay, "font-size", "11px")
-      r.appendChild(titleRow, flowPlay)
-    r.appendChild(inner, flowHeader)
-    headers.add flowHeader
+  # Flow headers & extent, updated reactively as catalog builds add/update flows.
+  var headers: seq[E] = @[]
+  var extent: tuple[width, height: float] = (0.0, 0.0)
+  var hadFlows = false
+  var disposeFlows: proc() = nil
+  onCleanup proc() =
+    if disposeFlows != nil:
+      disposeFlows()
+      disposeFlows = nil
 
-    # Cards start below the header
-    let cardsTop = rowY + flowHeaderHeight
-    for ci, card in flow.cards:
-      let cx = int(card.x)
-      let cy = int(cardsTop)
-      let cw = int(card.w)
-      let ch = int(card.h)
-      let stepLabel = card.label
+  createRenderEffect proc() =
+    let groups = vm.sidebar.groups.val
+    let steps = vm.flowPlayer.steps.val
+    discard vm.livePreviewReloadGeneration.val
+    let flows = layoutFlows(groups, steps)
+    if disposeFlows != nil:
+      disposeFlows()
+      disposeFlows = nil
+    r.clearChildren(inner)
+    r.clearChildren(minimapNodes)
+    headers.setLen(0)
+    extent = flowsExtent(flows)
+    r.setStyle(minimap, "display", if flows.len > 0: "flex" else: "none")
+    for flow in flows:
+      let rowEl = ui(r):
+        tdiv(display = "flex", align_items = "center", gap = "4px")
+      for ci, _ in flow.cards:
+        let thumb = ui(r):
+          tdiv(flex = "1", height = "18px", border_radius = "3px",
+                background_color = (if ci == 0: accent & "38" else: bgSurface),
+                border = "1px solid " & (if ci == 0: accent else: border))
+        r.appendChild(rowEl, thumb)
+      r.appendChild(minimapNodes, rowEl)
+    if flows.len == 0:
+      r.setStyle(inner, "min-width", "100%")
+      r.setStyle(inner, "min-height", "100%")
+      r.setStyle(inner, "width", "100%")
+      r.setStyle(inner, "height", "100%")
+    else:
+      r.setStyle(inner, "min-width", "2400px")
+      r.setStyle(inner, "min-height", "1800px")
+      r.setStyle(inner, "width", "auto")
+      r.setStyle(inner, "height", "auto")
 
-      let cardEl = ui(r):
-        tdiv(position = "absolute",
-              `data-flow-card` = "true",
-              background_color = bgCard,
-              border = "1px solid " & border,
-              border_radius = "8px", cursor = "pointer",
-              transition = "border-color 0.15s, box-shadow 0.15s",
-              overflow = "hidden", display = "flex", flex_direction = "column")
+    createDetachedRoot proc(dispose: proc()) =
+      disposeFlows = dispose
+      var rowY = 0.0
+      for fi, flow in flows:
+        let fName = flow.flowName
+        let fDesc = flow.flowDesc
+        let rowTop = int(rowY)
 
-      # Card content area: full mini preview (no overlay badge)
-      let stepNum = card.stepNum
-      let story = card.story
-      let selectCard = storyClickHandler(vm, story)
-      let cardContent = ui(r):
-        tdiv(flex = "1", position = "relative",
-              margin = "8px 8px 0 8px", border_radius = "8px",
-              overflow = "hidden", background_color = bgBase,
-              box_shadow = "inset 0 0 0 1px " & borderFaint)
-      r.appendChild(cardEl, cardContent)
+        # Flow title + description
+        var titleRow: E
+        let flowHeader = ui(r):
+          tdiv(position = "absolute", left = "20px",
+                display = "flex", flex_direction = "column", gap = "2px"):
+            tdiv(ref = titleRow, display = "flex", align_items = "center",
+                  gap = "8px"):
+              tdiv(width = "20px", height = "20px", border_radius = "10px",
+                    background_color = accent, opacity = "0.2",
+                    display = "flex", align_items = "center",
+                    justify_content = "center"):
+                span(font_size = "10px", color = accent, font_weight = "700"):
+                  text $(fi + 1)
+              span(font_size = "13px", font_weight = "600", color = textPrimary):
+                text fName
+            span(font_size = "11px", color = textMuted, margin_left = "28px"):
+              text fDesc
+        r.setStyle(flowHeader, "top", $rowTop & "px")
+        r.setAttribute(flowHeader, "data-flow-header", fName)
+        let flowStart = flow.firstStep
+        if flowStart >= 0:
+          let flowPlay = storyboardControlButton[R, E](r, "Play flow " & fName,
+            "\xE2\x96\xB6 Play", playFlowHandler(vm, flowStart))
+          r.setAttribute(flowPlay, "data-flow-play", fName)
+          r.addEventListener(flowHeader, "dblclick", playFlowHandler(vm, flowStart))
+          r.setAttribute(flowHeader, "title", "Double-click to play " & fName)
+          r.setStyle(flowPlay, "background-color", bgSurface)
+          r.setStyle(flowPlay, "margin-left", "8px")
+          r.setStyle(flowPlay, "height", "20px")
+          r.setStyle(flowPlay, "font-size", "11px")
+          r.appendChild(titleRow, flowPlay)
+        r.appendChild(inner, flowHeader)
+        headers.add flowHeader
 
-      let preview = renderProjectMiniPreview[R, E](r, vm, story, stepLabel)
-      r.setStyle(preview, "position", "absolute")
-      r.appendChild(cardContent, preview)
+        # Cards start below the header
+        let cardsTop = rowY + flowHeaderHeight
+        for ci, card in flow.cards:
+          let cx = int(card.x)
+          let cy = int(cardsTop)
+          let cw = int(card.w)
+          let ch = int(card.h)
+          let stepLabel = card.label
 
-      # Card label: "N. Action description"
-      # v4: bump horizontal padding to 16px so the caption aligns with the
-      # inner content frame (the preview iframe uses an 8px outer margin +
-      # 8px iframe inset). Previous 12px caused the caption to read as
-      # flush-left under cards with no indent.
-      let cardLabel = ui(r):
-        tdiv(padding = "10px 16px 12px 16px", font_size = "11px",
-              color = textSecondary, overflow = "hidden",
-              line_height = "1.4"):
-          span(font_weight = "700", color = accent, font_size = "12px"):
-            text $stepNum & ". "
-          text stepLabel
-      r.appendChild(cardEl, cardLabel)
+          let cardEl = ui(r):
+            tdiv(position = "absolute",
+                  `data-flow-card` = "true",
+                  background_color = bgCard,
+                  border = "1px solid " & border,
+                  border_radius = "8px", cursor = "pointer",
+                  transition = "border-color 0.15s, box-shadow 0.15s",
+                  overflow = "hidden", display = "flex", flex_direction = "column")
 
-      r.setStyle(cardEl, "left", $cx & "px")
-      r.setStyle(cardEl, "top", $cy & "px")
-      r.setStyle(cardEl, "width", $cw & "px")
-      r.setStyle(cardEl, "height", $ch & "px")
-      r.setAttribute(cardEl, "role", "button")
-      r.setAttribute(cardEl, "tabindex", "0")
-      r.setAttribute(cardEl, "aria-label", "Select flow step " & stepLabel)
-      r.addEventListener(cardEl, "click", selectCard)
-      r.addEventListener(cardEl, "keydown", selectCard)
-      r.appendChild(inner, cardEl)
+          let stepNum = card.stepNum
+          let story = card.story
+          let selectCard = storyClickHandler(vm, story)
+          let cardContent = ui(r):
+            tdiv(flex = "1", position = "relative",
+                  margin = "8px 8px 0 8px", border_radius = "8px",
+                  overflow = "hidden", background_color = bgBase,
+                  box_shadow = "inset 0 0 0 1px " & borderFaint)
+          r.appendChild(cardEl, cardContent)
 
-      # Arrow to next card (if not last)
-      if ci < flow.cards.len - 1:
-        let ax = cx + cw
-        let nextX = int(flow.cards[ci + 1].x)
-        let aw = nextX - ax
-        let ay = cy + ch div 2 - 12
-        if aw > 8:
-          let arrow = ui(r):
-            tdiv(position = "absolute", height = "24px",
-                  display = "flex", align_items = "center",
-                  z_index = "10"):
-              # Line
-              tdiv(flex = "1", height = "2px",
-                    background_color = accent, opacity = "0.5")
-              # Triangle arrowhead
-              tdiv(width = "0", height = "0",
-                    border_top = "6px solid transparent",
-                    border_bottom = "6px solid transparent",
-                    border_left = "8px solid " & accent,
-                    opacity = "0.5")
-          r.setStyle(arrow, "left", $ax & "px")
-          r.setStyle(arrow, "top", $ay & "px")
-          r.setStyle(arrow, "width", $aw & "px")
-          r.appendChild(inner, arrow)
+          let preview = renderProjectMiniPreview[R, E](r, vm, story, stepLabel)
+          r.setStyle(preview, "position", "absolute")
+          r.appendChild(cardContent, preview)
 
-    rowY = cardsTop + flowCardHeight + flowRowGap
+          let cardLabel = ui(r):
+            tdiv(padding = "10px 16px 12px 16px", font_size = "11px",
+                  color = textSecondary, overflow = "hidden",
+                  line_height = "1.4"):
+              span(font_weight = "700", color = accent, font_size = "12px"):
+                text $stepNum & ". "
+              text stepLabel
+          r.appendChild(cardEl, cardLabel)
 
-  # Empty state if no flows
-  if flows.len == 0:
-    let empty = ui(r):
-      tdiv(position = "absolute", left = "0", right = "0",
-            top = "0", bottom = "0",
-            display = "flex", flex_direction = "column",
-            align_items = "center", justify_content = "center",
-            gap = "12px"):
-        tdiv(font_size = "40px", opacity = "0.2"):
-          text "\xF0\x9F\x8E\xAC"
-        span(font_size = "14px", color = textMuted, font_weight = "500"):
-          text "No user flows defined"
-        span(font_size = "12px", color = textDim):
-          text "The AI agent will generate flows from your components"
-    r.appendChild(inner, empty)
+          r.setStyle(cardEl, "left", $cx & "px")
+          r.setStyle(cardEl, "top", $cy & "px")
+          r.setStyle(cardEl, "width", $cw & "px")
+          r.setStyle(cardEl, "height", $ch & "px")
+          r.setAttribute(cardEl, "role", "button")
+          r.setAttribute(cardEl, "tabindex", "0")
+          r.setAttribute(cardEl, "aria-label", "Select flow step " & stepLabel)
+          r.addEventListener(cardEl, "click", selectCard)
+          r.addEventListener(cardEl, "keydown", selectCard)
+          r.appendChild(inner, cardEl)
+
+          if ci < flow.cards.len - 1:
+            let ax = cx + cw
+            let nextX = int(flow.cards[ci + 1].x)
+            let aw = nextX - ax
+            let ay = cy + ch div 2 - 12
+            if aw > 8:
+              let arrow = ui(r):
+                tdiv(position = "absolute", height = "24px",
+                      display = "flex", align_items = "center",
+                      z_index = "10"):
+                  tdiv(flex = "1", height = "2px",
+                        background_color = accent, opacity = "0.5")
+                  tdiv(width = "0", height = "0",
+                        border_top = "6px solid transparent",
+                        border_bottom = "6px solid transparent",
+                        border_left = "8px solid " & accent,
+                        opacity = "0.5")
+              r.setStyle(arrow, "left", $ax & "px")
+              r.setStyle(arrow, "top", $ay & "px")
+              r.setStyle(arrow, "width", $aw & "px")
+              r.appendChild(inner, arrow)
+
+        rowY = cardsTop + flowCardHeight + flowRowGap
+
+      # Empty state if no flows — inviting starting canvas while the assistant
+      # prepares the first mood boards or screens.
+      if flows.len == 0:
+        var welcomeHeading: E
+        var welcomeSub: E
+        let empty = ui(r):
+          tdiv(`data-studio-welcome-card` = "true",
+                position = "absolute", left = "0", right = "0",
+                top = "0", bottom = "0",
+                display = "flex", flex_direction = "column",
+                align_items = "center", justify_content = "center",
+                padding = "32px"):
+            tdiv(display = "flex", flex_direction = "column",
+                  align_items = "center", text_align = "center",
+                  gap = "14px", max_width = "380px",
+                  padding = "32px 36px",
+                  border_radius = "14px",
+                  background_color = bgCard,
+                  border = "1px solid " & border,
+                  box_shadow = "0 16px 48px rgba(0, 0, 0, 0.32)"):
+              tdiv(display = "flex", align_items = "center", gap = "8px",
+                    padding = "4px 10px", border_radius = "999px",
+                    background_color = accentSoft,
+                    border = "1px solid rgba(124, 122, 237, 0.35)"):
+                tdiv(`data-studio-welcome-dot` = "true",
+                      width = "6px", height = "6px", border_radius = "999px",
+                      background_color = accent)
+                span(font_size = "10px", font_weight = "600",
+                      color = textPrimary, letter_spacing = "0.6px",
+                      text_transform = "uppercase"):
+                  text "IsoNim Studio"
+              span(ref = welcomeHeading,
+                    font_size = "16px", color = textPrimary, font_weight = "600",
+                    letter_spacing = "-0.01em"):
+                text "Starting your studio..."
+              span(ref = welcomeSub,
+                    font_size = "12px", color = textSecondary, line_height = "1.6"):
+                text "Your assistant is preparing the first visual directions. Mood boards and screens will appear here as they are built."
+        block:
+          let capturedVm = vm
+          let hNode = welcomeHeading
+          let sNode = welcomeSub
+          createRenderEffect proc() =
+            let active = capturedVm.chat.sessionStatus.val == asLoading or
+              capturedVm.chat.activity.val.entries.len > 0 or
+              capturedVm.chat.inputText.val.strip.len > 0
+            if active:
+              r.setTextContent(hNode, "Starting your studio...")
+              r.setTextContent(sNode,
+                "Your assistant is preparing the first visual directions. Mood boards and screens will appear here as they are built.")
+            else:
+              r.setTextContent(hNode, "Your canvas is ready")
+              r.setTextContent(sNode,
+                "Describe what you want to build in the assistant to generate visual directions and interactive screens.")
+        r.appendChild(inner, empty)
+    let nowHasFlows = flows.len > 0
+    if nowHasFlows and not hadFlows:
+      let fitW = extent.width
+      let fitH = extent.height
+      let fitArea = canvasArea
+      when isDomViewHost(E):
+        let doFit = proc() =
+          let size = r.canvasExtent(fitArea)
+          if size.width > 100 and size.height > 100:
+            vm.fitStoryboard(fitW + 40.0, fitH + 40.0, size.width, size.height)
+        # A moment later, once the flows are laid out: the nondet timer seam.
+        discard nondet.scheduleAt(120, doFit)
+    hadFlows = nowHasFlows
 
   r.appendChild(canvasArea, inner)
   r.installFigmaCanvasNavigation(canvasArea, inner, vm)
-
-  # Minimap
-  let minimap = ui(r):
-    tdiv(position = "absolute", bottom = "12px", right = "12px",
-          width = "140px", height = "80px",
-          background_color = bgCard,
-          border = "1px solid " & border,
-          border_radius = "6px", overflow = "hidden",
-          box_shadow = "0 2px 8px rgba(0,0,0,0.3)"):
-      span(font_size = "8px", color = textDim, padding = "4px",
-            display = "block"):
-        text "minimap"
   r.appendChild(canvasArea, minimap)
 
   # The chrome bar's zoom and Fit controls (``renderFlowControls`` in
   # shell.nim) ask this canvas, which alone knows its laid-out size and its
   # content, to act (``StoryboardVM.command``).
   let capturedArea = canvasArea
-  let extent = flowsExtent(flows)
   var lastCommand = untrack(proc(): int = vm.storyboard.command.val.serial)
   createRenderEffect proc() =
     let command = vm.storyboard.command.val

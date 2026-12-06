@@ -20,7 +20,23 @@
  * 1440, 900 and 769px (the narrowest width the vector view is shown at)
  * the toolbars keep every action on screen -- no clipping ancestor or the
  * viewport cuts one, and nothing is drawn over it -- and clicking one does
- * not scroll the canvas away.
+ * not scroll the canvas away. (8) A symbol whose content is a whole
+ * `<svg>` (as a sidebar SVG symbol row's "Edit" opens it, on its artboard):
+ * the editable path's nodes are shown on the overlay, each at the point
+ * where the canvas draws the symbol's path, and a node drag moves the
+ * symbol's own shape, keeping its fill and adding no shape: one source
+ * change, written, one path-history entry, which the path undo takes back
+ * (editor spec "Path & Bezier Curve Editing", "Opening the vector editor").
+ * (9) Opening a symbol whose content is a bare `<path>` (the sidebar's
+ * "Edit" on it) after an `<svg>` symbol: the overlay shows that symbol's
+ * path nodes and none of the previous symbol's, no path history is carried
+ * over, and a node nudge moves the new symbol's path and draws no leftover
+ * of the previous one (the same spec sections). (10) After that switch,
+ * the editor's undo and redo of an edit of the open symbol take it back
+ * and make it again on the canvas, and of the edit made on the previous
+ * symbol revert and reapply that file while the canvas keeps showing the
+ * open symbol: its size, its path and none of the previous symbol's
+ * shapes ("Opening the vector editor").
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -41,8 +57,8 @@ const pub=mkdtempSync(path.join(process.env.ISONIM_POPUP_ARTIFACTS||tmpdir(),'ve
 copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
-let readOnly='';
-const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";</script><script src="editor.js"></script>');
+let readOnly='',svgSymbol='',pinSymbol='';
+const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';window.__isonimShorthandVectorPinSymbol='+JSON.stringify(pinSymbol)+';</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html'};
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page());return;}
@@ -319,6 +335,194 @@ try {
     }
     await p.setViewportSize({width:1440,height:900});
     cases.push('the toolbars keep every action on screen at 1440, 900 and 769px; clicking one leaves the canvas in place');
+  }
+
+  // 8. A symbol whose content is a whole `<svg>`, opened on its artboard:
+  // the path-node overlay is shown, at the symbol's drawn path, and a node
+  // drag is one edit of that path.
+  {
+    svgSymbol='1';
+    await openVector(false);
+    // The Compass path `M12 2 l4 14 -4 -2 -4 2 4 -14 z` in a 24-unit
+    // viewBox, drawn on the 288px artboard at (46, 46): 12px per unit, so
+    // its first node (12, 2) is drawn at (46+12*12, 46+2*12) on the canvas.
+    const shown=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');const e=h.__isonimVectorEditor;
+      const ov=h.querySelector('[data-vector-path-overlay]');const c=h.querySelector('canvas.upper-canvas').getBoundingClientRect();const r=(v)=>Math.round(v*100)/100;
+      const anchors=[...ov.querySelectorAll('[data-vector-anchor]')].map(a=>{const q=a.getBoundingClientRect();return {id:a.getAttribute('data-vector-anchor'),w:q.width,x:r(q.left+q.width/2-c.left),y:r(q.top+q.height/2-c.top)};});
+      return {display:getComputedStyle(ov).display,visible:h.dataset.vectorPathOverlayVisible,
+        nodes:e.pathSegments().map(n=>({id:n.id,x:r(n.x),y:r(n.y)})),anchors,
+        paths:e.canvas.getObjects().filter(o=>o instanceof fabric.Path).length,
+        bound:!!e.editablePathObject&&e.canvas.getObjects().includes(e.editablePathObject),
+        fill:e.editablePathObject?String(e.editablePathObject.fill):null};});
+    const s0=await sources();const before=await shown();const objects=await count();
+    assert.equal(before.display!=='none',true,'the path-node overlay is shown on the artboard');
+    assert.equal(before.visible,'true','the overlay draws the path\'s nodes');
+    assert.equal(before.bound,true,'the editable path is the symbol\'s shape on the canvas');
+    assert.equal(before.paths,1,'the symbol\'s one path, and no other');
+    assert.ok(before.nodes.length>=4,'the path\'s nodes are there: '+JSON.stringify(before.nodes));
+    assert.deepEqual(before.nodes[0],{id:'node-0',x:190,y:70},'the first node is where the canvas draws it');
+    assert.deepEqual(before.anchors.map(a=>a.id),before.nodes.map(n=>n.id),'one anchor per node');
+    for(const [i,a] of before.anchors.entries()){
+      assert.ok(a.w>0,a.id+' is drawn');
+      assert.ok(Math.abs(a.x-before.nodes[i].x)<=1&&Math.abs(a.y-before.nodes[i].y)<=1,a.id+' is drawn at its node: '+JSON.stringify([a,before.nodes[i]]));
+    }
+    const depth=()=>host().getAttribute('data-vector-path-undo-depth').then(v=>Number(v||0));
+    assert.equal(await depth(),0,'no path history yet');
+    const a=host().locator('[data-vector-anchor="node-0"]');const b=await a.boundingBox();
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.down();
+    for(let i=1;i<=4;i++)await p.mouse.move(b.x+b.width/2+5*i,b.y+b.height/2+3*i);
+    await p.mouse.up();
+    const s1=await written(s0,'the artboard node drag');
+    assert.equal(await events(),1,'the node drag is one source change');
+    assert.deepEqual(await node0(),[210,82],'the node moved with the pointer');
+    assert.equal(await depth(),1,'one path-history entry for the whole drag');
+    const after=await shown();
+    assert.equal(after.paths,1,'the drag edits the symbol\'s path and adds no shape');
+    assert.equal(after.bound,true,'the edited shape is on the canvas');
+    assert.equal(after.fill,before.fill,'the symbol\'s shape keeps its fill');
+    assert.equal(await count(),objects,'the canvas holds as many shapes as before');
+    assert.equal((s1.match(/<path/g)||[]).length,(s0.match(/<path/g)||[]).length,'the written symbol has as many paths as before');
+    const moved=after.anchors.find(x=>x.id==='node-0');
+    assert.ok(Math.abs(moved.x-210)<=1&&Math.abs(moved.y-82)<=1,'the node\'s anchor follows it: '+JSON.stringify(moved));
+    await p.locator('[data-vector-action="path-undo"]').first().click();
+    await assertPoll(node0,[190,70],'the toolbar path undo takes the drag back');
+    await written(s1,'the path undo');
+    svgSymbol='';
+    cases.push('an <svg> symbol on its artboard shows its path\'s nodes where they are drawn, and a node drag is one edit of its own shape');
+  }
+
+  // 9. From an `<svg>` symbol on its artboard to a bare-path symbol: the
+  // editable path is the new symbol's, with no history, and a node edit
+  // moves it and nothing else.
+  {
+    svgSymbol='1';pinSymbol='1';
+    await openVector(false);
+    // Where the canvas shows the editable path: its nodes, the overlay's
+    // anchors (canvas coordinates), the path history's depth, and every
+    // canvas path's nodes in canvas coordinates (through its transform).
+    const state=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');const e=h.__isonimVectorEditor;
+      const ov=h.querySelector('[data-vector-path-overlay]');const c=h.querySelector('canvas.upper-canvas').getBoundingClientRect();const r=(v)=>Math.round(v*100)/100;
+      const anchors=[...ov.querySelectorAll('[data-vector-anchor]')].map(a=>{const q=a.getBoundingClientRect();return {id:a.getAttribute('data-vector-anchor'),x:r(q.left+q.width/2-c.left),y:r(q.top+q.height/2-c.top)};});
+      const drawn=(o)=>fabric.util.transformPath(o.path,o.calcTransformMatrix(),o.pathOffset).map(cmd=>cmd.length>=3?[r(cmd[cmd.length-2]),r(cmd[cmd.length-1])]:null).filter(Boolean);
+      return {display:getComputedStyle(ov).display,width:e.canvas.getWidth(),
+        nodes:e.pathSegments().map(n=>({id:n.id,x:r(n.x),y:r(n.y)})),anchors,
+        undo:Number(h.dataset.vectorPathUndoDepth||0),redo:Number(h.dataset.vectorPathRedoDepth||0),
+        bound:!!e.editablePathObject&&e.canvas.getObjects().includes(e.editablePathObject),
+        editable:e.editablePathObject?drawn(e.editablePathObject):null,
+        paths:e.canvas.getObjects().filter(o=>o instanceof fabric.Path).map(drawn)};});
+    const compass=await state();
+    assert.equal(compass.width,380,'the Compass symbol is on its artboard');
+    assert.deepEqual(compass.nodes[0],{id:'node-0',x:190,y:70},'the editable path is the Compass symbol\'s');
+    // A path-history entry on the Compass symbol, which must not carry over.
+    const c0=await sources();
+    await p.locator('[data-vector-action="path-nudge-right"]').first().click();
+    await written(c0,'the Compass nudge');
+    assert.equal((await state()).undo,1,'the Compass symbol has one path-history entry');
+    // Back out of the vector view (the sidebar is hidden in it), then the
+    // sidebar's "Edit" on the Pin symbol's row.
+    await p.locator('[data-vector-editor-back="true"]').click();
+    await p.locator('[data-vector-edit-target="Vector Symbols/Pin"]').click();
+    await assertPoll(()=>host().getAttribute('data-vector-symbol-name'),'Pin','the Pin symbol is opened');
+    await assertPoll(async()=>(await state()).width,720,'the Pin symbol is drawn on the demo canvas');
+    const pinNodes=[{id:'node-0',x:60,y:300},{id:'node-1',x:100,y:340},{id:'node-2',x:140,y:300}];
+    await assertPoll(async()=>(await state()).nodes,pinNodes,'the editable path is the Pin symbol\'s path, not the Compass symbol\'s');
+    await assertPoll(async()=>(await host().getAttribute('data-vector-accepted-count'))===(await host().getAttribute('data-vector-object-count'))&&(await count())>0,true,'the Pin symbol is drawn and taken as the accepted canvas');
+    await p.waitForTimeout(500);
+    const pin=await state();
+    assert.deepEqual(pin.nodes,pinNodes,'the editable path stays the Pin symbol\'s once it is drawn');
+    assert.notEqual(pin.display,'none','the overlay is shown');
+    assert.deepEqual(pin.anchors.map(a=>a.id),pinNodes.map(n=>n.id),'the overlay shows the Pin path\'s nodes and no others');
+    for(const [i,a] of pin.anchors.entries())
+      assert.ok(Math.abs(a.x-pinNodes[i].x)<=1&&Math.abs(a.y-pinNodes[i].y)<=1,a.id+' is drawn at its node: '+JSON.stringify([a,pinNodes[i]]));
+    assert.deepEqual([pin.undo,pin.redo],[0,0],'no path history is carried over from the Compass symbol');
+    assert.equal(pin.bound,true,'the editable path is drawn on the canvas');
+    assert.deepEqual(pin.editable,pinNodes.map(n=>[n.x,n.y]),'the canvas draws the Pin path as the editable path');
+    const leftover=(st)=>st.paths.filter(ps=>ps.some(([x,y])=>Math.abs(x-190)<=1&&Math.abs(y-70)<=1||Math.abs(x-194)<=1&&Math.abs(y-70)<=1));
+    assert.deepEqual(leftover(pin),[],'no canvas path is the Compass symbol\'s');
+    // A node nudge edits the Pin path.
+    const s0=await sources();
+    await p.locator('[data-vector-action="path-nudge-right"]').first().click();
+    await written(s0,'the Pin nudge');
+    const nudged=await state();
+    assert.deepEqual(nudged.nodes,[{id:'node-0',x:64,y:300},pinNodes[1],pinNodes[2]],'the nudge moves the Pin path\'s selected node');
+    assert.deepEqual(nudged.editable,[[64,300],[100,340],[140,300]],'the canvas draws the nudged Pin path');
+    assert.equal(nudged.undo,1,'the nudge is the Pin path\'s one path-history entry');
+    assert.deepEqual(leftover(nudged),[],'the nudge draws no leftover of the Compass path');
+    assert.equal(nudged.paths.length,pin.paths.length,'the nudge adds no path to the canvas');
+    svgSymbol='';pinSymbol='';
+    cases.push('opening a bare-path symbol after an <svg> symbol shows only its own path nodes, with no carried-over history, and a node edit moves its path');
+  }
+
+  // 10. The editor's undo and redo after another symbol is opened: an edit
+  // of the open symbol is taken back and made again on its canvas; an edit
+  // of the symbol open before it is taken back and made again in the file,
+  // and the canvas keeps showing the open symbol.
+  {
+    svgSymbol='1';pinSymbol='1';
+    await openVector(false);
+    // The canvas: its size, the editable path's nodes, the canvas path
+    // drawing it, and every canvas path's nodes (canvas coordinates).
+    const state=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');const e=h.__isonimVectorEditor;const r=(v)=>Math.round(v*100)/100;
+      const drawn=(o)=>fabric.util.transformPath(o.path,o.calcTransformMatrix(),o.pathOffset).map(cmd=>cmd.length>=3?[r(cmd[cmd.length-2]),r(cmd[cmd.length-1])]:null).filter(Boolean);
+      return {width:e.canvas.getWidth(),height:e.canvas.getHeight(),name:h.dataset.vectorSymbolName,
+        nodes:e.pathSegments().map(n=>[r(n.x),r(n.y)]),
+        editable:e.editablePathObject&&e.canvas.getObjects().includes(e.editablePathObject)?drawn(e.editablePathObject):null,
+        paths:e.canvas.getObjects().filter(o=>o instanceof fabric.Path).map(drawn)};});
+    const compassAt=(st)=>st.paths.filter(ps=>ps.some(([x,y])=>Math.abs(x-190)<=1&&Math.abs(y-70)<=1||Math.abs(x-194)<=1&&Math.abs(y-70)<=1));
+    // An edit of the Compass symbol (on its artboard).
+    const c0=await sources();
+    await p.locator('[data-vector-action="path-nudge-right"]').first().click();
+    const c1=await written(c0,'the Compass nudge');
+    // The Pin symbol, from the sidebar's "Edit".
+    await p.locator('[data-vector-editor-back="true"]').click();
+    await p.locator('[data-vector-edit-target="Vector Symbols/Pin"]').click();
+    await assertPoll(()=>host().getAttribute('data-vector-symbol-name'),'Pin','the Pin symbol is opened');
+    await assertPoll(async()=>(await state()).width,720,'the Pin symbol is drawn on the demo canvas');
+    await assertPoll(async()=>(await host().getAttribute('data-vector-accepted-count'))===(await host().getAttribute('data-vector-object-count'))&&(await count())>0,true,'the Pin symbol is drawn and taken as the accepted canvas');
+    await p.waitForTimeout(500);
+    const pin=await state();
+    const pinNodes=[[60,300],[100,340],[140,300]];
+    assert.deepEqual(pin.nodes,pinNodes,'the editable path is the Pin symbol\'s');
+    assert.deepEqual(pin.editable,pinNodes,'the canvas draws the Pin path');
+    assert.deepEqual(compassAt(pin),[],'no canvas path is the Compass symbol\'s');
+    // The Pin symbol's own edit: the editor's undo and redo take it back
+    // and make it again on the canvas.
+    const n=await events();
+    await p.locator('[data-vector-action="path-nudge-right"]').first().click();
+    const p1=await written(c1,'the Pin nudge');
+    const nudgedNodes=[[64,300],[100,340],[140,300]];
+    const nudged=await state();
+    assert.deepEqual(nudged.editable,nudgedNodes,'the canvas draws the nudged Pin path');
+    await editorKey('Control+z');
+    await settledAt(c1,'the undo of the Pin nudge');
+    await assertPoll(async()=>(await state()).editable,pinNodes,'the undo of the Pin nudge puts the Pin path back on the canvas');
+    assert.deepEqual((await state()).nodes,pinNodes,'and its editable path\'s nodes');
+    // The Compass symbol's edit, made before the Pin symbol was opened: the
+    // undo takes it back in the file, and the canvas keeps the Pin symbol.
+    await editorKey('Control+z');
+    await settledAt(c0,'the undo of the Compass nudge reverts the file');
+    await p.waitForTimeout(800);
+    const kept=await state();
+    assert.equal(kept.name,'Pin','the Pin symbol is still the open one');
+    assert.deepEqual([kept.width,kept.height],[pin.width,pin.height],'the canvas keeps the Pin symbol\'s size');
+    assert.deepEqual(kept.nodes,pinNodes,'the editable path stays the Pin symbol\'s');
+    assert.deepEqual(kept.editable,pinNodes,'the canvas still draws the Pin path');
+    assert.deepEqual(compassAt(kept),[],'no Compass shape is put back on the Pin canvas');
+    assert.deepEqual(kept.paths,pin.paths,'the canvas shows the Pin symbol\'s paths as opened');
+    // Redo makes the Compass edit again in the file, the canvas unchanged;
+    // the next redo makes the Pin edit again on the canvas.
+    await editorKey('Control+Shift+z');
+    await settledAt(c1,'the redo of the Compass nudge');
+    await p.waitForTimeout(800);
+    const redone=await state();
+    assert.deepEqual([redone.width,redone.nodes,redone.editable],[pin.width,pinNodes,pinNodes],'the redo of the Compass nudge leaves the Pin canvas as it is');
+    assert.deepEqual(compassAt(redone),[],'and puts no Compass shape on it');
+    await editorKey('Control+Shift+z');
+    await settledAt(p1,'the redo of the Pin nudge');
+    await assertPoll(async()=>(await state()).editable,nudgedNodes,'the redo of the Pin nudge draws it again');
+    assert.equal(await events(),n+1,'undo and redo record no canvas edit of their own');
+    svgSymbol='';pinSymbol='';
+    cases.push('after another symbol is opened, undo and redo of its own edit follow on the canvas, and of the previous symbol\'s edit change only that file while the canvas keeps the open symbol');
   }
 
   assert.deepEqual(errors,[]);

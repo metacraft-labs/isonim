@@ -36,10 +36,10 @@ import isonim/editor/views/widgets/section_layout_controls
 import isonim/editor/views/widgets/section_position
 
 const
-  textMuted = "#6B6F80"
-  textPrimary = "#ECEDF3"
-  border = "#2A2C3A"
-  accent = "#7C7AED"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #0F766E)"
 
 const
   pxUnit = PropertyUnitOption(label: "px", code: "px")
@@ -126,7 +126,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
     tdiv(`data-layout-mode-row` = "true",
          display = "flex", flex_direction = "row",
          flex = "1", min_width = "0",
-         background_color = "#1A1B22",
+         background_color = "var(--isonim-bg-input, #FFFFFF)",
          border_radius = "4px",
          padding = "1px",
          margin = "2px 0"):

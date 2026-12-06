@@ -12,6 +12,172 @@ import ./chat_theme
 type
   ChatMarkdownBlock* = object
     kind*, text*, language*: string
+    route*, story*, device*, subtitle*: string
+
+proc escapeInlineHtml(s: string): string =
+  result = newStringOfCap(s.len)
+  for ch in s:
+    case ch
+    of '&': result.add "&amp;"
+    of '<': result.add "&lt;"
+    of '>': result.add "&gt;"
+    of '"': result.add "&quot;"
+    else: result.add ch
+
+proc renderInlineMarkdownHtml*(raw: string): string =
+  ## Safely render inline `code` and **bold** spans after HTML-escaping all text.
+  var i = 0
+  let n = raw.len
+  result = newStringOfCap(n + 32)
+  while i < n:
+    if raw[i] == '`':
+      let closePos = raw.find('`', i + 1)
+      if closePos > i + 1:
+        result.add "<code style=\"font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;padding:1px 5px;border-radius:4px;background:var(--isonim-accent-pill-bg, rgba(15,118,110,0.12));color:var(--isonim-accent-pill-ink, #0F766E);white-space:nowrap\">"
+        result.add escapeInlineHtml(raw[i + 1 ..< closePos])
+        result.add "</code>"
+        i = closePos + 1
+        continue
+    if i + 1 < n and raw[i] == '*' and raw[i + 1] == '*':
+      let closePos = raw.find("**", i + 2)
+      if closePos > i + 2:
+        result.add "<strong style=\"font-weight:600;color:var(--isonim-text-primary, #1D1C1A)\">"
+        result.add escapeInlineHtml(raw[i + 2 ..< closePos])
+        result.add "</strong>"
+        i = closePos + 2
+        continue
+    case raw[i]
+    of '&': result.add "&amp;"
+    of '<': result.add "&lt;"
+    of '>': result.add "&gt;"
+    of '"': result.add "&quot;"
+    else: result.add raw[i]
+    inc i
+
+proc safeWalkthroughVideoSrc*(raw: string): string =
+  ## Allow only same-origin `/artifacts/*.mp4` paths with safe filename bytes.
+  let trimmed = raw.strip()
+  if not trimmed.startsWith("/artifacts/") or not trimmed.endsWith(".mp4"):
+    return ""
+  if ".." in trimmed or "//" in trimmed or "\\" in trimmed:
+    return ""
+  let rel = trimmed["/artifacts/".len .. ^1]
+  if rel.len <= ".mp4".len or rel.startsWith("/") or rel.startsWith("."):
+    return ""
+  for ch in rel:
+    if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '-', '_', '.', '/'}:
+      return ""
+  trimmed
+
+proc parseVideoBlock(codeLines: seq[string]): tuple[ok: bool; src, caption: string] =
+  var src = ""
+  var caption = "App Walkthrough"
+  for rawLine in codeLines:
+    let line = rawLine.strip()
+    if line.len == 0: continue
+    if src.len == 0:
+      if line.toLowerAscii().startsWith("src:"):
+        src = safeWalkthroughVideoSrc(line[4 .. ^1])
+      else:
+        src = safeWalkthroughVideoSrc(line)
+      if src.len == 0:
+        return (false, "", "")
+    elif line.toLowerAscii().startsWith("title:"):
+      let t = line[6 .. ^1].strip()
+      if t.len > 0: caption = t
+    elif line.toLowerAscii().startsWith("caption:"):
+      let t = line[8 .. ^1].strip()
+      if t.len > 0: caption = t
+  (src.len > 0, src, caption)
+
+proc safeScreenRoute*(raw: string): string =
+  ## Allow only safe relative app routes like `/` or `/admin` or `/orders/today`.
+  let trimmed = raw.strip()
+  if not trimmed.startsWith("/"):
+    return ""
+  if ".." in trimmed or "//" in trimmed or "\\" in trimmed or ":" in trimmed:
+    return ""
+  for ch in trimmed:
+    if ch notin {'a'..'z', 'A'..'Z', '0'..'9', '-', '_', '/', '.'}:
+      return ""
+  trimmed
+
+proc safeScreenDevice*(raw: string): string =
+  case raw.strip().toLowerAscii()
+  of "mobile", "phone": "phone"
+  of "phone-sm", "phonesm": "phone-sm"
+  of "phone-xl", "phonexl": "phone-xl"
+  of "tablet": "tablet"
+  of "laptop": "laptop"
+  of "desktop": "desktop"
+  of "wide": "wide"
+  of "ultrawide": "ultrawide"
+  else: ""
+
+proc parseScreenBlock(codeLines: seq[string]): tuple[ok: bool; title, route, story, device, subtitle: string] =
+  var title, route, story, device, subtitle = ""
+  for rawLine in codeLines:
+    let line = rawLine.strip()
+    if line.len == 0: continue
+    let lower = line.toLowerAscii()
+    if lower.startsWith("route:"):
+      route = safeScreenRoute(line[6 .. ^1])
+      if route.len == 0: return (false, "", "", "", "", "")
+    elif lower.startsWith("story:"):
+      story = line[6 .. ^1].strip()
+    elif lower.startsWith("device:") or lower.startsWith("viewport:"):
+      let colon = line.find(':')
+      device = safeScreenDevice(line[colon + 1 .. ^1])
+    elif lower.startsWith("title:") or lower.startsWith("label:"):
+      let colon = line.find(':')
+      title = line[colon + 1 .. ^1].strip()
+    elif lower.startsWith("subtitle:") or lower.startsWith("description:"):
+      let colon = line.find(':')
+      subtitle = line[colon + 1 .. ^1].strip()
+    elif route.len == 0 and line.startsWith("/"):
+      route = safeScreenRoute(line)
+      if route.len == 0: return (false, "", "", "", "", "")
+  if route.len == 0 and story.len == 0:
+    return (false, "", "", "", "", "")
+  if title.len == 0:
+    title = if story.len > 0: story else: "Open " & route
+  (true, title, route, story, device, subtitle)
+
+proc parseInlineScreenLink*(rawLine: string): tuple[ok: bool; title, route, story, device: string] =
+  ## Parse a standalone markdown screen link such as:
+  ##   [Open Counter Admin (/admin)](isonim-screen:///admin?device=mobile)
+  let line = rawLine.strip()
+  if not line.startsWith("[") or not line.endsWith(")"):
+    return (false, "", "", "", "")
+  let sep = line.find("](isonim-screen://")
+  if sep <= 1:
+    return (false, "", "", "", "")
+  let label = line[1 ..< sep].strip()
+  let target = line[sep + "](isonim-screen://".len .. ^2].strip()
+  if label.len == 0 or target.len == 0:
+    return (false, "", "", "", "")
+  var pathPart = target
+  var queryPart = ""
+  let qPos = target.find('?')
+  if qPos >= 0:
+    pathPart = target[0 ..< qPos]
+    queryPart = target[qPos + 1 .. ^1]
+  let route = safeScreenRoute(pathPart)
+  if route.len == 0:
+    return (false, "", "", "", "")
+  var device = ""
+  var story = ""
+  if queryPart.len > 0:
+    for pair in queryPart.split('&'):
+      let eq = pair.find('=')
+      if eq <= 0: continue
+      let k = pair[0 ..< eq].strip().toLowerAscii()
+      let v = pair[eq + 1 .. ^1].strip().replace("%20", " ").replace("+", " ")
+      if k in ["device", "viewport"]:
+        device = safeScreenDevice(v)
+      elif k == "story":
+        story = v
+  (true, label, route, story, device)
 
 proc chatMarkdownBlocks*(text: string): seq[ChatMarkdownBlock] =
   var fenced = false
@@ -20,13 +186,34 @@ proc chatMarkdownBlocks*(text: string): seq[ChatMarkdownBlock] =
   for line in text.splitLines():
     if line.startsWith("```"):
       if fenced:
-        result.add ChatMarkdownBlock(kind: "code", text: codeLines.join("\n"), language: language)
+        if language.toLowerAscii() == "video":
+          let parsed = parseVideoBlock(codeLines)
+          if parsed.ok:
+            result.add ChatMarkdownBlock(kind: "video", text: parsed.src, language: parsed.caption)
+          else:
+            result.add ChatMarkdownBlock(kind: "code", text: codeLines.join("\n"), language: language)
+        elif language.toLowerAscii() == "screen":
+          let parsed = parseScreenBlock(codeLines)
+          if parsed.ok:
+            result.add ChatMarkdownBlock(
+              kind: "screen", text: parsed.title, language: parsed.device,
+              route: parsed.route, story: parsed.story, device: parsed.device, subtitle: parsed.subtitle)
+          else:
+            result.add ChatMarkdownBlock(kind: "code", text: codeLines.join("\n"), language: language)
+        else:
+          result.add ChatMarkdownBlock(kind: "code", text: codeLines.join("\n"), language: language)
         codeLines.setLen(0)
       else: language = line[3 .. ^1].strip()
       fenced = not fenced
     elif fenced:
       codeLines.add line
     elif line.strip.len > 0:
+      let inlineScreen = parseInlineScreenLink(line)
+      if inlineScreen.ok:
+        result.add ChatMarkdownBlock(
+          kind: "screen", text: inlineScreen.title, language: inlineScreen.device,
+          route: inlineScreen.route, story: inlineScreen.story, device: inlineScreen.device)
+        continue
       var kind = "paragraph"
       var value = line
       if line.startsWith("### "): kind = "heading"; value = line[4 .. ^1]
@@ -153,7 +340,8 @@ proc updateStableText[R, E](r: R; node: E; value: string) =
       })(""", node, ",", browserText, ");"].}
   else: r.setTextContent(node, value)
 
-proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM) =
+proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM;
+    onOpenScreen: proc(route, storyId, device: string) = nil) =
   type Reader = ref object
     alive, opened: bool
     entry: string
@@ -254,8 +442,9 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM) =
   type Row = object
     node, title, body, detail, detailText, status, facts, header, availability: E
     factRows, factLabels, factValues: seq[E]
-    blocks, expandButtons: seq[E]
-    kinds: seq[string]
+    blocks, expandButtons, videoCards, videoPlayers, videoTitles: seq[E]
+    screenCards, screenTitles, screenSubs, screenBadges, screenIcons: seq[E]
+    kinds, videoSrcs: seq[string]
     expandInDetail: seq[bool]
   # Retain the registry through render-effect disposal, then release its rows
   # while the owner is still alive. The host's reference release can enter
@@ -264,6 +453,17 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM) =
   onCleanup proc() = rows.clear()
   # A fresh activation owns each block index; loop locals are shared in the JS
   # backend and otherwise make every button open the final block.
+  proc installScreenLink(btn: E; entryId: string; blockIndex: int) =
+    r.addEventListener(btn, "click", proc() =
+      if not reader.alive or onOpenScreen == nil: return
+      for current in chat.activity.val.entries:
+        if current.id != entryId: continue
+        let currentBlocks = chatMarkdownBlocks(current.text)
+        if blockIndex >= currentBlocks.len or currentBlocks[blockIndex].kind != "screen": return
+        let blk = currentBlocks[blockIndex]
+        onOpenScreen(blk.route, blk.story, blk.device)
+        return
+    )
   proc installExpansion(expand: E; entryId: string; blockIndex: int) =
     r.addEventListener(expand, "click", proc() =
       if not reader.alive: return
@@ -366,7 +566,7 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM) =
       let presentation = activityPresentation(entry)
       r.setAttribute(row.node, "data-chat-surface", presentation.surface)
       r.setStyle(row.node, "background-color", if entry.role == arUser: bgSurface
-        elif entry.role == arActivity: "#151F31" else: "transparent")
+        elif entry.role == arActivity: "var(--isonim-bg-activity, #F4F1EA)" else: "transparent")
       # Square human cards keep their border, fill and content while avoiding
       # unstable rounded-border edge rasterization in the pinned renderer.
       # Agent/activity surfaces retain their rounded visual hierarchy.
@@ -445,6 +645,156 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM) =
           row.kinds.add item.kind
           row.expandButtons.add default(E)
           row.expandInDetail.add false
+          row.videoCards.add default(E)
+          row.videoPlayers.add default(E)
+          row.videoTitles.add default(E)
+          row.videoSrcs.add ""
+          row.screenCards.add default(E)
+          row.screenTitles.add default(E)
+          row.screenSubs.add default(E)
+          row.screenBadges.add default(E)
+          row.screenIcons.add default(E)
+        if item.kind == "screen" and row.screenCards[index] == default(E):
+          let cardBtn = r.createElement("button")
+          r.setAttribute(cardBtn, "type", "button")
+          r.setAttribute(cardBtn, "data-chat-screen-link", "true")
+          for (key, value) in [("margin-top", "8px"), ("width", "100%"),
+              ("display", "flex"), ("flex-direction", "column"), ("gap", "8px"),
+              ("padding", "10px 12px"), ("border-radius", "10px"),
+              ("background-color", "var(--isonim-bg-card, #FCFBF8)"),
+              ("border", "1px solid var(--isonim-accent-border, rgba(15,118,110,0.34))"),
+              ("box-shadow", "0 4px 14px rgba(29,28,26,0.08)"),
+              ("cursor", "pointer"), ("text-align", "left"),
+              ("color", textPrimary), ("font-family", "inherit"),
+              ("transition", "border-color 0.14s, background-color 0.14s")]:
+            r.setStyle(cardBtn, key, value)
+          let topRow = r.createElement("div")
+          for (key, value) in [("display", "flex"), ("align-items", "center"),
+              ("justify-content", "space-between"), ("gap", "8px"), ("width", "100%")]:
+            r.setStyle(topRow, key, value)
+          let leftWrap = r.createElement("div")
+          for (key, value) in [("display", "flex"), ("align-items", "center"),
+              ("gap", "8px"), ("min-width", "0"), ("flex", "1")]:
+            r.setStyle(leftWrap, key, value)
+          let iconBox = r.createElement("span")
+          r.setAttribute(iconBox, "aria-hidden", "true")
+          for (key, value) in [("width", "26px"), ("height", "26px"),
+              ("border-radius", "7px"), ("background-color", "var(--isonim-accent-pill-bg, rgba(15,118,110,0.12))"),
+              ("border", "1px solid var(--isonim-accent-border, rgba(15,118,110,0.34))"),
+              ("color", "var(--isonim-accent-pill-ink, #0F766E)"), ("display", "inline-flex"),
+              ("align-items", "center"), ("justify-content", "center"),
+              ("flex-shrink", "0"), ("font-size", "12px"), ("font-weight", "700")]:
+            r.setStyle(iconBox, key, value)
+          let titleEl = r.createElement("span")
+          r.setAttribute(titleEl, "data-chat-screen-title", "true")
+          for (key, value) in [("font-size", "13px"), ("font-weight", "600"),
+              ("color", textPrimary), ("line-height", "1.25"),
+              ("white-space", "nowrap"), ("overflow", "hidden"),
+              ("text-overflow", "ellipsis")]:
+            r.setStyle(titleEl, key, value)
+          r.appendChild(leftWrap, iconBox)
+          r.appendChild(leftWrap, titleEl)
+          let badgeEl = r.createElement("span")
+          r.setAttribute(badgeEl, "data-chat-screen-device-badge", "true")
+          for (key, value) in [("font-size", "9px"), ("font-weight", "700"),
+              ("letter-spacing", "0.5px"), ("color", "var(--isonim-accent-pill-ink, #0F766E)"),
+              ("background-color", "var(--isonim-accent-pill-bg, rgba(15,118,110,0.12))"),
+              ("padding", "2px 7px"), ("border-radius", "999px"),
+              ("white-space", "nowrap"), ("flex-shrink", "0")]:
+            r.setStyle(badgeEl, key, value)
+          r.appendChild(topRow, leftWrap)
+          r.appendChild(topRow, badgeEl)
+          let bottomRow = r.createElement("div")
+          for (key, value) in [("display", "flex"), ("align-items", "center"),
+              ("justify-content", "space-between"), ("gap", "8px"), ("width", "100%"),
+              ("padding-top", "6px"), ("border-top", "1px solid " & borderFaint)]:
+            r.setStyle(bottomRow, key, value)
+          let subEl = r.createElement("span")
+          r.setAttribute(subEl, "data-chat-screen-subtitle", "true")
+          for (key, value) in [("font-size", "11px"), ("color", textSecondary),
+              ("line-height", "1.3"), ("font-family", "ui-monospace, SFMono-Regular, Menlo, monospace"),
+              ("white-space", "nowrap"), ("overflow", "hidden"),
+              ("text-overflow", "ellipsis"), ("min-width", "0")]:
+            r.setStyle(subEl, key, value)
+          let arrowEl = r.createElement("span")
+          r.setTextContent(arrowEl, "Open →")
+          for (key, value) in [("font-size", "11px"), ("font-weight", "600"),
+              ("color", "var(--isonim-accent-hot, #0B5C56)"), ("white-space", "nowrap"), ("flex-shrink", "0")]:
+            r.setStyle(arrowEl, key, value)
+          r.appendChild(bottomRow, subEl)
+          r.appendChild(bottomRow, arrowEl)
+          r.appendChild(cardBtn, topRow)
+          r.appendChild(cardBtn, bottomRow)
+          if index + 1 < row.blocks.len:
+            r.insertBefore(row.body, cardBtn, row.blocks[index + 1])
+          else:
+            r.appendChild(row.body, cardBtn)
+          row.screenCards[index] = cardBtn
+          row.screenTitles[index] = titleEl
+          row.screenSubs[index] = subEl
+          row.screenBadges[index] = badgeEl
+          row.screenIcons[index] = iconBox
+          installScreenLink(cardBtn, entry.id, index)
+        if item.kind == "video" and row.videoCards[index] == default(E):
+          let card = r.createElement("div")
+          r.setAttribute(card, "data-chat-video-card", "true")
+          for (key, value) in [("margin-top", "8px"), ("border-radius", "10px"),
+              ("overflow", "hidden"), ("background-color", "var(--isonim-bg-card, #FCFBF8)"),
+              ("border", "1px solid " & border),
+              ("box-shadow", "0 6px 20px rgba(29,28,26,0.10)")]:
+            r.setStyle(card, key, value)
+          let vHead = r.createElement("div")
+          for (key, value) in [("display", "flex"), ("align-items", "center"),
+              ("justify-content", "space-between"), ("gap", "8px"),
+              ("padding", "8px 12px"), ("background-color", bgSurface),
+              ("border-bottom", "1px solid " & border)]:
+            r.setStyle(vHead, key, value)
+          let vHeadLeft = r.createElement("div")
+          for (key, value) in [("display", "flex"), ("align-items", "center"),
+              ("gap", "7px"), ("min-width", "0"), ("flex", "1"), ("overflow", "hidden")]:
+            r.setStyle(vHeadLeft, key, value)
+          let vDot = r.createElement("span")
+          for (key, value) in [("width", "7px"), ("height", "7px"),
+              ("border-radius", "999px"), ("background-color", accent),
+              ("display", "inline-block"), ("flex-shrink", "0")]:
+            r.setStyle(vDot, key, value)
+          let vTitle = r.createElement("span")
+          r.setAttribute(vTitle, "data-chat-video-title", "true")
+          for (key, value) in [("font-size", "11px"), ("font-weight", "600"),
+              ("color", textPrimary), ("letter-spacing", "-0.01em"),
+              ("white-space", "nowrap"), ("overflow", "hidden"),
+              ("text-overflow", "ellipsis"), ("min-width", "0")]:
+            r.setStyle(vTitle, key, value)
+          r.setTextContent(vTitle, "App Walkthrough")
+          r.appendChild(vHeadLeft, vDot)
+          r.appendChild(vHeadLeft, vTitle)
+          let vBadge = r.createElement("span")
+          r.setTextContent(vBadge, "TOUR")
+          for (key, value) in [("font-size", "9px"), ("font-weight", "600"),
+              ("letter-spacing", "0.5px"), ("color", "var(--isonim-accent-pill-ink, #0F766E)"),
+              ("background-color", "var(--isonim-accent-pill-bg, rgba(15,118,110,0.12))"),
+              ("padding", "2px 7px"), ("border-radius", "999px"),
+              ("white-space", "nowrap"), ("flex-shrink", "0")]:
+            r.setStyle(vBadge, key, value)
+          r.appendChild(vHead, vHeadLeft)
+          r.appendChild(vHead, vBadge)
+          let video = r.createElement("video")
+          r.setAttribute(video, "data-chat-video-player", "true")
+          r.setAttribute(video, "controls", "controls")
+          r.setAttribute(video, "playsinline", "playsinline")
+          r.setAttribute(video, "preload", "auto")
+          for (key, value) in [("display", "block"), ("width", "100%"),
+              ("max-height", "260px"), ("background-color", "#0D0E14")]:
+            r.setStyle(video, key, value)
+          r.appendChild(card, vHead)
+          r.appendChild(card, video)
+          if index + 1 < row.blocks.len:
+            r.insertBefore(row.body, card, row.blocks[index + 1])
+          else:
+            r.appendChild(row.body, card)
+          row.videoCards[index] = card
+          row.videoPlayers[index] = video
+          row.videoTitles[index] = vTitle
         if item.kind == "code" and row.expandButtons[index] == default(E):
           let expand = r.createElement("button")
           r.setAttribute(expand, "type", "button")
@@ -492,10 +842,73 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM) =
             r.setAttribute(reader.overlay, "data-chat-code-language", item.language)
           else: closeReader(true)
         row.kinds[index] = item.kind
-        r.updateStableText(row.blocks[index], if index < inlineBlocks.len: inlineBlocks[index].text else: "")
-        r.setStyle(row.blocks[index], "display", if index < inlineBlocks.len: "block" else: "none")
+        if item.kind == "video" and index < inlineBlocks.len:
+          r.setStyle(row.blocks[index], "display", "none")
+          if row.screenCards[index] != default(E):
+            r.setStyle(row.screenCards[index], "display", "none")
+          if row.videoCards[index] != default(E):
+            r.setStyle(row.videoCards[index], "display", "block")
+            r.setAttribute(row.videoCards[index], "data-chat-video-src", item.text)
+            let caption = if item.language.len > 0: item.language else: "App Walkthrough"
+            r.updateStableText(row.videoTitles[index], caption)
+            if row.videoSrcs[index] != item.text:
+              row.videoSrcs[index] = item.text
+              r.setAttribute(row.videoPlayers[index], "src", item.text)
+        elif item.kind == "screen" and index < inlineBlocks.len:
+          r.setStyle(row.blocks[index], "display", "none")
+          if row.videoCards[index] != default(E):
+            r.setStyle(row.videoCards[index], "display", "none")
+          if row.screenCards[index] != default(E):
+            let cardBtn = row.screenCards[index]
+            r.setStyle(cardBtn, "display", "flex")
+            r.setAttribute(cardBtn, "data-chat-screen-route", item.route)
+            r.setAttribute(cardBtn, "data-chat-screen-story", item.story)
+            r.setAttribute(cardBtn, "data-chat-screen-device", item.device)
+            let titleText = if item.text.len > 0: item.text else: item.route
+            let subText =
+              if item.route.len > 0: item.route
+              elif item.subtitle.len > 0: item.subtitle
+              else: item.story
+            let devLabel =
+              if item.device.startsWith("phone"): "PHONE"
+              elif item.device.len > 0: item.device.toUpperAscii()
+              else: "SCREEN"
+            r.setAttribute(cardBtn, "aria-label",
+              "Open " & titleText & (if item.route.len > 0: " (" & item.route & ")" else: ""))
+            r.updateStableText(row.screenTitles[index], titleText)
+            r.updateStableText(row.screenSubs[index], subText)
+            r.updateStableText(row.screenBadges[index], devLabel)
+            when defined(js):
+              let iconSvg =
+                if item.device.startsWith("phone"):
+                  "<svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"6\" y=\"2\" width=\"12\" height=\"20\" rx=\"2.5\"/><line x1=\"12\" y1=\"18\" x2=\"12.01\" y2=\"18\"/></svg>"
+                else:
+                  "<svg width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"2\" y=\"3\" width=\"20\" height=\"14\" rx=\"2\"/><line x1=\"8\" y1=\"21\" x2=\"16\" y2=\"21\"/><line x1=\"12\" y1=\"17\" x2=\"12\" y2=\"21\"/></svg>"
+              r.setInnerHtml(row.screenIcons[index], iconSvg)
+            else:
+              r.updateStableText(row.screenIcons[index],
+                if item.device.startsWith("phone"): "Mobile" else: "Screen")
+        else:
+          if row.videoCards[index] != default(E):
+            r.setStyle(row.videoCards[index], "display", "none")
+          if row.screenCards[index] != default(E):
+            r.setStyle(row.screenCards[index], "display", "none")
+          let displayText = if index < inlineBlocks.len: inlineBlocks[index].text else: ""
+          when defined(js):
+            if item.kind != "code" and ("**" in displayText or "`" in displayText):
+              let renderedHtml = renderInlineMarkdownHtml(displayText)
+              r.setInnerHtml(row.blocks[index], renderedHtml)
+            else:
+              r.updateStableText(row.blocks[index], displayText)
+          else:
+            r.updateStableText(row.blocks[index], displayText)
+          r.setStyle(row.blocks[index], "display", if index < inlineBlocks.len: "block" else: "none")
       for index in blocks.len ..< row.blocks.len:
         r.setStyle(row.blocks[index], "display", "none")
+        if row.videoCards[index] != default(E):
+          r.setStyle(row.videoCards[index], "display", "none")
+        if row.screenCards[index] != default(E):
+          r.setStyle(row.screenCards[index], "display", "none")
         if row.expandButtons[index] != default(E):
           r.removeChild(if row.expandInDetail[index]: row.detail else: row.body, row.expandButtons[index])
           row.expandButtons[index] = default(E)

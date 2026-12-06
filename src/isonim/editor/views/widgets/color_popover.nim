@@ -232,7 +232,7 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
     tdiv(ref = rootNode, `data-color-popover` = "true", role = "dialog",
          `aria-label` = "Edit color", display = "none", width = "280px",
          padding = "12px", gap = "10px", flex_direction = "column",
-         background_color = "#16171F", color = "#F1F5F9",
+         background_color = "var(--isonim-bg-toolbar, #FCFBF8)", color = "#F1F5F9",
          border = "1px solid #2D2D3A", border_radius = "8px", z_index = "1300"):
       span(font_size = "12px", font_weight = "600"):
         text "Color"
@@ -272,7 +272,7 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
           text "Cancel"
         tdiv(ref = applyNode, role = "button", tabindex = "0",
              `data-color-popover-apply` = "true", padding = "6px 12px",
-             background_color = "#7C7AED", border_radius = "4px", cursor = "pointer"):
+             background_color = "var(--isonim-accent, #0F766E)", border_radius = "4px", cursor = "pointer"):
           text "Apply"
   r.setStyle(planeNode, "aspect-ratio", "1 / 1")
   # Assigned below, once Apply's guards exist: Enter in a typed field commits
@@ -330,7 +330,7 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
         span(font_size = "10px"): text label
         input(ref = node, `data-color-channel` = label, `aria-label` = label,
           width = "100%", padding = "4px", background_color = "#0F0F18",
-          color = "#F1F5F9", border = "1px solid #2F3140", border_radius = "3px")
+          color = "var(--isonim-text-primary, #1D1C1A)", border = "1px solid #2F3140", border_radius = "3px")
     channelInputs[index] = node
     r.appendChild(channelHost, control)
     r.addEventListener(node, "change", proc() = updateChannel(index, node))

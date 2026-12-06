@@ -41,10 +41,10 @@ import isonim/editor/views/widgets/property_row
 #  widget compiles without a circular dependency on the shell.
 # --------------------------------------------------------------------------- #
 const
-  textMuted = "#6B6F80"
-  textDim   = "#4A4D5C"
-  textPrimary = "#ECEDF3"
-  border    = "#2A2C3A"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim   = "var(--isonim-text-dim, #8D887E)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  border    = "var(--isonim-border, #E5E0D7)"
 
 # --------------------------------------------------------------------------- #
 #  Property lookup helpers — small enough to inline per section so each
@@ -151,7 +151,7 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
          gap = "4px", padding = "2px 0"):
       tdiv(`data-position-alignment-cluster` = "horizontal",
             display = "flex",
-            background_color = "#1A1B22",
+            background_color = "var(--isonim-bg-input, #FFFFFF)",
             border_radius = "4px",
             padding = "1px"):
         for slug in ["left", "center", "right"]:
@@ -171,7 +171,7 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
                   else: "\xE2\x86\xA6")
       tdiv(`data-position-alignment-cluster` = "vertical",
             display = "flex",
-            background_color = "#1A1B22",
+            background_color = "var(--isonim-bg-input, #FFFFFF)",
             border_radius = "4px",
             padding = "1px"):
         for slug in ["top", "middle", "bottom"]:
@@ -191,7 +191,7 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
                   else: "\xE2\x86\xA7")
       tdiv(`data-position-alignment-cluster` = "distribute",
             display = "flex",
-            background_color = "#1A1B22",
+            background_color = "var(--isonim-bg-input, #FFFFFF)",
             border_radius = "4px",
             padding = "1px",
             margin_left = "auto"):
@@ -274,7 +274,7 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
          align_items = "center", gap = "4px",
          padding = "2px 0"):
       tdiv(display = "flex",
-            background_color = "#1A1B22",
+            background_color = "var(--isonim-bg-input, #FFFFFF)",
             border_radius = "4px",
             padding = "1px",
             margin_left = "auto"):

@@ -7,6 +7,9 @@
 when not defined(js):
   {.error: "isonim/editor/browser_vector_adapter is JS-only".}
 
+import std/jsffi
+import isonim/core/owner
+import isonim/core/nondet as nondet
 import isonim/editor/types
 import isonim/editor/views/view_lifecycle
 
@@ -23,17 +26,36 @@ func toolSlug*(tool: VectorTool): string =
   of vtText: "text"
   of vtPathEdit: "path-edit"
 
+proc vectorListenOn(node: JsObject; event: cstring;
+    handler: proc(ev: JsObject); capture: bool): nondet.ListenerDisposer =
+  ## The nondet listen seam for the listeners that end a canvas drag (Escape,
+  ## pointer cancellation, a lost pointer capture), so those events are
+  ## recorded like any other registration through `nondet.listen`. The
+  ## returned disposer removes the registration; the script calls it when the
+  ## drag ends and from the view's cleanup. It is registered with no owner:
+  ## the drag and the view cleanup own these listeners, and a reactive owner
+  ## disposed in between must not strip them mid-drag. The event name is a
+  ## cstring because a captured Nim string reaches the listener encoded.
+  var disposer: nondet.ListenerDisposer
+  runWithOwner(nil, proc() =
+    disposer = nondet.listen[JsObject](node, $event, handler, capture))
+  disposer
+
 proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     activeTool: string) =
   let name = symbolName.cstring
   let svg = initialSvg.cstring
   let tool = activeTool.cstring
+  let listenOn = vectorListenOn
   {.emit: ["""
 (() => {
   const host = """, host, """;
   const symbolName = """, name, """;
   const initialSvg = """, svg, """;
   const activeTool = """, tool, """;
+  // The nondet listen seam (vectorListenOn): (target, type, handler,
+  // capture) -> disposer. The drag-cancel listeners register through it.
+  const listenOn = """, listenOn, """;
   const fabricLib = globalThis.fabric;
   const paperLib = globalThis.paper;
   host.dataset.vectorAdapter = 'fabric';
@@ -48,10 +70,16 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     host.dataset.vectorAdapterStatus = 'missing-fabric';
     return;
   }
+  const symbolKey = `${symbolName}|${initialSvg && initialSvg.trim().includes('<svg') ? 'svg' : 'empty'}`;
   if (host.__isonimVectorEditor) {
     host.__isonimVectorEditor.setTool(activeTool);
+    if (host.__isonimVectorSymbolKey !== symbolKey) {
+      host.__isonimVectorSymbolKey = symbolKey;
+      host.__isonimVectorEditor.loadSymbol(symbolName, initialSvg);
+    }
     return;
   }
+  host.__isonimVectorSymbolKey = symbolKey;
   if (!globalThis.__isonimVectorDelegatesInstalled) {
     globalThis.__isonimVectorDelegatesInstalled = true;
     const runDelegatedAction = (event) => {
@@ -75,7 +103,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       if (action === 'zoom-in') editor.zoomBy(1.2);
       if (action === 'zoom-out') editor.zoomBy(0.8);
       if (action === 'pan-right') editor.panBy(48, 24);
-      if (action === 'set-fill') editor.setSelectedProperty('fill', '#EF4444');
+      if (action === 'set-fill') editor.setSelectedProperty('fill', editor.hasSymbolArtboard ? '#D97A2B' : '#EF4444');
       if (action === 'set-stroke') editor.setSelectedProperty('stroke', '#22C55E');
       if (action === 'transform-selection') editor.transformSelected();
       if (action === 'boolean-unite') editor.runPaperBoolean('unite');
@@ -115,12 +143,21 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   host.setAttribute('role', 'application');
   host.setAttribute('aria-label', 'Fabric vector editor canvas');
 
+  const hasInitialSvg = Boolean(initialSvg && initialSvg.trim().includes('<svg'));
+  const canvasW = hasInitialSvg ? 380 : 720;
+  const canvasH = hasInitialSvg ? 380 : 420;
+  // The host is exactly the canvas's size: a symbol's artboard and the demo
+  // canvas differ in size, and a host smaller than its canvas would clip
+  // part of the canvas out of reach (the canvas keeps its size; the canvas
+  // area, not the host, scrolls to show the rest).
+  const sizeHost = (w, h) => { host.style.width = `${w}px`; host.style.height = `${h}px`; };
+  sizeHost(canvasW, canvasH);
   const canvasEl = document.createElement('canvas');
-  canvasEl.width = 720;
-  canvasEl.height = 420;
+  canvasEl.width = canvasW;
+  canvasEl.height = canvasH;
   canvasEl.setAttribute('data-vector-canvas', 'fabric');
-  canvasEl.style.width = '720px';
-  canvasEl.style.height = '420px';
+  canvasEl.style.width = `${canvasW}px`;
+  canvasEl.style.height = `${canvasH}px`;
   canvasEl.style.display = 'block';
   host.appendChild(canvasEl);
   const overlay = document.createElement('div');
@@ -128,8 +165,8 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   overlay.style.position = 'absolute';
   overlay.style.left = '0';
   overlay.style.top = '0';
-  overlay.style.width = '720px';
-  overlay.style.height = '420px';
+  overlay.style.width = `${canvasW}px`;
+  overlay.style.height = `${canvasH}px`;
   overlay.style.pointerEvents = 'none';
   overlay.style.zIndex = '3';
   host.appendChild(overlay);
@@ -137,30 +174,43 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   const canvas = new fabricLib.Canvas(canvasEl, {
     selection: true,
     preserveObjectStacking: true,
-    backgroundColor: '#111827'
+    backgroundColor: hasInitialSvg ? '#15161F' : '#111827'
   });
   canvas.isDrawingMode = false;
 
-  const title = new fabricLib.Textbox(symbolName || 'Vector symbol', {
-    left: 36, top: 28, width: 220, fontSize: 18, fill: '#e5e7eb',
-    selectable: true, name: 'title'
-  });
-  const rect = new fabricLib.Rect({
-    left: 72, top: 96, width: 180, height: 112, rx: 10, ry: 10,
-    fill: 'rgba(59,130,246,0.22)', stroke: '#3B82F6', strokeWidth: 3,
-    selectable: true, name: 'card'
-  });
-  const path = new fabricLib.Path('M 100 160 L 148 205 L 232 108', {
-    fill: '', stroke: '#F59E0B', strokeWidth: 8, strokeLineCap: 'round',
-    strokeLineJoin: 'round', selectable: true, name: 'check-path'
-  });
-  const ellipse = new fabricLib.Circle({
-    left: 300, top: 124, radius: 44, fill: 'rgba(16,185,129,0.24)',
-    stroke: '#10B981', strokeWidth: 3, selectable: true, name: 'badge'
-  });
-  canvas.add(rect, path, ellipse, title);
-  canvas.setActiveObject(rect);
-  canvas.renderAll();
+  let artboardBounds = null;
+  // The demo canvas a symbol whose content is not a whole `<svg>` is drawn
+  // on: a title naming the symbol and a few sample shapes, beside the
+  // symbol's own path (the editable path) and its imported content. Drawn
+  // when such a symbol is mounted and again when one is loaded.
+  const addDemoScene = (name) => {
+    const title = new fabricLib.Textbox(name || 'Vector symbol', {
+      left: 36, top: 28, width: 220, fontSize: 18, fill: '#e5e7eb',
+      selectable: true, name: 'title'
+    });
+    const rect = new fabricLib.Rect({
+      left: 72, top: 96, width: 180, height: 112, rx: 10, ry: 10,
+      fill: 'rgba(59,130,246,0.22)', stroke: '#3B82F6', strokeWidth: 3,
+      selectable: true, name: 'card'
+    });
+    const path = new fabricLib.Path('M 100 160 L 148 205 L 232 108', {
+      fill: '', stroke: '#F59E0B', strokeWidth: 8, strokeLineCap: 'round',
+      strokeLineJoin: 'round', selectable: true, name: 'check-path'
+    });
+    const ellipse = new fabricLib.Circle({
+      left: 300, top: 124, radius: 44, fill: 'rgba(16,185,129,0.24)',
+      stroke: '#10B981', strokeWidth: 3, selectable: true, name: 'badge'
+    });
+    canvas.add(rect, path, ellipse, title);
+    canvas.setActiveObject(rect);
+    canvas.renderAll();
+  };
+  if (hasInitialSvg) {
+    artboardBounds = { x: 46, y: 46, size: 288 };
+    canvas.renderAll();
+  } else {
+    addDemoScene(symbolName);
+  }
 
   const state = {
     backend: 'fabric',
@@ -250,8 +300,10 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         return false;
       }
     },
+    // The demo canvas's editable path: the first path of the symbol now
+    // shown (the one mounted, or the one `loadSymbol` loaded last).
     initEditablePath() {
-      const initialPathData = this.extractEditablePathData(initialSvg) || this.fallbackPathData;
+      const initialPathData = this.extractEditablePathData(this.initialSvg) || this.fallbackPathData;
       if (this.setPaperPathData(initialPathData, 'path-load')) {
         this.renderEditablePath();
         this.syncPathOverlay();
@@ -327,21 +379,49 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       host.dataset.vectorPathRedoDepth = String(this.pathRedo.length);
       return this.restorePathSnapshot(snapshot, 'path-redo');
     },
+    // How the editable path's shape looks, kept when a node edit draws it
+    // again: the demo canvas's own path, or the opened symbol's path as its
+    // file draws it. The path data is in canvas coordinates, so a stroke
+    // drawn under a scaling transform keeps its drawn width.
+    editablePathStyle(previous) {
+      if (!previous) {
+        return {
+          fill: '', stroke: '#FBBF24', strokeWidth: 5, strokeLineCap: 'round',
+          strokeLineJoin: 'round', name: 'editable-path'
+        };
+      }
+      const style = {};
+      ['fill', 'stroke', 'strokeLineCap', 'strokeLineJoin', 'strokeMiterLimit',
+        'strokeDashArray', 'strokeUniform', 'fillRule', 'opacity', 'visible',
+        'name', 'cornerSize', 'cornerColor', 'borderColor',
+        'transparentCorners'].forEach((key) => {
+        if (previous[key] !== undefined) style[key] = previous[key];
+      });
+      const scale = previous.strokeUniform ? 1 : (() => {
+        const d = fabricLib.util.qrDecompose(previous.calcTransformMatrix());
+        return (Math.abs(d.scaleX) + Math.abs(d.scaleY)) / 2 || 1;
+      })();
+      style.strokeWidth = (previous.strokeWidth || 0) * scale;
+      return style;
+    },
     renderEditablePath() {
       if (!this.paperPath) return false;
-      if (this.editablePathObject) {
-        canvas.remove(this.editablePathObject);
+      const previous = this.editablePathObject;
+      const style = this.editablePathStyle(previous);
+      const stackIndex = previous ? canvas.getObjects().indexOf(previous) : -1;
+      if (previous) {
+        canvas.remove(previous);
       }
       this.editablePathObject = new fabricLib.Path(this.pathDataFromPaper(), {
-        fill: '',
-        stroke: '#FBBF24',
-        strokeWidth: 5,
-        strokeLineCap: 'round',
-        strokeLineJoin: 'round',
-        selectable: true,
-        name: 'editable-path'
+        ...style,
+        selectable: true
       });
       canvas.add(this.editablePathObject);
+      // In the place the shape had among the others: a node edit changes
+      // the path, not what it is drawn over or under.
+      if (stackIndex >= 0 && typeof canvas.moveObjectTo === 'function') {
+        canvas.moveObjectTo(this.editablePathObject, stackIndex);
+      }
       canvas.setActiveObject(this.editablePathObject);
       canvas.requestRenderAll();
       this.syncSelection();
@@ -406,6 +486,9 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
           // The anchor holding the pointer capture: moving the node redraws
           // the overlay, so the capture moves to the node's new anchor.
           let captor = anchor;
+          // Removal of the drag's seam registrations (cancellation and lost
+          // capture), run when the drag ends.
+          const seamDisposers = [];
           const move = (moveEvent) => {
             if (moveEvent.pointerId !== pointerId) return;
             const dx = (moveEvent.clientX - startX) / canvas.getZoom();
@@ -420,15 +503,14 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
             if (next && next !== captor) {
               captor = next;
               try { next.setPointerCapture(pointerId); } catch (_) {}
-              next.addEventListener('lostpointercapture', lost);
+              seamDisposers.push(listenOn(next, 'lostpointercapture', lost, false));
             }
           };
           const finish = () => {
             ended = true;
             document.removeEventListener('pointermove', move);
             document.removeEventListener('pointerup', up);
-            document.removeEventListener('pointercancel', cancelled, true);
-            document.removeEventListener('keydown', escape, true);
+            seamDisposers.splice(0).forEach((dispose) => dispose());
           };
           const up = (upEvent) => {
             if (upEvent.pointerId !== pointerId) return;
@@ -475,11 +557,11 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
           function lost(lostEvent) {
             if (lostEvent.pointerId === pointerId) cancel('lost-capture');
           }
-          anchor.addEventListener('lostpointercapture', lost);
+          seamDisposers.push(listenOn(anchor, 'lostpointercapture', lost, false));
           document.addEventListener('pointermove', move);
           document.addEventListener('pointerup', up);
-          document.addEventListener('pointercancel', cancelled, true);
-          document.addEventListener('keydown', escape, true);
+          seamDisposers.push(listenOn(document, 'pointercancel', cancelled, true));
+          seamDisposers.push(listenOn(document, 'keydown', escape, true));
           globalThis.__isonimViewCleanup(host, () => {
             finish();
             if (captor.isConnected && captor.hasPointerCapture(pointerId)) captor.releasePointerCapture(pointerId);
@@ -723,16 +805,20 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     // The editor's undo or redo of a vector edit: the canvas shows what was
     // accepted with the entry now on top of the vector history, recording no
     // source change (the undo or redo stages its own). An entry this canvas
-    // did not accept (one made before it was mounted) changes nothing.
+    // did not accept (one made before it was mounted, or before the symbol
+    // now shown was loaded) changes nothing on the canvas: the entry is
+    // adopted as the one on top, with the canvas as it is, so
+    // `shownHistoryId` always names the top of the history -- an edit made
+    // from there, and its undo, come back to this canvas.
     showHistory(historyId) {
-      if (this.shownHistoryId === undefined) {
+      if (historyId === this.shownHistoryId) return false;
+      const snapshot = this.historySnapshots.get(historyId);
+      if (!snapshot) {
         this.shownHistoryId = historyId;
         if (this.acceptedSnapshot) this.historySnapshots.set(historyId, this.acceptedSnapshot);
         return false;
       }
-      if (historyId === this.shownHistoryId) return false;
-      const snapshot = this.historySnapshots.get(historyId);
-      if (!snapshot || !this.applySnapshot(snapshot)) return false;
+      if (!this.applySnapshot(snapshot)) return false;
       this.acceptedSnapshot = snapshot;
       this.shownHistoryId = historyId;
       host.dataset.vectorHistoryShown = String(historyId);
@@ -953,6 +1039,94 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       this.recordSourceChange('ungroup');
       return true;
     },
+    // Drop the editable path and its history: a symbol is being loaded, and
+    // its own path is bound once its shapes are on the canvas.
+    clearEditablePath() {
+      if (this.paperPath) this.paperPath.remove();
+      this.paperPath = null;
+      this.editablePathObject = null;
+      this.selectedSegmentIndices = new Set([0]);
+      this.pathHistory = [];
+      this.pathRedo = [];
+      host.dataset.vectorPathUndoDepth = '0';
+      host.dataset.vectorPathRedoDepth = '0';
+      overlay.innerHTML = '';
+    },
+    // On a symbol's artboard the editable path is the symbol's own first
+    // path, as the import drew it: its nodes are taken in canvas
+    // coordinates (through the shape's whole transform -- the artboard's
+    // scale and offset and any transform the file gives it), so the
+    // overlay's anchors sit on the drawn path, a node drag moves the
+    // pointer's distance, and a node edit redraws that shape in place.
+    bindArtboardPath(imported) {
+      this.clearEditablePath();
+      const target = imported.find((obj) => obj instanceof fabricLib.Path && Array.isArray(obj.path));
+      if (!target) {
+        host.dataset.vectorPathAnchorCount = '0';
+        host.dataset.vectorPathOverlayVisible = 'false';
+        return false;
+      }
+      const util = fabricLib.util;
+      const data = util.joinPath(util.transformPath(target.path, target.calcTransformMatrix(), target.pathOffset));
+      if (!this.setPaperPathData(data, 'path-load')) return false;
+      this.editablePathObject = target;
+      this.syncPathOverlay();
+      return true;
+    },
+    hasSymbolArtboard: hasInitialSvg,
+    loadSymbol(nextName, nextSvg) {
+      const isSvg = Boolean(nextSvg && nextSvg.trim().includes('<svg'));
+      this.initialSvg = nextSvg || '';
+      this.hasSymbolArtboard = isSvg;
+      host.dataset.vectorSymbolName = nextName || 'Vector symbol';
+      canvas.clear();
+      overlay.innerHTML = '';
+      // The canvases accepted with the vector history's entries are the
+      // previous symbol's: an undo or redo back to one of them reverts that
+      // symbol's file, and must not put its shapes on this canvas. They are
+      // dropped; `shownHistoryId` (the entry on top now) is kept, so the
+      // canvas accepted below -- this symbol as loaded -- is the one for
+      // that entry, and an undo of this symbol's first edit comes back to it.
+      this.historySnapshots = new Map();
+      if (isSvg) {
+        const size = 380;
+        canvas.setDimensions({ width: size, height: size });
+        canvasEl.style.width = `${size}px`;
+        canvasEl.style.height = `${size}px`;
+        overlay.style.width = `${size}px`;
+        overlay.style.height = `${size}px`;
+        overlay.style.display = 'block';
+        sizeHost(size, size);
+        canvas.backgroundColor = '#15161F';
+        artboardBounds = { x: 46, y: 46, size: 288 };
+        this.clearEditablePath();
+        // As the mount does: the cleared artboard is accepted at once, so
+        // nothing of the previous symbol stays accepted while the import
+        // runs, and again once the symbol's shapes are on it.
+        this.acceptCurrent();
+        this.importSvg(nextSvg, { silent: true, accept: true, centerArtboard: true });
+      } else {
+        canvas.setDimensions({ width: 720, height: 420 });
+        canvasEl.style.width = '720px';
+        canvasEl.style.height = '420px';
+        overlay.style.width = '720px';
+        overlay.style.height = '420px';
+        overlay.style.display = 'block';
+        sizeHost(720, 420);
+        canvas.backgroundColor = '#111827';
+        artboardBounds = null;
+        // As the mount draws such a symbol: the previous symbol's editable
+        // path and its history go, the demo canvas is drawn again, the new
+        // symbol's path becomes the editable path, and the canvas -- once
+        // the symbol's content is imported -- is the accepted one.
+        this.clearEditablePath();
+        addDemoScene(nextName);
+        this.initEditablePath();
+        this.acceptCurrent();
+        this.importSvg(nextSvg, { silent: true, accept: true });
+        this.syncSelection();
+      }
+    },
     importSvg(svgText, options = {}) {
       const wrapped = svgText && svgText.includes('<svg')
         ? svgText
@@ -961,19 +1135,60 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         host.dataset.vectorImportBacked = 'false';
         return false;
       }
-      fabricLib.loadSVGFromString(wrapped).then(({ objects }) => {
+      fabricLib.loadSVGFromString(wrapped).then(({ objects, options: svgOpts }) => {
         if (host.__isonimViewDisposed) return;
         const imported = (objects || []).filter(Boolean);
-        imported.forEach((obj, index) => {
-          obj.set({
-            left: (obj.left || 0) + 72 + index * 12,
-            top: (obj.top || 0) + 238,
-            selectable: true,
-            name: obj.name || obj.id || `imported-${obj.type || 'object'}-${index + 1}`
+        if (options.centerArtboard && artboardBounds && imported.length > 0) {
+          let vbX = 0, vbY = 0, vbW = 64, vbH = 64;
+          const vbMatch = wrapped.match(/viewBox=["']\s*([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s*["']/i);
+          if (vbMatch) {
+            vbX = parseFloat(vbMatch[1]) || 0;
+            vbY = parseFloat(vbMatch[2]) || 0;
+            vbW = parseFloat(vbMatch[3]) || 64;
+            vbH = parseFloat(vbMatch[4]) || 64;
+          } else if (svgOpts && svgOpts.width && svgOpts.height) {
+            vbW = Number(svgOpts.width) || 64;
+            vbH = Number(svgOpts.height) || 64;
+          }
+          const scale = artboardBounds.size / Math.max(vbW, vbH, 1);
+          const offX = artboardBounds.x + (artboardBounds.size - vbW * scale) / 2;
+          const offY = artboardBounds.y + (artboardBounds.size - vbH * scale) / 2;
+          let primaryTarget = null;
+          imported.forEach((obj, index) => {
+            const origLeft = typeof obj.left === 'number' ? obj.left : 0;
+            const origTop = typeof obj.top === 'number' ? obj.top : 0;
+            obj.set({
+              left: offX + (origLeft - vbX) * scale,
+              top: offY + (origTop - vbY) * scale,
+              scaleX: (obj.scaleX || 1) * scale,
+              scaleY: (obj.scaleY || 1) * scale,
+              selectable: true,
+              cornerSize: 6,
+              cornerColor: '#7C7AED',
+              borderColor: '#7C7AED',
+              transparentCorners: false,
+              name: obj.name || obj.id || `symbol-layer-${index + 1}`
+            });
+            obj.setCoords();
+            canvas.add(obj);
+            if (!primaryTarget && index > 0 && obj.fill && obj.fill !== 'none' && obj.fill !== 'transparent') {
+              primaryTarget = obj;
+            }
           });
-          canvas.add(obj);
-        });
-        if (imported.length > 0) canvas.setActiveObject(imported[0]);
+          canvas.setActiveObject(primaryTarget || imported[0]);
+          this.bindArtboardPath(imported);
+        } else {
+          imported.forEach((obj, index) => {
+            obj.set({
+              left: (obj.left || 0) + 72 + index * 12,
+              top: (obj.top || 0) + 238,
+              selectable: true,
+              name: obj.name || obj.id || `imported-${obj.type || 'object'}-${index + 1}`
+            });
+            canvas.add(obj);
+          });
+          if (imported.length > 0) canvas.setActiveObject(imported[0]);
+        }
         canvas.renderAll();
         host.dataset.vectorImportBacked = 'fabric';
         host.dataset.vectorImportedCount = String(imported.length);
@@ -1111,8 +1326,27 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       this.recordSourceChange('transform');
       return true;
     },
+    rawSvg() {
+      if (artboardBounds) {
+        const prevBg = canvas.backgroundColor;
+        canvas.backgroundColor = '';
+        const exported = canvas.toSVG({
+          viewBox: {
+            x: artboardBounds.x,
+            y: artboardBounds.y,
+            width: artboardBounds.size,
+            height: artboardBounds.size
+          },
+          width: 64,
+          height: 64
+        });
+        canvas.backgroundColor = prevBg;
+        return exported;
+      }
+      return canvas.toSVG();
+    },
     exportSvg() {
-      const exported = canvas.toSVG();
+      const exported = this.rawSvg();
       const optimized = this.svgoOptimize
         ? this.svgoOptimize(exported, { plugins: ['preset-default'] }).data
         : exported;
@@ -1122,7 +1356,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       return optimized;
     },
     sourceSvg() {
-      const exported = canvas.toSVG();
+      const exported = this.rawSvg();
       host.dataset.vectorSvgLength = String(exported.length);
       host.dataset.vectorExportHasSvg = exported.includes('<svg') ? 'true' : 'false';
       return exported;
@@ -1172,11 +1406,13 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     if (event.key === 'Escape') cancelCanvasGesture(event);
   };
   const cancelOnPointerCancel = (event) => { cancelCanvasGesture(null); };
-  document.addEventListener('keydown', cancelOnEscape, true);
-  document.addEventListener('pointercancel', cancelOnPointerCancel, true);
+  // Registered through the nondet listen seam, like the path-node drag's.
+  const disposeCancelOnEscape = listenOn(document, 'keydown', cancelOnEscape, true);
+  const disposeCancelOnPointerCancel =
+    listenOn(document, 'pointercancel', cancelOnPointerCancel, true);
   globalThis.__isonimViewCleanup(host, () => {
-    document.removeEventListener('keydown', cancelOnEscape, true);
-    document.removeEventListener('pointercancel', cancelOnPointerCancel, true);
+    disposeCancelOnEscape();
+    disposeCancelOnPointerCancel();
   });
   host.addEventListener('keydown', (event) => {
     if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -1203,11 +1439,15 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       event.preventDefault();
     }
   });
-  state.initEditablePath();
+  // The demo canvas's editable path now; a symbol's own path once its
+  // shapes are imported onto the artboard (bindArtboardPath).
+  if (!hasInitialSvg) {
+    state.initEditablePath();
+  }
   // The loaded symbol is the first accepted canvas (taken again once the
   // asynchronous import has added its objects).
   state.acceptCurrent();
-  state.importSvg(initialSvg, { silent: true, accept: true });
+  state.importSvg(initialSvg, { silent: true, accept: true, centerArtboard: hasInitialSvg });
   state.setTool(activeTool);
   state.syncSelection();
   import('./svgo.browser.js').then((svgo) => {
