@@ -444,6 +444,12 @@
     "reason": "Editor inspector variable-picker DOM backend: anchor geometry and keyboard navigation. Existing native scroll/client/offset geometry; not represented by the Rect seam and not claimed replayable."
   },
   {
+    "path": "isonim/src/isonim/web/frame_applier.js",
+    "api": "addEventListener",
+    "count": 1,
+    "reason": "Command-frame applier: the listeners a frame-rendered core asks for, registered at the applier's one listen choke point. Not the recording path: the core records what the applier's dispatch delivers, so the applier stays free of the nondet module and runs beside a core that has none."
+  },
+  {
     "path": "isonim/src/isonim/web/hmr_css_watch.nim",
     "api": "Date.now",
     "count": 1,
@@ -500,7 +506,7 @@
   {
     "path": "nim-everywhere/src/nim_everywhere/time.nim",
     "api": "setTimeout",
-    "count": 1,
-    "reason": "Trusted platform implementation behind the installed backend hook; raw delegation avoids recursion."
+    "count": 2,
+    "reason": "Trusted platform implementation behind the installed backend hook; raw delegation avoids recursion. The two are the JS sleep and the JS one-shot timer of scheduleAtRaw, the raw entry point the timer seam delegates to."
   }
 ]

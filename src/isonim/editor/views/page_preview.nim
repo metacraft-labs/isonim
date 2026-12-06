@@ -624,8 +624,12 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
             continue
           let sName = cstring(sym.name)
           let sSvg = cstring(sym.svgContent)
+          # The frame's `load` listener registers through the nondet listen
+          # seam (`previewListenOn`); a later effect run disposes the one it
+          # replaces.
+          let listenOn = previewListenOn
           {.emit: ["""
-            (function (frame, name, svg) {
+            (function (frame, name, svg, listenOn) {
               function apply() {
                 try {
                   var doc = frame && frame.contentDocument;
@@ -639,13 +643,10 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
               apply();
               if (frame && !frame.__isonimVecSync) frame.__isonimVecSync = {};
               if (frame) {
-                if (frame.__isonimVecSync[name]) {
-                  frame.removeEventListener('load', frame.__isonimVecSync[name]);
-                }
-                frame.__isonimVecSync[name] = apply;
-                frame.addEventListener('load', apply);
+                if (frame.__isonimVecSync[name]) frame.__isonimVecSync[name]();
+                frame.__isonimVecSync[name] = listenOn(frame, 'load', apply);
               }
-            })(""", frameEl, ", ", sName, ", ", sSvg, ");"].}
+            })(""", frameEl, ", ", sName, ", ", sSvg, ", ", listenOn, ");"].}
 
   # M-EVP-13: overlay positioning effect — hover label, selection
   # outline, breadcrumb, edit-mode handles. Shared with component_detail

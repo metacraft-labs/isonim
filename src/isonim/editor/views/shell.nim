@@ -4,6 +4,9 @@
 ## Only uses manual setStyle for reactive effects (createRenderEffect).
 
 import isonim/core/nondet as nondet
+from nim_everywhere/platform import HttpRequest, HttpResponse, HttpMethod, hmPost
+when defined(js):
+  from std/jsffi import JsObject
 import isonim/editor/views/view_lifecycle
 import std/[json, math, options, sets, strutils, tables]
 
@@ -2088,12 +2091,18 @@ proc bindSidebarSectionGroups[R, E](r: R; host: E; vm: EditorVM;
                           r.addEventListener(storyEditBtn, "click", openVec)
                           r.addEventListener(storyEditBtn, "keydown", openVec)
                           when isDomViewHost(E):
-                            {.emit: [storyEditBtn, """.addEventListener('click', function (e) {
-                              e.stopPropagation();
-                            });"""].}
-                            {.emit: [storyEditBtn, """.addEventListener('keydown', function (e) {
-                              if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
-                            });"""].}
+                            # The edit action's own activation does not
+                            # also select the row. Registered through the
+                            # nondet listen seam (`previewListenOn`).
+                            let listenOn = previewListenOn
+                            {.emit: ["""(function (button, listenOn) {
+                              listenOn(button, 'click', function (e) {
+                                e.stopPropagation();
+                              });
+                              listenOn(button, 'keydown', function (e) {
+                                if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+                              });
+                            })(""", storyEditBtn, ", ", listenOn, ");"].}
                       itemIdx += 1
                 else:
                   tdiv(ref = groupBody, display = "none")
@@ -5614,21 +5623,25 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
           if u.len > 0: publishUrl.val = u
           publishBusy.val = false
           publishPosRev.val = publishPosRev.val + 1
-        let fallbackDomain = defaultDomain.cstring
-        {.emit: ["""
-          fetch('/api/editor/publish', { method: 'POST' })
-            .then(function (r) { return r.ok ? r.json() : null; })
-            .then(function (data) {
-              if (data && data.ok) {
-                """, onDone, """(data.domain || """, fallbackDomain, """, data.url || '/live/');
-              } else {
-                """, onDone, """(""", fallbackDomain, """, '/live/');
-              }
-            })
-            .catch(function () {
-              """, onDone, """(""", fallbackDomain, """, '/live/');
-            });
-        """].}
+        # The editor host's publish endpoint, through the nondet fetch seam.
+        # A failed request or a reply that is not `ok` falls back to the
+        # default domain and the live site's path.
+        let fallbackDomain = defaultDomain
+        nondet.fetch(HttpRequest(httpMethod: hmPost,
+            url: "/api/editor/publish")).onComplete(
+          proc(response: HttpResponse) =
+            var domain = fallbackDomain
+            var url = "/live/"
+            if response.status >= 200 and response.status < 300:
+              try:
+                let data = parseJson(response.body)
+                if data.kind == JObject and data{"ok"}.getBool(false):
+                  if data{"domain"}.getStr().len > 0: domain = data{"domain"}.getStr()
+                  if data{"url"}.getStr().len > 0: url = data{"url"}.getStr()
+              except CatchableError: discard
+            onDone(domain.cstring, url.cstring),
+          proc(message: string) =
+            onDone(fallbackDomain.cstring, "/live/".cstring))
       else:
         publishBusy.val = false
 
@@ -5639,8 +5652,11 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
     when isDomViewHost(E):
       let pBtn = publishBtn
       let pPop = publishPopover
+      # The outside-click and Escape listeners register through the nondet
+      # listen seam (`previewListenOn`); the cleanup calls their disposers.
+      let listenOn = previewListenOn
       {.emit: ["""
-        (function (bar, trigger, popover) {
+        (function (bar, trigger, popover, listenOn) {
           if (!trigger || !popover) return;
           function close() {
             trigger.dispatchEvent(new Event('isonim-close-publish'));
@@ -5657,13 +5673,12 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
               trigger.focus();
             }
           }
-          document.addEventListener('mousedown', onOutside);
-          document.addEventListener('keydown', onKey);
+          var disposers = [listenOn(document, 'mousedown', onOutside),
+                           listenOn(document, 'keydown', onKey)];
           bar.__isonimPublishCleanup = function () {
-            document.removeEventListener('mousedown', onOutside);
-            document.removeEventListener('keydown', onKey);
+            disposers.forEach(function (dispose) { dispose(); });
           };
-        })(""", toolbar, ", ", pBtn, ", ", pPop, ");"].}
+        })(""", toolbar, ", ", pBtn, ", ", pPop, ", ", listenOn, ");"].}
       onCleanup proc() =
         {.emit: ["if (", toolbar, ".__isonimPublishCleanup) ", toolbar, ".__isonimPublishCleanup();"].}
 
@@ -5682,15 +5697,12 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
       r.setAttribute(pBtnRef, "aria-expanded", if open: "true" else: "false")
       when isDomViewHost(E):
         if open:
-          var popLeft = 0.0
-          var popTop = 48.0
-          {.emit: ["""
-            if (""", pBtnRef, """.getBoundingClientRect) {
-              var b = """, pBtnRef, """.getBoundingClientRect();
-              """, popLeft, """ = Math.max(12, Math.min(b.right - 268, window.innerWidth - 280));
-              """, popTop, """ = b.bottom + 6;
-            }
-          """].}
+          # The button's box through the nondet measure seam.
+          let b = previewBoxOf(cast[JsObject](pBtnRef))
+          var innerWidth = 0.0
+          {.emit: [innerWidth, " = window.innerWidth;"].}
+          let popLeft = max(12.0, min(b.x + b.width - 268.0, innerWidth - 280.0))
+          let popTop = b.y + b.height + 6.0
           r.setStyle(pPopRef, "left", $popLeft & "px")
           r.setStyle(pPopRef, "top", $popTop & "px")
       r.setStyle(pPopRef, "display", if open: "flex" else: "none")
@@ -5789,8 +5801,11 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
     when isDomViewHost(E):
       let sBtn = settingsBtn
       let sPop = settingsPopover
+      # The outside-click and Escape listeners register through the nondet
+      # listen seam (`previewListenOn`); the cleanup calls their disposers.
+      let listenOn = previewListenOn
       {.emit: ["""
-        (function (bar, trigger, popover) {
+        (function (bar, trigger, popover, listenOn) {
           if (!trigger || !popover) return;
           function close() {
             trigger.dispatchEvent(new Event('isonim-close-settings'));
@@ -5805,13 +5820,12 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
               trigger.focus();
             }
           }
-          document.addEventListener('mousedown', onOutside);
-          document.addEventListener('keydown', onKey);
+          var disposers = [listenOn(document, 'mousedown', onOutside),
+                           listenOn(document, 'keydown', onKey)];
           bar.__isonimSettingsCleanup = function () {
-            document.removeEventListener('mousedown', onOutside);
-            document.removeEventListener('keydown', onKey);
+            disposers.forEach(function (dispose) { dispose(); });
           };
-        })(""", toolbar, ", ", sBtn, ", ", sPop, ");"].}
+        })(""", toolbar, ", ", sBtn, ", ", sPop, ", ", listenOn, ");"].}
       onCleanup proc() =
         {.emit: ["if (", toolbar, ".__isonimSettingsCleanup) ", toolbar, ".__isonimSettingsCleanup();"].}
 
@@ -5833,15 +5847,12 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
       r.setStyle(sDarkRef, "color", if not isLight: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
       when isDomViewHost(E):
         if open:
-          var popLeft = 0.0
-          var popTop = 48.0
-          {.emit: ["""
-            if (""", sBtnRef, """.getBoundingClientRect) {
-              var b = """, sBtnRef, """.getBoundingClientRect();
-              """, popLeft, """ = Math.max(12, Math.min(b.right - 256, window.innerWidth - 268));
-              """, popTop, """ = b.bottom + 6;
-            }
-          """].}
+          # The button's box through the nondet measure seam.
+          let b = previewBoxOf(cast[JsObject](sBtnRef))
+          var innerWidth = 0.0
+          {.emit: [innerWidth, " = window.innerWidth;"].}
+          let popLeft = max(12.0, min(b.x + b.width - 256.0, innerWidth - 268.0))
+          let popTop = b.y + b.height + 6.0
           r.setStyle(sPopRef, "left", $popLeft & "px")
           r.setStyle(sPopRef, "top", $popTop & "px")
       r.setStyle(sPopRef, "display", if open: "flex" else: "none")
@@ -7132,10 +7143,14 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
 
     let handleScreenNav = proc(route, storyId, device: cstring) =
       discard vm.openScreenLink($route, $storyId, $device)
+    # Registered through the nondet listen seam (`previewListenOn`); the
+    # cleanup calls its disposer.
+    let screenNavListenOn = previewListenOn
     {.emit: ["""
       (function () {
         const node = """, escKeyNode, """;
         const navigate = """, handleScreenNav, """;
+        const listenOn = """, screenNavListenOn, """;
         if (!node || node.__isonimScreenNavBound) return;
         node.__isonimScreenNavBound = true;
         function onMessage(event) {
@@ -7144,8 +7159,8 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
           if (event.origin && event.origin !== 'null' && event.origin !== window.location.origin) return;
           navigate(String(data.route || ''), String(data.story || ''), String(data.device || ''));
         }
-        window.addEventListener('message', onMessage);
-        node.__isonimScreenNavCleanup = () => window.removeEventListener('message', onMessage);
+        const dispose = listenOn(window, 'message', onMessage);
+        node.__isonimScreenNavCleanup = dispose;
       })();
     """].}
 

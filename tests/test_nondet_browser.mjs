@@ -29,6 +29,7 @@ try {
   assert.deepEqual(errors, []);
   assert(!messages.some(m => /FAILED|Check failed/.test(m)), messages.join('\n'));
   assert(messages.includes('async-browser-seams: PASS'));
+  assert(messages.includes('targeted-browser-media: PASS'));
   assert(messages.includes('eight-field-browser-rectangle: PASS'));
   assert(messages.includes('four-field-browser-rectangle: PASS'));
   assert(messages.includes('ordinary-browser-frame-facade: PASS'));

@@ -9,6 +9,7 @@ when not defined(js):
 import std/[dom, strutils]
 
 import isonim/core/[batch, computation, owner, signals]
+import isonim/core/nondet as nondet
 import isonim/editor/control_browser
 import isonim/editor/dom_renderer
 import isonim/editor/streaming_preview
@@ -1507,18 +1508,16 @@ proc mountEditor*(vm: EditorVM; root: Element = document.body;
         vm.activeChat().inputText.val = handoffPrompt
         vm.chat.inputText.val = handoffPrompt
         discard vm.sendAgentPrompt()
+      # Each attempt runs a moment later, on a timer of the nondet timer seam.
       createRenderEffect proc() =
         discard vm.sourceAdapterReady.val
-        let fire = trySubmitHandoff
-        {.emit: ["setTimeout(", fire, ", 80);"].}
+        discard nondet.scheduleAt(80, trySubmitHandoff)
       if bridgeReady:
-        let fire = trySubmitHandoff
-        {.emit: ["setTimeout(", fire, ", 80);"].}
+        discard nondet.scheduleAt(80, trySubmitHandoff)
       else:
         controlBridge.onRegistered = proc() =
           bridgeReady = true
-          let fire = trySubmitHandoff
-          {.emit: ["setTimeout(", fire, ", 80);"].}
+          discard nondet.scheduleAt(80, trySubmitHandoff)
     # REV-M2: expose a tiny window-level handle so Playwright e2e
     # tests can drive story selection without having to scrape the
     # sidebar DOM (which omits stories that aren't part of the demo

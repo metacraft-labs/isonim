@@ -55,6 +55,10 @@ when not defined(js):
   {.error: "isonim/web/worker requires the JS backend".}
 
 import std/jsffi
+when not defined(isonimWebWorker):
+  # The supervised bridge's overrun check is a timer of the nondet timer
+  # seam. Only the main thread supervises, so a worker chunk does not link it.
+  import ../core/nondet as nondet
 
 # ---------------------------------------------------------------------------
 # The wire format
@@ -242,8 +246,6 @@ proc postToWorker(w, msg: JsObject) {.importjs: "#.postMessage(#)".}
 proc terminateWorker(w: JsObject) {.importjs: "#.terminate()".}
 proc setTimeout0(cb: proc()) {.importjs: "setTimeout(#, 0)".}
 
-proc setTimeoutMs(cb: proc(); ms: int) {.importjs: "setTimeout(#, #)".}
-
 proc deliver[Req, Resp](b: WorkerBridge[Req, Resp]; msg: JsObject) =
   let rev = msg["rev"].to(int)
   var seenMsg: bool
@@ -279,7 +281,9 @@ proc newSupervisedBridge*[Req, Resp](scriptUrl: string;
   ## A worker bridge with a pre-started spare (module doc, CANCELLING CPU
   ## WORK): a newer revision that the busy worker has not taken within
   ## `overrunMs` replaces the worker. Pair it with `serveWorkerSteps`, whose
-  ## acknowledgements the supervision watches.
+  ## acknowledgements the supervision watches. Main thread only.
+  when defined(isonimWebWorker):
+    {.error: "newSupervisedBridge supervises from the main thread, not a worker chunk".}
   let b = WorkerBridge[Req, Resp](worker: newWorker(cstring(scriptUrl)), scriptUrl: scriptUrl,
                                   spare: newWorker(cstring(scriptUrl)), overrunMs: overrunMs)
   b.wire()
@@ -341,7 +345,10 @@ proc post*[Req, Resp](b: WorkerBridge[Req, Resp]; req: Req): int =
         b.overrunArmed = false
         if b.seen < first and b.answered < b.latest:
           b.replaceBusy()
-      setTimeoutMs(check, b.overrunMs)
+      when defined(isonimWebWorker):
+        discard check  # unreachable: a worker chunk has no supervised bridge
+      else:
+        discard nondet.scheduleAt(float64(b.overrunMs), check)
   else:
     let rev = result
     setTimeout0 proc() =

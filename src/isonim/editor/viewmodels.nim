@@ -5,6 +5,7 @@
 ## Created via withViewModel inside createRoot.
 
 import isonim/core/nondet as nondet
+from nim_everywhere/platform import HttpRequest, HttpResponse, HttpHeader, HttpMethod, hmPost
 import std/[algorithm, hashes, json, math, options, sequtils, strutils, tables]
 from std/unicode import runeLen, runeSubStr
 import isonim/core/[signals, computation, batch]
@@ -16854,17 +16855,14 @@ proc commitBrowserVectorSvg*(editor: EditorVM;
         syms[selected].svgContent = normalized
         editor.vectorEditor.symbols.val = syms
         when defined(js):
-          let symNameJs = cstring(syms[selected].name)
-          let symSvgJs = cstring(normalized)
-          {.emit: ["""
-            try {
-              fetch('/api/editor/vector-symbol', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ name: """, symNameJs, """, svgContent: """, symSvgJs, """ })
-              }).catch(function () {});
-            } catch (_) {}
-          """].}
+          # Tell the editor host's live vector sync, through the nondet fetch
+          # seam; a failed request changes nothing here.
+          nondet.fetch(HttpRequest(httpMethod: hmPost,
+              url: "/api/editor/vector-symbol",
+              headers: @[HttpHeader(name: "Content-Type", value: "application/json")],
+              body: $(%*{"name": syms[selected].name, "svgContent": normalized}))).onComplete(
+            proc(response: HttpResponse) = discard,
+            proc(message: string) = discard)
       var doc = editor.vectorEditor.document.val
       if doc.symbols.len > 0:
         doc.symbols[0].svgContent = normalized

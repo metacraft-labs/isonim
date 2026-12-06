@@ -182,7 +182,7 @@ when not defined(js):
     var fs = listeners[type] || [];
     listeners[type] = [];
     for (var i = 0; i < fs.length; i++) {
-      try { fs[i](); }
+      try { fs[i]({type: type}); }
       catch (e) { globalThis.__isonimPageErrors.push(String(e && e.message || e)); }
     }
   };
@@ -203,8 +203,17 @@ when not defined(js):
     },
     addEventListener: function(type, fn) {
       (listeners[type] || (listeners[type] = [])).push(fn);
+    },
+    removeEventListener: function(type, fn) {
+      var fs = listeners[type] || [];
+      var at = fs.indexOf(fn);
+      if (at >= 0) fs.splice(at, 1);
     }
   };
+  // A page's listeners register through the nondet listen seam, which names
+  // the window and the document as targets; in a browser the window is the
+  // global object.
+  if (typeof globalThis.window === 'undefined') globalThis.window = globalThis;
 })();
 """.}
 

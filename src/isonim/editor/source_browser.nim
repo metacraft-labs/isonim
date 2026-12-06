@@ -3,45 +3,65 @@
 ## replace preview data; build-start acknowledgement is never completion.
 when not defined(js): {.error: "Source browser bridge requires JS".}
 import std/[json, options, strutils]
+from std/jsffi import JsObject, to
 import isonim/core/[signals, computation, owner, batch]
+import isonim/core/nondet as nondet
 import isonim/editor/[viewmodels, workspace, source_catalog, control]
 
-proc previewAnswers(elementId: string; conditions: JsonNode): JsonNode =
-  ## The preview's own answers for a declaration's conditions (the worker's
-  ## `conditions`: `@media` / `@supports` preludes as the stylesheet writes
-  ## them), from the preview frame that shows ``elementId``: `matchMedia` and
-  ## `CSS.supports` there, as the preview runtime decides which rule applies.
-  ## A condition the frame cannot answer (or no frame) is left out, and the
-  ## worker then refuses an edit it decides, with the reason.
-  result = newJObject()
-  if conditions == nil or conditions.kind != JArray or conditions.len == 0: return
-  let id = elementId.cstring
-  let list = ($conditions).cstring
-  var raw: cstring = "{}"
-  {.emit: [raw, """ = (function (id, list) {
-    var conds = JSON.parse(list), win = null;
+proc previewFrameWindow(id: cstring): JsObject {.importjs: """(function (id) {
     var frames = document.querySelectorAll('iframe');
-    for (var i = 0; i < frames.length && !win; i++) {
+    for (var i = 0; i < frames.length; i++) {
       try {
         var doc = frames[i].contentDocument;
         if (!frames[i].getClientRects().length || !doc) continue;
         if (doc.querySelector('[data-isonim-element-id="' + CSS.escape(id) + '"]') ||
-            doc.getElementById(id)) win = frames[i].contentWindow;
+            doc.getElementById(id)) return frames[i].contentWindow;
       } catch (e) {}
     }
-    var out = {};
-    if (!win) return JSON.stringify(out);
-    for (var c = 0; c < conds.length; c++) {
-      var m = /^\s*@(media|supports)\b([\s\S]*)$/i.exec(conds[c]);
-      if (!m) continue;
-      try {
-        out[conds[c]] = m[1].toLowerCase() === 'media' ?
-          win.matchMedia(m[2].trim()).matches : win.CSS.supports(m[2].trim());
-      } catch (e) {}
-    }
-    return JSON.stringify(out);
-  })(""", id, ", ", list, ");"].}
-  result = parseJson($raw)
+    return null;
+  })(#)""".}
+  ## The window of the visible preview frame that shows element ``id``, or nil.
+
+proc frameSupports(win: JsObject; prelude: cstring): JsObject {.importjs:
+  "(function (w, t) { try { return w.CSS.supports(t); } catch (e) { return null; } })(#, #)".}
+  ## `CSS.supports` in ``win``: true, false, or null when it cannot answer.
+
+proc conditionPrelude(condition: string): tuple[kind, prelude: string] =
+  ## The at-rule (`media` / `supports`, lower case) and prelude of a
+  ## condition as the stylesheet writes it (`@media (min-width: 40rem)`);
+  ## an empty kind for anything else.
+  let text = condition.strip(trailing = false)
+  if not text.startsWith('@'): return
+  var i = 1
+  while i < text.len and text[i] in {'a'..'z', 'A'..'Z', '-', '_', '0'..'9'}: inc i
+  let kind = text[1 ..< i].toLowerAscii()
+  if kind notin ["media", "supports"]: return
+  (kind, text[i .. ^1].strip())
+
+proc previewAnswers(elementId: string; conditions: JsonNode): JsonNode =
+  ## The preview's own answers for a declaration's conditions (the worker's
+  ## `conditions`: `@media` / `@supports` preludes as the stylesheet writes
+  ## them), from the preview frame that shows ``elementId``: its media
+  ## queries through the media seam's targeted read
+  ## (`nondet.matchMedia(win, query)`) and `CSS.supports` there, as the
+  ## preview runtime decides which rule applies. A condition the frame cannot
+  ## answer (or no frame) is left out, and the worker then refuses an edit
+  ## it decides, with the reason.
+  result = newJObject()
+  if conditions == nil or conditions.kind != JArray or conditions.len == 0: return
+  let win = previewFrameWindow(elementId.cstring)
+  if win == nil: return
+  for condition in conditions:
+    if condition.kind != JString: continue
+    let text = condition.getStr()
+    let (kind, prelude) = conditionPrelude(text)
+    if kind == "media":
+      # A detached or cross-origin frame throws; that condition is left out.
+      try: result[text] = %nondet.matchMedia(win, prelude)
+      except: discard
+    elif kind == "supports":
+      let answer = frameSupports(win, prelude.cstring)
+      if answer != nil: result[text] = %(answer.to(bool))
 
 proc editCase(mapping: JsonNode; property: string; answers: JsonNode;
     width: int): tuple[value: JsonNode; edit: string] =
@@ -211,8 +231,8 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
         let width = vm.viewport.val.width
         if width != answeredWidth:
           answeredWidth = width
-          let again: proc() {.closure.} = proc() = answersTick.val = answersTick.val + 1
-          {.emit: ["setTimeout(", again, ", 300);"].}
+          # The timer seam: the re-ask is a later dispatch slot.
+          discard nondet.scheduleAt(300, proc() = answersTick.val = answersTick.val + 1)
         var selected = element
         var changed = false
         # Offered and stated only while a current mapping offers the property

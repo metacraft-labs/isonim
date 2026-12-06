@@ -85,6 +85,8 @@ when defined(js):
 
 import isonim/core/[signals, computation]
 import isonim/core/nondet as nondet
+when defined(js):
+  from isonim/core/owner import runWithOwner
 import isonim/editor/types
 import isonim/editor/preview_canvas
 import isonim_render_serve
@@ -1039,6 +1041,17 @@ when defined(js):
     canvas*: Element
     url*: string
 
+  proc socketListenOn(node: JsObject; event: cstring;
+      handler: proc(ev: JsObject)): nondet.ListenerDisposer =
+    ## The nondet listen seam for a listener that lives as long as its
+    ## socket. It is registered with no reactive owner: the socket, not the
+    ## scope that opened it, decides when it goes away. The event name is a
+    ## cstring because a captured Nim string reaches the listener encoded.
+    var disposer: nondet.ListenerDisposer
+    runWithOwner(nil, proc() =
+      disposer = nondet.listen[JsObject](node, $event, handler))
+    disposer
+
   proc attachBridgeClient*(vm: StreamingPreviewVM; canvas: Element;
                           bridgeUrl: string;
                           onVectorSymbolDblClick: proc(componentPath: string)
@@ -1156,8 +1169,12 @@ when defined(js):
         return
       if onVectorSymbolDblClick != nil:
         onVectorSymbolDblClick(entry.componentPath)
+    # The socket's close listener registers through the nondet listen seam
+    # (`socketListenOn`), so the close the bridge reports is recorded like any
+    # other registration.
+    let listenOn = socketListenOn
     {.emit: ["""
-      (function (canvas, url, dispatchMeta, onClick, onHover, onDblClick, onWsOpen, onSocketClose) {
+      (function (canvas, url, dispatchMeta, onClick, onHover, onDblClick, onWsOpen, onSocketClose, listenOn) {
         if (!canvas || !url) return null;
         var ws = new WebSocket(url);
         ws.binaryType = 'arraybuffer';
@@ -2142,7 +2159,7 @@ when defined(js):
         // renderer fell back mid-connection. Report it to the editor (which
         // shows the "renderer fell back" note) and clear the canvas, so the
         // last frame of the healthy renderer is not left on screen.
-        ws.addEventListener('close', function (e) {
+        listenOn(ws, 'close', function (e) {
           if (!e || e.code !== 4001) return;
           try { if (onSocketClose) onSocketClose(e.code, e.reason || ''); } catch (_) {}
           try {
@@ -2161,7 +2178,7 @@ when defined(js):
         """, socket, """ = ws;
       })(""", canvas, ", ", bridgeUrl.cstring, ", ",
        dispatchMeta, ", ", onClick, ", ", onHover, ", ", onDblClick,
-       ", ", onWsOpen, ", ", onSocketClose, """);
+       ", ", onWsOpen, ", ", onSocketClose, ", ", listenOn, """);
     """].}
     BridgeClientHandle(socket: socket, canvas: canvas, url: bridgeUrl)
 

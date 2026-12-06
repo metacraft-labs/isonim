@@ -1963,7 +1963,7 @@ _require-dev-chromium:
     fi
 
 # Build everything, then run the six static in-repo Playwright projects (51 tests).
-test-browser-all: browser-test-deps test-editor-vector-canvas-gui
+test-browser-all: browser-test-deps test-editor-vector-canvas-gui test-editor-agent-highlight-fallback-gui
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_example_reset_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_undo_batch_gui.mjs
     cd tests/browser && PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" npx playwright test --project=demo-app --project=hmr --project=hmr-parametric --project=hmr-transport --project=web-worker --project=worker-steps --project=editor-example
@@ -2417,6 +2417,16 @@ test-editor-vector-canvas-gui: _require-dev-chromium
     timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_move_gui.mjs
     timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_canvas_edits_gui.mjs
     timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_refusal_gui.mjs
+
+# The agent highlight in a document without the preview's bridge: the
+# control bridge's fixed overlay at the element's box, following it every
+# frame, hidden while the element is out of the document, removed with its
+# frame loop when the highlight moves on. The shorthand host's real control
+# bridge. Run nightly by `test-browser-all`.
+test-editor-agent-highlight-fallback-gui: _require-dev-chromium
+    mkdir -p build/editor-shorthand
+    nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_agent_highlight_fallback_gui.mjs
 
 # The selection overlay's canvas handles (editor spec "Edit Mode" and "Visual
 # box model": the handles' drag contract): the width and height handles move

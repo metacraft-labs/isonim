@@ -770,7 +770,8 @@ proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
           let size = r.canvasExtent(fitArea)
           if size.width > 100 and size.height > 100:
             vm.fitStoryboard(fitW + 40.0, fitH + 40.0, size.width, size.height)
-        {.emit: ["setTimeout(", doFit, ", 120);"].}
+        # A moment later, once the flows are laid out: the nondet timer seam.
+        discard nondet.scheduleAt(120, doFit)
     hadFlows = nowHasFlows
 
   r.appendChild(canvasArea, inner)

@@ -60,6 +60,8 @@ import std/[json, jsffi]
 
 import nim_everywhere/async_compat
 
+import ../core/nondet as nondet
+from ../core/owner import runWithOwner
 import ../services/[deferred, streams, replayed]
 
 export json
@@ -117,6 +119,8 @@ proc revalidate(rp: AnswerReplay; refresh: proc() {.closure.}) =
   if rp.open: rp.revalidations.add refresh
   else: refresh()
 
+proc pageDocument(): JsObject {.importjs: "(document)".}
+
 proc waitForEntry(key: string; arrived: proc(entry: JsonNode) {.closure.}) =
   ## Calls `arrived` once: with the entry when a later answers script brings
   ## it (no longer pending), or with nil when it arrives absent, or when the
@@ -138,8 +142,18 @@ proc waitForEntry(key: string; arrived: proc(entry: JsonNode) {.closure.}) =
     var h = globalThis._$HY;
     var w = h.aw || (h.aw = Object.create(null));
     (w[""", cstring(key), """] || (w[""", cstring(key), """] = [])).push(""", fire, """);
-    document.addEventListener('DOMContentLoaded', """, fire, """, {once: true});
   """].}
+  # The end of loading through the nondet listen seam: when it fires decides
+  # when hydration sees an answer the page did not bring, so it is a recorded
+  # event like any other. It is registered with no reactive owner (the wait
+  # belongs to the question, not to the scope that asked it) and removed
+  # after its first call.
+  var dispose: nondet.ListenerDisposer
+  runWithOwner(nil, proc() =
+    dispose = nondet.listen[JsObject](pageDocument(), "DOMContentLoaded",
+      proc(ev: JsObject) =
+        if dispose != nil: dispose()
+        fire()))
 
 proc defaultKey[S](question: S): string =
   mixin `%`

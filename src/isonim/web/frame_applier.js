@@ -113,6 +113,9 @@
     const nodes = [mount || null];
     const node = (h) => nodes[h];
 
+    // The one place the applier registers a listener. It registers directly
+    // and records nothing: the core records each event as `dispatch`
+    // delivers it, so the applier needs no recording module of its own.
     function listen(target, id, type) {
       target.addEventListener(type, (ev) => {
         const p = payloadOf(ev);
