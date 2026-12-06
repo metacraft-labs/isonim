@@ -7,6 +7,9 @@
 when not defined(js):
   {.error: "isonim/editor/browser_vector_adapter is JS-only".}
 
+import std/jsffi
+import isonim/core/owner
+import isonim/core/nondet as nondet
 import isonim/editor/types
 import isonim/editor/views/view_lifecycle
 
@@ -23,17 +26,36 @@ func toolSlug*(tool: VectorTool): string =
   of vtText: "text"
   of vtPathEdit: "path-edit"
 
+proc vectorListenOn(node: JsObject; event: cstring;
+    handler: proc(ev: JsObject); capture: bool): nondet.ListenerDisposer =
+  ## The nondet listen seam for the listeners that end a canvas drag (Escape,
+  ## pointer cancellation, a lost pointer capture), so those events are
+  ## recorded like any other registration through `nondet.listen`. The
+  ## returned disposer removes the registration; the script calls it when the
+  ## drag ends and from the view's cleanup. It is registered with no owner:
+  ## the drag and the view cleanup own these listeners, and a reactive owner
+  ## disposed in between must not strip them mid-drag. The event name is a
+  ## cstring because a captured Nim string reaches the listener encoded.
+  var disposer: nondet.ListenerDisposer
+  runWithOwner(nil, proc() =
+    disposer = nondet.listen[JsObject](node, $event, handler, capture))
+  disposer
+
 proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     activeTool: string) =
   let name = symbolName.cstring
   let svg = initialSvg.cstring
   let tool = activeTool.cstring
+  let listenOn = vectorListenOn
   {.emit: ["""
 (() => {
   const host = """, host, """;
   const symbolName = """, name, """;
   const initialSvg = """, svg, """;
   const activeTool = """, tool, """;
+  // The nondet listen seam (vectorListenOn): (target, type, handler,
+  // capture) -> disposer. The drag-cancel listeners register through it.
+  const listenOn = """, listenOn, """;
   const fabricLib = globalThis.fabric;
   const paperLib = globalThis.paper;
   host.dataset.vectorAdapter = 'fabric';
@@ -422,6 +444,9 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
           // The anchor holding the pointer capture: moving the node redraws
           // the overlay, so the capture moves to the node's new anchor.
           let captor = anchor;
+          // Removal of the drag's seam registrations (cancellation and lost
+          // capture), run when the drag ends.
+          const seamDisposers = [];
           const move = (moveEvent) => {
             if (moveEvent.pointerId !== pointerId) return;
             const dx = (moveEvent.clientX - startX) / canvas.getZoom();
@@ -436,15 +461,14 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
             if (next && next !== captor) {
               captor = next;
               try { next.setPointerCapture(pointerId); } catch (_) {}
-              next.addEventListener('lostpointercapture', lost);
+              seamDisposers.push(listenOn(next, 'lostpointercapture', lost, false));
             }
           };
           const finish = () => {
             ended = true;
             document.removeEventListener('pointermove', move);
             document.removeEventListener('pointerup', up);
-            document.removeEventListener('pointercancel', cancelled, true);
-            document.removeEventListener('keydown', escape, true);
+            seamDisposers.splice(0).forEach((dispose) => dispose());
           };
           const up = (upEvent) => {
             if (upEvent.pointerId !== pointerId) return;
@@ -491,11 +515,11 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
           function lost(lostEvent) {
             if (lostEvent.pointerId === pointerId) cancel('lost-capture');
           }
-          anchor.addEventListener('lostpointercapture', lost);
+          seamDisposers.push(listenOn(anchor, 'lostpointercapture', lost, false));
           document.addEventListener('pointermove', move);
           document.addEventListener('pointerup', up);
-          document.addEventListener('pointercancel', cancelled, true);
-          document.addEventListener('keydown', escape, true);
+          seamDisposers.push(listenOn(document, 'pointercancel', cancelled, true));
+          seamDisposers.push(listenOn(document, 'keydown', escape, true));
           globalThis.__isonimViewCleanup(host, () => {
             finish();
             if (captor.isConnected && captor.hasPointerCapture(pointerId)) captor.releasePointerCapture(pointerId);
@@ -1275,11 +1299,13 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     if (event.key === 'Escape') cancelCanvasGesture(event);
   };
   const cancelOnPointerCancel = (event) => { cancelCanvasGesture(null); };
-  document.addEventListener('keydown', cancelOnEscape, true);
-  document.addEventListener('pointercancel', cancelOnPointerCancel, true);
+  // Registered through the nondet listen seam, like the path-node drag's.
+  const disposeCancelOnEscape = listenOn(document, 'keydown', cancelOnEscape, true);
+  const disposeCancelOnPointerCancel =
+    listenOn(document, 'pointercancel', cancelOnPointerCancel, true);
   globalThis.__isonimViewCleanup(host, () => {
-    document.removeEventListener('keydown', cancelOnEscape, true);
-    document.removeEventListener('pointercancel', cancelOnPointerCancel, true);
+    disposeCancelOnEscape();
+    disposeCancelOnPointerCancel();
   });
   host.addEventListener('keydown', (event) => {
     if (event.key === 'Delete' || event.key === 'Backspace') {
