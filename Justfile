@@ -2811,6 +2811,7 @@ check-design-notes:
 # Include additional site src/ roots with tools/lint_nondet.py directly.
 lint-nondet:
     python3 tools/test_lint_nondet.py
+    python3 tools/test_lint_nondet_checkout_name.py
     python3 tools/lint_nondet.py --allowlist tools/nondet_allowlist.json src ../nim-everywhere/src
 
 test-strict-nondet:
