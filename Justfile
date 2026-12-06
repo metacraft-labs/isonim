@@ -2785,6 +2785,12 @@ test-editor-preview-mount: build-tailwind
     #!/usr/bin/env bash
     set -euo pipefail
     {{rq}} nim c -r --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/test_editor_preview_mount tests/test_editor_preview_mount.nim
+    # The same under AddressSanitizer (flags as test-asan-compact-choice): a
+    # pending mount that runs from its own slot must keep what it captured
+    # until it returns. ORC checks leaks too; ARC does not, since it has no
+    # cycle collector (see the close-pending lines in test-c).
+    {{rq}} nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src --out:build/tests/test_editor_preview_mount_asan_orc tests/test_editor_preview_mount.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp {{rq}} build/tests/test_editor_preview_mount_asan_orc
+    {{rq}} nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src --out:build/tests/test_editor_preview_mount_asan_arc tests/test_editor_preview_mount.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 {{rq}} build/tests/test_editor_preview_mount_asan_arc
     {{rq}} nim js -d:nodejs --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/test_editor_preview_mount.js tests/test_editor_preview_mount.nim
     python3 tools/run_nim_js_test.py build/test_editor_preview_mount.js
 
