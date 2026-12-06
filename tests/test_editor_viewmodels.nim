@@ -3267,6 +3267,129 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check vm.workspaceEditStage.val == wesClean
       dispose()
 
+  test "vector_editor_opening_another_symbol_edits_and_undoes_that_symbol":
+    # Editor spec "Opening the vector editor": the editor opens on the
+    # chosen symbol, and undo and redo take back or make again an edit in
+    # the file of the symbol it was made on. So the vector document is the
+    # opened symbol's -- a canvas edit of a second symbol is that symbol's
+    # transaction -- and a symbol opened again shows its content as its
+    # edits, undo and redo left it, not as it was first loaded.
+    createRoot proc(dispose: proc()) =
+      let root = tempWorkspaceDir("vector-open-document")
+      defer: removeDir(root)
+
+      let alphaFile = root / "alpha.svg"
+      let betaFile = root / "beta.svg"
+      let alpha0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path id=\"alpha-0\" d=\"M0 0h24v24H0z\" /></svg>"
+      let beta0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path id=\"beta-0\" d=\"M2 2h20v20H2z\" /></svg>"
+      let alpha1 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect id=\"alpha-1\" x=\"1\" y=\"1\" width=\"10\" height=\"10\" /></svg>"
+      let beta1 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect id=\"beta-1\" x=\"3\" y=\"3\" width=\"8\" height=\"8\" /></svg>"
+      atomicWrite(alphaFile, alpha0)
+      atomicWrite(betaFile, beta0)
+      let recorder = WorkspaceEditRecorder()
+      let schema = @[
+        WorkspaceEditableSchemaEntry(key: "symbols.alpha.svg",
+          kind: wskSvgSymbol, file: alphaFile, path: "symbols.alpha.svg",
+          story: writeStory, property: "svgContent"),
+        WorkspaceEditableSchemaEntry(key: "symbols.beta.svg",
+          kind: wskSvgSymbol, file: betaFile, path: "symbols.beta.svg",
+          story: writeStory, property: "svgContent")
+      ]
+      let adapter = adapterFor(root, schema, recorder = recorder)
+      adapter.patchFile = proc(plan: SourceEditPlan; content: string;
+          schema: WorkspaceEditableSchemaEntry): WorkspacePatchResult =
+        WorkspacePatchResult(ok: true, patch: WorkspaceFilePatch(
+          file: schema.file,
+          beforeContent: content,
+          afterContent: plan.newValue,
+          affectedStory: schema.story,
+          fullReload: true))
+      let group = "Vector Symbols"
+      let alphaStory = StoryRef(group: group, name: "Alpha",
+        kind: skVectorSymbol, index: 0)
+      let betaStory = StoryRef(group: group, name: "Beta",
+        kind: skVectorSymbol, index: 1)
+      let vm = createEditorVM(newEditorWorkspace(
+        title = "Vector open document workspace",
+        storyGroups = @[StoryGroup(name: group, kind: skVectorSymbol,
+          items: @[
+            StoryItem(name: "Alpha", kind: skVectorSymbol, group: group),
+            StoryItem(name: "Beta", kind: skVectorSymbol, group: group)])],
+        vectorSymbols = @[
+          VectorSymbol(name: "Alpha", category: "Icons", svgContent: alpha0,
+            width: 24, height: 24),
+          VectorSymbol(name: "Beta", category: "Icons", svgContent: beta0,
+            width: 24, height: 24)
+        ],
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = adapter,
+        # Loaded at start, as the packaged editor loads its first symbol.
+        initialVectorSymbol = some(0)))
+      let doc = proc(): VectorDocument = vm.vectorEditor.document.val
+      let listed = proc(i: int): string = vm.vectorEditor.symbols.val[i].svgContent
+
+      # An edit of Alpha, then Beta opened: the document is Beta's, as its
+      # file holds it, and Alpha's listed content is its edit.
+      check vm.openVectorEditor(alphaStory)
+      check doc().source.symbolKey == "Alpha"
+      check vm.commitBrowserVectorSvg(alpha1).ok
+      check listed(0).contains("alpha-1")
+      check vm.openVectorEditor(betaStory)
+      check doc().source.symbolKey == "Beta"
+      check doc().symbols[0].svgContent.contains("beta-0")
+
+      # Beta's edit is Beta's transaction, written as Beta's source.
+      let edited = vm.commitBrowserVectorSvg(beta1)
+      check edited.ok
+      check edited.sourceEdit.schemaKey == "symbols.beta.svg"
+      check vm.vectorEditor.undoStack.val[^1].beforeDocument.source.symbolKey == "Beta"
+      check vm.vectorEditor.undoStack.val[^1].afterDocument.source.symbolKey == "Beta"
+      check listed(1).contains("beta-1")
+      # The open symbol's listed content is its document's: the canvas,
+      # which made the edit, is not loaded again from the list.
+      check vm.vectorSymbolContentIsDocument(1)
+      check not vm.vectorSymbolContentIsDocument(0)
+
+      # Alpha opened again shows its edit; Beta opened again, its own.
+      check vm.openVectorEditor(alphaStory)
+      check doc().source.symbolKey == "Alpha"
+      check doc().symbols[0].svgContent.contains("alpha-1")
+      check vm.openVectorEditor(betaStory)
+      check doc().symbols[0].svgContent.contains("beta-1")
+
+      # Undo of Beta's edit acts on Beta's document, and the open symbol
+      # owns the step.
+      check vm.undoVectorEdit()
+      check doc().source.symbolKey == "Beta"
+      check doc().symbols[0].svgContent.contains("beta-0")
+      check listed(1).contains("beta-0")
+      check vm.openVectorSymbolSource().owned
+      check vm.openVectorSymbolSource().svg == doc().symbols[0].svgContent
+      # Undo of Alpha's edit reverts Alpha's content; Beta's document stays
+      # the open one, and the step is not the open symbol's.
+      check vm.undoVectorEdit()
+      check listed(0).contains("alpha-0")
+      check doc().source.symbolKey == "Beta"
+      check doc().symbols[0].svgContent.contains("beta-0")
+      check not vm.openVectorSymbolSource().owned
+      check vm.vectorSymbolContentIsDocument(1)
+      # Redo makes Alpha's edit again in its content, the document still
+      # Beta's; the next redo makes Beta's edit again on Beta's document.
+      check vm.redoVectorEdit()
+      check listed(0).contains("alpha-1")
+      check doc().source.symbolKey == "Beta"
+      check not vm.openVectorSymbolSource().owned
+      check vm.redoVectorEdit()
+      check doc().symbols[0].svgContent.contains("beta-1")
+      check listed(1).contains("beta-1")
+      check vm.openVectorSymbolSource().owned
+      # Alpha opened again after the undo and redo shows its content as
+      # they left it.
+      check vm.openVectorEditor(alphaStory)
+      check doc().symbols[0].svgContent.contains("alpha-1")
+      dispose()
+
   test "vector_editor_unbacked_freeform_path_editing_is_diagnosed":
     createRoot proc(dispose: proc()) =
       let vm = createEditorVM()

@@ -685,16 +685,26 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
           vectorRefusal.val =
             if outcome.diagnostics.len > 0: outcome.diagnostics[0].message
             else: "This vector edit was refused.")
+    # The symbol list follows every accepted edit and every undo or redo of
+    # a symbol; for the open symbol the canvas has already shown that
+    # content (it made the edit, or followed the step), so such a change is
+    # not loaded again. It is told apart by the open document, which those
+    # steps set to the same content (`vectorSymbolContentIsDocument`); the
+    # document is read untracked, so only the list and the selection rerun
+    # the mount.
     createRenderEffect proc() =
       var symbolName = "Vector Symbol"
       var svgContent = ""
+      var canvasShowsContent = false
       let symbols = vm.vectorEditor.symbols.val
       let selected = vm.vectorEditor.selectedSymbol.val
       if selected >= 0 and selected < symbols.len:
         symbolName = symbols[selected].name
         svgContent = symbols[selected].svgContent
+        canvasShowsContent = untrack(proc(): bool =
+          vm.vectorSymbolContentIsDocument(selected))
       mountFabricVectorEditor(fabricHost, symbolName, svgContent,
-        vm.vectorEditor.activeTool.val.toolSlug)
+        vm.vectorEditor.activeTool.val.toolSlug, canvasShowsContent)
     # The editor's undo and redo of a vector edit (one timeline, editor
     # spec "Saving") move the vector history; the canvas follows, showing
     # what was accepted with the entry now on top of it.

@@ -335,6 +335,12 @@ type
       ## reader sees an undo or redo as such: a commit changes the stacks
       ## but not this count. The vector view follows it to load the open
       ## symbol again from its file after a step it holds no canvas for.
+    historyStepSymbol*: string
+      ## The symbol whose edit the last undo or redo step took back or made
+      ## again (its name), written before ``historySteps``. The vector view
+      ## reloads the open symbol only after a step of its own edit
+      ## (``openVectorSymbolSource``); the document cannot say that, since it
+      ## stays the open symbol's whichever symbol's edit a step changed.
     searchFilter*: Signal[string]
     filteredSymbols*: Memo[seq[VectorSymbol]]
     selectedSymbol*: Signal[int] ## Index into symbols (-1 = none)
@@ -3092,12 +3098,24 @@ proc findVectorSymbolStoryByComponentPath*(editor: EditorVM;
         return true
   false
 
+proc loadVectorSymbolDocument(editor: EditorVM; index: int)
+
 proc openVectorEditor*(editor: EditorVM; story: StoryRef): bool {.discardable.} =
   ## M-EVP-8: open the vector editor on the supplied vector-symbol
   ## story. Snapshots the prior view into ``previousView`` so ESC /
   ## the back affordance can restore it, populates the usage list and
   ## resets the carousel index. Returns false when ``story`` is not a
   ## vector-symbol story so callers can guard.
+  ##
+  ## The vector document becomes the chosen symbol's (editor spec "Opening
+  ## the vector editor"): an edit made on the canvas is committed against
+  ## it, so its transaction -- and the undo or redo of it -- is that
+  ## symbol's. When the document already is that symbol's it is kept: it
+  ## is the symbol's current document (every commit and history step keeps
+  ## it so). Otherwise it is imported from the symbol's content as the
+  ## symbol list holds it, which every commit and history step keeps equal
+  ## to what the symbol's file holds, so a symbol opened again shows its
+  ## edits, undo and redo as they left its file.
   if story.kind != skVectorSymbol:
     return false
   if editor.activeView.val != evVectorEditor:
@@ -3106,7 +3124,10 @@ proc openVectorEditor*(editor: EditorVM; story: StoryRef): bool {.discardable.} 
   let symbols = editor.vectorEditor.symbols.val
   for i, sym in symbols:
     if sym.name == story.name:
-      editor.vectorEditor.selectedSymbol.val = i
+      if editor.vectorEditor.document.val.source.symbolKey == sym.name:
+        editor.vectorEditor.selectedSymbol.val = i
+      else:
+        editor.loadVectorSymbolDocument(i)
       break
   editor.vectorEditorUsages.val =
     editor.computeVectorEditorUsages(story.name)
@@ -4107,12 +4128,13 @@ func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument
 func diagnoseUnsupportedVectorSvgFeatures*(svg: string;
     schemaKey = ""): seq[VectorDiagnostic]
 func diagnoseUnsupportedVectorPathEditing*(doc: VectorDocument): seq[VectorDiagnostic]
+proc followVectorSymbolDocument(editor: EditorVM; doc: VectorDocument)
 
-proc selectVectorSymbol*(editor: EditorVM; index: int): bool {.discardable.} =
+proc loadVectorSymbolDocument(editor: EditorVM; index: int) =
+  ## Make the symbol at ``index`` (in range) the selected one, with the
+  ## vector document imported from its content as the symbol list holds it,
+  ## and the document's diagnostics. The history is left as it is.
   let symbols = editor.vectorEditor.symbols.val
-  if index < 0 or index >= symbols.len:
-    return false
-
   editor.vectorEditor.selectedSymbol.val = index
   let doc = importVectorDocumentSvg(symbols[index], symbols[index].svgContent)
   editor.vectorEditor.document.val = doc
@@ -4121,6 +4143,13 @@ proc selectVectorSymbol*(editor: EditorVM; index: int): bool {.discardable.} =
     symbols[index].svgContent.diagnoseUnsupportedVectorSvgFeatures(
       doc.source.schemaKey) &
     doc.diagnoseUnsupportedVectorPathEditing()
+
+proc selectVectorSymbol*(editor: EditorVM; index: int): bool {.discardable.} =
+  let symbols = editor.vectorEditor.symbols.val
+  if index < 0 or index >= symbols.len:
+    return false
+
+  editor.loadVectorSymbolDocument(index)
   editor.vectorEditor.undoStack.val = @[]
   editor.vectorEditor.redoStack.val = @[]
   true
@@ -4733,10 +4762,13 @@ proc runEditorCommand*(editor: EditorVM;
       editor.variants.selectedVariant.val = selected
     let vectorSplit = splitUnsavedHistory(editor.vectorEditor.undoStack.val,
       editor.vectorEditor.redoStack.val)
-    if vectorSplit.unsaved.len > 0:
-      editor.vectorEditor.document.val = vectorSplit.unsaved[^1].beforeDocument
-    if vectorSplit.reapply.len > 0:
-      editor.vectorEditor.document.val = vectorSplit.reapply[^1].afterDocument
+    # Each reverted or reapplied edit leaves its own symbol's document (the
+    # last one per symbol wins, as for the tokens and variants above); the
+    # open document follows only an edit of the open symbol.
+    for history in vectorSplit.unsaved:
+      editor.followVectorSymbolDocument(history.beforeDocument)
+    for history in vectorSplit.reapply:
+      editor.followVectorSymbolDocument(history.afterDocument)
     editor.foundations.undoStack.val = foundationSplit.kept & foundationSplit.reapply
     editor.foundations.redoStack.val = @[]
     editor.foundations.impacts.val = @[]
@@ -16744,6 +16776,50 @@ func vectorReadOnlyRefusal(operation: VectorOperationKind): VectorOperationResul
     diagnostics: @[VectorDiagnostic(kind: vdkUnsupportedOperation,
       message: ReadOnlySourceRefusal)])
 
+proc recordVectorSymbolContent(editor: EditorVM; doc: VectorDocument): int =
+  ## Keep the symbol list's content of ``doc``'s symbol equal to what its
+  ## file holds once ``doc`` is the symbol's document: after a commit of an
+  ## edit, or an undo, redo or discard of one. The canvas loads a symbol from
+  ## the list, and opening a symbol imports its document from it, so a list
+  ## left behind would show a symbol opened again as it was first loaded
+  ## (editor spec "Opening the vector editor"). The content is the one the
+  ## canvas is loaded with after an undo or redo (``openVectorSymbolSource``):
+  ## the document's symbol content. Returns the symbol's index, or -1 when no
+  ## listed symbol is ``doc``'s.
+  let name = doc.source.symbolKey
+  var symbols = editor.vectorEditor.symbols.val
+  for i, symbol in symbols:
+    if symbol.name == name:
+      let content = doc.sourceSvgForDiagnostics
+      if content.len > 0 and content != symbol.svgContent:
+        symbols[i].svgContent = content
+        editor.vectorEditor.symbols.val = symbols
+      return i
+  -1
+
+proc followVectorSymbolDocument(editor: EditorVM; doc: VectorDocument) =
+  ## ``doc`` is its symbol's document as an undo, redo or discard of one of
+  ## the symbol's edits left it. The symbol list takes its content; the
+  ## vector document becomes ``doc`` only when it is the open symbol's (or
+  ## no listed symbol is open or owns it, as with a document built without
+  ## a symbol list). An edit of another symbol changes that symbol's file
+  ## and content, and the open symbol's document stays as it is, so the
+  ## next canvas edit is still committed against the open symbol.
+  ##
+  ## The document is set before the list, so the vector view, which follows
+  ## the list, sees the open symbol's new content as the document's: content
+  ## the canvas follows by itself (`vectorSymbolContentIsDocument`).
+  let symbols = editor.vectorEditor.symbols.val
+  let selected = editor.vectorEditor.selectedSymbol.val
+  var owner = -1
+  for i, symbol in symbols:
+    if symbol.name == doc.source.symbolKey:
+      owner = i
+      break
+  if owner < 0 or owner == selected or selected < 0 or selected >= symbols.len:
+    editor.vectorEditor.document.val = doc
+  discard editor.recordVectorSymbolContent(doc)
+
 proc commitVectorDocument(editor: EditorVM; operation: VectorOperationKind;
     beforeDoc, afterDoc: VectorDocument): VectorOperationResult =
   if not editor.workspacePermissions.val.writeSource:
@@ -16772,6 +16848,7 @@ proc commitVectorDocument(editor: EditorVM; operation: VectorOperationKind;
   var plan = afterDoc.vectorSourcePlan(beforeSvg, afterSvg)
   editor.inspector.stampHistoryEntry(plan)
   editor.vectorEditor.document.val = afterDoc
+  discard editor.recordVectorSymbolContent(afterDoc)
   editor.vectorEditor.diagnostics.val = afterDoc.validateVectorAccessibility()
   editor.vectorEditor.undoStack.update proc(prev: seq[VectorEditTransaction]): seq[
       VectorEditTransaction] =
@@ -16835,6 +16912,7 @@ proc commitVectorSourceSnapshot*(editor: EditorVM; operation: VectorOperationKin
   editor.inspector.stampHistoryEntry(plan)
 
   editor.vectorEditor.document.val = afterDoc
+  discard editor.recordVectorSymbolContent(afterDoc)
   editor.vectorEditor.diagnostics.val = afterDoc.validateVectorAccessibility()
   editor.vectorEditor.undoStack.update proc(prev: seq[VectorEditTransaction]): seq[
       VectorEditTransaction] =
@@ -16855,6 +16933,13 @@ proc commitBrowserVectorSvg*(editor: EditorVM;
   if editor.workspacePermissions.val.writeSource and editor.hasAsyncSourceProject:
     let normalized = exportedSvg.optimizeVectorSvg
     if normalized.len > 0 and "<svg" in normalized:
+      # The document first, then the list, as every commit does
+      # (`vectorSymbolContentIsDocument`): the canvas shows this edit
+      # already and is not loaded again from the list.
+      var doc = editor.vectorEditor.document.val
+      if doc.symbols.len > 0:
+        doc.symbols[0].svgContent = normalized
+      editor.vectorEditor.document.val = doc
       let selected = editor.vectorEditor.selectedSymbol.val
       var syms = editor.vectorEditor.symbols.val
       if selected >= 0 and selected < syms.len:
@@ -16869,10 +16954,6 @@ proc commitBrowserVectorSvg*(editor: EditorVM;
               body: $(%*{"name": syms[selected].name, "svgContent": normalized}))).onComplete(
             proc(response: HttpResponse) = discard,
             proc(message: string) = discard)
-      var doc = editor.vectorEditor.document.val
-      if doc.symbols.len > 0:
-        doc.symbols[0].svgContent = normalized
-      editor.vectorEditor.document.val = doc
       editor.vectorEditor.diagnostics.val = @[]
       return VectorOperationResult(ok: true, operation: vokExportSvg,
         document: doc, diagnostics: @[])
@@ -17464,8 +17545,11 @@ proc undoVectorEdit*(editor: EditorVM): bool {.discardable.} =
       VectorEditTransaction] =
     result = prev
     result.add tx
-  editor.vectorEditor.document.val = tx.beforeDocument
+  # The step acts on the edited symbol's document: the open document follows
+  # it only when that symbol is the open one.
+  editor.followVectorSymbolDocument(tx.beforeDocument)
   editor.applySourceHistoryStep(step, tx.sourceEdit, replaceExisting = false)
+  editor.vectorEditor.historyStepSymbol = tx.beforeDocument.source.symbolKey
   editor.vectorEditor.historySteps.val = editor.vectorEditor.historySteps.val + 1
   true
 
@@ -17481,22 +17565,41 @@ proc redoVectorEdit*(editor: EditorVM): bool {.discardable.} =
       VectorEditTransaction] =
     result = prev
     result.add tx
-  editor.vectorEditor.document.val = tx.afterDocument
+  # The step acts on the edited symbol's document: the open document follows
+  # it only when that symbol is the open one.
+  editor.followVectorSymbolDocument(tx.afterDocument)
   editor.applySourceHistoryStep(step, tx.sourceEdit, replaceExisting = false)
+  editor.vectorEditor.historyStepSymbol = tx.afterDocument.source.symbolKey
   editor.vectorEditor.historySteps.val = editor.vectorEditor.historySteps.val + 1
   true
 
+proc vectorSymbolContentIsDocument*(editor: EditorVM; index: int): bool =
+  ## Whether the listed content of the symbol at ``index`` is the open
+  ## vector document's: the document is that symbol's and holds that
+  ## content. Every commit, undo and redo of the open symbol's edits sets
+  ## the document first and then the list to the same content, which the
+  ## canvas has already shown (it made the edit, or followed the step); a
+  ## list that differs from the document -- another symbol opened, or the
+  ## project's sources refreshed -- is content the canvas has not shown.
+  let symbols = editor.vectorEditor.symbols.val
+  if index < 0 or index >= symbols.len:
+    return false
+  let doc = editor.vectorEditor.document.val
+  doc.source.symbolKey == symbols[index].name and
+    doc.sourceSvgForDiagnostics == symbols[index].svgContent
+
 proc openVectorSymbolSource*(editor: EditorVM): tuple[owned: bool; svg: string] =
-  ## The open vector symbol's content as the vector history says its file
-  ## holds it now: the vector document's symbol content, when the document
-  ## is the open symbol's (`owned`). After an undo or redo the document is
-  ## the step's before or after document, so this is what the step left in
-  ## the symbol's file. When the document is another symbol's (an edit made
-  ## on a symbol opened earlier), `owned` is false and the open symbol's
-  ## file is not what the step changed.
+  ## After an undo or redo: whether the step changed the open vector
+  ## symbol's file (`owned`: the step's edit was made on the open symbol),
+  ## and then the open symbol's content as the step left its file. The step
+  ## made the step's before or after document the open document, so this is
+  ## that document's symbol content. When the step's edit is another
+  ## symbol's (one opened earlier), `owned` is false: the open symbol's file
+  ## is not what the step changed.
   let symbols = editor.vectorEditor.symbols.val
   let selected = editor.vectorEditor.selectedSymbol.val
-  if selected < 0 or selected >= symbols.len:
+  if selected < 0 or selected >= symbols.len or
+      editor.vectorEditor.historyStepSymbol != symbols[selected].name:
     return
   let doc = editor.vectorEditor.document.val
   if doc.source.symbolKey != symbols[selected].name or doc.symbols.len == 0:

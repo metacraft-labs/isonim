@@ -42,10 +42,18 @@ proc vectorListenOn(node: JsObject; event: cstring;
   disposer
 
 proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
-    activeTool: string) =
+    activeTool: string; canvasShowsContent = false) =
+  ## Mount the vector canvas on ``host``, or, when it is mounted, set its
+  ## tool and load the symbol again when the symbol or the kind of its
+  ## content (a whole ``<svg>`` or not) changed. ``canvasShowsContent``: the
+  ## content is what the canvas already shows -- an edit it made, or an undo
+  ## or redo it followed -- so a change of the open symbol's content does
+  ## not load it again (that would drop the canvases kept for the history);
+  ## another symbol is always loaded.
   let name = symbolName.cstring
   let svg = initialSvg.cstring
   let tool = activeTool.cstring
+  let keep = canvasShowsContent
   let listenOn = vectorListenOn
   {.emit: ["""
 (() => {
@@ -53,6 +61,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   const symbolName = """, name, """;
   const initialSvg = """, svg, """;
   const activeTool = """, tool, """;
+  const canvasShowsContent = """, keep, """;
   // The nondet listen seam (vectorListenOn): (target, type, handler,
   // capture) -> disposer. The drag-cancel listeners register through it.
   const listenOn = """, listenOn, """;
@@ -72,14 +81,23 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   }
   const symbolKey = `${symbolName}|${initialSvg && initialSvg.trim().includes('<svg') ? 'svg' : 'empty'}`;
   if (host.__isonimVectorEditor) {
-    host.__isonimVectorEditor.setTool(activeTool);
+    // The mount runs again whenever the symbol list changes, which every
+    // accepted edit and every undo or redo does. A shape tool draws its
+    // shape when it is set, so the tool is set only when it changed: set
+    // again, the active one would draw once more after each edit.
+    if (host.dataset.vectorTool !== activeTool)
+      host.__isonimVectorEditor.setTool(activeTool);
     if (host.__isonimVectorSymbolKey !== symbolKey) {
+      const sameSymbol = host.__isonimVectorSymbolLoaded === symbolName;
       host.__isonimVectorSymbolKey = symbolKey;
-      host.__isonimVectorEditor.loadSymbol(symbolName, initialSvg);
+      host.__isonimVectorSymbolLoaded = symbolName;
+      if (!(sameSymbol && canvasShowsContent))
+        host.__isonimVectorEditor.loadSymbol(symbolName, initialSvg);
     }
     return;
   }
   host.__isonimVectorSymbolKey = symbolKey;
+  host.__isonimVectorSymbolLoaded = symbolName;
   if (!globalThis.__isonimVectorDelegatesInstalled) {
     globalThis.__isonimVectorDelegatesInstalled = true;
     const runDelegatedAction = (event) => {
