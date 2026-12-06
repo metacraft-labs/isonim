@@ -20,7 +20,13 @@
  * 1440, 900 and 769px (the narrowest width the vector view is shown at)
  * the toolbars keep every action on screen -- no clipping ancestor or the
  * viewport cuts one, and nothing is drawn over it -- and clicking one does
- * not scroll the canvas away.
+ * not scroll the canvas away. (8) A symbol whose content is a whole
+ * `<svg>` (as a sidebar SVG symbol row's "Edit" opens it, on its artboard):
+ * the editable path's nodes are shown on the overlay, each at the point
+ * where the canvas draws the symbol's path, and a node drag moves the
+ * symbol's own shape, keeping its fill and adding no shape: one source
+ * change, written, one path-history entry, which the path undo takes back
+ * (editor spec "Path & Bezier Curve Editing", "Opening the vector editor").
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -41,8 +47,8 @@ const pub=mkdtempSync(path.join(process.env.ISONIM_POPUP_ARTIFACTS||tmpdir(),'ve
 copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
-let readOnly='';
-const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";</script><script src="editor.js"></script>');
+let readOnly='',svgSymbol='';
+const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html'};
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page());return;}
@@ -319,6 +325,60 @@ try {
     }
     await p.setViewportSize({width:1440,height:900});
     cases.push('the toolbars keep every action on screen at 1440, 900 and 769px; clicking one leaves the canvas in place');
+  }
+
+  // 8. A symbol whose content is a whole `<svg>`, opened on its artboard:
+  // the path-node overlay is shown, at the symbol's drawn path, and a node
+  // drag is one edit of that path.
+  {
+    svgSymbol='1';
+    await openVector(false);
+    // The Compass path `M12 2 l4 14 -4 -2 -4 2 4 -14 z` in a 24-unit
+    // viewBox, drawn on the 288px artboard at (46, 46): 12px per unit, so
+    // its first node (12, 2) is drawn at (46+12*12, 46+2*12) on the canvas.
+    const shown=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');const e=h.__isonimVectorEditor;
+      const ov=h.querySelector('[data-vector-path-overlay]');const c=h.querySelector('canvas.upper-canvas').getBoundingClientRect();const r=(v)=>Math.round(v*100)/100;
+      const anchors=[...ov.querySelectorAll('[data-vector-anchor]')].map(a=>{const q=a.getBoundingClientRect();return {id:a.getAttribute('data-vector-anchor'),w:q.width,x:r(q.left+q.width/2-c.left),y:r(q.top+q.height/2-c.top)};});
+      return {display:getComputedStyle(ov).display,visible:h.dataset.vectorPathOverlayVisible,
+        nodes:e.pathSegments().map(n=>({id:n.id,x:r(n.x),y:r(n.y)})),anchors,
+        paths:e.canvas.getObjects().filter(o=>o instanceof fabric.Path).length,
+        bound:!!e.editablePathObject&&e.canvas.getObjects().includes(e.editablePathObject),
+        fill:e.editablePathObject?String(e.editablePathObject.fill):null};});
+    const s0=await sources();const before=await shown();const objects=await count();
+    assert.equal(before.display!=='none',true,'the path-node overlay is shown on the artboard');
+    assert.equal(before.visible,'true','the overlay draws the path\'s nodes');
+    assert.equal(before.bound,true,'the editable path is the symbol\'s shape on the canvas');
+    assert.equal(before.paths,1,'the symbol\'s one path, and no other');
+    assert.ok(before.nodes.length>=4,'the path\'s nodes are there: '+JSON.stringify(before.nodes));
+    assert.deepEqual(before.nodes[0],{id:'node-0',x:190,y:70},'the first node is where the canvas draws it');
+    assert.deepEqual(before.anchors.map(a=>a.id),before.nodes.map(n=>n.id),'one anchor per node');
+    for(const [i,a] of before.anchors.entries()){
+      assert.ok(a.w>0,a.id+' is drawn');
+      assert.ok(Math.abs(a.x-before.nodes[i].x)<=1&&Math.abs(a.y-before.nodes[i].y)<=1,a.id+' is drawn at its node: '+JSON.stringify([a,before.nodes[i]]));
+    }
+    const depth=()=>host().getAttribute('data-vector-path-undo-depth').then(v=>Number(v||0));
+    assert.equal(await depth(),0,'no path history yet');
+    const a=host().locator('[data-vector-anchor="node-0"]');const b=await a.boundingBox();
+    await p.mouse.move(b.x+b.width/2,b.y+b.height/2);await p.mouse.down();
+    for(let i=1;i<=4;i++)await p.mouse.move(b.x+b.width/2+5*i,b.y+b.height/2+3*i);
+    await p.mouse.up();
+    const s1=await written(s0,'the artboard node drag');
+    assert.equal(await events(),1,'the node drag is one source change');
+    assert.deepEqual(await node0(),[210,82],'the node moved with the pointer');
+    assert.equal(await depth(),1,'one path-history entry for the whole drag');
+    const after=await shown();
+    assert.equal(after.paths,1,'the drag edits the symbol\'s path and adds no shape');
+    assert.equal(after.bound,true,'the edited shape is on the canvas');
+    assert.equal(after.fill,before.fill,'the symbol\'s shape keeps its fill');
+    assert.equal(await count(),objects,'the canvas holds as many shapes as before');
+    assert.equal((s1.match(/<path/g)||[]).length,(s0.match(/<path/g)||[]).length,'the written symbol has as many paths as before');
+    const moved=after.anchors.find(x=>x.id==='node-0');
+    assert.ok(Math.abs(moved.x-210)<=1&&Math.abs(moved.y-82)<=1,'the node\'s anchor follows it: '+JSON.stringify(moved));
+    await p.locator('[data-vector-action="path-undo"]').first().click();
+    await assertPoll(node0,[190,70],'the toolbar path undo takes the drag back');
+    await written(s1,'the path undo');
+    svgSymbol='';
+    cases.push('an <svg> symbol on its artboard shows its path\'s nodes where they are drawn, and a node drag is one edit of its own shape');
   }
 
   assert.deepEqual(errors,[]);

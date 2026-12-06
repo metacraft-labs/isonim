@@ -169,7 +169,6 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   overlay.style.height = `${canvasH}px`;
   overlay.style.pointerEvents = 'none';
   overlay.style.zIndex = '3';
-  if (hasInitialSvg) overlay.style.display = 'none';
   host.appendChild(overlay);
 
   const canvas = new fabricLib.Canvas(canvasEl, {
@@ -371,21 +370,49 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       host.dataset.vectorPathRedoDepth = String(this.pathRedo.length);
       return this.restorePathSnapshot(snapshot, 'path-redo');
     },
+    // How the editable path's shape looks, kept when a node edit draws it
+    // again: the demo canvas's own path, or the opened symbol's path as its
+    // file draws it. The path data is in canvas coordinates, so a stroke
+    // drawn under a scaling transform keeps its drawn width.
+    editablePathStyle(previous) {
+      if (!previous) {
+        return {
+          fill: '', stroke: '#FBBF24', strokeWidth: 5, strokeLineCap: 'round',
+          strokeLineJoin: 'round', name: 'editable-path'
+        };
+      }
+      const style = {};
+      ['fill', 'stroke', 'strokeLineCap', 'strokeLineJoin', 'strokeMiterLimit',
+        'strokeDashArray', 'strokeUniform', 'fillRule', 'opacity', 'visible',
+        'name', 'cornerSize', 'cornerColor', 'borderColor',
+        'transparentCorners'].forEach((key) => {
+        if (previous[key] !== undefined) style[key] = previous[key];
+      });
+      const scale = previous.strokeUniform ? 1 : (() => {
+        const d = fabricLib.util.qrDecompose(previous.calcTransformMatrix());
+        return (Math.abs(d.scaleX) + Math.abs(d.scaleY)) / 2 || 1;
+      })();
+      style.strokeWidth = (previous.strokeWidth || 0) * scale;
+      return style;
+    },
     renderEditablePath() {
       if (!this.paperPath) return false;
-      if (this.editablePathObject) {
-        canvas.remove(this.editablePathObject);
+      const previous = this.editablePathObject;
+      const style = this.editablePathStyle(previous);
+      const stackIndex = previous ? canvas.getObjects().indexOf(previous) : -1;
+      if (previous) {
+        canvas.remove(previous);
       }
       this.editablePathObject = new fabricLib.Path(this.pathDataFromPaper(), {
-        fill: '',
-        stroke: '#FBBF24',
-        strokeWidth: 5,
-        strokeLineCap: 'round',
-        strokeLineJoin: 'round',
-        selectable: true,
-        name: 'editable-path'
+        ...style,
+        selectable: true
       });
       canvas.add(this.editablePathObject);
+      // In the place the shape had among the others: a node edit changes
+      // the path, not what it is drawn over or under.
+      if (stackIndex >= 0 && typeof canvas.moveObjectTo === 'function') {
+        canvas.moveObjectTo(this.editablePathObject, stackIndex);
+      }
       canvas.setActiveObject(this.editablePathObject);
       canvas.requestRenderAll();
       this.syncSelection();
@@ -999,6 +1026,40 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       this.recordSourceChange('ungroup');
       return true;
     },
+    // Drop the editable path and its history: a symbol is being loaded, and
+    // its own path is bound once its shapes are on the canvas.
+    clearEditablePath() {
+      if (this.paperPath) this.paperPath.remove();
+      this.paperPath = null;
+      this.editablePathObject = null;
+      this.selectedSegmentIndices = new Set([0]);
+      this.pathHistory = [];
+      this.pathRedo = [];
+      host.dataset.vectorPathUndoDepth = '0';
+      host.dataset.vectorPathRedoDepth = '0';
+      overlay.innerHTML = '';
+    },
+    // On a symbol's artboard the editable path is the symbol's own first
+    // path, as the import drew it: its nodes are taken in canvas
+    // coordinates (through the shape's whole transform -- the artboard's
+    // scale and offset and any transform the file gives it), so the
+    // overlay's anchors sit on the drawn path, a node drag moves the
+    // pointer's distance, and a node edit redraws that shape in place.
+    bindArtboardPath(imported) {
+      this.clearEditablePath();
+      const target = imported.find((obj) => obj instanceof fabricLib.Path && Array.isArray(obj.path));
+      if (!target) {
+        host.dataset.vectorPathAnchorCount = '0';
+        host.dataset.vectorPathOverlayVisible = 'false';
+        return false;
+      }
+      const util = fabricLib.util;
+      const data = util.joinPath(util.transformPath(target.path, target.calcTransformMatrix(), target.pathOffset));
+      if (!this.setPaperPathData(data, 'path-load')) return false;
+      this.editablePathObject = target;
+      this.syncPathOverlay();
+      return true;
+    },
     hasSymbolArtboard: hasInitialSvg,
     loadSymbol(nextName, nextSvg) {
       const isSvg = Boolean(nextSvg && nextSvg.trim().includes('<svg'));
@@ -1014,11 +1075,11 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         canvasEl.style.height = `${size}px`;
         overlay.style.width = `${size}px`;
         overlay.style.height = `${size}px`;
-        overlay.style.display = 'none';
+        overlay.style.display = 'block';
         sizeHost(size, size);
         canvas.backgroundColor = '#15161F';
         artboardBounds = { x: 46, y: 46, size: 288 };
-        this.setPaperPathData(this.extractEditablePathData(nextSvg) || this.fallbackPathData, 'path-load');
+        this.clearEditablePath();
         this.importSvg(nextSvg, { silent: true, accept: true, centerArtboard: true });
       } else {
         canvas.setDimensions({ width: 720, height: 420 });
@@ -1082,6 +1143,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
             }
           });
           canvas.setActiveObject(primaryTarget || imported[0]);
+          this.bindArtboardPath(imported);
         } else {
           imported.forEach((obj, index) => {
             obj.set({
@@ -1344,10 +1406,10 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       event.preventDefault();
     }
   });
+  // The demo canvas's editable path now; a symbol's own path once its
+  // shapes are imported onto the artboard (bindArtboardPath).
   if (!hasInitialSvg) {
     state.initEditablePath();
-  } else {
-    state.setPaperPathData(state.extractEditablePathData(initialSvg) || state.fallbackPathData, 'path-load');
   }
   // The loaded symbol is the first accepted canvas (taken again once the
   // asynchronous import has added its objects).

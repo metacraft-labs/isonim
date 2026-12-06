@@ -29,6 +29,10 @@
 ## example's source-backed Compass symbol (the vector refusal GUI); unset,
 ## the workspace has no vector symbols, as before. With it, the symbol file's
 ## starting content is in `window.__isonimDemoSources` from the start.
+## `window.__isonimShorthandVectorSymbolSvg` set as well gives that symbol
+## its file's whole `<svg>` document as its content, instead of the bare
+## `<path>`, as a sidebar SVG symbol row's "Edit" opens it (the canvas draws
+## the symbol's artboard rather than the demo canvas).
 ##
 ## Further properties of the card rule are mapped when
 ## `window.__isonimShorthandMapped` names them (comma-separated): the canvas
@@ -199,7 +203,9 @@ proc main() =
     # as before.
     vectorSymbols = (if pageString("__isonimShorthandVectorSymbols").len > 0:
       @[VectorSymbol(name: "Compass", category: "Icons",
-        svgContent: "<path d=\"M12 2l4 14-4-2-4 2 4-14z\" />",
+        svgContent:
+          if pageString("__isonimShorthandVectorSymbolSvg").len > 0: vectorSource[]
+          else: "<path d=\"M12 2l4 14-4-2-4 2 4-14z\" />",
         tags: @["travel", "navigation"], width: 24, height: 24)]
       else: @[]),
     initialVectorSymbol = (if pageString("__isonimShorthandVectorSymbols").len > 0:
