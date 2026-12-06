@@ -33,6 +33,12 @@
 ## its file's whole `<svg>` document as its content, instead of the bare
 ## `<path>`, as a sidebar SVG symbol row's "Edit" opens it (the canvas draws
 ## the symbol's artboard rather than the demo canvas).
+## `window.__isonimShorthandVectorPinSymbol` set as well adds a second
+## symbol, Pin, whose content is a bare `<path>` (`PinSymbolPath`), mapped
+## to the same vector file, and a sidebar group of vector-symbol stories
+## naming both, so that each row's "Edit" opens its symbol in the vector
+## view (the canvas-edits GUI's switch from an `<svg>` symbol to a
+## bare-path one). Unset, the sidebar and the symbols are as before.
 ##
 ## Further properties of the card rule are mapped when
 ## `window.__isonimShorthandMapped` names them (comma-separated): the canvas
@@ -61,6 +67,10 @@ const MappedSides = ["padding-top", "padding-right", "padding-bottom",
   "margin", "border-radius", "border-top-left-radius",
   "border-top-right-radius", "border-bottom-right-radius",
   "border-bottom-left-radius"]
+
+const PinSymbolPath* = "<path d=\"M 60 300 L 100 340 L 140 300\" />"
+  ## The Pin symbol's content: a bare path, so the vector view draws it on
+  ## the demo canvas, at these coordinates.
 
 proc startingRule(): string =
   var rule: cstring = ""
@@ -144,6 +154,18 @@ proc main() =
     for entry in adapter.schema:
       if entry.key == "symbols.compass.svg":
         exposeDemoSource(entry.file, vectorSource[])
+  # `window.__isonimShorthandVectorPinSymbol`: the Pin symbol's edits are
+  # written to the same vector file, as the Compass symbol's are.
+  let pinSymbol = pageString("__isonimShorthandVectorSymbols").len > 0 and
+    pageString("__isonimShorthandVectorPinSymbol").len > 0
+  if pinSymbol:
+    for entry in adapter.schema:
+      if entry.key == "symbols.compass.svg":
+        var pin = entry
+        pin.key = "symbols.pin.svg"
+        pin.path = "symbols.pin.svg"
+        adapter.schema.add pin
+        break
   if orderless():
     adapter.ruleDeclarations = nil
     adapter.editRule = nil
@@ -192,7 +214,16 @@ proc main() =
       if entry.kind == wskToken: entry.removable = true
   let workspace = newEditorWorkspace(
     title = "Wanderlust shorthand order",
-    storyGroups = groups,
+    # With the Pin symbol, a sidebar group of the two symbols' stories, each
+    # row carrying the "Edit" action that opens its symbol.
+    storyGroups = (if pinSymbol:
+      groups & @[StoryGroup(name: "Vector Symbols", kind: skVectorSymbol,
+        expanded: true, items: @[
+          StoryItem(name: "Compass", kind: skVectorSymbol,
+            group: "Vector Symbols"),
+          StoryItem(name: "Pin", kind: skVectorSymbol,
+            group: "Vector Symbols")])]
+      else: groups),
     canvasItems = wanderlust.wanderlustCanvasItems(groups),
     flowSteps = wanderlust.wanderlustFlowSteps(groups),
     foundationTokens = demoFoundationTokens(),
@@ -206,7 +237,12 @@ proc main() =
         svgContent:
           if pageString("__isonimShorthandVectorSymbolSvg").len > 0: vectorSource[]
           else: "<path d=\"M12 2l4 14-4-2-4 2 4-14z\" />",
-        tags: @["travel", "navigation"], width: 24, height: 24)]
+        tags: @["travel", "navigation"], width: 24, height: 24)] &
+        (if pinSymbol:
+          @[VectorSymbol(name: "Pin", category: "Icons",
+            svgContent: PinSymbolPath, tags: @["travel"], width: 24,
+            height: 24)]
+        else: @[])
       else: @[]),
     initialVectorSymbol = (if pageString("__isonimShorthandVectorSymbols").len > 0:
       some(0) else: none(int)),

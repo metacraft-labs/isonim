@@ -179,11 +179,12 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   canvas.isDrawingMode = false;
 
   let artboardBounds = null;
-  if (hasInitialSvg) {
-    artboardBounds = { x: 46, y: 46, size: 288 };
-    canvas.renderAll();
-  } else {
-    const title = new fabricLib.Textbox(symbolName || 'Vector symbol', {
+  // The demo canvas a symbol whose content is not a whole `<svg>` is drawn
+  // on: a title naming the symbol and a few sample shapes, beside the
+  // symbol's own path (the editable path) and its imported content. Drawn
+  // when such a symbol is mounted and again when one is loaded.
+  const addDemoScene = (name) => {
+    const title = new fabricLib.Textbox(name || 'Vector symbol', {
       left: 36, top: 28, width: 220, fontSize: 18, fill: '#e5e7eb',
       selectable: true, name: 'title'
     });
@@ -203,6 +204,12 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     canvas.add(rect, path, ellipse, title);
     canvas.setActiveObject(rect);
     canvas.renderAll();
+  };
+  if (hasInitialSvg) {
+    artboardBounds = { x: 46, y: 46, size: 288 };
+    canvas.renderAll();
+  } else {
+    addDemoScene(symbolName);
   }
 
   const state = {
@@ -293,8 +300,10 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         return false;
       }
     },
+    // The demo canvas's editable path: the first path of the symbol now
+    // shown (the one mounted, or the one `loadSymbol` loaded last).
     initEditablePath() {
-      const initialPathData = this.extractEditablePathData(initialSvg) || this.fallbackPathData;
+      const initialPathData = this.extractEditablePathData(this.initialSvg) || this.fallbackPathData;
       if (this.setPaperPathData(initialPathData, 'path-load')) {
         this.renderEditablePath();
         this.syncPathOverlay();
@@ -1091,7 +1100,16 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         sizeHost(720, 420);
         canvas.backgroundColor = '#111827';
         artboardBounds = null;
-        canvas.renderAll();
+        // As the mount draws such a symbol: the previous symbol's editable
+        // path and its history go, the demo canvas is drawn again, the new
+        // symbol's path becomes the editable path, and the canvas -- once
+        // the symbol's content is imported -- is the accepted one.
+        this.clearEditablePath();
+        addDemoScene(nextName);
+        this.initEditablePath();
+        this.acceptCurrent();
+        this.importSvg(nextSvg, { silent: true, accept: true });
+        this.syncSelection();
       }
     },
     importSvg(svgText, options = {}) {
