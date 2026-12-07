@@ -514,6 +514,14 @@
 
         document.addEventListener('pointerover', function (ev) {
           if (quiet && !quiet.contains(ev.target)) quiet = null;
+          // Back onto the control already shown (e.g. straight from the
+          // preview iframe while it has focus): its `title` is gone for now,
+          // so sourceOf would miss it and leave() would hand it back to the
+          // browser's own tooltip.
+          if (current && current.el.contains(ev.target)) {
+            current.how = 'pointer';
+            return;
+          }
           var found = sourceOf(ev.target);
           if (found && current && current.el === found.el) return;
           if (found) enter(found, 'pointer');
