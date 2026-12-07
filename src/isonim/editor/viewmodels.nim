@@ -499,7 +499,8 @@ type
       ## right-side property panel.
     panels*: Signal[PanelVisibility]
     editorTheme*: Signal[string]
-      ## Active editor UI theme: `"light"` (Warm Light Editorial, default) or `"dark"` (Studio Dark).
+      ## Active editor UI theme: `"gold"` (Gold Dark, default), `"light"` (Warm Light Editorial)
+      ## or `"dark"` (Studio Dark).
       ## Persisted to localStorage under `isonim-editor-theme` and mirrored onto `data-theme`.
     leftSidebarWidth*: Signal[int]
       ## 2026-05-28: drag-resizable left sidebar width. Clamps to
@@ -4036,10 +4037,12 @@ proc changeViewport*(editor: EditorVM; viewport: PreviewViewport) =
 proc normalizeEditorTheme*(raw: string): string =
   case raw.strip().toLowerAscii()
   of "dark", "studio-dark": "dark"
-  else: "light"
+  of "light", "warm-light": "light"
+  else: "gold"
 
 proc setEditorTheme*(editor: EditorVM; theme: string) =
-  ## Switch between `"light"` (Warm Light Editorial) and `"dark"` (Studio Dark).
+  ## Switch between `"gold"` (Gold Dark), `"light"` (Warm Light Editorial)
+  ## and `"dark"` (Studio Dark).
   let next = normalizeEditorTheme(theme)
   editor.editorTheme.val = next
   when defined(js):
@@ -18074,9 +18077,15 @@ proc createEditorVM*(): EditorVM =
   # ``sPreview`` and ``sSpec``.
   let surfaceSig = createSignal(sPreview)
   let panels = createSignal(PanelVisibility(sidebar: true, inspector: true))
-  let editorTheme = createSignal("light")
+  let editorTheme = createSignal("gold")
   when defined(js):
     try:
+      # Gold Dark arrived as the new default (2026-12-07): a choice saved
+      # before it existed is set aside once, so the editor opens in Gold
+      # Dark; a later choice in Editor Settings sticks.
+      if nondet.storageGet("isonim-editor-theme-gold-default").strip().len == 0:
+        nondet.storageSet("isonim-editor-theme-gold-default", "1")
+        nondet.storageSet("isonim-editor-theme", "gold")
       let savedTheme = nondet.storageGet("isonim-editor-theme").strip()
       if savedTheme.len > 0:
         editorTheme.val = normalizeEditorTheme(savedTheme)

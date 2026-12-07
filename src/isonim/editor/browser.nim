@@ -33,8 +33,8 @@ var
   lastSyncedRoute = ""
 
 proc injectEditorStyles*() =
-  ## Inject base responsive styles and Warm Light Editorial (default) / Studio Dark
-  ## theme custom properties required by the editor shell.
+  ## Inject base responsive styles and Gold Dark (default) / Warm Light Editorial /
+  ## Studio Dark theme custom properties required by the editor shell.
   let style = document.createElement("style")
   style.textContent = cstring"""
     :root,
@@ -114,6 +114,70 @@ proc injectEditorStyles*() =
       --isonim-scrollbar-hover: rgba(255, 255, 255, 0.28);
     }
 
+    /* Gold Dark: neutral greys with the IsoNim gold accent. Same values
+       as the "IsoNim Editor Theme — Gold Dark" collection in the IsoNim
+       Figma file. Gold 700 = selected fill (light text on it), gold 600 =
+       quiet active icon and text, gold 500 = real action buttons (dark
+       text). */
+    [data-theme="gold"] {
+      color-scheme: dark;
+      --isonim-bg-base: #161616;
+      --isonim-bg-sidebar: #282828;
+      --isonim-bg-toolbar: #282828;
+      --isonim-bg-edge: #161616;
+      --isonim-bg-surface: #262626;
+      --isonim-bg-input: #242424;
+      --isonim-bg-card: #262626;
+      --isonim-bg-preview: #1B1B1B;
+      --isonim-bg-canvas: #262626;
+      --isonim-bg-activity: #161616;
+      --isonim-bg-hover: #333333;
+      --isonim-preview-dots: #333333;
+      --isonim-border: #3A3A3A;
+      --isonim-border-strong: #565656;
+      --isonim-border-faint: #282828;
+      --isonim-text-primary: #F3F3F3;
+      --isonim-text-secondary: #B4B4B4;
+      --isonim-text-muted: #919191;
+      --isonim-text-dim: #727272;
+      --isonim-text-body: #F3F3F3;
+      --isonim-accent: #9B7300;
+      --isonim-accent-soft: #333333;
+      --isonim-accent-hot: #C29904;
+      --isonim-accent-on: #F3F3F3;
+      --isonim-accent-pill-bg: #333333;
+      --isonim-accent-pill-ink: #C29904;
+      --isonim-accent-border: rgba(194, 153, 4, 0.5);
+      --isonim-accent-button: #ECC930;
+      --isonim-accent-button-hover: #C29904;
+      --isonim-accent-on-button: #1B1B1B;
+      --isonim-border-focus: #3B82F6;
+      --isonim-ok: #4ADE80;
+      --isonim-warn: #FDBA74;
+      --isonim-error: #FCA5A5;
+      --isonim-shadow-frame: 0 20px 60px rgba(0, 0, 0, 0.38);
+      --isonim-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.44);
+      --isonim-scrollbar: rgba(255, 255, 255, 0.16);
+      --isonim-scrollbar-hover: rgba(255, 255, 255, 0.28);
+      --isonim-font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+      --isonim-font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    /* Gold Dark type rule: Geist, no weight above 300, across the
+       editor chrome. The preview frame keeps the
+       page's own fonts. */
+    [data-theme="gold"] [data-isonim-editor] *:not([data-preview-zoom-frame], [data-preview-zoom-frame] *) {
+      font-weight: 300 !important;
+    }
+    [data-theme="gold"] [data-preview-zoom-frame] {
+      font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif;
+      font-weight: 400;
+    }
+    [data-theme="gold"] code,
+    [data-theme="gold"] pre,
+    [data-theme="gold"] kbd {
+      font-family: var(--isonim-font-mono);
+    }
+
     html, body {
       background-color: var(--isonim-bg-base);
       color: var(--isonim-text-primary);
@@ -124,7 +188,9 @@ proc injectEditorStyles*() =
       opacity: 1 !important;
     }
     [data-theme="dark"] input::placeholder,
-    [data-theme="dark"] textarea::placeholder {
+    [data-theme="dark"] textarea::placeholder,
+    [data-theme="gold"] input::placeholder,
+    [data-theme="gold"] textarea::placeholder {
       color: #989DB2 !important;
       opacity: 1 !important;
     }

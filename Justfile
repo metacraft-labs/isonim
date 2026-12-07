@@ -1402,6 +1402,7 @@ editor-build: node-deps editor-bake-briefs
     mkdir -p build/editor
     {{rq}} nim js -d:isonimBriefIndexJson="{{brief_index_json}}" --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor/editor.js src/isonim/editor/main.nim
     cp src/isonim/editor/index.html build/editor/index.html
+    mkdir -p build/editor/fonts && cp src/isonim/editor/fonts/*.woff2 build/editor/fonts/
     cp node_modules/fabric/dist/index.min.js build/editor/fabric.min.js
     cp node_modules/paper/dist/paper-core.min.js build/editor/paper-core.min.js
     cp node_modules/svgo/dist/svgo.browser.js build/editor/svgo.browser.js

@@ -5732,6 +5732,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
     let settingsPosRev = createSignal(0)
     var settingsBtn: E
     var settingsPopover: E
+    var goldBtn: E
     var lightBtn: E
     var darkBtn: E
     var settingsIconHost: E
@@ -5774,17 +5775,29 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
               text "Editor Settings"
             span(font_size = "10px", color = textMuted):
               text "Appearance"
-          tdiv(display = "grid", grid_template_columns = "1fr 1fr", gap = "6px",
+          tdiv(display = "grid", grid_template_columns = "1fr 1fr 1fr", gap = "6px",
                padding = "3px", border_radius = "8px",
                background_color = bgSurface, border = "1px solid " & border):
+            button(ref = goldBtn, `type` = "button",
+                   `data-theme-option` = "gold",
+                   `aria-pressed` = "true",
+                   display = "inline-flex", align_items = "center",
+                   justify_content = "center", gap = "6px",
+                   height = "30px", padding = "0 4px",
+                   border_radius = "6px", border = "0",
+                   font_size = "11px", font_weight = "600",
+                   white_space = "nowrap",
+                   font_family = "inherit", cursor = "pointer"):
+              text "Gold Dark"
             button(ref = lightBtn, `type` = "button",
                    `data-theme-option` = "light",
                    `aria-pressed` = "true",
                    display = "inline-flex", align_items = "center",
                    justify_content = "center", gap = "6px",
-                   height = "30px", padding = "0 8px",
+                   height = "30px", padding = "0 4px",
                    border_radius = "6px", border = "0",
                    font_size = "11px", font_weight = "600",
+                   white_space = "nowrap",
                    font_family = "inherit", cursor = "pointer"):
               text "Warm Light"
             button(ref = darkBtn, `type` = "button",
@@ -5792,13 +5805,14 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                    `aria-pressed` = "false",
                    display = "inline-flex", align_items = "center",
                    justify_content = "center", gap = "6px",
-                   height = "30px", padding = "0 8px",
+                   height = "30px", padding = "0 4px",
                    border_radius = "6px", border = "0",
                    font_size = "11px", font_weight = "600",
+                   white_space = "nowrap",
                    font_family = "inherit", cursor = "pointer"):
               text "Studio Dark"
           span(font_size = "11px", color = textMuted, line_height = "1.45"):
-            text "Matches isonim.com warm paper palette or switches to studio dark."
+            text "Gold Dark is IsoNim's default. Warm Light matches the isonim.com paper palette."
     when defined(js):
       r.setInnerHtml(settingsIconHost,
         "<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z\"/></svg>")
@@ -5811,6 +5825,8 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
       settingsPosRev.val = settingsPosRev.val + 1)
     r.addEventListener(settingsBtn, "isonim-close-settings", proc() =
       settingsOpen.val = false)
+    r.addEventListener(goldBtn, "click", proc() =
+      capturedVm.setEditorTheme("gold"))
     r.addEventListener(lightBtn, "click", proc() =
       capturedVm.setEditorTheme("light"))
     r.addEventListener(darkBtn, "click", proc() =
@@ -5849,20 +5865,19 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
 
     let sBtnRef = settingsBtn
     let sPopRef = settingsPopover
+    let sGoldRef = goldBtn
     let sLightRef = lightBtn
     let sDarkRef = darkBtn
     createRenderEffect proc() =
       let open = settingsOpen.val
       let theme = capturedVm.editorTheme.val
       discard settingsPosRev.val
-      let isLight = theme != "dark"
       r.setAttribute(sBtnRef, "aria-expanded", if open: "true" else: "false")
-      r.setAttribute(sLightRef, "aria-pressed", if isLight: "true" else: "false")
-      r.setAttribute(sDarkRef, "aria-pressed", if not isLight: "true" else: "false")
-      r.setStyle(sLightRef, "background-color", if isLight: accent else: "transparent")
-      r.setStyle(sLightRef, "color", if isLight: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
-      r.setStyle(sDarkRef, "background-color", if not isLight: accent else: "transparent")
-      r.setStyle(sDarkRef, "color", if not isLight: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
+      for (btn, on) in [(sGoldRef, theme == "gold"), (sLightRef, theme == "light"),
+                        (sDarkRef, theme == "dark")]:
+        r.setAttribute(btn, "aria-pressed", if on: "true" else: "false")
+        r.setStyle(btn, "background-color", if on: accent else: "transparent")
+        r.setStyle(btn, "color", if on: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
       when isDomViewHost(E):
         if open:
           # The button's box through the nondet measure seam.
@@ -6428,7 +6443,7 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
     tdiv(`data-isonim-editor` = "true", `data-theme` = vm.editorTheme.val,
           display = "flex", flex_direction = "column",
           width = "100%", height = "100%",
-          font_family = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif",
+          font_family = "var(--isonim-font-sans, -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif)",
           font_size = "14px", background_color = bgBase,
           color = textPrimary, overflow = "hidden")
   block:
