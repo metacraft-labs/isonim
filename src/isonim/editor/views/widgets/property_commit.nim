@@ -281,7 +281,9 @@ proc applyPreviewStyle*(elementId, domPath, property, value: string;
   ## preview cannot evaluate, a shadow tree, an inline style that decides
   ## the property) nothing is set and this returns false: the preview is
   ## not shown a value in a rule the write may not touch, and the caller
-  ## lets the write's reload show the result instead.
+  ## lets the write's reload show the result instead. So too for a name that
+  ## is not a CSS property, with no cell behind it: an inline text edit's
+  ## `text` is set on no rule, and this returns false.
   if sourceScope == sskLocalInstance and condition.len == 0 and
       localPreviewRefusal(elementId, domPath, property).len > 0: return
   when defined(js):

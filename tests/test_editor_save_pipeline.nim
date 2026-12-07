@@ -1399,6 +1399,179 @@ suite "A written removal keeps its preview record":
       check vm.previewSourceCaughtUp.val == 0
       dispose()
 
+const TitleFile = "title.schema"
+const TitleOriginal = "title.text=Lisbon by tram\n"
+const TitleTextKey = "fixture.title.text"
+
+proc titleEditor(project: MemoryProject): EditorVM =
+  ## The save pipeline's editor with a heading selected whose text a story
+  ## fixture entry in `TitleFile` owns, so the canvas's inline text gesture
+  ## is written there, as a project maps it to its source.
+  project.files[ComponentFile] = ComponentOriginal
+  project.files[TokenFile] = TokenOriginal
+  project.files[TitleFile] = TitleOriginal
+  var adapter = memoryAdapter(project)
+  adapter.schema.add WorkspaceEditableSchemaEntry(key: TitleTextKey,
+    kind: wskStoryFixture, file: TitleFile, path: "title.text",
+    story: badgeStory, property: "text")
+  let span = SourceSpan(file: TitleFile, line: 1, column: 1, endLine: 1,
+    endColumn: TitleOriginal.len)
+  result = createEditorVM(newEditorWorkspace(
+    title = "save pipeline",
+    storyGroups = @[StoryGroup(name: badgeStory.group, kind: badgeStory.kind,
+      expanded: true, items: @[StoryItem(name: badgeStory.name,
+        kind: badgeStory.kind, group: badgeStory.group)])],
+    componentVariants = @[badgeVariant()],
+    designSystemSchema = DesignSystemSchema(schemaVersion: 1,
+      projectId: "save-pipeline", ownerPackage: "isonim-tests",
+      frameworkContract: "isonim-editor-design-schema-v1",
+      nodes: @[DesignSchemaNode(key: TitleTextKey, kind: dsnStoryFixture,
+        component: "StatusBadge", property: "text", value: "Lisbon by tram",
+        sourceSpan: span, stories: @[badgeStory])],
+      sourceOwnership: @[DesignSourceOwnership(property: "text",
+        schemaKey: TitleTextKey, nodeKey: TitleTextKey, sourceSpan: span)]),
+    permissions = EditorWorkspacePermissions(readSource: true,
+      writeSource: true),
+    editAdapter = adapter,
+    initialStory = some(badgeStory)))
+  check result.selectInspectorElement(ElementRef(id: "title", tag: "h1",
+    sourceKey: "title", schemaKey: "fixture.title", sourceFile: TitleFile,
+    sourceLine: 1, properties: @[PropertyInfo(name: "text",
+      value: "Lisbon by tram", origin: poConstant,
+      originDetail: "fixture:" & TitleTextKey, sourceFile: TitleFile,
+      sourceLine: 1, schemaKey: TitleTextKey, directStyleAllowed: true)]))
+
+suite "An undone value the preview cannot show reloads the preview":
+  ## Every edit is undoable, and undo puts back exactly what the edit
+  ## replaced: undoing a written edit stages a write that restores it, and
+  ## undoing a pending one withdraws it. An undone or redone edit leaves the
+  ## preview, not only the file, as it was. An undo or a redo shows the
+  ## value it restores through the preview's declaration path; an inline
+  ## text edit's `text` is no declaration, so the preview answers that it
+  ## could not show it, and is then rebuilt from the source: by the write the
+  ## command staged, or, when the command leaves nothing to write, at once.
+  ##
+  ## The preview view applies `previewValueRequest` and reports whether it
+  ## could show the value (`EditorVM.notePreviewValueApplied`). A headless VM
+  ## runs no view, so these cases make that report themselves, with the
+  ## answer the browser's frame gives -- `text` is not shown, a CSS
+  ## declaration is; the browser half, where the frame gives it, is
+  ## `tests/test_editor_inline_text_undo_gui.mjs`.
+
+  test "an undone inline text edit is written and its write reloads the preview":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = titleEditor(project)
+      check vm.applyDirectCanvasInlineText("Porto by river").ok
+      vm.save()
+      check project.files[TitleFile] == "title.text=Porto by river\n"
+      let reloads = vm.livePreviewReloadGeneration.val
+      let saves = vm.autoSaveGeneration.val
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.inspector.previewValueRequest.val.property == "text"
+      check vm.inspector.previewValueRequest.val.value == "Lisbon by tram"
+      vm.notePreviewValueApplied(shown = false)
+      # A write is coming, and it is what reloads the preview.
+      check vm.previewMissesPendingEdits.val
+      check vm.autoSaveGeneration.val == saves + 1
+      check vm.livePreviewReloadGeneration.val == reloads
+      vm.save()
+      check project.files[TitleFile] == TitleOriginal
+      check vm.livePreviewReloadGeneration.val == reloads + 1
+      # And the redo, the same way forwards.
+      check vm.runEditorCommand(eckRedo).status == ecsSucceeded
+      check vm.inspector.previewValueRequest.val.value == "Porto by river"
+      vm.notePreviewValueApplied(shown = false)
+      check vm.livePreviewReloadGeneration.val == reloads + 1
+      vm.save()
+      check project.files[TitleFile] == "title.text=Porto by river\n"
+      check vm.livePreviewReloadGeneration.val == reloads + 2
+      dispose()
+
+  test "an inline text edit undone before its write reloads the preview at once":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = titleEditor(project)
+      check vm.applyDirectCanvasInlineText("Faro by sea").ok
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      let reloads = vm.livePreviewReloadGeneration.val
+      let saves = vm.autoSaveGeneration.val
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.inspector.previewValueRequest.val.property == "text"
+      vm.notePreviewValueApplied(shown = false)
+      # Nothing is left to write, so no write would reload the preview: it
+      # is reloaded now, from the file the edit never reached.
+      check vm.livePreviewReloadGeneration.val == reloads + 1
+      check vm.autoSaveGeneration.val == saves
+      check not vm.previewMissesPendingEdits.val
+      check not vm.previewShowsPendingEdits.val
+      check project.files[TitleFile] == TitleOriginal
+      check project.writes == 0
+      dispose()
+
+  test "with another edit still pending the write reloads the preview":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = titleEditor(project)
+      check vm.editComponentProperty("StatusBadge", "default", "tone",
+        "success").status == pesAccepted
+      check vm.applyDirectCanvasInlineText("Faro by sea").ok
+      check vm.inspector.pendingSourceEdits.val.len == 2
+      let reloads = vm.livePreviewReloadGeneration.val
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      vm.notePreviewValueApplied(shown = false)
+      check vm.livePreviewReloadGeneration.val == reloads
+      check vm.previewMissesPendingEdits.val
+      vm.save()
+      check project.files[ComponentFile].contains("badge.tone=success")
+      check project.files[TitleFile] == TitleOriginal
+      check vm.livePreviewReloadGeneration.val == reloads + 1
+      dispose()
+
+  test "a project that only stages edits releases the preview's held values instead":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = titleEditor(project)
+      vm.workspaceEditAdapter.stagingOnly = true
+      check vm.applyDirectCanvasInlineText("Faro by sea").ok
+      let reloads = vm.livePreviewReloadGeneration.val
+      let releases = vm.previewHoldRelease.val
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      vm.notePreviewValueApplied(shown = false)
+      check vm.livePreviewReloadGeneration.val == reloads
+      check vm.previewHoldRelease.val == releases + 1
+      dispose()
+
+  test "a CSS value the preview shows is not reloaded, written or withdrawn":
+    # Control: the undo of a declaration keeps the declaration path's fast
+    # route. Its write requests no reload, and a withdrawn pending edit
+    # schedules nothing and reloads nothing.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.selectBadge()
+      vm.editGap("8px")
+      vm.save()
+      let reloads = vm.livePreviewReloadGeneration.val
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.inspector.previewValueRequest.val.property == "gap"
+      vm.notePreviewValueApplied(shown = true)
+      check vm.previewShowsPendingEdits.val
+      check not vm.previewMissesPendingEdits.val
+      vm.save()
+      check project.files[ComponentFile].contains("badge.gap=4px")
+      check vm.livePreviewReloadGeneration.val == reloads
+      vm.editGap("12px")
+      let saves = vm.autoSaveGeneration.val
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      vm.notePreviewValueApplied(shown = true)
+      check vm.autoSaveGeneration.val == saves
+      check vm.livePreviewReloadGeneration.val == reloads
+      dispose()
+
 suite "An accepted proposal asks the questions its commit would":
   ## isonim-pm issue 2026-11-19-an-accepted-agent-proposal-can-write-a-token-
   ## removal-the-preview-does-not-record; editor spec "Saving": "a commit"

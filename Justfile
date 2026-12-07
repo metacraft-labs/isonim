@@ -2535,6 +2535,16 @@ test-editor-preview-follows-write-gui: _require-dev-chromium node-deps
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_preview_follows_write_gui.mjs
 
+# Undoing an inline text edit, written or still pending, and redoing it puts
+# the source's text back in the preview, not only in the file; the preview's
+# declaration path refuses `text`, which is not a CSS property, and a CSS
+# undo is still shown without a reload. Same host as the canvas resize cases,
+# with the card title mapped.
+test-editor-inline-text-undo-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inline_text_undo_gui.mjs
+
 # A written Reset (or any removal) stays removed when the preview is rebuilt
 # without a write, View then Edit, in a document preview and a mounted one
 # (isonim-pm issue 2026-11-18-after-a-reset-the-preview-shows-the-removed-

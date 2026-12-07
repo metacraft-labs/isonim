@@ -603,7 +603,9 @@ type
       ## Set by any commit, undo or redo since the last write whose value the
       ## preview could not show (`applyPreviewStyle` returned false), and
       ## cleared only by that write: it forces the write's reload, which is
-      ## what shows such an edit. A separate flag rather than
+      ## what shows such an edit. (An undo or redo that leaves nothing to
+      ## write reloads the preview at once instead, and clears it:
+      ## `notePreviewValueApplied`.) A separate flag rather than
       ## `previewShowsPendingEdits` going false, because the next commit the
       ## preview does show must not take the reload back -- a padding edit the
       ## preview could not show and a margin edit it could, written together,
@@ -13436,6 +13438,42 @@ proc noteCommitForAutoSave*(editor: EditorVM) =
   if editor.inspector.pendingSourceEdits.val.len > 0 and
       not editor.workspaceEditAdapter.isNil:
     editor.autoSaveGeneration.val = editor.autoSaveGeneration.val + 1
+
+proc notePreviewValueApplied*(editor: EditorVM; shown: bool) =
+  ## The preview view has applied `InspectorVM.previewValueRequest` -- the
+  ## value an undo or a redo restores -- and ``shown`` says whether the
+  ## preview shows it now (`property_commit.applyPreviewStyle`). Records that
+  ## for the write the command staged, and schedules the write, as a commit
+  ## does.
+  ##
+  ## A value the preview could not show is shown by that write's reload
+  ## (`previewMissesPendingEdits`), which rebuilds the preview from the
+  ## written source: a declaration the preview cannot place soundly, or an
+  ## inline text edit's `text`, which is not a declaration at all. When the
+  ## command leaves nothing to write -- it withdrew the last pending edit, so
+  ## the file already holds the value it restores -- no write comes to reload
+  ## the preview, and the preview went on showing the withdrawn edit: an
+  ## inline text edit undone before its write kept the typed text on screen
+  ## while the file never changed. So the preview is reloaded now, as that
+  ## write would have reloaded it; a project that only stages edits has its
+  ## held values released instead, as its write would (`previewHoldRelease`).
+  if shown: editor.previewShowsPendingEdits.val = true
+  else: editor.previewMissesPendingEdits.val = true
+  editor.noteCommitForAutoSave()
+  if shown or editor.inspector.pendingSourceEdits.val.len > 0:
+    return
+  # Nothing is pending, so the file holds every edit committed so far, and
+  # the reloaded preview shows it. The values the preview keeps for a rebuilt
+  # frame are kept (no `previewSourceCaughtUp`), as by every reload that is
+  # not a write's (`reloadPreviewAfterCaptureFault`): they agree with the file.
+  editor.previewShowsPendingEdits.val = false
+  editor.previewMissesPendingEdits.val = false
+  let adapter = editor.workspaceEditAdapter
+  if not adapter.isNil and adapter.stagingOnly:
+    editor.previewHoldRelease.val = editor.previewHoldRelease.val + 1
+  else:
+    editor.livePreviewReloadGeneration.val =
+      editor.livePreviewReloadGeneration.val + 1
 
 proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardable.} =
   ## Apply pending source plans through a project-owned adapter transaction.

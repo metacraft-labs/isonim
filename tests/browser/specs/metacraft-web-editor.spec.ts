@@ -2961,6 +2961,11 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       await expect
         .poll(() => topbarStoryOverride("dom.component-topbar.title.order", "order"))
         .toBe(shownOrder);
+      // The source holds no title text override yet, so the title shown now
+      // is the story's own: what Undo has to bring back on screen.
+      expect(topbarStoryOverride("dom.component-topbar.title.text", "text")).toBeNull();
+      const sourceTitle = (await title.textContent())?.trim() ?? "";
+      expect(sourceTitle).not.toBe("");
       await title.dblclick({ force: true });
       await page.keyboard.type("Operations Center");
       await page.keyboard.press("Enter");
@@ -2984,6 +2989,9 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       await expect
         .poll(() => topbarStoryOverride("dom.component-topbar.title.text", "text"))
         .toBeNull();
+      // And the preview follows the source: the title shows the story's own
+      // text again, not the undone edit's.
+      await expect(title).toHaveText(sourceTitle);
     } finally {
       await restoreDevWorkspace(page, workspaceBefore);
     }

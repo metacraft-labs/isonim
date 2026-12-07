@@ -5973,6 +5973,14 @@ proc editablePreviewDocument*(documentHtml: string;
     if (!el && path) { try { el = document.querySelector(path); } catch (e) {} }
     return el;
   }
+  // Whether ``name`` is a property this browser's CSS knows, custom
+  // properties included. Every property takes a CSS-wide keyword
+  // (https://www.w3.org/TR/css-values-4/#common-keywords), so `CSS.supports`
+  // with `initial` answers for the name alone
+  // (https://www.w3.org/TR/css-conditional-3/#the-css-namespace).
+  function cssProperty(name) {
+    try { return CSS.supports(String(name), 'initial'); } catch (e) { return false; }
+  }
   window.__isonimOverrideValue = function (id, path, property, condition) {
     if (window.__isonimPreviewChanged) return '';
     var el = elementFor(id, path);
@@ -5992,8 +6000,15 @@ proc editablePreviewDocument*(documentHtml: string;
   // shows no change, as the written file will not. Otherwise the declaration
   // goes to the rule the cascade uses (`resolveRule`), and nowhere when that
   // cannot be told soundly.
+  //
+  // A name that is not a CSS property -- the inline text gesture's `text`,
+  // which an undo or redo of that gesture sends here -- is never set, and
+  // says so. `setProperty` and `removeProperty` ignore an unknown name
+  // without an error, so the rule found for it would "take" a value nothing
+  // renders; reported as shown, the editor took the preview to be current
+  // and the write skipped the reload that alone can show the source's text.
   function setDeclaration(id, path, property, value, scope, condition, rule) {
-    if (!property) return false;
+    if (!property || !cssProperty(property)) return false;
     if (condition) {
       var target = elementFor(id, path);
       if (!target) return false;
@@ -7029,7 +7044,10 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
   # The ViewModels cannot touch a DOM, so `undoCssPropertyEdit` publishes a
   # request and this applies it -- through `applyPreviewStyle`, the same path a
   # fresh edit takes, so an undone value lands on the rule the cascade uses or
-  # the cell it came from exactly as the original did.
+  # the cell it came from exactly as the original did. A value that path
+  # cannot show -- an inline text edit's text is neither a declaration nor a
+  # cell -- is shown by reloading the preview from the source instead
+  # (`EditorVM.notePreviewValueApplied`).
   when isDomViewHost(E):
     # A write that ends without reloading the preview (failed, or staged
     # only) releases a canvas drag's held value in the frame: no reload is
@@ -7056,16 +7074,15 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
             sideValue, request.sourceScope, request.condition, request.rule):
           shown = false
       # The write that follows must not reload the preview out from under it,
-      # for the same reason a commit sets this -- unless the preview could not
-      # show it, when that reload is what shows the result.
-      if shown: vm.previewShowsPendingEdits.val = true
-      else: vm.previewMissesPendingEdits.val = true
-      # And schedule the write. An undo that only moves the preview and the
-      # inspector leaves the file saying what the user just took back -- which
-      # is how this looked before: the value returned to 40px on screen while
-      # the stylesheet still read 55px, and the next rebuild would have put it
-      # back. Undoing after a save is itself an edit, so it saves like one.
-      vm.noteCommitForAutoSave()
+      # for the same reason a commit's must not -- unless the preview could
+      # not show it, when that reload is what shows the result (and with no
+      # write to come, a reload now). And schedule the write. An undo that only
+      # moves the preview and the inspector leaves the file saying what the
+      # user just took back -- which is how this looked before: the value
+      # returned to 40px on screen while the stylesheet still read 55px, and
+      # the next rebuild would have put it back. Undoing after a save is
+      # itself an edit, so it saves like one.
+      vm.notePreviewValueApplied(shown)
 
   # Selection restore, on its own. Reads a string memo and an int, so a click
   # costs one ElementRef copy rather than a rebuild of the whole document.
