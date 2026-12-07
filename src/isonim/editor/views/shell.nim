@@ -3317,8 +3317,7 @@ proc renderSectionFrame[R, E](r: R; vm: EditorVM;
   var addBtn: E
   let row = ui(r):
     tdiv(`data-inspector-section-row` = slug,
-         display = "flex", flex_direction = "column",
-         border_bottom = "1px solid " & borderFaint):
+         display = "flex", flex_direction = "column"):
       tdiv(ref = headerEl,
            `data-inspector-section-header` = slug,
            `data-expanded` = "true",
@@ -4545,8 +4544,19 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
          # pinned over the row (PSZ-M3 had it sticky at the trailing edge), so
          # it never covers the viewport strip or any other control. When the
          # row does not fit, the row scrolls, as for every other control.
-         background_color = bgSurface, border = "1px solid " & border,
-         border_radius = "6px", padding = "2px")
+         # Design call (2026-12): two troughs, "Fit" on its own and
+         # "− 100% +" together; the middle readout is the 100% button.
+         background_color = "transparent", padding = "0")
+  proc trough(kind: string): E =
+    result = ui(r):
+      tdiv(`data-preview-zoom-trough` = kind,
+           display = "inline-flex", align_items = "center", gap = "4px",
+           background_color = bgSurface, border = "1px solid " & border,
+           border_radius = "6px", padding = "2px")
+  let fitTrough = trough("fit")
+  let stepTrough = trough("step")
+  r.appendChild(group, fitTrough)
+  r.appendChild(group, stepTrough)
   proc textControl(label, glyph: string; action: proc() {.closure.}): E =
     result = ui(r):
       button(`type` = "button", tabindex = "0", `aria-label` = label,
@@ -4563,23 +4573,24 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
     r.addEventListener(result, "click", action)
   let fitButton = textControl("Fit preview to the area", "Fit",
     proc() = vm.setPreviewZoomFit())
-  let actualButton = textControl("Show preview at 100%", "100%",
-    proc() = vm.setPreviewZoomLevel(1.0))
-  r.setAttribute(actualButton, "data-preview-zoom-actual", "true")
-  r.appendChild(group, fitButton)
-  r.appendChild(group, actualButton)
+  r.appendChild(fitTrough, fitButton)
   let zoomOutButton = chromeGlyphButton[R, E](r, "Zoom preview out", "−",
     proc() = vm.stepPreviewZoomBy(-1))
-  r.appendChild(group, zoomOutButton)
-  let readout = ui(r):
-    span(`data-preview-zoom-level` = "true", min_width = "40px",
-         text_align = "center", font_size = "11px",
-         font_variant_numeric = "tabular-nums", color = textSecondary):
-      text "100%"
-  r.appendChild(group, readout)
+  r.appendChild(stepTrough, zoomOutButton)
+  # The readout and the "100%" button are one element: it shows the current
+  # scale and a press sets the preview to 100 % (filled while it is).
+  let readout = textControl("Show preview at 100%", "100%",
+    proc() = vm.setPreviewZoomLevel(1.0))
+  let actualButton = readout
+  r.setAttribute(readout, "data-preview-zoom-actual", "true")
+  r.setAttribute(readout, "data-preview-zoom-level", "true")
+  r.setStyle(readout, "min-width", "48px")
+  r.setStyle(readout, "padding", "2px 6px")
+  r.setStyle(readout, "font-variant-numeric", "tabular-nums")
+  r.appendChild(stepTrough, readout)
   let zoomInButton = chromeGlyphButton[R, E](r, "Zoom preview in", "+",
     proc() = vm.stepPreviewZoomBy(1))
-  r.appendChild(group, zoomInButton)
+  r.appendChild(stepTrough, zoomInButton)
   # PSZ-M2: the two controls only full screen adds. Hidden in the chrome bar;
   # shown when the cluster floats (the effect below). The browser request is
   # open decision D2: a press asks the browser for its own full screen.
@@ -4587,8 +4598,8 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
     "Request browser full screen", "⤢", proc() = requestBrowserFullScreen())
   let leaveFullScreenButton = chromeGlyphButton[R, E](r,
     "Leave full screen", "✕", proc() = vm.setPreviewFullScreen(false))
-  r.appendChild(group, browserFullScreenButton)
-  r.appendChild(group, leaveFullScreenButton)
+  r.appendChild(stepTrough, browserFullScreenButton)
+  r.appendChild(stepTrough, leaveFullScreenButton)
   r.setStyle(browserFullScreenButton, "display", "none")
   r.setStyle(leaveFullScreenButton, "display", "none")
   # The glyph buttons keep the shared chrome-glyph width but take the 22 px
@@ -4651,8 +4662,9 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
       if fullScreen: "inline-flex" else: "none")
     r.setStyle(leaveFullScreenButton, "display",
       if fullScreen: "inline-flex" else: "none")
-    r.setStyle(group, "box-shadow",
-      if fullScreen: "0 8px 24px rgba(0,0,0,0.45)" else: "none")
+    for t in [fitTrough, stepTrough]:
+      r.setStyle(t, "box-shadow",
+        if fullScreen: "0 8px 24px rgba(0,0,0,0.45)" else: "none")
     r.setStyle(group, "opacity",
       if fullScreen and not revealed: "0" else: "1")
     r.setStyle(group, "pointer-events",

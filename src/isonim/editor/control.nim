@@ -200,7 +200,7 @@ proc evaluateCommand*(vm: EditorVM; request: EditorCommandRequest): EditorComman
       failure = "This host has no element focus renderer."
   of eckSave, eckRevert, eckUndo, eckRedo:
     if not vm.workspacePermissions.val.writeSource:
-      failure = "This workspace is read-only for source changes."
+      failure = "This project is view-only, so changes cannot be saved."
     elif vm.workspaceEditAdapter == nil:
       failure = "No durable workspace edit adapter is available."
     else: return vm.evaluateCommand(request.kind)

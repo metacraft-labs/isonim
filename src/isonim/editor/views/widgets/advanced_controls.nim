@@ -23,6 +23,7 @@ from isonim/core/batch import untrack
 import isonim/core/nondet as nondet
 import isonim/dsl/ui
 import isonim/editor/types
+import isonim/editor/property_labels
 import isonim/editor/numeric_precision
 import isonim/editor/viewmodels
 import isonim/editor/views/view_lifecycle
@@ -133,7 +134,7 @@ proc compoundRefusal*(vm: EditorVM; property: string;
   if vm.inspector.selectedElement.val.tag.len == 0:
     return "Select an element to edit its " & property & "."
   if vm.inspectorProperty(property).isNone:
-    return "The selected element does not expose " & property & "."
+    return "Can't change " & propertyLabel(property) & " on this element."
   if wiring.readOnlyReason != nil:
     return wiring.readOnlyReason()
 

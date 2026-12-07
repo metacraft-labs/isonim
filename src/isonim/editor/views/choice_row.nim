@@ -251,7 +251,7 @@ proc buildRowChip[R, E](r: R; option: CompactChoiceOption): E =
           justify_content = "center",
           padding = "0 7px",
           border = "1px solid " & (if selected: accent else: border),
-          border_radius = "10px",
+          border_radius = "4px",
           background_color = (if selected: accent &
               "55" else: bgInput),
           color = (if enabled: (if selected: textPrimary else: textMuted) else: textDim),
@@ -385,7 +385,7 @@ proc renderCompactChoiceRow*[R, E](r: R; label, ariaLabel: string;
                 # v4: strip background is gone; give the overflow chevron its
                 # own pill border so it matches the new chip styling.
                 border = "1px solid " & border,
-                border_radius = "10px",
+                border_radius = "4px",
                 `aria-label` = "More " & ariaLabel):
           text "\xE2\x8C\x84"
         tdiv(ref = popupListNode,

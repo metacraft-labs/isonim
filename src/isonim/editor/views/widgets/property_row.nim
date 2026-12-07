@@ -283,10 +283,10 @@ const
 
   # Unit chip. Phase H: dropped background — the chip reads as plain
   # muted text right-aligned inside the input. Figma's pattern.
-  # Refusal line. Amber rather than red: a refused edit is a
-  # correctable condition (wrong scope, read-only workspace), not a
-  # crash, and the palette reserves red for review errors.
-  prMessageColor = "#FBBF24"
+  # Refusal line. The theme's error colour (light red in Studio Dark,
+  # deep red in Warm Light), on design request: amber read as a warning
+  # rather than "this change was not made".
+  prMessageColor = "var(--isonim-error, #BE302A)"
 
   prUnitBg       = "transparent"
   prUnitColor    = "var(--isonim-text-muted, #6B675F)"
@@ -2433,9 +2433,12 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         `data-property-row-message` = "true",
         role = "status",
         `aria-live` = "polite",
-        padding = "0 0 2px " & prLabelWidth,
-        font_size = "10px",
-        line_height = "1.35",
+        # Directly under the field and aligned with its left edge, with
+        # room below, so it reads as belonging to this field and not to
+        # the next one (Nikolay, 2026-12-05).
+        padding = "2px 0 8px",
+        font_size = "11px",
+        line_height = "14px",
         color = prMessageColor):
         text ""
     r.appendChild(root, messageEl)

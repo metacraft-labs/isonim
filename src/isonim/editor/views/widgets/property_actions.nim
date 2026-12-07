@@ -133,7 +133,7 @@ proc mountPropertyActionsMenu*[R, E](r: R; parent, anchor: E;
       tdiv(ref = messageNode, role = "status",
            `data-property-actions-message` = "true",
            padding = "2px 8px", font_size = "10px", line_height = "1.35",
-           color = "#FBBF24")
+           color = "var(--isonim-error, #BE302A)")
 
   var alive = true
   onCleanup(proc() = alive = false)

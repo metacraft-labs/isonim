@@ -11,6 +11,7 @@ from std/unicode import runeLen, runeSubStr
 import isonim/core/[signals, computation, batch]
 import isonim/viewmodel
 import isonim/editor/types
+import isonim/editor/property_labels
 import isonim/editor/preview_zoom
 import isonim/editor/preview_fullscreen
 import isonim/editor/html_classes
@@ -4434,7 +4435,7 @@ proc commandRequirementFailure(editor: EditorVM;
   if kind in {eckApply, eckSave} and
       editor.inspector.pendingSourceEdits.val.len > 0:
     if not permissions.writeSource:
-      return "This workspace is read-only for source changes."
+      return "This project is view-only, so changes cannot be saved."
     if not editor.sourceAdapterReady.val:
       return "No source edit adapter is ready."
     return ""
@@ -4455,7 +4456,7 @@ proc commandRequirementFailure(editor: EditorVM;
     if source.file.len == 0:
       return "No source metadata is available for the selected element."
     if not permissions.writeSource:
-      return "This workspace is read-only for source changes."
+      return "This project is view-only, so changes cannot be saved."
     if not editor.sourceAdapterReady.val:
       return "No source edit adapter is ready."
 
@@ -5962,7 +5963,7 @@ proc preparePropertyEdit*(inspector: InspectorVM;
     if normalizedRequest.newValue.strip.len == 0 or element.sourceFile.len == 0:
       outcome = withStatus(pesRejected, @[
         diagnostic(pedUnknownProperty, element, normalizedRequest.property,
-          "The selected element does not expose this property.")
+          "Can't change this setting on this element.")
       ])
       return PreparedPropertyEdit(outcome: outcome)
     prop = PropertyInfo(
@@ -7703,7 +7704,7 @@ func resolveDesignSourceOwnership*(schema: DesignSystemSchema;
 
   if not foundProperty:
     result.diagnostics.add designDiagnostic(dsdMissingSourceOwnership,
-      "Selected element does not expose property '" & property & "'.",
+      "Can't change " & propertyLabel(property) & " on this element.",
       element.sourceFile, element.sourceLine, property, element.schemaKey)
     return
 
@@ -8056,7 +8057,7 @@ func propertyOrDefault(element: ElementRef; property, fallback: string): Propert
     sourceLine: element.sourceLine, schemaKey: element.schemaKey & "." & property,
     directStyleAllowed: true)
 
-const ReadOnlySourceRefusal = "This workspace is read-only for source changes."
+const ReadOnlySourceRefusal = "This project is view-only, so changes cannot be saved."
 
 proc stagedWriteRefusal(editor: EditorVM): string =
   ## Why an edit staged into the source journal (a canvas gesture, a
@@ -9191,7 +9192,7 @@ proc planSharedDesignEdit*(editor: EditorVM; property, newValue: string;
       break
   if not found:
     let diagnostic = PropertyEditDiagnostic(kind: pedUnknownProperty,
-      message: "The selected element does not expose this shared property.",
+      message: "Can't change this shared setting on this element.",
       file: element.sourceFile, line: element.sourceLine, property: property)
     return SharedDesignEditResult(status: pesRejected,
       diagnostics: @[diagnostic])
@@ -9272,11 +9273,11 @@ proc propertyResetRefusal*(editor: EditorVM; property: string;
       found = true
       break
   if not found:
-    return "The selected element does not expose " & property & "."
+    return "Can't change " & propertyLabel(property) & " on this element."
   if prop.value.strip.len == 0:
     return "There is no " & property & " declaration to reset."
   if not editor.workspacePermissions.val.writeSource:
-    return "This workspace is read-only for source changes."
+    return "This project is view-only, so changes cannot be saved."
   # The row's commit goes to the native source writer whenever that boundary
   # is installed (`inspectorRowWiring.commitAsync`). Whether it can remove the
   # declaration is stated per editable declaration by the native project
@@ -9355,16 +9356,17 @@ proc propertyValueCommitRefusal*(editor: EditorVM; property, value: string;
   ## decides the rest under the project lock.
   let element = editor.inspector.selectedElement.val
   if element.tag.len == 0:
-    return "Select an element before editing " & property & "."
+    # Plain words: shown under the field it concerns, so no CSS name.
+    return "Select an element first."
   var found = false
   for candidate in element.properties:
     if candidate.name == property:
       found = true
       break
   if not found:
-    return "The selected element does not expose " & property & "."
+    return "Can't change " & propertyLabel(property) & " on this element."
   if not editor.workspacePermissions.val.writeSource:
-    return "This workspace is read-only for source changes."
+    return "This project is view-only, so changes cannot be saved."
   if editor.hasAsyncSourceProject or editor.inspectorSourceCommit != nil:
     let prepared = editor.inspector.preparePropertyEdit(PropertyEditRequest(
       property: property, newValue: value, kind: pekCss,
@@ -9484,8 +9486,8 @@ proc responsiveOverrideScope*(editor: EditorVM;
       found = true
       break
   if not found:
-    return (SourceScopeChoice(), "The selected element does not expose " &
-      property & ".")
+    return (SourceScopeChoice(), "Can't change " & propertyLabel(property) &
+      " on this element.")
   var unwritable = -1
   let choices = editor.sourceScopeChoices(prop)
   for i, choice in choices:
@@ -9514,7 +9516,7 @@ proc responsiveOverridePlan(editor: EditorVM; property, value,
     return (SourceEditPlan(), "Select an element before setting a " &
       "responsive override.")
   if not editor.workspacePermissions.val.writeSource:
-    return (SourceEditPlan(), "This workspace is read-only for source changes.")
+    return (SourceEditPlan(), "This project is view-only, so changes cannot be saved.")
   if editor.hasAsyncSourceProject or editor.inspectorSourceCommit != nil:
     return (SourceEditPlan(), "The native source connection does not write " &
       "responsive overrides.")
@@ -9761,7 +9763,7 @@ proc detachSharedDesignProperty*(editor: EditorVM;
       break
   if not found:
     let diagnostic = PropertyEditDiagnostic(kind: pedUnknownProperty,
-      message: "The selected element does not expose a detachable shared style property.",
+      message: "This element has no shared style to detach.",
       file: element.sourceFile, line: element.sourceLine, property: property)
     editor.inspector.editDiagnostics.val = @[diagnostic]
     return SharedDesignEditResult(status: pesRejected,
@@ -10414,7 +10416,7 @@ proc detachStyleClass*(editor: EditorVM; property: string): StyleOperationResult
   let found = editor.findSelectedStyleProperty(property)
   if not found.ok:
     return rejectStyleOperation(scokDetachClass, found.prop,
-      "The selected element does not expose a detachable style property.")
+      "This element has no style to detach.")
   let prop = found.prop
   let className = prop.originDetail.classNameFromOriginDetail()
   if className.len == 0:
@@ -10442,7 +10444,7 @@ proc promoteLocalOverride*(editor: EditorVM; property: string;
   let found = editor.findSelectedStyleProperty(property)
   if not found.ok:
     return rejectStyleOperation(scokPromoteLocalOverride, found.prop,
-      "The selected element does not expose a promotable style property.")
+      "This element has no style to promote.")
   let prop = found.prop
   if prop.origin != poSetStyle and prop.sharedCount > 0:
     return rejectStyleOperation(scokPromoteLocalOverride, prop,
@@ -10491,7 +10493,7 @@ proc tokenizeStyleValue*(editor: EditorVM; property,
   let found = editor.findSelectedStyleProperty(property)
   if not found.ok:
     return rejectStyleOperation(scokTokenizeValue, found.prop,
-      "The selected element does not expose a tokenizable style property.",
+      "This element has no style to turn into a token.",
       tokenKey = tokenKey)
   let prop = found.prop
   if tokenKey.strip().len == 0:
@@ -13505,7 +13507,7 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
   # diagnostic.
   if not editor.workspacePermissions.val.writeSource:
     return editor.failWorkspaceEdit(@[workspaceDiagnostic(wedMissingOperation,
-      "This workspace is read-only for source changes.",
+      "This project is view-only, so changes cannot be saved.",
       file = "", schemaKey = "", property = "")])
 
   let ownershipDiagnostics = editor.inspector.sourceJournalOwnershipDiagnostics()
@@ -14575,7 +14577,7 @@ proc proposalRevertRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string
   ## and each restoration can still find the lines the acceptance wrote
   ## (`restoreSourceWrite`, the check an undo of a written edit makes).
   if not editor.workspacePermissions.val.writeSource:
-    return "This workspace is read-only for source changes."
+    return "This project is view-only, so changes cannot be saved."
   let adapter = editor.workspaceEditAdapter
   if adapter.isNil or adapter.readFile.isNil or editor.hasAsyncSourceProject:
     return
@@ -14879,7 +14881,7 @@ proc proposalAcceptRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string
   ## element renders, and a proposal is an edit of the source with no
   ## element: it is accepted from the chat, whatever the inspector selects.
   if not editor.workspacePermissions.val.writeSource:
-    return "This workspace is read-only for source changes."
+    return "This project is view-only, so changes cannot be saved."
   # A native-inspector composition writes only through its native worker,
   # from the inspector's property fields (`stagedWriteRefusal`): a
   # proposal's plans would be journaled and could never be written -- the

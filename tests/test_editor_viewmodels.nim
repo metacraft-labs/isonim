@@ -734,7 +734,7 @@ suite "Editor ViewModels (M25 edit commands)":
       check vm.selectInspectorElement(commandElement())
       let readOnly = vm.evaluateCommand(eckSave)
       check readOnly.status == ecsDisabled
-      check readOnly.diagnostic.contains("read-only")
+      check readOnly.diagnostic.contains("view-only")
 
       vm.workspacePermissions.val = EditorWorkspacePermissions(
         readSource: true,
@@ -2679,7 +2679,7 @@ suite "Editor ViewModels (M27 workspace file writes)":
         handle: "spacing", measurement: "gap=30px"))
       check not readOnly.ok
       check readOnly.diagnostics.len == 1 and
-        readOnly.diagnostics[0].message == "This workspace is read-only for source changes."
+        readOnly.diagnostics[0].message == "This project is view-only, so changes cannot be saved."
       check vm.inspector.pendingSourceEdits.val.len == 0
       check vm.inspector.undoStack.val.len == historyBefore
       check readFile(layoutFile).contains("360px")
@@ -2691,7 +2691,7 @@ suite "Editor ViewModels (M27 workspace file writes)":
         check not refusedCommand.ok
         check refusedCommand.diagnostics.len == 1 and
           refusedCommand.diagnostics[0].message ==
-            "This workspace is read-only for source changes."
+            "This project is view-only, so changes cannot be saved."
         check vm.inspector.pendingSourceEdits.val.len == 0
         check vm.inspector.undoStack.val.len == historyBefore
       dispose()
@@ -2951,7 +2951,7 @@ suite "Editor ViewModels (M27 workspace file writes)":
           vm.commitBrowserVectorSvg("<svg viewBox=\"0 0 24 24\"><path d=\"M1 1h22v22H1z\" /></svg>")]:
         check not outcome.ok
         check outcome.diagnostics.len == 1 and
-          outcome.diagnostics[0].message == "This workspace is read-only for source changes."
+          outcome.diagnostics[0].message == "This project is view-only, so changes cannot be saved."
         check vm.vectorEditor.document.val == doc
         check vm.vectorEditor.undoStack.val.len == 0
         check vm.inspector.pendingSourceEdits.val.len == 0
@@ -6020,7 +6020,7 @@ suite "Editor ViewModels (M27 workspace file writes)":
         writeSource: false)
       let denied = vm.applyWorkspaceFileEdits()
       check not denied.ok
-      check denied.diagnostics.anyIt(it.message.contains("read-only"))
+      check denied.diagnostics.anyIt(it.message.contains("view-only"))
       check readFile(classFile) == originalClass
       check readFile(tokenFile) == originalTokens
       check vm.inspector.pendingSourceEdits.val.len == cases.len
@@ -6963,12 +6963,12 @@ suite "Editor ViewModels (cross-surface integration)":
       check vm.writeBridgeClientState() == wbcsReadOnly
       let saveState = vm.commandState(eckSave)
       check saveState.status == ecsDisabled
-      check saveState.diagnostic.contains("read-only")
+      check saveState.diagnostic.contains("view-only")
 
       # Running the command refuses and reports the same reason.
       let ran = vm.runEditorCommand(eckSave)
       check ran.status == ecsFailed
-      check ran.diagnostic.contains("read-only")
+      check ran.diagnostic.contains("view-only")
       check readFile(sourceFile) == original
 
       # ... and so must the transaction itself. `applyWorkspaceFileEdits`
@@ -6979,7 +6979,7 @@ suite "Editor ViewModels (cross-surface integration)":
       # through any of them.
       let applied = vm.applyWorkspaceFileEdits()
       check not applied.ok
-      check applied.diagnostics.anyIt(it.message.contains("read-only"))
+      check applied.diagnostics.anyIt(it.message.contains("view-only"))
       check readFile(sourceFile) == original
 
       # The same door, opened by an accepted agent proposal. Reset the file
@@ -7260,7 +7260,7 @@ suite "Editor ViewModels (cross-surface integration)":
       vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
         writeSource: false)
       wiring.commit("24px")
-      check wiring.commitMessage.val.contains("read-only")
+      check wiring.commitMessage.val.contains("view-only")
       check vm.inspector.pendingSourceEdits.val.len == 0
       check readFile(firstFile) == "card-title.font-size=20px\n"
       vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
@@ -7354,7 +7354,7 @@ suite "Editor ViewModels (cross-surface integration)":
       let wiring = vm.inspectorRowWiring("font-size")
       wiring.commit("24px")
       check wiring.commitMessage.val ==
-        "This workspace is read-only for source changes."
+        "This project is view-only, so changes cannot be saved."
       check vm.inspector.pendingSourceEdits.val.len == 0
       check readFile(sourceFile) == original
 
@@ -7362,7 +7362,7 @@ suite "Editor ViewModels (cross-surface integration)":
       let outcome = vm.commitInspectorValue("font-size", "24px",
         sskLocalInstance)
       check not outcome.ok
-      check outcome.message.contains("read-only")
+      check outcome.message.contains("view-only")
       dispose()
 
   test "section_row_refuses_out_loud_with_no_selection_or_no_property":
@@ -7400,7 +7400,7 @@ suite "Editor ViewModels (cross-surface integration)":
       let unknown = vm.commitInspectorValue("grid-auto-flow", "column",
         sskLocalInstance)
       check not unknown.ok
-      check unknown.message.contains("does not expose")
+      check unknown.message.contains("Can't change")
       check vm.inspector.pendingSourceEdits.val.len == 0
       dispose()
 

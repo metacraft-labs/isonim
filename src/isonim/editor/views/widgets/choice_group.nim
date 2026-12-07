@@ -790,9 +790,19 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
                      if i == safe: "true" else: "false")
       r.setAttribute(optionNodes[i], "data-choice-group-disabled",
                      if isDisabled: "true" else: "false")
+      # The whole inline style is rewritten here, so it must carry the
+      # option's full look (text colour, padding, font). Writing only
+      # opacity/cursor dropped the colour and left browser-default black
+      # text, unreadable on the Studio Dark popup. The selected option
+      # takes the accent colour.
+      let optColor = if i == safe: cgPillBgOn else: cgTextPrim
       let optStyle =
-        if isDisabled: "opacity: 0.35; cursor: not-allowed;"
-        else: "opacity: 1; cursor: pointer;"
+        "display: flex; align-items: center; padding: 4px 12px;" &
+        " font-size: " & cgPillFontSize & "; font-weight: " & cgPillFontWeight &
+        "; font-family: inherit; line-height: 1.4; color: " & optColor &
+        "; background-color: transparent; border-radius: 4px; white-space: nowrap;" &
+        (if isDisabled: " opacity: 0.35; cursor: not-allowed;"
+         else: " opacity: 1; cursor: pointer;")
       r.setAttribute(optionNodes[i], "style", optStyle)
 
   when defined(js):

@@ -201,7 +201,7 @@ try {
     await accept(id);
     const note=proposalCard(id).locator('[data-agent-proposal-refusal="true"]');
     await note.waitFor();
-    assert.equal((await note.textContent()).trim(),'This workspace is read-only for source changes.');
+    assert.equal((await note.textContent()).trim(),'This project is view-only, so changes cannot be saved.');
     assert.equal(await pending(),0);
     assert.equal(await source(),before);
     trail.push({refusal:await note.textContent()});

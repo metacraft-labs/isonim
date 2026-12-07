@@ -206,6 +206,170 @@
         background-clip: padding-box;
         border: 2px solid transparent;
       }
+
+      /* ── Editor UI states (IsoNim design system) ─────────────────────
+        Colors come from the theme variables in browser.nim
+        (--isonim-*), so each rule follows the Warm Light and Studio Dark
+        themes. */
+
+      /* Tooltip: shown by the script at the end of <body> in place of the
+        browser's own `title` tooltip. Small by default, wide once it wraps. */
+      .isonim-tooltip {
+        display: none;
+        position: fixed;
+        z-index: 10000;
+        box-sizing: border-box;
+        max-width: min(20rem, calc(100vw - 1rem));
+        padding: 0.375rem 0.75rem;
+        border-radius: 0.25rem;
+        background-color: var(--isonim-bg-card);
+        color: var(--isonim-text-primary);
+        box-shadow: inset 0 0 0 1px var(--isonim-border-strong), var(--isonim-shadow-popover);
+        font-size: 0.75rem;
+        line-height: 1rem;
+        text-align: start;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        pointer-events: none;
+      }
+      .isonim-tooltip--shown { display: block; }
+      .isonim-tooltip--lg { width: 20rem; padding: 0.375rem 0.5rem; }
+
+      /* Inspector (right side panel): clickable headers, icon buttons and
+        row affordances dim to 70 % on hover. Pressed toggles never dim. A
+        section header does not dim while its own "+" is hovered, so the
+        "+" fades alone (70 %, not 49 %). */
+      [data-inspector-selection-trigger],
+      [data-inspector-selection-action],
+      [data-inspector-section-action],
+      [data-layout-wrap-toggle],
+      [data-layout-grid-tracks],
+      [data-layout-constraint-button],
+      [data-box-model-toggle],
+      [data-layout-controls-toggle],
+      [data-section-raw-css-toggle],
+      [data-property-row-unit],
+      [data-property-row-slot],
+      [data-choice-group-trigger] {
+        transition: opacity 0.12s;
+      }
+      [data-inspector-selection-trigger]:hover,
+      [data-inspector-selection-action]:not([aria-pressed="true"]):hover,
+      [data-inspector-section-action]:hover,
+      [data-layout-wrap-toggle]:not([aria-pressed="true"]):hover,
+      [data-layout-grid-tracks]:not([aria-pressed="true"]):hover,
+      [data-layout-constraint-button]:not([aria-pressed="true"]):hover,
+      [data-box-model-toggle]:hover,
+      [data-layout-controls-toggle]:hover,
+      [data-section-raw-css-toggle]:not([aria-pressed="true"]):hover,
+      [data-property-row-unit]:hover,
+      [data-property-row-slot]:hover,
+      [data-choice-group-trigger]:not([aria-disabled="true"]):hover {
+        opacity: 0.7;
+      }
+
+      /* Inspector panels (Position, Layout, Fill ...): 2px apart, 4px
+        corners, 2px in from the side panel's left and right edges. A
+        closed panel's header takes the hover fill; an open panel keeps
+        that fill over its whole body and does not change on hover.
+        Background only, no motion beyond a short colour fade. */
+      [data-inspector-section-row] {
+        border-radius: 4px;
+        margin-inline: 2px;
+        transition: background-color 0.12s;
+      }
+      [data-inspector-section-row] + [data-inspector-section-row] {
+        margin-top: 2px;
+      }
+      [data-inspector-section-header] {
+        border-radius: 4px;
+        transition: background-color 0.12s;
+      }
+      [data-inspector-section-header][data-expanded="false"]:hover:not(:has([data-inspector-section-action]:hover)) {
+        background-color: var(--isonim-bg-hover);
+      }
+      [data-inspector-section-row]:has(> [data-inspector-section-header][data-expanded="true"]) {
+        background-color: var(--isonim-bg-hover);
+      }
+
+      /* Dropdown options: keyboard focus gets the hover fill and the
+        accent focus ring (mouse hover is the shared row rule below). */
+      [data-choice-group-option]:focus-visible {
+        background-color: var(--isonim-bg-hover) !important;
+        outline: 2px solid var(--isonim-accent);
+        outline-offset: -2px;
+      }
+
+      /* One hover for every menu, dropdown and list row. !important
+        because the rows set `background-color: transparent` inline. A
+        chosen / current / disabled row keeps its own look. Sidebar journey
+        and component group rows have no data attribute, so they are
+        matched by their aria-label wording (shell.nim). */
+      [role="option"],
+      [role="menuitem"],
+      [data-story-row],
+      [role="button"][aria-label^="Open "][aria-label$=" journey"],
+      [role="button"][aria-label^="Toggle "][aria-label$=" stories"] {
+        transition: background-color 0.12s;
+      }
+      [role="option"]:not([aria-selected="true"], [aria-disabled="true"]):hover,
+      [role="menuitem"]:not([aria-checked="true"], [aria-disabled="true"]):hover,
+      [data-story-row]:not([aria-current="true"]):hover,
+      [role="button"][aria-label^="Open "][aria-label$=" journey"]:hover,
+      [role="button"][aria-label^="Toggle "][aria-label$=" stories"]:hover {
+        background-color: var(--isonim-bg-hover) !important;
+      }
+
+      /* Text field states, for every text field in the editor:
+          - Active (clicked into, being typed in): the border turns to the
+            primary text color at 50 %. No ring.
+          - Focus (reached with the keyboard): a 2px accent ring.
+        A text field matches :focus-visible on a click too, so the mode
+        comes from <html data-input-mode="mouse|keyboard">, set by the
+        script at the end of <body>. The search boxes and the Inspector's
+        value pills draw their border on a wrapper, so those get the state
+        on the wrapper. !important because fields set borders inline. */
+      :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:is([data-sidebar-search-field], [data-property-row-pill]) *),
+      [data-sidebar-search-field],
+      [data-property-row-pill] {
+        transition: border-color 0.12s;
+      }
+      html :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:is([data-sidebar-search-field], [data-property-row-pill]) *):focus,
+      html :is([data-sidebar-search-field], [data-property-row-pill]):focus-within,
+      /* beats browser.nim's hover / focus-within border-strong on the pill */
+      html [data-property-row]:focus-within [data-property-row-pill="true"]:focus-within {
+        border-color: color-mix(in srgb, var(--isonim-text-primary) 50%, transparent) !important;
+        outline: none !important;
+      }
+      html[data-input-mode="keyboard"] :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:is([data-sidebar-search-field], [data-property-row-pill]) *):focus,
+      html[data-input-mode="keyboard"] :is([data-sidebar-search-field], [data-property-row-pill]):focus-within,
+      html[data-input-mode="keyboard"] [data-property-row]:focus-within [data-property-row-pill="true"]:focus-within {
+        outline: 2px solid var(--isonim-accent) !important;
+        outline-offset: 0 !important;
+      }
+
+      /* Read-only Inspector field: looks disabled, so the field itself
+        shows it cannot be edited, not only the message under it. Its value
+        can still be selected and copied, but it never takes the Active
+        border. */
+      html [data-property-row-readonly="true"] [data-property-row-pill],
+      html [data-property-row-readonly="true"] [data-property-row-pill]:focus-within {
+        background-color: var(--isonim-bg-surface) !important;
+        border-color: var(--isonim-border-faint) !important;
+        cursor: not-allowed;
+      }
+      html [data-property-row-readonly="true"] [data-property-row-pill] :is(input, span, div) {
+        color: var(--isonim-text-dim) !important;
+        cursor: not-allowed;
+      }
+
+      /* An Inspector row's source-scope picker sits on its own line under
+        the field. With no scopes to offer (nothing selected) it was still
+        28px tall, an empty band that pushed the field's message down next
+        to the following field. Hide it while it is empty. */
+      [data-property-row-slot="scope"] [data-compact-choice-row]:has(> [data-compact-choice-strip]:empty) {
+        display: none !important; /* the row sets display: grid inline */
+      }
     </style>
   </head>
   <body>
@@ -217,5 +381,172 @@
     <script src="vendor/xterm.umd.js"></script>
     <script src="vendor/tiptap.umd.js"></script>
     <script src="editor.js"></script>
+    <script>
+      // How the user last moved focus, for the text field states (the
+      // `data-input-mode` rules in <style>): a press makes it "mouse", so a
+      // clicked field shows its Active border; Tab, or a shortcut pressed
+      // outside a text field, makes it "keyboard", so the field it reaches
+      // shows the focus ring. Typing inside a field changes nothing,
+      // or a clicked field would turn blue at the first letter.
+      (function () {
+        var root = document.documentElement;
+        function isTextField(el) {
+          return !!el && el.matches &&
+            el.matches('input, textarea, select, [contenteditable="true"]');
+        }
+        root.setAttribute('data-input-mode', 'mouse');
+        document.addEventListener('pointerdown', function () {
+          root.setAttribute('data-input-mode', 'mouse');
+        }, { capture: true, passive: true });
+        document.addEventListener('keydown', function (ev) {
+          if (ev.key === 'Tab' || !isTextField(document.activeElement)) {
+            root.setAttribute('data-input-mode', 'keyboard');
+          }
+        }, true);
+      })();
+    </script>
+    <script>
+      // The editor's one tooltip.
+      // A control keeps a plain `title`; this shows it in `.isonim-tooltip` instead
+      // of the browser's tooltip, 0.2s after the pointer rests, or at once when
+      // Tab reaches the control. Text cut off with an ellipsis shows in full.
+      // An open control (aria-expanded) or a just-pressed one shows nothing.
+      // Listeners sit on the document once, so views that rebuild are covered;
+      // nothing is measured until a tooltip is about to show.
+      (function () {
+        if (globalThis.__isonimTooltips) return;
+        globalThis.__isonimTooltips = true;
+        var DELAY = 200, GAP = 8, EDGE = 8, CUT_DEPTH = 3;
+        // Areas that draw their own hovers: the terminal.
+        var OWN_TOOLTIPS = '.xterm';
+        var box = null, current = null, timer = 0, quiet = null;
+
+        function words(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
+        function isCut(el) {
+          return el.scrollWidth > el.clientWidth &&
+            getComputedStyle(el).textOverflow === 'ellipsis';
+        }
+        function isOpen(el) {
+          return el.matches('[aria-expanded="true"]') &&
+            el.matches('button, [role="button"], [role="combobox"]');
+        }
+        function restore() {
+          if (!current) return;
+          current.saved.forEach(function (one) {
+            if (!one.el.hasAttribute('title')) one.el.setAttribute('title', one.title);
+          });
+          if (current.named) current.el.removeAttribute('aria-label');
+        }
+        function hide() {
+          clearTimeout(timer);
+          if (box) box.classList.remove('isonim-tooltip--shown');
+          if (current) current.el.removeAttribute('aria-describedby');
+        }
+        function leave() { hide(); restore(); current = null; }
+        function place() {
+          if (!current || !current.text || !current.el.isConnected) return;
+          if (current.el === quiet || isOpen(current.el)) return;
+          if (!box) {
+            box = document.createElement('div');
+            box.className = 'isonim-tooltip';
+            box.id = 'isonim-tooltip';
+            box.setAttribute('role', 'tooltip');
+            document.body.appendChild(box);
+          }
+          box.textContent = current.text;
+          box.style.left = '0';
+          box.style.top = '0';
+          box.classList.remove('isonim-tooltip--lg');
+          box.classList.add('isonim-tooltip--shown');
+          box.classList.toggle('isonim-tooltip--lg',
+            box.offsetHeight > 2 * parseFloat(getComputedStyle(box).lineHeight));
+          var r = current.el.getBoundingClientRect();
+          var w = box.offsetWidth, h = box.offsetHeight;
+          var above = r.bottom + GAP + h > innerHeight - EDGE && r.top - GAP - h >= EDGE;
+          var left = Math.max(EDGE, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - EDGE));
+          box.style.left = left + 'px';
+          box.style.top = (above ? r.top - GAP - h : r.bottom + GAP) + 'px';
+          current.el.setAttribute('aria-describedby', 'isonim-tooltip');
+        }
+        function enter(found, how) {
+          leave();
+          var el = found.el, title = el.getAttribute('title'), named = false, saved = [];
+          if (title !== null && !el.hasAttribute('aria-label') && !words(el.innerText)) {
+            el.setAttribute('aria-label', title);
+            named = true;
+          }
+          // Up to the root: with its own `title` gone, the browser would fall
+          // back to the nearest ancestor's.
+          for (var up = el; up; up = up.parentElement) {
+            if (up.hasAttribute('title')) {
+              saved.push({ el: up, title: up.getAttribute('title') });
+              up.removeAttribute('title');
+            }
+          }
+          current = { el: el, text: found.text, saved: saved, named: named, how: how };
+          if (found.text) timer = setTimeout(place, DELAY);
+        }
+        function fromTitle(el, target) {
+          var title = el.getAttribute('title');
+          // Repeats the visible text when it matches the whole text or any one
+          // line of it (an icon glyph above a caption is a line of its own).
+          var t = words(title).toLowerCase();
+          var repeats = t === words(el.innerText).toLowerCase() ||
+            (el.innerText || '').split('\n').some(function (line) {
+              return words(line).toLowerCase() === t;
+            });
+          return { el: el, text: repeats && !isCut(el) && !isCut(target) ? '' : title };
+        }
+        function sourceOf(target) {
+          if (!target || !target.closest || target.closest(OWN_TOOLTIPS)) return null;
+          var titled = target.closest('[title]');
+          if (titled) return fromTitle(titled, target);
+          var el = target;
+          for (var i = 0; el && i < CUT_DEPTH; i++, el = el.parentElement) {
+            if (isCut(el)) return { el: el, text: words(el.textContent) };
+          }
+          return null;
+        }
+        function focusSource(el) {
+          if (el.hasAttribute('title')) return fromTitle(el, el);
+          return isCut(el) ? { el: el, text: words(el.textContent) } : null;
+        }
+
+        document.addEventListener('pointerover', function (ev) {
+          if (quiet && !quiet.contains(ev.target)) quiet = null;
+          var found = sourceOf(ev.target);
+          if (found && current && current.el === found.el) return;
+          if (found) enter(found, 'pointer');
+          else if (current) leave();
+        }, { capture: true, passive: true });
+        document.addEventListener('pointerout', function (ev) {
+          if (ev.relatedTarget) return;
+          quiet = null;
+          if (current && current.how === 'pointer') leave();
+        }, { capture: true, passive: true });
+        document.addEventListener('focusin', function (ev) {
+          var el = ev.target;
+          if (!el.matches || !el.matches(':focus-visible')) return;
+          if (el.closest(OWN_TOOLTIPS)) return;
+          var found = focusSource(el);
+          if (found) enter(found, 'focus');
+          else if (current) leave();
+        });
+        document.addEventListener('focusout', function () {
+          if (current && current.how === 'focus') leave();
+        });
+        window.addEventListener('keydown', function (ev) {
+          if (ev.key !== 'Tab') hide();
+        }, true);
+        document.addEventListener('pointerdown', function (ev) {
+          if (current && current.el.contains(ev.target)) quiet = current.el;
+          hide();
+        }, { capture: true, passive: true });
+        document.addEventListener('scroll', function (ev) {
+          if (current && ev.target.contains && ev.target.contains(current.el)) hide();
+        }, { capture: true, passive: true });
+        window.addEventListener('blur', hide);
+      })();
+    </script>
   </body>
 </html>

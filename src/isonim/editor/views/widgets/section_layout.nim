@@ -245,7 +245,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
     let activate = proc() =
       if not modeAlive or modePending: return
       if not vm.workspacePermissions.val.writeSource:
-        modeMessage.val = "This workspace is read-only for source changes."
+        modeMessage.val = "This project is view-only, so changes cannot be saved."
         return
       if not hasSourceWriter():
         layoutMode.val = slug # Explicit preview/library composition.
@@ -289,7 +289,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
       let changes = layoutModeChanges(findPropertyValue(props, "display", "block"),
         findPropertyValue(props, "flex-direction", "row"), slug)
       var reason = ""
-      if not vm.workspacePermissions.val.writeSource: reason = "This workspace is read-only for source changes."
+      if not vm.workspacePermissions.val.writeSource: reason = "This project is view-only, so changes cannot be saved."
       elif hasSourceWriter():
         if not vm.sourceAdapterReady.val: reason = "Loading editable properties."
         elif changes.len > 1: reason = "The editor cannot safely change both layout declarations together yet."
@@ -367,7 +367,12 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
   let padHost = ui(r):
     tdiv(ref = padHostEl,
          `data-layout-padding-host` = "true",
-         display = "flex", flex_direction = "column")
+         display = "flex", flex_direction = "column"):
+      # Its own label: without it the T / R / B / L rows read as part of
+      # the Constraints control just above them (Nikolay, 2026-12-05).
+      tdiv(`data-layout-padding-label` = "true",
+           padding = "8px 0 4px", font_size = "11px", color = textMuted):
+        text "Padding"
   r.appendChild(parent, padHost)
   # One wiring per padding side, shared by its row and the box model's field
   # for that side, so a scope chosen on either is the scope both commit at.

@@ -350,14 +350,14 @@ suite "the box model disclosure":
       check r.inputOf(top) == "18"
       check attr(top, "readonly") == "true"
       check attr(top, "title") ==
-        "The selected element does not expose padding-top."
+        "Can't change the top padding on this element."
       check r.inputOf(panel.field("Padding, all sides")) == "18"
       check not panel.field("Padding, all sides").hasAttr("readonly")
       # Typing into it anyway is refused with the reason, and nothing moves.
       r.typeInto(top, "30")
       top.press("Enter")
       check textOf(panel.boxMessage) ==
-        "Padding top: The selected element does not expose padding-top."
+        "Padding top: Can't change the top padding on this element."
       check r.inputOf(top) == "18"
       check vm.stacks == (0, 0)
       check foundation[] == DemoFoundationInitialSource
@@ -1486,13 +1486,13 @@ suite "refusals":
         if node != nil:
           check attr(node, "readonly") == "true"
           check attr(node, "title") ==
-            "This workspace is read-only for source changes."
+            "This project is view-only, so changes cannot be saved."
       let top = panel.field("Padding top")
       need(top)
       r.typeInto(top, "30")
       top.press("Enter")
       check textOf(panel.boxMessage) ==
-        "Padding top: This workspace is read-only for source changes."
+        "Padding top: This project is view-only, so changes cannot be saved."
       check r.inputOf(top) == "18"
       top.press("ArrowUp")
       top.pointer("pointerdown", 100)
@@ -1726,8 +1726,8 @@ suite "scope, raw CSS, search and native projects":
         top.press("Enter")
         check sent == 0
         check textOf(panel.boxMessage) == "Padding top: " &
-          (if writable: "The selected element does not expose padding-top."
-           else: "This workspace is read-only for source changes.")
+          (if writable: "Can't change the top padding on this element."
+           else: "This project is view-only, so changes cannot be saved.")
         check r.inputOf(top) == "18"
       # A declaration the native project says it cannot write is read-only
       # with its reason, and is not sent.
@@ -2042,9 +2042,9 @@ suite "canvas margin and padding handles":
       check vm.commitBoxCanvasDrag(recorder(outcomes))
       check outcomes[].len == 1
       check not outcomes[][0].ok
-      check outcomes[][0].message == "This workspace is read-only for source changes."
+      check outcomes[][0].message == "This project is view-only, so changes cannot be saved."
       check textOf(panel.boxMessage) ==
-        "Margin, all sides: This workspace is read-only for source changes."
+        "Margin, all sides: This project is view-only, so changes cannot be saved."
       check vm.stacks == (0, 0)
       dispose()
 
@@ -3091,7 +3091,7 @@ suite "a canvas gesture is refused at the act where a row's commit would be":
   # reaches the preview, the history or the journal. The canvas stages
   # through `applyDirectCanvasOperation`; the frame puts a refused release
   # back and shows this reason (the canvas resize GUI's read-only cases).
-  const readOnly = "This workspace is read-only for source changes."
+  const readOnly = "This project is view-only, so changes cannot be saved."
 
   proc staged(vm: EditorVM): (int, int) =
     (vm.inspector.undoStack.val.len, vm.inspector.pendingSourceEdits.val.len)

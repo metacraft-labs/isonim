@@ -301,13 +301,9 @@ proc injectEditorStyles*() =
       .editor-tabbar > div { padding: 0 6px !important; font-size: 10px !important; }
     }
     .editor-input::placeholder { color: #475569; }
-    .editor-input:focus { border-color: #3B82F6 !important; }
-    /* Programmatic agent focus and keyboard focus use the same visible ring.
-       The search input has no border; paint its enclosing field instead. */
-    [data-sidebar-search-field]:focus-within {
-      outline: 2px solid #3B82F6;
-      outline-offset: 2px;
-    }
+    /* A text field's Active (light border) and Focus (accent ring) states,
+       including the search boxes' enclosing fields, live in index.html
+       ("Text field states"): the ring only when the keyboard moved focus. */
 
     /* ---- Phase H — Property row visual polish (2026-05-28) ---- */
 

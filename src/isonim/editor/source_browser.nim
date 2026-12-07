@@ -334,7 +334,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
       done(false, "Wait for the current source build to complete.", "", "", false, nil)
       return
     if not vm.workspacePermissions.val.writeSource:
-      done(false, "This workspace is read-only for source changes.", "", "", false, nil)
+      done(false, "This project is view-only, so changes cannot be saved.", "", "", false, nil)
       return
     if vm.controlSourceTransport == nil:
       done(false, "Source connection unavailable.", "", "", false, nil)

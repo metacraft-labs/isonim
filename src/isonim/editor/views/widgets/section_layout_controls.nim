@@ -50,6 +50,7 @@ import isonim/core/[signals, computation, owner]
 from isonim/core/batch import untrack
 import isonim/dsl/ui
 import isonim/editor/types
+import isonim/editor/property_labels
 import isonim/editor/viewmodels
 import isonim/editor/views/choice_row
 import ./property_commit
@@ -172,7 +173,7 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
   proc wrapReason(): string =
     if not isFlexLayout(layoutMode.val): return flexWrapReason
     if vm.inspectorProperty("flex-wrap").isNone:
-      return "The selected element does not expose flex-wrap."
+      return "Can't change " & propertyLabel("flex-wrap") & " on this element."
     if wrapWiring.readOnlyReason != nil: wrapWiring.readOnlyReason() else: ""
 
   proc tracksReason(): string =
