@@ -235,6 +235,38 @@
       .isonim-tooltip--shown { display: block; }
       .isonim-tooltip--lg { width: 20rem; padding: 0.375rem 0.5rem; }
 
+      /* Chrome bar (top toolbar) and quick-nav: quiet active state. The
+        active control has no fill or outline, only an accent label / icon
+        (--isonim-accent-hot, set by the views). Inactive ones dim to 70 %
+        on hover; the active one never does (a quick-nav tile dims its icon,
+        not its caption). Opacity only, so it costs a composite and nothing
+        else. */
+      [data-choice-group-quiet],
+      [data-preview-zoom-mode],
+      [data-preview-zoom-actual],
+      [data-design-review-history-button],
+      [aria-label="Toggle left sidebar"],
+      [aria-label="Toggle right sidebar"],
+      [data-quicknav-icon] > :not([data-quicknav-caption]) {
+        transition: opacity 0.12s;
+      }
+      [data-choice-group-quiet][aria-disabled="false"]:not([data-active="true"]):hover,
+      [data-preview-zoom-mode][aria-pressed="false"]:hover,
+      [data-preview-zoom-actual][aria-pressed="false"]:hover,
+      [data-design-review-history-button][aria-pressed="false"]:hover,
+      [aria-label="Toggle left sidebar"][aria-pressed="false"]:hover,
+      [aria-label="Toggle right sidebar"][aria-pressed="false"]:hover,
+      [data-quicknav-icon][aria-disabled="false"]:not([data-active="true"]):hover > :not([data-quicknav-caption]) {
+        opacity: 0.7;
+      }
+
+      /* Inspector scope chips: unselected chips dim to 70 % on hover; the
+        selected one never does. A column chip carries an inline opacity
+        (1, or 0.35 when disabled), hence !important on the hover only. */
+      [data-compact-choice-enabled="true"][aria-pressed="false"]:hover {
+        opacity: 0.7 !important;
+      }
+
       /* Inspector (right side panel): clickable headers, icon buttons and
         row affordances dim to 70 % on hover. Pressed toggles never dim. A
         section header does not dim while its own "+" is hovered, so the
