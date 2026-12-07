@@ -997,7 +997,6 @@ proc mountGalleryHostForEditor*[R, E](r: R; parent: E; vm: EditorVM): E =
       top = "10px", right = "10px",
       width = "32px", height = "32px",
       align_items = "center", justify_content = "center",
-      font_size = "16px", font_weight = "600",
       color = "#F1F5F9",
       background_color = "#1E293B",
       border = "1px solid #334155",
@@ -1005,7 +1004,7 @@ proc mountGalleryHostForEditor*[R, E](r: R; parent: E; vm: EditorVM): E =
       cursor = "pointer",
       z_index = "10",
       user_select = "none"):
-      text "\xC3\x97"  # × MULTIPLICATION SIGN
+      r.newCtIconHost(ctUiCloseSm)
   let onClose = proc() =
     capturedState.galleryHostState.val = ghsClosed
   r.addEventListener(closeChip, "click", onClose)

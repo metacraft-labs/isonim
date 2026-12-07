@@ -35,6 +35,7 @@ import isonim/editor/viewmodels
 import isonim/editor/source_style_values
 import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/property_row
+import isonim/editor/views/ct_icons
 
 # --------------------------------------------------------------------------- #
 #  Local theme tokens — mirrored from ``shell.nim``. Kept inline so the
@@ -164,11 +165,10 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
                 width = "26px", height = "22px",
                 border_radius = "3px",
                 color = textMuted,
-                font_size = "12px",
                 cursor = "pointer"):
-            text (if slug == "left": "\xE2\x86\xA4"
-                  elif slug == "center": "\xE2\x86\x94"
-                  else: "\xE2\x86\xA6")
+            if slug == "left": r.newCtIconHost(ctExtAlignHorizontalLeft)
+            elif slug == "center": r.newCtIconHost(ctExtAlignHorizontalCenter)
+            else: r.newCtIconHost(ctExtAlignHorizontalRight)
       tdiv(`data-position-alignment-cluster` = "vertical",
             display = "flex",
             background_color = "var(--isonim-bg-input, #FFFFFF)",
@@ -184,11 +184,10 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
                 width = "26px", height = "22px",
                 border_radius = "3px",
                 color = textMuted,
-                font_size = "12px",
                 cursor = "pointer"):
-            text (if slug == "top": "\xE2\x86\xA5"
-                  elif slug == "middle": "\xE2\x86\x95"
-                  else: "\xE2\x86\xA7")
+            if slug == "top": r.newCtIconHost(ctExtAlignVerticalTop)
+            elif slug == "middle": r.newCtIconHost(ctExtAlignVerticalCenter)
+            else: r.newCtIconHost(ctExtAlignVerticalBottom)
       tdiv(`data-position-alignment-cluster` = "distribute",
             display = "flex",
             background_color = "var(--isonim-bg-input, #FFFFFF)",
@@ -204,9 +203,8 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
               width = "26px", height = "22px",
               border_radius = "3px",
               color = textMuted,
-              font_size = "12px",
               cursor = "pointer"):
-          text "\xE2\x87\x84"
+          r.newCtIconHost(ctExtArrowsHorizontal)
   r.appendChild(parent, alignmentRow)
 
   # ----- X / Y / rotation property rows ---------------------------- #
@@ -286,9 +284,9 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
               justify_content = "center",
               width = "26px", height = "22px",
               border_radius = "3px",
-              color = textMuted, font_size = "13px",
+              color = textMuted,
               cursor = "pointer"):
-          text "\xE2\x96\xB7\xE2\x97\x81"  # ▷◁
+          r.newCtIconHost(ctExtEditFlipHorizontal)
         tdiv(role = "button", tabindex = "0", `aria-disabled` = "true",
               `data-position-flip` = "vertical",
               `aria-label` = "Flip vertically",
@@ -297,9 +295,9 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
               justify_content = "center",
               width = "26px", height = "22px",
               border_radius = "3px",
-              color = textMuted, font_size = "13px",
+              color = textMuted,
               cursor = "pointer"):
-          text "\xE2\x96\xBD\xE2\x96\xB3"  # ▽△
+          r.newCtIconHost(ctExtEditFlipVertical)
   r.appendChild(parent, flipRow)
 
   # ----- Empty-state shadow ---------------------------------------- #

@@ -12,6 +12,7 @@ import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
 import isonim/editor/viewmodels
+import isonim/editor/views/ct_icons
 
 type
   ExportFormat* = enum
@@ -151,9 +152,9 @@ proc mountSectionExport*[R, E](r: R; parent: E; vm: EditorVM) =
               line_height = "inherit", background_color = "transparent",
               display = "flex", align_items = "center",
               justify_content = "center",
-              color = textMuted, font_size = "11px",
+              color = textMuted,
               cursor = "pointer"):
-          text "\xC3\x97"
+          r.newCtIconHost(ctUiCloseSm)
     r.appendChild(listEl, row)
     rowControls.add (sizeButton: sizeBtnEl, formatButton: formatBtnEl,
       suffixInput: suffixInputEl, deleteButton: deleteBtnEl)

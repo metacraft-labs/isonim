@@ -73,6 +73,7 @@ import isonim/editor/views/widgets/color_popover
 import isonim/editor/views/widgets/anchored_popover
 import isonim/editor/types
 import isonim/editor/viewmodels
+import isonim/editor/views/ct_icons
 
 # --------------------------------------------------------------------------- #
 #  Public types.
@@ -314,8 +315,7 @@ proc mountVariableInlineEditor*[R, E](r: R; parent: E; vm: EditorVM;
             font_size = "12px",
             cursor = "pointer",
             user_select = "none"):
-            # U+1F3A8 ARTIST PALETTE — picker affordance.
-            text "\xF0\x9F\x8E\xA8"
+            r.newCtIconHost(ctExtEditColorPalette)
       # Apply-all-modes row.
       tdiv(display = "flex", align_items = "center", gap = "8px"):
         input(

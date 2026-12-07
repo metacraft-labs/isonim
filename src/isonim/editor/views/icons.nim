@@ -33,6 +33,9 @@
 ## Licenses are recorded per-set and summarised under
 ## ``LICENSES.md`` in this directory.
 
+import ./ct_icons
+export ct_icons
+
 type
   IconSet* = object
     ## A bundle of the glyphs the editor's chrome consumes, paired
@@ -375,7 +378,35 @@ const
     modeComment: """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor"><path d="M20 2H4c-1.1 0-1.99.9-1.99 2L2 22l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2"/></svg>""",
     modeEdit: """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75z"/></svg>""")
 
-  iconSets*: array[8, IconSet] = [
+  codetracerSet* = IconSet(
+    ## The live editor chrome's set: the CodeTracer design system icons
+    ## (see ct_icons.nim). Where the CodeTracer set has no glyph for an
+    ## IsoNim surface, the field falls back to the in-house glyph and is
+    ## marked GAP — those need an icon designed in the CodeTracer Figma
+    ## icons page, not one improvised here.
+    id: "codetracer",
+    label: "CodeTracer",
+    license: "CodeTracer Design System (Metacraft Labs); GAP fields fall back to the in-house set",
+    wrench: ctExtSettingWrench,
+    bot: ctUiAgent,
+    plus: ctUiPlusSm,
+    sidebarLeft: ctUiSidebar,
+    sidebarRight: ctUiSidebarRight,
+    preview: ctExtEditView,
+    spec: ctExtFileText,
+    backendWeb: inhouseSet.backendWeb,         # GAP: no globe in the CT set
+    backendTui: inhouseSet.backendTui,         # GAP: no terminal glyph
+    backendGpui: inhouseSet.backendGpui,       # GAP: platform brand mark
+    backendFreya: inhouseSet.backendFreya,     # GAP: platform brand mark
+    backendCocoa: inhouseSet.backendCocoa,     # GAP: platform brand mark
+    backendAndroid: inhouseSet.backendAndroid, # GAP: platform brand mark
+    backendIos: inhouseSet.backendIos,         # GAP: platform brand mark
+    modeView: ctCodeVisible,
+    modeComment: inhouseSet.modeComment,       # GAP: no comment bubble
+    modeEdit: ctUiEdit)
+
+  iconSets*: array[9, IconSet] = [
+    codetracerSet,
     inhouseSet,
     lucideSet,
     heroiconsSet,
@@ -385,8 +416,8 @@ const
     bootstrapSet,
     materialSet]
     ## The full registry, exposed for stories / preview surfaces to
-    ## iterate over. Order is stable: in-house first (used by the live
-    ## editor chrome), then the seven third-party libraries in
+    ## iterate over. Order is stable: CodeTracer first (used by the live
+    ## editor chrome), then in-house, then the seven third-party libraries in
     ## roughly popularity order. New sets append at the end.
 
 proc iconSetById*(id: string): IconSet =
@@ -399,13 +430,13 @@ proc iconSetById*(id: string): IconSet =
   inhouseSet
 
 proc currentIconSet*(): IconSet =
-  ## Return the icon set the live editor chrome currently renders.
-  ## EX-M14 ships the in-house set everywhere; the showcase story is
+  ## Return the icon set the live editor chrome currently renders: the
+  ## CodeTracer design-system set (the editor wears the CodeTracer look); the showcase story is
   ## preview-only and does not flip a global preference. A future
   ## settings entry could swap this proc to read a signal — the call
   ## sites in ``shell.nim`` are intentionally indirected through the
   ## three backward-compat aliases below so a future swap is one edit.
-  inhouseSet
+  codetracerSet
 
 # ----------------------------------------------------------------------------
 # Backward-compatible aliases.
@@ -417,20 +448,20 @@ proc currentIconSet*(): IconSet =
 # ----------------------------------------------------------------------------
 
 const
-  wrenchSvg* = inhouseSet.wrench
-  robotSvg*  = inhouseSet.bot
-  plusSvg*   = inhouseSet.plus
+  wrenchSvg* = codetracerSet.wrench
+  robotSvg*  = codetracerSet.bot
+  plusSvg*   = codetracerSet.plus
 
   # History (capture-gallery) button — one-off, not part of the
   # swappable IconSet because the showcase story doesn't expose it.
   # Clock face with a counter-clockwise rewind arrow at the top-left.
   # See docs/icon-design/history.svg for the source.
-  saveSvg* = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2Z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>"""
+  saveSvg* = ctExtContentSave  # CodeTracer extended-icon-set/content-save
     ## A floppy disk. The glyph nobody under thirty has handled and everybody
     ## recognises -- which is the whole argument for it over anything more
     ## literal. A checkmark was tried first and reads as "done", not "save".
 
-  historySvg* = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3.5 2"/></svg>"""
+  historySvg* = ctUiTimeBack  # CodeTracer ui-icons/time-back
 
   # ---------------------------------------------------------------
   # Selection-header quick-action SVGs (Phase B).
@@ -448,22 +479,21 @@ const
   # read at the same weight as ``wrenchSvg`` / ``plusSvg`` etc.
   # ---------------------------------------------------------------
 
-  selectionCodeSvg* = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 6 3 12 8 18"/><polyline points="16 6 21 12 16 18"/><line x1="14" y1="4" x2="10" y2="20"/></svg>"""
-    ## ``< / >`` brackets — "open source for selection" affordance.
-    ## Two angle brackets framing a forward-slash. Hand-drawn so the
-    ## stroke weight matches the rest of the in-house set.
+  selectionCodeSvg* = ctExtFileText  # CodeTracer extended-icon-set/file-text
+    ## "Open source for selection". The design system has no code /
+    ## brackets icon; file-text replaces the old hand-drawn ``< / >``.
 
-  selectionVisibilitySvg* = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>"""
+  selectionVisibilitySvg* = ctCodeVisible  # CodeTracer code-icons/visible
     ## Half-moon visibility icon. A full circle with the left half
     ## filled, which reads as "visibility toggled" — clearer than a
     ## bare eye glyph at 18 px and matches the Figma reference's
     ## ``◐`` chrome.
 
-  selectionDuplicateSvg* = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="13" height="13" rx="2"/><rect x="8" y="8" width="13" height="13" rx="2"/><polyline points="17 19 20 22 23 19" transform="translate(-3 -3)"/></svg>"""
+  selectionDuplicateSvg* = ctUiCopy  # CodeTracer ui-icons/copy
     ## Two overlapping rounded squares plus a small chevron — the
     ## "duplicate / variants" cluster from the Figma reference.
 
-  selectionMoreSvg* = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="currentColor" stroke="none"><circle cx="8" cy="8" r="1.6"/><circle cx="16" cy="8" r="1.6"/><circle cx="8" cy="16" r="1.6"/><circle cx="16" cy="16" r="1.6"/></svg>"""
+  selectionMoreSvg* = ctUiTabMenu  # CodeTracer ui-icons/tab-menu
     ## 2×2 dots overflow glyph. Filled dots (rather than stroked
     ## circles) so it reads as a clear "more actions" affordance at
     ## the same visual weight as the other three icons.

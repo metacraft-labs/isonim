@@ -34,6 +34,7 @@ import isonim/editor/views/widgets/section_raw_css
 import isonim/editor/views/widgets/section_box_model
 import isonim/editor/views/widgets/section_layout_controls
 import isonim/editor/views/widgets/section_position
+import isonim/editor/views/ct_icons
 
 const
   textMuted = "var(--isonim-text-muted, #6B675F)"
@@ -115,8 +116,11 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
   # active="true"`` so the per-section test can pin the choice.
   var modeButtons: array[4, E]
   let modes = ["none", "vertical", "horizontal", "grid"]
-  let modeGlyphs = ["\xE2\x9A\xAC", "\xE2\x86\x95",
-                    "\xE2\x86\x94", "\xE2\x96\xA6"]
+  # CodeTracer icons (name, svg); "none" is extended-icon-set/block.
+  let modeIcons = [("ctExtBlock", ctExtBlock),
+                   ("ctExtArrowsDown", ctExtArrowsDown),
+                   ("ctExtArrowsRight", ctExtArrowsRight),
+                   ("ctExtEditGrid", ctExtEditGrid)]
   # Phase H (2026-05-28): pack the 4 mode buttons inside a single
   # tinted trough so the cluster reads as a tightly-segmented
   # control rather than a row of 4 individually-bordered buttons.
@@ -141,7 +145,10 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
               flex = "1", height = "24px",
               border_radius = "3px",
               color = textMuted, font_size = "12px", cursor = "pointer"):
-          text modeGlyphs[i]
+          if modeIcons[i][0].len > 0:
+            newCtIconHostNamed(r, modeIcons[i][0], modeIcons[i][1])
+          else:
+            text modeIcons[i][1]
   # The mode row and, after it, the flex wrap and grid track entry points.
   let modeLine = ui(r):
     tdiv(`data-layout-mode-line` = "true", display = "flex",

@@ -42,6 +42,7 @@ import isonim/editor/views/widgets/anchored_popover
 import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
+import isonim/editor/views/ct_icons
 
 type
   ChoiceGroupVariant* = enum
@@ -649,12 +650,8 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
           font_size = "10px",
           color = cgTextDim,
           margin_left = "4px"):
-          # Unicode chevron down (U+25BE BLACK DOWN-POINTING SMALL
-          # TRIANGLE). Chosen over inline SVG because the editor's
-          # other toolbar glyphs (the history-button clock face, the
-          # ``choice_row.nim`` overflow chevron) all use Unicode
-          # symbols — staying consistent keeps the bundle smaller.
-          text "\xE2\x96\xBE"
+          # CodeTracer ui-icons/chevron-down (never a Unicode glyph).
+          r.newCtIconHost(ctUiChevronDown, "14px")
       tdiv(
         ref = popupNode,
         `role` = "listbox",

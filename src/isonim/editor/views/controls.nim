@@ -7,6 +7,7 @@
 import isonim/core/[signals, computation]
 import isonim/dsl/ui
 import isonim/editor/types
+import isonim/editor/views/ct_icons
 
 const
   bgBase = "#0B1120"
@@ -129,8 +130,8 @@ proc renderColorPicker*[R, E](r: R; hexColor: string; opacity: string = "100"): 
         tdiv(width = "24px", height = "24px", border_radius = "4px",
              background_color = bgInput, border = "1px solid " & border,
              display = "flex", align_items = "center", justify_content = "center",
-             cursor = "pointer", font_size = "12px"):
-          text "\xF0\x9F\x91\x81"  # eyedropper placeholder
+             cursor = "pointer"):
+          r.newCtIconHost(ctExtEditColorDropPick, "14px")
         # Saved swatches
         for sw in ["#3B82F6", "#22C55E", "#F59E0B", "#EF4444", "#8B5CF6", "#06B6D4"]:
           tdiv(width = "18px", height = "18px", border_radius = "3px",
@@ -344,9 +345,8 @@ proc renderBorderRadiusEditor*[R, E](r: R; tl, tr, br, bl: string;
                  border = "1px solid " & border,
                  display = "flex", align_items = "center",
                  justify_content = "center", cursor = "pointer",
-                 font_size = "10px",
                  color = (if linked: textPrimary else: textMuted)):
-              text "\xF0\x9F\x94\x97"  # link
+              r.newCtIconHost(ctExtLink, "14px")
           tdiv(display = "flex", gap = "4px"):
             tdiv(flex = "1", height = "22px", background_color = bgInput,
                  border = "1px solid " & border, border_radius = "3px",

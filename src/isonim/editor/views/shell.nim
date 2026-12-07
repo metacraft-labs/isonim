@@ -68,9 +68,6 @@ const
   textSecondary* = "var(--isonim-text-secondary, #4A4742)"
   textMuted* = "var(--isonim-text-muted, #6B675F)"
   sidebarCaptionFont = "10px"   ## section headers, small captions
-  quickNavCaptionFont = "9px"   ## quick-nav names: the five full names
-                                ## only fit the 260 px default sidebar
-                                ## at 9 px (10 px overlaps)
   sidebarBodyFont    = "12px"   ## every row, and the search inputs
   sidebarIconFont    = "12px"   ## every glyph that is not text
   textDim = "var(--isonim-text-dim, #8D887E)"
@@ -156,26 +153,18 @@ func quickNavLabel(kind: StoryKind): string =
   of skGuideline: "Guidelines"
   of skVectorSymbol: "Foundations" # M-EVP-8: vector symbols fold into Foundations.
 
-func quickNavCaption(kind: StoryKind): string =
-  ## The visible name under each quick-nav glyph: the section's full
-  ## name, never an abbreviation ("Found" / "Comps" read as words of
-  ## their own). The only two-word name breaks onto two lines so all
-  ## five fit side by side in the 260 px default sidebar; the caption
-  ## renders with ``white-space: pre`` so the break is kept. Below that
-  ## width a name ellipsises and the ``title`` tooltip carries it whole.
+func quickNavIcon(kind: StoryKind): tuple[name, svg: string] =
+  ## CodeTracer icon for a story kind (``name`` = the ``ct*`` constant,
+  ## written to ``data-icon``). Shared by the quick-nav strip, the section
+  ## headers and the group rows so one kind reads the same everywhere.
   case kind
-  of skFlow: "User\nJourneys"
-  else: quickNavLabel(kind)
-
-func quickNavIcon(kind: StoryKind): string =
-  case kind
-  of skFoundation: "\xE2\x97\x87"
-  of skComponent: "\xE2\x97\xBB"
-  of skPattern: "\xE2\x97\xA8"
-  of skPage: "\xE2\x96\xA1"
-  of skFlow: "\xE2\x96\xB7"
-  of skGuideline: "\xE2\x97\x8B"
-  of skVectorSymbol: "\xE2\x97\x87" # M-EVP-8: shares the Foundations diamond.
+  of skFoundation: ("ctExtEditColorPalette", ctExtEditColorPalette)
+  of skComponent: ("ctExtDashboardLayoutSquare", ctExtDashboardLayoutSquare)
+  of skPattern: ("ctExtLayoutTwoColumns", ctExtLayoutTwoColumns)
+  of skPage: ("ctExtDashboardLayout", ctExtDashboardLayout)
+  of skFlow: ("ctExtHierarchy", ctExtHierarchy)
+  of skGuideline: ("ctExtContentBookOpen", ctExtContentBookOpen)
+  of skVectorSymbol: ("ctExtEditPencil", ctExtEditPencil) # M-EVP-8
 
 func quickNavSectionId(kind: StoryKind): string =
   ## Slug used in ``data-quicknav-section`` markers on the section
@@ -211,18 +200,8 @@ func sectionLabel(section: SidebarSection): string =
   of ssGuidelines:
     "Guidelines"
 
-func sectionIcon(section: SidebarSection): string =
-  case section
-  of ssUserJourneys:
-    "\xE2\x96\xB7"
-  of ssPages:
-    "\xE2\x96\xA1"
-  of ssComponents:
-    "\xE2\x97\xBB"
-  of ssFoundations:
-    "\xE2\x97\x87"
-  of ssGuidelines:
-    "\xE2\x97\x8B"
+func sectionIcon(section: SidebarSection): tuple[name, svg: string] =
+  quickNavIcon(sectionToQuickNavKind(section))
 
 func sectionView(section: SidebarSection): EditorView =
   case section
@@ -489,7 +468,7 @@ proc bindSidebarGroupFilter[R, E](r: R; node: E; vm: EditorVM;
       if matchesSidebarSearch(vm.sidebar.searchQuery.val, captured): "flex"
       else: "none")
 
-proc bindSidebarSectionState[R, E](r: R; header, disclosure, body,
+proc bindSidebarSectionState[R, E](r: R; header, disclosure, chevron, body,
     emptyNote: E; vm: EditorVM; section: SidebarSection) =
   let captured = section
   createRenderEffect proc() =
@@ -505,7 +484,8 @@ proc bindSidebarSectionState[R, E](r: R; header, disclosure, body,
     r.setStyle(emptyNote, "display", if empty: "block" else: "none")
     r.setAttribute(disclosure, "aria-expanded",
         if expanded: "true" else: "false")
-    r.setTextContent(disclosure, if expanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8")
+    if expanded: r.paintCtIcon(chevron, ctUiChevronDown)
+    else: r.paintCtIcon(chevron, ctUiChevronRight)
     r.setStyle(header, "background-color",
       if active: accentSoft elif expanded: bgSurface else: "transparent")
     r.setStyle(body, "display", if expanded: "flex" else: "none")
@@ -519,7 +499,8 @@ proc bindSidebarGroupState[R, E](r: R; header, body, chevron: E;
       if group.name == captured:
         expanded = group.expanded
     r.setAttribute(header, "aria-expanded", if expanded: "true" else: "false")
-    r.setTextContent(chevron, if expanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8")
+    if expanded: r.paintCtIcon(chevron, ctUiChevronDown)
+    else: r.paintCtIcon(chevron, ctUiChevronRight)
     r.setStyle(body, "display", if expanded: "flex" else: "none")
 
 proc bindSidebarItemFilter[R, E](r: R; node: E; vm: EditorVM;
@@ -580,9 +561,8 @@ proc bindQuickNavIcon[R, E](r: R; node: E; vm: EditorVM; kind: StoryKind) =
       if active and hasStories: accentActiveBg
       elif hasStories: "transparent"
       else: "transparent")
-    # The 2 px accent ring is an inset shadow, not a border: a border
-    # (transparent when inactive) took 4 px from every cell, room the
-    # full-name captions need.
+    # The 2 px accent ring is an inset shadow, not a border, so the
+    # active cell keeps the same size as its neighbours.
     # M-EVP-12 fix-cycle 2: redundant 4 px accent dot below the icon,
     # rendered as a second shadow so it tracks the icon's border-radius
     # without extra DOM; ``0 6px 0 -4px <accent>`` paints a 4 px band
@@ -1569,9 +1549,9 @@ proc renderSidebarSearchBox[R, E](r: R; dataAttr, ariaLabel,
           border = "1px solid " & border,
           border_radius = "5px", padding = "0 8px", height = "28px",
           flex = "1", min_width = "0"):
-      span(font_size = sidebarBodyFont, opacity = "0.5",
-            margin_right = "6px"):
-        text "\xF0\x9F\x94\x8D"
+      span(opacity = "0.5", margin_right = "6px", display = "inline-flex",
+            flex_shrink = "0"):
+        r.newCtIconHost(ctUiSearch, "14px")
       input(class = "editor-input",
             ref = inputEl,
             background_color = "transparent", border = "none",
@@ -1854,11 +1834,14 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
                 `data-scene-graph-twisty` = (if rowChildCount > 0: rowId else: ""),
                 `aria-hidden` = "true",
                 color = textDim, font_size = sidebarCaptionFont, flex_shrink = "0",
-                width = "9px", text_align = "center",
+                width = "14px", height = "14px",
+                display = "inline-flex", align_items = "center",
+                justify_content = "center",
                 cursor = (if rowChildCount > 0: "pointer" else: "default")):
-            text (if rowChildCount == 0: "\xC2\xB7"
-                  elif rowExpanded: "\xE2\x96\xBE"
-                  else: "\xE2\x96\xB8")
+            # A leaf's dot is typography, not an icon; a parent's twisty is
+            # the CodeTracer chevron, painted below.
+            if rowChildCount == 0:
+              text "\xC2\xB7"
           span(flex = "1", min_width = "0", overflow = "hidden",
                 text_overflow = "ellipsis", title = label):
             text label
@@ -1873,6 +1856,8 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
       # downstream -- including to the Inspector, which is the point.
       if rowChildCount > 0:
         r.setAttribute(rowEl, "aria-expanded", if rowExpanded: "true" else: "false")
+        if rowExpanded: r.paintCtIcon(twisty, ctUiChevronDown)
+        else: r.paintCtIcon(twisty, ctUiChevronRight)
       capturedVm.bindSceneGraphRow(r, rowEl, rowId)
       if rowChildCount > 0:
         capturedVm.bindSceneGraphTwisty(r, twisty, rowId)
@@ -1952,6 +1937,19 @@ proc bindSidebarSectionGroups[R, E](r: R; host: E; vm: EditorVM;
       groupsDispose()
       groupsDispose = nil
     r.clearChildren(captHost)
+    # A section whose only group carries the section's own name
+    # (FOUNDATIONS > Foundations, GUIDELINES > Guidelines) lists that
+    # group's stories straight under the section header: the group row
+    # would repeat the header and add a click before the stories.
+    var sectionGroupCount = 0
+    var onlyGroupName = ""
+    for group in currentGroups:
+      if group.name != "Toggle Setting Flow" and
+          groupInSection(group, captSection):
+        sectionGroupCount += 1
+        onlyGroupName = $group.name
+    let flattenSection = sectionGroupCount == 1 and
+      onlyGroupName.toLowerAscii == sectionLabel(captSection).toLowerAscii
     untrack proc() =
       createDetachedRoot proc(dispose: proc()) =
         groupsDispose = dispose
@@ -1962,16 +1960,10 @@ proc bindSidebarSectionGroups[R, E](r: R; host: E; vm: EditorVM;
             let gName = $group.name
             let gItems = group.items
             let gShowsStories = groupShowsStoriesInSidebar(group)
-            let gIcon = case group.kind
-              of skFoundation: "\xE2\x97\x87"
-              of skComponent: "\xE2\x97\xBB"
-              of skPattern: "\xE2\x97\xA8"
-              of skPage: "\xE2\x96\xA1"
-              of skFlow: "\xE2\x96\xB7"
-              of skGuideline: "\xE2\x97\x8B"
-              of skVectorSymbol: "\xE2\x9C\x8F"
+            let gFlat = flattenSection and gShowsStories
+            # skVectorSymbol -> edit-pencil (M-EVP-8 affordance hint).
+            let gIcon = quickNavIcon(group.kind)
             let gExpanded = group.expanded
-            let gChevron = if gExpanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8"
             var groupNode: E
             var groupHeader: E
             var groupBody: E
@@ -1982,42 +1974,48 @@ proc bindSidebarSectionGroups[R, E](r: R; host: E; vm: EditorVM;
                     ref = groupNode, margin_bottom = "2px"):
                 let toggleGroup = groupToggleHandler(capturedVm, gName)
                 let openJourney = journeyOpenHandler(capturedVm)
-                tdiv(display = "flex", align_items = "center",
-                      ref = groupHeader,
-                      `role` = "button", tabindex = "0",
-                      `aria-label` = (
-                          if gShowsStories: "Toggle " & gName & " stories"
-                          else: "Open " & gName & " journey"),
-                      `aria-expanded` = (
-                          if gShowsStories:
-                            if gExpanded: "true" else: "false"
-                          else: "false"),
-                      onclick = (
-                          if gShowsStories: toggleGroup else: openJourney),
-                      onkeydown = (
-                          if gShowsStories: toggleGroup else: openJourney),
-                      gap = "6px", padding = "8px 8px 8px 18px",
-                      border_radius = "4px", cursor = "pointer"):
-                  span(font_size = sidebarIconFont, color = textMuted,
-                        flex_shrink = "0"):
-                    text gIcon
-                  span(font_size = sidebarBodyFont, font_weight = "500",
-                        color = textPrimary,
-                        white_space = "nowrap",
-                        overflow = "hidden",
-                        text_overflow = "ellipsis",
-                        flex = "1", min_width = "0"):
-                    text gName
-                  span(ref = groupChevron,
-                        font_size = sidebarIconFont, color = textMuted,
-                        margin_left = "auto",
-                        flex_shrink = "0"):
-                    if gShowsStories:
-                      text gChevron
+                # Flattened section: no group row, the section header
+                # already names the group.
+                if not gFlat:
+                  tdiv(display = "flex", align_items = "center",
+                        ref = groupHeader,
+                        `role` = "button", tabindex = "0",
+                        `aria-label` = (
+                            if gShowsStories: "Toggle " & gName & " stories"
+                            else: "Open " & gName & " journey"),
+                        `aria-expanded` = (
+                            if gShowsStories:
+                              if gExpanded: "true" else: "false"
+                            else: "false"),
+                        onclick = (
+                            if gShowsStories: toggleGroup else: openJourney),
+                        onkeydown = (
+                            if gShowsStories: toggleGroup else: openJourney),
+                        gap = "6px", padding = "8px 8px 8px 18px",
+                        border_radius = "4px", cursor = "pointer"):
+                    span(color = textMuted, display = "inline-flex",
+                          flex_shrink = "0"):
+                      newCtIconHostNamed(r, gIcon.name, gIcon.svg, "14px")
+                    span(font_size = sidebarBodyFont, font_weight = "500",
+                          color = textPrimary,
+                          white_space = "nowrap",
+                          overflow = "hidden",
+                          text_overflow = "ellipsis",
+                          flex = "1", min_width = "0"):
+                      text gName
+                    span(ref = groupChevron,
+                          `aria-hidden` = "true",
+                          color = textMuted,
+                          margin_left = "auto",
+                          display = (if gShowsStories: "inline-flex"
+                                     else: "none"),
+                          width = "16px", height = "16px",
+                          flex_shrink = "0")
 
                 if gShowsStories:
                   tdiv(ref = groupBody,
-                        display = (if gExpanded: "flex" else: "none"),
+                        display = (
+                            if gExpanded or gFlat: "flex" else: "none"),
                         flex_direction = "column", gap = "1px"):
                     var itemIdx = 0
                     for item in gItems:
@@ -2109,7 +2107,7 @@ proc bindSidebarSectionGroups[R, E](r: R; host: E; vm: EditorVM;
                   tdiv(ref = groupBody, display = "none")
             r.appendChild(captHost, renderedGroup)
             r.bindSidebarGroupFilter(groupNode, capturedVm, group)
-            if gShowsStories:
+            if gShowsStories and not gFlat:
               r.bindSidebarGroupState(groupHeader, groupBody,
                 groupChevron, capturedVm, gName)
 
@@ -2233,7 +2231,7 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
         tdiv(`data-sidebar-quicknav` = "true",
               display = "flex", flex_direction = "row",
               align_items = "stretch", justify_content = "space-around",
-              gap = "2px", padding = "4px",
+              gap = "4px", padding = "6px 6px",
               border_radius = "6px",
               background_color = bgBase,
               border = "1px solid " & borderFaint):
@@ -2241,17 +2239,12 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
             var iconNode: E
             let cKind = k
             let cLabel = quickNavLabel(k)
-            let cCaption = quickNavCaption(k)
             let cIcon = quickNavIcon(k)
             let cSectionId = quickNavSectionId(k)
             let onPick = quickNavHandler(vm, cKind)
-            # M-EVP-14 Wave B: the previous icon-only strip relied on
-            # hover tooltips (HTML `title`) for legibility, which static
-            # screenshot reviewers can't see. Add a tiny visible caption
-            # under each glyph so the meaning of the diamond / square /
-            # triangle / circle is unambiguous from a still capture.
-            # Captions are the full section names (`quickNavCaption`);
-            # each cell sizes to its name so the long ones get the room.
+            # Icon only (design call 2026-12-07): the section's full name
+            # is the hover tooltip (`title`, shown by the editor's own
+            # tooltip) and the `aria-label`; no caption under the glyph.
             tdiv(ref = iconNode,
                   `data-category-kind` = $cKind,
                   `data-quicknav-icon` = cSectionId,
@@ -2260,27 +2253,15 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
                   onclick = onPick,
                   onkeydown = onPick,
                   display = "flex", flex_direction = "column",
-                  # Top-aligned: the two-line "User Journeys" must not
-                  # push its glyph out of line with the other four.
-                  align_items = "center", justify_content = "flex-start",
-                  flex = "1 1 auto", min_width = "0",
-                  padding = "4px 0",
+                  align_items = "center", justify_content = "center",
+                  flex = "1", min_width = "0",
+                  padding = "6px 2px",
                   border_radius = "5px",
                   color = textMuted,
                   transition = "background-color 0.12s, color 0.12s"):
-              span(font_size = sidebarIconFont, line_height = "1"):
-                text cIcon
-              span(font_size = quickNavCaptionFont, line_height = "1.2",
-                    margin_top = "3px", text_align = "center",
-                    white_space = "pre", overflow = "hidden",
-                    text_overflow = "ellipsis",
-                    max_width = "100%",
-                    `data-quicknav-caption` = "true"):
-                text cCaption
+              newCtIconHostNamed(r, cIcon.name, cIcon.svg)
             block:
-              # Keep the native HTML `title` tooltip too — useful in
-              # interactive sessions and for any future narrower variant
-              # where the caption text gets ellipsised.
+              # The full name, shown as the hover tooltip.
               r.setAttribute(iconNode, "title", cLabel)
               r.bindQuickNavIcon(iconNode, vm, cKind)
 
@@ -2302,11 +2283,11 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
           let sLabel = sectionLabel(section)
           let sIcon = sectionIcon(section)
           let sExpanded = vm.sidebar.sections.val.isExpanded(section)
-          let sChevron = if sExpanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8"
           let openSection = sectionOpenHandler(vm, section)
           let toggleSection = sectionToggleHandler(vm, section)
           var sectionHeader: E
           var sectionDisclosure: E
+          var sectionChevron: E
           var sectionBody: E
           var sectionGroupsHost: E
           var sectionEmptyNote: E
@@ -2328,9 +2309,9 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
                     border_radius = "5px", cursor = "pointer",
                     background_color = (
                         if sExpanded: bgSurface else: "transparent")):
-                span(font_size = sidebarIconFont, color = textMuted,
-                      opacity = "0.85"):
-                  text sIcon
+                span(color = textMuted, opacity = "0.85",
+                      display = "inline-flex", flex_shrink = "0"):
+                  newCtIconHostNamed(r, sIcon.name, sIcon.svg, "14px")
                 span(font_size = sidebarCaptionFont, font_weight = "600",
                       color = textMuted, text_transform = "uppercase",
                       letter_spacing = "0.9px"):
@@ -2345,8 +2326,10 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
                     `aria-expanded` = (if sExpanded: "true" else: "false"),
                     onclick = toggleSection,
                     onkeydown = toggleSection,
-                    font_size = sidebarIconFont, color = textMuted, cursor = "pointer"):
-                text sChevron
+                    color = textMuted, cursor = "pointer"):
+                span(ref = sectionChevron, `aria-hidden` = "true",
+                      display = "inline-flex", width = "16px", height = "16px",
+                      flex_shrink = "0")
 
             tdiv(ref = sectionBody,
                   display = (if sExpanded: "flex" else: "none"),
@@ -2366,7 +2349,7 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
                 text sEmptyText
           block:
             r.bindSidebarSectionState(sectionHeader, sectionDisclosure,
-              sectionBody, sectionEmptyNote, vm, section)
+              sectionChevron, sectionBody, sectionEmptyNote, vm, section)
             r.bindSidebarSectionGroups(sectionGroupsHost, vm, section)
 
   # 2026-05-28: drag-resize handle. A 4 px-wide strip pinned to the
@@ -3137,9 +3120,9 @@ proc renderSelectionHeader[R, E](r: R; vm: EditorVM): E =
              `data-inspector-selection-chevron` = "true",
              `aria-hidden` = "true",
              color = textMuted,
-             font_size = sidebarCaptionFont,
-             line_height = "1"):
-          text "\xE2\x96\xBE" # ▾
+             display = "inline-flex",
+             width = "14px", height = "14px",
+             flex_shrink = "0")
       # Right: 4 quick-action icon buttons. They share a uniform
       # 24×24 footprint so the right-edge alignment matches the
       # Figma reference; the inner 16×16 host carries the SVG glyph
@@ -3222,6 +3205,7 @@ proc renderSelectionHeader[R, E](r: R; vm: EditorVM): E =
   # Paint glyphs via setInnerHtml — established affordance for inline
   # SVG payloads (mirrors ``renderQuickNavIcon`` and the chrome bar).
   r.setInnerHtml(codeIcon, selectionCodeSvg)
+  r.paintCtIcon(chevronEl, ctUiChevronDown)
   r.setInnerHtml(visIcon, selectionVisibilitySvg)
   r.setInnerHtml(dupIcon, selectionDuplicateSvg)
   r.setInnerHtml(moreIcon, selectionMoreSvg)
@@ -3371,12 +3355,9 @@ proc renderSectionFrame[R, E](r: R; vm: EditorVM;
              `aria-hidden` = "true",
              display = "flex", align_items = "center",
              justify_content = "center",
-             width = "12px", height = "12px",
+             width = "14px", height = "14px",
              flex_shrink = "0",
-             color = textMuted,
-             font_size = sidebarCaptionFont,
-             line_height = "1"):
-          text "\xE2\x96\xBE" # ▾
+             color = textMuted)
       tdiv(ref = bodyEl,
            `data-inspector-section-body` = slug,
            display = "flex", flex_direction = "column",
@@ -3406,8 +3387,8 @@ proc renderSectionFrame[R, E](r: R; vm: EditorVM;
       if expanded: "true" else: "false")
     r.setStyle(bodyEl, "display",
       if expanded: "flex" else: "none")
-    r.setTextContent(chevronEl,
-      if expanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8") # ▾ vs ▸
+    if expanded: r.paintCtIcon(chevronEl, ctUiChevronDown)
+    else: r.paintCtIcon(chevronEl, ctUiChevronRight)
 
   # Click + keyboard activation flip the owning section in
   # ``expandedSections``. The no-arg handler mirrors the selection-
@@ -4465,6 +4446,31 @@ proc chromeGlyphButton[R, E](r: R; label, glyph: string;
   r.makeButton(result, label)
   r.addEventListener(result, "click", action)
 
+proc chromeIconButtonParts[R, E](r: R; label, iconName, svg: string;
+    action: proc() {.closure.}): tuple[button, icon: E] =
+  ## ``chromeGlyphButton`` with a CodeTracer icon on its face: same hit area
+  ## and colour, the icon in a 16 px host (``icon``) so a toggle can repaint
+  ## it.
+  var host: E
+  let button = ui(r):
+    button(`type` = "button", tabindex = "0", `aria-label` = label,
+         title = label, min_width = "24px", min_height = "24px",
+         display = "inline-flex", align_items = "center",
+         justify_content = "center", color = textPrimary,
+         border = "0", background_color = "transparent",
+         padding = "2px", border_radius = "4px", cursor = "pointer"):
+      span(ref = host, `aria-hidden` = "true",
+           display = "inline-flex", width = "16px", height = "16px",
+           flex_shrink = "0")
+  r.paintCtIconNamed(host, iconName, svg)
+  r.makeButton(button, label)
+  r.addEventListener(button, "click", action)
+  (button, host)
+
+proc chromeIconButton[R, E](r: R; label, iconName, svg: string;
+    action: proc() {.closure.}): E =
+  chromeIconButtonParts[R, E](r, label, iconName, svg, action).button
+
 proc renderFlowControls[R, E](r: R; vm: EditorVM): E =
   ## Playback and navigation have one owner in the shared chrome bar.
   ## They operate on the same selection/zoom reducers as canvas gestures.
@@ -4481,24 +4487,28 @@ proc renderFlowControls[R, E](r: R; vm: EditorVM): E =
     span(`data-flow-playback` = "true", display = "inline-flex",
          align_items = "center", gap = "4px")
   r.appendChild(group, playback)
-  let playButton = control("Play flow", "▶", proc() = vm.toggleFlowPlayback())
+  let (playButton, playIcon) = chromeIconButtonParts[R, E](r, "Play flow",
+    "ctUiPlay", ctUiPlay, proc() = vm.toggleFlowPlayback())
   r.appendChild(playback, playButton)
-  r.appendChild(playback, control("Stop flow", "■", proc() = discard vm.stopFlow()))
-  r.appendChild(playback, control("Previous flow step", "‹", proc() = discard vm.prevFlowStep()))
-  r.appendChild(playback, control("Next flow step", "›", proc() = discard vm.nextFlowStep()))
+  r.appendChild(playback, chromeIconButton[R, E](r, "Stop flow", "ctUiStop", ctUiStop,
+    proc() = discard vm.stopFlow()))
+  r.appendChild(playback, chromeIconButton[R, E](r, "Previous flow step",
+    "ctUiChevronLeft", ctUiChevronLeft, proc() = discard vm.prevFlowStep()))
+  r.appendChild(playback, chromeIconButton[R, E](r, "Next flow step",
+    "ctUiChevronRight", ctUiChevronRight, proc() = discard vm.nextFlowStep()))
   # Zoom and Fit are carried out by the mounted storyboard canvas, which
   # knows its laid-out size (zoom is about its centre) and its content
   # (Fit fits the flow headers and cards).
-  let zoomOut = control("Zoom storyboard out", "−", proc() =
-    vm.storyboard.requestStoryboard(sckZoomOut))
+  let zoomOut = chromeIconButton[R, E](r, "Zoom storyboard out", "ctUiMinusSm", ctUiMinusSm,
+    proc() = vm.storyboard.requestStoryboard(sckZoomOut))
   r.appendChild(group, zoomOut)
   let zoomLevel = ui(r):
     span(`data-storyboard-zoom-level` = "true", min_width = "34px",
          text_align = "center", font_size = "11px", color = textSecondary):
       text "100%"
   r.appendChild(group, zoomLevel)
-  let zoomIn = control("Zoom storyboard in", "+", proc() =
-    vm.storyboard.requestStoryboard(sckZoomIn))
+  let zoomIn = chromeIconButton[R, E](r, "Zoom storyboard in", "ctUiPlusSm", ctUiPlusSm,
+    proc() = vm.storyboard.requestStoryboard(sckZoomIn))
   r.appendChild(group, zoomIn)
   r.appendChild(group, control("Fit storyboard", "Fit", proc() =
     vm.storyboard.requestStoryboard(sckFit)))
@@ -4506,7 +4516,8 @@ proc renderFlowControls[R, E](r: R; vm: EditorVM): E =
     let playing = vm.flowPlayer.playState.val == psPlaying
     r.setAttribute(playButton, "aria-label", if playing: "Pause flow" else: "Play flow")
     r.setAttribute(playButton, "aria-pressed", if playing: "true" else: "false")
-    r.setTextContent(playButton, if playing: "Ⅱ" else: "▶")
+    if playing: r.paintCtIcon(playIcon, ctUiPause)
+    else: r.paintCtIcon(playIcon, ctUiPlay)
     r.setStyle(playback, "display",
       if vm.flowPlayer.totalSteps.val > 0: "inline-flex" else: "none")
     let shown = vm.activeView.val == evStoryboard and
@@ -4576,8 +4587,8 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
   let fitButton = textControl("Fit preview to the area", "Fit",
     proc() = vm.setPreviewZoomFit())
   r.appendChild(fitTrough, fitButton)
-  let zoomOutButton = chromeGlyphButton[R, E](r, "Zoom preview out", "−",
-    proc() = vm.stepPreviewZoomBy(-1))
+  let zoomOutButton = chromeIconButton[R, E](r, "Zoom preview out",
+    "ctUiMinusSm", ctUiMinusSm, proc() = vm.stepPreviewZoomBy(-1))
   r.appendChild(stepTrough, zoomOutButton)
   # The readout and the "100%" button are one element: it shows the current
   # scale and a press sets the preview to 100 % (filled while it is).
@@ -4590,16 +4601,17 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
   r.setStyle(readout, "padding", "2px 6px")
   r.setStyle(readout, "font-variant-numeric", "tabular-nums")
   r.appendChild(stepTrough, readout)
-  let zoomInButton = chromeGlyphButton[R, E](r, "Zoom preview in", "+",
-    proc() = vm.stepPreviewZoomBy(1))
+  let zoomInButton = chromeIconButton[R, E](r, "Zoom preview in",
+    "ctUiPlusSm", ctUiPlusSm, proc() = vm.stepPreviewZoomBy(1))
   r.appendChild(stepTrough, zoomInButton)
   # PSZ-M2: the two controls only full screen adds. Hidden in the chrome bar;
   # shown when the cluster floats (the effect below). The browser request is
   # open decision D2: a press asks the browser for its own full screen.
-  let browserFullScreenButton = chromeGlyphButton[R, E](r,
-    "Request browser full screen", "⤢", proc() = requestBrowserFullScreen())
-  let leaveFullScreenButton = chromeGlyphButton[R, E](r,
-    "Leave full screen", "✕", proc() = vm.setPreviewFullScreen(false))
+  let browserFullScreenButton = chromeIconButton[R, E](r,
+    "Request browser full screen", "ctExtArrowsExpand", ctExtArrowsExpand,
+    proc() = requestBrowserFullScreen())
+  let leaveFullScreenButton = chromeIconButton[R, E](r,
+    "Leave full screen", "ctUiCloseSm", ctUiCloseSm, proc() = vm.setPreviewFullScreen(false))
   r.appendChild(stepTrough, browserFullScreenButton)
   r.appendChild(stepTrough, leaveFullScreenButton)
   r.setStyle(browserFullScreenButton, "display", "none")
@@ -5035,7 +5047,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
             `data-preview-viewport-current` = "true",
             display = "none", white_space = "nowrap"):
         text capturedVm.viewport.value.label
-      text "\xE2\x96\xBE"  # ▾
+      r.newCtIconHost(ctUiChevronDown, "14px")
   createRenderEffect proc() =
     let currentLabel = capturedVm.viewport.val.label
     r.setTextContent(viewportCurrentLabel, currentLabel)
@@ -5394,8 +5406,8 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
   # meaning with (the frame's size and how it is shown).
   # PSZ-M2: the full-screen button sits beside the zoom cluster, in the same
   # glyph style. It is shown wherever the cluster is shown.
-  let fullScreenButton = chromeGlyphButton[R, E](r, "Full screen preview",
-    "⛶", proc() = vm.setPreviewFullScreen(true))
+  let fullScreenButton = chromeIconButton[R, E](r, "Full screen preview",
+    "ctExtArrowsExpand", ctExtArrowsExpand, proc() = vm.setPreviewFullScreen(true))
   r.setAttribute(fullScreenButton, "data-preview-fullscreen-toggle", "true")
   r.appendChild(toolbar, fullScreenButton)
   # PSZ-M3: the zoom cluster is the last control before the trailing spacer.
@@ -6127,7 +6139,7 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
          cursor = "pointer", flex_shrink = "0",
          font_size = "12px", line_height = "1",
          background_color = "transparent"):
-      text "\xE2\x96\xBE"  # ▾
+      r.newCtIconHost(ctUiChevronDown)
   r.appendChild(tabStripEl, overflowEl)
 
   # Trailing "+" button.

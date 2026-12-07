@@ -11,6 +11,7 @@ import isonim/core/[signals, computation, owner, batch]
 import isonim/dsl/ui
 import isonim/editor/viewmodels
 import isonim/editor/types
+import isonim/editor/views/ct_icons
 
 when defined(js):
   import isonim/editor/browser_vector_adapter
@@ -164,21 +165,32 @@ proc extractSvgViewBoxSize(svg: string): tuple[w, h: string] =
 type
   ToolDef = object
     name: string
-    icon: string
+    glyph: string     ## Text face, only where the CodeTracer set has no icon.
+    iconName: string  ## ``ct*`` constant name (``data-icon``).
+    icon: string      ## CodeTracer icon SVG; empty = gap, ``glyph`` shows.
     shortcut: string
 
 proc vectorTools(): seq[ToolDef] =
   @[
-    ToolDef(name: "Select", icon: "\xE2\x86\x96", shortcut: "V"), # ↖
-    ToolDef(name: "Pen", icon: "\xE2\x9C\x8F", shortcut: "P"), # ✏
-    ToolDef(name: "Pencil", icon: "\xE2\x9C\x8E", shortcut: "N"), # ✎
-    ToolDef(name: "Rectangle", icon: "\xE2\x96\xAD", shortcut: "R"), # ▭
-    ToolDef(name: "Ellipse", icon: "\xE2\x97\x8B", shortcut: "O"), # ○
-    ToolDef(name: "Polygon", icon: "\xE2\xAC\xA0", shortcut: "Y"), # ⬠
-    ToolDef(name: "Star", icon: "\xE2\x98\x86", shortcut: "S"), # ☆
-    ToolDef(name: "Line", icon: "\xE2\x95\xB1", shortcut: "L"), # ╱
-    ToolDef(name: "Text", icon: "T", shortcut: "T"),
-    ToolDef(name: "Path Edit", icon: "\xE2\x97\x87", shortcut: "A"), # ◇
+    ToolDef(name: "Select", iconName: "ctExtCursorArrow",
+            icon: ctExtCursorArrow, shortcut: "V"),
+    ToolDef(name: "Pen", iconName: "ctExtEditPen", icon: ctExtEditPen,
+            shortcut: "P"),
+    ToolDef(name: "Pencil", iconName: "ctExtEditPencil", icon: ctExtEditPencil,
+            shortcut: "N"),
+    # GAP: the CodeTracer set has no rectangle shape icon.
+    ToolDef(name: "Rectangle", glyph: "\xE2\x96\xAD", shortcut: "R"), # ▭
+    ToolDef(name: "Ellipse", iconName: "ctExtGeometricCircle",
+            icon: ctExtGeometricCircle, shortcut: "O"),
+    ToolDef(name: "Polygon", iconName: "ctExtGeometricPolygon",
+            icon: ctExtGeometricPolygon, shortcut: "Y"),
+    ToolDef(name: "Star", iconName: "ctExtFavoriteStar",
+            icon: ctExtFavoriteStar, shortcut: "S"),
+    ToolDef(name: "Line", iconName: "ctUiLine", icon: ctUiLine, shortcut: "L"),
+    ToolDef(name: "Text", iconName: "ctExtTextType", icon: ctExtTextType,
+            shortcut: "T"),
+    # GAP: no path / node-edit icon in the CodeTracer set.
+    ToolDef(name: "Path Edit", glyph: "\xE2\x97\x87", shortcut: "A"), # ◇
   ]
 
 func vectorToolAt(index: int): VectorTool =
@@ -305,7 +317,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                 color = textSecondary, font_size = "16px",
                 background_color = bgSurface,
                 border = "1px solid " & border):
-            text "\xE2\x86\x90" # ←
+            r.newCtIconHost(ctUiChevronLeft)
           span(font_size = "13px", font_weight = "600", color = textPrimary):
             text "Vector Editor"
           span(ref = symbolNameLabel,
@@ -317,8 +329,9 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                  title = "Toggle right sidebar", cursor = "pointer",
                  color = textSecondary, background_color = "transparent",
                  border = "0", padding = "4px",
+                 display = "inline-flex", align_items = "center",
                  onclick = proc() = vm.togglePanel(epInspector)):
-            text "▥"
+            r.newCtIconHost(ctUiSidebarRight)
         # Boolean operations are delegated to Paper.js, a supplemental path backend.
         tdiv(display = "flex", align_items = "center", gap = "2px",
               background_color = bgSurface, border_radius = "6px",
@@ -385,6 +398,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
           border_right = "1px solid " & border)
 
   for i, tool in tools:
+    let tGlyph = tool.glyph
+    let tIconName = tool.iconName
     let tIcon = tool.icon
     let tName = tool.name
     let toolKind = vectorToolAt(i)
@@ -399,7 +414,10 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                 toolKind): accent else: "transparent"),
             color = (if vm.isActiveVectorTool(
                 toolKind): textPrimary else: textMuted)):
-        text tIcon
+        if tIcon.len > 0:
+          newCtIconHostNamed(r, tIconName, tIcon)
+        else:
+          text tGlyph
     r.setAttribute(toolBtn, "role", "button")
     r.setAttribute(toolBtn, "tabindex", "0")
     r.setAttribute(toolBtn, "aria-label", "Select " & tName & " vector tool")
@@ -421,7 +439,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
           border_radius = "6px", cursor = "pointer",
           font_size = "10px", color = accent,
           background_color = bgSurface):
-      text "#"
+      r.newCtIconHost(ctExtEditGrid)
   r.setAttribute(gridBtn, "role", "button")
   r.setAttribute(gridBtn, "tabindex", "0")
   r.setAttribute(gridBtn, "aria-label", "Toggle vector grid")
@@ -442,8 +460,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
     tdiv(width = "32px", height = "32px",
           display = "flex", align_items = "center", justify_content = "center",
           border_radius = "6px", cursor = "pointer",
-          font_size = "11px", color = textMuted):
-      text "\xE2\xAF\xAE" # magnet
+          color = textMuted):
+      r.newCtIconHost(ctExtEditMagnet)
   r.setAttribute(snapBtn, "role", "button")
   r.setAttribute(snapBtn, "tabindex", "0")
   r.setAttribute(snapBtn, "aria-label", "Toggle vector snap")
@@ -655,14 +673,15 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                     onkeydown = onSelect,
                     padding = "4px 12px", cursor = "pointer",
                     background_color = (if isSel: accent & "22" else: "transparent")):
-                span(font_size = "10px", color = textMuted):
-                  text "\xE2\x97\x8B"
+                span(color = textMuted, display = "inline-flex",
+                      flex_shrink = "0"):
+                  r.newCtIconHost(ctExtGeometricCircle, "14px")
                 span(font_size = "11px",
                       color = (if isSel: textPrimary else: textSecondary)):
                   text lName
-                tdiv(margin_left = "auto", font_size = "10px",
+                tdiv(margin_left = "auto", display = "inline-flex",
                       color = textDim, cursor = "pointer"):
-                  text "\xF0\x9F\x91\x81"
+                  r.newCtIconHost(ctCodeVisible, "14px")
             r.appendChild(captLayersHost, row)
             r.bindVectorLayerRowState(layerNode, activeLayerSig, idx)
 

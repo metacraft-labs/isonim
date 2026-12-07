@@ -67,6 +67,7 @@ import isonim/dsl/ui
 import isonim/editor/views/widgets/anchored_popover
 import isonim/editor/types
 import isonim/editor/viewmodels
+import isonim/editor/views/ct_icons
 
 # --------------------------------------------------------------------------- #
 #  Public types.
@@ -355,8 +356,7 @@ proc mountVariablePicker*[R, E](r: R; parent: E; vm: EditorVM;
           font_size = "14px",
           cursor = "pointer",
           user_select = "none"):
-          # U+00D7 MULTIPLICATION SIGN — close glyph.
-          text "\xC3\x97"
+          r.newCtIconHost(ctUiCloseSm)
       # Scrollable body — category sections rendered reactively.
       tdiv(
         ref = bodyNode,
@@ -551,8 +551,7 @@ proc mountVariablePicker*[R, E](r: R; parent: E; vm: EditorVM;
           font_size = "11px",
           cursor = "pointer",
           user_select = "none"):
-          # U+270E LOWER RIGHT PENCIL.
-          text "\xE2\x9C\x8E"
+          r.newCtIconHost(ctUiEdit, "14px")
       r.appendChild(rowNode, editButton)
       r.appendChild(bodyNode, rowMounted)
       let capturedKey = entryKey
@@ -661,10 +660,9 @@ proc mountVariablePicker*[R, E](r: R; parent: E; vm: EditorVM;
             user_select = "none"):
             span:
               text label
-            span:
-              # U+25BE down arrow when expanded, U+25B8 right arrow
-              # when collapsed.
-              text (if expanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8")
+            span(display = "inline-flex"):
+              if expanded: r.newCtIconHost(ctUiChevronDown, "14px")
+              else: r.newCtIconHost(ctUiChevronRight, "14px")
       r.appendChild(bodyNode, section)
       bindCategoryToggle(headerNode, category)
       if not expanded:

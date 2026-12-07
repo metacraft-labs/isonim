@@ -58,6 +58,7 @@ import ./property_row
 import ./inspector_search
 import ./section_position
 import ./section_raw_css
+import isonim/editor/views/ct_icons
 
 const
   layoutControlsToggleLabel* = "Show layout auto grid constraint controls"
@@ -150,8 +151,10 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
              display = "flex", align_items = "center",
              justify_content = "center", width = "28px", height = "24px",
              border_radius = "3px", background_color = "transparent",
-             color = textMuted, font_size = "12px", cursor = "pointer"):
-        text "\xE2\x86\xA9"
+             color = textMuted, cursor = "pointer"):
+        # extended-icon-set/arrows-bend-down-left2: the design system's
+        # wrap arrow, in place of the old "↩" text glyph.
+        r.newCtIconHost(ctExtArrowsBendDownLeft2)
       button(ref = tracksButton, `type` = "button", border = "none",
              `data-layout-grid-tracks` = "true",
              `data-isonim-focus-id` = "layout-grid-tracks",
@@ -159,8 +162,8 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
              display = "flex", align_items = "center",
              justify_content = "center", width = "28px", height = "24px",
              border_radius = "3px", background_color = "transparent",
-             color = textMuted, font_size = "12px", cursor = "pointer"):
-        text "\xE2\x96\xA5"
+             color = textMuted, cursor = "pointer"):
+        r.newCtIconHost(ctExtLayoutTwoColumns)
   r.appendChild(parent, extras)
 
   var alive = true
@@ -248,7 +251,8 @@ proc mountLayoutConstraintButton*[R, E](r: R; parent: E; vm: EditorVM;
              background_color = "transparent", color = textMuted,
              font_family = "inherit", font_size = "11px", cursor = "pointer"):
         span(width = "18px", display = "flex", justify_content = "center"):
-          text "\xE2\x9F\x8B"
+          # extended-icon-set/layout-border-frame (was a "⟋" text glyph).
+          r.newCtIconHost(ctExtLayoutBorderFrame)
         span(ref = summary, `data-layout-constraint-summary` = "true"):
           text "Constraints"
   r.appendChild(parent, row)
@@ -264,7 +268,7 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
     layoutMode: Signal[string]; wrapWiring: InspectorRowWiring;
     focus: LayoutControlsFocus) =
   ## The disclosure and its four groups, at the end of ``parent``.
-  var toggle, toggleText, modeTag, panel: E
+  var toggle, toggleText, chevron, modeTag, panel: E
   var autoGroup, autoRows, autoNote: E
   var gridGroup, gridRows, gridNote: E
   var constraintsGroup, constraintRows: E
@@ -285,8 +289,11 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
              background_color = "transparent", color = textMuted,
              font_family = "inherit", font_size = "11px",
              cursor = "pointer", text_align = "left"):
+        span(ref = chevron, `aria-hidden` = "true",
+              display = "inline-flex", width = "14px", height = "14px",
+              flex_shrink = "0")
         span(ref = toggleText):
-          text "\xE2\x96\xB8 Auto layout, grid, constraints"
+          text "Auto layout, grid, constraints"
         span(ref = modeTag, `data-layout-responsive-mode` = "true",
              title = "The responsive mode the preview is showing",
              margin_left = "auto", color = accent,
@@ -370,9 +377,8 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
     let shown = vm.inspector.layoutControlsShown.val
     r.setAttribute(toggle, "aria-expanded", if shown: "true" else: "false")
     r.setStyle(panel, "display", if shown: "flex" else: "none")
-    r.setTextContent(toggleText,
-      (if shown: "\xE2\x96\xBE" else: "\xE2\x96\xB8") &
-        " Auto layout, grid, constraints")
+    if shown: r.paintCtIcon(chevron, ctUiChevronDown)
+    else: r.paintCtIcon(chevron, ctUiChevronRight)
     r.setStyle(toggle, "color", if shown: textPrimary else: textMuted)
   createRenderEffect proc() =
     r.setTextContent(modeTag, layoutModeKey(vm.viewport.val))

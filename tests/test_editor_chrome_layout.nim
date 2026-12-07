@@ -2135,13 +2135,13 @@ suite "M-EVP-9 sidebar quick nav":
       for i, k in expectedKinds:
         check seenKinds[i] == $k
 
-      # Captions are the full section names, never abbreviations.
-      var captions: seq[string]
+      # Icons only: no caption under the glyph; the full section name
+      # is the hover tooltip.
+      var tooltips: seq[string]
       for icon in icons:
-        let cap = findByAttr(icon, "data-quicknav-caption", "true")
-        check cap != nil
-        captions.add textContent(cap).replace("\n", " ")
-      check captions == @["User Journeys", "Pages", "Components",
+        check findByAttr(icon, "data-quicknav-caption", "true") == nil
+        tooltips.add icon.attributes.getOrDefault("title")
+      check tooltips == @["User Journeys", "Pages", "Components",
           "Foundations", "Guidelines"]
 
       # Every icon must declare role=button so it's keyboard-reachable.

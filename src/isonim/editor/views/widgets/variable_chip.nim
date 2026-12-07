@@ -59,6 +59,7 @@ import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
 import isonim/editor/types
+import isonim/editor/views/ct_icons
 
 # --------------------------------------------------------------------------- #
 #  Configuration.
@@ -225,11 +226,13 @@ proc mountVariableChip*[R, E](r: R; parent: E;
         `data-variable-chip-glyph` = "true",
         `aria-hidden` = "true",
         flex_shrink = "0",
-        font_size = vcGlyphFont,
+        display = "inline-flex",
         color = glyphColor,
         line_height = "1",
         user_select = "none"):
-        text "\xE2\x97\x87"
+        # extended-icon-set/link, the same mark as the bind buttons
+        # (was a "◇" text glyph).
+        r.newCtIconHost(ctExtLink, "12px")
       # Variable name — clickable. Carries its own data-attr so the
       # picker and the inline editor can tell the two click surfaces
       # apart.
@@ -296,7 +299,7 @@ proc mountVariableChip*[R, E](r: R; parent: E;
         title = (if cfg.onChevronClick == nil: cfg.unavailableReason else: ""),
         cursor = (if cfg.onChevronClick != nil: "pointer" else: "default"),
         user_select = "none"):
-        text "\xE2\x96\xBE"
+        r.newCtIconHost(ctUiChevronDown)
 
   # Reactive driver for the hover-state mirror. A signal carries the
   # hover state so the detach affordance's display style can be driven

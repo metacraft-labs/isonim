@@ -10,6 +10,7 @@ import isonim/editor/control
 import isonim/core/[signals, computation, owner, batch]
 import isonim/viewmodel
 import isonim/dsl/ui
+import isonim/editor/views/ct_icons
 import isonim/editor/viewmodels
 import ./chat_activity
 
@@ -343,8 +344,8 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
         background_color = bgInput,
         cursor = "pointer",
         transition = "border-color 0.12s, background-color 0.12s"):
-        span(font_size = "11px", color = textDim):
-          text "\xE2\x9C\xA8"
+        span(color = textDim, display = "inline-flex", flex_shrink = "0"):
+          r.newCtIconHost(ctExtEditMagicWand, "14px")
         span(font_size = "11px", line_height = "1.4",
               color = textPrimary,
               white_space = "normal",
@@ -840,12 +841,10 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       width = "34px",
       height = "34px",
       border_radius = "8px",
-      font_size = "16px",
-      font_weight = "700",
       background_color = accent,
       color = textPrimary,
       cursor = "pointer"):
-      text "\xE2\x86\x91"
+      r.newCtIconHost(ctExtArrowsUp)
   r.setAttribute(sendBtn, "role", "button")
   r.setAttribute(sendBtn, "tabindex", "0")
   r.setAttribute(sendBtn, "aria-label", "Send agent prompt")
@@ -896,12 +895,10 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       width = "34px",
       height = "34px",
       border_radius = "8px",
-      font_size = "13px",
-      font_weight = "700",
       background_color = bgSurface,
       color = textSecondary,
       cursor = "pointer"):
-      text "\xE2\x8F\xB9"
+      r.newCtIconHost(ctUiStop)
   r.setAttribute(cancelBtn, "role", "button")
   r.setAttribute(cancelBtn, "tabindex", "0")
   r.setAttribute(cancelBtn, "aria-label", "Cancel agent prompt")

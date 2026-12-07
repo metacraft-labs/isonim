@@ -28,6 +28,7 @@ import isonim/editor/views/foundations_page
 import isonim/editor/views/page_preview
 import isonim/editor/views/storyboard
 import isonim/editor/views/vector_editor
+import isonim/editor/views/ct_icons
 
 proc findByAttr(node: MockNode; name, value: string): MockNode =
   if node.kind == mnkElement and name in node.attributes and
@@ -439,14 +440,16 @@ suite "Editor Shell Views (M2)":
         let actions = findByAttr(header,
           "data-inspector-section-actions", slug)
         check actions != nil
-        # Chevron caret on the far right. Glyph mirrors the expanded
-        # state — ``▾`` open, ``▸`` collapsed.
+        # Chevron caret on the far right. The CodeTracer icon mirrors the
+        # expanded state — chevron-down open, chevron-right collapsed.
         let sectionChevron = findByAttr(header,
           "data-inspector-section-chevron", slug)
         check sectionChevron != nil
         let expectedChevron =
-          if slug in defaultOpenSlugs: "\xE2\x96\xBE" else: "\xE2\x96\xB8"
-        check sectionChevron.textContent == expectedChevron
+          if slug in defaultOpenSlugs: "ctUiChevronDown" else: "ctUiChevronRight"
+        check sectionChevron.attributes.getOrDefault("data-icon") == expectedChevron
+        check sectionChevron.textContent ==
+          (if slug in defaultOpenSlugs: ctUiChevronDown else: ctUiChevronRight)
         # Body display tracks the expanded state.
         let body = findByAttr(panel,
           "data-inspector-section-body", slug)
@@ -488,13 +491,15 @@ suite "Editor Shell Views (M2)":
       let strokeChevron = findByAttr(panel,
         "data-inspector-section-chevron", "stroke")
       check strokeChevron != nil
-      check strokeChevron.textContent == "\xE2\x96\xBE"
+      check strokeChevron.attributes.getOrDefault("data-icon") == "ctUiChevronDown"
+      check strokeChevron.textContent == ctUiChevronDown
       # Click again — Stroke collapses, body hides, chevron flips.
       strokeHeader.fireEvent("click")
       check not vm.inspector.expandedSections.val.contains(isStroke)
       check strokeHeader.attributes.getOrDefault("data-expanded") == "false"
       check strokeBody.styles.getOrDefault("display") == "none"
-      check strokeChevron.textContent == "\xE2\x96\xB8"
+      check strokeChevron.attributes.getOrDefault("data-icon") == "ctUiChevronRight"
+      check strokeChevron.textContent == ctUiChevronRight
 
       # Clicking a default-open section header collapses it.
       let positionHeader = findByAttr(panel,
@@ -1566,7 +1571,8 @@ suite "Layers header search":
       check panel.findByAttr("data-scene-graph-row", "action") != nil
       check panel.findByAttr("data-scene-graph-row", "root") != nil
       check panel.findByAttr("data-scene-graph-row", "root").attributes["aria-expanded"] == "true"
-      check panel.findByAttr("data-scene-graph-twisty", "root").textContent == "\xE2\x96\xBE"
+      check panel.findByAttr("data-scene-graph-twisty", "root").attributes.getOrDefault("data-icon") == "ctUiChevronDown"
+      check panel.findByAttr("data-scene-graph-twisty", "root").textContent == ctUiChevronDown
       check panel.findByAttr("data-scene-graph-row", "title") == nil
       check vm.inspector.selectedElement.val.id == "title"
       check vm.inspector.expandedLayerIds.val == savedExpansion

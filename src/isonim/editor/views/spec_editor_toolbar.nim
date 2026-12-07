@@ -74,6 +74,7 @@ import isonim/core/[signals, computation]
 import isonim/dsl/ui
 import isonim/editor/vendor/tiptap as tiptap_lib
 import isonim/editor/vendor/tiptap_link as tiptap_link
+import isonim/editor/views/ct_icons
 
 when defined(js):
   import std/jsffi
@@ -245,35 +246,47 @@ type
 
   ToolbarIconButtonSpec = object
     kind: ToolbarButtonKind
-    glyph: string       ## Unicode glyph shown on the button face.
+    glyph: string       ## Text shown on the button face when the
+                        ## CodeTracer set has no icon for it (``icon`` empty).
+    iconName: string    ## ``ct*`` constant name, written to ``data-icon``.
+    icon: string        ## CodeTracer icon SVG (ct_icons.nim); empty = gap.
     label: string       ## ``aria-label`` text (e.g. "Bold").
     shortcut: string    ## Keyboard-shortcut hint shown in ``title``.
 
 const ToolbarIconButtons: array[12, ToolbarIconButtonSpec] = [
   ToolbarIconButtonSpec(kind: tbkBold,
-    glyph: "B", label: "Bold", shortcut: "Ctrl/Cmd+B"),
+    glyph: "", iconName: "ctExtTextBold", icon: ctExtTextBold,
+    label: "Bold", shortcut: "Ctrl/Cmd+B"),
   ToolbarIconButtonSpec(kind: tbkItalic,
-    glyph: "I", label: "Italic", shortcut: "Ctrl/Cmd+I"),
+    glyph: "", iconName: "ctExtTextItalic", icon: ctExtTextItalic,
+    label: "Italic", shortcut: "Ctrl/Cmd+I"),
   ToolbarIconButtonSpec(kind: tbkStrike,
-    glyph: "S", label: "Strikethrough", shortcut: "Ctrl/Cmd+Shift+X"),
+    glyph: "", iconName: "ctExtTextStrikeThrough", icon: ctExtTextStrikeThrough,
+    label: "Strikethrough", shortcut: "Ctrl/Cmd+Shift+X"),
   ToolbarIconButtonSpec(kind: tbkInlineCode,
     glyph: "</>", label: "Inline code", shortcut: "Ctrl/Cmd+E"),
   ToolbarIconButtonSpec(kind: tbkLink,
-    glyph: "\xF0\x9F\x94\x97", label: "Link", shortcut: "Ctrl/Cmd+K"),
+    glyph: "", iconName: "ctExtLink", icon: ctExtLink,
+    label: "Link", shortcut: "Ctrl/Cmd+K"),
   ToolbarIconButtonSpec(kind: tbkBulletList,
-    glyph: "\xE2\x80\xA2", label: "Bullet list", shortcut: "Ctrl/Cmd+Shift+8"),
+    glyph: "", iconName: "ctExtTextListBullets", icon: ctExtTextListBullets,
+    label: "Bullet list", shortcut: "Ctrl/Cmd+Shift+8"),
   ToolbarIconButtonSpec(kind: tbkOrderedList,
     glyph: "1.", label: "Numbered list", shortcut: "Ctrl/Cmd+Shift+7"),
   ToolbarIconButtonSpec(kind: tbkBlockquote,
-    glyph: "\xE2\x80\x9D", label: "Blockquote", shortcut: "Ctrl/Cmd+Shift+B"),
+    glyph: "", iconName: "ctExtTextQuotation", icon: ctExtTextQuotation,
+    label: "Blockquote", shortcut: "Ctrl/Cmd+Shift+B"),
   ToolbarIconButtonSpec(kind: tbkCodeBlock,
     glyph: "{ }", label: "Code block", shortcut: "Ctrl/Cmd+Alt+C"),
   ToolbarIconButtonSpec(kind: tbkHorizontalRule,
-    glyph: "\xE2\x80\x94", label: "Horizontal rule", shortcut: ""),
+    glyph: "", iconName: "ctUiLine", icon: ctUiLine,
+    label: "Horizontal rule", shortcut: ""),
   ToolbarIconButtonSpec(kind: tbkUndo,
-    glyph: "\xE2\x86\xB6", label: "Undo", shortcut: "Ctrl/Cmd+Z"),
+    glyph: "", iconName: "ctExtArrowsTurnBackward", icon: ctExtArrowsTurnBackward,
+    label: "Undo", shortcut: "Ctrl/Cmd+Z"),
   ToolbarIconButtonSpec(kind: tbkRedo,
-    glyph: "\xE2\x86\xB7", label: "Redo", shortcut: "Ctrl/Cmd+Shift+Z"),
+    glyph: "", iconName: "ctExtArrowsTurnForward", icon: ctExtArrowsTurnForward,
+    label: "Redo", shortcut: "Ctrl/Cmd+Shift+Z"),
 ]
 
 const HeadingLabels = ["Paragraph", "Heading 1", "Heading 2", "Heading 3"]
@@ -415,10 +428,11 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
         text "Paragraph"
       span(
         `aria-hidden` = "true",
-        font_size = "9px",
         color = tbText,
-        margin_left = "4px"):
-        text "\xE2\x96\xBE"
+        margin_left = "4px",
+        display = "inline-flex",
+        flex_shrink = "0"):
+        newCtIconHostNamed(r, "ctUiChevronDown", ctUiChevronDown, "14px")
   r.appendChild(headingWrapper, headingTrigger)
 
   discard ui(r):
@@ -514,7 +528,12 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
           cursor = "pointer",
           user_select = "none",
           white_space = "nowrap"):
-          text spec.glyph
+          if spec.icon.len > 0:
+            newCtIconHostNamed(r, spec.iconName, spec.icon, "14px")
+          else:
+            # GAP: no CodeTracer icon for this action (inline code, numbered
+            # list, code block); the button keeps its text face.
+            text spec.glyph
       iconButtons[i] = btn
       r.appendChild(root, btn)
     if idx in groupBoundaries:

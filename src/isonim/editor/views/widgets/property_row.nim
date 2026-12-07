@@ -64,6 +64,7 @@ import isonim/editor/numeric_precision
 import isonim/editor/numeric_expression
 import isonim/editor/viewmodels
 import isonim/editor/views/choice_row
+import isonim/editor/views/ct_icons
 import isonim/editor/views/widgets/choice_group
 import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/anchored_popover
@@ -1052,10 +1053,9 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         font_size = prBindFont,
         cursor = "pointer",
         user_select = "none"):
-        # Unicode diamond U+25C7 — placeholder for the bind chip
-        # icon. Phase E.2 swaps this for the inline SVG used by the
-        # variable picker chip.
-        text "\xE2\x97\x87"
+        # extended-icon-set/link: binding a value to a variable. Was a
+        # "◇" text glyph; the design system has no variable icon.
+        r.newCtIconHost(ctExtLink, "14px")
       tdiv(
         ref = moreNode,
         role = "button",
@@ -1072,8 +1072,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         font_size = prMoreFont,
         cursor = "pointer",
         user_select = "none"):
-        # Unicode tricolon U+22EE (VERTICAL ELLIPSIS).
-        text "\xE2\x8B\xAE"
+        r.newCtIconHost(ctExtSettingMenuVertical, "14px")
 
   # ------------------------------------------------------------------------- #
   #  Phase G+1: the commit path.

@@ -32,6 +32,7 @@ import isonim/editor/views/widgets/property_row  # measureAnchorRect (VBIND-M2)
 import isonim/editor/views/widgets/property_actions
 import isonim/editor/views/widgets/inspector_search
 import isonim/editor/views/widgets/section_raw_css
+import isonim/editor/views/ct_icons
 
 type
   FillEntry* = object
@@ -275,9 +276,10 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
                 width = "20px", height = "20px",
                 display = "flex", align_items = "center",
                 justify_content = "center",
-                color = textMuted, font_size = "12px",
+                color = textMuted,
                 cursor = "pointer"):
-            text "\xE2\x97\x87"
+            # extended-icon-set/link, as every other bind button.
+            r.newCtIconHost(ctExtLink, "14px")
         tdiv(ref = deleteEl,
               role = "button", tabindex = "0",
               `data-fill-row-delete` = $idx,
@@ -286,9 +288,9 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
               width = "20px", height = "20px",
               display = "flex", align_items = "center",
               justify_content = "center",
-              color = textMuted, font_size = "11px",
+              color = textMuted,
               cursor = "pointer"):
-          text "\xC3\x97"
+          r.newCtIconHost(ctUiCloseSm)
     r.appendChild(listEl, row)
     createRenderEffect proc() =
       r.setStyle(swatchEl, "background-color", entryNow().color)

@@ -20,6 +20,7 @@ import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/css_color_literal
+import isonim/editor/views/ct_icons
 import isonim/editor/views/widgets/[property_commit, property_row, anchored_popover, variable_chip]
 
 const
@@ -131,9 +132,10 @@ proc mountSectionSelectionColors*[R, E](r: R; parent: E; vm: EditorVM) =
                 title = reason, width = "20px", height = "20px",
                 display = (if binding.isSome: "none" else: "flex"),
                 align_items = "center", justify_content = "center",
-                color = textMuted, font_size = "12px",
+                color = textMuted,
                 cursor = (if reason.len > 0: "default" else: "pointer")):
-            text "\xE2\x97\x87"
+            # extended-icon-set/link, as every other bind button.
+            r.newCtIconHost(ctExtLink, "14px")
         if reason.len > 0:
           span(`data-selection-color-reason` = $idx, role = "note",
                 color = textMuted, font_size = "10px"):

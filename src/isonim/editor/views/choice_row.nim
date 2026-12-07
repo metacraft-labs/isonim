@@ -20,6 +20,7 @@ import isonim/editor/views/widgets/anchored_popover
 import isonim/core/owner
 import isonim/core/computation
 import isonim/dsl/ui
+import isonim/editor/views/ct_icons
 
 const
   bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
@@ -387,7 +388,7 @@ proc renderCompactChoiceRow*[R, E](r: R; label, ariaLabel: string;
                 border = "1px solid " & border,
                 border_radius = "4px",
                 `aria-label` = "More " & ariaLabel):
-          text "\xE2\x8C\x84"
+          r.newCtIconHost(ctUiChevronDown, "14px")
         tdiv(ref = popupListNode,
               `data-compact-choice-popup` = "true",
               position = "absolute", right = "0", top = "22px",
@@ -550,7 +551,7 @@ proc renderCompactChoiceColumn*[R, E](r: R; ariaLabel: string;
                 border_top = "1px solid " & border,
                 `aria-label` = "More " & ariaLabel,
                 `data-compact-choice-overflow` = "true"):
-          text "\xE2\x96\xBE"
+          r.newCtIconHost(ctUiChevronDown, "14px")
         tdiv(ref = popupListNode,
               `data-compact-choice-popup` = "true",
               position = "absolute", left = chipWidth, top = "0",
@@ -624,7 +625,7 @@ proc renderCompactChoiceColumn*[R, E](r: R; ariaLabel: string;
               border_top = "1px solid " & border,
               `aria-label` = "More " & ariaLabel,
               `data-compact-choice-overflow` = "true"):
-        text "\xE2\x96\xBE"
+        r.newCtIconHost(ctUiChevronDown, "14px")
       tdiv(ref = popupListNode,
               `data-compact-choice-popup` = "true",
             position = "absolute", left = chipWidth, top = "0",

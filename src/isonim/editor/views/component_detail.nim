@@ -16,6 +16,7 @@ import isonim/editor/views/canvas_mount
 import isonim/editor/views/component_edit
 import isonim/editor/views/choice_row
 import isonim/editor/views/preview_mount
+import isonim/editor/views/ct_icons
 
 const
   bgBase = "var(--isonim-bg-base, #F7F5F0)"
@@ -1238,8 +1239,15 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
             border_radius = "6px",
             border_left = (if isDo: "3px solid " & green else: "3px solid " & red)):
         span(font_size = "12px", font_weight = "600",
-              color = (if isDo: green else: red)):
-          text(if isDo: "\xE2\x9C\x93 Do" else: "\xC3\x97 Don't")
+              color = (if isDo: green else: red),
+              display = "inline-flex", align_items = "center", gap = "4px",
+              flex_shrink = "0"):
+          if isDo:
+            r.newCtIconHost(ctUiCheckSm, "14px")
+            text "Do"
+          else:
+            r.newCtIconHost(ctUiCloseSm, "14px")
+            text "Don't"
         span(font_size = "12px", color = textSecondary):
           text gdesc
     r.appendChild(content, rule)

@@ -53,6 +53,7 @@ import ./color_popover
 import ./property_commit
 import ./property_row
 import ./section_raw_css
+import isonim/editor/views/ct_icons
 
 const
   gradientProperty* = "background-image"
@@ -595,15 +596,17 @@ proc mountGradientContents*[R, E](r: R; panel: E; vm: EditorVM;
              height = "22px", padding = "0 6px",
              border = "1px solid " & advBorder, border_radius = "4px",
              background_color = "transparent", color = advTextPrimary,
-             font_family = "inherit", font_size = "11px", cursor = "pointer"):
-        text "+"
+             display = "inline-flex", align_items = "center",
+             font_family = "inherit", cursor = "pointer"):
+        r.newCtIconHost(ctUiPlusSm, "14px")
       button(ref = removeButton, `type` = "button",
              `data-gradient-remove-stop` = "true",
              height = "22px", padding = "0 6px",
              border = "1px solid " & advBorder, border_radius = "4px",
              background_color = "transparent", color = advTextPrimary,
-             font_family = "inherit", font_size = "11px", cursor = "pointer"):
-        text "\xE2\x88\x92"
+             display = "inline-flex", align_items = "center",
+             font_family = "inherit", cursor = "pointer"):
+        r.newCtIconHost(ctUiMinusSm, "14px")
   r.setAttribute(addButton, "aria-label", "Add " & gradientProperty & " gradient stop")
   r.setAttribute(removeButton, "aria-label", "Remove " & gradientProperty & " gradient stop")
   r.appendChild(stopRow, addRemove)

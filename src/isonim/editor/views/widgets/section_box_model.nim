@@ -64,6 +64,7 @@ import ./property_commit
 import ./property_row
 import ./section_raw_css
 import ./inspector_search
+import isonim/editor/views/ct_icons
 
 when defined(js):
   import std/dom
@@ -553,7 +554,7 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
   ## Mount the box model disclosure and its panel at the end of ``parent``.
   ## ``paddingWirings`` are the Layout section's `Pad top` .. `Pad left`
   ## wirings, in `boxSides` order, which the padding sides commit through.
-  var toggle, panel, message, scopeHost, scopeNote: E
+  var toggle, toggleText, chevron, panel, message, scopeHost, scopeNote: E
   var marginCells, paddingCells: array[4, E]
   var marginAllCell, borderCaption, contentHost, contentSize: E
   let host = ui(r):
@@ -570,7 +571,11 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
              background_color = "transparent", color = textMuted,
              font_family = "inherit", font_size = "11px",
              cursor = "pointer", text_align = "left"):
-        text "\xE2\x96\xB8 Box model"
+        span(ref = chevron, `aria-hidden` = "true",
+              display = "inline-flex", width = "14px", height = "14px",
+              flex_shrink = "0")
+        span(ref = toggleText):
+          text "Box model"
       tdiv(ref = panel,
            `data-box-model` = "true",
            role = "group",
@@ -654,7 +659,8 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
     let shown = vm.inspector.boxModelShown.val
     r.setAttribute(toggle, "aria-expanded", if shown: "true" else: "false")
     r.setStyle(panel, "display", if shown: "flex" else: "none")
-    r.setTextContent(toggle, (if shown: "\xE2\x96\xBE" else: "\xE2\x96\xB8") & " Box model")
+    if shown: r.paintCtIcon(chevron, ctUiChevronDown)
+    else: r.paintCtIcon(chevron, ctUiChevronRight)
     r.setStyle(toggle, "color", if shown: textPrimary else: textMuted)
   r.addEventListener(toggle, "click", proc() = vm.inspector.toggleBoxModel())
   # Native button activation gives Enter and Space one click each; keep the

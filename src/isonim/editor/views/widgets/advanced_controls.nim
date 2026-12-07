@@ -30,6 +30,7 @@ import isonim/editor/views/view_lifecycle
 import ./property_commit
 import ./property_row
 import ./inspector_search
+import isonim/editor/views/ct_icons
 
 when defined(js):
   import std/[dom, jsffi]
@@ -252,7 +253,7 @@ proc mountAdvancedDisclosure*[R, E](r: R; parent: E; vm: EditorVM;
   ## session (`InspectorVM.advancedControlsShown`). Its contents are mounted
   ## the first time it is opened, and kept. It is shown while the selection
   ## exposes ``property``. Returns the panel.
-  var toggle, toggleText, panel: E
+  var toggle, toggleText, chevron, panel: E
   let host = ui(r):
     tdiv(`data-advanced-controls-host` = property,
          display = "none", flex_direction = "column", gap = "4px",
@@ -267,8 +268,11 @@ proc mountAdvancedDisclosure*[R, E](r: R; parent: E; vm: EditorVM;
              background_color = "transparent", color = advTextMuted,
              font_family = "inherit", font_size = "11px",
              cursor = "pointer", text_align = "left"):
+        span(ref = chevron, `aria-hidden` = "true",
+              display = "inline-flex", width = "14px", height = "14px",
+              flex_shrink = "0")
         span(ref = toggleText):
-          text "\xE2\x96\xB8 " & caption
+          text caption
       tdiv(ref = panel, `data-advanced-controls` = property,
            role = "group", display = "none", flex_direction = "column",
            gap = "6px", min_width = "0")
@@ -282,8 +286,8 @@ proc mountAdvancedDisclosure*[R, E](r: R; parent: E; vm: EditorVM;
     let shown = vm.inspector.advancedControlsOpen(property)
     r.setAttribute(toggle, "aria-expanded", if shown: "true" else: "false")
     r.setStyle(panel, "display", if shown: "flex" else: "none")
-    r.setTextContent(toggleText,
-      (if shown: "\xE2\x96\xBE " else: "\xE2\x96\xB8 ") & caption)
+    if shown: r.paintCtIcon(chevron, ctUiChevronDown)
+    else: r.paintCtIcon(chevron, ctUiChevronRight)
     r.setStyle(toggle, "color", if shown: advTextPrimary else: advTextMuted)
   r.addEventListener(toggle, "click", proc() =
     vm.inspector.toggleAdvancedControls(property))
