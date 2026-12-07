@@ -266,17 +266,17 @@ const editablePreviewBridgeTemplate = block:
     z-index: 2147483647;
     pointer-events: none;
     display: flex;
-    gap: 4px;
-    max-width: min(92vw, 760px);
+    gap: 2px;
+    max-width: min(92vw, 360px);
     overflow: hidden;
-    padding: 4px;
-    border-radius: 5px;
+    padding: 2px;
+    border-radius: 4px;
     background: rgba(15,23,42,.94);
-    box-shadow: 0 6px 18px rgba(15,23,42,.28);
+    box-shadow: 0 2px 6px rgba(15,23,42,.24);
   }
   #isonim-editor-selection-breadcrumb > span {
-    padding: 2px 5px;
-    border-radius: 4px;
+    padding: 1px 4px;
+    border-radius: 3px;
     background: rgba(30,41,59,.9);
     color: #CBD5E1;
     font: 10px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -501,6 +501,9 @@ __ISONIM_SCENE_GRAPH_WALK__
     return chromeContainer;
   }
   chromeRoot();
+  // True from a selection until the pointer moves onto another element: the
+  // hint is for choosing, and once chosen it would only cover the page's text.
+  let hintQuiet = false;
   function ensureHoverLabel() {
     let label = document.getElementById('isonim-editor-hover-label');
     if (!label) {
@@ -1893,7 +1896,11 @@ __ISONIM_SCENE_GRAPH_WALK__
     // has no way to tell a climb that has reached the outermost element
     // from a click that did nothing.
     const position = drillPosition(el);
-    const chips = stack.map(stableSelector);
+    // Only the parent and the selected element: the full path is in the
+    // editor's status bar, and a long strip here covers the page's own text.
+    const allChips = stack.map(stableSelector);
+    const chips = allChips.length > 2
+      ? ['…'].concat(allChips.slice(-2)) : allChips;
     const drillText = position > 0
       ? '↑ ' + (position + 1) + '/' + drill.chain.length +
         (position === drill.chain.length - 1 ? ' top' : '')
@@ -3026,6 +3033,9 @@ __ISONIM_SCENE_GRAPH_WALK__
       return false;
     }
     const previous = window.__isonimSelectedElement;
+    hintQuiet = true;
+    const hint = document.getElementById('isonim-editor-hover-label');
+    if (hint) hint.hidden = true;
     // A drag belongs to the element it was started on.
     if (handleDrag && handleDrag.element !== el) cancelHandleDrag();
     let keptReason = '';
@@ -3563,6 +3573,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     });
     const label = document.getElementById('isonim-editor-hover-label');
     if (label) label.hidden = true;
+    hintQuiet = false;
     if (lastHoverReported === '') return;
     lastHoverReported = '';
     parent.dispatchEvent(new CustomEvent('isonim-preview-element-hovered', {
@@ -3587,7 +3598,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     // Moving onto a different element restarts the climb. This is the
     // only reset there is: pointer position, not elapsed time and not a
     // pixel threshold, is what decides where a click lands.
-    if (el !== drill.target) drillRestart(el);
+    if (el !== drill.target) { drillRestart(el); hintQuiet = false; }
     const rect = el.getBoundingClientRect();
     const style = window.getComputedStyle(el);
     el.setAttribute('data-isonim-hovered', 'true');
@@ -3613,7 +3624,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     else label.textContent = text;
     label.style.left = Math.max(6, rect.left) + 'px';
     label.style.top = Math.max(8, rect.top - 24) + 'px';
-    label.hidden = false;
+    label.hidden = hintQuiet;
     if (window.__isonimSelectedElement) placeHandles(window.__isonimSelectedElement);
     else syncOutlines();
   }, true);
