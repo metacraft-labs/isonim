@@ -31,6 +31,12 @@ const
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "var(--isonim-text-dim, #8D887E)"
   accent = "var(--isonim-accent, #0F766E)"
+  # Design call (2026-12): a selected scope chip has no fill; accent text
+  # (the theme's text accent) and an accent outline at partial strength.
+  # Unselected chips keep the plain border and dim to 70 % on hover
+  # (``[data-compact-choice-enabled]`` in index.html).
+  activeText = "var(--isonim-accent-hot, #0B5C56)"
+  activeEdge = "var(--isonim-accent-border, rgba(15, 118, 110, 0.34))"
 
 type
   CompactChoiceOption* = object
@@ -169,14 +175,13 @@ proc buildColumnChip[R, E](r: R; option: CompactChoiceOption;
           justify_content = "center",
           padding = "4px 12px",
           border = "1px solid " & (
-              if selected: "transparent"
-              else: "rgba(255,255,255,0.08)"),
+              if selected: activeEdge
+              else: border),
           border_radius = "6px",
-          background_color = (
-              if selected: accent else: "transparent"),
+          background_color = "transparent",
           color = (
-              if selected: "#FFFFFF"
-              elif enabled: "#A0A2B0"
+              if selected: activeText
+              elif enabled: textMuted
               else: textDim),
           opacity = (if enabled: "1" else: "0.35"),
           font_size = "11px",
@@ -186,7 +191,7 @@ proc buildColumnChip[R, E](r: R; option: CompactChoiceOption;
               if enabled: "pointer" else: "not-allowed"),
           white_space = "nowrap", overflow = "hidden",
           text_overflow = "ellipsis",
-          transition = "background-color 120ms ease, color 120ms ease, border-color 120ms ease",
+          transition = "opacity 0.12s, background-color 120ms ease, color 120ms ease, border-color 120ms ease",
           onclick = choose):
       text option.visibleText()
   bindChoiceKeyboard(r, result, enabled and option.onChoose != nil, choose)
@@ -251,16 +256,16 @@ proc buildRowChip[R, E](r: R; option: CompactChoiceOption): E =
           display = "flex", align_items = "center",
           justify_content = "center",
           padding = "0 7px",
-          border = "1px solid " & (if selected: accent else: border),
+          border = "1px solid " & (if selected: activeEdge else: border),
           border_radius = "4px",
-          background_color = (if selected: accent &
-              "55" else: bgInput),
-          color = (if enabled: (if selected: textPrimary else: textMuted) else: textDim),
+          background_color = (if selected: "transparent" else: bgInput),
+          color = (if enabled: (if selected: activeText else: textMuted) else: textDim),
           font_size = "10px",
           font_weight = (if selected: "700" else: "500"),
           line_height = "1",
-          box_shadow = (if selected: "inset 0 0 0 1px rgba(147,197,253,.28)" else: "none"),
+          box_shadow = "none",
           cursor = (if enabled: "pointer" else: "default"),
+          transition = "opacity 0.12s",
           white_space = "nowrap", overflow = "hidden",
           text_overflow = "ellipsis",
           onclick = choose):

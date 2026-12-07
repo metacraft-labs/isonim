@@ -1925,7 +1925,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         if pillWidth > roomForPills:
           r.mountChevronChoice(host, vm, onPick, variant = cgvTransparent)
         else:
-          r.mountSegmentedChoice(host, vm, onPick, variant = cgvTransparent)
+          r.mountSegmentedChoice(host, vm, onPick, variant = cgvTransparent,
+            quietActive = true)  # short strips: accent text, no fill
 
         # When the bound signal is updated externally, mirror the
         # selection into the VM so the segmented control stays in

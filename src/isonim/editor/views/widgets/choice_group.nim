@@ -261,6 +261,7 @@ const
   cgPillBorderDis = "transparent"
   cgTextDim       = "var(--isonim-text-secondary, #4A4742)"
   cgTextOn        = "var(--isonim-accent-on, #FFFFFF)"
+  cgTextQuietOn   = "var(--isonim-accent-hot, #0B5C56)"  ## quiet active label
   cgTextPrim      = "var(--isonim-text-primary, #1D1C1A)"
   cgTextDisabled  = "var(--isonim-text-dim, #8D887E)"
 
@@ -309,7 +310,12 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
                                   onChange: proc(i: int) {.closure.};
                                   variant: ChoiceGroupContainerVariant =
                                     cgvFilled;
-                                  onPillMounted: proc(pill: E; index: int) {.closure.} = nil) =
+                                  onPillMounted: proc(pill: E; index: int) {.closure.} = nil;
+                                  quietActive = false) =
+  ## ``quietActive``: the chrome bar's look. The active pill has no fill and
+  ## no outline; only its label / icon take the text accent
+  ## (``--isonim-accent-hot``). Hover dims inactive pills to 70 % (CSS on
+  ## ``[data-choice-group-quiet]`` in index.html); the active one never dims.
   ## Mount the segmented pill row into ``parent``. The mount body
   ## structure:
   ##
@@ -500,6 +506,8 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
                      if isActive: "true" else: "false")
       r.setAttribute(pills[i], "aria-disabled",
                      if isDisabled: "true" else: "false")
+      if quietActive:
+        r.setAttribute(pills[i], "data-choice-group-quiet", "true")
       r.setAttribute(pills[i], "data-active",
                      if isActive: "true" else: "false")
       r.setAttribute(pills[i], "data-choice-group-disabled",
@@ -538,6 +546,10 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
             "; color: " & cgTextDisabled &
             "; border-color: " & cgPillBorderDis &
             "; cursor: not-allowed;"
+        elif isActive and quietActive:
+          layoutCss &
+            " background-color: transparent; color: " & cgTextQuietOn &
+            "; border-color: transparent; cursor: pointer;"
         elif isActive:
           layoutCss &
             " background-color: " & cgPillBgOn &

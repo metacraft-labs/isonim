@@ -535,10 +535,12 @@ proc bindQuickNavIcon[R, E](r: R; node: E; vm: EditorVM; kind: StoryKind) =
   ## and add a 4 px accent dot below the icon (rendered via an inset
   ## ``box-shadow`` so we don't need to mutate child markup) as a
   ## redundant cue for unambiguous active read.
+  ##
+  ## Design call (2026-12): quiet active state. The active tile is shown by
+  ## its accent icon and caption alone: no fill, no ring, no dot. Hover dims
+  ## an inactive tile's icon to 70 % (``[data-quicknav-icon]`` in
+  ## index.html); the active tile never dims.
   let captured = kind
-  const accentActiveBg = "var(--isonim-accent-soft, #E2F2F0)"
-    ## ``accent`` (#7C7AED) at 35 % alpha — the saturated tint that
-    ## reads as "selected" against ``#0F1018`` / ``bgBase``.
   createRenderEffect proc() =
     let hasStories = vm.sidebar.categoryHasStories(captured)
     let activeOpt = vm.sidebar.activeCategory.val
@@ -557,20 +559,8 @@ proc bindQuickNavIcon[R, E](r: R; node: E; vm: EditorVM; kind: StoryKind) =
       if not hasStories: textDim
       elif active: accentHot
       else: textMuted)
-    r.setStyle(node, "background-color",
-      if active and hasStories: accentActiveBg
-      elif hasStories: "transparent"
-      else: "transparent")
-    # The 2 px accent ring is an inset shadow, not a border, so the
-    # active cell keeps the same size as its neighbours.
-    # M-EVP-12 fix-cycle 2: redundant 4 px accent dot below the icon,
-    # rendered as a second shadow so it tracks the icon's border-radius
-    # without extra DOM; ``0 6px 0 -4px <accent>`` paints a 4 px band
-    # below the cell.
-    r.setStyle(node, "box-shadow",
-      if active and hasStories:
-        "inset 0 0 0 2px " & accent & ", 0 6px 0 -4px " & accent
-      else: "none")
+    r.setStyle(node, "background-color", "transparent")
+    r.setStyle(node, "box-shadow", "none")
     r.setStyle(node, "cursor",
       if hasStories: "pointer" else: "default")
     r.setStyle(node, "opacity",
@@ -596,8 +586,9 @@ proc bindStatusPanelButton[R, E](r: R; node: E; vm: EditorVM;
       of epSidebar: panels.sidebar
       of epInspector: panels.inspector
     r.setAttribute(node, "aria-pressed", if active: "true" else: "false")
-    r.setStyle(node, "background-color", if active: bgSurface else: "transparent")
-    r.setStyle(node, "color", if active: textSecondary else: textDim)
+    # Chrome-bar quiet active state: no fill, accent icon.
+    r.setStyle(node, "background-color", "transparent")
+    r.setStyle(node, "color", if active: accentHot else: textDim)
 
 proc bindRightPanelWidth[R, E](r: R; node, handle: E; vm: EditorVM) =
   ## Mirrors ``vm.rightPanelWidth`` onto the panel and onto its resize
@@ -4637,27 +4628,24 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
     let scale = previewScale(zoom, frameW, frameH, area)
     let fixedFullSize = zoom.mode == pzmFixed and zoom.level == 1.0
     r.setTextContent(readout, percentLabel(scale))
-    # The pressed mode reads as a filled pill, like the selected segment of
-    # the viewport strip beside it; a pressed text button alone is not visible.
+    # Design call (2026-12): like every chrome-bar active state, the pressed
+    # mode has no fill; only its label takes the accent. One weight, so the
+    # label does not shift when it is pressed.
     let fitPressed = zoom.mode == pzmFit
     r.setAttribute(fitButton, "aria-pressed",
       if fitPressed: "true" else: "false")
-    r.setStyle(fitButton, "background-color",
-      if fitPressed: accent else: "transparent")
+    r.setStyle(fitButton, "background-color", "transparent")
     r.setStyle(fitButton, "color",
-      if fitPressed: "#FFFFFF" else: textSecondary)
-    r.setStyle(fitButton, "font-weight",
-      if fitPressed: "600" else: "500")
+      if fitPressed: accentHot else: textSecondary)
+    r.setStyle(fitButton, "font-weight", "500")
     r.setAttribute(fitButton, "data-preview-zoom-mode",
       if fitPressed: "fit" else: "fixed")
     r.setAttribute(actualButton, "aria-pressed",
       if fixedFullSize: "true" else: "false")
-    r.setStyle(actualButton, "background-color",
-      if fixedFullSize: accent else: "transparent")
+    r.setStyle(actualButton, "background-color", "transparent")
     r.setStyle(actualButton, "color",
-      if fixedFullSize: "#FFFFFF" else: textSecondary)
-    r.setStyle(actualButton, "font-weight",
-      if fixedFullSize: "600" else: "500")
+      if fixedFullSize: accentHot else: textSecondary)
+    r.setStyle(actualButton, "font-weight", "500")
     r.setAttribute(zoomOutButton, "aria-disabled",
       if scale <= previewZoomSteps[0] + 1e-9: "true" else: "false")
     r.setAttribute(zoomInButton, "aria-disabled",
@@ -4834,6 +4822,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
         selectBackend(capturedVm.streamingPreview, target)
       capturedVm.changePlatform(target),
     variant = cgvTransparent,
+    quietActive = true,
     onPillMounted = proc(pill: E; i: int) =
       r.setAttribute(pill, "data-preview-backend", backendId(backendOrder[i]))
       r.setAttribute(pill, "aria-label", "Preview backend " & backendLabel(backendOrder[i])))
@@ -5196,6 +5185,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
       if i >= 0 and i < viewportPinned.len:
         capturedVm.changeViewport(viewportPinned[i]),
     variant = cgvTransparent,
+    quietActive = true,
     onPillMounted = proc(pill: E; i: int) =
       r.setAttribute(pill, "data-preview-viewport", viewportPinned[i].slug)
       r.setAttribute(pill, "aria-label", "Preview viewport " & viewportPinned[i].label))
@@ -5362,6 +5352,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
             if i >= 0 and i < viewportPinned.len:
               capturedVm.changeViewport(viewportPinned[i]),
           variant = cgvTransparent,
+          quietActive = true,
           onPillMounted = proc(pill: E; i: int) =
             r.setAttribute(pill, "data-preview-viewport", viewportPinned[i].slug)
             r.setAttribute(pill, "aria-label", "Preview viewport " & viewportPinned[i].label)))
@@ -5527,6 +5518,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
     else:
       discard capturedVm.runEditorCommand(commandForMode(mode)),
     variant = cgvTransparent,
+    quietActive = true,
     onPillMounted = proc(pill: E; i: int) =
       let slug = modeLabels[i].toLowerAscii
       r.setAttribute(pill, "data-preview-mode", slug)
