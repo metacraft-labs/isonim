@@ -54,6 +54,7 @@ import isonim/core/[signals, computation, owner]
 from isonim/core/batch import untrack
 import isonim/dsl/ui
 import isonim/editor/types
+import isonim/editor/property_labels
 import isonim/editor/numeric_precision
 import isonim/editor/numeric_expression
 import isonim/editor/viewmodels
@@ -250,7 +251,7 @@ proc boxModelFieldRefusal*(vm: EditorVM; property: string;
   if vm.inspector.selectedElement.val.tag.len == 0:
     return "Select an element to edit its box model."
   if vm.inspectorProperty(property).isNone:
-    return "The selected element does not expose " & property & "."
+    return "Can't change " & propertyLabel(property) & " on this element."
   if wiring.readOnlyReason != nil:
     return wiring.readOnlyReason()
 

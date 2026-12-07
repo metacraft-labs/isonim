@@ -44,6 +44,7 @@ import std/[options, strutils]
 import isonim/core/[signals, computation, owner, context, batch]
 import isonim/dsl/ui
 import isonim/editor/types
+import isonim/editor/property_labels
 import isonim/editor/viewmodels
 from isonim/editor/css_patch import cssCollapsedValue
 import ./property_commit
@@ -333,8 +334,8 @@ proc commitSectionRawCss*(vm: EditorVM; registry: InspectorSectionCss;
         " is not edited in the " & sectionName & " section."))
     let found = vm.inspectorProperty(declaration.property)
     if found.isNone:
-      return finish(rawCssRefusal("The selected element does not expose " &
-        declaration.property & "."))
+      return finish(rawCssRefusal("Can't change " &
+        propertyLabel(declaration.property) & " on this element."))
     # Unchanged when it says what the selection holds, its layout aside
     # (`cssCollapsedValue`): retyping the spacing of a value is not an edit.
     let current = found.get.rawCssValue.cssCollapsedValue()
@@ -465,7 +466,9 @@ proc mountSectionRawCss*[R, E](r: R; parent, rows: E; vm: EditorVM;
                `aria-pressed` = "false",
                title = "Raw CSS",
                flex_shrink = "0",
-               height = "24px", padding = "0 6px",
+               # The one-line field beside it measures 26px (16px line +
+               # 4px padding top and bottom + 1px border each side).
+               height = "26px", padding = "0 6px",
                border = "1px solid " & border, border_radius = "4px",
                background_color = "transparent",
                color = textMuted,

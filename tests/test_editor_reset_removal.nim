@@ -699,7 +699,7 @@ suite "removal is admitted per schema entry and refused at the act":
       foundation[] = DemoFoundationInitialSource
       vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true)
       check vm.propertyResetRefusal("padding", sskSharedClass) ==
-        "This workspace is read-only for source changes."
+        "This project is view-only, so changes cannot be saved."
       dispose()
 
   test "a removal replacing a pending edit is checked against the file":

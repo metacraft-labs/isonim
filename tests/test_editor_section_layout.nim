@@ -227,7 +227,7 @@ suite "Phase G section_layout":
         check grid.attributes.getOrDefault("aria-disabled") == "true"
         fireEvent(grid, "click")
         check findByAttr(root, "data-layout-mode", "none").attributes.getOrDefault("data-layout-mode-active") == "true"
-        check textContent(findByAttr(root, "data-layout-mode-message", "true")) == "This workspace is read-only for source changes."
+        check textContent(findByAttr(root, "data-layout-mode-message", "true")) == "This project is view-only, so changes cannot be saved."
         dispose()
 
   test "configured synchronous layout writer stages and applies real source while guarding readiness and permission":

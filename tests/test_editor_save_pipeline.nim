@@ -1670,7 +1670,7 @@ suite "An accepted proposal asks the questions its commit would":
         readSource: true, writeSource: false)
       let id = vm.propose(scratchPlan("overflow", "scroll", sskSharedClass))
       vm.refusedUnchanged(foundation, id,
-        "This workspace is read-only for source changes.")
+        "This project is view-only, so changes cannot be saved.")
       dispose()
 
   test "a proposal the writer states it cannot write is refused at acceptance":

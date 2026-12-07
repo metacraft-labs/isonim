@@ -2433,9 +2433,12 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         `data-property-row-message` = "true",
         role = "status",
         `aria-live` = "polite",
-        padding = "0 0 2px " & prLabelWidth,
-        font_size = "10px",
-        line_height = "1.35",
+        # Directly under the field and aligned with its left edge, with
+        # room below, so it reads as belonging to this field and not to
+        # the next one (Nikolay, 2026-12-05).
+        padding = "2px 0 8px",
+        font_size = "11px",
+        line_height = "14px",
         color = prMessageColor):
         text ""
     r.appendChild(root, messageEl)

@@ -573,7 +573,7 @@ suite "the auto layout, grid and constraint rows":
       vm.inspector.layoutControlsShown.val = true
       panel.pick("position", 2)
       check vm.value("position") == "static"
-      check "read-only" in textOf(panel.row("position"))
+      check "view-only" in textOf(panel.row("position"))
       check vm.stacks == (0, 0)
       check foundation[] == DemoFoundationInitialSource
       dispose()
@@ -777,7 +777,7 @@ suite "responsive overrides":
       # A property the selection does not expose.
       let absent = commitResponsiveOverrideValue(vm, "max-width", "1px", "mobile")
       check not absent.ok
-      check absent.message == "The selected element does not expose max-width."
+      check absent.message == "Can't change the maximum width on this element."
       # A property no class rule owns for the selection has no rule to
       # repeat: the scope note and the press both say so.
       var unowned = layoutCard()
@@ -825,7 +825,7 @@ suite "responsive overrides":
       foundation[] = DemoFoundationInitialSource
       let readOnly = layoutVm(foundation, writable = false)
       check commitResponsiveOverrideValue(readOnly, "gap", "4px", "mobile").message ==
-        "This workspace is read-only for source changes."
+        "This project is view-only, so changes cannot be saved."
       let native = layoutVm(foundation)
       var submitted = 0
       native.inspectorSourceCommit = proc(element: ElementRef; property,

@@ -647,9 +647,9 @@ suite "the gradient editor":
           "Add background-image gradient stop"]:
         let node = editor.labelled(label)
         check attr(node, "aria-disabled") == "true"
-        check "read-only" in attr(node, "title")
+        check "view-only" in attr(node, "title")
         node.fireEvent("click")
-        check "read-only" in panel.message("data-gradient-message")
+        check "view-only" in panel.message("data-gradient-message")
       editor.labelled(gradientBarLabel).press(40)
       check vm.stacks == (0, 0)
       check vm.inspector.pendingSourceEdits.val.len == 0
@@ -701,15 +701,15 @@ suite "the gradient editor":
       let fill = panel.open(gradientProperty)
       need(fill)
       fill.labelled(gradientTypeLabel(cgkRadial)).fireEvent("click")
-      check "read-only" in panel.message("data-gradient-message")
+      check "view-only" in panel.message("data-gradient-message")
       let effects = panel.open(shadowProperty)
       need(effects)
       effects.labelled(shadowPresetLabel("soft")).fireEvent("click")
-      check "read-only" in panel.message("data-shadow-message")
+      check "view-only" in panel.message("data-shadow-message")
       let timing = panel.open(timingProperty)
       need(timing)
       timing.labelled(timingPresetLabel("linear")).fireEvent("click")
-      check "read-only" in panel.message("data-timing-message")
+      check "view-only" in panel.message("data-timing-message")
       check received == 0
       check vm.stacks == (0, 0)
       dispose()

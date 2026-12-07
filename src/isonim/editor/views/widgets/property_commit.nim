@@ -30,6 +30,7 @@ import std/[options, strutils, times, monotimes]
 import isonim/core/signals
 import isonim/core/nondet
 import isonim/editor/types
+import isonim/editor/property_labels
 import isonim/editor/viewmodels
 import isonim/editor/editable_cells
 import isonim/editor/numeric_expression
@@ -474,11 +475,12 @@ proc commitInspectorValue*(vm: EditorVM; property, rawValue: string;
   let previewStarted = nondet.now()
   let element = vm.inspector.selectedElement.val
   if element.tag.len == 0:
-    return refusal("Select an element before editing " & property & ".", scope)
+    # Plain words: the row the message sits under already names the field.
+    return refusal("Select an element first.", scope)
 
   let found = vm.inspectorProperty(property)
   if found.isNone:
-    return refusal("The selected element does not expose " & property & ".",
+    return refusal("Can't change " & propertyLabel(property) & " on this element.",
       scope)
 
   # A preview left changed by a read that could not put it back decides
@@ -496,7 +498,7 @@ proc commitInspectorValue*(vm: EditorVM; property, rawValue: string;
   # the answer. Staging an edit that can never be written is itself a
   # silent failure, so the row says so at the keystroke.
   if not vm.workspacePermissions.val.writeSource:
-    return refusal("This workspace is read-only for source changes.", scope)
+    return refusal("This project is view-only, so changes cannot be saved.", scope)
 
   if vm.hasAsyncSourceProject:
     return refusal("The editor must confirm the source edit before applying it.", scope)
@@ -756,7 +758,7 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
 
   proc readOnlyReason(): string =
     if not vm.workspacePermissions.val.writeSource:
-      return "This workspace is read-only for source changes."
+      return "This project is view-only, so changes cannot be saved."
     let ready = vm.sourceAdapterReady.val
     if not vm.hasAsyncSourceProject:
       discard vm.viewport.val

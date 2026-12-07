@@ -592,7 +592,7 @@ suite "Editor Shell Views (M2)":
       r.setInputValue(hex, "#778899")
       hex.fireEvent("change")
       check admissions == 1
-      check message.textContent == "This workspace is read-only for source changes."
+      check message.textContent == "This project is view-only, so changes cannot be saved."
       check vm.inspector.selectedElement.val == before
       check vm.inspector.undoStack.val.len == 0
       check vm.inspector.pendingSourceEdits.val.len == 0

@@ -715,14 +715,14 @@ try {
 
   // 13c. A workspace read-only for source changes: every canvas handle's
   // release is refused at the act, with the reason a row's commit gives
-  // ("This workspace is read-only for source changes."), shown beside the
+  // ("This project is view-only, so changes cannot be saved."), shown beside the
   // selection; the preview is put back at release and nothing is staged or
   // written. The resize handles (width, height), the spacing handle on
   // padding and on a gap, and the margin and padding box handles. isonim-pm
   // issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-staged-
   // instead-of-refused-at-the-act; editor spec "Saving".
   {
-    const readOnlyWhy=/This workspace is read-only for source changes\./;
+    const readOnlyWhy=/This project is view-only, so changes cannot be saved\./;
     for(const [label,handle,prop,dx,dy,opts] of [
       ['width','Resize selected element','width',-20,0,{}],
       ['height','Adjust selected element height','height',0,-20,{}],
@@ -761,7 +761,7 @@ try {
   // issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-staged-
   // instead-of-refused-at-the-act (review R1/R2 of ro-canvas round 1).
   {
-    const readOnlyWhy=/This workspace is read-only for source changes\./;
+    const readOnlyWhy=/This project is view-only, so changes cannot be saved\./;
     const startRule='box-sizing: content-box; padding: 18px; border: 1px solid #CBD5E1; width: 300px; height: 200px; margin: 10px;';
     const settledRefusal=async(label,history,before)=>{
       assert.equal(await undoCount(),history,label+': nothing in history');
