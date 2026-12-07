@@ -336,7 +336,8 @@ proc injectEditorStyles*() =
     .editor-input::placeholder { color: var(--isonim-text-muted); }
     /* A text field's Active (light border) and Focus (accent ring) states,
        including the search boxes' enclosing fields, live in index.html
-       ("Text field states"): the ring only when the keyboard moved focus. */
+       ("Text field states"): the ring only when the keyboard, or the
+       agent's focus command, moved focus. */
 
     /* ---- Phase H — Property row visual polish (2026-05-28) ---- */
 

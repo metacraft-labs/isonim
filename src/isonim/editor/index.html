@@ -323,12 +323,15 @@
       /* Text field states, for every text field in the editor:
           - Active (clicked into, being typed in): the border turns to the
             primary text color at 50 %. No ring.
-          - Focus (reached with the keyboard): a 2px accent ring.
+          - Focus (reached with the keyboard, or moved there by the agent's
+            focus command): a 2px accent ring.
         A text field matches :focus-visible on a click too, so the mode
         comes from <html data-input-mode="mouse|keyboard">, set by the
-        script at the end of <body>. The search boxes and the Inspector's
-        value pills draw their border on a wrapper, so those get the state
-        on the wrapper. !important because fields set borders inline. */
+        script at the end of <body>, and set to "keyboard" by the agent's
+        focus command (control_browser.nim). The search boxes and the
+        Inspector's value pills draw their border on a wrapper, so those
+        get the state on the wrapper. !important because fields set
+        borders inline. */
       :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:is([data-sidebar-search-field], [data-property-row-pill]) *),
       [data-sidebar-search-field],
       [data-property-row-pill] {
@@ -387,7 +390,9 @@
       // clicked field shows its Active border; Tab, or a shortcut pressed
       // outside a text field, makes it "keyboard", so the field it reaches
       // shows the focus ring. Typing inside a field changes nothing,
-      // or a clicked field would turn blue at the first letter.
+      // or a clicked field would turn blue at the first letter. When the
+      // agent moves focus, control_browser.nim sets "keyboard" too: the
+      // user did not put focus there, so the field shows the ring.
       (function () {
         var root = document.documentElement;
         function isTextField(el) {

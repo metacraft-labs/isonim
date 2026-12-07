@@ -32,6 +32,10 @@
  * Layers search uses the real iframe DOM walk, shared InspectorVM and header input.
  * It checks collapsed descendants, no matches, selection/expansion preservation,
  * and independence from storyboard search without injecting a synthetic tree.
+ * It runs in the light and the dark theme, chosen through the editor's stored
+ * theme preference before load, and takes the field's expected colours from the
+ * theme on the page. Its negative control removes the field's background and
+ * border inline for one reading, then restores them.
  */
 import assert from 'node:assert/strict';
 import {sidebarSearchFocusEvidence,requireSidebarSearchFocus} from '../tools/chat-focus-guard.mjs';
@@ -83,6 +87,49 @@ async function controlDiagnostic(page,id,phase) {
   writeFileSync(path.join(artifacts,`control-${id}-${phase}.json`),JSON.stringify(actual,null,2));
   return actual;
 }
+// Contrast ratio of two computed sRGB colours, "rgb(r, g, b)", as WCAG 2.2
+// defines it: https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio
+function contrastRatio(a,b) {
+  const luminance=value=>(value.match(/[\d.]+/g)||[]).slice(0,3).map(Number)
+    .map(v=>{v/=255;return v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4;}).reduce((sum,v,i)=>sum+v*[0.2126,0.7152,0.0722][i],0);
+  const x=luminance(a),y=luminance(b);
+  return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05);
+}
+// Paint of the Layers search field, read in the page: its four borders,
+// background and outline, the background of the sidebar behind it, and the
+// theme colours the field inherits. A hidden probe in the field's own scope
+// lets the browser resolve each theme custom property to the colour it
+// paints; a property the theme leaves undefined reads as null.
+function layersSearchPaint(input) {
+  const field=input.closest('[data-sidebar-search-field="layers"]'),css=getComputedStyle(field);
+  const token=name=>{
+    if(!css.getPropertyValue(name).trim()) return null;
+    const probe=document.createElement('span');probe.style.cssText=`display:none;color:var(${name})`;
+    field.appendChild(probe);
+    try{return getComputedStyle(probe).color;}finally{probe.remove();}
+  };
+  let backdrop=field.parentElement;
+  while(backdrop&&getComputedStyle(backdrop).backgroundColor==='rgba(0, 0, 0, 0)') backdrop=backdrop.parentElement;
+  return {theme:field.closest('[data-theme]')?.getAttribute('data-theme')??null,
+    borders:['Top','Right','Bottom','Left'].map(side=>({style:css[`border${side}Style`],width:css[`border${side}Width`],color:css[`border${side}Color`]})),
+    background:css.backgroundColor,backdrop:backdrop?getComputedStyle(backdrop).backgroundColor:null,
+    outline:{style:css.outlineStyle,width:css.outlineWidth,color:css.outlineColor},
+    tokens:{border:token('--isonim-border'),surface:token('--isonim-bg-surface'),accent:token('--isonim-accent')}};
+}
+// Before it is focused, the Layers search still reads as an input box. In
+// whichever theme is active, it paints that theme's surface colour behind
+// the input and a solid 1px border in the theme's border colour on all four
+// sides, and neither colour is the sidebar's own, so the box stands out.
+const boundedSearchField=paint=>Boolean(paint.tokens.surface&&paint.tokens.border)&&
+  paint.borders.every(side=>side.style==='solid'&&side.width==='1px'&&side.color===paint.tokens.border)&&
+  paint.background===paint.tokens.surface&&paint.background!==paint.backdrop&&paint.tokens.border!==paint.backdrop;
+// Keyboard focus on a sidebar search field is a solid 2px ring in the
+// active theme's accent colour, at 3:1 or more against the field, the
+// non-text contrast minimum: https://www.w3.org/TR/WCAG22/#non-text-contrast
+// (tools/chat-focus-guard.mjs holds the storyboard search's ring to at least
+// that width and to the same contrast).
+const accentFocusRing=paint=>paint.outline.style==='solid'&&paint.outline.width==='2px'&&
+  Boolean(paint.tokens.accent)&&paint.outline.color===paint.tokens.accent&&contrastRatio(paint.outline.color,paint.background)>=3;
 
 try{
   await startup;
@@ -156,21 +203,38 @@ try{
   await reloadPage.evaluate(()=>window.__chatTest.recoverBuild());
   assert((await refreshError.textContent()).includes('Existing source write refusal.'));
   await reloadPage.close();record('production hot bundle rejects foreign workspace and retains mounted adapter scope');
-  for (const [width,height] of [[1440,900],[1024,768]]) {
+  // The editor has a light and a dark theme and keeps the user's choice in
+  // localStorage (`isonim-editor-theme`). The Layers case runs in each, chosen
+  // before the page loads, and measures the field against the colours of the
+  // theme the page shows rather than against a fixed palette.
+  for (const theme of ['light','dark']) for (const [width,height] of [[1440,900],[1024,768]]) {
     const layersPage=await browser.newPage({viewport:{width,height}});
+    await layersPage.addInitScript(theme=>{if(window.top===window)localStorage.setItem('isonim-editor-theme',theme);},theme);
     await layersPage.goto(origin);
-    await mountedReady(layersPage,`layers-search-${width}`);
+    await mountedReady(layersPage,`layers-search-${theme}-${width}`);
     const layers=layersPage.getByRole('region',{name:'Layers',exact:true});
     const search=layers.getByRole('textbox',{name:'Search layers',exact:true});
     assert(await search.isVisible(),'Layers header exposes search');
     assert.equal(await search.getAttribute('placeholder'),'Search layers');
     assert.equal(await search.evaluate(el=>el.ownerDocument.activeElement===el),false);
-    assert.deepEqual(await search.evaluate(el=>{
-      const css=getComputedStyle(el.closest('[data-sidebar-search-field="layers"]'));
-      return [css.borderTopStyle,css.borderTopWidth,css.borderTopColor,css.backgroundColor];
-    }),['solid','1px','rgb(42, 44, 58)','rgb(26, 27, 38)'],
-    'unfocused Layers search paints a bounded input box');
-    await layersPage.screenshot({path:path.join(artifacts,`layers-unfocused-${width}.png`),fullPage:true});
+    const unfocused=await search.evaluate(layersSearchPaint);
+    assert.equal(unfocused.theme,theme,'the editor shows the chosen theme');
+    assert(boundedSearchField(unfocused),`unfocused Layers search paints a bounded input box: ${JSON.stringify(unfocused)}`);
+    // Negative control: the same check rejects a field with no background and
+    // no border, set inline for one reading and then removed. Only the border
+    // style changes, not its colour, so the restored border does not start
+    // the field's border-color transition.
+    const field=await layersPage.locator('[data-sidebar-search-field="layers"]').elementHandle();
+    const fieldStyle=await field.getAttribute('style');
+    try {
+      await field.evaluate(el=>{el.style.setProperty('background-color','transparent','important');el.style.setProperty('border-style','none','important');});
+      const unbounded=await search.evaluate(layersSearchPaint);
+      assert.equal(boundedSearchField(unbounded),false,`an unbounded Layers search is rejected: ${JSON.stringify(unbounded)}`);
+    } finally {
+      await field.evaluate((el,value)=>{if(value===null)el.removeAttribute('style');else el.setAttribute('style',value);},fieldStyle);await field.dispose();
+    }
+    assert(boundedSearchField(await search.evaluate(layersSearchPaint)),'the restored Layers search is bounded again');
+    await layersPage.screenshot({path:path.join(artifacts,`layers-unfocused-${theme}-${width}.png`),fullPage:true});
     assert.equal(await layers.getByText('Scene graph',{exact:true}).count(),0);
     const initial=JSON.parse(await layersPage.evaluate(()=>window.__chatTest.controlState()));
     const root=initial.elements.find(row=>row.parentId==='');
@@ -194,10 +258,8 @@ try{
     assert(await row(root.id).evaluate(el=>el.ownerDocument.activeElement===el),'reverse Tab visits the displayed ancestor');
     await layersPage.keyboard.press('Shift+Tab');
     assert(await search.evaluate(el=>el.ownerDocument.activeElement===el),'keyboard returns to Layers search');
-    assert.deepEqual(await search.evaluate(el=>{
-      const css=getComputedStyle(el.closest('[data-sidebar-search-field="layers"]'));
-      return [css.outlineStyle,css.outlineWidth,css.outlineColor];
-    }),['solid','2px','rgb(59, 130, 246)'],'keyboard focus paints the shared bounded search field border');
+    const focused=await search.evaluate(layersSearchPaint);
+    assert(accentFocusRing(focused),`keyboard focus paints the theme's accent ring on the shared bounded search field: ${JSON.stringify(focused)}`);
     assert.equal(JSON.parse(await layersPage.evaluate(()=>window.__chatTest.controlState())).selection,initial.selection,
       'typing does not mutate selection');
     await search.fill('button');
@@ -245,7 +307,7 @@ try{
     assert.equal(await layersPage.getByRole('textbox',{name:'Search stories',exact:true}).inputValue(),'Home',
       'layer filtering preserves storyboard query');
     await search.fill('');
-    await layersPage.close();record(`Layers header search through real preview hierarchy at ${width}`);
+    await layersPage.close();record(`Layers header search through real preview hierarchy at ${width} in the ${theme} theme`);
   }
   // Real mounted hidden/visible documents have the same element IDs. Commands
   // must affect the visible production page, without touching the retained hidden
@@ -336,6 +398,11 @@ try{
     assert.equal(await designPage.locator(`[data-editor-control-operation="design-pending-${width}"]`).getAttribute('data-operation-status'),'rejected');
     assert.equal(JSON.parse(await designPage.evaluate(()=>window.__chatTest.controlState())).focus,before.focus);
     await approval.uncheck();assert.equal(await approval.isChecked(),false);assert.equal(await approval.getAttribute('aria-checked'),'false');
+    // The user's last input was a pointer press (the checkbox), after which a
+    // field the user clicks into shows only its Active border. The agent, not
+    // the user, moves focus here, so the field must show the keyboard focus
+    // ring: the same ring Shift+Tab brings back below.
+    assert.equal(await designPage.evaluate(()=>document.documentElement.getAttribute('data-input-mode')),'mouse','last user input was a pointer press');
     const applied=JSON.parse(await designPage.evaluate(id=>window.__chatTest.control(JSON.stringify({commandId:id,command:'focus',target:'sidebar-search'})),`design-focus-${width}`));
     assert.equal(applied.status,'applied');
     const rpcFocus=requireSidebarSearchFocus(await designPage.evaluate(sidebarSearchFocusEvidence));
