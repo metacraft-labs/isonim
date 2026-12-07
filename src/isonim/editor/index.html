@@ -413,6 +413,11 @@
       // An open control (aria-expanded) or a just-pressed one shows nothing.
       // Listeners sit on the document once, so views that rebuild are covered;
       // nothing is measured until a tooltip is about to show.
+      // While a control is shown, its `title` (and its ancestors') is held here
+      // and kept off the element, so the browser's tooltip cannot come back: the
+      // held titles still name their controls, and a title the views set again
+      // meanwhile is taken over. Preview frames get no tooltip of ours: the
+      // pointer is in the previewed page then, which has its own.
       (function () {
         if (globalThis.__isonimTooltips) return;
         globalThis.__isonimTooltips = true;
@@ -420,6 +425,25 @@
         // Areas that draw their own hovers: the terminal.
         var OWN_TOOLTIPS = '.xterm';
         var box = null, current = null, timer = 0, quiet = null;
+        // Watches only the held elements, and only while one is shown.
+        var watch = new MutationObserver(function (records) {
+          if (!current) return;
+          records.forEach(function (rec) {
+            var el = rec.target;
+            if (!el.hasAttribute('title')) return;
+            var title = el.getAttribute('title'), held = null;
+            current.saved.forEach(function (one) { if (one.el === el) held = one; });
+            if (held) held.title = title;
+            else current.saved.push({ el: el, title: title });
+            el.removeAttribute('title');
+            if (el !== current.el) return;
+            if (current.named) el.setAttribute('aria-label', title);
+            current.text = fromTitle(el, title, el).text;
+            if (box && box.classList.contains('isonim-tooltip--shown')) {
+              if (current.text) place(); else hide();
+            }
+          });
+        });
 
         function words(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
         function isCut(el) {
@@ -432,6 +456,7 @@
         }
         function restore() {
           if (!current) return;
+          watch.disconnect();
           current.saved.forEach(function (one) {
             if (!one.el.hasAttribute('title')) one.el.setAttribute('title', one.title);
           });
@@ -484,10 +509,26 @@
             }
           }
           current = { el: el, text: found.text, saved: saved, named: named, how: how };
+          var watched = saved.map(function (one) { return one.el; });
+          if (watched.indexOf(el) < 0) watched.push(el);
+          watched.forEach(function (one) {
+            watch.observe(one, { attributes: true, attributeFilter: ['title'] });
+          });
           if (found.text) timer = setTimeout(place, DELAY);
         }
-        function fromTitle(el, target) {
+        function heldTitle(el) {
+          var title = null;
+          if (current) current.saved.forEach(function (one) {
+            if (one.el === el) title = one.title;
+          });
+          return title;
+        }
+        function titleOf(el) {
           var title = el.getAttribute('title');
+          return title !== null ? title : heldTitle(el);
+        }
+        function isFrame(el) { return el.tagName === 'IFRAME' || el.tagName === 'FRAME'; }
+        function fromTitle(el, title, target) {
           // Repeats the visible text when it matches the whole text or any one
           // line of it (an icon glyph above a caption is a line of its own).
           var t = words(title).toLowerCase();
@@ -499,8 +540,13 @@
         }
         function sourceOf(target) {
           if (!target || !target.closest || target.closest(OWN_TOOLTIPS)) return null;
-          var titled = target.closest('[title]');
-          if (titled) return fromTitle(titled, target);
+          if (isFrame(target)) return null;
+          // The nearest titled element, a held title included: the control
+          // shown now, or an outer one it sits in, still counts.
+          for (var up = target; up; up = up.parentElement) {
+            var title = titleOf(up);
+            if (title !== null) return fromTitle(up, title, target);
+          }
           var el = target;
           for (var i = 0; el && i < CUT_DEPTH; i++, el = el.parentElement) {
             if (isCut(el)) return { el: el, text: words(el.textContent) };
@@ -508,22 +554,21 @@
           return null;
         }
         function focusSource(el) {
-          if (el.hasAttribute('title')) return fromTitle(el, el);
+          if (isFrame(el)) return null;
+          var title = titleOf(el);
+          if (title !== null) return fromTitle(el, title, el);
           return isCut(el) ? { el: el, text: words(el.textContent) } : null;
         }
 
         document.addEventListener('pointerover', function (ev) {
           if (quiet && !quiet.contains(ev.target)) quiet = null;
-          // Back onto the control already shown (e.g. straight from the
-          // preview iframe while it has focus): its `title` is gone for now,
-          // so sourceOf would miss it and leave() would hand it back to the
-          // browser's own tooltip.
-          if (current && current.el.contains(ev.target)) {
+          var found = sourceOf(ev.target);
+          // Still the control shown (or back onto it, e.g. from a preview
+          // while it has focus): keep it, now held by the pointer.
+          if (found && current && current.el === found.el) {
             current.how = 'pointer';
             return;
           }
-          var found = sourceOf(ev.target);
-          if (found && current && current.el === found.el) return;
           if (found) enter(found, 'pointer');
           else if (current) leave();
         }, { capture: true, passive: true });
