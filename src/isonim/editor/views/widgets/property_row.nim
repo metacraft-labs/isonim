@@ -283,10 +283,10 @@ const
 
   # Unit chip. Phase H: dropped background — the chip reads as plain
   # muted text right-aligned inside the input. Figma's pattern.
-  # Refusal line. Amber rather than red: a refused edit is a
-  # correctable condition (wrong scope, read-only workspace), not a
-  # crash, and the palette reserves red for review errors.
-  prMessageColor = "#FBBF24"
+  # Refusal line. The theme's error colour (light red in Studio Dark,
+  # deep red in Warm Light), on design request: amber read as a warning
+  # rather than "this change was not made".
+  prMessageColor = "var(--isonim-error, #BE302A)"
 
   prUnitBg       = "transparent"
   prUnitColor    = "var(--isonim-text-muted, #6B675F)"

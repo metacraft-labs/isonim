@@ -235,6 +235,71 @@
       .isonim-tooltip--shown { display: block; }
       .isonim-tooltip--lg { width: 20rem; padding: 0.375rem 0.5rem; }
 
+      /* Inspector (right side panel): clickable headers, icon buttons and
+        row affordances dim to 70 % on hover. Pressed toggles never dim. A
+        section header does not dim while its own "+" is hovered, so the
+        "+" fades alone (70 %, not 49 %). */
+      [data-inspector-selection-trigger],
+      [data-inspector-selection-action],
+      [data-inspector-section-action],
+      [data-layout-wrap-toggle],
+      [data-layout-grid-tracks],
+      [data-layout-constraint-button],
+      [data-box-model-toggle],
+      [data-layout-controls-toggle],
+      [data-section-raw-css-toggle],
+      [data-property-row-unit],
+      [data-property-row-slot],
+      [data-choice-group-trigger] {
+        transition: opacity 0.12s;
+      }
+      [data-inspector-selection-trigger]:hover,
+      [data-inspector-selection-action]:not([aria-pressed="true"]):hover,
+      [data-inspector-section-action]:hover,
+      [data-layout-wrap-toggle]:not([aria-pressed="true"]):hover,
+      [data-layout-grid-tracks]:not([aria-pressed="true"]):hover,
+      [data-layout-constraint-button]:not([aria-pressed="true"]):hover,
+      [data-box-model-toggle]:hover,
+      [data-layout-controls-toggle]:hover,
+      [data-section-raw-css-toggle]:not([aria-pressed="true"]):hover,
+      [data-property-row-unit]:hover,
+      [data-property-row-slot]:hover,
+      [data-choice-group-trigger]:not([aria-disabled="true"]):hover {
+        opacity: 0.7;
+      }
+
+      /* Inspector panels (Position, Layout, Fill ...): 2px apart, 4px
+        corners, 2px in from the side panel's left and right edges. A
+        closed panel's header takes the hover fill; an open panel keeps
+        that fill over its whole body and does not change on hover.
+        Background only, no motion beyond a short colour fade. */
+      [data-inspector-section-row] {
+        border-radius: 4px;
+        margin-inline: 2px;
+        transition: background-color 0.12s;
+      }
+      [data-inspector-section-row] + [data-inspector-section-row] {
+        margin-top: 2px;
+      }
+      [data-inspector-section-header] {
+        border-radius: 4px;
+        transition: background-color 0.12s;
+      }
+      [data-inspector-section-header][data-expanded="false"]:hover:not(:has([data-inspector-section-action]:hover)) {
+        background-color: var(--isonim-bg-hover);
+      }
+      [data-inspector-section-row]:has(> [data-inspector-section-header][data-expanded="true"]) {
+        background-color: var(--isonim-bg-hover);
+      }
+
+      /* Dropdown options: keyboard focus gets the hover fill and the
+        accent focus ring (mouse hover is the shared row rule below). */
+      [data-choice-group-option]:focus-visible {
+        background-color: var(--isonim-bg-hover) !important;
+        outline: 2px solid var(--isonim-accent);
+        outline-offset: -2px;
+      }
+
       /* One hover for every menu, dropdown and list row. !important
         because the rows set `background-color: transparent` inline. A
         chosen / current / disabled row keeps its own look. Sidebar journey
