@@ -374,7 +374,7 @@
 ## for the ``uses:`` declarations to resolve at all ("typed tool provisioning
 ## is required for uses declarations").
 
-import std/strutils
+import std/[algorithm, strutils]
 import repro_project_dsl
 import repro_dsl_stdlib/foreign_env
 
@@ -821,6 +821,182 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("e2e_design_review_bench_published",         {drNeedsBench}),
 ]
 
+# --- The ``Justfile``'s ``test-c`` and ``test-js`` recipes -------------------
+# ``just test`` is ``repro test``, so this graph has to run at least what the
+# two recipes the former ``just test`` ran (``test-c`` + ``test-js``) run: every
+# suite under the memory manager, defines, sanitizer and runner its line gives
+# it. Rather than keep a second copy of ~340 command lines here, the graph
+# reads the two recipes from the ``Justfile`` (``staticRead`` below) and turns
+# each command line into edges:
+#
+#   * ``nim c -r [--mm:M] [-d:D]... [--out:O] [--nimcache:N] <source>``: a
+#     ``buildNimUnittest`` build edge with the same memory manager and defines,
+#     and an execute edge that runs the binary;
+#   * ``nim js -r [...] <source>``: a ``nim.js`` build edge with ``-d:nodejs``
+#     (``-r`` implies it) and a ``node`` execute edge;
+#   * ``nim js [...] --out:O <source>`` directly followed by
+#     ``python3 tools/run_nim_js_test.py O``: the build edge and the runner,
+#     which also fails on ``[FAILED]`` lines Nim's JS target can exit 0 with;
+#   * any other ``nim js`` without ``-r``: a build edge whose output stays
+#     where the recipe puts it, because the lines after it read it there;
+#   * ``python3 <script>.py``: a ``pythonUnittest`` execute edge;
+#   * any other line (a sanitizer build-and-run joined by ``&&``, a ``bash``
+#     script, ``node`` on a script, a negated ``grep``): a shell edge that runs
+#     the line as written, after the ``nim js`` build directly above it and
+#     after every build whose output it names.
+#
+# A ``nim`` line with an option this table does not list, a line that
+# continues onto the next, or a ``{{...}}`` other than ``{{rq}}`` stops the
+# evaluation with the line it could not model: a new line in either recipe is
+# either modelled exactly or refused, never dropped. Where a leg is exactly a
+# suite the graph already runs (the same source, memory manager and defines,
+# and a runner at least as strict), that edge stands for it instead of a
+# second build.
+type
+  JustLegKind = enum
+    jlNimC      ## ``nim c -r``: build + run
+    jlNimJs     ## ``nim js``: build, + ``node`` (``-r``) or the JS test runner
+    jlPython    ## ``python3 <script>.py``
+    jlShell     ## anything else, run as written
+  JustLeg = object
+    recipe: string        ## ``test-c`` or ``test-js``
+    line: string          ## the command line, ``{{rq}} `` removed
+    kind: JustLegKind
+    source: string        ## the ``.nim`` source (``nim`` legs) or the script
+    output: string        ## where the recipe's own line writes its output
+    mm: string            ## ``--mm:`` or ""
+    defines: seq[string]  ## ``-d:`` values (``nodejs`` added for ``nim js -r``)
+    run: bool             ## ``-r``
+    pyRunner: bool        ## a ``nim js`` leg paired with run_nim_js_test.py
+    name: string          ## unique per recipe: names the edges and binaries
+
+const jsTestRunner = "tools/run_nim_js_test.py"
+
+proc stemOf(path: string): string =
+  ## ``tests/routing/t_x.nim`` -> ``t_x``.
+  result = path
+  let slash = result.rfind('/')
+  if slash >= 0: result = result[slash + 1 .. ^1]
+  let dot = result.rfind('.')
+  if dot > 0: result = result[0 ..< dot]
+
+proc justRecipeLines(justfile, recipe: string): seq[string] =
+  ## The command lines of ``recipe``: its indented body, without comments,
+  ## blank lines, a leading ``@``/``-`` or the ``{{rq}}`` bridge prefix.
+  var inBody = false
+  var found = false
+  for raw in justfile.splitLines:
+    if raw.len > 0 and raw[0] notin {' ', '\t'}:
+      if inBody: break
+      if raw.startsWith(recipe & ":") or raw.startsWith(recipe & " "):
+        let colon = raw.find(':')
+        if colon > 0 and raw[0 ..< colon].strip == recipe and
+            (colon + 1 >= raw.len or raw[colon + 1] != '='):
+          inBody = true
+          found = true
+      continue
+    if not inBody: continue
+    var line = raw.strip
+    if line.len == 0 or line.startsWith("#"): continue
+    while line.len > 0 and line[0] in {'@', '-'}: line = line[1 .. ^1]
+    line = line.replace("{{rq}} ", "")
+    doAssert "{{" notin line, "repro.nim cannot expand the Justfile " &
+      "interpolation in this `" & recipe & "` line: " & line
+    doAssert not line.endsWith("\\"), "repro.nim models one command per " &
+      "line; this `" & recipe & "` line continues onto the next: " & line
+    result.add line
+  doAssert found and result.len > 0,
+    "the Justfile has no `" & recipe & ":` recipe with command lines"
+
+proc isShellCompound(line: string): bool =
+  for op in ["&&", "||", "|", ";", ">", "<", "$(", "`"]:
+    if op in line: return true
+
+proc parseNimLeg(recipe, line: string): JustLeg =
+  let words = line.splitWhitespace
+  result = JustLeg(recipe: recipe, line: line, source: words[^1])
+  result.kind = if words[1] == "c": jlNimC else: jlNimJs
+  doAssert result.source.endsWith(".nim"), "repro.nim expects the `" &
+    recipe & "` line to end with the .nim source: " & line
+  for w in words[2 ..< ^1]:
+    if w == "-r": result.run = true
+    elif w.startsWith("--mm:"): result.mm = w["--mm:".len .. ^1]
+    elif w.startsWith("-d:"): result.defines.add w["-d:".len .. ^1]
+    elif w.startsWith("--out:"): result.output = w["--out:".len .. ^1]
+    elif w.startsWith("--nimcache:"): discard  # each edge names its own
+    else:
+      doAssert false, "repro.nim does not model the option `" & w &
+        "` of this `" & recipe & "` line (add it to parseNimLeg): " & line
+  if result.kind == jlNimC:
+    doAssert result.run, "repro.nim models `nim c` lines of `" & recipe &
+      "` only with -r (build and run): " & line
+  elif result.run:
+    result.defines.add "nodejs"
+  if result.output.len == 0:
+    # Nim's default: the binary, or the .js file, next to the source.
+    result.output =
+      if result.kind == jlNimJs: result.source[0 ..< ^4] & ".js"
+      else: result.source[0 ..< ^4]
+
+proc parseJustLegs(justfile, recipe: string): seq[JustLeg] =
+  let lines = justRecipeLines(justfile, recipe)
+  var names: seq[string] = @[]
+  var i = 0
+  while i < lines.len:
+    let line = lines[i]
+    let words = line.splitWhitespace
+    var leg: JustLeg
+    if not isShellCompound(line) and words.len >= 3 and words[0] == "nim" and
+        words[1] in ["c", "js"]:
+      leg = parseNimLeg(recipe, line)
+      if leg.kind == jlNimJs and not leg.run and i + 1 < lines.len and
+          lines[i + 1] == "python3 " & jsTestRunner & " " & leg.output:
+        leg.pyRunner = true
+        leg.line.add "\n" & lines[i + 1]
+        inc i
+      # Without ``--out:`` the name is the source's, plus the memory manager
+      # and the defines the line gives (``-d:a=b`` -> ``_a_b``), so two lines
+      # that run one source under different defines stay two edges.
+      if "--out:" in line:
+        leg.name = stemOf(leg.output)
+      else:
+        leg.name = stemOf(leg.source)
+        if leg.mm.len > 0: leg.name.add "_" & leg.mm
+        for w in words:
+          if w.startsWith("-d:"):
+            leg.name.add '_'
+            for ch in w["-d:".len .. ^1]:
+              leg.name.add(if ch in {'a'..'z', 'A'..'Z', '0'..'9'}: ch else: '_')
+    elif not isShellCompound(line) and words.len == 2 and
+        words[0] == "python3" and words[1].endsWith(".py"):
+      leg = JustLeg(recipe: recipe, line: line, kind: jlPython,
+        source: words[1], name: stemOf(words[1]))
+    else:
+      # Named after the last file it names, and its place in the recipe.
+      var named = words[^1]
+      for w in words:
+        if '/' in w: named = w
+      leg = JustLeg(recipe: recipe, line: line, kind: jlShell,
+        name: stemOf(named.strip(chars = {'"', '\'', ')'})) & "_line" &
+          $(result.len + 1))
+    doAssert leg.name notin names, "two `" & recipe & "` lines would build " &
+      "the same graph output `" & leg.name & "`; give one an explicit " &
+      "--out: (" & line & ")"
+    names.add leg.name
+    result.add leg
+    inc i
+
+proc legKey(kind: JustLegKind; source, mm: string;
+            defines: openArray[string]): string =
+  ## What makes two legs the same suite run: the backend, the source, the
+  ## memory manager and the defines (in any order).
+  var d = @defines
+  d.sort()
+  $kind & "|" & source & "|" & mm & "|" & d.join(",")
+
+const justTestLegs = parseJustLegs(staticRead("Justfile"), "test-c") &
+  parseJustLegs(staticRead("Justfile"), "test-js")
+
 package isonim:
   config:
     contentTools: variant bool = false
@@ -965,6 +1141,12 @@ package isonim:
       "chronicles_log_level=TRACE",
     ]
 
+    # An edge that runs a ``just`` recipe already holds the lease Reprobuild
+    # took for it. ``RQ=`` switches the recipe's own ``{{rq}}`` bridge
+    # (runquota.just) off inside it, so it does not ask the host for a second
+    # lease while it holds the first.
+    const inGraphJustEnv = [("RQ", "")]
+
     var testBuildActions: seq[BuildActionDef] = @[]
     var sourceLabelActions: seq[BuildActionDef] = @[]
     var currentShellActions: seq[BuildActionDef] = @[]
@@ -985,6 +1167,11 @@ package isonim:
     var c2HeadlessActions: seq[BuildActionDef] = @[]
     var c3HeadlessActions: seq[BuildActionDef] = @[]
     var c4aHeadlessActions: seq[BuildActionDef] = @[]
+    # The edges that already run a leg of ``test-c`` / ``test-js``, by
+    # ``legKey``; ``strict`` marks a JS edge that runs through the JS test
+    # runner rather than plain ``node``.
+    var coveredLegs: seq[tuple[key: string; edge: BuildActionDef;
+                               strict: bool]] = @[]
 
     proc emitTest(source, binary: string; executeToo: bool;
                   buildActions, executeActions: var seq[BuildActionDef]) =
@@ -1035,6 +1222,8 @@ package isonim:
     for s in isonimTestSpecs:
       emitTest(s.source, s.binary, executeToo = true,
         testBuildActions, testExecuteActions)
+      coveredLegs.add((legKey(jlNimC, s.source, "",
+        answersDefines(stemOf(s.source))), testExecuteActions[^1], true))
     # Compile-only edges — BUILD half only (set B2); EXECUTE deferred.
     for s in isonimCompileOnlySpecs:
       emitTest(s.source, s.binary, executeToo = false,
@@ -1049,6 +1238,8 @@ package isonim:
       actionId = "isonim.tailwind_loader",
       extraInputs = @["src"])
     testExecuteActions.add(tailwindLoaderEdge)
+    coveredLegs.add((legKey(jlPython, "tests/test_tailwind_loader.py", "", []),
+      tailwindLoaderEdge, true))
     discard collect("test-tailwind-loader", @[tailwindLoaderEdge])
 
     # --- Design-review external-service suite (set (B), FUP-E1) ------------
@@ -1113,13 +1304,13 @@ package isonim:
       extraInputs = @[drReviewBin], extraOutputs = @["build/bin/isonim"])
     testBuildActions.add(controlCliEdge)
     let controlBrowserEdge = sh.shell(
-      command = "just editor-control-build",
+      command = "just editor-control-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.control_build.browser",
       extraInputs = @["src", "tests/helpers/editor_control_workspace.nim", "Justfile", "package.json"],
       extraOutputs = @["build/editor-control"])
     testBuildActions.add(controlBrowserEdge)
     let chatBrowserEdge = sh.shell(
-      command = "just editor-chat-build",
+      command = "just editor-chat-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.chat_activity_build.browser",
       extraInputs = @["src", "tests/helpers/editor_chat_workspace.nim", "Justfile", "package.json"],
       extraOutputs = @["build/editor-chat"])
@@ -1149,14 +1340,14 @@ package isonim:
       after = @[deferredPaintBuildEdge],
       extraInputs = @["tests/test_deferred_flush_paint.mjs", "build/deferred-flush-paint", "package.json"]))
     let popupBrowserEdge = sh.shell(
-      command = "just editor-popup-build",
+      command = "just editor-popup-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.popup_build.browser",
       extraInputs = @["src", "tests/helpers/editor_popup_workspace.nim", "tests/helpers/core_owner_hmr.nim", "Justfile", "package.json"],
       extraOutputs = @["build/editor-popup"])
     testBuildActions.add(popupBrowserEdge)
 
     let inspectorBrowserEdge = sh.shell(
-      command = "just editor-inspector-build", actionId = "isonim.c2_build.inspector",
+      command = "just editor-inspector-build", extraEnv = inGraphJustEnv, actionId = "isonim.c2_build.inspector",
       after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_popup_workspace.nim", "Justfile", "package.json", "build/tailwind-styles.json"],
       extraOutputs = @["build/editor-inspector"])
@@ -1216,12 +1407,12 @@ package isonim:
     # outside default tests: public developers need not have the private repo.
     # An explicit invocation fails if its required sibling/import is absent.
     let colorSourceEdge = sh.shell(
-      command = "just test-editor-color-source", cacheable = false,
+      command = "just test-editor-color-source", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.popup_execute.consumer_source",
       extraInputs = @["tests/test_editor_color_source.nim", "Justfile"])
     discard collect("test-editor-color-source", @[colorSourceEdge])
     let sourceBrowserEdge = sh.shell(
-      command = "just source-editor-build",
+      command = "just source-editor-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.source_build.browser",
       extraInputs = @["src", "examples/source_project", "tools/build_source_catalog.py", "Justfile", "package.json"],
       extraOutputs = @["build/editor-source", "examples/source_project/.isonim/catalog.json"])
@@ -1229,7 +1420,7 @@ package isonim:
     # Explicit real-account acceptance target: no automatic availability skip and
     # no model playback. Keep account-dependent inference out of the default suite.
     let authoringBrowserEdge = sh.shell(
-      command = "just editor-authoring-build",
+      command = "just editor-authoring-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.authoring_build.browser",
       extraInputs = @["src", "tests/helpers/editor_authoring_workspace.nim", "Justfile", "package.json"],
       extraOutputs = @["build/editor-authoring"])
@@ -1541,6 +1732,7 @@ package isonim:
         requiredBinaries = req,
         registerImplicitName = false)
       testExecuteActions.add(executeEdge)
+      coveredLegs.add((legKey(jlNimC, source, "", []), executeEdge, true))
 
     # --- JS-backend suite (set (A), FUP-E2) --------------------------------
     # Two edges per JS test: a ``nim.js`` BUILD edge (compile the JS back-end
@@ -1565,13 +1757,13 @@ package isonim:
     # Production flex-direction selection metadata prerequisite. No source/ACK
     # substitution; standard Just entries execute the strict JS guard.
     let flexMetadataHeadlessEdge = sh.shell(
-      command = "just test-editor-flex-metadata-headless", cacheable = false,
+      command = "just test-editor-flex-metadata-headless", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.flex_metadata_execute.headless",
       after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/test_editor_flex_metadata.nim", "tools/run_nim_js_test.py",
         "Justfile", "tests/config.nims", "config.nims", "build/tailwind-styles.json"])
     let flexMetadataBrowserEdge = sh.shell(
-      command = "just editor-flex-metadata-build",
+      command = "just editor-flex-metadata-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.flex_metadata_build.browser",
       after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_flex_metadata_workspace.nim",
@@ -1661,8 +1853,9 @@ package isonim:
       testBuildActions.add(jsCompileEdge)
       jsBuildActions.add(jsCompileEdge)
       let guardedC2 = stem in ["test_effects", "test_editor_widget_property_row", "test_editor_color_popover", "test_editor_section_fill", "test_editor_source_scope_row"]
+      let pyRunner = stem in ["test_editor_shell_views", "test_editor_shell_controls", "test_editor_renderer_boundaries", "test_editor_preview_mount", "test_editor_source_markup", "test_editor_workspace_refresh", "test_editor_source_write_receipts", "test_editor_save_pipeline", "test_editor_act_time_refusals", "test_editor_inspector_controls", "test_editor_reset_removal", "test_editor_section_raw_css", "test_editor_section_box_model", "test_editor_section_layout_controls", "test_editor_compound_values", "test_editor_specialized_editors"] or guardedC2 or stem in ["test_editor_chat_view_lifetime", "test_editor_chat_tabs_vm", "test_editor_chat_activity"] or stem == "test_editor_color_picker" or stem in ["test_editor_section_source", "test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"] or stem in ["test_map_keyed", "test_keyed_clear", "test_keyed_clear_web", "test_deferred_flush", "test_split_effects"] or stem in ["test_async_answered_now", "test_answer_recorder", "test_answer_handoff", "test_stream_loading"]
       let jsExecuteEdge =
-        if stem in ["test_editor_shell_views", "test_editor_shell_controls", "test_editor_renderer_boundaries", "test_editor_preview_mount", "test_editor_source_markup", "test_editor_workspace_refresh", "test_editor_source_write_receipts", "test_editor_save_pipeline", "test_editor_act_time_refusals", "test_editor_inspector_controls", "test_editor_reset_removal", "test_editor_section_raw_css", "test_editor_section_box_model", "test_editor_section_layout_controls", "test_editor_compound_values", "test_editor_specialized_editors"] or guardedC2 or stem in ["test_editor_chat_view_lifetime", "test_editor_chat_tabs_vm", "test_editor_chat_activity"] or stem == "test_editor_color_picker" or stem in ["test_editor_section_source", "test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"] or stem in ["test_map_keyed", "test_keyed_clear", "test_keyed_clear_web", "test_deferred_flush", "test_split_effects"] or stem in ["test_async_answered_now", "test_answer_recorder", "test_answer_handoff", "test_stream_loading"]:
+        if pyRunner:
           sh.shell(command = "python3 tools/run_nim_js_test.py " & jsOut, cacheable = false,
             actionId = "isonim.js_execute." & stem, after = @[jsCompileEdge],
             extraInputs = @[jsOut, "tools/run_nim_js_test.py"])
@@ -1681,6 +1874,8 @@ package isonim:
       if stem in ["test_editor_section_source", "test_editor_source_scope_row", "test_editor_section_component_props"]: sourceLabelActions.add(jsExecuteEdge)
       if stem in ["test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"]: c4aHeadlessActions.add(jsExecuteEdge)
       jsExecuteActions.add(jsExecuteEdge)
+      coveredLegs.add((legKey(jlNimJs, jsSource, "",
+        @["nodejs"] & answersDefines(stem)), jsExecuteEdge, pyRunner))
       if pureContent: contentJsActions.add(jsExecuteEdge)
       if stem in ["test_editor_color_popover", "test_signals"]: popupHeadlessActions.add(jsExecuteEdge)
 
@@ -1703,7 +1898,7 @@ package isonim:
       jsBuildActions.add(jsCompileOnlyEdge)
 
     let sourceLabelsBrowserEdge = sh.shell(
-      command = "just editor-source-labels-build", cacheable = false,
+      command = "just editor-source-labels-build", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.source_labels_build.browser", after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_source_scope_browser.nim", "Justfile", "build/tailwind-styles.json"],
       extraOutputs = @["build/editor-source-labels"])
@@ -1715,7 +1910,7 @@ package isonim:
     testExecuteActions.add(sourceLabelsGuiEdge)
     discard collect("test-editor-source-labels-gui", @[sourceLabelsGuiEdge])
     let previewMountBrowserEdge = sh.shell(
-      command = "just editor-preview-mount-build", cacheable = false,
+      command = "just editor-preview-mount-build", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.preview_mount_build.browser", after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_preview_mount_browser.nim", "Justfile", "build/tailwind-styles.json"],
       extraOutputs = @["build/editor-preview-mount"])
@@ -1728,7 +1923,7 @@ package isonim:
     discard collect("test-editor-preview-mount", previewMountActions)
     discard collect("test-editor-preview-mount-gui", @[previewMountGuiEdge])
     let rendererBoundaryBrowserEdge = sh.shell(
-      command = "just editor-renderer-boundaries-build", cacheable = false,
+      command = "just editor-renderer-boundaries-build", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.renderer_boundary_build.browser", after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_renderer_boundary_browser.nim", "Justfile", "build/tailwind-styles.json"],
       extraOutputs = @["build/editor-renderer-boundaries"])
@@ -1742,7 +1937,7 @@ package isonim:
     discard collect("test-editor-renderer-boundaries", rendererBoundaryActions)
     discard collect("test-editor-renderer-boundaries-gui", @[rendererBoundaryGuiEdge])
     let chatLifetimeBrowserEdge = sh.shell(
-      command = "just editor-chat-lifetime-build", cacheable = false,
+      command = "just editor-chat-lifetime-build", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.chat_lifetime_build.browser", after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_chat_lifetime_browser.nim", "Justfile", "build/tailwind-styles.json"],
       extraOutputs = @["build/editor-chat-lifetime"])
@@ -1833,6 +2028,127 @@ package isonim:
     discard collect("test-content", contentNativeActions & contentJsActions & @[proseMutation])
     discard collect("test-content-c", contentNativeActions)
     discard collect("test-content-js", contentJsActions)
+    # --- Every leg of the ``Justfile``'s ``test-c`` and ``test-js`` --------
+    # (``justTestLegs``; see the comment above its definition.) A leg the
+    # graph already runs is represented by that edge; every other one gets
+    # edges of its own under ``build/just/``. ``test-c`` and ``test-js``
+    # collect each recipe's legs, so ``repro build test-c`` runs what
+    # ``just test-c`` runs.
+    var recipeLegActions = [newSeq[BuildActionDef](), newSeq[BuildActionDef]()]
+    var builtJs: seq[tuple[output: string, edge: BuildActionDef]] = @[]
+    # The last shell leg that compiled each ``.nim`` source. A shell line
+    # compiles without ``--nimcache:``, so two of them on one source (the
+    # sanitizer lines under ``--mm:orc`` and ``--mm:arc``) share the
+    # checkout-local nimcache that ``config.nims`` keys by module and
+    # debug/release only. The recipe ran them one after the other; run in
+    # parallel they overwrite each other's object files and the link fails.
+    # Each such leg therefore runs after the previous one on its source.
+    var shellBySource: seq[tuple[source: string, edge: BuildActionDef]] = @[]
+    for i, leg in justTestLegs:
+      let slot = if leg.recipe == "test-c": 0 else: 1
+      let tag = leg.recipe.replace("-", "_")
+      let key = legKey(leg.kind, leg.source, leg.mm, leg.defines)
+      # An existing JS edge stands only for a leg that runs its output, and
+      # for a runner-paired leg only when it uses the runner too; a leg that
+      # only builds is read at its own path by the lines after it.
+      let coverable =
+        case leg.kind
+        of jlNimC, jlPython: true
+        of jlNimJs: leg.run or leg.pyRunner
+        of jlShell: false
+      var covered = false
+      if coverable:
+        for (k, edge, strict) in coveredLegs:
+          if k == key and (leg.kind != jlNimJs or strict or not leg.pyRunner):
+            recipeLegActions[slot].add edge
+            covered = true
+            break
+      if covered: continue
+      case leg.kind
+      of jlNimC:
+        let binary = "build/just/" & leg.name & "__" & tag
+        let edge = buildNimUnittest.build(
+          source = leg.source, binary = binary,
+          defines = isonimDefines & leg.defines, paths = isonimPaths,
+          mm = leg.mm,
+          actionId = "isonim." & tag & "_build." & leg.name,
+          extraInputs = @["src", "isonim.nimble"])
+        testBuildActions.add(edge.action)
+        let run = edge.testBinary.run(
+          actionId = "isonim." & tag & "." & leg.name,
+          registerImplicitName = false)
+        testExecuteActions.add(run)
+        recipeLegActions[slot].add run
+      of jlNimJs:
+        # A leg that runs its output (``-r``, or the runner line paired with
+        # it) builds under ``build/just/``; one that only builds keeps the
+        # recipe's path, which the lines after it read.
+        let jsOut =
+          if leg.run or leg.pyRunner: "build/just/" & leg.name & "__" & tag & ".js"
+          else: leg.output
+        let compile = nim.js(
+          source = leg.source, output = jsOut,
+          defines = isonimDefines & leg.defines, paths = isonimPaths,
+          hintsOff = true, warningsOff = true,
+          actionId = "isonim." & tag & "_build." & leg.name,
+          after = @[tailwindStylesEdge],
+          extraInputs = @["src", "isonim.nimble", "build/tailwind-styles.json"])
+        testBuildActions.add(compile)
+        builtJs.add((leg.output, compile))
+        let run =
+          if leg.pyRunner:
+            sh.shell(command = "python3 " & jsTestRunner & " " & jsOut,
+              cacheable = false, actionId = "isonim." & tag & "." & leg.name,
+              after = @[compile], extraInputs = @[jsOut, jsTestRunner])
+          elif leg.run:
+            node(args = @[jsOut], actionId = "isonim." & tag & "." & leg.name,
+              after = @[compile], extraInputs = @[jsOut])
+          else:
+            compile
+        testExecuteActions.add(run)
+        recipeLegActions[slot].add run
+      of jlPython:
+        let run = pythonUnittest.run(source = leg.source,
+          actionId = "isonim." & tag & "." & leg.name,
+          extraInputs = @[leg.source])
+        testExecuteActions.add(run)
+        recipeLegActions[slot].add run
+      of jlShell:
+        # After the build directly above (the recipe line that produced what
+        # this one runs) and every build whose output the line names.
+        var deps: seq[BuildActionDef] = @[]
+        var inputs: seq[string] = @[]
+        if i > 0 and justTestLegs[i - 1].recipe == leg.recipe and
+            justTestLegs[i - 1].kind == jlNimJs and
+            not justTestLegs[i - 1].run and not justTestLegs[i - 1].pyRunner:
+          deps.add builtJs[^1].edge
+          inputs.add builtJs[^1].output
+        var named: seq[string] = @[]
+        for w in leg.line.splitWhitespace:
+          named.add w.strip(chars = {'"', '\'', '(', ')'})
+        for (output, edge) in builtJs:
+          if output in named and output notin inputs:
+            deps.add edge
+            inputs.add output
+        var sources: seq[string] = @[]
+        for w in named:
+          if w.endsWith(".nim") and w notin sources: sources.add w
+        for (source, edge) in shellBySource:
+          if source in sources: deps.add edge
+        let run = sh.shell(command = leg.line, cacheable = false,
+          actionId = "isonim." & tag & "." & leg.name,
+          after = deps, extraInputs = inputs)
+        for source in sources:
+          var replaced = false
+          for entry in shellBySource.mitems:
+            if entry.source == source:
+              entry.edge = run
+              replaced = true
+          if not replaced: shellBySource.add (source, run)
+        testExecuteActions.add(run)
+        recipeLegActions[slot].add run
+    discard collect("test-c", recipeLegActions[0])
+    discard collect("test-js", recipeLegActions[1])
     discard collect("test", testExecuteActions)
     discard collect("full-workspace", fullWorkspaceActions)
     # --- What a bare ``repro build`` builds --------------------------------

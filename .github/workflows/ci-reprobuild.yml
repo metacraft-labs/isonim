@@ -130,24 +130,18 @@ jobs:
         run: dev-exec just check-siblings
 
       - name: repro build
-        # Builds the conventional `build` collection declared in
-        # `repro.nim`. Verifies the primary shipping artefact (the
-        # recorder binary or extension) materialises through the
-        # reprobuild engine identically to `just build`.
+        # Builds everything in `repro.nim` except the `test` collection's
+        # runs: the test binaries and JS bundles, the editor bundles and the
+        # tool binaries the tests spawn. `just build` is this same command.
         run: dev-exec repro build
 
       - name: repro test
-        # Materialises the `test` collection.
+        # Runs the `test` collection: every leg of the Justfile's `test-c`
+        # and `test-js` (repro.nim reads both recipes) plus the editor,
+        # design-review and browser suites. `just test` is this same command,
+        # so there is no separate `just build` / `just test` step: it would
+        # repeat this work.
         run: dev-exec repro test
-
-      - name: just build (cross-check)
-        # Re-runs the legacy `just build` path inside the same env so
-        # we catch silent divergences between `repro build` outputs
-        # and what the dev shell + Justfile produce today.
-        run: dev-exec just build
-
-      - name: just test (cross-check)
-        run: dev-exec just test
 
       # Diagnostics on failure. Three things below are load-bearing:
       #

@@ -47,9 +47,12 @@ or duplicate sibling code.
 Use `repro exec --` for all of these:
 
 ```sh
-just test              # native + JS framework tests
-just test-c            # native framework tests
-just test-js           # JS framework tests
+just build             # repro build: every graph output except the test runs
+just test              # repro test: every test-c and test-js leg, plus the
+                       #   editor, design-review and browser suites
+just test-c            # native framework tests, run directly (no repro)
+just test-js           # JS framework tests, run directly (no repro)
+just test-runquota-bridge # the {{rq}} RunQuota bridge of the direct recipes
 just test-dsl          # DSL and SSR DSL tests
 just test-tailwind-loader # C/JS/NimScript map checks; POSIX adds permissions/links
 just test-tailwind-loader-nix # explicit pinned Nix sandbox packaging gate
@@ -66,6 +69,17 @@ just core-gate-bench   # both; run with test-c and test-js when the core changes
 just check-design-notes # core doc comments complete, nim doc clean (+ self-test)
 just bench-ab <rev-a> <rev-b> # browser suite (js-framework-benchmark), A/B interleaved
 ```
+
+`just build` and `just test` run the Reprobuild graph (`repro.nim`), which
+takes a RunQuota lease for each action. `repro.nim` reads the `test-c` and
+`test-js` recipes and makes an edge of each of their lines, so a suite added
+to either recipe runs under `just test` too, and a line it cannot model stops
+the graph's evaluation with that line. Every other recipe that runs `nim`,
+`node`, `npm`, `npx`, `yarn` or `nix build` itself puts `{{rq}}`
+(`runquota.just`) in front of it, so it takes a lease from the host's budget
+where RunQuota is installed and runs unchanged where it is not; `RQ=` turns
+the bridge off for one run. Keep the prefix on any heavy command you add:
+`just test-runquota-bridge` fails when a bridged recipe loses it.
 
 `just bench-ab` (Linux; the dev shell provides `chromium`) builds the
 benchmark app at both revisions in throwaway worktrees, then runs the

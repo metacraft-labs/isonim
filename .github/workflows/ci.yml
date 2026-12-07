@@ -65,6 +65,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # `just test` is `repro test`, which the `CI (reprobuild)` workflow runs; it
+  # covers every leg of `test-c` and `test-js` (repro.nim reads both recipes).
+  # This job runs the two recipes directly in the dev shell through `just
+  # test-c` / `just test-js`, without `repro`, because the `CI (reprobuild)`
+  # lane does not pass yet: without this job no CI lane would run the suites.
+  # It is removed as a duplicate of that lane's `repro test` step once the
+  # lane passes. Each heavy command takes a RunQuota lease through the
+  # recipes' `{{rq}}` prefix where the runner has RunQuota.
   test:
     name: Test (${{ join(matrix.runner, '-') }})
     strategy:
