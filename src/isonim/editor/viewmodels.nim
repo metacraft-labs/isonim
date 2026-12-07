@@ -16531,10 +16531,98 @@ func renderVectorObject(obj: VectorObject): string =
     "<path id=\"" & obj.id.escapeSvg & "\" d=\"" & obj.pathDataForObject.escapeSvg &
       "\"" & commonPaint & dash & transform & blend & " />"
 
-func renderVectorDefs(doc: VectorDocument): string =
+func vectorElementStart(svg, name: string; start: int): int =
+  ## Where the next ``<name`` element tag begins at or after ``start``
+  ## (``<defs`` but not ``<defsx``), or -1.
+  var cursor = start
+  while true:
+    let at = svg.find("<" & name, cursor)
+    if at < 0:
+      return -1
+    let after = at + name.len + 1
+    if after >= svg.len or svg[after] in {' ', '\t', '\n', '\r', '>', '/'}:
+      return at
+    cursor = after
+
+func vectorElementEnd(svg, name: string; start: int): int =
+  ## The index of the ``>`` that ends the ``<name`` element whose tag begins
+  ## at ``start``: the end of its own tag when it closes itself, otherwise
+  ## of its matching ``</name>``, counting nested ``<name`` elements. -1
+  ## when the element is not closed.
+  let openEnd = svg.find(">", start)
+  if openEnd < 0:
+    return -1
+  if svg[openEnd - 1] == '/':
+    return openEnd
+  var depth = 1
+  var cursor = openEnd + 1
+  while true:
+    let close = svg.find("</" & name, cursor)
+    if close < 0:
+      return -1
+    let nested = svg.vectorElementStart(name, cursor)
+    if nested >= 0 and nested < close:
+      let nestedEnd = svg.find(">", nested)
+      if nestedEnd < 0:
+        return -1
+      if svg[nestedEnd - 1] != '/':
+        inc depth
+      cursor = nestedEnd + 1
+    else:
+      let closeEnd = svg.find(">", close)
+      if closeEnd < 0:
+        return -1
+      dec depth
+      if depth == 0:
+        return closeEnd
+      cursor = closeEnd + 1
+
+func vectorDefinitionSpans(svg: string): seq[tuple[start, stop: int]] =
+  ## The outermost ``<defs>`` and ``<symbol>`` elements of ``svg``, in
+  ## order. Their contents are definitions -- gradients, symbols and shapes
+  ## drawn only where something refers to them -- not shapes of the symbol
+  ## itself (SVG 2 "Structural elements":
+  ## https://www.w3.org/TR/SVG2/struct.html#Head). An element that is not
+  ## closed ends the list: what follows it is read as shapes, as before.
+  var cursor = 0
+  while cursor < svg.len:
+    var start = -1
+    var name = ""
+    for candidate in ["defs", "symbol"]:
+      let at = svg.vectorElementStart(candidate, cursor)
+      if at >= 0 and (start < 0 or at < start):
+        start = at
+        name = candidate
+    if start < 0:
+      break
+    let stop = svg.vectorElementEnd(name, start)
+    if stop < 0:
+      break
+    result.add (start: start, stop: stop)
+    cursor = stop + 1
+
+func vectorDefinitions(svg: string; written: seq[string] = @[]): string =
+  ## The definitions ``svg`` holds, verbatim and in order, except a
+  ## ``<symbol>`` whose (escaped) id is in ``written``: the export writes
+  ## that symbol from the document's own list, so keeping the copy the
+  ## previous export left in the content would give its id twice, one more
+  ## time with every edit, and would keep the old copy beside a changed one.
+  for span in svg.vectorDefinitionSpans:
+    let element = svg[span.start .. span.stop]
+    if written.len > 0 and element.startsWith("<symbol"):
+      let openEnd = element.find(">")
+      if openEnd >= 0 and element[0 .. openEnd].vectorAttr("id") in written:
+        continue
+    result.add element
+
+func renderVectorDefs(doc: VectorDocument; carried = ""): string =
+  ## The gradients the objects paint with that ``carried`` (the definitions
+  ## kept from the symbol's content) does not define already.
   var defs = ""
   for obj in doc.objects:
-    if obj.gradient.len > 0 and defs.find("id=\"" & obj.gradient.escapeSvg & "\"") < 0:
+    let idAttr = "id=\"" & obj.gradient.escapeSvg & "\""
+    if obj.gradient.len > 0 and defs.find(idAttr) < 0 and
+        carried.find(idAttr) < 0:
       defs.add "<linearGradient id=\"" & obj.gradient.escapeSvg &
         "\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"100%\">" &
         "<stop offset=\"0%\" stop-color=\"#60A5FA\" />" &
@@ -16545,14 +16633,31 @@ func renderVectorDefs(doc: VectorDocument): string =
   "<defs>" & defs & "</defs>"
 
 func exportVectorDocumentSvg*(doc: VectorDocument): string =
+  ## The document as one SVG: what a structured operation writes as the
+  ## symbol's content (editor spec "Symbols"). ``symbols[0]`` is the
+  ## document's own symbol, whose content the objects were loaded from
+  ## (``importVectorDocumentSvg``, ``vectorDocumentFromSymbol``). Its shapes
+  ## are the objects, so only its definitions are written, before the
+  ## objects; embedding the whole content beside them would give every
+  ## shape twice when the export is loaded again, and nest the previous
+  ## content one level deeper with each further edit. Any further symbol is
+  ## embedded whole, as a definition.
   var body = ""
   if doc.a11y.title.len > 0:
     body.add "<title>" & doc.a11y.title.escapeSvg & "</title>"
   if doc.a11y.desc.len > 0:
     body.add "<desc>" & doc.a11y.desc.escapeSvg & "</desc>"
-  body.add doc.renderVectorDefs
-  for symbol in doc.symbols:
-    if symbol.svgContent.len > 0:
+  var further: seq[string] = @[]
+  for i, symbol in doc.symbols:
+    if i > 0 and symbol.svgContent.len > 0:
+      further.add symbol.id.escapeSvg
+  let carried =
+    if doc.symbols.len > 0: doc.symbols[0].svgContent.vectorDefinitions(further)
+    else: ""
+  body.add carried
+  body.add doc.renderVectorDefs(carried)
+  for i, symbol in doc.symbols:
+    if i > 0 and symbol.svgContent.len > 0:
       body.add "<symbol id=\"" & symbol.id.escapeSvg & "\">" &
         symbol.svgContent & "</symbol>"
   for layer in doc.layers:
@@ -16651,6 +16756,10 @@ func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument
       doc.viewBox = importedViewBox
     doc.width = openTag.vectorFloatAttr("width", doc.width)
     doc.height = openTag.vectorFloatAttr("height", doc.height)
+  # Shapes inside <defs> or <symbol> are definitions, not objects (editor
+  # spec "Symbols"): reading them as objects would draw them, and the
+  # export, which keeps the definitions, would then hold them twice.
+  let definitions = sourceSvg.vectorDefinitionSpans
   var index = 0
   for tagName in ["rect", "circle", "ellipse", "line", "path"]:
     var cursor = 0
@@ -16661,6 +16770,9 @@ func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument
       let stop = sourceSvg.find(">", start)
       if stop < 0:
         break
+      if definitions.anyIt(start > it.start and start < it.stop):
+        cursor = stop + 1
+        continue
       inc index
       let tag = sourceSvg[start .. stop]
       let obj = importedObjectFromTag(tag, index, doc.source, doc.a11y)
@@ -16754,9 +16866,21 @@ func diagnoseUnsupportedVectorSvgFeatures*(svg: string;
       schemaKey: schemaKey)
 
 func sourceSvgForDiagnostics(doc: VectorDocument): string =
+  ## The content of ``doc``'s symbol: what its file holds while ``doc`` is
+  ## the symbol's document. Every commit sets it to what it writes, so it
+  ## is the content the document was loaded from or the last edit wrote.
   if doc.symbols.len > 0 and doc.symbols[0].svgContent.len > 0:
     return doc.symbols[0].svgContent
-  doc.exportVectorDocumentSvg
+  doc.exportVectorDocumentSvg.optimizeVectorSvg
+
+func withVectorSymbolContent(doc: VectorDocument;
+    content: string): VectorDocument =
+  ## ``doc`` with ``content`` as its own symbol's content.
+  result = doc
+  if result.symbols.len == 0:
+    result.symbols.add VectorSymbolDefinition(id: result.id,
+      name: result.name, source: result.source, a11y: result.a11y)
+  result.symbols[0].svgContent = content
 
 func diagnoseUnsupportedVectorPathEditing*(doc: VectorDocument): seq[VectorDiagnostic] =
   for obj in doc.objects:
@@ -16821,7 +16945,15 @@ proc followVectorSymbolDocument(editor: EditorVM; doc: VectorDocument) =
   discard editor.recordVectorSymbolContent(doc)
 
 proc commitVectorDocument(editor: EditorVM; operation: VectorOperationKind;
-    beforeDoc, afterDoc: VectorDocument): VectorOperationResult =
+    beforeDoc, edited: VectorDocument): VectorOperationResult =
+  ## Commit a structured operation, which left ``beforeDoc``'s objects as
+  ## ``edited`` holds them. The symbol's file is written with the edited
+  ## document rendered (editor spec "Symbols"), and that text becomes the
+  ## content of the committed document's symbol, so the symbol list records
+  ## it (``recordVectorSymbolContent``), a symbol opened again is loaded
+  ## from it, and the next operation expects it in the file. The text
+  ## replaced is the content the file held: the one the document was
+  ## loaded from or the previous edit wrote, which an undo writes back.
   if not editor.workspacePermissions.val.writeSource:
     result = vectorReadOnlyRefusal(operation)
     result.document = beforeDoc
@@ -16835,16 +16967,17 @@ proc commitVectorDocument(editor: EditorVM; operation: VectorOperationKind;
     editor.vectorEditor.diagnostics.val = result.diagnostics
     return
   let unsupportedSource =
-    beforeDoc.sourceSvgForDiagnostics & "\n" & afterDoc.sourceSvgForDiagnostics
+    beforeDoc.sourceSvgForDiagnostics & "\n" & edited.sourceSvgForDiagnostics
   let unsupported = unsupportedSource.diagnoseUnsupportedVectorSvgFeatures(
-    afterDoc.source.schemaKey)
+    edited.source.schemaKey)
   if unsupported.len > 0:
     editor.vectorEditor.diagnostics.val = unsupported
     return VectorOperationResult(ok: false, operation: operation,
       document: beforeDoc, diagnostics: unsupported)
 
-  let beforeSvg = beforeDoc.exportVectorDocumentSvg.optimizeVectorSvg
-  let afterSvg = afterDoc.exportVectorDocumentSvg.optimizeVectorSvg
+  let beforeSvg = beforeDoc.sourceSvgForDiagnostics
+  let afterSvg = edited.exportVectorDocumentSvg.optimizeVectorSvg
+  let afterDoc = edited.withVectorSymbolContent(afterSvg)
   var plan = afterDoc.vectorSourcePlan(beforeSvg, afterSvg)
   editor.inspector.stampHistoryEntry(plan)
   editor.vectorEditor.document.val = afterDoc
@@ -16901,12 +17034,11 @@ proc commitVectorSourceSnapshot*(editor: EditorVM; operation: VectorOperationKin
     return VectorOperationResult(ok: false, operation: operation,
       document: beforeDoc, diagnostics: unsupported)
 
-  let beforeSvg = beforeDoc.exportVectorDocumentSvg.optimizeVectorSvg
-  var afterDoc = beforeDoc
-  if afterDoc.symbols.len == 0:
-    afterDoc.symbols.add VectorSymbolDefinition(id: afterDoc.id,
-      name: afterDoc.name, source: afterDoc.source, a11y: afterDoc.a11y)
-  afterDoc.symbols[0].svgContent = normalized
+  # The text replaced is the content the symbol's file holds, as for a
+  # structured operation (`commitVectorDocument`): an undo writes it back,
+  # and the symbol list records the same content for the undone document.
+  let beforeSvg = beforeDoc.sourceSvgForDiagnostics
+  let afterDoc = beforeDoc.withVectorSymbolContent(normalized)
   let expected = if requireExpectedOldValue: beforeSvg else: ""
   var plan = afterDoc.vectorSourcePlan(beforeSvg, normalized, expected)
   editor.inspector.stampHistoryEntry(plan)

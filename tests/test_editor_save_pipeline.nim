@@ -164,9 +164,11 @@ proc newEditor(project: MemoryProject): EditorVM =
     initialStory = some(badgeStory)))
 
 proc openVector(vm: EditorVM; project: MemoryProject) =
+  ## Open the symbol with its file holding what the symbol list holds: the
+  ## content the symbol was loaded from (editor spec "Symbols"). An edit
+  ## expects that content in the file, and the writer refuses otherwise.
   check vm.selectVectorSymbol(0)
-  project.files[SymbolFile] =
-    vm.vectorEditor.document.val.exportVectorDocumentSvg.optimizeVectorSvg
+  project.files[SymbolFile] = vm.vectorEditor.symbols.val[0].svgContent
 
 proc save(vm: EditorVM) =
   ## What the browser layer's debounce does when it fires: `eckSave`.
@@ -472,11 +474,23 @@ suite "A write keeps component, foundation and vector history":
       vm.save()
       let edited = project.files[SymbolFile]
       check edited.contains("#22C55E")
+      # The file holds the edited symbol alone, as it is listed: loading it
+      # again gives its one shape once, with the edit (editor spec
+      # "Symbols"), not the shape beside a copy of the content it replaced.
+      check edited == vm.vectorEditor.symbols.val[0].svgContent
+      check not edited.contains("<symbol")
+      check edited.count("<rect") == 1
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        edited)
+      check reloaded.objects.len == 1
+      check reloaded.objects[0].fill == "#22C55E"
       check vm.vectorEditor.undoStack.val.len == 1
       check not vm.vectorEditor.isDirty.val
       check vm.runEditorCommand(eckUndo).status == ecsSucceeded
       vm.save()
       check project.files[SymbolFile] == original
+      check original == SafeSvg
+      check vm.vectorEditor.symbols.val[0].svgContent == original
       check not vm.vectorEditor.document.val.exportVectorDocumentSvg.contains(
         "#22C55E")
       check vm.runEditorCommand(eckRedo).status == ecsSucceeded
@@ -2586,11 +2600,16 @@ suite "A native-inspector composition refuses at the act what it cannot write":
       let vm = nativeEditor(project)
       check vm.selectVectorSymbol(0)
       let before = vm.vectorEditor.document.val.exportVectorDocumentSvg
+      # The export holds the objects, not the symbol's content, so the
+      # content is compared too: a refused edit changes neither.
+      let content = vm.vectorEditor.document.val.symbols[0].svgContent
       let edited = vm.setVectorObjectProperty(VectorPropertyEditRequest(
         objectId: "box", kind: vpkFill, value: "#22C55E"))
       check not edited.ok
       check edited.diagnostics[0].message == reason
       check vm.vectorEditor.document.val.exportVectorDocumentSvg == before
+      check vm.vectorEditor.document.val.symbols[0].svgContent == content
+      check vm.vectorEditor.symbols.val[0].svgContent == content
       check vm.vectorEditor.undoStack.val.len == 0
       vm.nothingStaged()
       dispose()
@@ -2602,11 +2621,16 @@ suite "A native-inspector composition refuses at the act what it cannot write":
       let vm = nativeEditor(MemoryProject())
       check vm.selectVectorSymbol(0)
       let before = vm.vectorEditor.document.val.exportVectorDocumentSvg
+      # The export holds the objects, not the symbol's content, so the
+      # content is compared too: a refused edit changes neither.
+      let content = vm.vectorEditor.document.val.symbols[0].svgContent
       let edited = vm.commitBrowserVectorSvg(
         "<svg viewBox=\"0 0 24 24\"><path d=\"M1 1h22v22H1z\" /></svg>")
       check not edited.ok
       check edited.diagnostics.len > 0 and edited.diagnostics[0].message == reason
       check vm.vectorEditor.document.val.exportVectorDocumentSvg == before
+      check vm.vectorEditor.document.val.symbols[0].svgContent == content
+      check vm.vectorEditor.symbols.val[0].svgContent == content
       vm.nothingStaged()
       dispose()
 

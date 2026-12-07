@@ -3020,8 +3020,9 @@ suite "Editor ViewModels (M27 workspace file writes)":
           writeSource: true),
         editAdapter = adapterFor(root, schema, recorder = recorder)))
       check vm.selectVectorSymbol(0)
-      atomicWrite(svgFile,
-        vm.vectorEditor.document.val.exportVectorDocumentSvg.optimizeVectorSvg)
+      # The symbol's file holds the content the symbol was loaded from,
+      # which an edit expects to find there (editor spec "Symbols").
+      atomicWrite(svgFile, vm.vectorEditor.symbols.val[0].svgContent)
       check vm.selectVectorObjects(@["path-1"])
       let duplicated = vm.duplicateVectorSelection()
       check duplicated.ok
@@ -3065,8 +3066,9 @@ suite "Editor ViewModels (M27 workspace file writes)":
         editAdapter = adapterFor(root, schema, recorder = recorder)))
 
       check vm.selectVectorSymbol(0)
-      atomicWrite(svgFile,
-        vm.vectorEditor.document.val.exportVectorDocumentSvg.optimizeVectorSvg)
+      # The symbol's file holds the content the symbol was loaded from,
+      # which an edit expects to find there (editor spec "Symbols").
+      atomicWrite(svgFile, vm.vectorEditor.symbols.val[0].svgContent)
       check vm.vectorEditor.document.val.viewBox == "0 0 64 64"
       check vm.vectorEditor.document.val.objects.len == 1
       check vm.vectorEditor.document.val.objects[0].id == "badge-bg"
@@ -3390,6 +3392,189 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check doc().symbols[0].svgContent.contains("alpha-1")
       dispose()
 
+  test "vector_editor_structured_operations_write_content_that_loads_back":
+    # Editor spec "Symbols": an edit made through the vector editor's
+    # operations writes the symbol's content as the edit leaves the symbol
+    # -- its definitions and its objects, nothing else of the content it
+    # replaces -- and loading that content gives the same objects again,
+    # one for each shape. "Opening the vector editor": a symbol opened
+    # again after another one is loaded as its file holds it. So the listed
+    # content, the document's content and the written file agree after each
+    # operation, a reopened symbol shows the operation, and repeated
+    # operations neither duplicate the objects nor nest the old content.
+    createRoot proc(dispose: proc()) =
+      let root = tempWorkspaceDir("vector-structured-content")
+      defer: removeDir(root)
+
+      let alphaFile = root / "alpha.svg"
+      let betaFile = root / "beta.svg"
+      let alpha0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"box\" x=\"4\" y=\"4\" width=\"12\" height=\"12\" fill=\"#111827\" /></svg>"
+      let beta0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path id=\"beta-0\" d=\"M2 2h20v20H2z\" /></svg>"
+      atomicWrite(alphaFile, alpha0)
+      atomicWrite(betaFile, beta0)
+      let recorder = WorkspaceEditRecorder()
+      let schema = @[
+        WorkspaceEditableSchemaEntry(key: "symbols.alpha.svg",
+          kind: wskSvgSymbol, file: alphaFile, path: "symbols.alpha.svg",
+          story: writeStory, property: "svgContent"),
+        WorkspaceEditableSchemaEntry(key: "symbols.beta.svg",
+          kind: wskSvgSymbol, file: betaFile, path: "symbols.beta.svg",
+          story: writeStory, property: "svgContent")
+      ]
+      # The fixture's writer replaces the plan's expected old value in the
+      # file and refuses when the file does not hold it, so every write
+      # below also shows that an operation expects the content the file
+      # holds -- the symbol's listed content -- and not a rendering of it.
+      let adapter = adapterFor(root, schema, recorder = recorder)
+      let group = "Vector Symbols"
+      let alphaStory = StoryRef(group: group, name: "Alpha",
+        kind: skVectorSymbol, index: 0)
+      let betaStory = StoryRef(group: group, name: "Beta",
+        kind: skVectorSymbol, index: 1)
+      let vm = createEditorVM(newEditorWorkspace(
+        title = "Vector structured content workspace",
+        storyGroups = @[StoryGroup(name: group, kind: skVectorSymbol,
+          items: @[
+            StoryItem(name: "Alpha", kind: skVectorSymbol, group: group),
+            StoryItem(name: "Beta", kind: skVectorSymbol, group: group)])],
+        vectorSymbols = @[
+          VectorSymbol(name: "Alpha", category: "Icons", svgContent: alpha0,
+            width: 32, height: 32),
+          VectorSymbol(name: "Beta", category: "Icons", svgContent: beta0,
+            width: 24, height: 24)
+        ],
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = adapter,
+        initialVectorSymbol = some(0)))
+      let doc = proc(): VectorDocument = vm.vectorEditor.document.val
+      let listed = proc(i: int): string = vm.vectorEditor.symbols.val[i].svgContent
+      let save = proc() =
+        let saved = vm.applyWorkspaceFileEdits()
+        check saved.ok
+        check vm.inspector.pendingSourceEdits.val.len == 0
+
+      check vm.openVectorEditor(alphaStory)
+      let edited = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkFill, value: "#22C55E"))
+      check edited.ok
+      # The content written is the one listed and the document's own, and
+      # it is the edited symbol alone: no copy of the content it replaced.
+      check edited.sourceEdit.oldValue == alpha0
+      check edited.sourceEdit.expectedOldValue == alpha0
+      check edited.sourceEdit.newValue == listed(0)
+      check doc().symbols[0].svgContent == listed(0)
+      check listed(0).contains("#22C55E")
+      check not listed(0).contains("#111827")
+      check not listed(0).contains("<symbol")
+      check listed(0).count("<rect") == 1
+      check vm.vectorSymbolContentIsDocument(0)
+      save()
+      check readFile(alphaFile) == listed(0)
+
+      # Beta opened, then Alpha again: Alpha is loaded with the edit, one
+      # object for its one shape.
+      check vm.openVectorEditor(betaStory)
+      check doc().source.symbolKey == "Beta"
+      check vm.openVectorEditor(alphaStory)
+      check doc().source.symbolKey == "Alpha"
+      check doc().objects.len == 1
+      check doc().objects[0].id == "box"
+      check doc().objects[0].kind == vskRect
+      check doc().objects[0].fill == "#22C55E"
+      check doc().objects[0].x == 4
+      check doc().objects[0].width == 12
+
+      # Further operations replace the content rather than adding to it.
+      check vm.selectVectorObjects(@["box"])
+      check vm.nudgeVectorSelection(2, 0).ok
+      check vm.selectVectorObjects(@["box"])
+      check vm.duplicateVectorSelection().ok
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#1D4ED8")).ok
+      check not listed(0).contains("<symbol")
+      check listed(0).count("<rect") == 2
+      check listed(0).count("<svg") == 1
+      check doc().symbols[0].svgContent == listed(0)
+      save()
+      check readFile(alphaFile) == listed(0)
+      check vm.openVectorEditor(betaStory)
+      check vm.openVectorEditor(alphaStory)
+      check doc().objects.len == 2
+      check doc().objects.mapIt(it.id) == @["box", "box-copy"]
+      check doc().objects[0].x == 6
+      check doc().objects[0].stroke == "#1D4ED8"
+      check doc().objects[1].fill == "#22C55E"
+
+      # The content loads back as the same document: importing it and
+      # writing it again changes nothing.
+      let symbol = vm.vectorEditor.symbols.val[0]
+      let reloaded = importVectorDocumentSvg(symbol, listed(0))
+      check reloaded.objects.len == doc().objects.len
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == listed(0)
+      check importVectorDocumentSvg(symbol,
+        reloaded.exportVectorDocumentSvg).objects.len == 2
+
+      # Undoing every operation writes back the content each replaced,
+      # ending with the file as it was.
+      while vm.vectorEditor.undoStack.val.len > 0:
+        check vm.undoVectorEdit()
+        check doc().symbols[0].svgContent == listed(0)
+      check listed(0) == alpha0
+      save()
+      check readFile(alphaFile) == alpha0
+      dispose()
+
+  test "vector_editor_structured_operations_keep_the_definitions_of_the_content":
+    # Editor spec "Symbols": shapes inside <defs> or <symbol> are
+    # definitions, not objects, and an operation keeps the definitions the
+    # content held (a gradient an object paints with, a symbol it could
+    # use), once each, and no copy of the symbol's own content.
+    createRoot proc(dispose: proc()) =
+      let painted = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><defs><linearGradient id=\"paint\"><stop offset=\"0%\" stop-color=\"#60A5FA\" /></linearGradient><path id=\"template\" d=\"M0 0h4v4H0z\" /></defs><symbol id=\"inner\"><rect id=\"inner-rect\" x=\"0\" y=\"0\" width=\"2\" height=\"2\" /></symbol><rect id=\"box\" x=\"4\" y=\"4\" width=\"12\" height=\"12\" fill=\"url(#paint)\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Painted", category: "Icons", svgContent: painted,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      check vm.vectorEditor.document.val.objects.mapIt(it.id) == @["box"]
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#1D4ED8")).ok
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkOpacity, value: "0.5")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient id=\"paint\"") == 1
+      check content.count("<path id=\"template\"") == 1
+      check content.count("<symbol id=\"inner\"") == 1
+      check content.count("<symbol") == 1
+      check content.contains("fill=\"url(#paint)\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.objects.mapIt(it.id) == @["box"]
+      check reloaded.objects[0].stroke == "#1D4ED8"
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+
+      # A further symbol of the document is written from the document's
+      # list, once, however many operations follow: the copy the previous
+      # operation wrote into the content is not kept beside it.
+      var withFurther = vm.vectorEditor.document.val
+      withFurther.symbols.add VectorSymbolDefinition(id: "further",
+        name: "Further",
+        svgContent: "<circle id=\"further-dot\" cx=\"1\" cy=\"1\" r=\"1\" />")
+      vm.vectorEditor.document.val = withFurther
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#111827")).ok
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#22C55E")).ok
+      let further = vm.vectorEditor.document.val.symbols[0].svgContent
+      check further.count("<symbol id=\"further\"") == 1
+      check further.count("id=\"further-dot\"") == 1
+      check further.count("<symbol id=\"inner\"") == 1
+      check further.count("<linearGradient id=\"paint\"") == 1
+      dispose()
+
   test "vector_editor_unbacked_freeform_path_editing_is_diagnosed":
     createRoot proc(dispose: proc()) =
       let vm = createEditorVM()
@@ -3675,8 +3860,9 @@ suite "Editor ViewModels (M27 workspace file writes)":
         editAdapter = adapterFor(root, schema, recorder = recorder)))
 
       check vm.selectVectorSymbol(0)
-      atomicWrite(svgFile,
-        vm.vectorEditor.document.val.exportVectorDocumentSvg.optimizeVectorSvg)
+      # The symbol's file holds the content the symbol was loaded from,
+      # which an edit expects to find there (editor spec "Symbols").
+      atomicWrite(svgFile, vm.vectorEditor.symbols.val[0].svgContent)
       check not vm.vectorEditor.diagnostics.val.anyIt(
         it.kind == vdkUnsupportedOperation)
       let edited = vm.setVectorObjectProperty(VectorPropertyEditRequest(
