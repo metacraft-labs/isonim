@@ -7049,8 +7049,8 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
     r.setStyle(projectFrame, "min-height", "320px")
     r.setStyle(projectFrame, "overflow", "hidden")
 
-  # Undo and redo change what the file should say; this is what makes the
-  # preview follow.
+  # Undo and redo change what the file should say, and Revert and Discard
+  # withdraw what was not written; this is what makes the preview follow.
   #
   # The ViewModels cannot touch a DOM, so `undoCssPropertyEdit` publishes a
   # request and this applies it -- through `applyPreviewStyle`, the same path a
@@ -7070,19 +7070,28 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
       lastHoldRelease = release
       {.emit: "window.dispatchEvent(new CustomEvent('isonim-preview-release-held'));".}
     var lastPreviewRequest = 0
+    # One value of a request, then the shorthand sides the restored rule
+    # decides, as its source renders them (`PreviewValueRequest.followers`).
+    # Whether the preview shows all of it.
+    let showPreviewValue = proc(value: PreviewValueRequest): bool =
+      result = applyPreviewStyle(value.elementId, value.domPath,
+                        value.property, value.value, value.sourceScope,
+                        value.condition, value.rule)
+      for (side, sideValue) in value.followers:
+        if not applyPreviewStyle(value.elementId, value.domPath, side,
+            sideValue, value.sourceScope, value.condition, value.rule):
+          result = false
     createRenderEffect proc() =
       let request = vm.inspector.previewValueRequest.val
       if request.generation == 0 or request.generation == lastPreviewRequest:
         return
       lastPreviewRequest = request.generation
-      var shown = applyPreviewStyle(request.elementId, request.domPath,
-                        request.property, request.value, request.sourceScope,
-                        request.condition, request.rule)
-      # The shorthand sides the restored rule decides, as its source renders
-      # them (`PreviewValueRequest.followers`).
-      for (side, sideValue) in request.followers:
-        if not applyPreviewStyle(request.elementId, request.domPath, side,
-            sideValue, request.sourceScope, request.condition, request.rule):
+      var shown = showPreviewValue(request)
+      # The further values of one Revert or Discard, in order
+      # (`PreviewValueRequest.andThen`), each applied whatever the one before
+      # it answered.
+      for value in request.andThen:
+        if not showPreviewValue(value):
           shown = false
       # The write that follows must not reload the preview out from under it,
       # for the same reason a commit's must not -- unless the preview could

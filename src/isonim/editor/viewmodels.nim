@@ -134,6 +134,17 @@ type
     rule*: string
       ## The rule the project's writer writes, when the editor knows it
       ## (`CSSPropertyEditTransaction.previewRule`); "" otherwise.
+    andThen*: seq[PreviewValueRequest]
+      ## More values to show, in order, after this one and its followers, as
+      ## part of the same request. Revert and Discard withdraw every edit
+      ## that is not written at once, and the preview shows the value each
+      ## one leaves, as undoing them one by one would
+      ## (`InspectorVM.discardCssPropertyEdits`). One request rather than one
+      ## per edit: the preview view decides once, for all of them, whether
+      ## the preview has to be reloaded (`EditorVM.notePreviewValueApplied`),
+      ## and several writes of this signal inside one `batch` would reach the
+      ## view as the last of them only. The `generation` and `andThen` of
+      ## these values are not read. Empty for every other request.
 
   BoxCanvasDraft* = object
     ## A drag of a canvas margin or padding handle that has not been released
@@ -606,7 +617,8 @@ type
       ## cleared only by that write: it forces the write's reload, which is
       ## what shows such an edit. (An undo or redo that leaves nothing to
       ## write reloads the preview at once instead, and clears it:
-      ## `notePreviewValueApplied`.) A separate flag rather than
+      ## `notePreviewValueApplied`; Revert and Discard, which leave nothing to
+      ## write, clear it too.) A separate flag rather than
       ## `previewShowsPendingEdits` going false, because the next commit the
       ## preview does show must not take the reload back -- a padding edit the
       ## preview could not show and a margin edit it could, written together,
@@ -747,6 +759,16 @@ type
       ## drives `selectBackend` on the streaming-preview VM and mirrors
       ## `availableBackends` into the disabled state.
     hasSelection*: Memo[bool]
+
+func `==`*(a, b: PreviewValueRequest): bool =
+  ## Field by field, `andThen` included. Spelled out because the type holds
+  ## values of its own type, for which the generic object comparison the
+  ## request's signal uses cannot be instantiated.
+  a.generation == b.generation and a.elementId == b.elementId and
+    a.domPath == b.domPath and a.property == b.property and
+    a.value == b.value and a.sourceScope == b.sourceScope and
+    a.followers == b.followers and a.condition == b.condition and
+    a.rule == b.rule and a.andThen == b.andThen
 
 func hash*(key: PropertyBindingKey): Hash =
   ## Phase E.1: enables ``Table[PropertyBindingKey, VariableBinding]``.
@@ -4722,6 +4744,10 @@ proc runEditorCommand*(editor: EditorVM;
     # The other three histories follow the same rule for the same reason:
     # they survive writes now, so "revert to the first entry" would throw
     # away values that are already on disk. See `splitUnsavedHistory`.
+    #
+    # The inspector's half also asks the preview to show what the file holds
+    # again, as undoing each withdrawn edit would: its edits are the ones the
+    # preview shows before they are written.
     editor.inspector.discardCssPropertyEdits()
     let foundationSplit = splitUnsavedHistory(editor.foundations.undoStack.val,
       editor.foundations.redoStack.val)
@@ -4790,6 +4816,13 @@ proc runEditorCommand*(editor: EditorVM;
     editor.workspaceEditGeneratedArtifacts.val = @[]
     editor.workspaceEditRequiredTestCommands.val = @[]
     editor.workspaceEditReviewDiagnostics.val = @[]
+    # Nothing is pending now, so neither flag has a write to describe
+    # (`notePreviewValueApplied` clears them as well, once the preview view
+    # has applied the inspector's request). Left set, the next write that
+    # sets neither -- a foundation token edit's -- took its value to be on
+    # screen already and skipped the reload that shows it.
+    editor.previewShowsPendingEdits.val = false
+    editor.previewMissesPendingEdits.val = false
   of eckSave:
     if editor.sourceBindingMetadataDirty != nil and editor.sourceBindingMetadataDirty.val:
       editor.sourceBindingMetadataSave(proc(ok: bool; diagnostic: string) =
@@ -6933,22 +6966,44 @@ proc journalSupersededBelow(inspector: InspectorVM;
         return (true, stack[i])
       return
 
+func previewValueFor(element: ElementRef; property, value: string;
+                     sourceScope = sskLocalInstance; condition = "";
+                     followers: seq[(string, string)] = @[];
+                     rule = ""): PreviewValueRequest =
+  ## The value `requestPreviewValue` asks the preview to show, without a
+  ## `generation`; one with no `property` when the element names no id the
+  ## preview can find it by.
+  let elementId =
+    if element.id.len > 0: element.id
+    elif element.sourceKey.len > 0: element.sourceKey
+    else: element.schemaKey
+  if elementId.len == 0 or property.len == 0: return
+  PreviewValueRequest(elementId: elementId, domPath: element.domPath,
+    property: property, value: value, sourceScope: sourceScope,
+    followers: followers, condition: condition, rule: rule)
+
+proc requestPreviewValues(inspector: InspectorVM;
+                          values: seq[PreviewValueRequest]) =
+  ## Ask the preview view to show each of `values`, in order, as one request
+  ## (`PreviewValueRequest.andThen`). A value with no `property` is left
+  ## out, and with none left nothing is asked.
+  var request = PreviewValueRequest()
+  for value in values:
+    if value.property.len == 0: continue
+    if request.property.len == 0: request = value
+    else: request.andThen.add value
+  if request.property.len == 0: return
+  request.generation = inspector.previewValueRequest.val.generation + 1
+  inspector.previewValueRequest.val = request
+
 proc requestPreviewValue(inspector: InspectorVM; element: ElementRef;
                          property, value: string;
                          sourceScope = sskLocalInstance; condition = "";
                          followers: seq[(string, string)] = @[];
                          rule = "") =
   ## Ask the preview view to show `value`. See `PreviewValueRequest`.
-  let elementId =
-    if element.id.len > 0: element.id
-    elif element.sourceKey.len > 0: element.sourceKey
-    else: element.schemaKey
-  if elementId.len == 0 or property.len == 0: return
-  inspector.previewValueRequest.val = PreviewValueRequest(
-    generation: inspector.previewValueRequest.val.generation + 1,
-    elementId: elementId, domPath: element.domPath,
-    property: property, value: value, sourceScope: sourceScope,
-    followers: followers, condition: condition, rule: rule)
+  inspector.requestPreviewValues(@[previewValueFor(element, property, value,
+    sourceScope, condition, followers, rule)])
 
 proc refuseHistoryStep(inspector: InspectorVM; step: InspectorHistoryStep) =
   inspector.editDiagnostics.val = @[PropertyEditDiagnostic(
@@ -7158,17 +7213,68 @@ proc discardCssPropertyEdits*(inspector: InspectorVM) =
   ## The saved entries stay in the history, because they are still things the
   ## user did and still things Ctrl+Z should walk back through. What is
   ## discarded stops being redoable, which is what discarding it means.
+  ##
+  ## An undo that was staged but not written is discarded too. The file
+  ## still holds the edit it undid, so that edit is put back -- on the undo
+  ## stack and in the model -- the way `splitUnsavedHistory` puts back the
+  ## other histories' edits. Without it the model kept the undone value while
+  ## the file kept the edit, and the edit could no longer be redone.
+  ##
+  ## And the preview is made to show what the file holds. Each withdrawn edit
+  ## was shown there when it was made, and the preview keeps that value for a
+  ## frame rebuilt later (`property_commit.applyPreviewStyle`); nothing else
+  ## takes it back, so the preview kept showing the edit and a rebuilt frame
+  ## (View, then Edit) showed it again. So the preview is asked, in one
+  ## request (`PreviewValueRequest.andThen`), to show the value each
+  ## withdrawn edit leaves, the latest edit's first, as undoing them one by
+  ## one would, and then each edit put back, as redoing it would. Showing a
+  ## value replaces the one the preview keeps, so a rebuilt frame shows the
+  ## file too. A value the preview cannot show that way -- an inline text
+  ## edit's text -- is shown by reloading the preview from the file
+  ## (`EditorVM.notePreviewValueApplied`).
   let stack = inspector.undoStack.val
   var firstUnsaved = -1
   for idx, txn in stack:
     if not txn.saved:
       firstUnsaved = idx
       break
+  var kept = stack
+  var changed = false
+  var shown: seq[PreviewValueRequest] = @[]
   if firstUnsaved >= 0:
+    for i in countdown(stack.high, firstUnsaved):
+      let txn = stack[i]
+      shown.add previewValueFor(txn.beforeElement, txn.sourceEdit.property,
+        txn.sourceEdit.oldValue, txn.sourceEdit.sourceScope,
+        txn.sourceEdit.breakpointCondition, txn.sideFollowersBefore,
+        txn.previewRule)
     inspector.selectedElement.val = stack[firstUnsaved].beforeElement
-    inspector.undoStack.val = stack[0 ..< firstUnsaved]
+    kept = stack[0 ..< firstUnsaved]
+    changed = true
+  # The undos never written, most recently undone first: undo walks back from
+  # the latest edit, so that is the earliest of them, and putting them back
+  # in this order redoes them in the order they were made.
+  let redo = inspector.redoStack.val
+  var r = redo.high
+  while r >= 0 and redo[r].historyEntryOnDisk:
+    var txn = redo[r]
+    # Its write is on disk: a later Revert keeps it.
+    txn.saved = true
+    shown.add previewValueFor(txn.afterElement, txn.sourceEdit.property,
+      txn.sourceEdit.newValue, txn.sourceEdit.sourceScope,
+      txn.sourceEdit.breakpointCondition, txn.sideFollowersAfter,
+      txn.previewRule)
+    inspector.selectedElement.val = txn.afterElement
+    kept.add txn
+    changed = true
+    dec r
+  if changed:
+    inspector.undoStack.val = kept
   inspector.clearSourceEditJournal()
   inspector.redoStack.val = @[]
+  # Last, with nothing left pending, so the preview view's answer finds no
+  # write to come (`EditorVM.notePreviewValueApplied`).
+  inspector.requestPreviewValues(shown)
 
 proc markCssPropertyEditsSaved*(inspector: InspectorVM) =
   ## The journal is what is UNSAVED, so a successful save empties it.
@@ -13443,10 +13549,10 @@ proc noteCommitForAutoSave*(editor: EditorVM) =
 
 proc notePreviewValueApplied*(editor: EditorVM; shown: bool) =
   ## The preview view has applied `InspectorVM.previewValueRequest` -- the
-  ## value an undo or a redo restores -- and ``shown`` says whether the
-  ## preview shows it now (`property_commit.applyPreviewStyle`). Records that
-  ## for the write the command staged, and schedules the write, as a commit
-  ## does.
+  ## value an undo or a redo restores, or the values Revert and Discard
+  ## leave -- and ``shown`` says whether the preview shows all of it now
+  ## (`property_commit.applyPreviewStyle`). Records that for the write the
+  ## command staged, and schedules the write, as a commit does.
   ##
   ## A value the preview could not show is shown by that write's reload
   ## (`previewMissesPendingEdits`), which rebuilds the preview from the
@@ -13459,10 +13565,17 @@ proc notePreviewValueApplied*(editor: EditorVM; shown: bool) =
   ## while the file never changed. So the preview is reloaded now, as that
   ## write would have reloaded it; a project that only stages edits has its
   ## held values released instead, as its write would (`previewHoldRelease`).
-  if shown: editor.previewShowsPendingEdits.val = true
-  else: editor.previewMissesPendingEdits.val = true
+  ##
+  ## With nothing left to write, neither `previewShowsPendingEdits` nor
+  ## `previewMissesPendingEdits` has a write to describe, and both are
+  ## cleared, whether the value was shown or not. Left set by a value that
+  ## was shown, the first told the next write that sets neither -- a
+  ## foundation token edit's -- that the preview already showed its value,
+  ## and that write skipped the reload that shows it.
   editor.noteCommitForAutoSave()
-  if shown or editor.inspector.pendingSourceEdits.val.len > 0:
+  if editor.inspector.pendingSourceEdits.val.len > 0:
+    if shown: editor.previewShowsPendingEdits.val = true
+    else: editor.previewMissesPendingEdits.val = true
     return
   # Nothing is pending, so the file holds every edit committed so far, and
   # the reloaded preview shows it. The values the preview keeps for a rebuilt
@@ -13470,6 +13583,8 @@ proc notePreviewValueApplied*(editor: EditorVM; shown: bool) =
   # not a write's (`reloadPreviewAfterCaptureFault`): they agree with the file.
   editor.previewShowsPendingEdits.val = false
   editor.previewMissesPendingEdits.val = false
+  if shown:
+    return
   let adapter = editor.workspaceEditAdapter
   if not adapter.isNil and adapter.stagingOnly:
     editor.previewHoldRelease.val = editor.previewHoldRelease.val + 1
