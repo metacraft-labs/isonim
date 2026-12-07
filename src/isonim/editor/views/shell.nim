@@ -67,7 +67,10 @@ const
   textPrimary* = "var(--isonim-text-primary, #1D1C1A)"
   textSecondary* = "var(--isonim-text-secondary, #4A4742)"
   textMuted* = "var(--isonim-text-muted, #6B675F)"
-  sidebarCaptionFont = "10px"   ## section headers, quicknav captions
+  sidebarCaptionFont = "10px"   ## section headers, small captions
+  quickNavCaptionFont = "9px"   ## quick-nav names: the five full names
+                                ## only fit the 260 px default sidebar
+                                ## at 9 px (10 px overlaps)
   sidebarBodyFont    = "12px"   ## every row, and the search inputs
   sidebarIconFont    = "12px"   ## every glyph that is not text
   textDim = "var(--isonim-text-dim, #8D887E)"
@@ -135,12 +138,13 @@ func inspectorSectionFromAttr*(slug: string): InspectorSection =
 const sidebarSections = [
   ssUserJourneys, ssPages, ssComponents, ssFoundations, ssGuidelines]
 
-# M-EVP-9: canonical quick-nav category order. One icon per StoryKind
+# M-EVP-9: quick-nav category order. One icon per StoryKind
 # *category type* (skPattern is folded into the Components section, so
-# it doesn't get its own icon). Five icons total, matching the five
-# top-level sidebar sections.
+# it doesn't get its own icon). Five icons total, in the SAME order as
+# the five sidebar sections below them (``sidebarSections``), so the
+# strip reads as an index of the list it jumps into.
 const quickNavCategories: array[5, StoryKind] = [
-  skFoundation, skComponent, skPage, skFlow, skGuideline]
+  skFlow, skPage, skComponent, skFoundation, skGuideline]
 
 func quickNavLabel(kind: StoryKind): string =
   case kind
@@ -152,20 +156,16 @@ func quickNavLabel(kind: StoryKind): string =
   of skGuideline: "Guidelines"
   of skVectorSymbol: "Foundations" # M-EVP-8: vector symbols fold into Foundations.
 
-func quickNavShortLabel(kind: StoryKind): string =
-  ## M-EVP-14 Wave B: tight caption shown directly under each quick-nav
-  ## glyph. The 260 px sidebar splits five icons across ~216 px usable
-  ## width, so the visible caption needs to fit ~40 px per cell without
-  ## ellipsis. The full label survives in the HTML `title` tooltip and
-  ## the `aria-label` for accessibility.
+func quickNavCaption(kind: StoryKind): string =
+  ## The visible name under each quick-nav glyph: the section's full
+  ## name, never an abbreviation ("Found" / "Comps" read as words of
+  ## their own). The only two-word name breaks onto two lines so all
+  ## five fit side by side in the 260 px default sidebar; the caption
+  ## renders with ``white-space: pre`` so the break is kept. Below that
+  ## width a name ellipsises and the ``title`` tooltip carries it whole.
   case kind
-  of skFoundation: "Found"
-  of skComponent: "Comps"
-  of skPattern: "Comps"
-  of skPage: "Pages"
-  of skFlow: "Flows"
-  of skGuideline: "Guide"
-  of skVectorSymbol: "Found"
+  of skFlow: "User\nJourneys"
+  else: quickNavLabel(kind)
 
 func quickNavIcon(kind: StoryKind): string =
   case kind
@@ -580,15 +580,16 @@ proc bindQuickNavIcon[R, E](r: R; node: E; vm: EditorVM; kind: StoryKind) =
       if active and hasStories: accentActiveBg
       elif hasStories: "transparent"
       else: "transparent")
-    r.setStyle(node, "border",
-      if active and hasStories: "2px solid " & accent
-      else: "2px solid transparent")
+    # The 2 px accent ring is an inset shadow, not a border: a border
+    # (transparent when inactive) took 4 px from every cell, room the
+    # full-name captions need.
     # M-EVP-12 fix-cycle 2: redundant 4 px accent dot below the icon,
-    # rendered as an inset bottom shadow so it tracks the icon's
-    # border-radius without extra DOM. ``inset 0 -8px 0 -4px <accent>``
-    # paints a 4 px horizontal band 4 px below the visual baseline.
+    # rendered as a second shadow so it tracks the icon's border-radius
+    # without extra DOM; ``0 6px 0 -4px <accent>`` paints a 4 px band
+    # below the cell.
     r.setStyle(node, "box-shadow",
-      if active and hasStories: "0 6px 0 -4px " & accent
+      if active and hasStories:
+        "inset 0 0 0 2px " & accent & ", 0 6px 0 -4px " & accent
       else: "none")
     r.setStyle(node, "cursor",
       if hasStories: "pointer" else: "default")
@@ -2232,7 +2233,7 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
         tdiv(`data-sidebar-quicknav` = "true",
               display = "flex", flex_direction = "row",
               align_items = "stretch", justify_content = "space-around",
-              gap = "4px", padding = "6px 6px",
+              gap = "2px", padding = "4px",
               border_radius = "6px",
               background_color = bgBase,
               border = "1px solid " & borderFaint):
@@ -2240,7 +2241,7 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
             var iconNode: E
             let cKind = k
             let cLabel = quickNavLabel(k)
-            let cShort = quickNavShortLabel(k)
+            let cCaption = quickNavCaption(k)
             let cIcon = quickNavIcon(k)
             let cSectionId = quickNavSectionId(k)
             let onPick = quickNavHandler(vm, cKind)
@@ -2249,9 +2250,8 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
             # screenshot reviewers can't see. Add a tiny visible caption
             # under each glyph so the meaning of the diamond / square /
             # triangle / circle is unambiguous from a still capture.
-            # `quickNavShortLabel` keeps each caption inside the ~40 px
-            # cell budget; the full label still surfaces via `title` +
-            # `aria-label` for hover and screen-reader use.
+            # Captions are the full section names (`quickNavCaption`);
+            # each cell sizes to its name so the long ones get the room.
             tdiv(ref = iconNode,
                   `data-category-kind` = $cKind,
                   `data-quicknav-icon` = cSectionId,
@@ -2260,21 +2260,23 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
                   onclick = onPick,
                   onkeydown = onPick,
                   display = "flex", flex_direction = "column",
-                  align_items = "center", justify_content = "center",
-                  flex = "1", min_width = "0",
-                  padding = "4px 2px",
+                  # Top-aligned: the two-line "User Journeys" must not
+                  # push its glyph out of line with the other four.
+                  align_items = "center", justify_content = "flex-start",
+                  flex = "1 1 auto", min_width = "0",
+                  padding = "4px 0",
                   border_radius = "5px",
                   color = textMuted,
                   transition = "background-color 0.12s, color 0.12s"):
               span(font_size = sidebarIconFont, line_height = "1"):
                 text cIcon
-              span(font_size = sidebarCaptionFont, line_height = "1.1",
-                    margin_top = "3px",
-                    white_space = "nowrap", overflow = "hidden",
+              span(font_size = quickNavCaptionFont, line_height = "1.2",
+                    margin_top = "3px", text_align = "center",
+                    white_space = "pre", overflow = "hidden",
                     text_overflow = "ellipsis",
                     max_width = "100%",
                     `data-quicknav-caption` = "true"):
-                text cShort
+                text cCaption
             block:
               # Keep the native HTML `title` tooltip too — useful in
               # interactive sessions and for any future narrower variant
