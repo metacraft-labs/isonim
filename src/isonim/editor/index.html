@@ -417,8 +417,12 @@
         if (globalThis.__isonimTooltips) return;
         globalThis.__isonimTooltips = true;
         var DELAY = 200, GAP = 8, EDGE = 8, CUT_DEPTH = 3;
-        // Areas that draw their own hovers: the terminal.
-        var OWN_TOOLTIPS = '.xterm';
+        // Areas that draw their own hovers: the terminal, and embedded
+        // documents. The pointer on a frame is in the frame's own document,
+        // which shows its own tooltips; the frame's `title` names it for
+        // assistive technology and is not a tooltip, so it stays on the
+        // frame and nothing is shown for it.
+        var OWN_TOOLTIPS = '.xterm, iframe, frame, embed, object';
         var box = null, current = null, timer = 0, quiet = null;
 
         function words(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
