@@ -11,9 +11,23 @@
  * (shell.nim polls at 300ms/700ms). Fonts and two normal frames settle before
  * admission; no revision polling, mutation retry or expected-revision rebasing.
  * Stored-operation diagnostics are read-only and never resolve pending work.
- * The toolbar negative control disables only its CSS size-container to expose
- * the retained original full strip at narrow width; it proves the bounds guard
- * rejects the original clipped controls, then restores the production container.
+ * The production toolbar fits its row at 1440 (bounds guard: every control
+ * wholly inside the bar and under its own centre). At 1024 its column is too
+ * narrow for the row, which then scrolls (reachability guard: the bar scrolls
+ * under the user's control, each control scrolled into view and each one
+ * focused is wholly inside the bar and under its own centre, and a shadow marks
+ * each side with controls out of view). The guard sets focus directly, as Tab
+ * does to its target, rather than pressing Tab: these controls act on any
+ * keydown, so a Tab press would also activate the control it leaves. Every
+ * control also meets WCAG 2.2 target size (24 px, or its spacing exception).
+ * In the scrolled row, a mouse press and a touch tap (Chromium's touch input
+ * on a touch-enabled page) on a control the edge cuts or its shadow covers
+ * complete on that control without moving the row; focusing the shadowed
+ * control from script scrolls it clear, so the unmoved row is the press guard.
+ * The toolbar negative controls clip the narrow row instead of scrolling it,
+ * which the reachability guard rejects, and disable only the CSS
+ * size-container at 1440 to expose the retained original full strip, which
+ * the bounds guard rejects; both then restore production and pass again.
  * Geometry checks wait for font layout and two browser animation frames because
  * the real chat view follows output in requestAnimationFrame. This observes its
  * scheduled scroll; it does not scroll, focus, modify DOM or relax visible bounds.
@@ -541,6 +555,90 @@ try{
   async function settleToolbar() {
     await toolbarPage.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
   }
+  // Reachability of every toolbar control (buttons and role=button) where the
+  // row may scroll. A control is reachable when the pointer can scroll it into
+  // view (the bar scrolls under the user's control, or the control is already
+  // in view) and it then lies wholly inside the bar and is the element under
+  // its own centre; with `keyboard`, also when it is in the Tab sequence and
+  // focusing it, from either end of the row, leaves it wholly inside the bar
+  // and under its centre. The edge shadows are read at both ends of the row.
+  // The bar's and its ancestors' scroll offsets are restored afterwards.
+  async function toolbarReach(keyboard) {
+    return toolbarPage.evaluate(async keyboard=>{
+      const frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const bar=document.querySelector('[data-preview-chrome-bar]');
+      const scrollers=[];for(let node=bar;node;node=node.parentElement) scrollers.push([node,node.scrollLeft,node.scrollTop]);
+      const shadow=side=>Number(getComputedStyle(bar,side).opacity);
+      const scrollable=['auto','scroll'].includes(getComputedStyle(bar).overflowX);
+      const overflows=bar.scrollWidth>bar.clientWidth+0.5;
+      bar.scrollLeft=0;await frames();
+      const atStart={before:shadow('::before'),after:shadow('::after')};
+      bar.scrollLeft=bar.scrollWidth;await frames();
+      const atEnd={before:shadow('::before'),after:shadow('::after')};
+      const place=el=>{const b=bar.getBoundingClientRect(),r=el.getBoundingClientRect();
+        return {inside:r.width>0&&r.height>0&&r.left>=b.left-0.5&&r.right<=b.right+0.5&&r.top>=b.top-0.5&&r.bottom<=b.bottom+0.5,
+          hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};};
+      const controls=Array.from(bar.querySelectorAll('button,[role="button"]'))
+        .filter(el=>el.getClientRects().length&&!el.closest('[role="dialog"],[role="listbox"]'));
+      const rows=[];
+      for(const el of controls) {
+        const row={label:el.getAttribute('aria-label')||el.title||el.textContent.trim()};
+        bar.scrollLeft=0;await frames();
+        row.rest=place(el);
+        el.scrollIntoView({block:'nearest',inline:'nearest'});await frames();
+        row.pointer=place(el);
+        if(keyboard) {
+          row.tabbable=el.tabIndex>=0&&!el.disabled;
+          for(const [name,start] of [['fromStart',0],['fromEnd',bar.scrollWidth]]) {
+            bar.scrollLeft=start;await frames();
+            el.focus();await frames();
+            row[name]={focused:document.activeElement===el,...place(el)};
+            el.blur();
+          }
+        }
+        row.reachable=(scrollable||row.rest.inside)&&row.pointer.inside&&row.pointer.hit&&
+          (!keyboard||row.tabbable&&[row.fromStart,row.fromEnd].every(at=>at.focused&&at.inside&&at.hit));
+        rows.push(row);
+      }
+      for(const [node,left,top] of scrollers){node.scrollLeft=left;node.scrollTop=top;}
+      await frames();
+      return {scrollable,overflows,atStart,atEnd,rows,unreachable:rows.filter(row=>!row.reachable).map(row=>row.label)};
+    },keyboard);
+  }
+  function assertReachable(reach,where) {
+    assert(reach.scrollable,`${where}: the toolbar does not scroll ${JSON.stringify(reach)}`);
+    assert.deepEqual(reach.unreachable,[],`${where}: ${JSON.stringify(reach.rows.filter(row=>!row.reachable))}`);
+    // Where controls are out of view, a shadow marks that edge, and only that one.
+    if(reach.overflows) assert(reach.atStart.before<0.05&&reach.atStart.after>0.95&&reach.atEnd.before>0.95&&reach.atEnd.after<0.05,
+      `${where}: edge shadows ${JSON.stringify({atStart:reach.atStart,atEnd:reach.atEnd})}`);
+  }
+  // WCAG 2.2 SC 2.5.8 Target Size (Minimum),
+  // https://www.w3.org/TR/WCAG22/#target-size-minimum: a control under 24 px
+  // either way passes only through the spacing exception, its 24 px circle
+  // centred on its box crossing no other control's box and no other undersized
+  // control's circle. Circles that only touch pass, as in the criterion's
+  // Understanding document (20 px targets 4 px apart).
+  async function targetSizeViolations() {
+    return toolbarPage.evaluate(()=>{
+      const bar=document.querySelector('[data-preview-chrome-bar]');
+      const rows=Array.from(bar.querySelectorAll('button,[role="button"]'))
+        .filter(el=>el.getClientRects().length&&!el.closest('[role="dialog"],[role="listbox"]'))
+        .map(el=>{const b=el.getBoundingClientRect();return {label:el.getAttribute('aria-label')||el.title||el.textContent.trim(),b,
+          x:b.left+b.width/2,y:b.top+b.height/2,under:b.width<23.99||b.height<23.99};});
+      const toBox=(x,y,b)=>Math.hypot(Math.max(b.left-x,0,x-b.right),Math.max(b.top-y,0,y-b.bottom));
+      const violations=[];
+      for(const u of rows.filter(row=>row.under)) for(const t of rows) {
+        if(t===u) continue;
+        if(toBox(u.x,u.y,t.b)<11.99) violations.push(`${u.label} circle crosses ${t.label}`);
+        else if(t.under&&Math.hypot(u.x-t.x,u.y-t.y)<23.99) violations.push(`${u.label} and ${t.label} circles`);
+      }
+      return violations;
+    });
+  }
+  async function edgeShadows() {
+    return toolbarPage.evaluate(()=>{const bar=document.querySelector('[data-preview-chrome-bar]');
+      return {before:Number(getComputedStyle(bar,'::before').opacity),after:Number(getComputedStyle(bar,'::after').opacity)};});
+  }
   const bar=toolbarPage.locator('[data-preview-chrome-bar]');
   const overflow=bar.locator('[data-preview-viewport-overflow]');
   const pinned=bar.locator('[data-preview-viewport-strip-host]');
@@ -550,8 +648,19 @@ try{
     assert.equal(await pinned.isVisible(),!compact);
     const geometry=await toolbarGeometry();
     assert.equal(geometry.height,44);
-    assert(geometry.scrollWidth<=geometry.width,JSON.stringify(geometry));
-    assert(geometry.controls.every(row=>row.inside&&row.hit),JSON.stringify(geometry));
+    assert.deepEqual(await targetSizeViolations(),[],`${width}: a toolbar control is under the WCAG 2.2 target size`);
+    let reach=null;
+    if(compact) {
+      // The 524 px column cannot hold the row: it scrolls, and every control
+      // stays reachable by pointer and keyboard.
+      reach=await toolbarReach(true);
+      assertReachable(reach,`toolbar at ${width}`);
+    } else {
+      assert(geometry.scrollWidth<=geometry.width,JSON.stringify(geometry));
+      assert(geometry.controls.every(row=>row.inside&&row.hit),JSON.stringify(geometry));
+      // A row that fits shows no edge shadow.
+      assert.deepEqual(await edgeShadows(),{before:0,after:0});
+    }
     // Full set still exists; compacting does not remove backend/Mode choices.
     assert.deepEqual(await bar.locator('[data-toolbar-cluster="backend"] [data-choice-group-label]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('data-choice-group-label'))),['Web','TUI','GPUI','Freya','Cocoa','Android','iOS']);
     assert.deepEqual(await bar.locator('[data-toolbar-cluster="mode"] [data-choice-group-label]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('data-choice-group-label'))),['Spec','View','Comment','Edit']);
@@ -584,9 +693,13 @@ try{
     for(const slug of slugs) {
       await bar.locator(`[data-preview-viewport-dropdown-option="${slug}"]`).click();
       assert.equal(JSON.parse(await toolbarPage.evaluate(()=>window.__chatTest.controlState())).viewport,slug);
-      const selectedGeometry=await toolbarGeometry();
-      assert(selectedGeometry.controls.every(row=>row.inside&&row.hit),JSON.stringify({slug,selectedGeometry}));
-      assert(selectedGeometry.scrollWidth<=selectedGeometry.width,JSON.stringify({slug,selectedGeometry}));
+      if(compact) {
+        assertReachable(await toolbarReach(false),`toolbar at ${width} with ${slug}`);
+      } else {
+        const selectedGeometry=await toolbarGeometry();
+        assert(selectedGeometry.controls.every(row=>row.inside&&row.hit),JSON.stringify({slug,selectedGeometry}));
+        assert(selectedGeometry.scrollWidth<=selectedGeometry.width,JSON.stringify({slug,selectedGeometry}));
+      }
       await overflow.click();
     }
     await toolbarPage.keyboard.press('Escape');
@@ -603,22 +716,80 @@ try{
     await modes.getByRole('button',{name:'Switch to view mode',exact:true}).click();
     assert.equal(JSON.parse(await toolbarPage.evaluate(()=>window.__chatTest.controlState())).mode,'emView');
     await settleToolbar();
-    writeFileSync(path.join(artifacts,`preview-toolbar-${width}.json`),JSON.stringify({geometry,slugs,firstSlug},null,2));
+    writeFileSync(path.join(artifacts,`preview-toolbar-${width}.json`),JSON.stringify({geometry,reach,slugs,firstSlug},null,2));
     await toolbarPage.screenshot({path:path.join(artifacts,`preview-toolbar-${width}.png`)});
     record(`production toolbar visible viewport choices, keyboard and mode behavior at ${width}`);
   }
-  // Original full controls are retained in production. Removing the container
-  // query at the real narrow column reproduces clipping, without a fake widget.
+  // The loop ends at the narrow column, where the row scrolls. Clipping the row
+  // instead (overflow: clip, a row that cannot scroll) leaves controls out of
+  // view with no way to reach them, and the reachability guard reports them;
+  // with the production row restored, every control is reachable again.
+  const productionOverflow=await bar.evaluate(el=>{const kept=[el.style.overflowX,el.style.overflowY];el.style.overflow='clip';return kept;});await settleToolbar();
+  const clippedReach=await toolbarReach(true);
+  assert(!clippedReach.scrollable&&clippedReach.unreachable.length>0,JSON.stringify(clippedReach));
+  await bar.evaluate((el,[x,y])=>{el.style.overflowX=x;el.style.overflowY=y;},productionOverflow);await settleToolbar();
+  const restoredReach=await toolbarReach(true);
+  assertReachable(restoredReach,'restored narrow toolbar');
+  // Pointer presses do not move the scrolled row. A mouse press or a touch tap
+  // on Settings, while the edge cuts it and while it is wholly in view under
+  // the edge shadow, opens Settings with the row where it was (a touch tap
+  // focuses its control only after its pointerup). Focusing Settings from
+  // script in the second position scrolls the row, so the unmoved row is the
+  // press guard's doing.
+  const touchContext=await browser.newContext({viewport:{width:1024,height:768},hasTouch:true});
+  const touchPage=await touchContext.newPage();
+  await touchPage.goto(origin);await touchPage.waitForFunction(()=>window.__chatTest);
+  await touchPage.evaluate(()=>window.__chatTest.width(240));
+  const settleTouch=()=>touchPage.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
+  await settleTouch();
+  const touchSettings=touchPage.locator('[data-preview-chrome-bar] [data-editor-settings-button]');
+  const touchRowScroll=()=>touchPage.evaluate(()=>document.querySelector('[data-preview-chrome-bar]').scrollLeft);
+  // Scrolls the row so that Settings' right edge lies `beyond` px past the
+  // bar's right edge (negative: inside it), and returns a point 4 px into it.
+  async function placeSettings(beyond) {
+    const at=await touchPage.evaluate(beyond=>{
+      const bar=document.querySelector('[data-preview-chrome-bar]');
+      const el=bar.querySelector('[data-editor-settings-button]');
+      if(document.activeElement&&document.activeElement.blur) document.activeElement.blur();
+      bar.scrollLeft=0;
+      const b=bar.getBoundingClientRect(),r=el.getBoundingClientRect();
+      bar.scrollLeft=r.right-b.left-beyond-bar.clientWidth;
+      const s=el.getBoundingClientRect();
+      return {x:s.left+4,y:(s.top+s.bottom)/2,scrollLeft:bar.scrollLeft,beyond:s.right-(b.left+bar.clientWidth)};
+    },beyond);
+    assert(Math.abs(at.beyond-beyond)<0.6,`Settings could not be placed ${beyond}px past the edge ${JSON.stringify(at)}`);
+    await settleTouch();
+    return at;
+  }
+  for(const beyond of [8,-4]) for(const how of ['mouse','touch']) {
+    const at=await placeSettings(beyond);
+    if(how==='mouse') await touchPage.mouse.click(at.x,at.y); else await touchPage.touchscreen.tap(at.x,at.y);
+    await touchPage.waitForFunction(()=>document.querySelector('[data-preview-chrome-bar] [data-editor-settings-button]').getAttribute('aria-expanded')==='true',null,{timeout:5000})
+      .catch(()=>{});
+    const pressed={how,beyond,expanded:await touchSettings.getAttribute('aria-expanded'),scrollLeft:await touchRowScroll(),before:at.scrollLeft};
+    assert(pressed.expanded==='true'&&pressed.scrollLeft===pressed.before,`a pointer press on Settings ${JSON.stringify(pressed)}`);
+    await touchPage.keyboard.press('Escape');await settleTouch();
+    assert.equal(await touchSettings.getAttribute('aria-expanded'),'false');
+  }
+  const shadowed=await placeSettings(-4);
+  await touchSettings.evaluate(el=>el.focus());await settleTouch();
+  assert(await touchRowScroll()>shadowed.scrollLeft,'script focus left Settings under the edge shadow');
+  await touchContext.close();
+  record('pointer presses on cut and shadowed toolbar controls complete without moving the row');
+  // Original full controls are retained in production. At the wide layout,
+  // where the compacted row fits, removing the container query reproduces
+  // clipping without a fake widget, and the bounds guard rejects it.
+  await toolbarPage.setViewportSize({width:1440,height:900});await toolbarPage.evaluate(()=>window.__chatTest.width(420));await settleToolbar();
   await toolbarPage.locator('[data-preview-center-column]').evaluate(el=>el.style.containerType='normal');await settleToolbar();
   const oldGeometry=await toolbarGeometry();
   assert(oldGeometry.controls.some(row=>!row.inside),JSON.stringify(oldGeometry));
   assert(oldGeometry.scrollWidth>oldGeometry.width);
   await toolbarPage.locator('[data-preview-center-column]').evaluate(el=>el.style.removeProperty('container-type'));await settleToolbar();
   const restoredGeometry=await toolbarGeometry();
+  assert(restoredGeometry.scrollWidth<=restoredGeometry.width,JSON.stringify(restoredGeometry));
   assert(restoredGeometry.controls.every(row=>row.inside&&row.hit),JSON.stringify(restoredGeometry));
-  writeFileSync(path.join(artifacts,'preview-toolbar-negative.json'),JSON.stringify({oldGeometry,restoredGeometry},null,2));
+  writeFileSync(path.join(artifacts,'preview-toolbar-negative.json'),JSON.stringify({clippedReach,restoredReach,oldGeometry,restoredGeometry},null,2));
   // Resize reversibility: the original wide strip and popup-only menu return.
-  await toolbarPage.setViewportSize({width:1440,height:900});await toolbarPage.evaluate(()=>window.__chatTest.width(420));await settleToolbar();
   assert(await pinned.isVisible());await overflow.click();
   assert.equal(await bar.locator('[data-preview-viewport-dropdown-option="desktop"]').isVisible(),false);
   await toolbarPage.close();record('toolbar clipping negative control and resize restoration');

@@ -32,11 +32,173 @@ var
   applyingRoute = false
   lastSyncedRoute = ""
 
+const chromeCompactionSteps = """
+    @container preview-chrome (max-width: ${tight}px) {
+      ${bar} { gap: 3px !important; --preview-chrome-gap: 3px; padding-left: 4px !important; padding-right: 4px !important; }
+      ${bar} [data-preview-toolbar-spacer] { min-width: 0 !important; }
+      ${bar} [data-choice-group-has-icon="true"] {
+        min-width: 22px !important; width: 22px !important;
+        box-sizing: border-box; padding: 2px !important;
+      }
+      ${bar} [data-preview-viewport-strip-host] [data-choice-group-pill] {
+        min-width: 0 !important; padding: 2px 5px !important;
+      }
+      ${bar} [data-preview-zoom-cluster] { gap: 3px !important; }
+      ${bar} [data-preview-zoom-trough] { gap: 2px !important; padding: 1px 2px !important; }
+      ${bar} [data-preview-zoom-trough] button { padding: 2px 4px !important; min-width: 20px !important; }
+      /* More specific than the button rule above, so the readout keeps its
+         36 px and the row does not change width with the percentage. */
+      ${bar} [data-preview-zoom-trough] [data-preview-zoom-level] { min-width: 36px !important; padding: 2px 4px !important; }
+      ${bar} [data-preview-publish-button="true"] { padding: 0 7px !important; gap: 4px !important; }
+    }
+    @container preview-chrome (max-width: ${tighter}px) {
+      ${bar} { gap: 2px !important; --preview-chrome-gap: 2px; padding-left: 2px !important; padding-right: 2px !important; }
+      ${bar} > [role="button"],
+      ${bar} [data-editor-settings-button="true"],
+      ${bar} [data-chrome-history-trough] > [role="button"] {
+        width: 22px !important; min-width: 22px !important;
+      }
+      ${bar} [data-chrome-history-trough] { padding: 1px !important; }
+      ${bar} [data-toolbar-cluster="viewport"] { gap: 2px !important; }
+      ${bar} [data-preview-viewport-strip-host] [data-choice-group] { gap: 1px !important; }
+      ${bar} [data-preview-viewport-strip-host] [data-choice-group-pill] { padding: 2px 4px !important; }
+      /* The overflow chevron keeps its 24 px: next to the 22 px Full screen
+         button, a narrower one would bring their centres within 24 px. */
+      ${bar} [data-preview-viewport-overflow] { padding: 2px 4px !important; }
+      ${bar} [data-preview-zoom-cluster] { gap: 2px !important; }
+      ${bar} [data-preview-zoom-trough] { padding: 1px !important; }
+      ${bar} [data-preview-zoom-trough] button { padding: 2px 3px !important; }
+      ${bar} [data-preview-publish-label] { display: none !important; }
+      ${bar} [data-preview-publish-button="true"] { width: 22px !important; padding: 0 !important; gap: 0 !important; }
+    }
+    @container preview-chrome (max-width: ${compact}px) {
+      ${bar} [data-preview-viewport-strip-host] { display: none !important; }
+      ${bar} [data-preview-viewport-current] { display: inline !important; }
+      ${bar} [data-preview-viewport-overflow] { gap: 4px; }
+      ${bar} [data-preview-viewport-pinned-option="true"] { display: flex !important; }
+    }
+"""
+
+func chromeCompaction(bar: string; tight, tighter, compact: int): string =
+  ## The chrome row's compaction steps for the row that ``bar`` selects, each
+  ## applied while the centre column is that many px wide or narrower:
+  ##
+  ## * ``tight``: spacing and icon chips compress (22 px chips, 3 px gaps,
+  ##   narrower zoom troughs).
+  ## * ``tighter``: they compress further; the sidebar toggles, Full screen,
+  ##   Settings and the history pill take the chips' 22 px, and the Publish
+  ##   button folds to its status dot (its name stays in its ``aria-label``
+  ##   and ``title``).
+  ## * ``compact``: the viewport strip becomes its compact selector, whose
+  ##   dropdown lists every size.
+  ##
+  ## No step takes a control below the 24 px target of WCAG 2.2 success
+  ## criterion 2.5.8, https://www.w3.org/TR/WCAG22/#target-size-minimum. A
+  ## control narrower or shorter than 24 px meets it through the criterion's
+  ## spacing exception: its centre stays at least 24 px from the centre of
+  ## any other such control and 12 px from any other control's box (the
+  ## 22 px chips 2 px apart, for one). Below the width the row needs at the
+  ## compact step it scrolls (``chromeOverflowCss``).
+  ##
+  ## Each threshold has to be at least the width the row needs at the step
+  ## before it, or the row overflows (and scrolls) between the two.
+  chromeCompactionSteps % ["bar", bar, "tight", $tight,
+    "tighter", $tighter, "compact", $compact]
+
+const chromeCompactionCss =
+  # The thresholds follow the widths the row needs at each step, measured in
+  # Chromium with the editor's fonts; a row with more controls needs its own
+  # thresholds, or it overflows between them.
+  #
+  # Every view's row: the backend, history, viewport and mode clusters, the
+  # sidebar toggles, Publish and Settings. With the web backend's four
+  # pinned sizes the row needs about 1060 px roomy, 700 px tight and 610 px
+  # tighter (about 1090, 726 and 636 px with the Android and iOS backends'
+  # strip). The compact step stays where the full strip was first given up
+  # (640 px); in that step the row needs about 460 px (470 px with the
+  # terminal backend's longer size names).
+  chromeCompaction("[data-preview-chrome-bar]",
+    tight = 1100, tighter = 730, compact = 640) &
+  # The page preview adds the zoom cluster and the Full screen button (about
+  # 145 px tight), so its row compacts sooner: it needs about 1265 px roomy,
+  # 850 px tight and 750 px tighter, and about 600 px with the compact
+  # selector (610 px with the terminal backend). The other views' steps still
+  # apply here, as their thresholds are lower.
+  chromeCompaction(
+    "[data-preview-chrome-bar]:has([data-preview-zoom-shown=\"true\"])",
+    tight = 1300, tighter = 855, compact = 755) &
+  # The Android and iOS backends pin Phone, Tablet, Phone SM and Phone XL,
+  # a strip about 26 px wider than the web backend's: their page preview
+  # row needs about 1290 px roomy, 875 px tight and 775 px tighter, and
+  # about 590 px with the compact selector.
+  chromeCompaction(
+    "[data-preview-chrome-bar]:has([data-preview-zoom-shown=\"true\"])" &
+      ":has([data-preview-viewport-strip-host] [data-preview-viewport=\"phone-xl\"])",
+    tight = 1300, tighter = 880, compact = 780)
+
+const chromeOverflowCss = """
+    /* Where even the compact step does not fit, the chrome row scrolls
+       sideways. Every control stays reachable: by scrolling the row, and by
+       Tab, as focusing a control scrolls it into view (12 px in from the
+       edge, the row's scroll-padding). A side that has controls out of view
+       shows a 12 px shadow along that edge, so the row reads as scrollable;
+       it tints the edge without hiding the control under it. The shadows are
+       the row's own first and last boxes, held at its edges by sticky
+       positioning; their negative margins cancel their width and the row's
+       gap (``--preview-chrome-gap``), so they add nothing to its width and
+       take no pointer events. A scroll-driven animation shows each one while
+       there is more row on its side: with nothing to scroll the animation is
+       inactive and both stay hidden. Where scroll-driven animations are not
+       supported there is no shadow, and the row's scrollbar remains. */
+    [data-preview-chrome-bar] {
+      --preview-chrome-edge-shadow: color-mix(in srgb, var(--isonim-text-primary) 22%, transparent);
+      scroll-padding-inline: 12px;
+    }
+    [data-preview-chrome-bar]::before,
+    [data-preview-chrome-bar]::after {
+      content: "";
+      position: sticky;
+      z-index: 1;
+      flex: 0 0 12px;
+      align-self: stretch;
+      pointer-events: none;
+      opacity: 0;
+    }
+    [data-preview-chrome-bar]::before {
+      left: 0;
+      margin-right: calc(-12px - var(--preview-chrome-gap, 12px));
+      background: linear-gradient(to right, var(--preview-chrome-edge-shadow), transparent);
+    }
+    [data-preview-chrome-bar]::after {
+      right: 0;
+      margin-left: calc(-12px - var(--preview-chrome-gap, 12px));
+      background: linear-gradient(to left, var(--preview-chrome-edge-shadow), transparent);
+    }
+    @keyframes preview-chrome-more-before {
+      from { opacity: 0; }
+      2%, to { opacity: 1; }
+    }
+    @keyframes preview-chrome-more-after {
+      from, 98% { opacity: 1; }
+      to { opacity: 0; }
+    }
+    @supports (animation-timeline: scroll()) {
+      [data-preview-chrome-bar]::before {
+        animation: preview-chrome-more-before linear both;
+        animation-timeline: scroll(nearest inline);
+      }
+      [data-preview-chrome-bar]::after {
+        animation: preview-chrome-more-after linear both;
+        animation-timeline: scroll(nearest inline);
+      }
+    }
+"""
+
 proc injectEditorStyles*() =
   ## Inject base responsive styles and CodeTracer-inspired Light (default) /
   ## IsoNim Studio Dark theme custom properties required by the editor shell.
   let style = document.createElement("style")
-  style.textContent = cstring"""
+  style.textContent = cstring("""
     :root,
     [data-theme="light"] {
       color-scheme: light;
@@ -217,31 +379,12 @@ proc injectEditorStyles*() =
       display: none !important;
     }
     /* Adapt to the preview column, including a resizable chat/inspector.
-       The full chip strip remains unchanged when there is room. */
+       The full chip strip remains unchanged when there is room. The
+       compaction steps are ``chromeCompactionCss``, above, and what the row
+       does where they are not enough, ``chromeOverflowCss``. */
     [data-preview-center-column] { container-type: inline-size; container-name: preview-chrome; }
     [data-preview-viewport-pinned-option="true"] { display: none !important; }
-    @container preview-chrome (max-width: 1000px) {
-      [data-preview-chrome-bar] { gap: 3px !important; padding-left: 4px !important; padding-right: 4px !important; }
-      [data-preview-toolbar-spacer] { min-width: 0 !important; }
-      [data-preview-chrome-bar] [data-choice-group-has-icon="true"] {
-        min-width: 22px !important; width: 22px !important;
-        box-sizing: border-box; padding: 2px !important;
-      }
-      [data-preview-viewport-strip-host] [data-choice-group-pill] {
-        min-width: 0 !important; padding: 2px 5px !important;
-      }
-      [data-preview-zoom-cluster] { gap: 3px !important; }
-      [data-preview-zoom-trough] { gap: 2px !important; padding: 1px 2px !important; }
-      [data-preview-zoom-trough] button { padding: 2px 4px !important; min-width: 20px !important; }
-      [data-preview-zoom-level] { min-width: 36px !important; padding: 2px 4px !important; }
-      [data-preview-publish-button="true"] { padding: 0 7px !important; gap: 4px !important; }
-    }
-    @container preview-chrome (max-width: 640px) {
-      [data-preview-viewport-strip-host] { display: none !important; }
-      [data-preview-viewport-current] { display: inline !important; }
-      [data-preview-viewport-overflow] { gap: 4px; }
-      [data-preview-viewport-pinned-option="true"] { display: flex !important; }
-    }
+""" & chromeCompactionCss & chromeOverflowCss & """
     /* The storyboard's flow controls (``renderFlowControls``) add a group
        of ~230 px to the chrome row. While it is shown, the row compacts
        sooner -- spacing and icon chips from 1500 px of column, the
@@ -250,7 +393,7 @@ proc injectEditorStyles*() =
        row at the default sidebars from a 1280 px window up (editor spec
        "Preview-pane chrome layout"). Other views are unaffected. */
     @container preview-chrome (max-width: 1500px) {
-      [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) { gap: 4px !important; padding-left: 4px !important; padding-right: 4px !important; }
+      [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) { gap: 4px !important; --preview-chrome-gap: 4px; padding-left: 4px !important; padding-right: 4px !important; }
       [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) [data-preview-toolbar-spacer] { min-width: 0 !important; }
       [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) [data-choice-group-has-icon="true"] {
         min-width: 24px !important; width: 24px !important;
@@ -453,7 +596,7 @@ proc injectEditorStyles*() =
         transition: none !important;
       }
     }
-  """
+  """)
   document.head.appendChild(style)
 
 proc hashEditorView*(): EditorView =
