@@ -82,12 +82,12 @@ const
     ## click, which focuses the field.
 
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textMuted = "var(--isonim-text-muted, #6B675F)"
-  textDim = "#4B4F60"
-  border = "var(--isonim-border, #E5E0D7)"
-  accent = "var(--isonim-accent, #0F766E)"
+  textMuted = "var(--isonim-text-muted, #5B5955)"
+  textDim = "var(--isonim-text-dim, #6A6864)"
+  border = "var(--isonim-border, #D9D6D1)"
+  accent = "var(--isonim-accent, #4F46E5)"
   bgInput = "var(--isonim-bg-input, #FFFFFF)"
-  danger = "#F87171"
+  danger = "var(--isonim-error, #B91C1C)"
   marginTint = "rgba(251, 191, 36, 0.06)"
   paddingTint = "rgba(52, 211, 153, 0.07)"
 

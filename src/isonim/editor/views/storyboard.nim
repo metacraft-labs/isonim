@@ -572,7 +572,7 @@ proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
       for ci, _ in flow.cards:
         let thumb = ui(r):
           tdiv(flex = "1", height = "18px", border_radius = "3px",
-                background_color = (if ci == 0: accent & "38" else: bgSurface),
+                background_color = (if ci == 0: "var(--isonim-accent-soft, #E0E7FF)" else: bgSurface),
                 border = "1px solid " & (if ci == 0: accent else: border))
         r.appendChild(rowEl, thumb)
       r.appendChild(minimapNodes, rowEl)

@@ -54,26 +54,26 @@ import isonim/editor/views/spec_comment_chat as spec_comment_chat_view
 const
   editorProductName = "IsoNim Editor"
   editorVersion = "0.1.0"
-  bgBase = "var(--isonim-bg-base, #F7F5F0)"
-  bgSurface* = "var(--isonim-bg-surface, #F2EFE9)"
-  bgSidebar = "var(--isonim-bg-sidebar, #FAF8F4)"
-  bgToolbar = "var(--isonim-bg-toolbar, #FCFBF8)"
-  bgEdgeStrip = "var(--isonim-bg-edge, #EFECE5)"
-  bgPreview* = "var(--isonim-bg-preview, #F2EFE9)"
-  bgCanvas* = "var(--isonim-bg-canvas, #E9E5DC)"
-  border* = "var(--isonim-border, #E5E0D7)"
-  borderStrong = "var(--isonim-border-strong, #D5CFC5)"
-  borderFaint* = "var(--isonim-border-faint, #ECE8E1)"
+  bgBase = "var(--isonim-bg-base, #F7F6F4)"
+  bgSurface* = "var(--isonim-bg-surface, #E4E2DF)"
+  bgSidebar = "var(--isonim-bg-sidebar, #EFEEEC)"
+  bgToolbar = "var(--isonim-bg-toolbar, #F7F6F4)"
+  bgEdgeStrip = "var(--isonim-bg-edge, #E4E2DF)"
+  bgPreview* = "var(--isonim-bg-preview, #ECEAE6)"
+  bgCanvas* = "var(--isonim-bg-canvas, #E4E2DF)"
+  border* = "var(--isonim-border, #D9D6D1)"
+  borderStrong = "var(--isonim-border-strong, #B8B4AC)"
+  borderFaint* = "var(--isonim-border-faint, #E4E2DF)"
   textPrimary* = "var(--isonim-text-primary, #1D1C1A)"
-  textSecondary* = "var(--isonim-text-secondary, #4A4742)"
-  textMuted* = "var(--isonim-text-muted, #6B675F)"
+  textSecondary* = "var(--isonim-text-secondary, #4D4B48)"
+  textMuted* = "var(--isonim-text-muted, #5B5955)"
   sidebarCaptionFont = "10px"   ## section headers, quicknav captions
   sidebarBodyFont    = "12px"   ## every row, and the search inputs
   sidebarIconFont    = "12px"   ## every glyph that is not text
-  textDim = "var(--isonim-text-dim, #8D887E)"
-  accent* = "var(--isonim-accent, #0F766E)"
-  accentSoft* = "var(--isonim-accent-soft, #E2F2F0)"
-  accentHot = "var(--isonim-accent-hot, #0B5C56)"
+  textDim = "var(--isonim-text-dim, #6A6864)"
+  accent* = "var(--isonim-accent, #4F46E5)"
+  accentSoft* = "var(--isonim-accent-soft, #E0E7FF)"
+  accentHot = "var(--isonim-accent-hot, #4338CA)"
 
 const inspectorSections = [
   isLayout, isSize, isSpacing, isPosition, isFill, isStroke, isTypography,
@@ -948,7 +948,7 @@ proc renderStatusBar[R, E](r: R; vm: EditorVM): E =
           border_radius = "4px",
           background_color = "rgba(248, 113, 113, 0.12)",
           border = "1px solid rgba(248, 113, 113, 0.34)",
-          color = "#F87171",
+          color = "var(--isonim-error, #B91C1C)",
           font_size = "10px",
           white_space = "nowrap", overflow = "hidden",
           text_overflow = "ellipsis"):
@@ -982,7 +982,7 @@ proc renderStatusBar[R, E](r: R; vm: EditorVM): E =
           border_radius = "4px",
           background_color = "rgba(251, 191, 36, 0.12)",
           border = "1px solid rgba(251, 191, 36, 0.38)",
-          color = "#FBBF24",
+          color = "var(--isonim-warn, #9A3412)",
           font_size = "10px"):
       span(ref = captureFaultText,
             `data-preview-capture-fault-message` = "true",
@@ -2544,12 +2544,12 @@ proc bindBackendChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF"
-      elif available: "#A0A2B0"
+      if selected: "var(--isonim-accent-on, #FFFFFF)"
+      elif available: textSecondary
       else: textDim)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & borderFaint)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
@@ -2595,10 +2595,10 @@ proc bindViewportChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF" else: "#A0A2B0")
+      if selected: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & borderFaint)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
@@ -2643,12 +2643,12 @@ proc bindModeChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF"
-      elif enabled: "#A0A2B0"
+      if selected: "var(--isonim-accent-on, #FFFFFF)"
+      elif enabled: textSecondary
       else: textDim)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & borderFaint)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
@@ -4388,7 +4388,7 @@ proc renderTelemetryOverlay[R, E](r: R; vm: EditorVM): E =
               display = "grid",
               `grid-template-columns` = "minmax(0, 1fr) auto",
               gap = "8px",
-              color = (if eventWithinBudget: textMuted else: "#FCA5A5")):
+              color = (if eventWithinBudget: textMuted else: "var(--isonim-error, #B91C1C)")):
           span(overflow = "hidden", text_overflow = "ellipsis",
                 white_space = "nowrap"):
             text eventName
@@ -4411,8 +4411,8 @@ proc renderEditorTitleBar[R, E](r: R; vm: EditorVM): E =
       tdiv(display = "flex", align_items = "center", gap = "8px"):
         tdiv(width = "20px", height = "20px",
               border_radius = "6px",
-              background_image = "linear-gradient(135deg, #7C7AED, #A5A4F3)",
-              box_shadow = "0 1px 4px rgba(124,122,237,0.4)")
+              background_image = "var(--isonim-accent-gradient, linear-gradient(135deg, #4F46E5, #6366F1))",
+              box_shadow = "0 1px 4px var(--isonim-accent-border, rgba(79,70,229,0.36))")
         span(font_size = "13px", font_weight = "600",
               color = textPrimary, letter_spacing = "-0.005em"):
           text editorProductName
@@ -5023,7 +5023,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
          min_width = "24px", min_height = "22px",
          padding = "2px 6px",
          font_size = "10px", line_height = "1",
-         color = "#A0A2B0",
+         color = textSecondary,
          background_color = "transparent",
          border = "1px solid transparent",
          border_radius = "4px",
@@ -5071,9 +5071,9 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
          min_height = "22px", padding = "2px 7px",
          font_size = "10px", line_height = "1",
          border_radius = "4px",
-         border = "1px solid rgba(99,102,241,0.55)",
-         background_color = "rgba(99,102,241,0.16)",
-         color = "#C7C9FF",
+         border = "1px solid var(--isonim-accent-border, rgba(79,70,229,0.36))",
+         background_color = "var(--isonim-accent-pill-bg, rgba(79,70,229,0.11))",
+         color = "var(--isonim-accent-pill-ink, #3730A3)",
          white_space = "nowrap",
          cursor = "default",
          user_select = "none"):
@@ -5127,10 +5127,10 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
          margin_top = "4px",
          min_width = "160px",
          padding = "4px",
-         background_color = "#151D2E",
-         border = "1px solid #334155",
+         background_color = "var(--isonim-bg-popup, #FFFFFF)",
+         border = "1px solid var(--isonim-border-popup, #CFCCC7)",
          border_radius = "6px",
-         box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+         box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
          z_index = "40",
          display = "none")
   r.appendChild(viewportClusterWrapper, viewportDropdownNode)
@@ -5208,7 +5208,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                padding = "6px 10px",
                font_size = "11px", font_weight = "500",
                font_family = "inherit", line_height = "1.4",
-               color = "#F1F5F9",
+               color = textPrimary,
                background_color = "transparent",
                border_radius = "4px",
                cursor = "pointer", white_space = "nowrap"):
@@ -5719,7 +5719,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
           r.setStyle(pPopRef, "top", $popTop & "px")
       r.setStyle(pPopRef, "display", if open: "flex" else: "none")
 
-  # Settings button + Theme Selector popover (Warm Light Editorial / Studio Dark)
+  # Settings button + Theme Selector popover (Light (CodeTracer) / Dark (IsoNim))
   block:
     let capturedVm = vm
     let settingsOpen = createSignal(false)
@@ -5755,11 +5755,11 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
              `aria-label` = "Editor settings",
              `data-editor-settings-popover` = "true",
              position = "fixed", left = "0", top = "48px",
-             width = "256px", padding = "14px",
-             background_color = bgToolbar,
-             border = "1px solid " & border,
+             width = "288px", padding = "14px",
+             background_color = "var(--isonim-bg-popup, #FFFFFF)",
+             border = "1px solid var(--isonim-border-popup, #CFCCC7)",
              border_radius = "10px",
-             box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
+             box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
              z_index = "46",
              display = "none", flex_direction = "column", gap = "10px"):
           tdiv(display = "flex", align_items = "center",
@@ -5779,8 +5779,9 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                    height = "30px", padding = "0 8px",
                    border_radius = "6px", border = "0",
                    font_size = "11px", font_weight = "600",
+                   white_space = "nowrap",
                    font_family = "inherit", cursor = "pointer"):
-              text "Warm Light"
+              text "Light (CodeTracer)"
             button(ref = darkBtn, `type` = "button",
                    `data-theme-option` = "dark",
                    `aria-pressed` = "false",
@@ -5789,10 +5790,11 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                    height = "30px", padding = "0 8px",
                    border_radius = "6px", border = "0",
                    font_size = "11px", font_weight = "600",
+                   white_space = "nowrap",
                    font_family = "inherit", cursor = "pointer"):
-              text "Studio Dark"
+              text "Dark (IsoNim)"
           span(font_size = "11px", color = textMuted, line_height = "1.45"):
-            text "Matches isonim.com warm paper palette or switches to studio dark."
+            text "CodeTracer-inspired Stone light palette or IsoNim studio dark."
     when defined(js):
       r.setInnerHtml(settingsIconHost,
         "<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z\"/></svg>")
@@ -5863,7 +5865,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
           let b = previewBoxOf(cast[JsObject](sBtnRef))
           var innerWidth = 0.0
           {.emit: [innerWidth, " = window.innerWidth;"].}
-          let popLeft = max(12.0, min(b.x + b.width - 256.0, innerWidth - 268.0))
+          let popLeft = max(12.0, min(b.x + b.width - 288.0, innerWidth - 300.0))
           let popTop = b.y + b.height + 6.0
           r.setStyle(sPopRef, "left", $popLeft & "px")
           r.setStyle(sPopRef, "top", $popTop & "px")
@@ -6739,7 +6741,7 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
          flex_direction = "column",
          gap = "8px", padding = "32px",
          text_align = "center",
-         background_color = "rgba(11, 18, 32, 0.72)",
+         background_color = "var(--isonim-scrim, rgba(247, 246, 244, 0.88))",
          z_index = "20",
          pointer_events = "auto")
   var overlayHeadingEl: E
@@ -6747,13 +6749,13 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
   let overlayHeading = ui(r):
     span(ref = overlayHeadingEl,
          font_size = "16px", font_weight = "600",
-         color = "#E5E7EB",
+         color = textPrimary,
          `data-no-story-overlay-heading` = "true"):
       text "Select an item to edit its properties"
   let overlaySubtitle = ui(r):
     span(ref = overlaySubtitleEl,
          font_size = "13px", font_weight = "400",
-         color = "#A0A2B0",
+         color = textSecondary,
          line_height = "1.5",
          max_width = "480px",
          `data-no-story-overlay-subtitle` = "true"):

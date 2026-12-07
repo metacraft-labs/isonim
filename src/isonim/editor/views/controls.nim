@@ -9,19 +9,19 @@ import isonim/dsl/ui
 import isonim/editor/types
 
 const
-  bgBase = "#0B1120"
-  bgSurface = "#1E293B"
-  bgInput = "#0F172A"
-  border = "#334155"
-  borderFaint = "#1E293B"
-  textPrimary = "#F1F5F9"
-  textSecondary = "#94A3B8"
-  textMuted = "#64748B"
-  textDim = "#475569"
-  accent = "#3B82F6"
-  green = "#22C55E"
-  red = "#EF4444"
-  gold = "#F59E0B"
+  bgBase = "var(--isonim-bg-base, #F7F6F4)"
+  bgSurface = "var(--isonim-bg-surface, #E4E2DF)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
+  border = "var(--isonim-border, #D9D6D1)"
+  borderFaint = "var(--isonim-border-faint, #E4E2DF)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4D4B48)"
+  textMuted = "var(--isonim-text-muted, #5B5955)"
+  textDim = "var(--isonim-text-dim, #6A6864)"
+  accent = "var(--isonim-accent, #4F46E5)"
+  green = "var(--isonim-ok, #166534)"
+  red = "var(--isonim-error, #B91C1C)"
+  gold = "var(--isonim-warn, #9A3412)"
 
 # ===========================================================================
 # Scrub-drag numeric input

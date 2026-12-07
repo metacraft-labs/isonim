@@ -249,19 +249,19 @@ const
   # = #16171F) so the strip reads as a distinct surface. The active
   # pill sits inset with breathing room on all sides — the user
   # should clearly see the pill is INSIDE the strip, not edge-to-edge.
-  cgGroupBg     = "var(--isonim-bg-surface, #F2EFE9)"
-  cgGroupBorder = "var(--isonim-border, #E5E0D7)"
+  cgGroupBg     = "var(--isonim-bg-surface, #E4E2DF)"
+  cgGroupBorder = "var(--isonim-border, #D9D6D1)"
 
   # Pill chrome — matches settings_app ChoiceItem.
   cgPillBg        = "transparent"
-  cgPillBgOn      = "var(--isonim-accent, #0F766E)"
+  cgPillBgOn      = "var(--isonim-accent, #4F46E5)"
   cgPillBorder    = "transparent"
-  cgPillBorderOn  = "var(--isonim-accent, #0F766E)"
+  cgPillBorderOn  = "var(--isonim-accent, #4F46E5)"
   cgPillBorderDis = "transparent"
-  cgTextDim       = "var(--isonim-text-secondary, #4A4742)"
+  cgTextDim       = "var(--isonim-text-secondary, #4D4B48)"
   cgTextOn        = "var(--isonim-accent-on, #FFFFFF)"
   cgTextPrim      = "var(--isonim-text-primary, #1D1C1A)"
-  cgTextDisabled  = "var(--isonim-text-dim, #8D887E)"
+  cgTextDisabled  = "var(--isonim-text-disabled, #787570)"
 
   # Pill geometry — every property below is 1:1 with the filterBar.
   # 2026-05-28: tightened across the board so all four chrome-bar
@@ -297,8 +297,8 @@ const
   cgPillIconSize     = "18px"
 
   # Popup chrome (chevron variant).
-  cgPopupBg     = "#151D2E"
-  cgPopupBorder = "#334155"
+  cgPopupBg     = "var(--isonim-bg-popup, #FFFFFF)"
+  cgPopupBorder = "var(--isonim-border-popup, #CFCCC7)"
 
 # --------------------------------------------------------------------------- #
 #  Segmented variant mount.

@@ -37,13 +37,13 @@ when defined(js):
 
 const
   advTextPrimary* = "var(--isonim-text-primary, #1D1C1A)"
-  advTextMuted* = "var(--isonim-text-muted, #6B675F)"
-  advTextDisabled* = "#3A3D4D"
-  advBorder* = "var(--isonim-border, #E5E0D7)"
-  advAccent* = "var(--isonim-accent, #0F766E)"
-  advDanger* = "#F87171"
+  advTextMuted* = "var(--isonim-text-muted, #5B5955)"
+  advTextDisabled* = "var(--isonim-text-disabled, #787570)"
+  advBorder* = "var(--isonim-border, #D9D6D1)"
+  advAccent* = "var(--isonim-accent, #4F46E5)"
+  advDanger* = "var(--isonim-error, #B91C1C)"
   advTrough* = "var(--isonim-bg-input, #FFFFFF)"
-  advPressed* = "var(--isonim-bg-surface, #F2EFE9)"
+  advPressed* = "var(--isonim-bg-surface, #E4E2DF)"
   scrubThreshold* = 3.0
     ## Pointer travel before a press becomes a drag; less is a click.
 

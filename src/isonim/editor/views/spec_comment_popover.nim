@@ -157,11 +157,11 @@ proc mountCommentPopover*[R, E](r: R; parent: E;
       flex_direction = "column",
       gap = "8px",
       padding = "10px 12px",
-      background_color = "#1A1B25",
-      border = "1px solid #2F3140",
+      background_color = "var(--isonim-bg-popup, #FFFFFF)",
+      border = "1px solid var(--isonim-border-popup, #CFCCC7)",
       border_radius = "6px",
-      box_shadow = "0 4px 16px rgba(0,0,0,0.4)",
-      color = "#D5D6DB",
+      box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
+      color = "var(--isonim-text-primary, #1D1C1A)",
       font_size = "12px",
       width = "320px",
       z_index = "1000"):
@@ -171,12 +171,12 @@ proc mountCommentPopover*[R, E](r: R; parent: E;
         display = "-webkit-box",
         overflow = "hidden",
         text_overflow = "ellipsis",
-        background_color = "#0F0F18",
-        border_left = "3px solid #7C7CDA",
+        background_color = "var(--isonim-bg-surface, #E4E2DF)",
+        border_left = "3px solid var(--isonim-accent, #4F46E5)",
         padding = "6px 8px",
         font_size = "11px",
         font_style = "italic",
-        color = "#A0A1B0",
+        color = "var(--isonim-text-secondary, #4D4B48)",
         max_height = "60px"):
         text ""
       textarea(
@@ -186,10 +186,10 @@ proc mountCommentPopover*[R, E](r: R; parent: E;
         rows = "3",
         resize = "vertical",
         padding = "6px 8px",
-        background_color = "#0F0F18",
-        border = "1px solid #2F3140",
+        background_color = "var(--isonim-bg-input, #FFFFFF)",
+        border = "1px solid var(--isonim-border-strong, #B8B4AC)",
         border_radius = "4px",
-        color = "#D5D6DB",
+        color = "var(--isonim-text-primary, #1D1C1A)",
         font_family = "inherit",
         font_size = "12px",
         outline = "none")
@@ -197,7 +197,7 @@ proc mountCommentPopover*[R, E](r: R; parent: E;
         ref = errorRow,
         `data-spec-comment-popover-error` = "true",
         display = "none",
-        color = "#FF6B6B",
+        color = "var(--isonim-error, #B91C1C)",
         font_size = "11px"):
         text ""
       tdiv(
@@ -211,9 +211,9 @@ proc mountCommentPopover*[R, E](r: R; parent: E;
           `type` = "button",
           padding = "4px 10px",
           border_radius = "4px",
-          border = "1px solid #2F3140",
+          border = "1px solid var(--isonim-border-strong, #B8B4AC)",
           background_color = "transparent",
-          color = "#D5D6DB",
+          color = "var(--isonim-text-primary, #1D1C1A)",
           cursor = "pointer",
           font_size = "11px"):
           text("Cancel")
@@ -223,9 +223,9 @@ proc mountCommentPopover*[R, E](r: R; parent: E;
           `type` = "button",
           padding = "4px 10px",
           border_radius = "4px",
-          border = "1px solid #7C7CDA",
-          background_color = "#7C7CDA",
-          color = "#FFFFFF",
+          border = "1px solid var(--isonim-accent, #4F46E5)",
+          background_color = "var(--isonim-accent, #4F46E5)",
+          color = "var(--isonim-accent-on, #FFFFFF)",
           cursor = "pointer",
           font_size = "11px"):
           text("Submit")

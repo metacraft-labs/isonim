@@ -100,22 +100,22 @@ type
 const
   vieWidth         = "320px"
   vieZIndex        = "1200"
-  vieBg            = "var(--isonim-bg-toolbar, #FCFBF8)"
-  vieBorder        = "1px solid #2D2D3A"
+  vieBg            = "var(--isonim-bg-popup, #FFFFFF)"
+  vieBorder        = "1px solid var(--isonim-border-popup, #CFCCC7)"
   vieRadius        = "8px"
-  vieShadow        = "0 24px 80px rgba(0, 0, 0, 0.42)"
+  vieShadow        = "var(--isonim-shadow-popover, 0 12px 32px rgba(29, 28, 26, 0.14))"
   viePadding       = "12px"
   vieGap           = "10px"
 
   vieTextPrimary   = "var(--isonim-text-primary, #1D1C1A)"
-  vieTextMuted     = "var(--isonim-text-secondary, #4A4742)"
-  vieTextDim       = "var(--isonim-text-muted, #6B675F)"
-  vieAccent        = "var(--isonim-accent, #0F766E)"
-  vieWarning       = "#F59E0B"
-  vieError         = "#F87171"
+  vieTextMuted     = "var(--isonim-text-secondary, #4D4B48)"
+  vieTextDim       = "var(--isonim-text-muted, #5B5955)"
+  vieAccent        = "var(--isonim-accent, #4F46E5)"
+  vieWarning       = "var(--isonim-warn, #9A3412)"
+  vieError         = "var(--isonim-error, #B91C1C)"
 
-  vieInputBg       = "#0F0F18"
-  vieInputBorder   = "1px solid #2F3140"
+  vieInputBg       = "var(--isonim-bg-input, #FFFFFF)"
+  vieInputBorder   = "1px solid var(--isonim-border-strong, #B8B4AC)"
   vieInputRadius   = "4px"
   vieInputPadding  = "6px 8px"
   vieInputFont     = "12px"
@@ -349,7 +349,7 @@ proc mountVariableInlineEditor*[R, E](r: R; parent: E; vm: EditorVM;
           tabindex = "0",
           padding = vieBtnPadding,
           background_color = "transparent",
-          border = "1px solid #2F3140",
+          border = "1px solid var(--isonim-border-strong, #B8B4AC)",
           border_radius = vieBtnRadius,
           color = vieTextPrimary,
           font_size = vieBtnFont,

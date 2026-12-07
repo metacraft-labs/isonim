@@ -320,11 +320,11 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
       r.setAttribute(modeButtons[i], "data-layout-mode-active",
         if isActive: "true" else: "false")
       r.setStyle(modeButtons[i], "background-color",
-        if isActive: "#262838" else: "transparent")
+        if isActive: "var(--isonim-bg-elevated, #FFFFFF)" else: "transparent")
       r.setStyle(modeButtons[i], "color",
         if isActive: textPrimary else: textMuted)
       r.setStyle(modeButtons[i], "box-shadow",
-        if isActive: "0 0 0 1px #2A2C3A" else: "none")
+        if isActive: "0 0 0 1px var(--isonim-border-elevated, #CFCCC7)" else: "none")
 
   # ----- W / H + constraint ---------------------------------------- #
   # A width without its height is half a question.

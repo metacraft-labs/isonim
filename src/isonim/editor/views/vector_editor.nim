@@ -16,17 +16,19 @@ when defined(js):
   import isonim/editor/browser_vector_adapter
 
 const
-  bgBase = "var(--isonim-bg-base, #F7F5F0)"
-  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
-  bgSidebar = "var(--isonim-bg-sidebar, #FAF8F4)"
-  bgCard = "var(--isonim-bg-card, #FCFBF8)"
-  border = "var(--isonim-border, #E5E0D7)"
-  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
+  bgBase = "var(--isonim-bg-base, #F7F6F4)"
+  bgSurface = "var(--isonim-bg-surface, #E4E2DF)"
+  bgSidebar = "var(--isonim-bg-sidebar, #EFEEEC)"
+  bgCard = "var(--isonim-bg-card, #FFFFFF)"
+  border = "var(--isonim-border, #D9D6D1)"
+  borderFaint = "var(--isonim-border-faint, #E4E2DF)"
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textSecondary = "var(--isonim-text-secondary, #4A4742)"
-  textMuted = "var(--isonim-text-muted, #6B675F)"
-  textDim = "var(--isonim-text-dim, #8D887E)"
-  accent = "var(--isonim-accent, #0F766E)"
+  textSecondary = "var(--isonim-text-secondary, #4D4B48)"
+  textMuted = "var(--isonim-text-muted, #5B5955)"
+  textDim = "var(--isonim-text-dim, #6A6864)"
+  accent = "var(--isonim-accent, #4F46E5)"
+  accentSoft = "var(--isonim-accent-pill-bg, rgba(79, 70, 229, 0.11))"
+  accentOn = "var(--isonim-accent-on, #FFFFFF)"
 
 proc extractSvgAttrValue(tag, attrName: string): string =
   let needle1 = attrName & "=\""
@@ -218,7 +220,7 @@ proc bindVectorLayerRowState[R, E](r: R; node: E; sig: Signal[int];
     let on = capturedSig.val == capturedIdx
     r.setAttribute(capturedNode, "aria-selected", if on: "true" else: "false")
     r.setStyle(capturedNode, "background-color",
-      if on: accent & "22" else: "transparent")
+      if on: accentSoft else: "transparent")
 
 proc vectorLayerHandler(vm: EditorVM; index: int): proc() =
   let captured = index
@@ -246,7 +248,7 @@ proc bindVectorLayerState[R, E](r: R; node: E; vm: EditorVM; index: int) =
     let isSelected = vm.isSelectedVectorLayer(captured)
     r.setAttribute(node, "aria-selected", if isSelected: "true" else: "false")
     r.setStyle(node, "background-color",
-      if isSelected: accent & "22" else: "transparent")
+      if isSelected: accentSoft else: "transparent")
 
 proc bindVectorSourceState[R, E](r: R; node: E; vm: EditorVM) =
   ## Source write state, exposed on the toolbar. There is no Save control
@@ -341,7 +343,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
             text "100%"
           tdiv(padding = "4px 10px", border_radius = "4px",
                 font_size = "11px", font_weight = "500",
-                background_color = accent, color = textPrimary,
+                background_color = accent, color = accentOn,
                 cursor = "pointer"):
             text "Export SVG"
           block:
@@ -654,7 +656,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                     onclick = onSelect,
                     onkeydown = onSelect,
                     padding = "4px 12px", cursor = "pointer",
-                    background_color = (if isSel: accent & "22" else: "transparent")):
+                    background_color = (if isSel: accentSoft else: "transparent")):
                 span(font_size = "10px", color = textMuted):
                   text "\xE2\x97\x8B"
                 span(font_size = "11px",

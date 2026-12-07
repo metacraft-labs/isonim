@@ -85,10 +85,11 @@ const
     "to grid first."
 
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textMuted = "var(--isonim-text-muted, #6B675F)"
-  border = "var(--isonim-border, #E5E0D7)"
-  accent = "var(--isonim-accent, #0F766E)"
-  danger = "#F87171"
+  textMuted = "var(--isonim-text-muted, #5B5955)"
+  textDisabled = "var(--isonim-text-disabled, #787570)"
+  border = "var(--isonim-border, #D9D6D1)"
+  accent = "var(--isonim-accent, #4F46E5)"
+  danger = "var(--isonim-error, #B91C1C)"
   trough = "var(--isonim-bg-input, #FFFFFF)"
 
 func responsiveOverrideLabel*(mode: string): string =
@@ -189,9 +190,9 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
       if reason.len > 0: reason
       else: "Wrap children onto new lines (flex-wrap: wrap)")
     r.setStyle(wrapButton, "background-color",
-      if pressed: "#262838" else: "transparent")
+      if pressed: "var(--isonim-bg-elevated, #FFFFFF)" else: "transparent")
     r.setStyle(wrapButton, "color",
-      if pressed: textPrimary elif reason.len > 0: "#3A3D4D" else: textMuted)
+      if pressed: textPrimary elif reason.len > 0: textDisabled else: textMuted)
   createRenderEffect proc() =
     let reason = tracksReason()
     r.setAttribute(tracksButton, "aria-disabled",
@@ -200,7 +201,7 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
       if reason.len > 0: reason
       else: "Edit the grid's column and row tracks (grid-template-columns, grid-template-rows)")
     r.setStyle(tracksButton, "color",
-      if reason.len > 0: "#3A3D4D" else: textMuted)
+      if reason.len > 0: textDisabled else: textMuted)
 
   r.addEventListener(wrapButton, "click", proc() =
     if not alive or pending: return
@@ -289,7 +290,7 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
           text "\xE2\x96\xB8 Auto layout, grid, constraints"
         span(ref = modeTag, `data-layout-responsive-mode` = "true",
              title = "The responsive mode the preview is showing",
-             margin_left = "auto", color = accent,
+             margin_left = "auto", color = "var(--isonim-accent-pill-ink, #3730A3)",
              font_family = "monospace", font_size = "10px"):
           text ""
       tdiv(ref = panel, `data-layout-controls` = "true",

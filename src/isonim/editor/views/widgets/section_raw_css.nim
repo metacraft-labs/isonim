@@ -402,7 +402,7 @@ const
   border = "var(--isonim-border, #E5E0D7)"
   accent = "var(--isonim-accent, #0F766E)"
   bgInput = "var(--isonim-bg-input, #FFFFFF)"
-  danger = "#F87171"
+  danger = "var(--isonim-error, #B91C1C)"
 
 when defined(js):
   proc readRawCssKey[E: dom.Event | dom_api.Event](ev: E): cstring

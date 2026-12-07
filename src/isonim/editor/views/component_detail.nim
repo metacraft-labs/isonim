@@ -18,19 +18,19 @@ import isonim/editor/views/choice_row
 import isonim/editor/views/preview_mount
 
 const
-  bgBase = "var(--isonim-bg-base, #F7F5F0)"
-  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
-  bgCard = "var(--isonim-bg-card, #FCFBF8)"
-  bgPreview = "var(--isonim-bg-preview, #F2EFE9)"
-  border = "var(--isonim-border, #E5E0D7)"
-  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
+  bgBase = "var(--isonim-bg-base, #F7F6F4)"
+  bgSurface = "var(--isonim-bg-surface, #E4E2DF)"
+  bgCard = "var(--isonim-bg-card, #FFFFFF)"
+  bgPreview = "var(--isonim-bg-preview, #ECEAE6)"
+  border = "var(--isonim-border, #D9D6D1)"
+  borderFaint = "var(--isonim-border-faint, #E4E2DF)"
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textSecondary = "var(--isonim-text-secondary, #4A4742)"
-  textMuted = "var(--isonim-text-muted, #6B675F)"
-  textDim = "var(--isonim-text-dim, #8D887E)"
-  accent = "var(--isonim-accent, #0F766E)"
-  green = "#22C55E"
-  red = "#EF4444"
+  textSecondary = "var(--isonim-text-secondary, #4D4B48)"
+  textMuted = "var(--isonim-text-muted, #5B5955)"
+  textDim = "var(--isonim-text-dim, #6A6864)"
+  accent = "var(--isonim-accent, #4F46E5)"
+  green = "var(--isonim-ok, #166534)"
+  red = "var(--isonim-error, #B91C1C)"
 
 proc detailPreviewDocument*(documentHtml: string;
     metadata: StoryRenderMetadata; mode: EditMode): string =
@@ -481,7 +481,7 @@ proc renderCreateStateStoryButton[R, E](r: R; vm: EditorVM;
           padding = "3px 6px",
           border_radius = "4px",
           background_color = accent,
-          color = textPrimary,
+          color = "var(--isonim-accent-on, #FFFFFF)",
           font_size = "10px",
           cursor = "pointer"):
       text "Create story"

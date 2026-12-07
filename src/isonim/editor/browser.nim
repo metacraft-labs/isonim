@@ -33,47 +33,61 @@ var
   lastSyncedRoute = ""
 
 proc injectEditorStyles*() =
-  ## Inject base responsive styles and Warm Light Editorial (default) / Studio Dark
-  ## theme custom properties required by the editor shell.
+  ## Inject base responsive styles and CodeTracer-inspired Light (default) /
+  ## IsoNim Studio Dark theme custom properties required by the editor shell.
   let style = document.createElement("style")
   style.textContent = cstring"""
     :root,
     [data-theme="light"] {
       color-scheme: light;
-      --isonim-bg-base: #F7F5F0;
-      --isonim-bg-sidebar: #FAF8F4;
-      --isonim-bg-toolbar: #FCFBF8;
-      --isonim-bg-edge: #EFECE5;
-      --isonim-bg-surface: #F2EFE9;
+      --isonim-bg-base: #F7F6F4;
+      --isonim-bg-sidebar: #EFEEEC;
+      --isonim-bg-toolbar: #F7F6F4;
+      --isonim-bg-edge: #E4E2DF;
+      --isonim-bg-surface: #E4E2DF;
       --isonim-bg-input: #FFFFFF;
-      --isonim-bg-card: #FCFBF8;
-      --isonim-bg-preview: #F2EFE9;
-      --isonim-bg-canvas: #E9E5DC;
-      --isonim-bg-activity: #F4F1EA;
-      --isonim-bg-hover: #EAE6DD;
-      --isonim-preview-dots: rgba(29, 28, 26, 0.11);
-      --isonim-border: #E5E0D7;
-      --isonim-border-strong: #D5CFC5;
-      --isonim-border-faint: #ECE8E1;
+      --isonim-bg-card: #FFFFFF;
+      --isonim-bg-popup: #FFFFFF;
+      --isonim-bg-elevated: #FFFFFF;
+      --isonim-bg-preview: #ECEAE6;
+      --isonim-bg-canvas: #E4E2DF;
+      --isonim-bg-activity: #EFEEEC;
+      --isonim-bg-hover: #E7E5E1;
+      --isonim-bg-code: #EFEEEC;
+      --isonim-bg-code-block: #EFEEEC;
+      --isonim-preview-dots: rgba(29, 28, 26, 0.14);
+      --isonim-border: #D9D6D1;
+      --isonim-border-strong: #B8B4AC;
+      --isonim-border-faint: #E4E2DF;
+      --isonim-border-popup: #CFCCC7;
+      --isonim-border-elevated: #CFCCC7;
       --isonim-text-primary: #1D1C1A;
-      --isonim-text-secondary: #4A4742;
-      --isonim-text-muted: #646058;
-      --isonim-text-dim: #66625A;
-      --isonim-text-body: #2B2926;
-      --isonim-accent: #0F766E;
-      --isonim-accent-soft: #E2F2F0;
-      --isonim-accent-hot: #0B5C56;
+      --isonim-text-secondary: #4D4B48;
+      --isonim-text-muted: #5B5955;
+      --isonim-text-dim: #6A6864;
+      --isonim-text-disabled: #787570;
+      --isonim-text-body: #262523;
+      --isonim-accent: #4F46E5;
+      --isonim-accent-soft: #E0E7FF;
+      --isonim-accent-hot: #4338CA;
       --isonim-accent-on: #FFFFFF;
-      --isonim-accent-pill-bg: rgba(15, 118, 110, 0.11);
-      --isonim-accent-pill-ink: #0B5C56;
-      --isonim-accent-border: rgba(15, 118, 110, 0.34);
-      --isonim-ok: #1F7738;
-      --isonim-warn: #995C00;
-      --isonim-error: #BE302A;
-      --isonim-shadow-frame: 0 18px 48px rgba(29, 28, 26, 0.11);
-      --isonim-shadow-popover: 0 16px 40px rgba(29, 28, 26, 0.14);
-      --isonim-scrollbar: rgba(29, 28, 26, 0.18);
-      --isonim-scrollbar-hover: rgba(29, 28, 26, 0.32);
+      --isonim-accent-pill-bg: rgba(79, 70, 229, 0.11);
+      --isonim-accent-pill-ink: #3730A3;
+      --isonim-accent-border: rgba(79, 70, 229, 0.36);
+      --isonim-accent-gradient: linear-gradient(135deg, #4F46E5, #6366F1);
+      --isonim-spec-link: #4F46E5;
+      --isonim-spec-link-hover: #4338CA;
+      --isonim-spec-quote-border: #A5B4FC;
+      --isonim-spec-quote-bg: rgba(29, 28, 26, 0.03);
+      --isonim-spec-selection: rgba(79, 70, 229, 0.18);
+      --isonim-scrim: rgba(247, 246, 244, 0.88);
+      --isonim-ok: #166534;
+      --isonim-warn: #9A3412;
+      --isonim-error: #B91C1C;
+      --isonim-shadow-frame: 0 18px 48px rgba(29, 28, 26, 0.10);
+      --isonim-shadow-popover: 0 12px 32px rgba(29, 28, 26, 0.14);
+      --isonim-scrollbar: rgba(29, 28, 26, 0.20);
+      --isonim-scrollbar-hover: rgba(29, 28, 26, 0.36);
     }
 
     [data-theme="dark"] {
@@ -85,18 +99,25 @@ proc injectEditorStyles*() =
       --isonim-bg-surface: #1A1B26;
       --isonim-bg-input: #0F172A;
       --isonim-bg-card: #171926;
+      --isonim-bg-popup: #151D2E;
+      --isonim-bg-elevated: #262838;
       --isonim-bg-preview: #1F2030;
       --isonim-bg-canvas: #262838;
       --isonim-bg-activity: #151F31;
       --isonim-bg-hover: #1F212C;
+      --isonim-bg-code: #1D1D28;
+      --isonim-bg-code-block: #14141C;
       --isonim-preview-dots: #1A2236;
       --isonim-border: #2A2C3A;
       --isonim-border-strong: #363849;
       --isonim-border-faint: #1F212C;
+      --isonim-border-popup: #334155;
+      --isonim-border-elevated: #2A2C3A;
       --isonim-text-primary: #F1F3F9;
       --isonim-text-secondary: #B4B8C8;
       --isonim-text-muted: #989DB2;
       --isonim-text-dim: #8D92A8;
+      --isonim-text-disabled: #737894;
       --isonim-text-body: #D6DDF0;
       --isonim-accent: #5B58D6;
       --isonim-accent-soft: #262552;
@@ -105,6 +126,13 @@ proc injectEditorStyles*() =
       --isonim-accent-pill-bg: rgba(124, 122, 237, 0.22);
       --isonim-accent-pill-ink: #D8DFFF;
       --isonim-accent-border: rgba(124, 122, 237, 0.42);
+      --isonim-accent-gradient: linear-gradient(135deg, #7C7AED, #A5A4F3);
+      --isonim-spec-link: #8E8EE6;
+      --isonim-spec-link-hover: #A8A8F0;
+      --isonim-spec-quote-border: #4B4B6A;
+      --isonim-spec-quote-bg: rgba(255, 255, 255, 0.02);
+      --isonim-spec-selection: rgba(124, 124, 218, 0.32);
+      --isonim-scrim: rgba(11, 18, 32, 0.72);
       --isonim-ok: #34D399;
       --isonim-warn: #F59E0B;
       --isonim-error: #FCA5A5;
@@ -193,15 +221,20 @@ proc injectEditorStyles*() =
     [data-preview-center-column] { container-type: inline-size; container-name: preview-chrome; }
     [data-preview-viewport-pinned-option="true"] { display: none !important; }
     @container preview-chrome (max-width: 1000px) {
-      [data-preview-chrome-bar] { gap: 4px !important; padding-left: 4px !important; padding-right: 4px !important; }
+      [data-preview-chrome-bar] { gap: 3px !important; padding-left: 4px !important; padding-right: 4px !important; }
       [data-preview-toolbar-spacer] { min-width: 0 !important; }
       [data-preview-chrome-bar] [data-choice-group-has-icon="true"] {
-        min-width: 24px !important; width: 24px !important;
+        min-width: 22px !important; width: 22px !important;
         box-sizing: border-box; padding: 2px !important;
       }
       [data-preview-viewport-strip-host] [data-choice-group-pill] {
-        min-width: 0 !important; padding: 2px 6px !important;
+        min-width: 0 !important; padding: 2px 5px !important;
       }
+      [data-preview-zoom-cluster] { gap: 3px !important; }
+      [data-preview-zoom-trough] { gap: 2px !important; padding: 1px 2px !important; }
+      [data-preview-zoom-trough] button { padding: 2px 4px !important; min-width: 20px !important; }
+      [data-preview-zoom-level] { min-width: 36px !important; padding: 2px 4px !important; }
+      [data-preview-publish-button="true"] { padding: 0 7px !important; gap: 4px !important; }
     }
     @container preview-chrome (max-width: 640px) {
       [data-preview-viewport-strip-host] { display: none !important; }
@@ -300,7 +333,7 @@ proc injectEditorStyles*() =
       .editor-manual-inspector { width: min(320px, 38vw) !important; min-width: min(320px, 38vw) !important; max-width: min(320px, 38vw) !important; }
       .editor-tabbar > div { padding: 0 6px !important; font-size: 10px !important; }
     }
-    .editor-input::placeholder { color: #475569; }
+    .editor-input::placeholder { color: var(--isonim-text-muted); }
     /* A text field's Active (light border) and Focus (accent ring) states,
        including the search boxes' enclosing fields, live in index.html
        ("Text field states"): the ring only when the keyboard moved focus. */
