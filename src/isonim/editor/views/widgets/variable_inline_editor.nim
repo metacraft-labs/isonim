@@ -320,12 +320,9 @@ proc mountVariableInlineEditor*[R, E](r: R; parent: E; vm: EditorVM;
       tdiv(display = "flex", align_items = "center", gap = "8px"):
         input(
           ref = applyAllCheckbox,
+          class = "isonim-checkbox",
           `data-variable-inline-editor-apply-all` = "true",
-          `aria-label` = "Apply across all modes",
-          width = "16px",
-          height = "16px",
-          margin = "0",
-          cursor = "pointer")
+          `aria-label` = "Apply across all modes")
         span(font_size = "11px", color = vieTextMuted):
           text "Apply across all modes"
       # Diagnostic row — visible only when the last save was rejected.

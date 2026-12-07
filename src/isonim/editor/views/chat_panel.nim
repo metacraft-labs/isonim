@@ -158,6 +158,7 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
     tdiv(padding = "8px 12px", border_bottom = "1px solid " & borderFaint):
       label(display = "flex", align_items = "center", gap = "8px", color = textSecondary, font_size = "12px"):
         input(ref = approvalSetting, `type` = "checkbox",
+          class = "isonim-checkbox",
           `data-editor-control-approval` = "true",
           `aria-describedby` = "isonim-agent-navigation-help")
         text "Require approval for agent navigation"

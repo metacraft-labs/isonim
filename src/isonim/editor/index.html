@@ -212,6 +212,52 @@
         (--isonim-*), so each rule follows the Warm Light and Studio Dark
         themes. */
 
+      /* Checkbox: the CodeTracer Checkbox shape (16px box, 1px outline,
+        1.5px check, no fill when on) in IsoNim colours. Put the class on
+        the real <input type="checkbox">; it replaces the browser's box.
+        The check is an SVG, which cannot read CSS variables, so each theme
+        carries its own stroke colour (text/primary). */
+      .isonim-checkbox {
+        appearance: none;
+        -webkit-appearance: none;
+        flex: 0 0 16px;
+        width: 16px;
+        height: 16px;
+        margin: 0;
+        border-radius: 2px;
+        background: var(--isonim-bg-input) center / 16px 16px no-repeat;
+        box-shadow: inset 0 0 0 1px var(--isonim-border-strong);
+        cursor: pointer;
+        transition: background-color 0.14s ease, box-shadow 0.14s ease;
+      }
+      .isonim-checkbox:checked {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3 8.063L6.663 11.5L13 4.5' stroke='%231D1C1A' stroke-width='1.5' stroke-linecap='square'/%3E%3C/svg%3E");
+      }
+      .isonim-checkbox:indeterminate {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3 8L13 8' stroke='%231D1C1A' stroke-width='1' stroke-linecap='square'/%3E%3C/svg%3E");
+      }
+      [data-theme="dark"] .isonim-checkbox:checked {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3 8.063L6.663 11.5L13 4.5' stroke='%23F1F3F9' stroke-width='1.5' stroke-linecap='square'/%3E%3C/svg%3E");
+      }
+      [data-theme="dark"] .isonim-checkbox:indeterminate {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3 8L13 8' stroke='%23F1F3F9' stroke-width='1' stroke-linecap='square'/%3E%3C/svg%3E");
+      }
+      .isonim-checkbox:hover:not(:disabled),
+      label:hover > .isonim-checkbox:not(:disabled) {
+        background-color: var(--isonim-bg-hover);
+        box-shadow: inset 0 0 0 1px var(--isonim-text-muted);
+      }
+      .isonim-checkbox:focus-visible {
+        outline: 2px solid var(--isonim-accent);
+        outline-offset: 1px;
+      }
+      .isonim-checkbox:disabled {
+        background-color: var(--isonim-bg-surface);
+        box-shadow: inset 0 0 0 1px var(--isonim-border);
+        cursor: default;
+        opacity: 0.6;
+      }
+
       /* Tooltip: shown by the script at the end of <body> in place of the
         browser's own `title` tooltip. Small by default, wide once it wraps. */
       .isonim-tooltip {

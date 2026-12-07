@@ -2014,12 +2014,9 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                 height = prInputHeight):
             input(
               ref = checkboxNode,
+              class = "isonim-checkbox",
               `data-property-row-input` = "true",
-              `aria-label` = "Toggle " & cfg.name,
-              width = "14px",
-              height = "14px",
-              margin = "0",
-              cursor = "pointer")
+              `aria-label` = "Toggle " & cfg.name)
             # Phase H: the boolean kind has no inline-prefix pattern —
             # the checkbox already encodes the value visually. The
             # label sits to the right of the checkbox as muted text so
