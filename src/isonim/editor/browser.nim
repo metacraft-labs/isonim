@@ -150,10 +150,10 @@ proc injectEditorStyles*() =
       --isonim-border: #3A3A3A;
       --isonim-border-strong: #565656;
       --isonim-border-faint: #282828;
-      /* Text-field outline: 3:1 against the panel (#282828) and the
-         field's own fill, so every field reads as a field at rest. */
-      --isonim-border-field: #707070;
-      --isonim-border-field-hover: #949494;
+      /* Text-field outline: a quiet edge at rest (halfway between the
+         panel #282828 and #707070), the full #707070 (3:1) on hover. */
+      --isonim-border-field: #4C4C4C;
+      --isonim-border-field-hover: #707070;
       /* Disabled controls fade less than in Warm Light: a muted label
          at 0.6 still reads (about 2.6:1) yet clearly sits behind the
          enabled ones (4.6:1). */
@@ -212,6 +212,16 @@ proc injectEditorStyles*() =
     html[data-theme="gold"] :is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field]):not(:focus-within, [data-property-row-readonly="true"] *):hover,
     html[data-theme="gold"] [data-property-row]:hover [data-property-row-field="true"]:not(:focus-within, [data-property-row-readonly="true"] *) {
       border-color: var(--isonim-border-field-hover) !important;
+    }
+    /* Disabled Inspector controls (layout direction, wrap / grid
+       toggles, class-scope chips, add / delete) are drawn in the same
+       grey as enabled ones; fade them so they read as off. */
+    html[data-theme="gold"] .editor-inspector :is([aria-disabled="true"], :disabled) {
+      opacity: var(--isonim-disabled-opacity) !important;
+      cursor: not-allowed !important;
+    }
+    html[data-theme="gold"] .editor-inspector :is([aria-disabled="true"], :disabled) :is([aria-disabled="true"], :disabled) {
+      opacity: 1 !important;
     }
     /* Inspector fields other than the numeric pill take the shared
        Active border too (index.html gives it to the pill only). */
