@@ -59,6 +59,7 @@ import ./inspector_search
 import ./section_position
 import ./section_raw_css
 import isonim/editor/views/ct_icons
+import isonim/editor/views/inspector_text
 
 const
   layoutControlsToggleLabel* = "Show layout auto grid constraint controls"
@@ -281,6 +282,7 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
       button(ref = toggle, `type` = "button",
              `data-layout-controls-toggle` = "true",
              `data-isonim-focus-id` = "layout-controls-toggle",
+             `data-inspector-text` = inspectorTextGroup,
              `aria-label` = layoutControlsToggleLabel,
              `aria-expanded` = "false",
              display = "flex", align_items = "center", gap = "6px",
@@ -294,10 +296,15 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
               flex_shrink = "0")
         span(ref = toggleText):
           text "Auto layout, grid, constraints"
+        # A chip, not text: it names the responsive mode being edited.
         span(ref = modeTag, `data-layout-responsive-mode` = "true",
+             `data-inspector-group-tag` = "true",
              title = "The responsive mode the preview is showing",
-             margin_left = "auto", color = accent,
-             font_family = "monospace", font_size = "10px"):
+             margin_left = "auto", padding = "1px 6px", border_radius = "4px",
+             background_color = "var(--isonim-accent-pill-bg, #FCEEB0)",
+             color = "var(--isonim-accent-pill-ink, #563900)",
+             text_transform = "capitalize", font_size = "10px",
+             line_height = "14px"):
           text ""
       tdiv(ref = panel, `data-layout-controls` = "true",
            role = "group", `aria-label` = "Auto layout, grid and constraints",
@@ -307,34 +314,31 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
              role = "group", `aria-label` = "Auto layout", tabindex = "-1",
              display = "flex", flex_direction = "column", gap = "2px",
              min_width = "0", outline = "none"):
-          span(font_size = "10px", font_weight = "600", color = textMuted,
-               text_transform = "uppercase", letter_spacing = "0.4px"):
+          span(`data-inspector-text` = inspectorTextGroup):
             text "Auto layout"
           tdiv(ref = autoRows, `data-layout-controls-rows` = "auto-layout",
                display = "flex", flex_direction = "column",
                min_width = "0")
           span(ref = autoNote, `data-layout-controls-note` = "auto-layout",
-               font_size = "10px", color = textMuted):
+               `data-inspector-text` = inspectorTextNote):
             text "Auto layout applies to a vertical or horizontal layout."
         tdiv(ref = gridGroup, `data-layout-controls-group` = "grid",
              role = "group", `aria-label` = "Grid tracks", tabindex = "-1",
              display = "flex", flex_direction = "column", gap = "2px",
              min_width = "0", outline = "none"):
-          span(font_size = "10px", font_weight = "600", color = textMuted,
-               text_transform = "uppercase", letter_spacing = "0.4px"):
+          span(`data-inspector-text` = inspectorTextGroup):
             text "Grid tracks"
           tdiv(ref = gridRows, `data-layout-controls-rows` = "grid",
                display = "flex", flex_direction = "column",
                min_width = "0")
           span(ref = gridNote, `data-layout-controls-note` = "grid",
-               font_size = "10px", color = textMuted):
+               `data-inspector-text` = inspectorTextNote):
             text "Grid tracks apply to a grid layout."
         tdiv(ref = constraintsGroup, `data-layout-controls-group` = "constraints",
              role = "group", `aria-label` = "Constraints", tabindex = "-1",
              display = "flex", flex_direction = "column", gap = "2px",
              min_width = "0", outline = "none"):
-          span(font_size = "10px", font_weight = "600", color = textMuted,
-               text_transform = "uppercase", letter_spacing = "0.4px"):
+          span(`data-inspector-text` = inspectorTextGroup):
             text "Constraints"
           tdiv(ref = constraintRows, `data-layout-controls-rows` = "constraints",
                display = "flex", flex_direction = "column",
@@ -344,8 +348,7 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
              tabindex = "-1",
              display = "flex", flex_direction = "column", gap = "4px",
              min_width = "0", outline = "none"):
-          span(font_size = "10px", font_weight = "600", color = textMuted,
-               text_transform = "uppercase", letter_spacing = "0.4px"):
+          span(`data-inspector-text` = inspectorTextGroup):
             text "Responsive overrides"
           tdiv(ref = overrideProperty, min_width = "0")
           input(ref = overrideValue, `type` = "text",
@@ -379,7 +382,6 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
     r.setStyle(panel, "display", if shown: "flex" else: "none")
     if shown: r.paintCtIcon(chevron, ctUiChevronDown)
     else: r.paintCtIcon(chevron, ctUiChevronRight)
-    r.setStyle(toggle, "color", if shown: textPrimary else: textMuted)
   createRenderEffect proc() =
     r.setTextContent(modeTag, layoutModeKey(vm.viewport.val))
   r.addEventListener(toggle, "click", proc() =

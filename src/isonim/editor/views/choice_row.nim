@@ -345,9 +345,15 @@ proc renderCompactChoiceRow*[R, E](r: R; label, ariaLabel: string;
           overflow = "visible",
           role = "group",
           `aria-label` = ariaLabel,
-          `data-compact-choice-row` = "true"):
+          `data-compact-choice-row` = "true",
+          # A labelled row is a field: in the Inspector its name sits inside
+          # the field's well, like every other field's (browser.nim,
+          # "Inspector text roles").
+          `data-compact-choice-field` = (if hasLabel: "true" else: "false")):
       if hasLabel:
-        span(font_size = "10px", color = textMuted,
+        span(`data-compact-choice-label` = "true",
+              title = label,
+              font_size = "10px", color = textMuted,
               white_space = "nowrap", overflow = "hidden",
               text_overflow = "ellipsis"):
           text label

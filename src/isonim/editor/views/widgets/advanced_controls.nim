@@ -30,6 +30,7 @@ import isonim/editor/views/view_lifecycle
 import ./property_commit
 import ./property_row
 import ./inspector_search
+import isonim/editor/views/inspector_text
 import isonim/editor/views/ct_icons
 
 when defined(js):
@@ -261,6 +262,7 @@ proc mountAdvancedDisclosure*[R, E](r: R; parent: E; vm: EditorVM;
       button(ref = toggle, `type` = "button",
              `data-advanced-controls-toggle` = property,
              `data-isonim-focus-id` = "advanced-controls-" & property,
+             `data-inspector-text` = inspectorTextGroup,
              `aria-expanded` = "false",
              display = "flex", align_items = "center", gap = "6px",
              height = "22px", padding = "0 4px",
@@ -288,7 +290,6 @@ proc mountAdvancedDisclosure*[R, E](r: R; parent: E; vm: EditorVM;
     r.setStyle(panel, "display", if shown: "flex" else: "none")
     if shown: r.paintCtIcon(chevron, ctUiChevronDown)
     else: r.paintCtIcon(chevron, ctUiChevronRight)
-    r.setStyle(toggle, "color", if shown: advTextPrimary else: advTextMuted)
   r.addEventListener(toggle, "click", proc() =
     vm.inspector.toggleAdvancedControls(property))
   stopAdvActivationKeys(r, toggle)
@@ -460,19 +461,29 @@ proc mountCompoundNumberField*[R, E](r: R; parent: E;
   ## once on release; Escape or pointer cancellation restores ("Numeric
   ## Inputs"; "Planned interaction parity").
   var labelEl, inputEl: E
+  # One field, its name inside the well like every Inspector field
+  # (inspector_text.nim): the name scrubs, the value is typed.
   let node = ui(r):
-    tdiv(display = "flex", align_items = "center", gap = "4px", min_width = "0"):
-      span(ref = labelEl, font_size = "10px", color = advTextMuted,
-           width = "34px", flex_shrink = "0", cursor = "ew-resize",
-           user_select = "none", touch_action = "none"):
+    tdiv(`data-property-row-field` = "true",
+         display = "flex", align_items = "center", gap = "6px",
+         min_width = "0", height = "24px", padding = "0 8px",
+         box_sizing = "border-box",
+         border = "1px solid " & advBorder, border_radius = "6px",
+         background_color = advTrough):
+      span(ref = labelEl, `data-inspector-text` = inspectorTextName,
+           font_size = "11px", color = advTextMuted,
+           flex_shrink = "0", cursor = "ew-resize",
+           user_select = "none", touch_action = "none",
+           white_space = "nowrap"):
         text field.label
       input(ref = inputEl, `type` = "text", spellcheck = "false",
             autocomplete = "off", class = "editor-input",
-            height = "22px", min_width = "0", flex = "1",
-            padding = "0 6px", box_sizing = "border-box",
-            border = "1px solid " & advBorder, border_radius = "4px",
-            background_color = advTrough, color = advTextPrimary,
-            font_family = "inherit", font_size = "11px")
+            height = "100%", min_width = "0", flex = "1",
+            padding = "0", box_sizing = "border-box",
+            border = "none", outline = "none",
+            background_color = "transparent", color = advTextPrimary,
+            text_align = "right",
+            font_family = "inherit", font_size = "12px")
   r.setAttribute(inputEl, "aria-label", field.ariaLabel)
   r.setAttribute(labelEl, "data-compound-scrub", field.ariaLabel)
   r.setAttribute(labelEl, "title", "Drag to scrub " & field.ariaLabel)

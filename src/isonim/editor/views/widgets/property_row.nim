@@ -63,6 +63,7 @@ import isonim/editor/types
 import isonim/editor/numeric_precision
 import isonim/editor/numeric_expression
 import isonim/editor/viewmodels
+import isonim/editor/views/inspector_text
 import isonim/editor/views/choice_row
 import isonim/editor/views/ct_icons
 import isonim/editor/views/widgets/choice_group
@@ -1307,7 +1308,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
               # A one- or two-letter glyph where the catalogue has one (X, Y,
               # W, H) because Figma uses those too and they read faster than
               # the word; the full name otherwise.
-              text (if prefix.len > 0: prefix else: cfg.name)
+              text (if prefix.len > 0: prefix else: inspectorFieldName(cfg.name))
             input(
               ref = inputNode,
               `data-property-row-input` = "true",
@@ -1731,7 +1732,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                   user_select = "none", flex_shrink = "0",
                   white_space = "nowrap", overflow = "hidden",
                   text_overflow = "ellipsis", max_width = "40%"):
-              text cfg.name
+              text inspectorFieldName(cfg.name)
             tdiv(
               ref = swatchNode,
               role = "button",
@@ -1875,7 +1876,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                   user_select = "none", flex_shrink = "0",
                   white_space = "nowrap", overflow = "hidden",
                   text_overflow = "ellipsis", max_width = "52%"):
-              text cfg.name
+              text inspectorFieldName(cfg.name)
         r.appendChild(valueSlot, wrapped)
         let host = ui(r):
           tdiv(
@@ -1971,7 +1972,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                   user_select = "none", flex_shrink = "0",
                   white_space = "nowrap", overflow = "hidden",
                   text_overflow = "ellipsis", max_width = "46%"):
-              text cfg.name
+              text inspectorFieldName(cfg.name)
             input(
               ref = inputNode,
               `data-property-row-input` = "true",

@@ -145,8 +145,8 @@ proc mountSectionSource*[R, E](r: R; parent: E; vm: EditorVM) =
             border = "1px solid " & border, border_radius = "4px",
             padding = "6px 8px", background_color = "var(--isonim-bg-surface, #F2EFE9)",
             font_size = "11px"):
-        span(color = textDim, font_size = "10px",
-              text_transform = "uppercase", letter_spacing = "0.4px"):
+        span(`data-inspector-text` = "name",
+              color = "var(--isonim-text-muted, #6B675F)", font_size = "11px"):
           text "Ownership"
         span(ref = ownershipEl,
               `data-source-ownership` = "true",

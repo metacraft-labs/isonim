@@ -564,6 +564,7 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
       button(ref = toggle, `type` = "button",
              `data-box-model-toggle` = "true",
              `data-isonim-focus-id` = "box-model-toggle",
+             `data-inspector-text` = "group",
              `aria-expanded` = "false",
              display = "flex", align_items = "center", gap = "6px",
              height = "22px", padding = "0 4px",
@@ -661,7 +662,6 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
     r.setStyle(panel, "display", if shown: "flex" else: "none")
     if shown: r.paintCtIcon(chevron, ctUiChevronDown)
     else: r.paintCtIcon(chevron, ctUiChevronRight)
-    r.setStyle(toggle, "color", if shown: textPrimary else: textMuted)
   r.addEventListener(toggle, "click", proc() = vm.inspector.toggleBoxModel())
   # Native button activation gives Enter and Space one click each; keep the
   # editor's own shortcuts from seeing them.

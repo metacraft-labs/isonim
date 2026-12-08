@@ -206,12 +206,12 @@ proc injectEditorStyles*() =
        hover. Same field set as the shared text-field rule in
        index.html; fields drawn without a border (border: none) stay
        borderless, and Active / Focus / read-only keep their own look. */
-    html[data-theme="gold"] :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field]) *):not(:focus, :disabled, [readonly]),
-    html[data-theme="gold"] :is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field]):not(:focus-within, [data-property-row-readonly="true"] *) {
+    html[data-theme="gold"] :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field], [data-compact-choice-field="true"]) *):not(:focus, :disabled, [readonly]),
+    html[data-theme="gold"] :is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field], [data-compact-choice-field="true"]):not(:focus-within, [data-property-row-readonly="true"] *) {
       border-color: var(--isonim-border-field) !important;
     }
-    html[data-theme="gold"] :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field]) *):not(:focus, :disabled, [readonly]):hover,
-    html[data-theme="gold"] :is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field]):not(:focus-within, [data-property-row-readonly="true"] *):hover,
+    html[data-theme="gold"] :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field], [data-compact-choice-field="true"]) *):not(:focus, :disabled, [readonly]):hover,
+    html[data-theme="gold"] :is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field], [data-compact-choice-field="true"]):not(:focus-within, [data-property-row-readonly="true"] *):hover,
     html[data-theme="gold"] [data-property-row]:hover [data-property-row-field="true"]:not(:focus-within, [data-property-row-readonly="true"] *) {
       border-color: var(--isonim-border-field-hover) !important;
     }
@@ -228,8 +228,73 @@ proc injectEditorStyles*() =
     }
     /* Inspector fields other than the numeric pill take the shared
        Active border too (index.html gives it to the pill only). */
-    html[data-theme="gold"] [data-property-row-field]:focus-within:not([data-property-row-readonly="true"] *) {
+    html [data-property-row-field]:focus-within:not([data-property-row-readonly="true"] *) {
       border-color: color-mix(in srgb, var(--isonim-text-primary) 50%, transparent) !important;
+    }
+
+    /* ---- Inspector text roles (views/inspector_text.nim) ------------
+       Five kinds of text, one look each:
+         section title  13px primary            (set by the section header)
+         group heading  11px secondary + hairline to the right edge
+         field name     11px muted, inside its field
+         value          12px, inside its field
+         note           10px dim
+       Views set their own sizes inline, hence !important here. */
+    .editor-inspector [data-inspector-text="group"],
+    .editor-inspector [data-layout-padding-label] {
+      display: flex !important;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      box-sizing: border-box;
+      font-size: 11px !important;
+      line-height: 16px;
+      color: var(--isonim-text-secondary) !important;
+      text-transform: none !important;
+      letter-spacing: 0 !important;
+    }
+    .editor-inspector [data-inspector-text="group"]::after,
+    .editor-inspector [data-layout-padding-label]::after {
+      content: "";
+      order: 1;
+      flex: 1 1 auto;
+      min-width: 12px;
+      height: 1px;
+      /* border-strong: plain border vanishes on an open section's fill */
+      background-color: var(--isonim-border-strong);
+    }
+    /* A tag on a heading (the responsive mode chip) sits after the line. */
+    .editor-inspector [data-inspector-text="group"] > [data-inspector-group-tag] {
+      order: 2;
+      margin-left: 0 !important;
+    }
+    /* Fold-out headings are buttons: brighter on hover. */
+    .editor-inspector button[data-inspector-text="group"]:hover {
+      color: var(--isonim-text-primary) !important;
+    }
+    .editor-inspector :is([data-property-row-field-label], [data-compact-choice-label], [data-inspector-text="name"]) {
+      font-size: 11px !important;
+      color: var(--isonim-text-muted) !important;
+    }
+    .editor-inspector [data-property-row-field] :is(input, [data-choice-group-trigger-label]) {
+      font-size: 12px !important;
+    }
+    .editor-inspector :is([data-inspector-text="note"], [data-layout-source-impact-property]) {
+      font-size: 10px !important;
+      line-height: 14px;
+      color: var(--isonim-text-dim) !important;
+    }
+    /* A labelled choice row (Display, Flex direction) is a field: its
+       name inside the well, the choices on the right. */
+    .editor-inspector [data-compact-choice-field="true"] {
+      grid-template-columns: auto minmax(0, 1fr) !important;
+      column-gap: 8px !important;
+      min-height: 28px !important;
+      box-sizing: border-box;
+      padding: 0 3px 0 8px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background-color: var(--isonim-bg-input);
     }
 
     html, body {

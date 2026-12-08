@@ -28,6 +28,7 @@ import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/views/choice_row
+import isonim/editor/views/inspector_text
 import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/property_row
 import isonim/editor/views/widgets/section_raw_css
@@ -236,7 +237,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
         sectionCss.registerSectionCssRow(displayWiring)
         sectionCss.registerSectionCssRow(directionWiring)
         for (property, wiring) in [("display", displayWiring), ("flex-direction", directionWiring)]:
-          let strip = renderCompactChoiceRow[R, E](r, property,
+          let strip = renderCompactChoiceRow[R, E](r, inspectorFieldName(property),
             "Choose layout source scope for " & property, wiring.scopeOptions,
             visibleLimit = 2)
           r.setAttribute(strip.root, "data-layout-source-scope-property", property)
