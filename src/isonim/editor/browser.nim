@@ -57,9 +57,11 @@ proc injectEditorStyles*() =
       --isonim-bg-activity: #F4F1EA;
       --isonim-bg-hover: #EAE6DD;
       --isonim-preview-dots: rgba(29, 28, 26, 0.11);
-      --isonim-border: #E5E0D7;
-      --isonim-border-strong: #D5CFC5;
-      --isonim-border-faint: #ECE8E1;
+      /* Borders sit 30% further from the panel (#FCFBF8) than the
+         first values (#E5E0D7 / #D5CFC5 / #ECE8E1). */
+      --isonim-border: #DED8CD;
+      --isonim-border-strong: #C9C2B6;
+      --isonim-border-faint: #E7E2DA;
       --isonim-text-primary: #1D1C1A;
       --isonim-text-secondary: #4A4742;
       --isonim-text-muted: #646058;
