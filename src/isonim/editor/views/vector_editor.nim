@@ -16,17 +16,19 @@ when defined(js):
   import isonim/editor/browser_vector_adapter
 
 const
-  bgBase = "var(--isonim-bg-base, #F7F5F0)"
-  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
-  bgSidebar = "var(--isonim-bg-sidebar, #FAF8F4)"
-  bgCard = "var(--isonim-bg-card, #FCFBF8)"
-  border = "var(--isonim-border, #E5E0D7)"
-  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
+  bgBase = "var(--isonim-bg-base, #F7F6F4)"
+  bgSurface = "var(--isonim-bg-surface, #E4E2DF)"
+  bgSidebar = "var(--isonim-bg-sidebar, #EFEEEC)"
+  bgCard = "var(--isonim-bg-card, #FFFFFF)"
+  border = "var(--isonim-border, #D9D6D1)"
+  borderFaint = "var(--isonim-border-faint, #E4E2DF)"
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textSecondary = "var(--isonim-text-secondary, #4A4742)"
-  textMuted = "var(--isonim-text-muted, #6B675F)"
-  textDim = "var(--isonim-text-dim, #8D887E)"
-  accent = "var(--isonim-accent, #0F766E)"
+  textSecondary = "var(--isonim-text-secondary, #4D4B48)"
+  textMuted = "var(--isonim-text-muted, #5B5955)"
+  textDim = "var(--isonim-text-dim, #6A6864)"
+  accent = "var(--isonim-accent, #4F46E5)"
+  accentSoft = "var(--isonim-accent-pill-bg, rgba(79, 70, 229, 0.11))"
+  accentOn = "var(--isonim-accent-on, #FFFFFF)"
 
 proc extractSvgAttrValue(tag, attrName: string): string =
   let needle1 = attrName & "=\""
@@ -218,7 +220,7 @@ proc bindVectorLayerRowState[R, E](r: R; node: E; sig: Signal[int];
     let on = capturedSig.val == capturedIdx
     r.setAttribute(capturedNode, "aria-selected", if on: "true" else: "false")
     r.setStyle(capturedNode, "background-color",
-      if on: accent & "22" else: "transparent")
+      if on: accentSoft else: "transparent")
 
 proc vectorLayerHandler(vm: EditorVM; index: int): proc() =
   let captured = index
@@ -246,7 +248,7 @@ proc bindVectorLayerState[R, E](r: R; node: E; vm: EditorVM; index: int) =
     let isSelected = vm.isSelectedVectorLayer(captured)
     r.setAttribute(node, "aria-selected", if isSelected: "true" else: "false")
     r.setStyle(node, "background-color",
-      if isSelected: accent & "22" else: "transparent")
+      if isSelected: accentSoft else: "transparent")
 
 proc bindVectorSourceState[R, E](r: R; node: E; vm: EditorVM) =
   ## Source write state, exposed on the toolbar. There is no Save control
@@ -341,7 +343,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
             text "100%"
           tdiv(padding = "4px 10px", border_radius = "4px",
                 font_size = "11px", font_weight = "500",
-                background_color = accent, color = textPrimary,
+                background_color = accent, color = accentOn,
                 cursor = "pointer"):
             text "Export SVG"
           block:
@@ -654,7 +656,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                     onclick = onSelect,
                     onkeydown = onSelect,
                     padding = "4px 12px", cursor = "pointer",
-                    background_color = (if isSel: accent & "22" else: "transparent")):
+                    background_color = (if isSel: accentSoft else: "transparent")):
                 span(font_size = "10px", color = textMuted):
                   text "\xE2\x97\x8B"
                 span(font_size = "11px",
@@ -685,16 +687,26 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
           vectorRefusal.val =
             if outcome.diagnostics.len > 0: outcome.diagnostics[0].message
             else: "This vector edit was refused.")
+    # The symbol list follows every accepted edit and every undo or redo of
+    # a symbol; for the open symbol the canvas has already shown that
+    # content (it made the edit, or followed the step), so such a change is
+    # not loaded again. It is told apart by the open document, which those
+    # steps set to the same content (`vectorSymbolContentIsDocument`); the
+    # document is read untracked, so only the list and the selection rerun
+    # the mount.
     createRenderEffect proc() =
       var symbolName = "Vector Symbol"
       var svgContent = ""
+      var canvasShowsContent = false
       let symbols = vm.vectorEditor.symbols.val
       let selected = vm.vectorEditor.selectedSymbol.val
       if selected >= 0 and selected < symbols.len:
         symbolName = symbols[selected].name
         svgContent = symbols[selected].svgContent
+        canvasShowsContent = untrack(proc(): bool =
+          vm.vectorSymbolContentIsDocument(selected))
       mountFabricVectorEditor(fabricHost, symbolName, svgContent,
-        vm.vectorEditor.activeTool.val.toolSlug)
+        vm.vectorEditor.activeTool.val.toolSlug, canvasShowsContent)
     # The editor's undo and redo of a vector edit (one timeline, editor
     # spec "Saving") move the vector history; the canvas follows, showing
     # what was accepted with the entry now on top of it.
@@ -702,6 +714,26 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       let history = vm.vectorEditor.undoStack.val
       showFabricVectorHistory(fabricHost,
         if history.len > 0: history[^1].sourceEdit.historyId else: 0)
+    # An undo or redo, once complete (`historySteps` is written after the
+    # step's document and stacks): when the canvas holds no canvas for the
+    # entry now on top and the step changed the open symbol's file, the
+    # canvas loads the symbol again from what the file now holds (editor
+    # spec "Opening the vector editor"). A commit does not move the count,
+    # so the canvas it just accepted is never reloaded; nor does the first
+    # run, at the mount, which shows the symbol as it is opened.
+    var stepsSeen = -1
+    createRenderEffect proc() =
+      let steps = vm.vectorEditor.historySteps.val
+      if stepsSeen < 0 or steps == stepsSeen:
+        stepsSeen = steps
+        return
+      stepsSeen = steps
+      untrack proc() =
+        let history = vm.vectorEditor.undoStack.val
+        let source = vm.openVectorSymbolSource()
+        followFabricVectorHistoryStep(fabricHost,
+          if history.len > 0: history[^1].sourceEdit.historyId else: 0,
+          source.owned, source.svg)
     # The refusal's reason, beside the canvas, until the next accepted edit.
     createRenderEffect proc() =
       let reason = vectorRefusal.val

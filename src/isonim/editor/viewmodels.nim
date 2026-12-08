@@ -12,6 +12,7 @@ import isonim/core/[signals, computation, batch]
 import isonim/viewmodel
 import isonim/services/[async_value, streams, actions]
 import isonim/editor/types
+import isonim/editor/property_labels
 import isonim/editor/preview_zoom
 import isonim/editor/preview_fullscreen
 import isonim/editor/html_classes
@@ -134,6 +135,17 @@ type
     rule*: string
       ## The rule the project's writer writes, when the editor knows it
       ## (`CSSPropertyEditTransaction.previewRule`); "" otherwise.
+    andThen*: seq[PreviewValueRequest]
+      ## More values to show, in order, after this one and its followers, as
+      ## part of the same request. Revert and Discard withdraw every edit
+      ## that is not written at once, and the preview shows the value each
+      ## one leaves, as undoing them one by one would
+      ## (`InspectorVM.discardCssPropertyEdits`). One request rather than one
+      ## per edit: the preview view decides once, for all of them, whether
+      ## the preview has to be reloaded (`EditorVM.notePreviewValueApplied`),
+      ## and several writes of this signal inside one `batch` would reach the
+      ## view as the last of them only. The `generation` and `andThen` of
+      ## these values are not read. Empty for every other request.
 
   BoxCanvasDraft* = object
     ## A drag of a canvas margin or padding handle that has not been released
@@ -330,6 +342,18 @@ type
     diagnostics*: Signal[seq[VectorDiagnostic]]
     undoStack*: Signal[seq[VectorEditTransaction]]
     redoStack*: Signal[seq[VectorEditTransaction]]
+    historySteps*: Signal[int]
+      ## Counts the undo and redo steps of the vector history, written once
+      ## a step is complete (its document and both stacks are current), so a
+      ## reader sees an undo or redo as such: a commit changes the stacks
+      ## but not this count. The vector view follows it to load the open
+      ## symbol again from its file after a step it holds no canvas for.
+    historyStepSymbol*: string
+      ## The symbol whose edit the last undo or redo step took back or made
+      ## again (its name), written before ``historySteps``. The vector view
+      ## reloads the open symbol only after a step of its own edit
+      ## (``openVectorSymbolSource``); the document cannot say that, since it
+      ## stays the open symbol's whichever symbol's edit a step changed.
     searchFilter*: Signal[string]
     filteredSymbols*: Memo[seq[VectorSymbol]]
     selectedSymbol*: Signal[int] ## Index into symbols (-1 = none)
@@ -625,7 +649,10 @@ type
       ## Set by any commit, undo or redo since the last write whose value the
       ## preview could not show (`applyPreviewStyle` returned false), and
       ## cleared only by that write: it forces the write's reload, which is
-      ## what shows such an edit. A separate flag rather than
+      ## what shows such an edit. (An undo or redo that leaves nothing to
+      ## write reloads the preview at once instead, and clears it:
+      ## `notePreviewValueApplied`; Revert and Discard, which leave nothing to
+      ## write, clear it too.) A separate flag rather than
       ## `previewShowsPendingEdits` going false, because the next commit the
       ## preview does show must not take the reload back -- a padding edit the
       ## preview could not show and a margin edit it could, written together,
@@ -766,6 +793,16 @@ type
       ## drives `selectBackend` on the streaming-preview VM and mirrors
       ## `availableBackends` into the disabled state.
     hasSelection*: Memo[bool]
+
+func `==`*(a, b: PreviewValueRequest): bool =
+  ## Field by field, `andThen` included. Spelled out because the type holds
+  ## values of its own type, for which the generic object comparison the
+  ## request's signal uses cannot be instantiated.
+  a.generation == b.generation and a.elementId == b.elementId and
+    a.domPath == b.domPath and a.property == b.property and
+    a.value == b.value and a.sourceScope == b.sourceScope and
+    a.followers == b.followers and a.condition == b.condition and
+    a.rule == b.rule and a.andThen == b.andThen
 
 func hash*(key: PropertyBindingKey): Hash =
   ## Phase E.1: enables ``Table[PropertyBindingKey, VariableBinding]``.
@@ -3121,12 +3158,24 @@ proc findVectorSymbolStoryByComponentPath*(editor: EditorVM;
         return true
   false
 
+proc loadVectorSymbolDocument(editor: EditorVM; index: int)
+
 proc openVectorEditor*(editor: EditorVM; story: StoryRef): bool {.discardable.} =
   ## M-EVP-8: open the vector editor on the supplied vector-symbol
   ## story. Snapshots the prior view into ``previousView`` so ESC /
   ## the back affordance can restore it, populates the usage list and
   ## resets the carousel index. Returns false when ``story`` is not a
   ## vector-symbol story so callers can guard.
+  ##
+  ## The vector document becomes the chosen symbol's (editor spec "Opening
+  ## the vector editor"): an edit made on the canvas is committed against
+  ## it, so its transaction -- and the undo or redo of it -- is that
+  ## symbol's. When the document already is that symbol's it is kept: it
+  ## is the symbol's current document (every commit and history step keeps
+  ## it so). Otherwise it is imported from the symbol's content as the
+  ## symbol list holds it, which every commit and history step keeps equal
+  ## to what the symbol's file holds, so a symbol opened again shows its
+  ## edits, undo and redo as they left its file.
   if story.kind != skVectorSymbol:
     return false
   if editor.activeView.val != evVectorEditor:
@@ -3135,7 +3184,10 @@ proc openVectorEditor*(editor: EditorVM; story: StoryRef): bool {.discardable.} 
   let symbols = editor.vectorEditor.symbols.val
   for i, sym in symbols:
     if sym.name == story.name:
-      editor.vectorEditor.selectedSymbol.val = i
+      if editor.vectorEditor.document.val.source.symbolKey == sym.name:
+        editor.vectorEditor.selectedSymbol.val = i
+      else:
+        editor.loadVectorSymbolDocument(i)
       break
   editor.vectorEditorUsages.val =
     editor.computeVectorEditorUsages(story.name)
@@ -4136,12 +4188,13 @@ func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument
 func diagnoseUnsupportedVectorSvgFeatures*(svg: string;
     schemaKey = ""): seq[VectorDiagnostic]
 func diagnoseUnsupportedVectorPathEditing*(doc: VectorDocument): seq[VectorDiagnostic]
+proc followVectorSymbolDocument(editor: EditorVM; doc: VectorDocument)
 
-proc selectVectorSymbol*(editor: EditorVM; index: int): bool {.discardable.} =
+proc loadVectorSymbolDocument(editor: EditorVM; index: int) =
+  ## Make the symbol at ``index`` (in range) the selected one, with the
+  ## vector document imported from its content as the symbol list holds it,
+  ## and the document's diagnostics. The history is left as it is.
   let symbols = editor.vectorEditor.symbols.val
-  if index < 0 or index >= symbols.len:
-    return false
-
   editor.vectorEditor.selectedSymbol.val = index
   let doc = importVectorDocumentSvg(symbols[index], symbols[index].svgContent)
   editor.vectorEditor.document.val = doc
@@ -4150,6 +4203,13 @@ proc selectVectorSymbol*(editor: EditorVM; index: int): bool {.discardable.} =
     symbols[index].svgContent.diagnoseUnsupportedVectorSvgFeatures(
       doc.source.schemaKey) &
     doc.diagnoseUnsupportedVectorPathEditing()
+
+proc selectVectorSymbol*(editor: EditorVM; index: int): bool {.discardable.} =
+  let symbols = editor.vectorEditor.symbols.val
+  if index < 0 or index >= symbols.len:
+    return false
+
+  editor.loadVectorSymbolDocument(index)
   editor.vectorEditor.undoStack.val = @[]
   editor.vectorEditor.redoStack.val = @[]
   true
@@ -4432,7 +4492,7 @@ proc commandRequirementFailure(editor: EditorVM;
   if kind in {eckApply, eckSave} and
       editor.inspector.pendingSourceEdits.val.len > 0:
     if not permissions.writeSource:
-      return "This workspace is read-only for source changes."
+      return "This project is view-only, so changes cannot be saved."
     if not editor.sourceAdapterReady.val:
       return "No source edit adapter is ready."
     return ""
@@ -4453,7 +4513,7 @@ proc commandRequirementFailure(editor: EditorVM;
     if source.file.len == 0:
       return "No source metadata is available for the selected element."
     if not permissions.writeSource:
-      return "This workspace is read-only for source changes."
+      return "This project is view-only, so changes cannot be saved."
     if not editor.sourceAdapterReady.val:
       return "No source edit adapter is ready."
 
@@ -4719,6 +4779,10 @@ proc runEditorCommand*(editor: EditorVM;
     # The other three histories follow the same rule for the same reason:
     # they survive writes now, so "revert to the first entry" would throw
     # away values that are already on disk. See `splitUnsavedHistory`.
+    #
+    # The inspector's half also asks the preview to show what the file holds
+    # again, as undoing each withdrawn edit would: its edits are the ones the
+    # preview shows before they are written.
     editor.inspector.discardCssPropertyEdits()
     let foundationSplit = splitUnsavedHistory(editor.foundations.undoStack.val,
       editor.foundations.redoStack.val)
@@ -4762,10 +4826,13 @@ proc runEditorCommand*(editor: EditorVM;
       editor.variants.selectedVariant.val = selected
     let vectorSplit = splitUnsavedHistory(editor.vectorEditor.undoStack.val,
       editor.vectorEditor.redoStack.val)
-    if vectorSplit.unsaved.len > 0:
-      editor.vectorEditor.document.val = vectorSplit.unsaved[^1].beforeDocument
-    if vectorSplit.reapply.len > 0:
-      editor.vectorEditor.document.val = vectorSplit.reapply[^1].afterDocument
+    # Each reverted or reapplied edit leaves its own symbol's document (the
+    # last one per symbol wins, as for the tokens and variants above); the
+    # open document follows only an edit of the open symbol.
+    for history in vectorSplit.unsaved:
+      editor.followVectorSymbolDocument(history.beforeDocument)
+    for history in vectorSplit.reapply:
+      editor.followVectorSymbolDocument(history.afterDocument)
     editor.foundations.undoStack.val = foundationSplit.kept & foundationSplit.reapply
     editor.foundations.redoStack.val = @[]
     editor.foundations.impacts.val = @[]
@@ -4784,6 +4851,13 @@ proc runEditorCommand*(editor: EditorVM;
     editor.workspaceEditGeneratedArtifacts.val = @[]
     editor.workspaceEditRequiredTestCommands.val = @[]
     editor.workspaceEditReviewDiagnostics.val = @[]
+    # Nothing is pending now, so neither flag has a write to describe
+    # (`notePreviewValueApplied` clears them as well, once the preview view
+    # has applied the inspector's request). Left set, the next write that
+    # sets neither -- a foundation token edit's -- took its value to be on
+    # screen already and skipped the reload that shows it.
+    editor.previewShowsPendingEdits.val = false
+    editor.previewMissesPendingEdits.val = false
   of eckSave:
     if editor.sourceBindingMetadataDirty != nil and editor.sourceBindingMetadataDirty.val:
       editor.sourceBindingMetadataSave(proc(ok: bool; diagnostic: string) =
@@ -5957,7 +6031,7 @@ proc preparePropertyEdit*(inspector: InspectorVM;
     if normalizedRequest.newValue.strip.len == 0 or element.sourceFile.len == 0:
       outcome = withStatus(pesRejected, @[
         diagnostic(pedUnknownProperty, element, normalizedRequest.property,
-          "The selected element does not expose this property.")
+          "Can't change this setting on this element.")
       ])
       return PreparedPropertyEdit(outcome: outcome)
     prop = PropertyInfo(
@@ -6927,22 +7001,44 @@ proc journalSupersededBelow(inspector: InspectorVM;
         return (true, stack[i])
       return
 
+func previewValueFor(element: ElementRef; property, value: string;
+                     sourceScope = sskLocalInstance; condition = "";
+                     followers: seq[(string, string)] = @[];
+                     rule = ""): PreviewValueRequest =
+  ## The value `requestPreviewValue` asks the preview to show, without a
+  ## `generation`; one with no `property` when the element names no id the
+  ## preview can find it by.
+  let elementId =
+    if element.id.len > 0: element.id
+    elif element.sourceKey.len > 0: element.sourceKey
+    else: element.schemaKey
+  if elementId.len == 0 or property.len == 0: return
+  PreviewValueRequest(elementId: elementId, domPath: element.domPath,
+    property: property, value: value, sourceScope: sourceScope,
+    followers: followers, condition: condition, rule: rule)
+
+proc requestPreviewValues(inspector: InspectorVM;
+                          values: seq[PreviewValueRequest]) =
+  ## Ask the preview view to show each of `values`, in order, as one request
+  ## (`PreviewValueRequest.andThen`). A value with no `property` is left
+  ## out, and with none left nothing is asked.
+  var request = PreviewValueRequest()
+  for value in values:
+    if value.property.len == 0: continue
+    if request.property.len == 0: request = value
+    else: request.andThen.add value
+  if request.property.len == 0: return
+  request.generation = inspector.previewValueRequest.val.generation + 1
+  inspector.previewValueRequest.val = request
+
 proc requestPreviewValue(inspector: InspectorVM; element: ElementRef;
                          property, value: string;
                          sourceScope = sskLocalInstance; condition = "";
                          followers: seq[(string, string)] = @[];
                          rule = "") =
   ## Ask the preview view to show `value`. See `PreviewValueRequest`.
-  let elementId =
-    if element.id.len > 0: element.id
-    elif element.sourceKey.len > 0: element.sourceKey
-    else: element.schemaKey
-  if elementId.len == 0 or property.len == 0: return
-  inspector.previewValueRequest.val = PreviewValueRequest(
-    generation: inspector.previewValueRequest.val.generation + 1,
-    elementId: elementId, domPath: element.domPath,
-    property: property, value: value, sourceScope: sourceScope,
-    followers: followers, condition: condition, rule: rule)
+  inspector.requestPreviewValues(@[previewValueFor(element, property, value,
+    sourceScope, condition, followers, rule)])
 
 proc refuseHistoryStep(inspector: InspectorVM; step: InspectorHistoryStep) =
   inspector.editDiagnostics.val = @[PropertyEditDiagnostic(
@@ -7152,17 +7248,68 @@ proc discardCssPropertyEdits*(inspector: InspectorVM) =
   ## The saved entries stay in the history, because they are still things the
   ## user did and still things Ctrl+Z should walk back through. What is
   ## discarded stops being redoable, which is what discarding it means.
+  ##
+  ## An undo that was staged but not written is discarded too. The file
+  ## still holds the edit it undid, so that edit is put back -- on the undo
+  ## stack and in the model -- the way `splitUnsavedHistory` puts back the
+  ## other histories' edits. Without it the model kept the undone value while
+  ## the file kept the edit, and the edit could no longer be redone.
+  ##
+  ## And the preview is made to show what the file holds. Each withdrawn edit
+  ## was shown there when it was made, and the preview keeps that value for a
+  ## frame rebuilt later (`property_commit.applyPreviewStyle`); nothing else
+  ## takes it back, so the preview kept showing the edit and a rebuilt frame
+  ## (View, then Edit) showed it again. So the preview is asked, in one
+  ## request (`PreviewValueRequest.andThen`), to show the value each
+  ## withdrawn edit leaves, the latest edit's first, as undoing them one by
+  ## one would, and then each edit put back, as redoing it would. Showing a
+  ## value replaces the one the preview keeps, so a rebuilt frame shows the
+  ## file too. A value the preview cannot show that way -- an inline text
+  ## edit's text -- is shown by reloading the preview from the file
+  ## (`EditorVM.notePreviewValueApplied`).
   let stack = inspector.undoStack.val
   var firstUnsaved = -1
   for idx, txn in stack:
     if not txn.saved:
       firstUnsaved = idx
       break
+  var kept = stack
+  var changed = false
+  var shown: seq[PreviewValueRequest] = @[]
   if firstUnsaved >= 0:
+    for i in countdown(stack.high, firstUnsaved):
+      let txn = stack[i]
+      shown.add previewValueFor(txn.beforeElement, txn.sourceEdit.property,
+        txn.sourceEdit.oldValue, txn.sourceEdit.sourceScope,
+        txn.sourceEdit.breakpointCondition, txn.sideFollowersBefore,
+        txn.previewRule)
     inspector.selectedElement.val = stack[firstUnsaved].beforeElement
-    inspector.undoStack.val = stack[0 ..< firstUnsaved]
+    kept = stack[0 ..< firstUnsaved]
+    changed = true
+  # The undos never written, most recently undone first: undo walks back from
+  # the latest edit, so that is the earliest of them, and putting them back
+  # in this order redoes them in the order they were made.
+  let redo = inspector.redoStack.val
+  var r = redo.high
+  while r >= 0 and redo[r].historyEntryOnDisk:
+    var txn = redo[r]
+    # Its write is on disk: a later Revert keeps it.
+    txn.saved = true
+    shown.add previewValueFor(txn.afterElement, txn.sourceEdit.property,
+      txn.sourceEdit.newValue, txn.sourceEdit.sourceScope,
+      txn.sourceEdit.breakpointCondition, txn.sideFollowersAfter,
+      txn.previewRule)
+    inspector.selectedElement.val = txn.afterElement
+    kept.add txn
+    changed = true
+    dec r
+  if changed:
+    inspector.undoStack.val = kept
   inspector.clearSourceEditJournal()
   inspector.redoStack.val = @[]
+  # Last, with nothing left pending, so the preview view's answer finds no
+  # write to come (`EditorVM.notePreviewValueApplied`).
+  inspector.requestPreviewValues(shown)
 
 proc markCssPropertyEditsSaved*(inspector: InspectorVM) =
   ## The journal is what is UNSAVED, so a successful save empties it.
@@ -7698,7 +7845,7 @@ func resolveDesignSourceOwnership*(schema: DesignSystemSchema;
 
   if not foundProperty:
     result.diagnostics.add designDiagnostic(dsdMissingSourceOwnership,
-      "Selected element does not expose property '" & property & "'.",
+      "Can't change " & propertyLabel(property) & " on this element.",
       element.sourceFile, element.sourceLine, property, element.schemaKey)
     return
 
@@ -8051,7 +8198,7 @@ func propertyOrDefault(element: ElementRef; property, fallback: string): Propert
     sourceLine: element.sourceLine, schemaKey: element.schemaKey & "." & property,
     directStyleAllowed: true)
 
-const ReadOnlySourceRefusal = "This workspace is read-only for source changes."
+const ReadOnlySourceRefusal = "This project is view-only, so changes cannot be saved."
 
 proc stagedWriteRefusal(editor: EditorVM): string =
   ## Why an edit staged into the source journal (a canvas gesture, a
@@ -9186,7 +9333,7 @@ proc planSharedDesignEdit*(editor: EditorVM; property, newValue: string;
       break
   if not found:
     let diagnostic = PropertyEditDiagnostic(kind: pedUnknownProperty,
-      message: "The selected element does not expose this shared property.",
+      message: "Can't change this shared setting on this element.",
       file: element.sourceFile, line: element.sourceLine, property: property)
     return SharedDesignEditResult(status: pesRejected,
       diagnostics: @[diagnostic])
@@ -9267,11 +9414,11 @@ proc propertyResetRefusal*(editor: EditorVM; property: string;
       found = true
       break
   if not found:
-    return "The selected element does not expose " & property & "."
+    return "Can't change " & propertyLabel(property) & " on this element."
   if prop.value.strip.len == 0:
     return "There is no " & property & " declaration to reset."
   if not editor.workspacePermissions.val.writeSource:
-    return "This workspace is read-only for source changes."
+    return "This project is view-only, so changes cannot be saved."
   # The row's commit goes to the native source writer whenever that boundary
   # is installed (`inspectorRowWiring.commitAsync`). Whether it can remove the
   # declaration is stated per editable declaration by the native project
@@ -9350,16 +9497,17 @@ proc propertyValueCommitRefusal*(editor: EditorVM; property, value: string;
   ## decides the rest under the project lock.
   let element = editor.inspector.selectedElement.val
   if element.tag.len == 0:
-    return "Select an element before editing " & property & "."
+    # Plain words: shown under the field it concerns, so no CSS name.
+    return "Select an element first."
   var found = false
   for candidate in element.properties:
     if candidate.name == property:
       found = true
       break
   if not found:
-    return "The selected element does not expose " & property & "."
+    return "Can't change " & propertyLabel(property) & " on this element."
   if not editor.workspacePermissions.val.writeSource:
-    return "This workspace is read-only for source changes."
+    return "This project is view-only, so changes cannot be saved."
   if editor.hasAsyncSourceProject or editor.inspectorSourceCommit != nil:
     let prepared = editor.inspector.preparePropertyEdit(PropertyEditRequest(
       property: property, newValue: value, kind: pekCss,
@@ -9479,8 +9627,8 @@ proc responsiveOverrideScope*(editor: EditorVM;
       found = true
       break
   if not found:
-    return (SourceScopeChoice(), "The selected element does not expose " &
-      property & ".")
+    return (SourceScopeChoice(), "Can't change " & propertyLabel(property) &
+      " on this element.")
   var unwritable = -1
   let choices = editor.sourceScopeChoices(prop)
   for i, choice in choices:
@@ -9509,7 +9657,7 @@ proc responsiveOverridePlan(editor: EditorVM; property, value,
     return (SourceEditPlan(), "Select an element before setting a " &
       "responsive override.")
   if not editor.workspacePermissions.val.writeSource:
-    return (SourceEditPlan(), "This workspace is read-only for source changes.")
+    return (SourceEditPlan(), "This project is view-only, so changes cannot be saved.")
   if editor.hasAsyncSourceProject or editor.inspectorSourceCommit != nil:
     return (SourceEditPlan(), "The native source connection does not write " &
       "responsive overrides.")
@@ -9756,7 +9904,7 @@ proc detachSharedDesignProperty*(editor: EditorVM;
       break
   if not found:
     let diagnostic = PropertyEditDiagnostic(kind: pedUnknownProperty,
-      message: "The selected element does not expose a detachable shared style property.",
+      message: "This element has no shared style to detach.",
       file: element.sourceFile, line: element.sourceLine, property: property)
     editor.inspector.editDiagnostics.val = @[diagnostic]
     return SharedDesignEditResult(status: pesRejected,
@@ -10409,7 +10557,7 @@ proc detachStyleClass*(editor: EditorVM; property: string): StyleOperationResult
   let found = editor.findSelectedStyleProperty(property)
   if not found.ok:
     return rejectStyleOperation(scokDetachClass, found.prop,
-      "The selected element does not expose a detachable style property.")
+      "This element has no style to detach.")
   let prop = found.prop
   let className = prop.originDetail.classNameFromOriginDetail()
   if className.len == 0:
@@ -10437,7 +10585,7 @@ proc promoteLocalOverride*(editor: EditorVM; property: string;
   let found = editor.findSelectedStyleProperty(property)
   if not found.ok:
     return rejectStyleOperation(scokPromoteLocalOverride, found.prop,
-      "The selected element does not expose a promotable style property.")
+      "This element has no style to promote.")
   let prop = found.prop
   if prop.origin != poSetStyle and prop.sharedCount > 0:
     return rejectStyleOperation(scokPromoteLocalOverride, prop,
@@ -10486,7 +10634,7 @@ proc tokenizeStyleValue*(editor: EditorVM; property,
   let found = editor.findSelectedStyleProperty(property)
   if not found.ok:
     return rejectStyleOperation(scokTokenizeValue, found.prop,
-      "The selected element does not expose a tokenizable style property.",
+      "This element has no style to turn into a token.",
       tokenKey = tokenKey)
   let prop = found.prop
   if tokenKey.strip().len == 0:
@@ -13434,6 +13582,51 @@ proc noteCommitForAutoSave*(editor: EditorVM) =
       not editor.workspaceEditAdapter.isNil:
     editor.autoSaveGeneration.val = editor.autoSaveGeneration.val + 1
 
+proc notePreviewValueApplied*(editor: EditorVM; shown: bool) =
+  ## The preview view has applied `InspectorVM.previewValueRequest` -- the
+  ## value an undo or a redo restores, or the values Revert and Discard
+  ## leave -- and ``shown`` says whether the preview shows all of it now
+  ## (`property_commit.applyPreviewStyle`). Records that for the write the
+  ## command staged, and schedules the write, as a commit does.
+  ##
+  ## A value the preview could not show is shown by that write's reload
+  ## (`previewMissesPendingEdits`), which rebuilds the preview from the
+  ## written source: a declaration the preview cannot place soundly, or an
+  ## inline text edit's `text`, which is not a declaration at all. When the
+  ## command leaves nothing to write -- it withdrew the last pending edit, so
+  ## the file already holds the value it restores -- no write comes to reload
+  ## the preview, and the preview went on showing the withdrawn edit: an
+  ## inline text edit undone before its write kept the typed text on screen
+  ## while the file never changed. So the preview is reloaded now, as that
+  ## write would have reloaded it; a project that only stages edits has its
+  ## held values released instead, as its write would (`previewHoldRelease`).
+  ##
+  ## With nothing left to write, neither `previewShowsPendingEdits` nor
+  ## `previewMissesPendingEdits` has a write to describe, and both are
+  ## cleared, whether the value was shown or not. Left set by a value that
+  ## was shown, the first told the next write that sets neither -- a
+  ## foundation token edit's -- that the preview already showed its value,
+  ## and that write skipped the reload that shows it.
+  editor.noteCommitForAutoSave()
+  if editor.inspector.pendingSourceEdits.val.len > 0:
+    if shown: editor.previewShowsPendingEdits.val = true
+    else: editor.previewMissesPendingEdits.val = true
+    return
+  # Nothing is pending, so the file holds every edit committed so far, and
+  # the reloaded preview shows it. The values the preview keeps for a rebuilt
+  # frame are kept (no `previewSourceCaughtUp`), as by every reload that is
+  # not a write's (`reloadPreviewAfterCaptureFault`): they agree with the file.
+  editor.previewShowsPendingEdits.val = false
+  editor.previewMissesPendingEdits.val = false
+  if shown:
+    return
+  let adapter = editor.workspaceEditAdapter
+  if not adapter.isNil and adapter.stagingOnly:
+    editor.previewHoldRelease.val = editor.previewHoldRelease.val + 1
+  else:
+    editor.livePreviewReloadGeneration.val =
+      editor.livePreviewReloadGeneration.val + 1
+
 proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardable.} =
   ## Apply pending source plans through a project-owned adapter transaction.
   ## Files are read and patched before writes begin; failed post-write operations
@@ -13464,7 +13657,7 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
   # diagnostic.
   if not editor.workspacePermissions.val.writeSource:
     return editor.failWorkspaceEdit(@[workspaceDiagnostic(wedMissingOperation,
-      "This workspace is read-only for source changes.",
+      "This project is view-only, so changes cannot be saved.",
       file = "", schemaKey = "", property = "")])
 
   let ownershipDiagnostics = editor.inspector.sourceJournalOwnershipDiagnostics()
@@ -14534,7 +14727,7 @@ proc proposalRevertRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string
   ## and each restoration can still find the lines the acceptance wrote
   ## (`restoreSourceWrite`, the check an undo of a written edit makes).
   if not editor.workspacePermissions.val.writeSource:
-    return "This workspace is read-only for source changes."
+    return "This project is view-only, so changes cannot be saved."
   let adapter = editor.workspaceEditAdapter
   if adapter.isNil or adapter.readFile.isNil or editor.hasAsyncSourceProject:
     return
@@ -14838,7 +15031,7 @@ proc proposalAcceptRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string
   ## element renders, and a proposal is an edit of the source with no
   ## element: it is accepted from the chat, whatever the inspector selects.
   if not editor.workspacePermissions.val.writeSource:
-    return "This workspace is read-only for source changes."
+    return "This project is view-only, so changes cannot be saved."
   # A native-inspector composition writes only through its native worker,
   # from the inspector's property fields (`stagedWriteRefusal`): a
   # proposal's plans would be journaled and could never be written -- the
@@ -16550,10 +16743,98 @@ func renderVectorObject(obj: VectorObject): string =
     "<path id=\"" & obj.id.escapeSvg & "\" d=\"" & obj.pathDataForObject.escapeSvg &
       "\"" & commonPaint & dash & transform & blend & " />"
 
-func renderVectorDefs(doc: VectorDocument): string =
+func vectorElementStart(svg, name: string; start: int): int =
+  ## Where the next ``<name`` element tag begins at or after ``start``
+  ## (``<defs`` but not ``<defsx``), or -1.
+  var cursor = start
+  while true:
+    let at = svg.find("<" & name, cursor)
+    if at < 0:
+      return -1
+    let after = at + name.len + 1
+    if after >= svg.len or svg[after] in {' ', '\t', '\n', '\r', '>', '/'}:
+      return at
+    cursor = after
+
+func vectorElementEnd(svg, name: string; start: int): int =
+  ## The index of the ``>`` that ends the ``<name`` element whose tag begins
+  ## at ``start``: the end of its own tag when it closes itself, otherwise
+  ## of its matching ``</name>``, counting nested ``<name`` elements. -1
+  ## when the element is not closed.
+  let openEnd = svg.find(">", start)
+  if openEnd < 0:
+    return -1
+  if svg[openEnd - 1] == '/':
+    return openEnd
+  var depth = 1
+  var cursor = openEnd + 1
+  while true:
+    let close = svg.find("</" & name, cursor)
+    if close < 0:
+      return -1
+    let nested = svg.vectorElementStart(name, cursor)
+    if nested >= 0 and nested < close:
+      let nestedEnd = svg.find(">", nested)
+      if nestedEnd < 0:
+        return -1
+      if svg[nestedEnd - 1] != '/':
+        inc depth
+      cursor = nestedEnd + 1
+    else:
+      let closeEnd = svg.find(">", close)
+      if closeEnd < 0:
+        return -1
+      dec depth
+      if depth == 0:
+        return closeEnd
+      cursor = closeEnd + 1
+
+func vectorDefinitionSpans(svg: string): seq[tuple[start, stop: int]] =
+  ## The outermost ``<defs>`` and ``<symbol>`` elements of ``svg``, in
+  ## order. Their contents are definitions -- gradients, symbols and shapes
+  ## drawn only where something refers to them -- not shapes of the symbol
+  ## itself (SVG 2 "Structural elements":
+  ## https://www.w3.org/TR/SVG2/struct.html#Head). An element that is not
+  ## closed ends the list: what follows it is read as shapes, as before.
+  var cursor = 0
+  while cursor < svg.len:
+    var start = -1
+    var name = ""
+    for candidate in ["defs", "symbol"]:
+      let at = svg.vectorElementStart(candidate, cursor)
+      if at >= 0 and (start < 0 or at < start):
+        start = at
+        name = candidate
+    if start < 0:
+      break
+    let stop = svg.vectorElementEnd(name, start)
+    if stop < 0:
+      break
+    result.add (start: start, stop: stop)
+    cursor = stop + 1
+
+func vectorDefinitions(svg: string; written: seq[string] = @[]): string =
+  ## The definitions ``svg`` holds, verbatim and in order, except a
+  ## ``<symbol>`` whose (escaped) id is in ``written``: the export writes
+  ## that symbol from the document's own list, so keeping the copy the
+  ## previous export left in the content would give its id twice, one more
+  ## time with every edit, and would keep the old copy beside a changed one.
+  for span in svg.vectorDefinitionSpans:
+    let element = svg[span.start .. span.stop]
+    if written.len > 0 and element.startsWith("<symbol"):
+      let openEnd = element.find(">")
+      if openEnd >= 0 and element[0 .. openEnd].vectorAttr("id") in written:
+        continue
+    result.add element
+
+func renderVectorDefs(doc: VectorDocument; carried = ""): string =
+  ## The gradients the objects paint with that ``carried`` (the definitions
+  ## kept from the symbol's content) does not define already.
   var defs = ""
   for obj in doc.objects:
-    if obj.gradient.len > 0 and defs.find("id=\"" & obj.gradient.escapeSvg & "\"") < 0:
+    let idAttr = "id=\"" & obj.gradient.escapeSvg & "\""
+    if obj.gradient.len > 0 and defs.find(idAttr) < 0 and
+        carried.find(idAttr) < 0:
       defs.add "<linearGradient id=\"" & obj.gradient.escapeSvg &
         "\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"100%\">" &
         "<stop offset=\"0%\" stop-color=\"#60A5FA\" />" &
@@ -16564,14 +16845,31 @@ func renderVectorDefs(doc: VectorDocument): string =
   "<defs>" & defs & "</defs>"
 
 func exportVectorDocumentSvg*(doc: VectorDocument): string =
+  ## The document as one SVG: what a structured operation writes as the
+  ## symbol's content (editor spec "Symbols"). ``symbols[0]`` is the
+  ## document's own symbol, whose content the objects were loaded from
+  ## (``importVectorDocumentSvg``, ``vectorDocumentFromSymbol``). Its shapes
+  ## are the objects, so only its definitions are written, before the
+  ## objects; embedding the whole content beside them would give every
+  ## shape twice when the export is loaded again, and nest the previous
+  ## content one level deeper with each further edit. Any further symbol is
+  ## embedded whole, as a definition.
   var body = ""
   if doc.a11y.title.len > 0:
     body.add "<title>" & doc.a11y.title.escapeSvg & "</title>"
   if doc.a11y.desc.len > 0:
     body.add "<desc>" & doc.a11y.desc.escapeSvg & "</desc>"
-  body.add doc.renderVectorDefs
-  for symbol in doc.symbols:
-    if symbol.svgContent.len > 0:
+  var further: seq[string] = @[]
+  for i, symbol in doc.symbols:
+    if i > 0 and symbol.svgContent.len > 0:
+      further.add symbol.id.escapeSvg
+  let carried =
+    if doc.symbols.len > 0: doc.symbols[0].svgContent.vectorDefinitions(further)
+    else: ""
+  body.add carried
+  body.add doc.renderVectorDefs(carried)
+  for i, symbol in doc.symbols:
+    if i > 0 and symbol.svgContent.len > 0:
       body.add "<symbol id=\"" & symbol.id.escapeSvg & "\">" &
         symbol.svgContent & "</symbol>"
   for layer in doc.layers:
@@ -16670,6 +16968,10 @@ func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument
       doc.viewBox = importedViewBox
     doc.width = openTag.vectorFloatAttr("width", doc.width)
     doc.height = openTag.vectorFloatAttr("height", doc.height)
+  # Shapes inside <defs> or <symbol> are definitions, not objects (editor
+  # spec "Symbols"): reading them as objects would draw them, and the
+  # export, which keeps the definitions, would then hold them twice.
+  let definitions = sourceSvg.vectorDefinitionSpans
   var index = 0
   for tagName in ["rect", "circle", "ellipse", "line", "path"]:
     var cursor = 0
@@ -16680,6 +16982,9 @@ func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument
       let stop = sourceSvg.find(">", start)
       if stop < 0:
         break
+      if definitions.anyIt(start > it.start and start < it.stop):
+        cursor = stop + 1
+        continue
       inc index
       let tag = sourceSvg[start .. stop]
       let obj = importedObjectFromTag(tag, index, doc.source, doc.a11y)
@@ -16773,9 +17078,21 @@ func diagnoseUnsupportedVectorSvgFeatures*(svg: string;
       schemaKey: schemaKey)
 
 func sourceSvgForDiagnostics(doc: VectorDocument): string =
+  ## The content of ``doc``'s symbol: what its file holds while ``doc`` is
+  ## the symbol's document. Every commit sets it to what it writes, so it
+  ## is the content the document was loaded from or the last edit wrote.
   if doc.symbols.len > 0 and doc.symbols[0].svgContent.len > 0:
     return doc.symbols[0].svgContent
-  doc.exportVectorDocumentSvg
+  doc.exportVectorDocumentSvg.optimizeVectorSvg
+
+func withVectorSymbolContent(doc: VectorDocument;
+    content: string): VectorDocument =
+  ## ``doc`` with ``content`` as its own symbol's content.
+  result = doc
+  if result.symbols.len == 0:
+    result.symbols.add VectorSymbolDefinition(id: result.id,
+      name: result.name, source: result.source, a11y: result.a11y)
+  result.symbols[0].svgContent = content
 
 func diagnoseUnsupportedVectorPathEditing*(doc: VectorDocument): seq[VectorDiagnostic] =
   for obj in doc.objects:
@@ -16795,8 +17112,60 @@ func vectorReadOnlyRefusal(operation: VectorOperationKind): VectorOperationResul
     diagnostics: @[VectorDiagnostic(kind: vdkUnsupportedOperation,
       message: ReadOnlySourceRefusal)])
 
+proc recordVectorSymbolContent(editor: EditorVM; doc: VectorDocument): int =
+  ## Keep the symbol list's content of ``doc``'s symbol equal to what its
+  ## file holds once ``doc`` is the symbol's document: after a commit of an
+  ## edit, or an undo, redo or discard of one. The canvas loads a symbol from
+  ## the list, and opening a symbol imports its document from it, so a list
+  ## left behind would show a symbol opened again as it was first loaded
+  ## (editor spec "Opening the vector editor"). The content is the one the
+  ## canvas is loaded with after an undo or redo (``openVectorSymbolSource``):
+  ## the document's symbol content. Returns the symbol's index, or -1 when no
+  ## listed symbol is ``doc``'s.
+  let name = doc.source.symbolKey
+  var symbols = editor.vectorEditor.symbols.val
+  for i, symbol in symbols:
+    if symbol.name == name:
+      let content = doc.sourceSvgForDiagnostics
+      if content.len > 0 and content != symbol.svgContent:
+        symbols[i].svgContent = content
+        editor.vectorEditor.symbols.val = symbols
+      return i
+  -1
+
+proc followVectorSymbolDocument(editor: EditorVM; doc: VectorDocument) =
+  ## ``doc`` is its symbol's document as an undo, redo or discard of one of
+  ## the symbol's edits left it. The symbol list takes its content; the
+  ## vector document becomes ``doc`` only when it is the open symbol's (or
+  ## no listed symbol is open or owns it, as with a document built without
+  ## a symbol list). An edit of another symbol changes that symbol's file
+  ## and content, and the open symbol's document stays as it is, so the
+  ## next canvas edit is still committed against the open symbol.
+  ##
+  ## The document is set before the list, so the vector view, which follows
+  ## the list, sees the open symbol's new content as the document's: content
+  ## the canvas follows by itself (`vectorSymbolContentIsDocument`).
+  let symbols = editor.vectorEditor.symbols.val
+  let selected = editor.vectorEditor.selectedSymbol.val
+  var owner = -1
+  for i, symbol in symbols:
+    if symbol.name == doc.source.symbolKey:
+      owner = i
+      break
+  if owner < 0 or owner == selected or selected < 0 or selected >= symbols.len:
+    editor.vectorEditor.document.val = doc
+  discard editor.recordVectorSymbolContent(doc)
+
 proc commitVectorDocument(editor: EditorVM; operation: VectorOperationKind;
-    beforeDoc, afterDoc: VectorDocument): VectorOperationResult =
+    beforeDoc, edited: VectorDocument): VectorOperationResult =
+  ## Commit a structured operation, which left ``beforeDoc``'s objects as
+  ## ``edited`` holds them. The symbol's file is written with the edited
+  ## document rendered (editor spec "Symbols"), and that text becomes the
+  ## content of the committed document's symbol, so the symbol list records
+  ## it (``recordVectorSymbolContent``), a symbol opened again is loaded
+  ## from it, and the next operation expects it in the file. The text
+  ## replaced is the content the file held: the one the document was
+  ## loaded from or the previous edit wrote, which an undo writes back.
   if not editor.workspacePermissions.val.writeSource:
     result = vectorReadOnlyRefusal(operation)
     result.document = beforeDoc
@@ -16810,19 +17179,21 @@ proc commitVectorDocument(editor: EditorVM; operation: VectorOperationKind;
     editor.vectorEditor.diagnostics.val = result.diagnostics
     return
   let unsupportedSource =
-    beforeDoc.sourceSvgForDiagnostics & "\n" & afterDoc.sourceSvgForDiagnostics
+    beforeDoc.sourceSvgForDiagnostics & "\n" & edited.sourceSvgForDiagnostics
   let unsupported = unsupportedSource.diagnoseUnsupportedVectorSvgFeatures(
-    afterDoc.source.schemaKey)
+    edited.source.schemaKey)
   if unsupported.len > 0:
     editor.vectorEditor.diagnostics.val = unsupported
     return VectorOperationResult(ok: false, operation: operation,
       document: beforeDoc, diagnostics: unsupported)
 
-  let beforeSvg = beforeDoc.exportVectorDocumentSvg.optimizeVectorSvg
-  let afterSvg = afterDoc.exportVectorDocumentSvg.optimizeVectorSvg
+  let beforeSvg = beforeDoc.sourceSvgForDiagnostics
+  let afterSvg = edited.exportVectorDocumentSvg.optimizeVectorSvg
+  let afterDoc = edited.withVectorSymbolContent(afterSvg)
   var plan = afterDoc.vectorSourcePlan(beforeSvg, afterSvg)
   editor.inspector.stampHistoryEntry(plan)
   editor.vectorEditor.document.val = afterDoc
+  discard editor.recordVectorSymbolContent(afterDoc)
   editor.vectorEditor.diagnostics.val = afterDoc.validateVectorAccessibility()
   editor.vectorEditor.undoStack.update proc(prev: seq[VectorEditTransaction]): seq[
       VectorEditTransaction] =
@@ -16875,17 +17246,17 @@ proc commitVectorSourceSnapshot*(editor: EditorVM; operation: VectorOperationKin
     return VectorOperationResult(ok: false, operation: operation,
       document: beforeDoc, diagnostics: unsupported)
 
-  let beforeSvg = beforeDoc.exportVectorDocumentSvg.optimizeVectorSvg
-  var afterDoc = beforeDoc
-  if afterDoc.symbols.len == 0:
-    afterDoc.symbols.add VectorSymbolDefinition(id: afterDoc.id,
-      name: afterDoc.name, source: afterDoc.source, a11y: afterDoc.a11y)
-  afterDoc.symbols[0].svgContent = normalized
+  # The text replaced is the content the symbol's file holds, as for a
+  # structured operation (`commitVectorDocument`): an undo writes it back,
+  # and the symbol list records the same content for the undone document.
+  let beforeSvg = beforeDoc.sourceSvgForDiagnostics
+  let afterDoc = beforeDoc.withVectorSymbolContent(normalized)
   let expected = if requireExpectedOldValue: beforeSvg else: ""
   var plan = afterDoc.vectorSourcePlan(beforeSvg, normalized, expected)
   editor.inspector.stampHistoryEntry(plan)
 
   editor.vectorEditor.document.val = afterDoc
+  discard editor.recordVectorSymbolContent(afterDoc)
   editor.vectorEditor.diagnostics.val = afterDoc.validateVectorAccessibility()
   editor.vectorEditor.undoStack.update proc(prev: seq[VectorEditTransaction]): seq[
       VectorEditTransaction] =
@@ -16906,6 +17277,13 @@ proc commitBrowserVectorSvg*(editor: EditorVM;
   if editor.workspacePermissions.val.writeSource and editor.hasAsyncSourceProject:
     let normalized = exportedSvg.optimizeVectorSvg
     if normalized.len > 0 and "<svg" in normalized:
+      # The document first, then the list, as every commit does
+      # (`vectorSymbolContentIsDocument`): the canvas shows this edit
+      # already and is not loaded again from the list.
+      var doc = editor.vectorEditor.document.val
+      if doc.symbols.len > 0:
+        doc.symbols[0].svgContent = normalized
+      editor.vectorEditor.document.val = doc
       let selected = editor.vectorEditor.selectedSymbol.val
       var syms = editor.vectorEditor.symbols.val
       if selected >= 0 and selected < syms.len:
@@ -16920,10 +17298,6 @@ proc commitBrowserVectorSvg*(editor: EditorVM;
               body: $(%*{"name": syms[selected].name, "svgContent": normalized}))).onComplete(
             proc(response: HttpResponse) = discard,
             proc(message: string) = discard)
-      var doc = editor.vectorEditor.document.val
-      if doc.symbols.len > 0:
-        doc.symbols[0].svgContent = normalized
-      editor.vectorEditor.document.val = doc
       editor.vectorEditor.diagnostics.val = @[]
       return VectorOperationResult(ok: true, operation: vokExportSvg,
         document: doc, diagnostics: @[])
@@ -17515,8 +17889,12 @@ proc undoVectorEdit*(editor: EditorVM): bool {.discardable.} =
       VectorEditTransaction] =
     result = prev
     result.add tx
-  editor.vectorEditor.document.val = tx.beforeDocument
+  # The step acts on the edited symbol's document: the open document follows
+  # it only when that symbol is the open one.
+  editor.followVectorSymbolDocument(tx.beforeDocument)
   editor.applySourceHistoryStep(step, tx.sourceEdit, replaceExisting = false)
+  editor.vectorEditor.historyStepSymbol = tx.beforeDocument.source.symbolKey
+  editor.vectorEditor.historySteps.val = editor.vectorEditor.historySteps.val + 1
   true
 
 proc redoVectorEdit*(editor: EditorVM): bool {.discardable.} =
@@ -17531,9 +17909,46 @@ proc redoVectorEdit*(editor: EditorVM): bool {.discardable.} =
       VectorEditTransaction] =
     result = prev
     result.add tx
-  editor.vectorEditor.document.val = tx.afterDocument
+  # The step acts on the edited symbol's document: the open document follows
+  # it only when that symbol is the open one.
+  editor.followVectorSymbolDocument(tx.afterDocument)
   editor.applySourceHistoryStep(step, tx.sourceEdit, replaceExisting = false)
+  editor.vectorEditor.historyStepSymbol = tx.afterDocument.source.symbolKey
+  editor.vectorEditor.historySteps.val = editor.vectorEditor.historySteps.val + 1
   true
+
+proc vectorSymbolContentIsDocument*(editor: EditorVM; index: int): bool =
+  ## Whether the listed content of the symbol at ``index`` is the open
+  ## vector document's: the document is that symbol's and holds that
+  ## content. Every commit, undo and redo of the open symbol's edits sets
+  ## the document first and then the list to the same content, which the
+  ## canvas has already shown (it made the edit, or followed the step); a
+  ## list that differs from the document -- another symbol opened, or the
+  ## project's sources refreshed -- is content the canvas has not shown.
+  let symbols = editor.vectorEditor.symbols.val
+  if index < 0 or index >= symbols.len:
+    return false
+  let doc = editor.vectorEditor.document.val
+  doc.source.symbolKey == symbols[index].name and
+    doc.sourceSvgForDiagnostics == symbols[index].svgContent
+
+proc openVectorSymbolSource*(editor: EditorVM): tuple[owned: bool; svg: string] =
+  ## After an undo or redo: whether the step changed the open vector
+  ## symbol's file (`owned`: the step's edit was made on the open symbol),
+  ## and then the open symbol's content as the step left its file. The step
+  ## made the step's before or after document the open document, so this is
+  ## that document's symbol content. When the step's edit is another
+  ## symbol's (one opened earlier), `owned` is false: the open symbol's file
+  ## is not what the step changed.
+  let symbols = editor.vectorEditor.symbols.val
+  let selected = editor.vectorEditor.selectedSymbol.val
+  if selected < 0 or selected >= symbols.len or
+      editor.vectorEditor.historyStepSymbol != symbols[selected].name:
+    return
+  let doc = editor.vectorEditor.document.val
+  if doc.source.symbolKey != symbols[selected].name or doc.symbols.len == 0:
+    return
+  (true, doc.symbols[0].svgContent)
 
 proc createVectorEditorVM*(): VectorEditorVM =
   let activeTool = createSignal(vtSelect)
@@ -17543,6 +17958,7 @@ proc createVectorEditorVM*(): VectorEditorVM =
   let diagnostics = createSignal[seq[VectorDiagnostic]](@[])
   let undoStack = createSignal[seq[VectorEditTransaction]](@[])
   let redoStack = createSignal[seq[VectorEditTransaction]](@[])
+  let historySteps = createSignal(0)
   let searchFilter = createSignal("")
   let selectedSymbol = createSignal(-1)
   let zoom = createSignal(1.0)
@@ -17587,6 +18003,7 @@ proc createVectorEditorVM*(): VectorEditorVM =
     diagnostics: diagnostics,
     undoStack: undoStack,
     redoStack: redoStack,
+    historySteps: historySteps,
     searchFilter: searchFilter,
     filteredSymbols: filteredSymbols,
     selectedSymbol: selectedSymbol,

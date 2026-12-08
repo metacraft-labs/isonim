@@ -50,6 +50,14 @@
 ## `window.__isonimShorthandKeepInlineRadius` is set: an inline declaration
 ## outranks every rule, so with it no rule order could show on the corners
 ## (the case that keeps it asserts exactly that the inline corners hold).
+##
+## `window.__isonimShorthandTitleText` set gives the card's title a source of
+## its own (`TitleSource`, holding that text and nothing else): the preview
+## renders the title from it, and a story-fixture schema entry maps the
+## title's text to it, so the canvas's inline text gesture writes the title
+## there (`tests/test_editor_inline_text_undo_gui.mjs`). Its writer sets the
+## whole file to the edited text, and only over the text the edit found
+## there. Unset, the title is the story's and nothing is mapped, as before.
 
 when not defined(js):
   {.error: "Compile with `nim js`".}
@@ -61,6 +69,14 @@ import isonim/editor
 import isonim/editor/browser
 import isonim/editor/demo_workspace
 import isonim/core/signals
+
+const
+  TitleSource = "examples/wanderlust/design-system/destination-card-title.txt"
+    ## The card title's own source (`window.__isonimShorthandTitleText`).
+  TitleSchemaKey = "copy.destination-card.title"
+    ## Declared on the preview's title (`data-isonim-schema-key`), so its
+    ## captured `text` property is keyed `TitleTextKey`.
+  TitleTextKey = TitleSchemaKey & ".text"
 
 const MappedSides = ["padding-top", "padding-right", "padding-bottom",
   "padding-left", "margin-top", "margin-right", "margin-bottom", "margin-left",
@@ -174,6 +190,52 @@ proc main() =
   # than the example's).
   if pageString("__isonimShorthandSilentDeclares").len > 0:
     adapter.editRuleDeclares = nil
+  # `window.__isonimShorthandTitleText`: the title's own source, its schema
+  # node, the ownership edge from the title's captured `text` to it, and its
+  # writer, ahead of the example's for every other file.
+  let titleSource = new(string)
+  titleSource[] = pageString("__isonimShorthandTitleText")
+  let titleMapped = titleSource[].len > 0
+  if titleMapped:
+    exposeDemoSource(TitleSource, titleSource[])
+    let span = SourceSpan(file: TitleSource, line: 1, column: 1, endLine: 1,
+      endColumn: titleSource[].len + 1)
+    schema.nodes.add DesignSchemaNode(key: TitleTextKey,
+      kind: dsnStoryFixture, name: "destination-card title",
+      component: "DestinationCard", property: "text", value: titleSource[],
+      sourceSpan: span, stories: @[story], components: @["DestinationCard"],
+      usageCount: 1)
+    schema.sourceOwnership.add DesignSourceOwnership(property: "text",
+      schemaKey: TitleTextKey, nodeKey: TitleTextKey, sourceSpan: span)
+    adapter.schema.add WorkspaceEditableSchemaEntry(key: TitleTextKey,
+      kind: wskStoryFixture, file: TitleSource, path: TitleSchemaKey,
+      story: story, property: "text")
+    let readOther = adapter.readFile
+    adapter.readFile = proc(file: string): WorkspaceReadResult =
+      if file != TitleSource: return readOther(file)
+      WorkspaceReadResult(ok: true, content: titleSource[])
+    let writeOther = adapter.writeFile
+    adapter.writeFile = proc(file, content: string): WorkspaceOperationResult =
+      if file != TitleSource: return writeOther(file, content)
+      titleSource[] = content
+      exposeDemoSource(file, content)
+      WorkspaceOperationResult(ok: true)
+    let patchOther = adapter.patchFile
+    adapter.patchFile = proc(plan: SourceEditPlan; content: string;
+        schema: WorkspaceEditableSchemaEntry): WorkspacePatchResult =
+      if schema.key != TitleTextKey: return patchOther(plan, content, schema)
+      # The file is the title: the edited text replaces it whole, and only
+      # the text the edit was made over (the title as the preview showed it).
+      if content != plan.oldValue:
+        return WorkspacePatchResult(ok: false, diagnostics: @[
+          WorkspaceEditDiagnostic(kind: wedSourceConflict,
+            message: "Refused to set the title: " & TitleSource &
+              " no longer holds \"" & plan.oldValue & "\". No source was " &
+              "changed.", file: TitleSource, schemaKey: plan.schemaKey,
+            property: plan.property)])
+      WorkspacePatchResult(ok: true, patch: WorkspaceFilePatch(
+        file: TitleSource, beforeContent: content, afterContent: plan.newValue,
+        affectedStory: story, fullReload: true))
   # `window.__isonimShorthandStagingOnly`: a project that only stages edits
   # (the write does not reload the preview); `window.__isonimShorthandFailWrites`:
   # every file write fails, as a full disk or a locked file would.
@@ -252,8 +314,12 @@ proc main() =
       result = wanderlust.wanderlustPreviewHook(story, platform)
       if story.kind == skComponent and story.group == "DestinationCard":
         result.documentHtml = demoComponentDocument(foundationSource[],
-          result.title, result.bodyText).replace("border-radius:8px;",
+          if titleMapped: titleSource[] else: result.title,
+          result.bodyText).replace("border-radius:8px;",
             if stripInline: "" else: "border-radius:8px;")
+        if titleMapped:
+          result.documentHtml = result.documentHtml.replace("<h1 style=",
+            "<h1 data-isonim-schema-key=\"" & TitleSchemaKey & "\" style=")
         if afterStyle.len > 0:
           result.documentHtml = result.documentHtml.replace("</style>",
             "</style><script>" & afterStyle & "</script>")

@@ -411,7 +411,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
         edit: JsonNode) {.closure.}; restoreLiteral: string; restoreWrite: JsonNode;
       expectedPriority: DeclarationPriority; expectedWritten: Option[string]) =
     if not vm.workspacePermissions.val.writeSource:
-      done(false, "This workspace is read-only for source changes.", "", "", false, nil)
+      done(false, "This project is view-only, so changes cannot be saved.", "", "", false, nil)
       return
     if vm.controlSourceTransport == nil:
       done(false, "Source connection unavailable.", "", "", false, nil)

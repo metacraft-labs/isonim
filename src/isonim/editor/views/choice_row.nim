@@ -169,13 +169,13 @@ proc buildColumnChip[R, E](r: R; option: CompactChoiceOption;
           padding = "4px 12px",
           border = "1px solid " & (
               if selected: "transparent"
-              else: "rgba(255,255,255,0.08)"),
+              else: borderFaint),
           border_radius = "6px",
           background_color = (
               if selected: accent else: "transparent"),
           color = (
-              if selected: "#FFFFFF"
-              elif enabled: "#A0A2B0"
+              if selected: "var(--isonim-accent-on, #FFFFFF)"
+              elif enabled: textSecondary
               else: textDim),
           opacity = (if enabled: "1" else: "0.35"),
           font_size = "11px",
@@ -251,9 +251,8 @@ proc buildRowChip[R, E](r: R; option: CompactChoiceOption): E =
           justify_content = "center",
           padding = "0 7px",
           border = "1px solid " & (if selected: accent else: border),
-          border_radius = "10px",
-          background_color = (if selected: accent &
-              "55" else: bgInput),
+          border_radius = "4px",
+          background_color = (if selected: "var(--isonim-accent-pill-bg, rgba(79, 70, 229, 0.11))" else: bgInput),
           color = (if enabled: (if selected: textPrimary else: textMuted) else: textDim),
           font_size = "10px",
           font_weight = (if selected: "700" else: "500"),
@@ -385,7 +384,7 @@ proc renderCompactChoiceRow*[R, E](r: R; label, ariaLabel: string;
                 # v4: strip background is gone; give the overflow chevron its
                 # own pill border so it matches the new chip styling.
                 border = "1px solid " & border,
-                border_radius = "10px",
+                border_radius = "4px",
                 `aria-label` = "More " & ariaLabel):
           text "\xE2\x8C\x84"
         tdiv(ref = popupListNode,

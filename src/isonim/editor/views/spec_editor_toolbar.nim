@@ -213,15 +213,15 @@ proc currentBlockKind*(editor: tiptap_lib.TipTapEditor): BlockKind =
 # --------------------------------------------------------------------------- #
 
 const
-  tbBg         = "#15151C"
-  tbBorder     = "#2D2D3A"
+  tbBg         = "var(--isonim-bg-surface, #E4E2DF)"
+  tbBorder     = "var(--isonim-border, #D9D6D1)"
   tbBtnBg      = "transparent"
-  tbBtnBgOn    = "#3B82F6"
+  tbBtnBgOn    = "var(--isonim-accent, #4F46E5)"
   tbBtnBorder  = "transparent"
-  tbBtnBorderOn = "#3B82F6"
-  tbText       = "#A0A2B0"
-  tbTextOn     = "#FFFFFF"
-  tbSeparator  = "#2D2D3A"
+  tbBtnBorderOn = "var(--isonim-accent, #4F46E5)"
+  tbText       = "var(--isonim-text-secondary, #4D4B48)"
+  tbTextOn     = "var(--isonim-accent-on, #FFFFFF)"
+  tbSeparator  = "var(--isonim-border, #D9D6D1)"
 
 # --------------------------------------------------------------------------- #
 #  Button kinds — internal enum used to dispatch click handlers
@@ -402,7 +402,7 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
       font_size = "11px",
       font_weight = "500",
       line_height = "1",
-      color = tbTextOn,
+      color = "var(--isonim-text-primary, #1D1C1A)",
       background_color = tbBtnBg,
       border = "1px solid " & tbBorder,
       border_radius = "4px",
@@ -434,10 +434,10 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
       margin_top = "4px",
       min_width = "120px",
       padding = "4px",
-      background_color = "#151D2E",
-      border = "1px solid #334155",
+      background_color = "var(--isonim-bg-popup, #FFFFFF)",
+      border = "1px solid var(--isonim-border-popup, #CFCCC7)",
       border_radius = "6px",
-      box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+      box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
       z_index = "40",
       display = "none",
       flex_direction = "column")
@@ -458,7 +458,7 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
           padding = "4px 10px",
           font_size = "11px",
           font_weight = "500",
-          color = "#F1F5F9",
+          color = "var(--isonim-text-primary, #1D1C1A)",
           background_color = "transparent",
           border_radius = "4px",
           cursor = "pointer"):
@@ -533,10 +533,10 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
       flex_direction = "row",
       gap = "6px",
       padding = "8px 10px",
-      background_color = "#151D2E",
-      border = "1px solid #334155",
+      background_color = "var(--isonim-bg-popup, #FFFFFF)",
+      border = "1px solid var(--isonim-border-popup, #CFCCC7)",
       border_radius = "6px",
-      box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+      box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
       z_index = "40"):
       input(
         ref = linkInput,
@@ -546,9 +546,9 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
         `aria-label` = "Link URL",
         padding = "4px 8px",
         font_size = "12px",
-        color = "#F1F5F9",
-        background_color = "#0F0F18",
-        border = "1px solid #2D2D3A",
+        color = "var(--isonim-text-primary, #1D1C1A)",
+        background_color = "var(--isonim-bg-input, #FFFFFF)",
+        border = "1px solid var(--isonim-border-strong, #B8B4AC)",
         border_radius = "4px",
         outline = "none",
         min_width = "240px")
@@ -558,9 +558,9 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
         `data-spec-editor-toolbar-link-submit` = "true",
         padding = "4px 10px",
         font_size = "11px",
-        color = "#FFFFFF",
-        background_color = "#7C7CDA",
-        border = "1px solid #7C7CDA",
+        color = "var(--isonim-accent-on, #FFFFFF)",
+        background_color = "var(--isonim-accent, #4F46E5)",
+        border = "1px solid var(--isonim-accent, #4F46E5)",
         border_radius = "4px",
         cursor = "pointer"):
         text "Apply"
@@ -570,9 +570,9 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
         `data-spec-editor-toolbar-link-cancel` = "true",
         padding = "4px 10px",
         font_size = "11px",
-        color = "#D5D6DB",
+        color = "var(--isonim-text-primary, #1D1C1A)",
         background_color = "transparent",
-        border = "1px solid #2D2D3A",
+        border = "1px solid var(--isonim-border-strong, #B8B4AC)",
         border_radius = "4px",
         cursor = "pointer"):
         text "Cancel"

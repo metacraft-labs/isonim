@@ -54,26 +54,26 @@ import isonim/editor/views/spec_comment_chat as spec_comment_chat_view
 const
   editorProductName = "IsoNim Editor"
   editorVersion = "0.1.0"
-  bgBase = "var(--isonim-bg-base, #F7F5F0)"
-  bgSurface* = "var(--isonim-bg-surface, #F2EFE9)"
-  bgSidebar = "var(--isonim-bg-sidebar, #FAF8F4)"
-  bgToolbar = "var(--isonim-bg-toolbar, #FCFBF8)"
-  bgEdgeStrip = "var(--isonim-bg-edge, #EFECE5)"
-  bgPreview* = "var(--isonim-bg-preview, #F2EFE9)"
-  bgCanvas* = "var(--isonim-bg-canvas, #E9E5DC)"
-  border* = "var(--isonim-border, #E5E0D7)"
-  borderStrong = "var(--isonim-border-strong, #D5CFC5)"
-  borderFaint* = "var(--isonim-border-faint, #ECE8E1)"
+  bgBase = "var(--isonim-bg-base, #F7F6F4)"
+  bgSurface* = "var(--isonim-bg-surface, #E4E2DF)"
+  bgSidebar = "var(--isonim-bg-sidebar, #EFEEEC)"
+  bgToolbar = "var(--isonim-bg-toolbar, #F7F6F4)"
+  bgEdgeStrip = "var(--isonim-bg-edge, #E4E2DF)"
+  bgPreview* = "var(--isonim-bg-preview, #ECEAE6)"
+  bgCanvas* = "var(--isonim-bg-canvas, #E4E2DF)"
+  border* = "var(--isonim-border, #D9D6D1)"
+  borderStrong = "var(--isonim-border-strong, #B8B4AC)"
+  borderFaint* = "var(--isonim-border-faint, #E4E2DF)"
   textPrimary* = "var(--isonim-text-primary, #1D1C1A)"
-  textSecondary* = "var(--isonim-text-secondary, #4A4742)"
-  textMuted* = "var(--isonim-text-muted, #6B675F)"
+  textSecondary* = "var(--isonim-text-secondary, #4D4B48)"
+  textMuted* = "var(--isonim-text-muted, #5B5955)"
   sidebarCaptionFont = "10px"   ## section headers, quicknav captions
   sidebarBodyFont    = "12px"   ## every row, and the search inputs
   sidebarIconFont    = "12px"   ## every glyph that is not text
-  textDim = "var(--isonim-text-dim, #8D887E)"
-  accent* = "var(--isonim-accent, #0F766E)"
-  accentSoft* = "var(--isonim-accent-soft, #E2F2F0)"
-  accentHot = "var(--isonim-accent-hot, #0B5C56)"
+  textDim = "var(--isonim-text-dim, #6A6864)"
+  accent* = "var(--isonim-accent, #4F46E5)"
+  accentSoft* = "var(--isonim-accent-soft, #E0E7FF)"
+  accentHot = "var(--isonim-accent-hot, #4338CA)"
 
 const inspectorSections = [
   isLayout, isSize, isSpacing, isPosition, isFill, isStroke, isTypography,
@@ -710,10 +710,15 @@ proc statusPanelButton[R, E](r: R; vm: EditorVM; panel: EditorPanel;
   ## an 18x18 host inside the button chrome to match the sidebar tab
   ## bar's icon size).
   var iconHost: E
+  # Only the colours fade (``bindStatusPanelButton``). The chrome bar's
+  # compaction rules narrow the button with the preview column, and a
+  # transition on the width would leave the row wider than its final
+  # layout while the column changes.
   result = ui(r):
     tdiv(width = "26px", height = "26px", border_radius = "4px",
           display = "flex", align_items = "center", justify_content = "center",
-          cursor = "pointer", transition = "all 0.12s",
+          cursor = "pointer",
+          transition = "background-color 0.12s, color 0.12s",
           flex_shrink = "0"):
       tdiv(ref = iconHost,
             `aria-hidden` = "true",
@@ -725,7 +730,9 @@ proc statusPanelButton[R, E](r: R; vm: EditorVM; panel: EditorPanel;
   r.setInnerHtml(iconHost, glyph)
   r.makeButton(result, label)
   r.addEventListener(result, "click", proc() = vm.togglePanel(panel))
-  r.addEventListener(result, "keydown", proc() = vm.togglePanel(panel))
+  # Enter and Space only (editor spec, "Preview-pane chrome layout"): Tab and
+  # the modifier keys reach the toggle too, and must not hide the sidebar.
+  r.bindChoiceKeyboard(result, true, proc() = vm.togglePanel(panel))
   r.bindStatusPanelButton(result, vm, panel)
 
 type
@@ -948,7 +955,7 @@ proc renderStatusBar[R, E](r: R; vm: EditorVM): E =
           border_radius = "4px",
           background_color = "rgba(248, 113, 113, 0.12)",
           border = "1px solid rgba(248, 113, 113, 0.34)",
-          color = "#F87171",
+          color = "var(--isonim-error, #B91C1C)",
           font_size = "10px",
           white_space = "nowrap", overflow = "hidden",
           text_overflow = "ellipsis"):
@@ -982,7 +989,7 @@ proc renderStatusBar[R, E](r: R; vm: EditorVM): E =
           border_radius = "4px",
           background_color = "rgba(251, 191, 36, 0.12)",
           border = "1px solid rgba(251, 191, 36, 0.38)",
-          color = "#FBBF24",
+          color = "var(--isonim-warn, #9A3412)",
           font_size = "10px"):
       span(ref = captureFaultText,
             `data-preview-capture-fault-message` = "true",
@@ -2544,12 +2551,12 @@ proc bindBackendChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF"
-      elif available: "#A0A2B0"
+      if selected: "var(--isonim-accent-on, #FFFFFF)"
+      elif available: textSecondary
       else: textDim)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & borderFaint)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
@@ -2595,10 +2602,10 @@ proc bindViewportChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF" else: "#A0A2B0")
+      if selected: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & borderFaint)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
@@ -2643,12 +2650,12 @@ proc bindModeChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF"
-      elif enabled: "#A0A2B0"
+      if selected: "var(--isonim-accent-on, #FFFFFF)"
+      elif enabled: textSecondary
       else: textDim)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & borderFaint)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
@@ -3317,8 +3324,7 @@ proc renderSectionFrame[R, E](r: R; vm: EditorVM;
   var addBtn: E
   let row = ui(r):
     tdiv(`data-inspector-section-row` = slug,
-         display = "flex", flex_direction = "column",
-         border_bottom = "1px solid " & borderFaint):
+         display = "flex", flex_direction = "column"):
       tdiv(ref = headerEl,
            `data-inspector-section-header` = slug,
            `data-expanded` = "true",
@@ -4389,7 +4395,7 @@ proc renderTelemetryOverlay[R, E](r: R; vm: EditorVM): E =
               display = "grid",
               `grid-template-columns` = "minmax(0, 1fr) auto",
               gap = "8px",
-              color = (if eventWithinBudget: textMuted else: "#FCA5A5")):
+              color = (if eventWithinBudget: textMuted else: "var(--isonim-error, #B91C1C)")):
           span(overflow = "hidden", text_overflow = "ellipsis",
                 white_space = "nowrap"):
             text eventName
@@ -4412,8 +4418,8 @@ proc renderEditorTitleBar[R, E](r: R; vm: EditorVM): E =
       tdiv(display = "flex", align_items = "center", gap = "8px"):
         tdiv(width = "20px", height = "20px",
               border_radius = "6px",
-              background_image = "linear-gradient(135deg, #7C7AED, #A5A4F3)",
-              box_shadow = "0 1px 4px rgba(124,122,237,0.4)")
+              background_image = "var(--isonim-accent-gradient, linear-gradient(135deg, #4F46E5, #6366F1))",
+              box_shadow = "0 1px 4px var(--isonim-accent-border, rgba(79,70,229,0.36))")
         span(font_size = "13px", font_weight = "600",
               color = textPrimary, letter_spacing = "-0.005em"):
           text editorProductName
@@ -4545,8 +4551,19 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
          # pinned over the row (PSZ-M3 had it sticky at the trailing edge), so
          # it never covers the viewport strip or any other control. When the
          # row does not fit, the row scrolls, as for every other control.
-         background_color = bgSurface, border = "1px solid " & border,
-         border_radius = "6px", padding = "2px")
+         # Design call (2026-12): two troughs, "Fit" on its own and
+         # "− 100% +" together; the middle readout is the 100% button.
+         background_color = "transparent", padding = "0")
+  proc trough(kind: string): E =
+    result = ui(r):
+      tdiv(`data-preview-zoom-trough` = kind,
+           display = "inline-flex", align_items = "center", gap = "4px",
+           background_color = bgSurface, border = "1px solid " & border,
+           border_radius = "6px", padding = "2px")
+  let fitTrough = trough("fit")
+  let stepTrough = trough("step")
+  r.appendChild(group, fitTrough)
+  r.appendChild(group, stepTrough)
   proc textControl(label, glyph: string; action: proc() {.closure.}): E =
     result = ui(r):
       button(`type` = "button", tabindex = "0", `aria-label` = label,
@@ -4563,23 +4580,24 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
     r.addEventListener(result, "click", action)
   let fitButton = textControl("Fit preview to the area", "Fit",
     proc() = vm.setPreviewZoomFit())
-  let actualButton = textControl("Show preview at 100%", "100%",
-    proc() = vm.setPreviewZoomLevel(1.0))
-  r.setAttribute(actualButton, "data-preview-zoom-actual", "true")
-  r.appendChild(group, fitButton)
-  r.appendChild(group, actualButton)
+  r.appendChild(fitTrough, fitButton)
   let zoomOutButton = chromeGlyphButton[R, E](r, "Zoom preview out", "−",
     proc() = vm.stepPreviewZoomBy(-1))
-  r.appendChild(group, zoomOutButton)
-  let readout = ui(r):
-    span(`data-preview-zoom-level` = "true", min_width = "40px",
-         text_align = "center", font_size = "11px",
-         font_variant_numeric = "tabular-nums", color = textSecondary):
-      text "100%"
-  r.appendChild(group, readout)
+  r.appendChild(stepTrough, zoomOutButton)
+  # The readout and the "100%" button are one element: it shows the current
+  # scale and a press sets the preview to 100 % (filled while it is).
+  let readout = textControl("Show preview at 100%", "100%",
+    proc() = vm.setPreviewZoomLevel(1.0))
+  let actualButton = readout
+  r.setAttribute(readout, "data-preview-zoom-actual", "true")
+  r.setAttribute(readout, "data-preview-zoom-level", "true")
+  r.setStyle(readout, "min-width", "48px")
+  r.setStyle(readout, "padding", "2px 6px")
+  r.setStyle(readout, "font-variant-numeric", "tabular-nums")
+  r.appendChild(stepTrough, readout)
   let zoomInButton = chromeGlyphButton[R, E](r, "Zoom preview in", "+",
     proc() = vm.stepPreviewZoomBy(1))
-  r.appendChild(group, zoomInButton)
+  r.appendChild(stepTrough, zoomInButton)
   # PSZ-M2: the two controls only full screen adds. Hidden in the chrome bar;
   # shown when the cluster floats (the effect below). The browser request is
   # open decision D2: a press asks the browser for its own full screen.
@@ -4587,8 +4605,8 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
     "Request browser full screen", "⤢", proc() = requestBrowserFullScreen())
   let leaveFullScreenButton = chromeGlyphButton[R, E](r,
     "Leave full screen", "✕", proc() = vm.setPreviewFullScreen(false))
-  r.appendChild(group, browserFullScreenButton)
-  r.appendChild(group, leaveFullScreenButton)
+  r.appendChild(stepTrough, browserFullScreenButton)
+  r.appendChild(stepTrough, leaveFullScreenButton)
   r.setStyle(browserFullScreenButton, "display", "none")
   r.setStyle(leaveFullScreenButton, "display", "none")
   # The glyph buttons keep the shared chrome-glyph width but take the 22 px
@@ -4641,6 +4659,11 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
     let shown = vm.activeView.val == evPagePreview and
       vm.surfaceSig.val == sPreview
     r.setStyle(group, "display", if shown: "inline-flex" else: "none")
+    # Lets the chrome row compact sooner while the cluster (and the Full
+    # screen button shown with it) takes its room: browser.nim's
+    # ``data-preview-zoom-shown`` container rules.
+    r.setAttribute(group, "data-preview-zoom-shown",
+      if shown: "true" else: "false")
     # PSZ-M2: in full screen the cluster floats in the corner and is see-through
     # until the pointer is in the reveal zone or focus is inside it. Keyboard
     # focus still reaches it while it is transparent (pointer-events do not
@@ -4651,8 +4674,9 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
       if fullScreen: "inline-flex" else: "none")
     r.setStyle(leaveFullScreenButton, "display",
       if fullScreen: "inline-flex" else: "none")
-    r.setStyle(group, "box-shadow",
-      if fullScreen: "0 8px 24px rgba(0,0,0,0.45)" else: "none")
+    for t in [fitTrough, stepTrough]:
+      r.setStyle(t, "box-shadow",
+        if fullScreen: "0 8px 24px rgba(0,0,0,0.45)" else: "none")
     r.setStyle(group, "opacity",
       if fullScreen and not revealed: "0" else: "1")
     r.setStyle(group, "pointer-events",
@@ -4725,6 +4749,44 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
   # noise to a chrome bar that was already crowded; the cluster pills
   # themselves carry enough segmentation. The proc and ``appendChild``
   # calls were dropped together so no dead code remains.
+
+  # Where the column is too narrow for the row, the row scrolls (browser.nim's
+  # ``chromeOverflowCss``). A control that takes focus from the keyboard (Tab)
+  # or from script ends up wholly in view and clear of the edge shadows.
+  # Chromium itself scrolls a focused control into view when any part of it
+  # is hidden (centring it, as far as the row scrolls), but leaves one that is
+  # wholly in view where it is, even under an edge shadow; this brings that
+  # one 12 px in from the edge (the row's scroll-padding).
+  # Not when a pointer press focuses the control, which is then under the
+  # pointer: scrolling the row would move it away before the press completes,
+  # and the click would land on whatever is there instead. A touch tap
+  # focuses its control after its ``pointerup`` (the compatibility mouse
+  # events follow the touch), so a press lasts until its ``click``, or its
+  # ``pointerup`` for a mouse, whose presses with other buttons end in no
+  # click.
+  # The popups the row anchors (dialogs, the size list) are placed on the
+  # page, not in the row, and are left alone.
+  when isDomViewHost(E):
+    var pressed = false
+    var focusRevealAlive = true
+    r.addEventListener(toolbar, "pointerdown", proc() = pressed = true)
+    r.addEventListener(toolbar, "pointerup", proc(ev: Event) =
+      var mouse = false
+      {.emit: [mouse, " = ", ev, ".pointerType === 'mouse';"].}
+      if mouse: pressed = false)
+    r.addEventListener(toolbar, "click", proc() = pressed = false)
+    r.addEventListener(toolbar, "pointercancel", proc() = pressed = false)
+    r.addEventListener(toolbar, "focusin", proc(ev: Event) =
+      if not focusRevealAlive: return
+      if pressed:
+        pressed = false
+        return
+      let target = cast[Element](ev.target)
+      {.emit: ["if (", target, " && !", target,
+        ".closest('[role=\"dialog\"], [role=\"listbox\"]')) ", target,
+        ".scrollIntoView({block: 'nearest', inline: 'nearest'});"].})
+    onCleanup proc() =
+      focusRevealAlive = false
 
   let capturedVm = vm
 
@@ -5011,7 +5073,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
          min_width = "24px", min_height = "22px",
          padding = "2px 6px",
          font_size = "10px", line_height = "1",
-         color = "#A0A2B0",
+         color = textSecondary,
          background_color = "transparent",
          border = "1px solid transparent",
          border_radius = "4px",
@@ -5059,9 +5121,9 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
          min_height = "22px", padding = "2px 7px",
          font_size = "10px", line_height = "1",
          border_radius = "4px",
-         border = "1px solid rgba(99,102,241,0.55)",
-         background_color = "rgba(99,102,241,0.16)",
-         color = "#C7C9FF",
+         border = "1px solid var(--isonim-accent-border, rgba(79,70,229,0.36))",
+         background_color = "var(--isonim-accent-pill-bg, rgba(79,70,229,0.11))",
+         color = "var(--isonim-accent-pill-ink, #3730A3)",
          white_space = "nowrap",
          cursor = "default",
          user_select = "none"):
@@ -5115,10 +5177,10 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
          margin_top = "4px",
          min_width = "160px",
          padding = "4px",
-         background_color = "#151D2E",
-         border = "1px solid #334155",
+         background_color = "var(--isonim-bg-popup, #FFFFFF)",
+         border = "1px solid var(--isonim-border-popup, #CFCCC7)",
          border_radius = "6px",
-         box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+         box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
          z_index = "40",
          display = "none")
   r.appendChild(viewportClusterWrapper, viewportDropdownNode)
@@ -5196,7 +5258,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                padding = "6px 10px",
                font_size = "11px", font_weight = "500",
                font_family = "inherit", line_height = "1.4",
-               color = "#F1F5F9",
+               color = textPrimary,
                background_color = "transparent",
                border_radius = "4px",
                cursor = "pointer", white_space = "nowrap"):
@@ -5551,6 +5613,9 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
         button(ref = publishBtn,
                `type` = "button",
                `aria-label` = "Publish live site",
+               # Names the button while a narrow chrome bar folds it to its
+               # status dot (browser.nim's ``data-preview-publish-label``).
+               title = "Publish live site",
                `aria-expanded` = "false",
                `aria-haspopup` = "dialog",
                `data-preview-publish-button` = "true",
@@ -5566,7 +5631,8 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                white_space = "nowrap", cursor = "pointer"):
           span(width = "6px", height = "6px", border_radius = "999px",
                background_color = "var(--isonim-ok, #1F7738)", flex_shrink = "0")
-          text "Publish"
+          span(`data-preview-publish-label` = "true"):
+            text "Publish"
         tdiv(ref = publishPopover,
              `role` = "dialog",
              `aria-label` = "Published site status",
@@ -5707,7 +5773,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
           r.setStyle(pPopRef, "top", $popTop & "px")
       r.setStyle(pPopRef, "display", if open: "flex" else: "none")
 
-  # Settings button + Theme Selector popover (Warm Light Editorial / Studio Dark)
+  # Settings button + Theme Selector popover (Light (CodeTracer) / Dark (IsoNim))
   block:
     let capturedVm = vm
     let settingsOpen = createSignal(false)
@@ -5743,11 +5809,11 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
              `aria-label` = "Editor settings",
              `data-editor-settings-popover` = "true",
              position = "fixed", left = "0", top = "48px",
-             width = "256px", padding = "14px",
-             background_color = bgToolbar,
-             border = "1px solid " & border,
+             width = "288px", padding = "14px",
+             background_color = "var(--isonim-bg-popup, #FFFFFF)",
+             border = "1px solid var(--isonim-border-popup, #CFCCC7)",
              border_radius = "10px",
-             box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
+             box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
              z_index = "46",
              display = "none", flex_direction = "column", gap = "10px"):
           tdiv(display = "flex", align_items = "center",
@@ -5767,8 +5833,9 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                    height = "30px", padding = "0 8px",
                    border_radius = "6px", border = "0",
                    font_size = "11px", font_weight = "600",
+                   white_space = "nowrap",
                    font_family = "inherit", cursor = "pointer"):
-              text "Warm Light"
+              text "Light (CodeTracer)"
             button(ref = darkBtn, `type` = "button",
                    `data-theme-option` = "dark",
                    `aria-pressed` = "false",
@@ -5777,10 +5844,11 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                    height = "30px", padding = "0 8px",
                    border_radius = "6px", border = "0",
                    font_size = "11px", font_weight = "600",
+                   white_space = "nowrap",
                    font_family = "inherit", cursor = "pointer"):
-              text "Studio Dark"
+              text "Dark (IsoNim)"
           span(font_size = "11px", color = textMuted, line_height = "1.45"):
-            text "Matches isonim.com warm paper palette or switches to studio dark."
+            text "CodeTracer-inspired Stone light palette or IsoNim studio dark."
     when defined(js):
       r.setInnerHtml(settingsIconHost,
         "<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z\"/></svg>")
@@ -5851,7 +5919,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
           let b = previewBoxOf(cast[JsObject](sBtnRef))
           var innerWidth = 0.0
           {.emit: [innerWidth, " = window.innerWidth;"].}
-          let popLeft = max(12.0, min(b.x + b.width - 256.0, innerWidth - 268.0))
+          let popLeft = max(12.0, min(b.x + b.width - 288.0, innerWidth - 300.0))
           let popTop = b.y + b.height + 6.0
           r.setStyle(sPopRef, "left", $popLeft & "px")
           r.setStyle(sPopRef, "top", $popTop & "px")
@@ -6727,7 +6795,7 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
          flex_direction = "column",
          gap = "8px", padding = "32px",
          text_align = "center",
-         background_color = "rgba(11, 18, 32, 0.72)",
+         background_color = "var(--isonim-scrim, rgba(247, 246, 244, 0.88))",
          z_index = "20",
          pointer_events = "auto")
   var overlayHeadingEl: E
@@ -6735,13 +6803,13 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
   let overlayHeading = ui(r):
     span(ref = overlayHeadingEl,
          font_size = "16px", font_weight = "600",
-         color = "#E5E7EB",
+         color = textPrimary,
          `data-no-story-overlay-heading` = "true"):
       text "Select an item to edit its properties"
   let overlaySubtitle = ui(r):
     span(ref = overlaySubtitleEl,
          font_size = "13px", font_weight = "400",
-         color = "#A0A2B0",
+         color = textSecondary,
          line_height = "1.5",
          max_width = "480px",
          `data-no-story-overlay-subtitle` = "true"):

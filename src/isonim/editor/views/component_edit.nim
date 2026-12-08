@@ -266,17 +266,17 @@ const editablePreviewBridgeTemplate = block:
     z-index: 2147483647;
     pointer-events: none;
     display: flex;
-    gap: 4px;
-    max-width: min(92vw, 760px);
+    gap: 2px;
+    max-width: min(92vw, 360px);
     overflow: hidden;
-    padding: 4px;
-    border-radius: 5px;
+    padding: 2px;
+    border-radius: 4px;
     background: rgba(15,23,42,.94);
-    box-shadow: 0 6px 18px rgba(15,23,42,.28);
+    box-shadow: 0 2px 6px rgba(15,23,42,.24);
   }
   #isonim-editor-selection-breadcrumb > span {
-    padding: 2px 5px;
-    border-radius: 4px;
+    padding: 1px 4px;
+    border-radius: 3px;
     background: rgba(30,41,59,.9);
     color: #CBD5E1;
     font: 10px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -501,6 +501,9 @@ __ISONIM_SCENE_GRAPH_WALK__
     return chromeContainer;
   }
   chromeRoot();
+  // True from a selection until the pointer moves onto another element: the
+  // hint is for choosing, and once chosen it would only cover the page's text.
+  let hintQuiet = false;
   function ensureHoverLabel() {
     let label = document.getElementById('isonim-editor-hover-label');
     if (!label) {
@@ -1893,7 +1896,11 @@ __ISONIM_SCENE_GRAPH_WALK__
     // has no way to tell a climb that has reached the outermost element
     // from a click that did nothing.
     const position = drillPosition(el);
-    const chips = stack.map(stableSelector);
+    // Only the parent and the selected element: the full path is in the
+    // editor's status bar, and a long strip here covers the page's own text.
+    const allChips = stack.map(stableSelector);
+    const chips = allChips.length > 2
+      ? ['…'].concat(allChips.slice(-2)) : allChips;
     const drillText = position > 0
       ? '↑ ' + (position + 1) + '/' + drill.chain.length +
         (position === drill.chain.length - 1 ? ' top' : '')
@@ -3026,6 +3033,9 @@ __ISONIM_SCENE_GRAPH_WALK__
       return false;
     }
     const previous = window.__isonimSelectedElement;
+    hintQuiet = true;
+    const hint = document.getElementById('isonim-editor-hover-label');
+    if (hint) hint.hidden = true;
     // A drag belongs to the element it was started on.
     if (handleDrag && handleDrag.element !== el) cancelHandleDrag();
     let keptReason = '';
@@ -3563,6 +3573,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     });
     const label = document.getElementById('isonim-editor-hover-label');
     if (label) label.hidden = true;
+    hintQuiet = false;
     if (lastHoverReported === '') return;
     lastHoverReported = '';
     parent.dispatchEvent(new CustomEvent('isonim-preview-element-hovered', {
@@ -3587,7 +3598,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     // Moving onto a different element restarts the climb. This is the
     // only reset there is: pointer position, not elapsed time and not a
     // pixel threshold, is what decides where a click lands.
-    if (el !== drill.target) drillRestart(el);
+    if (el !== drill.target) { drillRestart(el); hintQuiet = false; }
     const rect = el.getBoundingClientRect();
     const style = window.getComputedStyle(el);
     el.setAttribute('data-isonim-hovered', 'true');
@@ -3613,7 +3624,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     else label.textContent = text;
     label.style.left = Math.max(6, rect.left) + 'px';
     label.style.top = Math.max(8, rect.top - 24) + 'px';
-    label.hidden = false;
+    label.hidden = hintQuiet;
     if (window.__isonimSelectedElement) placeHandles(window.__isonimSelectedElement);
     else syncOutlines();
   }, true);
@@ -5973,6 +5984,14 @@ proc editablePreviewDocument*(documentHtml: string;
     if (!el && path) { try { el = document.querySelector(path); } catch (e) {} }
     return el;
   }
+  // Whether ``name`` is a property this browser's CSS knows, custom
+  // properties included. Every property takes a CSS-wide keyword
+  // (https://www.w3.org/TR/css-values-4/#common-keywords), so `CSS.supports`
+  // with `initial` answers for the name alone
+  // (https://www.w3.org/TR/css-conditional-3/#the-css-namespace).
+  function cssProperty(name) {
+    try { return CSS.supports(String(name), 'initial'); } catch (e) { return false; }
+  }
   window.__isonimOverrideValue = function (id, path, property, condition) {
     if (window.__isonimPreviewChanged) return '';
     var el = elementFor(id, path);
@@ -5992,8 +6011,15 @@ proc editablePreviewDocument*(documentHtml: string;
   // shows no change, as the written file will not. Otherwise the declaration
   // goes to the rule the cascade uses (`resolveRule`), and nowhere when that
   // cannot be told soundly.
+  //
+  // A name that is not a CSS property -- the inline text gesture's `text`,
+  // which an undo or redo of that gesture sends here -- is never set, and
+  // says so. `setProperty` and `removeProperty` ignore an unknown name
+  // without an error, so the rule found for it would "take" a value nothing
+  // renders; reported as shown, the editor took the preview to be current
+  // and the write skipped the reload that alone can show the source's text.
   function setDeclaration(id, path, property, value, scope, condition, rule) {
-    if (!property) return false;
+    if (!property || !cssProperty(property)) return false;
     if (condition) {
       var target = elementFor(id, path);
       if (!target) return false;
@@ -7023,13 +7049,16 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
     r.setStyle(projectFrame, "min-height", "320px")
     r.setStyle(projectFrame, "overflow", "hidden")
 
-  # Undo and redo change what the file should say; this is what makes the
-  # preview follow.
+  # Undo and redo change what the file should say, and Revert and Discard
+  # withdraw what was not written; this is what makes the preview follow.
   #
   # The ViewModels cannot touch a DOM, so `undoCssPropertyEdit` publishes a
   # request and this applies it -- through `applyPreviewStyle`, the same path a
   # fresh edit takes, so an undone value lands on the rule the cascade uses or
-  # the cell it came from exactly as the original did.
+  # the cell it came from exactly as the original did. A value that path
+  # cannot show -- an inline text edit's text is neither a declaration nor a
+  # cell -- is shown by reloading the preview from the source instead
+  # (`EditorVM.notePreviewValueApplied`).
   when isDomViewHost(E):
     # A write that ends without reloading the preview (failed, or staged
     # only) releases a canvas drag's held value in the frame: no reload is
@@ -7041,31 +7070,39 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
       lastHoldRelease = release
       {.emit: "window.dispatchEvent(new CustomEvent('isonim-preview-release-held'));".}
     var lastPreviewRequest = 0
+    # One value of a request, then the shorthand sides the restored rule
+    # decides, as its source renders them (`PreviewValueRequest.followers`).
+    # Whether the preview shows all of it.
+    let showPreviewValue = proc(value: PreviewValueRequest): bool =
+      result = applyPreviewStyle(value.elementId, value.domPath,
+                        value.property, value.value, value.sourceScope,
+                        value.condition, value.rule)
+      for (side, sideValue) in value.followers:
+        if not applyPreviewStyle(value.elementId, value.domPath, side,
+            sideValue, value.sourceScope, value.condition, value.rule):
+          result = false
     createRenderEffect proc() =
       let request = vm.inspector.previewValueRequest.val
       if request.generation == 0 or request.generation == lastPreviewRequest:
         return
       lastPreviewRequest = request.generation
-      var shown = applyPreviewStyle(request.elementId, request.domPath,
-                        request.property, request.value, request.sourceScope,
-                        request.condition, request.rule)
-      # The shorthand sides the restored rule decides, as its source renders
-      # them (`PreviewValueRequest.followers`).
-      for (side, sideValue) in request.followers:
-        if not applyPreviewStyle(request.elementId, request.domPath, side,
-            sideValue, request.sourceScope, request.condition, request.rule):
+      var shown = showPreviewValue(request)
+      # The further values of one Revert or Discard, in order
+      # (`PreviewValueRequest.andThen`), each applied whatever the one before
+      # it answered.
+      for value in request.andThen:
+        if not showPreviewValue(value):
           shown = false
       # The write that follows must not reload the preview out from under it,
-      # for the same reason a commit sets this -- unless the preview could not
-      # show it, when that reload is what shows the result.
-      if shown: vm.previewShowsPendingEdits.val = true
-      else: vm.previewMissesPendingEdits.val = true
-      # And schedule the write. An undo that only moves the preview and the
-      # inspector leaves the file saying what the user just took back -- which
-      # is how this looked before: the value returned to 40px on screen while
-      # the stylesheet still read 55px, and the next rebuild would have put it
-      # back. Undoing after a save is itself an edit, so it saves like one.
-      vm.noteCommitForAutoSave()
+      # for the same reason a commit's must not -- unless the preview could
+      # not show it, when that reload is what shows the result (and with no
+      # write to come, a reload now). And schedule the write. An undo that only
+      # moves the preview and the inspector leaves the file saying what the
+      # user just took back -- which is how this looked before: the value
+      # returned to 40px on screen while the stylesheet still read 55px, and
+      # the next rebuild would have put it back. Undoing after a save is
+      # itself an edit, so it saves like one.
+      vm.notePreviewValueApplied(shown)
 
   # Selection restore, on its own. Reads a string memo and an int, so a click
   # costs one ElementRef copy rather than a rebuild of the whole document.

@@ -130,7 +130,9 @@ suite "Preview full screen (PSZ-M2)":
       check host.styles["display"] == "none"
       check findByAttr(chromeBar, "data-preview-zoom-cluster", "true") != nil
       check findByAttr(cluster, "aria-label", "Leave full screen") != nil
-      check cluster.styles["box-shadow"] == "none"
+      # The floating shadow sits on the two troughs (Fit, and − 100% +).
+      for kind in ["fit", "step"]:
+        check findByAttr(cluster, "data-preview-zoom-trough", kind).styles["box-shadow"] == "none"
       dispose()
 
   test "test_preview_fullscreen_hides_editor_chrome (reveal corner)":

@@ -323,7 +323,7 @@ suite "property copy / paste / reset":
         value: "#112233"))
       var commits = new seq[string]
       var cfg = colorRow("Color", "border-color", "#000000", clipboard, commits)
-      cfg.readOnlyReason = proc(): string = "This workspace is read-only for source changes."
+      cfg.readOnlyReason = proc(): string = "This project is view-only, so changes cannot be saved."
       let row = r.mountPropertyRow(host, cfg)
       row.fireEvent("contextmenu")
       let menu = findByAttr(row, "data-property-actions-menu", "true")
@@ -338,7 +338,7 @@ suite "property copy / paste / reset":
       let paste = findByAttr(menu, "data-property-action", "paste")
       need(paste)
       check paste.attributes.getOrDefault("aria-disabled") == "true"
-      check paste.attributes.getOrDefault("title") == "This workspace is read-only for source changes."
+      check paste.attributes.getOrDefault("title") == "This project is view-only, so changes cannot be saved."
       paste.fireEvent("click")
       check commits[].len == 0
       # Copy still works on a read-only row: reading a value is not an edit.

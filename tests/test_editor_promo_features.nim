@@ -242,7 +242,7 @@ suite "Editor promo-polish features":
       check vm.viewport.val.slug == "desktop"
       dispose()
 
-  test "editor defaults to Warm Light theme and Settings picker switches light/dark cleanly":
+  test "editor defaults to CodeTracer Light theme and Settings picker switches light/dark cleanly":
     createRoot proc(dispose: proc()) =
       let ws = newEditorWorkspace("Sunroom Bakehouse", @[], id = "sunroom-bakehouse")
       let vm = createEditorVM(ws)
@@ -259,11 +259,13 @@ suite "Editor promo-polish features":
       check settingsPop != nil
       check lightOpt != nil
       check darkOpt != nil
+      check lightOpt.textContent.contains("Light (CodeTracer)")
+      check darkOpt.textContent.contains("Dark (IsoNim)")
       check settingsPop.styles.getOrDefault("display") == "none"
       check lightOpt.attributes.getOrDefault("aria-pressed") == "true"
       check darkOpt.attributes.getOrDefault("aria-pressed") == "false"
 
-      # Open Settings popover and switch to Studio Dark
+      # Open Settings popover and switch to Dark (IsoNim)
       settingsBtn.fireEvent("click")
       check settingsPop.styles.getOrDefault("display") == "flex"
       darkOpt.fireEvent("click")
@@ -272,7 +274,7 @@ suite "Editor promo-polish features":
       check darkOpt.attributes.getOrDefault("aria-pressed") == "true"
       check lightOpt.attributes.getOrDefault("aria-pressed") == "false"
 
-      # Switch back to Warm Light
+      # Switch back to Light (CodeTracer)
       lightOpt.fireEvent("click")
       check vm.editorTheme.val == "light"
       check shell.attributes.getOrDefault("data-theme") == "light"

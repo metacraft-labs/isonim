@@ -119,7 +119,7 @@ const
   vcChipGap         = "4px"
 
   vcAccent          = "var(--isonim-accent, #0F766E)"           ## Indigo accent (diamond glyph)
-  vcAccentMissing   = "#F87171"           ## Red — broken-link state
+  vcAccentMissing   = "var(--isonim-error, #B91C1C)"           ## Red — broken-link state
   vcTextPrimary     = "var(--isonim-text-primary, #1D1C1A)"           ## Variable name
   vcTextMuted       = "var(--isonim-text-secondary, #4A4742)"           ## Chevron + detach idle colour
 

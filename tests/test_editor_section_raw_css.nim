@@ -494,7 +494,7 @@ suite "committing raw CSS through the section's rows":
       need(field)
       r.typeInto(field, "aspect-ratio: 4 / 3")
       field.press("Enter")
-      check "read-only" in textContent(panel.message("layout"))
+      check "view-only" in textContent(panel.message("layout"))
       check vm.value("aspect-ratio") == "auto"
       check vm.stacks == (0, 0)
       dispose()

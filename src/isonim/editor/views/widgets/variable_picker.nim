@@ -130,39 +130,39 @@ const
   vpWidth          = "320px"
   vpMaxHeight      = "480px"
   vpZIndex         = "1100"
-  vpBg             = "var(--isonim-bg-toolbar, #FCFBF8)"
-  vpBorder         = "1px solid #2D2D3A"
+  vpBg             = "var(--isonim-bg-popup, #FFFFFF)"
+  vpBorder         = "1px solid var(--isonim-border-popup, #CFCCC7)"
   vpRadius         = "8px"
-  vpShadow         = "0 24px 80px rgba(0, 0, 0, 0.42)"
+  vpShadow         = "var(--isonim-shadow-popover, 0 12px 32px rgba(29, 28, 26, 0.14))"
   vpPaddingY       = "6px"
-  vpSearchBg       = "#0F0F18"
-  vpSearchBorder   = "1px solid #2F3140"
+  vpSearchBg       = "var(--isonim-bg-input, #FFFFFF)"
+  vpSearchBorder   = "1px solid var(--isonim-border-strong, #B8B4AC)"
   vpSearchRadius   = "4px"
   vpSearchPadding  = "6px 8px"
   vpRowGap         = "8px"
   vpRowHeight      = "32px"
   vpRowPadding     = "0 12px"
-  vpRowHoverBg     = "rgba(124, 122, 237, 0.10)"
+  vpRowHoverBg     = "var(--isonim-accent-pill-bg, rgba(79, 70, 229, 0.11))"
   vpTextPrimary    = "var(--isonim-text-primary, #1D1C1A)"
-  vpTextMuted      = "var(--isonim-text-secondary, #4A4742)"
-  vpTextDim        = "var(--isonim-text-muted, #6B675F)"
-  vpAccent         = "var(--isonim-accent, #0F766E)"
+  vpTextMuted      = "var(--isonim-text-secondary, #4D4B48)"
+  vpTextDim        = "var(--isonim-text-muted, #5B5955)"
+  vpAccent         = "var(--isonim-accent, #4F46E5)"
   vpSwatchSize     = "16px"
-  vpSwatchBorder   = "1px solid rgba(255, 255, 255, 0.12)"
+  vpSwatchBorder   = "1px solid var(--isonim-border, #D9D6D1)"
   vpSwatchRadius   = "3px"
   vpCategoryFont   = "10px"
   vpRowFont        = "12px"
   vpRowFamily      = "ui-monospace, 'SFMono-Regular', Menlo, " &
                      "Consolas, monospace"
-  vpUsageBg        = "rgba(124, 122, 237, 0.16)"
-  vpUsageBorder    = "1px solid rgba(124, 122, 237, 0.30)"
-  vpUsageColor     = "#C8C6FF"
+  vpUsageBg        = "var(--isonim-accent-pill-bg, rgba(79, 70, 229, 0.11))"
+  vpUsageBorder    = "1px solid var(--isonim-accent-border, rgba(79, 70, 229, 0.36))"
+  vpUsageColor     = "var(--isonim-accent-pill-ink, #3730A3)"
   vpUsagePadding   = "1px 6px"
   vpUsageRadius    = "9999px"
   vpUsageFont      = "10px"
-  vpFooterBg       = "#0F0F18"
-  vpFooterBorder   = "1px solid #2F3140"
-  vpEmptyColor     = "var(--isonim-text-muted, #6B675F)"
+  vpFooterBg       = "var(--isonim-bg-surface, #E4E2DF)"
+  vpFooterBorder   = "1px solid var(--isonim-border, #D9D6D1)"
+  vpEmptyColor     = "var(--isonim-text-muted, #5B5955)"
 
 # --------------------------------------------------------------------------- #
 #  Constructors + state helpers.
@@ -488,7 +488,7 @@ proc mountVariablePicker*[R, E](r: R; parent: E; vm: EditorVM;
               height = vpSwatchSize,
               padding = "0 4px",
               background_color = "var(--isonim-bg-input, #FFFFFF)",
-              border = "1px solid #2A2B36",
+              border = "1px solid var(--isonim-border, #D9D6D1)",
               border_radius = vpSwatchRadius,
               color = vpTextMuted,
               font_size = "9px",

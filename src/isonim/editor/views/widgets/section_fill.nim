@@ -148,7 +148,7 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
             padding = "0 0 2px 0",
             font_size = "10px",
             line_height = "1.35",
-            color = "#FBBF24"):
+            color = "var(--isonim-error, #BE302A)"):
         text ""
       tdiv(ref = addBtnEl,
             role = "button", tabindex = "0",

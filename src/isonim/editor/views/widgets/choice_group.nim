@@ -19,7 +19,11 @@
 ##
 ## ARIA contract:
 ##   * segmented variant uses ``role="group"`` on the parent and
-##     ``aria-pressed`` on each pill.
+##     ``aria-pressed`` on each pill. A pill is a ``role="button"`` element,
+##     so it reads the key itself: Enter and Space choose it, as they press
+##     a native button, and every other key (Tab and the modifiers among
+##     them) leaves it alone
+##     (https://www.w3.org/WAI/ARIA/apg/patterns/button/).
 ##   * chevron variant uses ``aria-haspopup="listbox"`` on the trigger
 ##     and ``role="listbox"`` with ``role="option"`` children in the
 ##     popup.
@@ -39,6 +43,7 @@
 import std/sets
 
 import isonim/editor/views/widgets/anchored_popover
+import isonim/editor/views/choice_row  # bindChoiceKeyboard
 import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
@@ -249,19 +254,19 @@ const
   # = #16171F) so the strip reads as a distinct surface. The active
   # pill sits inset with breathing room on all sides — the user
   # should clearly see the pill is INSIDE the strip, not edge-to-edge.
-  cgGroupBg     = "var(--isonim-bg-surface, #F2EFE9)"
-  cgGroupBorder = "var(--isonim-border, #E5E0D7)"
+  cgGroupBg     = "var(--isonim-bg-surface, #E4E2DF)"
+  cgGroupBorder = "var(--isonim-border, #D9D6D1)"
 
   # Pill chrome — matches settings_app ChoiceItem.
   cgPillBg        = "transparent"
-  cgPillBgOn      = "var(--isonim-accent, #0F766E)"
+  cgPillBgOn      = "var(--isonim-accent, #4F46E5)"
   cgPillBorder    = "transparent"
-  cgPillBorderOn  = "var(--isonim-accent, #0F766E)"
+  cgPillBorderOn  = "var(--isonim-accent, #4F46E5)"
   cgPillBorderDis = "transparent"
-  cgTextDim       = "var(--isonim-text-secondary, #4A4742)"
+  cgTextDim       = "var(--isonim-text-secondary, #4D4B48)"
   cgTextOn        = "var(--isonim-accent-on, #FFFFFF)"
   cgTextPrim      = "var(--isonim-text-primary, #1D1C1A)"
-  cgTextDisabled  = "var(--isonim-text-dim, #8D887E)"
+  cgTextDisabled  = "var(--isonim-text-disabled, #787570)"
 
   # Pill geometry — every property below is 1:1 with the filterBar.
   # 2026-05-28: tightened across the board so all four chrome-bar
@@ -297,8 +302,8 @@ const
   cgPillIconSize     = "18px"
 
   # Popup chrome (chevron variant).
-  cgPopupBg     = "#151D2E"
-  cgPopupBorder = "#334155"
+  cgPopupBg     = "var(--isonim-bg-popup, #FFFFFF)"
+  cgPopupBorder = "var(--isonim-border-popup, #CFCCC7)"
 
 # --------------------------------------------------------------------------- #
 #  Segmented variant mount.
@@ -482,7 +487,9 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
       let pill = pills[idx]
       let handler = proc() = selectIndex(idx)
       r.addEventListener(pill, "click", handler)
-      r.addEventListener(pill, "keydown", handler)
+      # Enter and Space only: Tab and the modifier keys reach the pill too,
+      # and must not choose it. A disabled pill is refused in selectIndex.
+      bindChoiceKeyboard(r, pill, true, handler)
 
   # Reactive visual binding — drives ``aria-pressed`` plus an
   # inline-style string so we avoid ``setStyle`` calls outside this
@@ -790,9 +797,19 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
                      if i == safe: "true" else: "false")
       r.setAttribute(optionNodes[i], "data-choice-group-disabled",
                      if isDisabled: "true" else: "false")
+      # The whole inline style is rewritten here, so it must carry the
+      # option's full look (text colour, padding, font). Writing only
+      # opacity/cursor dropped the colour and left browser-default black
+      # text, unreadable on the Studio Dark popup. The selected option
+      # takes the accent colour.
+      let optColor = if i == safe: cgPillBgOn else: cgTextPrim
       let optStyle =
-        if isDisabled: "opacity: 0.35; cursor: not-allowed;"
-        else: "opacity: 1; cursor: pointer;"
+        "display: flex; align-items: center; padding: 4px 12px;" &
+        " font-size: " & cgPillFontSize & "; font-weight: " & cgPillFontWeight &
+        "; font-family: inherit; line-height: 1.4; color: " & optColor &
+        "; background-color: transparent; border-radius: 4px; white-space: nowrap;" &
+        (if isDisabled: " opacity: 0.35; cursor: not-allowed;"
+         else: " opacity: 1; cursor: pointer;")
       r.setAttribute(optionNodes[i], "style", optStyle)
 
   when defined(js):

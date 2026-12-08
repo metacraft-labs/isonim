@@ -232,8 +232,11 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
     tdiv(ref = rootNode, `data-color-popover` = "true", role = "dialog",
          `aria-label` = "Edit color", display = "none", width = "280px",
          padding = "12px", gap = "10px", flex_direction = "column",
-         background_color = "var(--isonim-bg-toolbar, #FCFBF8)", color = "#F1F5F9",
-         border = "1px solid #2D2D3A", border_radius = "8px", z_index = "1300"):
+         background_color = "var(--isonim-bg-popup, #FFFFFF)",
+         color = "var(--isonim-text-primary, #1D1C1A)",
+         border = "1px solid var(--isonim-border-popup, #CFCCC7)",
+         box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
+         border_radius = "8px", z_index = "1300"):
       span(font_size = "12px", font_weight = "600"):
         text "Color"
       tdiv(ref = previewNode, `data-color-popover-preview` = "true",
@@ -257,22 +260,26 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
       tdiv(ref = channelHost, display = "flex", gap = "4px", `data-color-channels` = "true")
       input(ref = hslNode, `data-color-hsl` = "true",
             `aria-label` = "HSL color", padding = "6px 8px",
-            background_color = "#0F0F18", color = "#F1F5F9",
-            border = "1px solid #2F3140", border_radius = "4px")
+            background_color = "var(--isonim-bg-input, #FFFFFF)",
+            color = "var(--isonim-text-primary, #1D1C1A)",
+            border = "1px solid var(--isonim-border-strong, #B8B4AC)", border_radius = "4px")
       input(ref = inputNode, `data-color-popover-input` = "true",
             `aria-label` = "Hex color", padding = "8px",
-            background_color = "#0F0F18", color = "#F1F5F9",
-            border = "1px solid #2F3140", border_radius = "4px")
+            background_color = "var(--isonim-bg-input, #FFFFFF)",
+            color = "var(--isonim-text-primary, #1D1C1A)",
+            border = "1px solid var(--isonim-border-strong, #B8B4AC)", border_radius = "4px")
       tdiv(ref = errorNode, role = "alert", `data-color-popover-error` = "true",
-           color = "#F87171", font_size = "11px")
+           color = "var(--isonim-error, #B91C1C)", font_size = "11px")
       tdiv(display = "flex", gap = "8px", justify_content = "flex-end"):
         tdiv(ref = cancelNode, role = "button", tabindex = "0",
              `data-color-popover-cancel` = "true", padding = "6px 12px",
-             border = "1px solid #2F3140", border_radius = "4px", cursor = "pointer"):
+             color = "var(--isonim-text-primary, #1D1C1A)",
+             border = "1px solid var(--isonim-border-strong, #B8B4AC)", border_radius = "4px", cursor = "pointer"):
           text "Cancel"
         tdiv(ref = applyNode, role = "button", tabindex = "0",
              `data-color-popover-apply` = "true", padding = "6px 12px",
-             background_color = "var(--isonim-accent, #0F766E)", border_radius = "4px", cursor = "pointer"):
+             background_color = "var(--isonim-accent, #4F46E5)",
+             color = "var(--isonim-accent-on, #FFFFFF)", border_radius = "4px", cursor = "pointer"):
           text "Apply"
   r.setStyle(planeNode, "aspect-ratio", "1 / 1")
   # Assigned below, once Apply's guards exist: Enter in a typed field commits
@@ -329,8 +336,9 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
       tdiv(display = "flex", flex_direction = "column", width = "25%", gap = "3px"):
         span(font_size = "10px"): text label
         input(ref = node, `data-color-channel` = label, `aria-label` = label,
-          width = "100%", padding = "4px", background_color = "#0F0F18",
-          color = "var(--isonim-text-primary, #1D1C1A)", border = "1px solid #2F3140", border_radius = "3px")
+          width = "100%", padding = "4px", background_color = "var(--isonim-bg-input, #FFFFFF)",
+          color = "var(--isonim-text-primary, #1D1C1A)",
+          border = "1px solid var(--isonim-border-strong, #B8B4AC)", border_radius = "3px")
     channelInputs[index] = node
     r.appendChild(channelHost, control)
     r.addEventListener(node, "change", proc() = updateChannel(index, node))

@@ -603,7 +603,7 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM;
         r.updateStableText(row.factValues[index], fact.value)
         r.setStyle(row.factRows[index], "display", "flex")
         r.setStyle(row.factValues[index], "color", if fact.tone == "success": green
-          elif fact.tone == "error": textError elif fact.tone == "attention": "#FCD34D" else: textPrimary)
+          elif fact.tone == "error": textError elif fact.tone == "attention": gold else: textPrimary)
       for index in presentation.facts.len ..< row.factRows.len:
         r.setStyle(row.factRows[index], "display", "none")
       r.setStyle(row.facts, "display", if presentation.facts.len > 0: "grid" else: "none")

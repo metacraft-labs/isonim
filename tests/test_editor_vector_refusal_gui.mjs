@@ -51,7 +51,7 @@ const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');cons
 await new Promise(resolve=>server.listen(Number(process.env.ISONIM_VECTOR_REFUSAL_PORT||0),'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+server.address().port;
 const cases=[],errors=[];
-const readOnlyWhy=/This workspace is read-only for source changes\./;
+const readOnlyWhy=/This project is view-only, so changes cannot be saved\./;
 let browser;
 try {
   const env={...process.env};delete env.LD_LIBRARY_PATH;

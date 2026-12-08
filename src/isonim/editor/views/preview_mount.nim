@@ -258,7 +258,11 @@ proc mountPreviewInto*[E](frame: E; story: StoryRef; hook: PreviewMountHook;
   # `newPreviewMountState` once it has; a new document request clears it.
   state.pendingMount = proc() =
     if state.generation != mine or (current != nil and not current()): return
-    state.pendingMount = nil
+    # Taken out with `move`, not cleared: this callback runs from its slot,
+    # and when the slot holds the last reference to it, clearing the slot
+    # under ARC and ORC frees the frame, story and state it captured, which
+    # the rest of this body reads. `running` owns them until it returns.
+    let running {.used.} = move(state.pendingMount)
     mountNow(frame, story, hook, state)
     state.mountedDocumentGeneration = revision
   # Logical renderer hosts retain their prior non-DOM behavior. A real host

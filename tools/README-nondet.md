@@ -11,6 +11,9 @@ python3 ../isonim/tools/lint_nondet.py \
 ```
 
 The allowlist uses exact `repository/src/path`, API, count and reason entries.
+`repository` is the name of the checkout's `origin` remote (its last path
+segment without `.git`), so a worktree or clone under any directory name uses
+the same entries; without git or an `origin`, the directory name is used.
 Adding a use, deleting an obsolete allowance's use, or omitting a reason fails.
 Warnings for Worker, WebAssembly, BroadcastChannel and indexedDB remain visible
 and cannot be suppressed by a fatal-API allowance. New site exceptions belong in

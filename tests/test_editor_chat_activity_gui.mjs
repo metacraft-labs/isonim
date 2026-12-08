@@ -11,9 +11,25 @@
  * (shell.nim polls at 300ms/700ms). Fonts and two normal frames settle before
  * admission; no revision polling, mutation retry or expected-revision rebasing.
  * Stored-operation diagnostics are read-only and never resolve pending work.
- * The toolbar negative control disables only its CSS size-container to expose
- * the retained original full strip at narrow width; it proves the bounds guard
- * rejects the original clipped controls, then restores the production container.
+ * The production toolbar fits its row at 1440 (bounds guard: every control
+ * wholly inside the bar and under its own centre). At 1024 its column is too
+ * narrow for the row, which then scrolls (reachability guard: the bar scrolls
+ * under the user's control, and each control scrolled into view, each one
+ * focused from script and each one reached by real Tab and Shift+Tab presses
+ * is wholly inside the bar and under its own centre, and a shadow marks each
+ * side with controls out of view). Every control also meets WCAG 2.2 target
+ * size (24 px, or its spacing exception). The chrome-bar keyboard check presses
+ * real keys at 1440: Tab and Shift+Tab across the row, and a modifier alone on
+ * a mode chip, change nothing; Enter and Space activate each kind of
+ * role="button" control and cancel the key's default, so Space does not scroll.
+ * In the scrolled row, a mouse press and a touch tap (Chromium's touch input
+ * on a touch-enabled page) on a control the edge cuts or its shadow covers
+ * complete on that control without moving the row; focusing the shadowed
+ * control from script scrolls it clear, so the unmoved row is the press guard.
+ * The toolbar negative controls clip the narrow row instead of scrolling it,
+ * which the reachability guard rejects, and disable only the CSS
+ * size-container at 1440 to expose the retained original full strip, which
+ * the bounds guard rejects; both then restore production and pass again.
  * Geometry checks wait for font layout and two browser animation frames because
  * the real chat view follows output in requestAnimationFrame. This observes its
  * scheduled scroll; it does not scroll, focus, modify DOM or relax visible bounds.
@@ -32,6 +48,10 @@
  * Layers search uses the real iframe DOM walk, shared InspectorVM and header input.
  * It checks collapsed descendants, no matches, selection/expansion preservation,
  * and independence from storyboard search without injecting a synthetic tree.
+ * It runs in the light and the dark theme, chosen through the editor's stored
+ * theme preference before load, and takes the field's expected colours from the
+ * theme on the page. Its negative control removes the field's background and
+ * border inline for one reading, then restores them.
  */
 import assert from 'node:assert/strict';
 import {sidebarSearchFocusEvidence,requireSidebarSearchFocus} from '../tools/chat-focus-guard.mjs';
@@ -82,6 +102,112 @@ async function controlDiagnostic(page,id,phase) {
   actual.phase=phase;
   writeFileSync(path.join(artifacts,`control-${id}-${phase}.json`),JSON.stringify(actual,null,2));
   return actual;
+}
+// Contrast ratio of two computed sRGB colours, "rgb(r, g, b)", as WCAG 2.2
+// defines it: https://www.w3.org/TR/WCAG22/#dfn-contrast-ratio
+function contrastRatio(a,b) {
+  const luminance=value=>(value.match(/[\d.]+/g)||[]).slice(0,3).map(Number)
+    .map(v=>{v/=255;return v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4;}).reduce((sum,v,i)=>sum+v*[0.2126,0.7152,0.0722][i],0);
+  const x=luminance(a),y=luminance(b);
+  return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05);
+}
+// Paint of the Layers search field, read in the page: its four borders,
+// background and outline, the background of the sidebar behind it, and the
+// theme colours the field inherits. A hidden probe in the field's own scope
+// lets the browser resolve each theme custom property to the colour it
+// paints; a property the theme leaves undefined reads as null.
+function layersSearchPaint(input) {
+  const field=input.closest('[data-sidebar-search-field="layers"]'),css=getComputedStyle(field);
+  const token=name=>{
+    if(!css.getPropertyValue(name).trim()) return null;
+    const probe=document.createElement('span');probe.style.cssText=`display:none;color:var(${name})`;
+    field.appendChild(probe);
+    try{return getComputedStyle(probe).color;}finally{probe.remove();}
+  };
+  let backdrop=field.parentElement;
+  while(backdrop&&getComputedStyle(backdrop).backgroundColor==='rgba(0, 0, 0, 0)') backdrop=backdrop.parentElement;
+  return {theme:field.closest('[data-theme]')?.getAttribute('data-theme')??null,
+    borders:['Top','Right','Bottom','Left'].map(side=>({style:css[`border${side}Style`],width:css[`border${side}Width`],color:css[`border${side}Color`]})),
+    background:css.backgroundColor,backdrop:backdrop?getComputedStyle(backdrop).backgroundColor:null,
+    outline:{style:css.outlineStyle,width:css.outlineWidth,color:css.outlineColor},
+    tokens:{border:token('--isonim-border'),surface:token('--isonim-bg-surface'),accent:token('--isonim-accent')}};
+}
+// Before it is focused, the Layers search still reads as an input box. In
+// whichever theme is active, it paints that theme's surface colour behind
+// the input and a solid 1px border in the theme's border colour on all four
+// sides, and neither colour is the sidebar's own, so the box stands out.
+const boundedSearchField=paint=>Boolean(paint.tokens.surface&&paint.tokens.border)&&
+  paint.borders.every(side=>side.style==='solid'&&side.width==='1px'&&side.color===paint.tokens.border)&&
+  paint.background===paint.tokens.surface&&paint.background!==paint.backdrop&&paint.tokens.border!==paint.backdrop;
+// Keyboard focus on a sidebar search field is a solid 2px ring in the
+// active theme's accent colour, at 3:1 or more against the field, the
+// non-text contrast minimum: https://www.w3.org/TR/WCAG22/#non-text-contrast
+// (tools/chat-focus-guard.mjs holds the storyboard search's ring to at least
+// that width and to the same contrast).
+const accentFocusRing=paint=>paint.outline.style==='solid'&&paint.outline.width==='2px'&&
+  Boolean(paint.tokens.accent)&&paint.outline.color===paint.tokens.accent&&contrastRatio(paint.outline.color,paint.background)>=3;
+// The chrome bar's state that a key press on one of its controls could change,
+// as the issue's probe reads it: the sidebar toggles' and the history pill's
+// aria-pressed, the pressed backend chip, the editor's mode and viewport, and
+// the controls whose popup is open.
+async function chromeKeyState(page) {
+  return page.evaluate(()=>{
+    const bar=document.querySelector('[data-preview-chrome-bar]');
+    const pressed=selector=>{const el=bar.querySelector(selector);return el?el.getAttribute('aria-pressed'):null;};
+    const backend=bar.querySelector('[data-toolbar-cluster="backend"] [aria-pressed="true"]');
+    const {mode,viewport}=JSON.parse(window.__chatTest.controlState());
+    return {left:pressed('[aria-label="Toggle left sidebar"]'),right:pressed('[aria-label="Toggle right sidebar"]'),
+      backend:backend?backend.getAttribute('data-preview-backend'):null,mode,viewport,
+      history:pressed('[data-design-review-history-button]'),
+      open:Array.from(bar.querySelectorAll('[aria-expanded="true"]')).map(el=>el.getAttribute('aria-label')||el.title)};
+  });
+}
+// Real Tab (or Shift+Tab) presses across the chrome bar. Focus starts on the
+// control at the row's start (or end), set from script with the row scrolled to
+// that end, as the issue's probe did; each press moves it on, until it leaves
+// the row. After every press this records the control holding focus (its index
+// among the row's displayed buttons and role="button" elements, -1 outside
+// them, and whether it is inside the bar at all), whether it lies wholly inside
+// the bar and is the element under its own centre, and the chrome state.
+async function chromeTabWalk(page,key) {
+  const visit=async()=>({...await page.evaluate(async()=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const bar=document.querySelector('[data-preview-chrome-bar]');
+    const controls=Array.from(bar.querySelectorAll('button,[role="button"]'))
+      .filter(el=>el.getClientRects().length&&!el.closest('[role="dialog"],[role="listbox"]'));
+    const el=document.activeElement||document.body;
+    const b=bar.getBoundingClientRect(),r=el.getBoundingClientRect();
+    return {index:controls.indexOf(el),count:controls.length,inBar:bar.contains(el),
+      label:el===document.body?'':el.getAttribute('aria-label')||el.title||el.textContent.trim().slice(0,40),
+      inside:r.width>0&&r.height>0&&r.left>=b.left-0.5&&r.right<=b.right+0.5&&r.top>=b.top-0.5&&r.bottom<=b.bottom+0.5,
+      hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};
+  }),state:await chromeKeyState(page)});
+  await page.evaluate(fromEnd=>{
+    const bar=document.querySelector('[data-preview-chrome-bar]');
+    const controls=Array.from(bar.querySelectorAll('button,[role="button"]'))
+      .filter(el=>el.getClientRects().length&&!el.closest('[role="dialog"],[role="listbox"]'));
+    bar.scrollLeft=fromEnd?bar.scrollWidth:0;
+    controls[fromEnd?controls.length-1:0].focus();
+  },key==='Shift+Tab');
+  const visits=[await visit()];
+  // One press per control and one that leaves the row, bounded in case focus
+  // never leaves it.
+  while(visits.at(-1).inBar&&visits.length<=visits[0].count+1) {
+    await page.keyboard.press(key);
+    visits.push(await visit());
+  }
+  return visits;
+}
+// A walk passes when no press changed the chrome state (checked first, since a
+// change can also derail the walk) and it visited every control once, in the
+// row's order (reversed for Shift+Tab), and then left the row.
+function checkTabWalk(visits,key,initial,where) {
+  visits.forEach((at,i)=>assert.deepEqual(at.state,initial,i===0?`${where}: focusing "${at.label}" changed the chrome bar`:
+    `${where}: ${key} pressed on "${visits[i-1].label}" changed the chrome bar`));
+  const order=[...Array(visits[0].count).keys()];
+  if(key==='Shift+Tab') order.reverse();
+  assert.deepEqual(visits.map(at=>at.index>=0?at.index:at.inBar?'bar':'out'),[...order,'out'],
+    `${where}: ${key} visited ${JSON.stringify(visits.map(at=>at.label))}`);
 }
 
 try{
@@ -156,21 +282,38 @@ try{
   await reloadPage.evaluate(()=>window.__chatTest.recoverBuild());
   assert((await refreshError.textContent()).includes('Existing source write refusal.'));
   await reloadPage.close();record('production hot bundle rejects foreign workspace and retains mounted adapter scope');
-  for (const [width,height] of [[1440,900],[1024,768]]) {
+  // The editor has a light and a dark theme and keeps the user's choice in
+  // localStorage (`isonim-editor-theme`). The Layers case runs in each, chosen
+  // before the page loads, and measures the field against the colours of the
+  // theme the page shows rather than against a fixed palette.
+  for (const theme of ['light','dark']) for (const [width,height] of [[1440,900],[1024,768]]) {
     const layersPage=await browser.newPage({viewport:{width,height}});
+    await layersPage.addInitScript(theme=>{if(window.top===window)localStorage.setItem('isonim-editor-theme',theme);},theme);
     await layersPage.goto(origin);
-    await mountedReady(layersPage,`layers-search-${width}`);
+    await mountedReady(layersPage,`layers-search-${theme}-${width}`);
     const layers=layersPage.getByRole('region',{name:'Layers',exact:true});
     const search=layers.getByRole('textbox',{name:'Search layers',exact:true});
     assert(await search.isVisible(),'Layers header exposes search');
     assert.equal(await search.getAttribute('placeholder'),'Search layers');
     assert.equal(await search.evaluate(el=>el.ownerDocument.activeElement===el),false);
-    assert.deepEqual(await search.evaluate(el=>{
-      const css=getComputedStyle(el.closest('[data-sidebar-search-field="layers"]'));
-      return [css.borderTopStyle,css.borderTopWidth,css.borderTopColor,css.backgroundColor];
-    }),['solid','1px','rgb(42, 44, 58)','rgb(26, 27, 38)'],
-    'unfocused Layers search paints a bounded input box');
-    await layersPage.screenshot({path:path.join(artifacts,`layers-unfocused-${width}.png`),fullPage:true});
+    const unfocused=await search.evaluate(layersSearchPaint);
+    assert.equal(unfocused.theme,theme,'the editor shows the chosen theme');
+    assert(boundedSearchField(unfocused),`unfocused Layers search paints a bounded input box: ${JSON.stringify(unfocused)}`);
+    // Negative control: the same check rejects a field with no background and
+    // no border, set inline for one reading and then removed. Only the border
+    // style changes, not its colour, so the restored border does not start
+    // the field's border-color transition.
+    const field=await layersPage.locator('[data-sidebar-search-field="layers"]').elementHandle();
+    const fieldStyle=await field.getAttribute('style');
+    try {
+      await field.evaluate(el=>{el.style.setProperty('background-color','transparent','important');el.style.setProperty('border-style','none','important');});
+      const unbounded=await search.evaluate(layersSearchPaint);
+      assert.equal(boundedSearchField(unbounded),false,`an unbounded Layers search is rejected: ${JSON.stringify(unbounded)}`);
+    } finally {
+      await field.evaluate((el,value)=>{if(value===null)el.removeAttribute('style');else el.setAttribute('style',value);},fieldStyle);await field.dispose();
+    }
+    assert(boundedSearchField(await search.evaluate(layersSearchPaint)),'the restored Layers search is bounded again');
+    await layersPage.screenshot({path:path.join(artifacts,`layers-unfocused-${theme}-${width}.png`),fullPage:true});
     assert.equal(await layers.getByText('Scene graph',{exact:true}).count(),0);
     const initial=JSON.parse(await layersPage.evaluate(()=>window.__chatTest.controlState()));
     const root=initial.elements.find(row=>row.parentId==='');
@@ -194,10 +337,8 @@ try{
     assert(await row(root.id).evaluate(el=>el.ownerDocument.activeElement===el),'reverse Tab visits the displayed ancestor');
     await layersPage.keyboard.press('Shift+Tab');
     assert(await search.evaluate(el=>el.ownerDocument.activeElement===el),'keyboard returns to Layers search');
-    assert.deepEqual(await search.evaluate(el=>{
-      const css=getComputedStyle(el.closest('[data-sidebar-search-field="layers"]'));
-      return [css.outlineStyle,css.outlineWidth,css.outlineColor];
-    }),['solid','2px','rgb(59, 130, 246)'],'keyboard focus paints the shared bounded search field border');
+    const focused=await search.evaluate(layersSearchPaint);
+    assert(accentFocusRing(focused),`keyboard focus paints the theme's accent ring on the shared bounded search field: ${JSON.stringify(focused)}`);
     assert.equal(JSON.parse(await layersPage.evaluate(()=>window.__chatTest.controlState())).selection,initial.selection,
       'typing does not mutate selection');
     await search.fill('button');
@@ -245,7 +386,7 @@ try{
     assert.equal(await layersPage.getByRole('textbox',{name:'Search stories',exact:true}).inputValue(),'Home',
       'layer filtering preserves storyboard query');
     await search.fill('');
-    await layersPage.close();record(`Layers header search through real preview hierarchy at ${width}`);
+    await layersPage.close();record(`Layers header search through real preview hierarchy at ${width} in the ${theme} theme`);
   }
   // Real mounted hidden/visible documents have the same element IDs. Commands
   // must affect the visible production page, without touching the retained hidden
@@ -336,6 +477,11 @@ try{
     assert.equal(await designPage.locator(`[data-editor-control-operation="design-pending-${width}"]`).getAttribute('data-operation-status'),'rejected');
     assert.equal(JSON.parse(await designPage.evaluate(()=>window.__chatTest.controlState())).focus,before.focus);
     await approval.uncheck();assert.equal(await approval.isChecked(),false);assert.equal(await approval.getAttribute('aria-checked'),'false');
+    // The user's last input was a pointer press (the checkbox), after which a
+    // field the user clicks into shows only its Active border. The agent, not
+    // the user, moves focus here, so the field must show the keyboard focus
+    // ring: the same ring Shift+Tab brings back below.
+    assert.equal(await designPage.evaluate(()=>document.documentElement.getAttribute('data-input-mode')),'mouse','last user input was a pointer press');
     const applied=JSON.parse(await designPage.evaluate(id=>window.__chatTest.control(JSON.stringify({commandId:id,command:'focus',target:'sidebar-search'})),`design-focus-${width}`));
     assert.equal(applied.status,'applied');
     const rpcFocus=requireSidebarSearchFocus(await designPage.evaluate(sidebarSearchFocusEvidence));
@@ -456,6 +602,83 @@ try{
     writeFileSync(path.join(artifacts,`navigation-outcomes-${width}.json`),JSON.stringify({before,pending,geometry,state,automatic,lifecycle},null,2));
     await nav.close();record(`real navigation approval, rejection, stale reason, keyboard actions and visible destination at ${width}`);
   }
+  // Chrome-bar keyboard (editor spec, "Preview-pane chrome layout"; the WAI-ARIA
+  // APG button pattern, https://www.w3.org/WAI/ARIA/apg/patterns/button/), with
+  // real key presses at 1440 and a 420 px side panel, where the row fits. Tab
+  // from the row's first control until focus leaves it, and Shift+Tab from its
+  // last, visit every control in order and change nothing; a modifier key
+  // pressed alone on a mode chip changes nothing; Enter and Space activate each
+  // kind of role="button" control (sidebar toggle, history pill, mode, viewport
+  // and backend chip; Space on the viewport chevron) and cancel the key's
+  // default, so Space does not scroll the page. A bubbling window listener
+  // reads that from the event, after the control's own handler; it changes
+  // nothing.
+  {
+    const keysPage=await browser.newPage({viewport:{width:1440,height:900}});
+    const keyErrors=[];keysPage.on('pageerror',e=>keyErrors.push(e.message));
+    await keysPage.goto(origin);await keysPage.waitForFunction(()=>window.__chatTest);
+    await keysPage.evaluate(()=>window.__chatTest.width(420));
+    const settleKeys=()=>keysPage.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
+    await settleKeys();
+    const keysBar=keysPage.locator('[data-preview-chrome-bar]');
+    const initial=await chromeKeyState(keysPage);
+    const forward=await chromeTabWalk(keysPage,'Tab');
+    checkTabWalk(forward,'Tab',initial,'chrome bar at 1440');
+    const backward=await chromeTabWalk(keysPage,'Shift+Tab');
+    checkTabWalk(backward,'Shift+Tab',initial,'chrome bar at 1440');
+    const otherMode=initial.mode==='emSpec'?'view':'spec';
+    for(const key of ['Shift','Control','Alt','Meta']) {
+      await keysBar.locator(`[data-preview-mode="${otherMode}"]`).focus();
+      await keysPage.keyboard.press(key);await settleKeys();
+      assert.deepEqual(await chromeKeyState(keysPage),initial,`${key} alone on "Switch to ${otherMode} mode" changed the chrome bar`);
+    }
+    await keysPage.evaluate(()=>{window.__chromeKeyLog=[];
+      window.addEventListener('keydown',event=>window.__chromeKeyLog.push({key:event.key,prevented:event.defaultPrevented}));});
+    const activations=[];
+    async function activate(selector,key) {
+      const control=keysBar.locator(selector);
+      assert.notEqual(await control.getAttribute('aria-disabled'),'true',`${selector} is disabled`);
+      await control.focus();
+      await keysPage.evaluate(()=>{window.__chromeKeyLog.length=0;});
+      await keysPage.keyboard.press(key);await settleKeys();
+      const log=await keysPage.evaluate(()=>window.__chromeKeyLog);
+      assert.deepEqual(log,[{key:key==='Space'?' ':key,prevented:true}],`${key} on ${selector}: its default was not cancelled`);
+      const state=await chromeKeyState(keysPage);
+      activations.push({selector,key,state});
+      return state;
+    }
+    let state=initial;
+    for(const [field,selector] of [['left','[aria-label="Toggle left sidebar"]'],['right','[aria-label="Toggle right sidebar"]'],['history','[data-design-review-history-button]']]) {
+      for(const key of ['Enter','Space']) {
+        const next=await activate(selector,key);
+        assert.deepEqual(next,{...state,[field]:state[field]==='true'?'false':'true'},`${key} on ${selector}`);
+        state=next;
+      }
+    }
+    assert.deepEqual(state,initial);
+    // The viewport chevron is a role="button" element too: Space opens its list
+    // with the key's default cancelled (Enter is checked with the toolbar
+    // below), and Escape closes the list again.
+    const chevron='[data-preview-viewport-overflow]';
+    assert.deepEqual(await activate(chevron,'Space'),{...initial,open:['More viewport sizes']},`Space on ${chevron}`);
+    await keysPage.keyboard.press('Escape');await settleKeys();
+    assert.deepEqual(await chromeKeyState(keysPage),initial,`Escape in the list opened from ${chevron}`);
+    const modeName=mode=>mode.slice(2).toLowerCase();
+    assert.equal((await activate(`[data-preview-mode="${otherMode}"]`,'Enter')).mode,`em${otherMode[0].toUpperCase()}${otherMode.slice(1)}`);
+    assert.equal((await activate(`[data-preview-mode="${modeName(initial.mode)}"]`,'Space')).mode,initial.mode);
+    const strip='[data-preview-viewport-strip-host]';
+    const firstViewport=initial.viewport==='tablet'?'laptop':'tablet';
+    assert.equal((await activate(`${strip} [data-preview-viewport="${firstViewport}"]`,'Enter')).viewport,firstViewport);
+    assert.equal((await activate(`${strip} [data-preview-viewport="phone"]`,'Space')).viewport,'phone');
+    const backends='[data-toolbar-cluster="backend"]';
+    const firstBackend=initial.backend==='tui'?'gpui':'tui';
+    assert.equal((await activate(`${backends} [data-preview-backend="${firstBackend}"]`,'Enter')).backend,firstBackend);
+    assert.equal((await activate(`${backends} [data-preview-backend="${initial.backend}"]`,'Space')).backend,initial.backend);
+    assert.deepEqual(keyErrors,[]);
+    writeFileSync(path.join(artifacts,'chrome-bar-keyboard.json'),JSON.stringify({initial,forward,backward,activations},null,2));
+    await keysPage.close();
+    record('chrome bar: Tab and Shift+Tab across the row and a modifier alone change nothing; Enter and Space activate');
+  }
   // Actual production toolbar, sized by the available preview column rather
   // than the browser width. All backend/mode affordances remain reachable.
   const toolbarPage=await browser.newPage({viewport:{width:1440,height:900}});
@@ -474,6 +697,119 @@ try{
   async function settleToolbar() {
     await toolbarPage.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
   }
+  // Reachability of every toolbar control (buttons and role=button) where the
+  // row may scroll. A control is reachable when the pointer can scroll it into
+  // view (the bar scrolls under the user's control, or the control is already
+  // in view) and it then lies wholly inside the bar and is the element under
+  // its own centre; with `keyboard`, also when it is in the Tab sequence,
+  // focusing it from script, from either end of the row, leaves it wholly
+  // inside the bar and under its centre, and so does reaching it with real Tab
+  // presses from the row's first control and Shift+Tab presses from its last
+  // (chromeTabWalk, each walk starting with the row scrolled to its end; the
+  // walks visit the controls in order and change nothing). The edge shadows
+  // are read at both ends of the row. The bar's and its ancestors' scroll
+  // offsets are restored afterwards.
+  async function toolbarReach(keyboard) {
+    const reach=await toolbarReachByScript(keyboard);
+    if(!keyboard) return reach;
+    const scrolls=await toolbarPage.evaluate(()=>{const kept=[];
+      for(let node=document.querySelector('[data-preview-chrome-bar]');node;node=node.parentElement) kept.push([node.scrollLeft,node.scrollTop]);
+      return kept;});
+    const initial=await chromeKeyState(toolbarPage);
+    const forward=await chromeTabWalk(toolbarPage,'Tab');
+    const backward=await chromeTabWalk(toolbarPage,'Shift+Tab');
+    await toolbarPage.evaluate(async kept=>{
+      if(document.activeElement&&document.activeElement.blur) document.activeElement.blur();
+      let node=document.querySelector('[data-preview-chrome-bar]');
+      for(const [left,top] of kept){node.scrollLeft=left;node.scrollTop=top;node=node.parentElement;}
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    },scrolls);
+    reach.tab={initial,forward,backward};
+    reach.rows.forEach((row,i)=>{
+      row.tab=[forward,backward].map(walk=>walk.find(at=>at.index===i)??null);
+      row.reachable=row.reachable&&row.tab.every(at=>at&&at.inside&&at.hit);
+    });
+    reach.unreachable=reach.rows.filter(row=>!row.reachable).map(row=>row.label);
+    return reach;
+  }
+  async function toolbarReachByScript(keyboard) {
+    return toolbarPage.evaluate(async keyboard=>{
+      const frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const bar=document.querySelector('[data-preview-chrome-bar]');
+      const scrollers=[];for(let node=bar;node;node=node.parentElement) scrollers.push([node,node.scrollLeft,node.scrollTop]);
+      const shadow=side=>Number(getComputedStyle(bar,side).opacity);
+      const scrollable=['auto','scroll'].includes(getComputedStyle(bar).overflowX);
+      const overflows=bar.scrollWidth>bar.clientWidth+0.5;
+      bar.scrollLeft=0;await frames();
+      const atStart={before:shadow('::before'),after:shadow('::after')};
+      bar.scrollLeft=bar.scrollWidth;await frames();
+      const atEnd={before:shadow('::before'),after:shadow('::after')};
+      const place=el=>{const b=bar.getBoundingClientRect(),r=el.getBoundingClientRect();
+        return {inside:r.width>0&&r.height>0&&r.left>=b.left-0.5&&r.right<=b.right+0.5&&r.top>=b.top-0.5&&r.bottom<=b.bottom+0.5,
+          hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};};
+      const controls=Array.from(bar.querySelectorAll('button,[role="button"]'))
+        .filter(el=>el.getClientRects().length&&!el.closest('[role="dialog"],[role="listbox"]'));
+      const rows=[];
+      for(const el of controls) {
+        const row={label:el.getAttribute('aria-label')||el.title||el.textContent.trim()};
+        bar.scrollLeft=0;await frames();
+        row.rest=place(el);
+        el.scrollIntoView({block:'nearest',inline:'nearest'});await frames();
+        row.pointer=place(el);
+        if(keyboard) {
+          row.tabbable=el.tabIndex>=0&&!el.disabled;
+          for(const [name,start] of [['fromStart',0],['fromEnd',bar.scrollWidth]]) {
+            bar.scrollLeft=start;await frames();
+            el.focus();await frames();
+            row[name]={focused:document.activeElement===el,...place(el)};
+            el.blur();
+          }
+        }
+        row.reachable=(scrollable||row.rest.inside)&&row.pointer.inside&&row.pointer.hit&&
+          (!keyboard||row.tabbable&&[row.fromStart,row.fromEnd].every(at=>at.focused&&at.inside&&at.hit));
+        rows.push(row);
+      }
+      for(const [node,left,top] of scrollers){node.scrollLeft=left;node.scrollTop=top;}
+      await frames();
+      return {scrollable,overflows,atStart,atEnd,rows,unreachable:rows.filter(row=>!row.reachable).map(row=>row.label)};
+    },keyboard);
+  }
+  function assertReachable(reach,where) {
+    assert(reach.scrollable,`${where}: the toolbar does not scroll ${JSON.stringify(reach)}`);
+    if(reach.tab) for(const [key,walk] of [['Tab',reach.tab.forward],['Shift+Tab',reach.tab.backward]])
+      checkTabWalk(walk,key,reach.tab.initial,where);
+    assert.deepEqual(reach.unreachable,[],`${where}: ${JSON.stringify(reach.rows.filter(row=>!row.reachable))}`);
+    // Where controls are out of view, a shadow marks that edge, and only that one.
+    if(reach.overflows) assert(reach.atStart.before<0.05&&reach.atStart.after>0.95&&reach.atEnd.before>0.95&&reach.atEnd.after<0.05,
+      `${where}: edge shadows ${JSON.stringify({atStart:reach.atStart,atEnd:reach.atEnd})}`);
+  }
+  // WCAG 2.2 SC 2.5.8 Target Size (Minimum),
+  // https://www.w3.org/TR/WCAG22/#target-size-minimum: a control under 24 px
+  // either way passes only through the spacing exception, its 24 px circle
+  // centred on its box crossing no other control's box and no other undersized
+  // control's circle. Circles that only touch pass, as in the criterion's
+  // Understanding document (20 px targets 4 px apart).
+  async function targetSizeViolations() {
+    return toolbarPage.evaluate(()=>{
+      const bar=document.querySelector('[data-preview-chrome-bar]');
+      const rows=Array.from(bar.querySelectorAll('button,[role="button"]'))
+        .filter(el=>el.getClientRects().length&&!el.closest('[role="dialog"],[role="listbox"]'))
+        .map(el=>{const b=el.getBoundingClientRect();return {label:el.getAttribute('aria-label')||el.title||el.textContent.trim(),b,
+          x:b.left+b.width/2,y:b.top+b.height/2,under:b.width<23.99||b.height<23.99};});
+      const toBox=(x,y,b)=>Math.hypot(Math.max(b.left-x,0,x-b.right),Math.max(b.top-y,0,y-b.bottom));
+      const violations=[];
+      for(const u of rows.filter(row=>row.under)) for(const t of rows) {
+        if(t===u) continue;
+        if(toBox(u.x,u.y,t.b)<11.99) violations.push(`${u.label} circle crosses ${t.label}`);
+        else if(t.under&&Math.hypot(u.x-t.x,u.y-t.y)<23.99) violations.push(`${u.label} and ${t.label} circles`);
+      }
+      return violations;
+    });
+  }
+  async function edgeShadows() {
+    return toolbarPage.evaluate(()=>{const bar=document.querySelector('[data-preview-chrome-bar]');
+      return {before:Number(getComputedStyle(bar,'::before').opacity),after:Number(getComputedStyle(bar,'::after').opacity)};});
+  }
   const bar=toolbarPage.locator('[data-preview-chrome-bar]');
   const overflow=bar.locator('[data-preview-viewport-overflow]');
   const pinned=bar.locator('[data-preview-viewport-strip-host]');
@@ -483,8 +819,19 @@ try{
     assert.equal(await pinned.isVisible(),!compact);
     const geometry=await toolbarGeometry();
     assert.equal(geometry.height,44);
-    assert(geometry.scrollWidth<=geometry.width,JSON.stringify(geometry));
-    assert(geometry.controls.every(row=>row.inside&&row.hit),JSON.stringify(geometry));
+    assert.deepEqual(await targetSizeViolations(),[],`${width}: a toolbar control is under the WCAG 2.2 target size`);
+    let reach=null;
+    if(compact) {
+      // The 524 px column cannot hold the row: it scrolls, and every control
+      // stays reachable by pointer and keyboard.
+      reach=await toolbarReach(true);
+      assertReachable(reach,`toolbar at ${width}`);
+    } else {
+      assert(geometry.scrollWidth<=geometry.width,JSON.stringify(geometry));
+      assert(geometry.controls.every(row=>row.inside&&row.hit),JSON.stringify(geometry));
+      // A row that fits shows no edge shadow.
+      assert.deepEqual(await edgeShadows(),{before:0,after:0});
+    }
     // Full set still exists; compacting does not remove backend/Mode choices.
     assert.deepEqual(await bar.locator('[data-toolbar-cluster="backend"] [data-choice-group-label]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('data-choice-group-label'))),['Web','TUI','GPUI','Freya','Cocoa','Android','iOS']);
     assert.deepEqual(await bar.locator('[data-toolbar-cluster="mode"] [data-choice-group-label]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('data-choice-group-label'))),['Spec','View','Comment','Edit']);
@@ -517,9 +864,13 @@ try{
     for(const slug of slugs) {
       await bar.locator(`[data-preview-viewport-dropdown-option="${slug}"]`).click();
       assert.equal(JSON.parse(await toolbarPage.evaluate(()=>window.__chatTest.controlState())).viewport,slug);
-      const selectedGeometry=await toolbarGeometry();
-      assert(selectedGeometry.controls.every(row=>row.inside&&row.hit),JSON.stringify({slug,selectedGeometry}));
-      assert(selectedGeometry.scrollWidth<=selectedGeometry.width,JSON.stringify({slug,selectedGeometry}));
+      if(compact) {
+        assertReachable(await toolbarReach(false),`toolbar at ${width} with ${slug}`);
+      } else {
+        const selectedGeometry=await toolbarGeometry();
+        assert(selectedGeometry.controls.every(row=>row.inside&&row.hit),JSON.stringify({slug,selectedGeometry}));
+        assert(selectedGeometry.scrollWidth<=selectedGeometry.width,JSON.stringify({slug,selectedGeometry}));
+      }
       await overflow.click();
     }
     await toolbarPage.keyboard.press('Escape');
@@ -536,22 +887,80 @@ try{
     await modes.getByRole('button',{name:'Switch to view mode',exact:true}).click();
     assert.equal(JSON.parse(await toolbarPage.evaluate(()=>window.__chatTest.controlState())).mode,'emView');
     await settleToolbar();
-    writeFileSync(path.join(artifacts,`preview-toolbar-${width}.json`),JSON.stringify({geometry,slugs,firstSlug},null,2));
+    writeFileSync(path.join(artifacts,`preview-toolbar-${width}.json`),JSON.stringify({geometry,reach,slugs,firstSlug},null,2));
     await toolbarPage.screenshot({path:path.join(artifacts,`preview-toolbar-${width}.png`)});
     record(`production toolbar visible viewport choices, keyboard and mode behavior at ${width}`);
   }
-  // Original full controls are retained in production. Removing the container
-  // query at the real narrow column reproduces clipping, without a fake widget.
+  // The loop ends at the narrow column, where the row scrolls. Clipping the row
+  // instead (overflow: clip, a row that cannot scroll) leaves controls out of
+  // view with no way to reach them, and the reachability guard reports them;
+  // with the production row restored, every control is reachable again.
+  const productionOverflow=await bar.evaluate(el=>{const kept=[el.style.overflowX,el.style.overflowY];el.style.overflow='clip';return kept;});await settleToolbar();
+  const clippedReach=await toolbarReach(true);
+  assert(!clippedReach.scrollable&&clippedReach.unreachable.length>0,JSON.stringify(clippedReach));
+  await bar.evaluate((el,[x,y])=>{el.style.overflowX=x;el.style.overflowY=y;},productionOverflow);await settleToolbar();
+  const restoredReach=await toolbarReach(true);
+  assertReachable(restoredReach,'restored narrow toolbar');
+  // Pointer presses do not move the scrolled row. A mouse press or a touch tap
+  // on Settings, while the edge cuts it and while it is wholly in view under
+  // the edge shadow, opens Settings with the row where it was (a touch tap
+  // focuses its control only after its pointerup). Focusing Settings from
+  // script in the second position scrolls the row, so the unmoved row is the
+  // press guard's doing.
+  const touchContext=await browser.newContext({viewport:{width:1024,height:768},hasTouch:true});
+  const touchPage=await touchContext.newPage();
+  await touchPage.goto(origin);await touchPage.waitForFunction(()=>window.__chatTest);
+  await touchPage.evaluate(()=>window.__chatTest.width(240));
+  const settleTouch=()=>touchPage.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
+  await settleTouch();
+  const touchSettings=touchPage.locator('[data-preview-chrome-bar] [data-editor-settings-button]');
+  const touchRowScroll=()=>touchPage.evaluate(()=>document.querySelector('[data-preview-chrome-bar]').scrollLeft);
+  // Scrolls the row so that Settings' right edge lies `beyond` px past the
+  // bar's right edge (negative: inside it), and returns a point 4 px into it.
+  async function placeSettings(beyond) {
+    const at=await touchPage.evaluate(beyond=>{
+      const bar=document.querySelector('[data-preview-chrome-bar]');
+      const el=bar.querySelector('[data-editor-settings-button]');
+      if(document.activeElement&&document.activeElement.blur) document.activeElement.blur();
+      bar.scrollLeft=0;
+      const b=bar.getBoundingClientRect(),r=el.getBoundingClientRect();
+      bar.scrollLeft=r.right-b.left-beyond-bar.clientWidth;
+      const s=el.getBoundingClientRect();
+      return {x:s.left+4,y:(s.top+s.bottom)/2,scrollLeft:bar.scrollLeft,beyond:s.right-(b.left+bar.clientWidth)};
+    },beyond);
+    assert(Math.abs(at.beyond-beyond)<0.6,`Settings could not be placed ${beyond}px past the edge ${JSON.stringify(at)}`);
+    await settleTouch();
+    return at;
+  }
+  for(const beyond of [8,-4]) for(const how of ['mouse','touch']) {
+    const at=await placeSettings(beyond);
+    if(how==='mouse') await touchPage.mouse.click(at.x,at.y); else await touchPage.touchscreen.tap(at.x,at.y);
+    await touchPage.waitForFunction(()=>document.querySelector('[data-preview-chrome-bar] [data-editor-settings-button]').getAttribute('aria-expanded')==='true',null,{timeout:5000})
+      .catch(()=>{});
+    const pressed={how,beyond,expanded:await touchSettings.getAttribute('aria-expanded'),scrollLeft:await touchRowScroll(),before:at.scrollLeft};
+    assert(pressed.expanded==='true'&&pressed.scrollLeft===pressed.before,`a pointer press on Settings ${JSON.stringify(pressed)}`);
+    await touchPage.keyboard.press('Escape');await settleTouch();
+    assert.equal(await touchSettings.getAttribute('aria-expanded'),'false');
+  }
+  const shadowed=await placeSettings(-4);
+  await touchSettings.evaluate(el=>el.focus());await settleTouch();
+  assert(await touchRowScroll()>shadowed.scrollLeft,'script focus left Settings under the edge shadow');
+  await touchContext.close();
+  record('pointer presses on cut and shadowed toolbar controls complete without moving the row');
+  // Original full controls are retained in production. At the wide layout,
+  // where the compacted row fits, removing the container query reproduces
+  // clipping without a fake widget, and the bounds guard rejects it.
+  await toolbarPage.setViewportSize({width:1440,height:900});await toolbarPage.evaluate(()=>window.__chatTest.width(420));await settleToolbar();
   await toolbarPage.locator('[data-preview-center-column]').evaluate(el=>el.style.containerType='normal');await settleToolbar();
   const oldGeometry=await toolbarGeometry();
   assert(oldGeometry.controls.some(row=>!row.inside),JSON.stringify(oldGeometry));
   assert(oldGeometry.scrollWidth>oldGeometry.width);
   await toolbarPage.locator('[data-preview-center-column]').evaluate(el=>el.style.removeProperty('container-type'));await settleToolbar();
   const restoredGeometry=await toolbarGeometry();
+  assert(restoredGeometry.scrollWidth<=restoredGeometry.width,JSON.stringify(restoredGeometry));
   assert(restoredGeometry.controls.every(row=>row.inside&&row.hit),JSON.stringify(restoredGeometry));
-  writeFileSync(path.join(artifacts,'preview-toolbar-negative.json'),JSON.stringify({oldGeometry,restoredGeometry},null,2));
+  writeFileSync(path.join(artifacts,'preview-toolbar-negative.json'),JSON.stringify({clippedReach,restoredReach,oldGeometry,restoredGeometry},null,2));
   // Resize reversibility: the original wide strip and popup-only menu return.
-  await toolbarPage.setViewportSize({width:1440,height:900});await toolbarPage.evaluate(()=>window.__chatTest.width(420));await settleToolbar();
   assert(await pinned.isVisible());await overflow.click();
   assert.equal(await bar.locator('[data-preview-viewport-dropdown-option="desktop"]').isVisible(),false);
   await toolbarPage.close();record('toolbar clipping negative control and resize restoration');

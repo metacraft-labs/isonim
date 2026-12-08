@@ -1542,6 +1542,29 @@ def scan_file(path: Path, label: str, *, platform: bool = True) -> list[Finding]
     return findings
 
 
+def repository_name(url: str) -> str:
+    """Name a repository after its remote URL: the last path segment, without
+    a trailing `/` or `.git`. Handles https, scp-like `git@host:org/repo.git`
+    and local paths; returns '' when the URL names nothing."""
+    url = url.strip().rstrip('/')
+    if url.endswith('.git'): url = url[:-len('.git')].rstrip('/')
+    return re.split(r'[/:\\]', url)[-1]
+
+
+def checkout_identity(top: Path) -> str:
+    """The repository name findings under the git toplevel `top` start with.
+
+    Allowlist paths must not depend on where a checkout happens to live: a
+    linked worktree or second clone sits in a directory with another name,
+    while its `origin` remote still names the repository. The toplevel
+    directory's name is only a fallback for a repository without an origin.
+    """
+    remote = subprocess.run(['git', '-C', str(top), 'remote', 'get-url', 'origin'],
+                            capture_output=True, text=True)
+    name = repository_name(remote.stdout) if remote.returncode == 0 else ''
+    return name or top.name
+
+
 def scan(roots: list[Path]) -> list[Finding]:
     findings = []
     for root in roots:
@@ -1558,12 +1581,16 @@ def scan(roots: list[Path]) -> list[Finding]:
                  '--exclude-standard', '--', str(root.relative_to(top))],
                 capture_output=True, check=True)
             paths = {top / name.decode() for name in inventory.stdout.split(b'\0') if name}
+            # A finding is `<repository>/<path from the toplevel>`, resolved
+            # once per root.
+            base, prefix = top, checkout_identity(top)
         else:
             paths = set(root.rglob('*'))
+            # Outside git only the directory names identify the source.
+            base, prefix = root, root.parent.name + '/' + root.name
         for path in sorted(paths):
             if path.suffix not in {'.nim', '.js'}: continue
-            relative = path.relative_to(root).as_posix()
-            label = root.parent.name + '/' + root.name + '/' + relative
+            label = prefix + '/' + path.relative_to(base).as_posix()
             # This exact framework backend owns foreign platform reads. A site's
             # similarly named module is still scanned.
             platform = path.resolve() != Path(__file__).resolve().parents[1] / 'src/isonim/core/nondet.nim'

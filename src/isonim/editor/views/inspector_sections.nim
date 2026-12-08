@@ -10,18 +10,19 @@ import isonim/editor/types
 import isonim/editor/views/controls
 
 const
-  bgBase = "#0D0E14"
-  bgSurface = "#1A1B26"
-  bgSidebar = "#15161F"
-  bgInput = "#0F1018"
-  border = "#2A2C3A"
-  borderFaint = "#1F212C"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  textMuted = "#6B6F80"
-  textDim = "#4A4D5C"
-  accent = "#7C7AED"
-  gold = "#F59E0B"
+  bgBase = "var(--isonim-bg-base, #F7F6F4)"
+  bgSurface = "var(--isonim-bg-surface, #E4E2DF)"
+  bgSidebar = "var(--isonim-bg-sidebar, #EFEEEC)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
+  border = "var(--isonim-border, #D9D6D1)"
+  borderFaint = "var(--isonim-border-faint, #E4E2DF)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4D4B48)"
+  textMuted = "var(--isonim-text-muted, #5B5955)"
+  textDim = "var(--isonim-text-dim, #6A6864)"
+  accent = "var(--isonim-accent, #4F46E5)"
+  accentOn = "var(--isonim-accent-on, #FFFFFF)"
+  gold = "var(--isonim-warn, #9A3412)"
 
 proc sectionHeader[R, E](r: R; title, origin: string): E =
   ui(r):
@@ -56,7 +57,7 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
           tdiv(padding = "3px 8px", border_radius = "3px",
                font_size = "10px", font_weight = "500", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             text mode
   r.appendChild(section, displayRow)
 
@@ -73,7 +74,7 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
           tdiv(padding = "3px 8px", border_radius = "3px",
                font_size = "12px", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             text dir
   r.appendChild(section, dirRow)
 
@@ -90,7 +91,7 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
           tdiv(padding = "3px 6px", border_radius = "3px",
                font_size = "10px", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             text al
   r.appendChild(section, alignRow)
 
@@ -108,7 +109,7 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
           tdiv(padding = "3px 5px", border_radius = "3px",
                font_size = "10px", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             text jc
   r.appendChild(section, justifyRow)
 
@@ -125,7 +126,7 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
           tdiv(padding = "3px 8px", border_radius = "3px",
                font_size = "10px", font_weight = "500", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             text w
   r.appendChild(section, wrapRow)
 
@@ -234,7 +235,7 @@ proc renderStrokeSection*[R, E](r: R; vm: EditorVM): E =
           tdiv(padding = "3px 8px", border_radius = "3px",
                font_size = "10px", font_weight = "500", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             text style
   r.appendChild(section, styleRow)
 
