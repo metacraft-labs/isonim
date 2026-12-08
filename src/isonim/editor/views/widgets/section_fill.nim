@@ -44,7 +44,7 @@ const
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
   textSecondary = "var(--isonim-text-secondary, #4A4742)"
   border = "var(--isonim-border, #E5E0D7)"
-  accent = "var(--isonim-accent, #0F766E)"
+  accent = "var(--isonim-accent, #775403)"
   bgInput = "var(--isonim-bg-input, #FFFFFF)"
 
   # Phase G+1 refusal copy. Held as constants so the closures that
@@ -236,7 +236,7 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
               # swatch read as an empty outline, i.e. as "no colour set" for
               # an element that has one. 34% separates it from the panel
               # without competing with the value next to it.
-              border = "1px solid rgba(255, 255, 255, 0.34)",
+              border = "1px solid var(--isonim-border-strong, #D5CFC5)",
               border_radius = "3px",
               cursor = "pointer", flex_shrink = "0")
         if binding.isSome:

@@ -229,9 +229,10 @@ proc applyCanvasFitStyle*[R, E](r: R; mount: CanvasMount[E];
     # Device-frame chrome (mirroring deviceFrame in page_preview.nim).
     r.setStyle(mount.wrapper, "display", "block")
     r.setStyle(mount.wrapper, "background-color", "#FFFFFF")
-    r.setStyle(mount.wrapper, "border", "1px solid rgba(255,255,255,0.12)")
+    r.setStyle(mount.wrapper, "border",
+               "1px solid var(--isonim-border-strong, #D5CFC5)")
     r.setStyle(mount.wrapper, "box-shadow",
-               "0 20px 60px rgba(0,0,0,0.38)")
+               "var(--isonim-shadow-frame, 0 18px 48px rgba(29,28,26,0.11))")
     r.setStyle(mount.wrapper, "overflow", "hidden")
     r.setStyle(mount.wrapper, "box-sizing", "border-box")
     r.setStyle(mount.wrapper, "transition", "width 0.15s")

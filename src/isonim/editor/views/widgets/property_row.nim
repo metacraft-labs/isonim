@@ -307,11 +307,11 @@ const
   # Section-search hit (editor spec "Section catalogue": sections with
   # matches "highlight the matched rows"). Accent at low alpha so the row's
   # controls stay readable.
-  prSearchMatchBg = "rgba(124, 122, 237, 0.16)"
+  prSearchMatchBg = "var(--isonim-accent-pill-bg, #FCEEB0)"
 
   # Swatch.
   prSwatchSize   = "14px"
-  prSwatchBorder = "1px solid rgba(255, 255, 255, 0.12)"
+  prSwatchBorder = "1px solid var(--isonim-border, #E5E0D7)"
 
 # --------------------------------------------------------------------------- #
 #  Helpers.
@@ -2376,7 +2376,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
            display = "none", width = "100%", min_width = "0",
            box_sizing = "border-box",
            padding = "4px 6px", border_radius = "4px",
-           background_color = "#171923", font_size = "10px",
+           background_color = "var(--isonim-bg-surface, #F2EFE9)", font_size = "10px",
            line_height = "1.4", overflow_wrap = "anywhere"):
         span(ref = impactText, white_space = "pre-line"): text ""
     r.appendChild(root, impact)
@@ -2447,7 +2447,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       r.setAttribute(messageNode, "data-property-row-message-visible",
         if text.len > 0: "true" else: "false")
       r.setStyle(messageNode, "color",
-        if refusal.len > 0: prMessageColor else: "#7A7F94")
+        if refusal.len > 0: prMessageColor else: "var(--isonim-text-muted, #646058)")
       r.setStyle(messageNode, "opacity",
         if refusal.len > 0: "1" else: "0.78")
       r.setStyle(messageNode, "display", if text.len > 0: "block" else: "none")

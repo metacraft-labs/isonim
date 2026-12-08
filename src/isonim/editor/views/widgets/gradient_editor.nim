@@ -202,7 +202,7 @@ proc mountGradientContents*[R, E](r: R; panel: E; vm: EditorVM;
                `data-gradient-stop-swatch` = "true",
                `aria-label` = "Edit gradient stop color",
                width = "20px", height = "20px", flex_shrink = "0",
-               border = "1px solid rgba(255, 255, 255, 0.34)",
+               border = "1px solid var(--isonim-border-strong, #D5CFC5)",
                border_radius = "3px", cursor = "pointer", padding = "0")
       tdiv(ref = note, `data-gradient-note` = "true", role = "note",
            font_size = "10px", color = advTextMuted, overflow_wrap = "anywhere")

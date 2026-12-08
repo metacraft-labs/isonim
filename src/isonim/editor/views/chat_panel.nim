@@ -629,7 +629,7 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
         if proposal.refusal.len > 0:
           let refusalNote = ui(r):
             span(role = "status", `data-agent-proposal-refusal` = "true",
-                font_size = "10px", color = "#FBBF24"):
+                font_size = "10px", color = gold):
               text proposal.refusal
           r.appendChild(card, refusalNote)
         let actions = ui(r):
@@ -800,7 +800,7 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       padding = "10px 12px 12px 12px",
       border_top = "1px solid " & border,
       background_color = bgSidebar,
-      box_shadow = "0 -8px 16px -8px rgba(15, 23, 42, 0.55)",
+      box_shadow = "0 -8px 16px -8px rgba(0, 0, 0, 0.22)",
       flex_shrink = "0")
 
   let inputRow = ui(r):

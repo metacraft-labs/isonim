@@ -33,8 +33,9 @@ var
   lastSyncedRoute = ""
 
 proc injectEditorStyles*() =
-  ## Inject base responsive styles and Gold Dark (default) / Warm Light Editorial /
-  ## Studio Dark theme custom properties required by the editor shell.
+  ## Inject base responsive styles and Gold Dark (default) / Warm Light Editorial
+  ## theme custom properties required by the editor shell. Studio Dark's block
+  ## stays below but is hidden from Editor Settings (a saved "dark" opens Gold Dark).
   let style = document.createElement("style")
   style.textContent = cstring"""
     :root,
@@ -60,13 +61,21 @@ proc injectEditorStyles*() =
       --isonim-text-muted: #646058;
       --isonim-text-dim: #66625A;
       --isonim-text-body: #2B2926;
-      --isonim-accent: #0F766E;
-      --isonim-accent-soft: #E2F2F0;
-      --isonim-accent-hot: #0B5C56;
+      /* Gold accent, the same family as Gold Dark, one or two steps
+         darker so it reads on paper: gold 800 = selected fill (white text)
+         and accent text, gold 100/200 = faint selected backgrounds,
+         gold 500 = real action buttons (dark text). */
+      --isonim-accent: #775403;
+      --isonim-accent-soft: #FFF8D4;
+      --isonim-accent-hot: #775403;
       --isonim-accent-on: #FFFFFF;
-      --isonim-accent-pill-bg: rgba(15, 118, 110, 0.11);
-      --isonim-accent-pill-ink: #0B5C56;
-      --isonim-accent-border: rgba(15, 118, 110, 0.34);
+      --isonim-accent-pill-bg: #FCEEB0;
+      --isonim-accent-pill-ink: #563900;
+      --isonim-accent-border: rgba(155, 115, 0, 0.5);
+      --isonim-accent-button: #ECC930;
+      --isonim-accent-button-hover: #C29904;
+      --isonim-accent-on-button: #1D1C1A;
+      --isonim-border-focus: #775403;
       --isonim-ok: #1F7738;
       --isonim-warn: #995C00;
       --isonim-error: #BE302A;
@@ -151,7 +160,7 @@ proc injectEditorStyles*() =
       --isonim-accent-button: #ECC930;
       --isonim-accent-button-hover: #C29904;
       --isonim-accent-on-button: #1B1B1B;
-      --isonim-border-focus: #3B82F6;
+      --isonim-border-focus: #C29904;
       --isonim-ok: #4ADE80;
       --isonim-warn: #FDBA74;
       --isonim-error: #FCA5A5;
@@ -188,9 +197,7 @@ proc injectEditorStyles*() =
       opacity: 1 !important;
     }
     [data-theme="dark"] input::placeholder,
-    [data-theme="dark"] textarea::placeholder,
-    [data-theme="gold"] input::placeholder,
-    [data-theme="gold"] textarea::placeholder {
+    [data-theme="dark"] textarea::placeholder {
       color: #989DB2 !important;
       opacity: 1 !important;
     }
@@ -366,7 +373,7 @@ proc injectEditorStyles*() =
       .editor-manual-inspector { width: min(320px, 38vw) !important; min-width: min(320px, 38vw) !important; max-width: min(320px, 38vw) !important; }
       .editor-tabbar > div { padding: 0 6px !important; font-size: 10px !important; }
     }
-    .editor-input::placeholder { color: #475569; }
+    .editor-input::placeholder { color: var(--isonim-text-muted); }
     /* A text field's Active (light border) and Focus (accent ring) states,
        including the search boxes' enclosing fields, live in index.html
        ("Text field states"): the ring only when the keyboard moved focus. */

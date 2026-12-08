@@ -29,9 +29,9 @@ const
   textSecondary = "var(--isonim-text-secondary, #4A4742)"
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "var(--isonim-text-dim, #8D887E)"
-  accent = "var(--isonim-accent, #0F766E)"
-  green = "#22C55E"
-  red = "#EF4444"
+  accent = "var(--isonim-accent, #775403)"
+  green = "var(--isonim-ok, #1F7738)"
+  red = "var(--isonim-error, #BE302A)"
 
 proc detailPreviewDocument*(documentHtml: string;
     metadata: StoryRenderMetadata; mode: EditMode): string =
@@ -66,7 +66,7 @@ proc renderGenericComponentPreview[R, E](r: R; title, description: string): E =
           border_radius = "14px",
           display = "flex", flex_direction = "column", gap = "14px"):
       tdiv(height = "100px", border_radius = "10px",
-            background_image = "linear-gradient(135deg, #272752, #15161F)",
+            background_color = "var(--isonim-accent-soft, #FFF8D4)",
             border = "1px solid " & border)
       span(font_size = "16px", font_weight = "600",
             letter_spacing = "-0.01em",

@@ -39,10 +39,10 @@ when defined(js):
 const
   advTextPrimary* = "var(--isonim-text-primary, #1D1C1A)"
   advTextMuted* = "var(--isonim-text-muted, #6B675F)"
-  advTextDisabled* = "#3A3D4D"
+  advTextDisabled* = "var(--isonim-text-dim, #66625A)"
   advBorder* = "var(--isonim-border, #E5E0D7)"
-  advAccent* = "var(--isonim-accent, #0F766E)"
-  advDanger* = "#F87171"
+  advAccent* = "var(--isonim-accent, #775403)"
+  advDanger* = "var(--isonim-error, #BE302A)"
   advTrough* = "var(--isonim-bg-input, #FFFFFF)"
   advPressed* = "var(--isonim-bg-surface, #F2EFE9)"
   scrubThreshold* = 3.0
@@ -300,7 +300,7 @@ proc mountAdvancedDisclosure*[R, E](r: R; parent: E; vm: EditorVM;
       r.setAttribute(toggle, "data-inspector-search-match",
         if hit: "true" else: "false")
       r.setStyle(toggle, "background-color",
-        if hit: "rgba(124, 122, 237, 0.16)" else: "transparent")
+        if hit: "var(--isonim-accent-pill-bg, #FCEEB0)" else: "transparent")
   let owner = getOwner()
   var mounted = false
   createRenderEffect proc() =

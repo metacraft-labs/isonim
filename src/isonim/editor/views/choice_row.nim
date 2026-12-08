@@ -30,13 +30,13 @@ const
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "var(--isonim-text-dim, #8D887E)"
-  accent = "var(--isonim-accent, #0F766E)"
+  accent = "var(--isonim-accent, #775403)"
   # Design call (2026-12): a selected scope chip has no fill; accent text
   # (the theme's text accent) and an accent outline at partial strength.
   # Unselected chips keep the plain border and dim to 70 % on hover
   # (``[data-compact-choice-enabled]`` in index.html).
-  activeText = "var(--isonim-accent-hot, #0B5C56)"
-  activeEdge = "var(--isonim-accent-border, rgba(15, 118, 110, 0.34))"
+  activeText = "var(--isonim-accent-hot, #775403)"
+  activeEdge = "var(--isonim-accent-border, rgba(155, 115, 0, 0.5))"
 
 type
   CompactChoiceOption* = object
@@ -400,7 +400,7 @@ proc renderCompactChoiceRow*[R, E](r: R; label, ariaLabel: string;
               z_index = "30", min_width = "170px",
               padding = "4px", border = "1px solid " & border,
               border_radius = "4px", background_color = bgSidebar,
-              box_shadow = "0 8px 24px rgba(0,0,0,0.28)")
+              box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))")
     r.appendChild(stripNode, detailsNode)
     installDetailsPopover(detailsNode, summaryNode, popupListNode)
     result.overflowNode = summaryNode
@@ -563,7 +563,7 @@ proc renderCompactChoiceColumn*[R, E](r: R; ariaLabel: string;
               z_index = "30", min_width = "170px",
               padding = "4px", border = "1px solid " & border,
               border_radius = "4px", background_color = bgSidebar,
-              box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+              box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
               `data-compact-choice-overflow-popup` = "true")
     r.appendChild(primaryHost, detailsNode)
     installDetailsPopover(detailsNode, summaryNode, popupListNode)
@@ -637,7 +637,7 @@ proc renderCompactChoiceColumn*[R, E](r: R; ariaLabel: string;
             z_index = "30", min_width = "170px",
             padding = "4px", border = "1px solid " & border,
             border_radius = "4px", background_color = bgSidebar,
-            box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+            box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
             `data-compact-choice-overflow-popup` = "true")
   installDetailsPopover(detailsNode, summaryNode, popupListNode)
   # detailsNode is appended/removed by the rebuild effect when the

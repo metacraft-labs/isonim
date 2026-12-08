@@ -499,8 +499,7 @@ type
       ## right-side property panel.
     panels*: Signal[PanelVisibility]
     editorTheme*: Signal[string]
-      ## Active editor UI theme: `"gold"` (Gold Dark, default), `"light"` (Warm Light Editorial)
-      ## or `"dark"` (Studio Dark).
+      ## Active editor UI theme: `"gold"` (Gold Dark, default) or `"light"` (Warm Light Editorial).
       ## Persisted to localStorage under `isonim-editor-theme` and mirrored onto `data-theme`.
     leftSidebarWidth*: Signal[int]
       ## 2026-05-28: drag-resizable left sidebar width. Clamps to
@@ -4035,14 +4034,13 @@ proc changeViewport*(editor: EditorVM; viewport: PreviewViewport) =
   editor.viewport.val = viewport
 
 proc normalizeEditorTheme*(raw: string): string =
+  ## Studio Dark is hidden (2026-12-08): a saved "dark" opens Gold Dark.
   case raw.strip().toLowerAscii()
-  of "dark", "studio-dark": "dark"
   of "light", "warm-light": "light"
   else: "gold"
 
 proc setEditorTheme*(editor: EditorVM; theme: string) =
-  ## Switch between `"gold"` (Gold Dark), `"light"` (Warm Light Editorial)
-  ## and `"dark"` (Studio Dark).
+  ## Switch between `"gold"` (Gold Dark) and `"light"` (Warm Light Editorial).
   let next = normalizeEditorTheme(theme)
   editor.editorTheme.val = next
   when defined(js):

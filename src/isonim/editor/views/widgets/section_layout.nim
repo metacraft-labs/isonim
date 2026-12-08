@@ -40,7 +40,7 @@ const
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
   border = "var(--isonim-border, #E5E0D7)"
-  accent = "var(--isonim-accent, #0F766E)"
+  accent = "var(--isonim-accent, #775403)"
 
 const
   pxUnit = PropertyUnitOption(label: "px", code: "px")
@@ -315,8 +315,8 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
     bindModeClick(modeButtons[i], slug)
   # Phase H: the active mode pill now reads as a quiet raised inset
   # (matching the Figma reference's near-white pill in light theme).
-  # In our dark theme we lift the active mode to ``#262838`` — a
-  # subtle elevation above the trough's ``#1A1B22`` — and pair it
+  # The active mode lifts to ``--isonim-bg-hover`` — a
+  # subtle elevation above the input trough — and pair it
   # with a faint hairline to mimic Figma's chip border. The previous
   # accent (#7C7AED) violet pill competed with the much more
   # consequential variable-binding accent elsewhere in the panel.
@@ -327,11 +327,11 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
       r.setAttribute(modeButtons[i], "data-layout-mode-active",
         if isActive: "true" else: "false")
       r.setStyle(modeButtons[i], "background-color",
-        if isActive: "#262838" else: "transparent")
+        if isActive: "var(--isonim-bg-hover, #EAE6DD)" else: "transparent")
       r.setStyle(modeButtons[i], "color",
         if isActive: textPrimary else: textMuted)
       r.setStyle(modeButtons[i], "box-shadow",
-        if isActive: "0 0 0 1px #2A2C3A" else: "none")
+        if isActive: "0 0 0 1px var(--isonim-border, #E5E0D7)" else: "none")
 
   # ----- W / H + constraint ---------------------------------------- #
   # A width without its height is half a question.

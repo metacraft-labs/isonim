@@ -20,8 +20,8 @@ const
   textSecondary = "var(--isonim-text-secondary, #4A4742)"
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "var(--isonim-text-dim, #8D887E)"
-  accent = "var(--isonim-accent, #0F766E)"
-  danger = "#F87171"
+  accent = "var(--isonim-accent, #775403)"
+  danger = "var(--isonim-error, #BE302A)"
 
 proc categoryButtonHandler[R, E](r: R; node: E; vm: EditorVM;
     kind: FoundationTokenKind): proc() =
@@ -83,13 +83,13 @@ proc tokenPreviewStyle(token: FoundationTokenEntry): string =
     if value.startsWith("#"):
       "background:" & value & ";"
     else:
-      "background:#CBD5E1;"
+      "background:var(--isonim-border-strong, #D5CFC5);"
   of ftkTypographyScale:
     "font-size:" & value & ";"
   of ftkSpacingScale:
-    "width:" & value & ";height:" & value & ";background:#3B82F6;"
+    "width:" & value & ";height:" & value & ";background:var(--isonim-accent, #775403);"
   of ftkRadiusScale:
-    "border-radius:" & value & ";background:#3B82F6;"
+    "border-radius:" & value & ";background:var(--isonim-accent, #775403);"
   of ftkShadow:
     "box-shadow:" & value & ";background:white;"
   of ftkMotion:

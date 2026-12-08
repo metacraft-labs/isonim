@@ -73,7 +73,7 @@ const
     "Reset returns the property to its token, class or inherited value. " &
     "This property is not connected to a source writer, so Reset is unavailable."
   menuBg = "var(--isonim-bg-toolbar, #FCFBF8)"
-  menuBorder = "#2D2D3A"
+  menuBorder = "var(--isonim-border, #E5E0D7)"
   itemColor = "var(--isonim-text-primary, #1D1C1A)"
   itemDisabledColor = "var(--isonim-text-muted, #6B675F)"
   copyNothingReason = "This property has no value to copy."
@@ -109,7 +109,7 @@ proc mountPropertyActionsMenu*[R, E](r: R; parent, anchor: E;
          width = "200px", padding = "4px", gap = "2px",
          background_color = menuBg, color = itemColor,
          border = "1px solid " & menuBorder, border_radius = "6px",
-         box_shadow = "0 8px 24px rgba(0,0,0,0.28)", z_index = "1300"):
+         box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))", z_index = "1300"):
       tdiv(ref = copyNode, role = "menuitem", tabindex = "0",
            `data-property-action` = "copy",
            padding = "6px 8px", border_radius = "4px", font_size = "12px",

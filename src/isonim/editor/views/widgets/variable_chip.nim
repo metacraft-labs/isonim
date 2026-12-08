@@ -112,15 +112,15 @@ const
   # chip"). The tinted purple is the design system accent at 12% alpha;
   # the border is the same accent at 30% so the chip reads as a tinted
   # surface, not as a button.
-  vcChipBg          = "rgba(124, 122, 237, 0.12)"
-  vcChipBorder      = "1px solid rgba(124, 122, 237, 0.30)"
+  vcChipBg          = "var(--isonim-accent-pill-bg, #FCEEB0)"
+  vcChipBorder      = "1px solid var(--isonim-accent-border, rgba(155, 115, 0, 0.5))"
   vcChipRadius      = "4px"
   vcChipHeight      = "26px"
   vcChipPadding     = "0 4px 0 6px"
   vcChipGap         = "4px"
 
-  vcAccent          = "var(--isonim-accent, #0F766E)"           ## Indigo accent (diamond glyph)
-  vcAccentMissing   = "#F87171"           ## Red — broken-link state
+  vcAccent          = "var(--isonim-accent, #775403)"           ## Indigo accent (diamond glyph)
+  vcAccentMissing   = "var(--isonim-error, #BE302A)"           ## Red — broken-link state
   vcTextPrimary     = "var(--isonim-text-primary, #1D1C1A)"           ## Variable name
   vcTextMuted       = "var(--isonim-text-secondary, #4A4742)"           ## Chevron + detach idle colour
 

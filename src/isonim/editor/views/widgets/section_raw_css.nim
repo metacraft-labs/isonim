@@ -400,9 +400,9 @@ const
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
   textMuted = "var(--isonim-text-muted, #6B675F)"
   border = "var(--isonim-border, #E5E0D7)"
-  accent = "var(--isonim-accent, #0F766E)"
+  accent = "var(--isonim-accent, #775403)"
   bgInput = "var(--isonim-bg-input, #FFFFFF)"
-  danger = "#F87171"
+  danger = "var(--isonim-error, #BE302A)"
 
 when defined(js):
   proc readRawCssKey[E: dom.Event | dom_api.Event](ev: E): cstring

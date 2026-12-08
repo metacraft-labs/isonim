@@ -28,8 +28,8 @@ const
   textSecondary = "var(--isonim-text-secondary, #4A4742)"
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "var(--isonim-text-dim, #8D887E)"
-  accent = "var(--isonim-accent, #0F766E)"
-  accentSoft = "var(--isonim-accent-soft, #E2F2F0)"
+  accent = "var(--isonim-accent, #775403)"
+  accentSoft = "var(--isonim-accent-soft, #FFF8D4)"
 
 const
   storyboardMinZoom* = 0.25
@@ -535,7 +535,7 @@ proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
           border_radius = "8px", overflow = "hidden",
           padding = "8px 10px",
           display = "none", flex_direction = "column", gap = "6px",
-          box_shadow = "0 6px 20px rgba(0,0,0,0.35)"):
+          box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"):
       tdiv(display = "flex", align_items = "center", justify_content = "space-between"):
         span(font_size = "9px", font_weight = "600", color = textMuted,
               text_transform = "uppercase", letter_spacing = "0.6px"):
@@ -726,11 +726,11 @@ proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
                   border_radius = "14px",
                   background_color = bgCard,
                   border = "1px solid " & border,
-                  box_shadow = "0 16px 48px rgba(0, 0, 0, 0.32)"):
+                  box_shadow = "var(--isonim-shadow-frame, 0 18px 48px rgba(29,28,26,0.11))"):
               tdiv(display = "flex", align_items = "center", gap = "8px",
                     padding = "4px 10px", border_radius = "999px",
                     background_color = accentSoft,
-                    border = "1px solid rgba(124, 122, 237, 0.35)"):
+                    border = "1px solid var(--isonim-accent-border, rgba(155, 115, 0, 0.5))"):
                 tdiv(`data-studio-welcome-dot` = "true",
                       width = "6px", height = "6px", border_radius = "999px",
                       background_color = accent)

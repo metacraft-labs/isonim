@@ -25,9 +25,11 @@ const
   borderFaint = "var(--isonim-border-faint, #ECE8E1)"
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
   textSecondary = "var(--isonim-text-secondary, #4A4742)"
-  textMuted = "var(--isonim-text-muted, #6B675F)"
-  textDim = "var(--isonim-text-dim, #8D887E)"
-  accent = "var(--isonim-accent, #0F766E)"
+  textMuted = "var(--isonim-text-muted, #646058)"
+  textDim = "var(--isonim-text-dim, #66625A)"
+  accent = "var(--isonim-accent, #775403)"
+  accentOn = "var(--isonim-accent-on, #FFFFFF)"
+  accentPillBg = "var(--isonim-accent-pill-bg, #FCEEB0)"
 
 proc extractSvgAttrValue(tag, attrName: string): string =
   let needle1 = attrName & "=\""
@@ -230,7 +232,7 @@ proc bindVectorLayerRowState[R, E](r: R; node: E; sig: Signal[int];
     let on = capturedSig.val == capturedIdx
     r.setAttribute(capturedNode, "aria-selected", if on: "true" else: "false")
     r.setStyle(capturedNode, "background-color",
-      if on: accent & "22" else: "transparent")
+      if on: accentPillBg else: "transparent")
 
 proc vectorLayerHandler(vm: EditorVM; index: int): proc() =
   let captured = index
@@ -250,7 +252,7 @@ proc bindVectorToolState[R, E](r: R; node: E; vm: EditorVM;
     r.setAttribute(node, "aria-pressed", if isActive: "true" else: "false")
     r.setStyle(node, "background-color",
         if isActive: accent else: "transparent")
-    r.setStyle(node, "color", if isActive: textPrimary else: textMuted)
+    r.setStyle(node, "color", if isActive: accentOn else: textMuted)
 
 proc bindVectorLayerState[R, E](r: R; node: E; vm: EditorVM; index: int) =
   let captured = index
@@ -258,7 +260,7 @@ proc bindVectorLayerState[R, E](r: R; node: E; vm: EditorVM; index: int) =
     let isSelected = vm.isSelectedVectorLayer(captured)
     r.setAttribute(node, "aria-selected", if isSelected: "true" else: "false")
     r.setStyle(node, "background-color",
-      if isSelected: accent & "22" else: "transparent")
+      if isSelected: accentPillBg else: "transparent")
 
 proc bindVectorSourceState[R, E](r: R; node: E; vm: EditorVM) =
   ## Source write state, exposed on the toolbar. There is no Save control
@@ -354,7 +356,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
             text "100%"
           tdiv(padding = "4px 10px", border_radius = "4px",
                 font_size = "11px", font_weight = "500",
-                background_color = accent, color = textPrimary,
+                background_color = "var(--isonim-accent-button, #ECC930)",
+                color = "var(--isonim-accent-on-button, #1D1C1A)",
                 cursor = "pointer"):
             text "Export SVG"
           block:
@@ -413,7 +416,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
             background_color = (if vm.isActiveVectorTool(
                 toolKind): accent else: "transparent"),
             color = (if vm.isActiveVectorTool(
-                toolKind): textPrimary else: textMuted)):
+                toolKind): accentOn else: textMuted)):
         if tIcon.len > 0:
           newCtIconHostNamed(r, tIconName, tIcon)
         else:
@@ -571,7 +574,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                 background_color = bgCard,
                 border = "1px solid " & border,
                 border_radius = "12px",
-                box_shadow = "0 14px 36px rgba(0, 0, 0, 0.42)",
+                box_shadow = "var(--isonim-shadow-frame, 0 18px 48px rgba(29, 28, 26, 0.11))",
                 overflow = "hidden")
           # A refused canvas edit's reason (a workspace read-only for source
           # changes), under the canvas until the next accepted edit.
@@ -672,7 +675,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                     onclick = onSelect,
                     onkeydown = onSelect,
                     padding = "4px 12px", cursor = "pointer",
-                    background_color = (if isSel: accent & "22" else: "transparent")):
+                    background_color = (if isSel: accentPillBg else: "transparent")):
                 span(color = textMuted, display = "inline-flex",
                       flex_shrink = "0"):
                   r.newCtIconHost(ctExtGeometricCircle, "14px")

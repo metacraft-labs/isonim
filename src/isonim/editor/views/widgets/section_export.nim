@@ -35,7 +35,7 @@ const
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
   textSecondary = "var(--isonim-text-secondary, #4A4742)"
   border = "var(--isonim-border, #E5E0D7)"
-  accent = "var(--isonim-accent, #0F766E)"
+  accent = "var(--isonim-accent, #775403)"
   bgInput = "var(--isonim-bg-input, #FFFFFF)"
 
 func formatLabel*(f: ExportFormat): string =

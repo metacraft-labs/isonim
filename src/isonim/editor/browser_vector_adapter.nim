@@ -189,10 +189,25 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   overlay.style.zIndex = '3';
   host.appendChild(overlay);
 
+  // A symbol's artboard backdrop is editor chrome, not part of the symbol
+  // (`rawSvg` drops it from the export), so it takes the theme's canvas
+  // colour. fabric paints it into the <canvas>, where `var()` does not
+  // resolve, so the variable is read off the editor root here. The demo
+  // canvas keeps its own colour: `toSVG` exports it.
+  const artboardBackdrop = () => {
+    try {
+      const themed = (host.isConnected && host) ||
+        document.querySelector('[data-isonim-editor]') || document.documentElement;
+      const value = getComputedStyle(themed).getPropertyValue('--isonim-bg-canvas').trim();
+      if (value) return value;
+    } catch (e) {}
+    return '#E9E5DC';
+  };
+
   const canvas = new fabricLib.Canvas(canvasEl, {
     selection: true,
     preserveObjectStacking: true,
-    backgroundColor: hasInitialSvg ? '#15161F' : '#111827'
+    backgroundColor: hasInitialSvg ? artboardBackdrop() : '#111827'
   });
   canvas.isDrawingMode = false;
 
@@ -1145,7 +1160,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         overlay.style.height = `${size}px`;
         overlay.style.display = 'block';
         sizeHost(size, size);
-        canvas.backgroundColor = '#15161F';
+        canvas.backgroundColor = artboardBackdrop();
         artboardBounds = { x: 46, y: 46, size: 288 };
         this.clearEditablePath();
         // As the mount does: the cleared artboard is accepted at once, so

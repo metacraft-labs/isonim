@@ -169,10 +169,10 @@ const editablePreviewBridgeTemplate = block:
     pointer-events: none;
     padding: 3px 6px;
     border-radius: 4px;
-    background: rgba(15,23,42,.94);
-    color: #E2E8F0;
+    background: rgba(40,40,40,.96);
+    color: #F3F3F3;
     font: 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
-    box-shadow: 0 4px 14px rgba(15,23,42,.28);
+    box-shadow: 0 4px 14px rgba(0,0,0,.3);
     transform: translateY(-100%);
   }
   /* The selection's halo is drawn by this overlay, which sits on the
@@ -259,7 +259,7 @@ const editablePreviewBridgeTemplate = block:
   #isonim-editor-spacing-measure {
     padding: 2px 5px;
     border-radius: 3px;
-    background: rgba(15,23,42,.92);
+    background: rgba(40,40,40,.96);
   }
   #isonim-editor-selection-breadcrumb {
     position: fixed;
@@ -271,14 +271,14 @@ const editablePreviewBridgeTemplate = block:
     overflow: hidden;
     padding: 2px;
     border-radius: 4px;
-    background: rgba(15,23,42,.94);
-    box-shadow: 0 2px 6px rgba(15,23,42,.24);
+    background: rgba(40,40,40,.96);
+    box-shadow: 0 2px 6px rgba(0,0,0,.3);
   }
   #isonim-editor-selection-breadcrumb > span {
     padding: 1px 4px;
     border-radius: 3px;
-    background: rgba(30,41,59,.9);
-    color: #CBD5E1;
+    background: rgba(51,51,51,.92);
+    color: #B4B4B4;
     font: 10px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
     white-space: nowrap;
   }
@@ -287,19 +287,19 @@ const editablePreviewBridgeTemplate = block:
     color: white;
   }
   #isonim-editor-selection-breadcrumb > span[data-drill] {
-    background: rgba(148,163,184,.28);
-    color: #E2E8F0;
+    background: rgba(255,255,255,.14);
+    color: #F3F3F3;
   }
   #isonim-editor-context-menu {
     position: fixed;
     z-index: 2147483647;
     min-width: 186px;
     padding: 5px;
-    border: 1px solid #334155;
+    border: 1px solid #3A3A3A;
     border-radius: 6px;
-    background: rgba(15,23,42,.98);
-    box-shadow: 0 16px 40px rgba(15,23,42,.35);
-    color: #E2E8F0;
+    background: rgba(40,40,40,.96);
+    box-shadow: 0 16px 40px rgba(0,0,0,.3);
+    color: #F3F3F3;
     font: 12px/1.35 system-ui, sans-serif;
   }
   #isonim-editor-context-menu button {
@@ -316,7 +316,7 @@ const editablePreviewBridgeTemplate = block:
   }
   #isonim-editor-context-menu button:hover,
   #isonim-editor-context-menu button:focus {
-    background: rgba(59,130,246,.24);
+    background: rgba(194,153,4,.28);
     outline: none;
   }
 </style>
@@ -3337,24 +3337,24 @@ __ISONIM_SCENE_GRAPH_WALK__
     popup.style.cssText =
       'position:fixed;z-index:2147483647;left:' + Math.max(8, Math.min(rect.left, window.innerWidth - 300)) +
       'px;top:' + Math.min(window.innerHeight - 150, rect.bottom + 10) +
-      'px;width:280px;padding:8px;border:1px solid #334155;border-radius:6px;background:#111827;box-shadow:0 16px 40px rgba(15,23,42,.35);font:12px/1.4 system-ui,sans-serif;color:#E2E8F0';
+      'px;width:280px;padding:8px;border:1px solid #3A3A3A;border-radius:6px;background:#282828;box-shadow:0 16px 40px rgba(0,0,0,.3);font:12px/1.4 system-ui,sans-serif;color:#F3F3F3';
     const label = document.createElement('div');
     label.textContent = 'Comment on ' + stableSelector(el);
-    label.style.cssText = 'font-weight:700;margin-bottom:6px;color:#CBD5E1';
+    label.style.cssText = 'font-weight:700;margin-bottom:6px;color:#B4B4B4';
     const input = document.createElement('textarea');
     input.setAttribute('aria-label', 'Comment on selected element');
     input.placeholder = 'Leave a note for the AI assistant...';
-    input.style.cssText = 'box-sizing:border-box;width:100%;height:68px;resize:vertical;border:1px solid #334155;border-radius:5px;background:#0F172A;color:#F8FAFC;padding:6px;outline:none';
+    input.style.cssText = 'box-sizing:border-box;width:100%;height:68px;resize:vertical;border:1px solid #3A3A3A;border-radius:5px;background:#242424;color:#F3F3F3;padding:6px;outline:none';
     const actions = document.createElement('div');
     actions.style.cssText = 'display:flex;justify-content:flex-end;gap:6px;margin-top:7px';
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
     dismiss.textContent = 'Dismiss';
-    dismiss.style.cssText = 'border:1px solid #334155;border-radius:4px;background:#1E293B;color:#CBD5E1;padding:4px 7px';
+    dismiss.style.cssText = 'border:1px solid #3A3A3A;border-radius:4px;background:#333333;color:#B4B4B4;padding:4px 7px';
     const add = document.createElement('button');
     add.type = 'button';
     add.textContent = 'Add';
-    add.style.cssText = 'border:1px solid #3B82F6;border-radius:4px;background:#3B82F6;color:white;padding:4px 9px;font-weight:700';
+    add.style.cssText = 'border:1px solid #ECC930;border-radius:4px;background:#ECC930;color:#1B1B1B;padding:4px 9px;font-weight:700';
     dismiss.addEventListener('click', function () { popup.remove(); });
     add.addEventListener('click', function () {
       const text = input.value.trim();
@@ -3368,7 +3368,7 @@ __ISONIM_SCENE_GRAPH_WALK__
       marker.style.cssText =
         'position:fixed;z-index:2147483646;left:' + Math.max(8, rect.left - 8) +
         'px;top:' + Math.max(8, rect.top - 8) +
-        'px;width:20px;height:20px;border-radius:10px;border:1px solid #F59E0B;background:#111827;color:#FDE68A;font:700 11px/18px system-ui,sans-serif;box-shadow:0 8px 22px rgba(15,23,42,.35)';
+        'px;width:20px;height:20px;border-radius:10px;border:1px solid #C29904;background:#282828;color:#ECC930;font:700 11px/18px system-ui,sans-serif;box-shadow:0 8px 22px rgba(0,0,0,.3)';
       marker.title = text;
       document.body.appendChild(marker);
       parent.dispatchEvent(new CustomEvent('isonim-preview-comment-added', {

@@ -232,8 +232,8 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
     tdiv(ref = rootNode, `data-color-popover` = "true", role = "dialog",
          `aria-label` = "Edit color", display = "none", width = "280px",
          padding = "12px", gap = "10px", flex_direction = "column",
-         background_color = "var(--isonim-bg-toolbar, #FCFBF8)", color = "#F1F5F9",
-         border = "1px solid #2D2D3A", border_radius = "8px", z_index = "1300"):
+         background_color = "var(--isonim-bg-toolbar, #FCFBF8)", color = "var(--isonim-text-primary, #1D1C1A)",
+         border = "1px solid var(--isonim-border, #E5E0D7)", border_radius = "8px", z_index = "1300"):
       span(font_size = "12px", font_weight = "600"):
         text "Color"
       tdiv(ref = previewNode, `data-color-popover-preview` = "true",
@@ -257,22 +257,22 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
       tdiv(ref = channelHost, display = "flex", gap = "4px", `data-color-channels` = "true")
       input(ref = hslNode, `data-color-hsl` = "true",
             `aria-label` = "HSL color", padding = "6px 8px",
-            background_color = "#0F0F18", color = "#F1F5F9",
-            border = "1px solid #2F3140", border_radius = "4px")
+            background_color = "var(--isonim-bg-input, #FFFFFF)", color = "var(--isonim-text-primary, #1D1C1A)",
+            border = "1px solid var(--isonim-border, #E5E0D7)", border_radius = "4px")
       input(ref = inputNode, `data-color-popover-input` = "true",
             `aria-label` = "Hex color", padding = "8px",
-            background_color = "#0F0F18", color = "#F1F5F9",
-            border = "1px solid #2F3140", border_radius = "4px")
+            background_color = "var(--isonim-bg-input, #FFFFFF)", color = "var(--isonim-text-primary, #1D1C1A)",
+            border = "1px solid var(--isonim-border, #E5E0D7)", border_radius = "4px")
       tdiv(ref = errorNode, role = "alert", `data-color-popover-error` = "true",
-           color = "#F87171", font_size = "11px")
+           color = "var(--isonim-error, #BE302A)", font_size = "11px")
       tdiv(display = "flex", gap = "8px", justify_content = "flex-end"):
         tdiv(ref = cancelNode, role = "button", tabindex = "0",
              `data-color-popover-cancel` = "true", padding = "6px 12px",
-             border = "1px solid #2F3140", border_radius = "4px", cursor = "pointer"):
+             border = "1px solid var(--isonim-border, #E5E0D7)", border_radius = "4px", cursor = "pointer"):
           text "Cancel"
         tdiv(ref = applyNode, role = "button", tabindex = "0",
              `data-color-popover-apply` = "true", padding = "6px 12px",
-             background_color = "var(--isonim-accent, #0F766E)", border_radius = "4px", cursor = "pointer"):
+             background_color = "var(--isonim-accent-button, #ECC930)", color = "var(--isonim-accent-on-button, #1D1C1A)", border_radius = "4px", cursor = "pointer"):
           text "Apply"
   r.setStyle(planeNode, "aspect-ratio", "1 / 1")
   # Assigned below, once Apply's guards exist: Enter in a typed field commits
@@ -329,8 +329,8 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
       tdiv(display = "flex", flex_direction = "column", width = "25%", gap = "3px"):
         span(font_size = "10px"): text label
         input(ref = node, `data-color-channel` = label, `aria-label` = label,
-          width = "100%", padding = "4px", background_color = "#0F0F18",
-          color = "var(--isonim-text-primary, #1D1C1A)", border = "1px solid #2F3140", border_radius = "3px")
+          width = "100%", padding = "4px", background_color = "var(--isonim-bg-input, #FFFFFF)",
+          color = "var(--isonim-text-primary, #1D1C1A)", border = "1px solid var(--isonim-border, #E5E0D7)", border_radius = "3px")
     channelInputs[index] = node
     r.appendChild(channelHost, control)
     r.addEventListener(node, "change", proc() = updateChannel(index, node))
@@ -398,9 +398,9 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
 [data-color-popover] [data-color-hue] { background:linear-gradient(to right,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00); }
 [data-color-popover] input[type=range]::-webkit-slider-runnable-track { height:14px; background:transparent; border-radius:7px; }
 [data-color-popover] input[type=range]::-moz-range-track { height:14px; background:transparent; border-radius:7px; }
-[data-color-popover] input[type=range]::-webkit-slider-thumb { appearance:none; -webkit-appearance:none; width:14px; height:14px; border:2px solid white; border-radius:50%; background:#242633; box-shadow:0 0 0 1px black; }
-[data-color-popover] input[type=range]::-moz-range-thumb { width:10px; height:10px; border:2px solid white; border-radius:50%; background:#242633; box-shadow:0 0 0 1px black; }
-[data-color-popover] input[type=range]:focus-visible, [data-color-popover] [data-color-plane]:focus-visible { outline:2px solid #a5b4fc; outline-offset:2px; }
+[data-color-popover] input[type=range]::-webkit-slider-thumb { appearance:none; -webkit-appearance:none; width:14px; height:14px; border:2px solid white; border-radius:50%; background:var(--isonim-bg-hover, #EAE6DD); box-shadow:0 0 0 1px black; }
+[data-color-popover] input[type=range]::-moz-range-thumb { width:10px; height:10px; border:2px solid white; border-radius:50%; background:var(--isonim-bg-hover, #EAE6DD); box-shadow:0 0 0 1px black; }
+[data-color-popover] input[type=range]:focus-visible, [data-color-popover] [data-color-plane]:focus-visible { outline:2px solid var(--isonim-accent-hot, #775403); outline-offset:2px; }
 """)
   r.appendChild(rootNode, trackStyle)
   when defined(js):
@@ -427,7 +427,7 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
       tdiv(ref = swatch, role = "button", tabindex = "0",
            `data-color-popover-swatch` = color, `aria-label` = "Use " & color,
            width = "22px", height = "22px", flex_shrink = "0",
-           border = "1px solid #A0A2B0", border_radius = "4px",
+           border = "1px solid var(--isonim-border-strong, #D5CFC5)", border_radius = "4px",
            cursor = "pointer", background_color = color)
     r.appendChild(paletteHost, tile)
     r.addEventListener(swatch, "click", proc() =

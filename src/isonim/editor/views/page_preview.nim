@@ -260,7 +260,7 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
   # frame's corner at Fit and the full frame's corner at 100%. At 100% in a
   # preview area narrower than the frame, that corner can be scrolled out of
   # view, and the badge scrolls with it.
-  # The colours are the status-bar chip's (surface #22232e, note text #A0A2B0),
+  # The colours are the status-bar chip's (surface + secondary text tokens),
   # and the badge does not take pointer events, so the canvas under it still
   # receives hover and selection.
   var frameSourceLabel: E
@@ -274,14 +274,14 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
           margin = "0",
           box_sizing = "border-box",
           padding = "3px 8px",
-          border = "1px solid rgba(255,255,255,0.12)",
+          border = "1px solid var(--isonim-border, #E5E0D7)",
           border_radius = "6px",
-          background_color = "#22232e",
+          background_color = "var(--isonim-bg-surface, #F2EFE9)",
           pointer_events = "none",
           font_family = "ui-sans-serif, system-ui, sans-serif",
           font_size = "11px",
           line_height = "1.3",
-          color = "#A0A2B0",
+          color = "var(--isonim-text-secondary, #4A4742)",
           white_space = "nowrap",
           overflow = "hidden",
           text_overflow = "ellipsis",
@@ -313,8 +313,8 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
           justify_content = "center",
           padding = "16px",
           box_sizing = "border-box",
-          background_color = "#1B1D27",
-          color = "#A0A2B0",
+          background_color = "var(--isonim-bg-toolbar, #FCFBF8)",
+          color = "var(--isonim-text-secondary, #4A4742)",
           font_family = "ui-sans-serif, system-ui, sans-serif",
           font_size = "13px",
           line_height = "1.3",

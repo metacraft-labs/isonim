@@ -271,7 +271,7 @@ proc mountTimingContents*[R, E](r: R; panel: E; vm: EditorVM;
     let el = ui(r):
       button(ref = handle, `type` = "button", `data-timing-handle` = $index,
              position = "absolute", width = "12px", height = "12px",
-             padding = "0", border = "2px solid #FFFFFF", border_radius = "50%",
+             padding = "0", border = "2px solid var(--isonim-accent-on, #FFFFFF)", border_radius = "50%",
              background_color = advAccent, transform = "translate(-50%, -50%)",
              cursor = "grab", touch_action = "none")
     r.setAttribute(handle, "aria-label", controlPointLabel(index))

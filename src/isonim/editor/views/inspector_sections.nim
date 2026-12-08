@@ -11,18 +11,20 @@ import isonim/editor/views/controls
 import isonim/editor/views/ct_icons
 
 const
-  bgBase = "#0D0E14"
-  bgSurface = "#1A1B26"
-  bgSidebar = "#15161F"
-  bgInput = "#0F1018"
-  border = "#2A2C3A"
-  borderFaint = "#1F212C"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  textMuted = "#6B6F80"
-  textDim = "#4A4D5C"
-  accent = "#7C7AED"
-  gold = "#F59E0B"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgSidebar = "var(--isonim-bg-sidebar, #FAF8F4)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
+  border = "var(--isonim-border, #E5E0D7)"
+  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #646058)"
+  textDim = "var(--isonim-text-dim, #66625A)"
+  accent = "var(--isonim-accent, #775403)"
+  accentHot = "var(--isonim-accent-hot, #775403)"
+  accentOn = "var(--isonim-accent-on, #FFFFFF)"
+  gold = "var(--isonim-warn, #995C00)"
 
 proc sectionHeader[R, E](r: R; title, origin: string): E =
   ui(r):
@@ -32,7 +34,7 @@ proc sectionHeader[R, E](r: R; title, origin: string): E =
            text_transform = "uppercase", letter_spacing = "0.5px"):
         text title
       if origin.len > 0:
-        span(font_size = "10px", color = accent, font_family = "monospace"):
+        span(font_size = "10px", color = accentHot, font_family = "monospace"):
           text origin
 
 proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
@@ -57,7 +59,7 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
           tdiv(padding = "3px 8px", border_radius = "3px",
                font_size = "10px", font_weight = "500", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             text mode
   r.appendChild(section, displayRow)
 
@@ -77,7 +79,7 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
           tdiv(padding = "3px 8px", border_radius = "3px",
                display = "flex", align_items = "center", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             newCtIconHostNamed(r, dir[0], dir[1], "14px")
   r.appendChild(section, dirRow)
 
@@ -101,7 +103,7 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
                display = "flex", align_items = "center",
                font_size = "10px", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             if al[0].len > 0:
               newCtIconHostNamed(r, al[0], al[1], "14px")
             else:
@@ -129,7 +131,7 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
                display = "flex", align_items = "center",
                font_size = "10px", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             if jc[0].len > 0:
               newCtIconHostNamed(r, jc[0], jc[1], "14px")
             else:
@@ -149,7 +151,7 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
           tdiv(padding = "3px 8px", border_radius = "3px",
                font_size = "10px", font_weight = "500", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             text w
   r.appendChild(section, wrapRow)
 
@@ -258,7 +260,7 @@ proc renderStrokeSection*[R, E](r: R; vm: EditorVM): E =
           tdiv(padding = "3px 8px", border_radius = "3px",
                font_size = "10px", font_weight = "500", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
-               color = (if isActive: textPrimary else: textMuted)):
+               color = (if isActive: accentOn else: textMuted)):
             text style
   r.appendChild(section, styleRow)
 

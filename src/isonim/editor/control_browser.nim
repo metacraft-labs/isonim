@@ -141,7 +141,7 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
     const record = {node: node};
     if (doc === shell.ownerDocument) {
       record.outline = node.style.outline; record.offset = node.style.outlineOffset;
-      node.style.outline = '2px solid #818cf8'; node.style.outlineOffset = '3px';
+      node.style.outline = '2px solid var(--isonim-accent-hot, #775403)'; node.style.outlineOffset = '3px';
     } else if (win && typeof win.__isonimAgentHighlight === 'function' &&
                win.__isonimAgentHighlight(node)) {
       record.bridge = win.__isonimAgentHighlight;

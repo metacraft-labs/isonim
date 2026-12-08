@@ -46,9 +46,9 @@ const
   # ``cgPillBgOn``, ``cgPillBorderOn``, ``cgTextOn``, ``cgTextDim``.
   hbTroughBg      = "var(--isonim-bg-surface, #F2EFE9)"
   hbPillBg        = "transparent"
-  hbPillBgOn      = "var(--isonim-accent, #0F766E)"
+  hbPillBgOn      = "var(--isonim-accent, #775403)"
   hbPillBorder    = "transparent"
-  hbPillBorderOn  = "var(--isonim-accent, #0F766E)"
+  hbPillBorderOn  = "var(--isonim-accent, #775403)"
   hbTextDim       = "var(--isonim-text-secondary, #4A4742)"
   hbTextOn        = "var(--isonim-accent-on, #FFFFFF)"
   hbPillRadius    = "4px"

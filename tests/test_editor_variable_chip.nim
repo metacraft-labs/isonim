@@ -120,7 +120,7 @@ suite "Phase E.2 variable_chip mount":
         "bound-missing"
       let glyph = findByAttr(root, "data-variable-chip-glyph", "true")
       check glyph != nil
-      check glyph.styles.getOrDefault("color") == "#F87171"
+      check glyph.styles.getOrDefault("color") == "var(--isonim-error, #BE302A)"
       dispose()
 
   test "detach affordance hidden by default and surfaces on hover":

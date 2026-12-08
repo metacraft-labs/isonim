@@ -170,7 +170,7 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
           tdiv(ref = dot, `data-shadow-crosshair-dot` = "true",
                `aria-hidden` = "true", position = "absolute",
                width = "8px", height = "8px", border_radius = "50%",
-               background_color = advAccent, border = "1px solid #FFFFFF",
+               background_color = advAccent, border = "1px solid var(--isonim-accent-on, #FFFFFF)",
                transform = "translate(-50%, -50%)", pointer_events = "none")
         tdiv(ref = fields, display = "flex", flex_direction = "column",
              gap = "3px", flex = "1", min_width = "0")
@@ -178,7 +178,7 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
         button(ref = swatch, `type` = "button", `data-shadow-color` = "true",
                `aria-label` = "Edit shadow layer color",
                width = "20px", height = "20px", padding = "0", flex_shrink = "0",
-               border = "1px solid rgba(255, 255, 255, 0.34)",
+               border = "1px solid var(--isonim-border-strong, #D5CFC5)",
                border_radius = "3px", cursor = "pointer")
         button(ref = insetButton, `type` = "button", `data-shadow-inset` = "true",
                `aria-label` = "Toggle inset shadow", `aria-pressed` = "false",

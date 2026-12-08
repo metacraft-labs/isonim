@@ -539,29 +539,32 @@ proc closeDetail*(vm: GalleryVM) =
 # --------------------------------------------------------------------------- #
 
 const
-  gBg          = "#0B1220"
-  gPanelBg     = "#111827"
-  gBorder      = "#334155"
-  gBorderSoft  = "#1E293B"
+  gBg          = "var(--isonim-bg-base, #F7F5F0)"
+  gPanelBg     = "var(--isonim-bg-card, #FCFBF8)"
+  gBorder      = "var(--isonim-border-strong, #D5CFC5)"
+  gBorderSoft  = "var(--isonim-border, #E5E0D7)"
   # CHRM-M6 Wave B — match the CHRM-M2 ChoiceGroup ``cgvTransparent``
   # variant: idle pills carry a 1 px ``#2D2D3A`` border on a
   # transparent fill; selected pills carry the editor accent fill
   # ``#3B82F6`` with white text; the lavender ``#7C7AED`` is reserved
   # for the GALLERY cluster label so the chip family doesn't compete
   # with the label visually.
-  gChipBorder  = "#2D2D3A"
-  gChipAccent  = "#3B82F6"
-  gAccent      = "#7C7AED"
-  gAccentMuted = "#475569"
-  gTextPrim    = "#F1F5F9"
+  gChipBorder  = "var(--isonim-border, #E5E0D7)"
+  gChipAccent  = "var(--isonim-accent, #775403)"
+  gChipOn      = "var(--isonim-accent-on, #FFFFFF)"
+  gAccent      = "var(--isonim-accent-hot, #775403)"
+  gButtonBg    = "var(--isonim-accent-button, #ECC930)"
+  gButtonInk   = "var(--isonim-accent-on-button, #1D1C1A)"
+  gAccentMuted = "var(--isonim-border-strong, #D5CFC5)"
+  gTextPrim    = "var(--isonim-text-primary, #1D1C1A)"
   # CHRM-M6 Wave B — promote tile metadata text to the brief's
   # ``#E5E7EB`` for score readability against the ``#111827`` tile.
-  gTextScore   = "#E5E7EB"
-  gTextMuted   = "#94A3B8"
-  gTextDim     = "#64748B"
-  gStatusOk    = "#22C55E"
-  gStatusErr   = "#EF4444"
-  gStatusPend  = "#F59E0B"
+  gTextScore   = "var(--isonim-text-primary, #1D1C1A)"
+  gTextMuted   = "var(--isonim-text-secondary, #4A4742)"
+  gTextDim     = "var(--isonim-text-muted, #646058)"
+  gStatusOk    = "var(--isonim-ok, #1F7738)"
+  gStatusErr   = "var(--isonim-error, #BE302A)"
+  gStatusPend  = "var(--isonim-warn, #995C00)"
 
 proc statusColor(status: string): string =
   case status.toLowerAscii
@@ -768,9 +771,9 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
               `data-saved` = "false",
               `aria-label` = "Save layout",
               padding = "3px 10px", font_size = "11px",
-              font_weight = "600", color = "#FFFFFF",
-              background_color = gChipAccent,
-              border = "1px solid " & gChipAccent,
+              font_weight = "600", color = gButtonInk,
+              background_color = gButtonBg,
+              border = "1px solid " & gButtonBg,
               border_radius = "999px",
               white_space = "nowrap",
               flex = "0 0 auto",
@@ -903,9 +906,9 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
                 `data-design-review-conflict-reload` = "true",
                 padding = "4px 10px",
                 font_size = "11px", font_weight = "600",
-                color = gTextPrim,
-                background_color = gAccent,
-                border = "1px solid " & gAccent,
+                color = gButtonInk,
+                background_color = gButtonBg,
+                border = "1px solid " & gButtonBg,
                 border_radius = "4px",
                 cursor = "pointer"):
             text "Reload"
@@ -1097,7 +1100,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
                 `aria-hidden` = "true",
                 `data-design-review-gallery-status-dot` = "true"):
             text ""
-          span(font_size = "11px", color = "#A0A2B0",
+          span(font_size = "11px", color = gTextMuted,
                 `data-design-review-gallery-status-label` = "true"):
             text tile.status
           # User-requested follow-up — the score is now a clickable
@@ -1300,12 +1303,12 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
         (function(node) {
           if (!node || !node.addEventListener) return;
           node.addEventListener("mouseenter", function() {
-            this.style.backgroundColor = "#162033";
-            this.style.borderColor = "#334155";
+            this.style.backgroundColor = "var(--isonim-bg-hover, #EAE6DD)";
+            this.style.borderColor = "var(--isonim-border-strong, #D5CFC5)";
           });
           node.addEventListener("mouseleave", function() {
-            this.style.backgroundColor = "#111827";
-            this.style.borderColor = "#1F2937";
+            this.style.backgroundColor = "var(--isonim-bg-card, #FCFBF8)";
+            this.style.borderColor = "var(--isonim-border, #E5E0D7)";
           });
         })(""", tileNode, """);
       """].}
@@ -1333,11 +1336,11 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
           padding = "20px",
           text_align = "center"):
           span(font_size = "16px", font_weight = "600",
-                color = "#E5E7EB",
+                color = gTextPrim,
                 `data-design-review-gallery-empty-heading` = "true"):
             text "No captures yet"
           span(font_size = "13px", font_weight = "400",
-                color = "#A0A2B0",
+                color = gTextMuted,
                 line_height = "1.5",
                 max_width = "480px",
                 `data-design-review-gallery-empty-subtitle` = "true"):
@@ -1540,7 +1543,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
             min_height = "0",
             align_items = "center",
             justify_content = "center",
-            background_color = "#000000",
+            background_color = "var(--isonim-bg-preview, #F2EFE9)",
             `data-design-review-gallery-compare-image-host` = "true"):
             img(
               src = tile.pngUrl,
@@ -1589,7 +1592,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
           `data-design-review-gallery-compare-divider` = "true",
           width = "1px",
           align_self = "stretch",
-          background_color = "#2D2D3A",
+          background_color = "var(--isonim-border, #E5E0D7)",
           cursor = "col-resize")
       r.appendChild(columnsHost, divider)
       let rightCol = renderColumn(captures[1], 1)
@@ -1938,7 +1941,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
     proc chipStyle(selected: bool): string =
       if selected:
         "background-color: " & gChipAccent &
-          "; color: #FFFFFF; border-color: " & gChipAccent &
+          "; color: " & gChipOn & "; border-color: " & gChipAccent &
           "; cursor: pointer; " & chipLayoutCss
       else:
         "background-color: transparent; color: " & gTextPrim &
@@ -1985,14 +1988,14 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
     r.setAttribute(modeChipCompare, "style",
                    if selected:
                      "background-color: " & gChipAccent &
-                       "; color: #FFFFFF; border-color: " & gChipAccent &
+                       "; color: " & gChipOn & "; border-color: " & gChipAccent &
                        "; cursor: pointer; " & chipLayoutCssCompare
                    elif enabled:
                      "background-color: transparent; color: " & gTextPrim &
                        "; border-color: " & gChipBorder &
                        "; cursor: pointer; " & chipLayoutCssCompare
                    else:
-                     "background-color: transparent; color: " & gAccentMuted &
+                     "background-color: transparent; color: var(--isonim-text-dim, #66625A)" &
                        "; border-color: " & gChipBorder &
                        "; cursor: not-allowed; " & chipLayoutCssCompare)
   # CHRM-M6 Wave A — mirror the comma-joined selected capture ids onto
@@ -2070,14 +2073,14 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
       " flex: 0 0 auto;"
     r.setAttribute(saveButton, "style",
                    if dirty:
-                     "background-color: " & gChipAccent &
-                       "; color: #FFFFFF; border-color: " & gChipAccent &
+                     "background-color: " & gButtonBg &
+                       "; color: " & gButtonInk & "; border-color: " & gButtonBg &
                        "; cursor: pointer; " & chipLayoutCssSave
                    elif savedEdge:
                      # Subdued green tone to read as "saved"; still
                      # visible so the e2e can assert the transition.
-                     "background-color: " & gStatusOk &
-                       "; color: #FFFFFF; border-color: " & gStatusOk &
+                     "background-color: color-mix(in srgb, " & gStatusOk & " 14%, transparent)" &
+                       "; color: " & gStatusOk & "; border-color: color-mix(in srgb, " & gStatusOk & " 40%, transparent)" &
                        "; cursor: default; " & chipLayoutCssSave
                    else:
                      "display: none;")
@@ -2162,7 +2165,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
                        " flex-wrap: nowrap; overflow-x: auto;" &
                        " overflow-y: hidden;" &
                        " scrollbar-width: thin;" &
-                       " scrollbar-color: #475569 transparent;" &
+                       " scrollbar-color: var(--isonim-scrollbar, rgba(29, 28, 26, 0.18)) transparent;" &
                        " -webkit-overflow-scrolling: touch;" &
                        " padding: 2px 2px;")
         # Hide the inline status label — the status footer below the
@@ -2202,9 +2205,9 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
         s.id = styleId;
         s.textContent = [
           "[data-design-review-gallery-tile]:focus-visible {",
-          "  outline: 2px solid #60A5FA;",
+          "  outline: 2px solid var(--isonim-border-focus, #775403);",
           "  outline-offset: -1px;",
-          "  box-shadow: inset 0 0 0 1px #0B1220;",
+          "  box-shadow: inset 0 0 0 1px var(--isonim-bg-base, #F7F5F0);",
           "}",
           "[data-design-review-gallery-tile]:focus:not(:focus-visible) {",
           "  outline: none;",

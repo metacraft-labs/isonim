@@ -105,7 +105,7 @@ proc mountSectionSelectionColors*[R, E](r: R; parent: E; vm: EditorVM) =
         tdiv(display = "flex", align_items = "center", gap = "6px"):
           tdiv(`data-selection-color-swatch` = $idx,
                 width = "16px", height = "16px",
-                border = "1px solid rgba(255, 255, 255, 0.12)",
+                border = "1px solid var(--isonim-border, #E5E0D7)",
                 border_radius = "3px", background_color = value, flex_shrink = "0")
           span(`data-selection-color-hex` = $idx,
                 flex = "1", min_width = "0", color = textPrimary,

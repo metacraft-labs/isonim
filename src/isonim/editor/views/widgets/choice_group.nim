@@ -255,13 +255,13 @@ const
 
   # Pill chrome — matches settings_app ChoiceItem.
   cgPillBg        = "transparent"
-  cgPillBgOn      = "var(--isonim-accent, #0F766E)"
+  cgPillBgOn      = "var(--isonim-accent, #775403)"
   cgPillBorder    = "transparent"
-  cgPillBorderOn  = "var(--isonim-accent, #0F766E)"
+  cgPillBorderOn  = "var(--isonim-accent, #775403)"
   cgPillBorderDis = "transparent"
   cgTextDim       = "var(--isonim-text-secondary, #4A4742)"
   cgTextOn        = "var(--isonim-accent-on, #FFFFFF)"
-  cgTextQuietOn   = "var(--isonim-accent-hot, #0B5C56)"  ## quiet active label
+  cgTextQuietOn   = "var(--isonim-accent-hot, #775403)"  ## quiet active label
   cgTextPrim      = "var(--isonim-text-primary, #1D1C1A)"
   cgTextDisabled  = "var(--isonim-text-dim, #8D887E)"
 
@@ -299,8 +299,9 @@ const
   cgPillIconSize     = "18px"
 
   # Popup chrome (chevron variant).
-  cgPopupBg     = "#151D2E"
-  cgPopupBorder = "#334155"
+  cgPopupBg     = "var(--isonim-bg-toolbar, #FCFBF8)"
+  cgPopupBorder = "var(--isonim-border, #E5E0D7)"
+  cgPopupShadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"
 
 # --------------------------------------------------------------------------- #
 #  Segmented variant mount.
@@ -680,7 +681,7 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
         background_color = cgPopupBg,
         border = "1px solid " & cgPopupBorder,
         border_radius = "6px",
-        box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+        box_shadow = cgPopupShadow,
         z_index = "40")
 
   # Build the popup options imperatively so each one gets its own
@@ -768,7 +769,7 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
       "display: " & (if open: "flex" else: "none") &
       "; flex-direction: column; position: fixed; width: 320px; padding: 4px;" &
       " background-color: " & cgPopupBg & "; border: 1px solid " & cgPopupBorder &
-      "; border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.28); z-index: 1100;")
+      "; border-radius: 6px; box-shadow: " & cgPopupShadow & "; z-index: 1100;")
     syncAnchoredPopover(popupNode, capturedVm, open, 0, 0, 0, 0)
 
 
@@ -802,7 +803,7 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
       # The whole inline style is rewritten here, so it must carry the
       # option's full look (text colour, padding, font). Writing only
       # opacity/cursor dropped the colour and left browser-default black
-      # text, unreadable on the Studio Dark popup. The selected option
+      # text, unreadable on the dark popup. The selected option
       # takes the accent colour.
       let optColor = if i == safe: cgPillBgOn else: cgTextPrim
       let optStyle =

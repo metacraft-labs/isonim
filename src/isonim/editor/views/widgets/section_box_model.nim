@@ -84,11 +84,11 @@ const
 
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
   textMuted = "var(--isonim-text-muted, #6B675F)"
-  textDim = "#4B4F60"
+  textDim = "var(--isonim-border-strong, #D5CFC5)"
   border = "var(--isonim-border, #E5E0D7)"
-  accent = "var(--isonim-accent, #0F766E)"
+  accent = "var(--isonim-accent, #775403)"
   bgInput = "var(--isonim-bg-input, #FFFFFF)"
-  danger = "#F87171"
+  danger = "var(--isonim-error, #BE302A)"
   marginTint = "rgba(251, 191, 36, 0.06)"
   paddingTint = "rgba(52, 211, 153, 0.07)"
 
@@ -677,7 +677,7 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
       r.setAttribute(toggle, "data-inspector-search-match",
         if hit: "true" else: "false")
       r.setStyle(toggle, "background-color",
-        if hit: "rgba(124, 122, 237, 0.16)" else: "transparent")
+        if hit: "var(--isonim-accent-pill-bg, #FCEEB0)" else: "transparent")
 
   # Wirings. The padding sides are Layout's own rows'; the margin sides and
   # the shorthands are the box model's, and the margin sides join the

@@ -13,6 +13,6 @@ const
   textBody* = "var(--isonim-text-body, #2B2926)"
   textError* = "var(--isonim-error, #BE302A)"
   errorAccent* = "var(--isonim-error, #BE302A)"
-  accent* = "var(--isonim-accent, #0F766E)"
+  accent* = "var(--isonim-accent, #775403)"
   gold* = "var(--isonim-warn, #995C00)"
   green* = "var(--isonim-ok, #1F7738)"

@@ -71,9 +71,9 @@ const
   sidebarBodyFont    = "12px"   ## every row, and the search inputs
   sidebarIconFont    = "12px"   ## every glyph that is not text
   textDim = "var(--isonim-text-dim, #8D887E)"
-  accent* = "var(--isonim-accent, #0F766E)"
-  accentSoft* = "var(--isonim-accent-soft, #E2F2F0)"
-  accentHot = "var(--isonim-accent-hot, #0B5C56)"
+  accent* = "var(--isonim-accent, #775403)"
+  accentSoft* = "var(--isonim-accent-soft, #FFF8D4)"
+  accentHot = "var(--isonim-accent-hot, #775403)"
 
 const inspectorSections = [
   isLayout, isSize, isSpacing, isPosition, isFill, isStroke, isTypography,
@@ -918,9 +918,9 @@ proc renderStatusBar[R, E](r: R; vm: EditorVM): E =
           max_width = "46vw",
           padding = "0 8px", height = "18px",
           border_radius = "4px",
-          background_color = "rgba(248, 113, 113, 0.12)",
-          border = "1px solid rgba(248, 113, 113, 0.34)",
-          color = "#F87171",
+          background_color = "color-mix(in srgb, var(--isonim-error, #BE302A) 12%, transparent)",
+          border = "1px solid color-mix(in srgb, var(--isonim-error, #BE302A) 34%, transparent)",
+          color = "var(--isonim-error, #BE302A)",
           font_size = "10px",
           white_space = "nowrap", overflow = "hidden",
           text_overflow = "ellipsis"):
@@ -952,9 +952,9 @@ proc renderStatusBar[R, E](r: R; vm: EditorVM): E =
           max_width = "52vw",
           padding = "0 4px 0 8px", height = "18px",
           border_radius = "4px",
-          background_color = "rgba(251, 191, 36, 0.12)",
-          border = "1px solid rgba(251, 191, 36, 0.38)",
-          color = "#FBBF24",
+          background_color = "color-mix(in srgb, var(--isonim-warn, #995C00) 12%, transparent)",
+          border = "1px solid color-mix(in srgb, var(--isonim-warn, #995C00) 38%, transparent)",
+          color = "var(--isonim-warn, #995C00)",
           font_size = "10px"):
       span(ref = captureFaultText,
             `data-preview-capture-fault-message` = "true",
@@ -965,7 +965,7 @@ proc renderStatusBar[R, E](r: R; vm: EditorVM): E =
       button(ref = captureFaultReload, `type` = "button",
               `data-preview-capture-fault-reload` = "true",
               flex_shrink = "0", height = "14px", padding = "0 6px",
-              border = "1px solid rgba(251, 191, 36, 0.5)",
+              border = "1px solid color-mix(in srgb, var(--isonim-warn, #995C00) 50%, transparent)",
               border_radius = "3px", background_color = "transparent",
               color = "inherit", font_size = "10px", cursor = "pointer"):
         text "Reload preview"
@@ -1787,7 +1787,7 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
         (searching and rows[i].expanded)
       let indent = 8 + rowDepth * 12
       let bg = if rowSelected: accentSoft
-               elif rowHovered: "rgba(255,255,255,0.04)"
+               elif rowHovered: "var(--isonim-bg-hover, #EAE6DD)"
                else: "transparent"
       let fg = if rowSelected: textPrimary else: textSecondary
       let label = if rows[i].label.len > 0: rows[i].label else: rows[i].tag
@@ -2506,26 +2506,26 @@ proc bindBackendChip[R, E](r: R; chip: E; vm: EditorVM;
         true
     r.setAttribute(chip, "aria-pressed", if selected: "true" else: "false")
     # M-EVP-14: pill chip styling.
-    #  * Active   — solid #7C7AED fill, white text, font-weight 600,
+    #  * Active   — solid accent fill, accent-on text, font-weight 600,
     #              no border (Wave Chrome CR-2: dropped the 1px
     #              transparent border so the active chip reads as a
     #              clean fill, not a bordered shape — the previous
     #              "1px solid transparent" still reserved a 1px gap
     #              that made the active state read as a border swap
     #              rather than a fill state at thumbnail scale).
-    #  * Inactive — transparent fill, muted #A0A2B0 label, 1px
-    #              rgba(255,255,255,0.08) border.
+    #  * Inactive — transparent fill, text-secondary label, 1px
+    #              `border` token.
     #  * Unavailable — same shape as inactive but with opacity 0.35 and
     #              `cursor: not-allowed`.
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF"
-      elif available: "#A0A2B0"
+      if selected: "var(--isonim-accent-on, #FFFFFF)"
+      elif available: textSecondary
       else: textDim)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & border)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
@@ -2571,10 +2571,10 @@ proc bindViewportChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF" else: "#A0A2B0")
+      if selected: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & border)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
@@ -2619,12 +2619,12 @@ proc bindModeChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF"
-      elif enabled: "#A0A2B0"
+      if selected: "var(--isonim-accent-on, #FFFFFF)"
+      elif enabled: textSecondary
       else: textDim)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & border)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
@@ -4039,7 +4039,7 @@ proc renderCommandPalette[R, E](r: R; vm: EditorVM): E =
           display = "none", align_items = "flex-start",
           justify_content = "center",
           padding_top = "80px",
-          background_color = "rgba(2, 6, 23, 0.66)"):
+          background_color = "rgba(0, 0, 0, 0.5)"):
       tdiv(width = "520px", max_width = "calc(100vw - 32px)",
             border = "1px solid " & borderStrong,
             border_radius = "8px",
@@ -4307,7 +4307,7 @@ proc renderTelemetryOverlay[R, E](r: R; vm: EditorVM): E =
           padding = "10px",
           border = "1px solid " & borderStrong,
           border_radius = "8px",
-          background_color = "rgba(15, 23, 42, 0.96)",
+          background_color = bgToolbar,
           color = textSecondary,
           font_size = sidebarCaptionFont,
           box_shadow = "0 16px 48px rgba(0, 0, 0, 0.32)"):
@@ -4362,7 +4362,7 @@ proc renderTelemetryOverlay[R, E](r: R; vm: EditorVM): E =
               display = "grid",
               `grid-template-columns` = "minmax(0, 1fr) auto",
               gap = "8px",
-              color = (if eventWithinBudget: textMuted else: "#FCA5A5")):
+              color = (if eventWithinBudget: textMuted else: "var(--isonim-error, #BE302A)")):
           span(overflow = "hidden", text_overflow = "ellipsis",
                 white_space = "nowrap"):
             text eventName
@@ -4385,8 +4385,7 @@ proc renderEditorTitleBar[R, E](r: R; vm: EditorVM): E =
       tdiv(display = "flex", align_items = "center", gap = "8px"):
         tdiv(width = "20px", height = "20px",
               border_radius = "6px",
-              background_image = "linear-gradient(135deg, #7C7AED, #A5A4F3)",
-              box_shadow = "0 1px 4px rgba(124,122,237,0.4)")
+              background_color = "var(--isonim-accent-button, #ECC930)")
         span(font_size = "13px", font_weight = "600",
               color = textPrimary, letter_spacing = "-0.005em"):
           text editorProductName
@@ -5026,7 +5025,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
          min_width = "24px", min_height = "22px",
          padding = "2px 6px",
          font_size = "10px", line_height = "1",
-         color = "#A0A2B0",
+         color = textSecondary,
          background_color = "transparent",
          border = "1px solid transparent",
          border_radius = "4px",
@@ -5074,9 +5073,9 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
          min_height = "22px", padding = "2px 7px",
          font_size = "10px", line_height = "1",
          border_radius = "4px",
-         border = "1px solid rgba(99,102,241,0.55)",
-         background_color = "rgba(99,102,241,0.16)",
-         color = "#C7C9FF",
+         border = "1px solid var(--isonim-accent-border, rgba(155, 115, 0, 0.5))",
+         background_color = "var(--isonim-accent-pill-bg, #FCEEB0)",
+         color = "var(--isonim-accent-pill-ink, #563900)",
          white_space = "nowrap",
          cursor = "default",
          user_select = "none"):
@@ -5130,10 +5129,10 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
          margin_top = "4px",
          min_width = "160px",
          padding = "4px",
-         background_color = "#151D2E",
-         border = "1px solid #334155",
+         background_color = bgToolbar,
+         border = "1px solid " & border,
          border_radius = "6px",
-         box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+         box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
          z_index = "40",
          display = "none")
   r.appendChild(viewportClusterWrapper, viewportDropdownNode)
@@ -5212,7 +5211,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                padding = "6px 10px",
                font_size = "11px", font_weight = "500",
                font_family = "inherit", line_height = "1.4",
-               color = "#F1F5F9",
+               color = textPrimary,
                background_color = "transparent",
                border_radius = "4px",
                cursor = "pointer", white_space = "nowrap"):
@@ -5725,7 +5724,8 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
           r.setStyle(pPopRef, "top", $popTop & "px")
       r.setStyle(pPopRef, "display", if open: "flex" else: "none")
 
-  # Settings button + Theme Selector popover (Warm Light Editorial / Studio Dark)
+  # Settings button + Theme Selector popover (Gold Dark / Warm Light Editorial).
+  # Studio Dark is hidden (2026-12-08); its CSS block stays in browser.nim.
   block:
     let capturedVm = vm
     let settingsOpen = createSignal(false)
@@ -5734,7 +5734,6 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
     var settingsPopover: E
     var goldBtn: E
     var lightBtn: E
-    var darkBtn: E
     var settingsIconHost: E
     let settingsWrap = ui(r):
       tdiv(display = "inline-flex", align_items = "center", flex_shrink = "0",
@@ -5775,7 +5774,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
               text "Editor Settings"
             span(font_size = "10px", color = textMuted):
               text "Appearance"
-          tdiv(display = "grid", grid_template_columns = "1fr 1fr 1fr", gap = "6px",
+          tdiv(display = "grid", grid_template_columns = "1fr 1fr", gap = "6px",
                padding = "3px", border_radius = "8px",
                background_color = bgSurface, border = "1px solid " & border):
             button(ref = goldBtn, `type` = "button",
@@ -5800,17 +5799,6 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                    white_space = "nowrap",
                    font_family = "inherit", cursor = "pointer"):
               text "Warm Light"
-            button(ref = darkBtn, `type` = "button",
-                   `data-theme-option` = "dark",
-                   `aria-pressed` = "false",
-                   display = "inline-flex", align_items = "center",
-                   justify_content = "center", gap = "6px",
-                   height = "30px", padding = "0 4px",
-                   border_radius = "6px", border = "0",
-                   font_size = "11px", font_weight = "600",
-                   white_space = "nowrap",
-                   font_family = "inherit", cursor = "pointer"):
-              text "Studio Dark"
           span(font_size = "11px", color = textMuted, line_height = "1.45"):
             text "Gold Dark is IsoNim's default. Warm Light matches the isonim.com paper palette."
     when defined(js):
@@ -5829,8 +5817,6 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
       capturedVm.setEditorTheme("gold"))
     r.addEventListener(lightBtn, "click", proc() =
       capturedVm.setEditorTheme("light"))
-    r.addEventListener(darkBtn, "click", proc() =
-      capturedVm.setEditorTheme("dark"))
 
     when isDomViewHost(E):
       let sBtn = settingsBtn
@@ -5867,14 +5853,12 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
     let sPopRef = settingsPopover
     let sGoldRef = goldBtn
     let sLightRef = lightBtn
-    let sDarkRef = darkBtn
     createRenderEffect proc() =
       let open = settingsOpen.val
       let theme = capturedVm.editorTheme.val
       discard settingsPosRev.val
       r.setAttribute(sBtnRef, "aria-expanded", if open: "true" else: "false")
-      for (btn, on) in [(sGoldRef, theme == "gold"), (sLightRef, theme == "light"),
-                        (sDarkRef, theme == "dark")]:
+      for (btn, on) in [(sGoldRef, theme == "gold"), (sLightRef, theme == "light")]:
         r.setAttribute(btn, "aria-pressed", if on: "true" else: "false")
         r.setStyle(btn, "background-color", if on: accent else: "transparent")
         r.setStyle(btn, "color", if on: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
@@ -6280,7 +6264,7 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
                  width = "6px", height = "6px",
                  border_radius = "3px",
                  flex_shrink = "0",
-                 background_color = "#A0A2B0")
+                 background_color = "var(--isonim-text-muted, #646058)")
             span(ref = labelHost,
                  `data-ai-assistant-tab-label` = "true",
                  overflow = "hidden",
@@ -6299,10 +6283,10 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
           createRenderEffect proc() =
             let state = chatVm.sessionStatus.val
             let color = case state
-              of asIdle: "#A0A2B0"
-              of asLoading: "#F59E0B"
-              of asReady: "#22C55E"
-              of asError: "#EF4444"
+              of asIdle: "var(--isonim-text-muted, #646058)"
+              of asLoading: "var(--isonim-warn, #995C00)"
+              of asReady: "var(--isonim-ok, #1F7738)"
+              of asError: "var(--isonim-error, #BE302A)"
             r.setStyle(dot, "background-color", color)
             r.setAttribute(dot, "data-ai-assistant-tab-status",
               case state
@@ -6334,7 +6318,7 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
                  width = "6px", height = "6px",
                  border_radius = "3px",
                  flex_shrink = "0",
-                 background_color = "#A0A2B0")
+                 background_color = "var(--isonim-text-muted, #646058)")
             span(overflow = "hidden",
                  text_overflow = "ellipsis",
                  white_space = "nowrap"):
@@ -6349,10 +6333,10 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
           createRenderEffect proc() =
             let state = chatVm.sessionStatus.val
             let color = case state
-              of asIdle: "#A0A2B0"
-              of asLoading: "#F59E0B"
-              of asReady: "#22C55E"
-              of asError: "#EF4444"
+              of asIdle: "var(--isonim-text-muted, #646058)"
+              of asLoading: "var(--isonim-warn, #995C00)"
+              of asReady: "var(--isonim-ok, #1F7738)"
+              of asError: "var(--isonim-error, #BE302A)"
             r.setStyle(dot, "background-color", color)
 
       for session in sessions:
@@ -6760,7 +6744,7 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
          flex_direction = "column",
          gap = "8px", padding = "32px",
          text_align = "center",
-         background_color = "rgba(11, 18, 32, 0.72)",
+         background_color = "color-mix(in srgb, var(--isonim-bg-base, #F7F5F0) 86%, transparent)",
          z_index = "20",
          pointer_events = "auto")
   var overlayHeadingEl: E
@@ -6768,13 +6752,13 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
   let overlayHeading = ui(r):
     span(ref = overlayHeadingEl,
          font_size = "16px", font_weight = "600",
-         color = "#E5E7EB",
+         color = textPrimary,
          `data-no-story-overlay-heading` = "true"):
       text "Select an item to edit its properties"
   let overlaySubtitle = ui(r):
     span(ref = overlaySubtitleEl,
          font_size = "13px", font_weight = "400",
-         color = "#A0A2B0",
+         color = textSecondary,
          line_height = "1.5",
          max_width = "480px",
          `data-no-story-overlay-subtitle` = "true"):

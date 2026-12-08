@@ -10,19 +10,20 @@ import isonim/editor/types
 import isonim/editor/views/ct_icons
 
 const
-  bgBase = "#0B1120"
-  bgSurface = "#1E293B"
-  bgInput = "#0F172A"
-  border = "#334155"
-  borderFaint = "#1E293B"
-  textPrimary = "#F1F5F9"
-  textSecondary = "#94A3B8"
-  textMuted = "#64748B"
-  textDim = "#475569"
-  accent = "#3B82F6"
-  green = "#22C55E"
-  red = "#EF4444"
-  gold = "#F59E0B"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
+  border = "var(--isonim-border, #E5E0D7)"
+  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #646058)"
+  textDim = "var(--isonim-text-dim, #66625A)"
+  accent = "var(--isonim-accent, #775403)"
+  accentOn = "var(--isonim-accent-on, #FFFFFF)"
+  green = "var(--isonim-ok, #1F7738)"
+  red = "var(--isonim-error, #BE302A)"
+  gold = "var(--isonim-warn, #995C00)"
 
 # ===========================================================================
 # Scrub-drag numeric input
@@ -345,7 +346,7 @@ proc renderBorderRadiusEditor*[R, E](r: R; tl, tr, br, bl: string;
                  border = "1px solid " & border,
                  display = "flex", align_items = "center",
                  justify_content = "center", cursor = "pointer",
-                 color = (if linked: textPrimary else: textMuted)):
+                 color = (if linked: accentOn else: textMuted)):
               r.newCtIconHost(ctExtLink, "14px")
           tdiv(display = "flex", gap = "4px"):
             tdiv(flex = "1", height = "22px", background_color = bgInput,
