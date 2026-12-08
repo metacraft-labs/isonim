@@ -1618,6 +1618,10 @@ test.describe("IsoNim packaged editor example", () => {
   test("e2e_editor_visual_baselines_cover_all_primary_modes", async ({
     page,
   }) => {
+    // Sixteen screenshot comparisons in one test: measured at 24-31 s on a
+    // host at load average 12 and 42-72 s at load ~40, against the config's
+    // 30 s timeout. test.slow() triples that budget and changes no assertion.
+    test.slow();
     await page.setViewportSize(desktop);
     await page.goto("/");
     await expect(page.locator('[data-figma-canvas="true"]')).toBeVisible();
@@ -1642,10 +1646,19 @@ test.describe("IsoNim packaged editor example", () => {
     const historyGlyphBox = await mobileHistory.locator("svg").boundingBox();
     expect(historyHitBox).not.toBeNull();
     expect(historyGlyphBox).not.toBeNull();
-    expect(historyHitBox!.width).toBeGreaterThanOrEqual(44);
-    expect(historyHitBox!.height).toBeGreaterThanOrEqual(44);
-    expect(historyGlyphBox!.width).toBe(18);
-    expect(historyGlyphBox!.height).toBe(18);
+    // boundingBox() takes width and height as differences of float32 quad
+    // corners. These are read while the sidebar still runs its 180 ms
+    // isonim-panel-reveal slide (translateY 4px -> 0, browser.nim), so the
+    // corners sit at fractional offsets and the 44 px box measures 43.9999994
+    // or 44.0000008 by turns (the glyph 17.999999 or 18.000001). Layout is in
+    // 1/64 px units, so a target that is really smaller is at least 0.0156 px
+    // short: well outside this 0.005 px tolerance (toBeCloseTo(18, 2) is the
+    // same 0.005 px).
+    const subpixel = 0.005;
+    expect(historyHitBox!.width).toBeGreaterThanOrEqual(44 - subpixel);
+    expect(historyHitBox!.height).toBeGreaterThanOrEqual(44 - subpixel);
+    expect(historyGlyphBox!.width).toBeCloseTo(18, 2);
+    expect(historyGlyphBox!.height).toBeCloseTo(18, 2);
     await expectStableVisualSnapshot(page, "m43-shell-mobile-width.png");
 
     await page.setViewportSize(desktop);
