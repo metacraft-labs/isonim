@@ -4,7 +4,7 @@
 ## keydown carries the key as the browser's ``KeyboardEvent.key`` spells it.
 ## CSS container sizing, visible bounds, focus order, real key presses and hit
 ## targets are tested by the mounted chat GUI.
-import std/[unittest, tables]
+import std/[unittest, tables, strutils]
 import isonim/core/[computation, owner, signals]
 import isonim/editor/[viewmodels, types]
 import isonim/editor/views/shell
@@ -154,4 +154,33 @@ suite "Responsive preview toolbar":
         check ev.defaultPrevented
         check copy.attributes["aria-pressed"] == open
         check pill.attributes["aria-pressed"] == open
+      dispose()
+
+  test "the history pill's sidebar copy wears the pill's theme colours":
+    # The copy stands in for the chrome-bar pill at 768 px and narrower, so
+    # it takes the pill's colours from the same theme variables: the
+    # trough's surface behind the pill, the pill's idle glyph colour and
+    # its transparent border. Studio Dark literals here left a dark chip in
+    # the Light theme. Comparing with the rendered pill, not with literals,
+    # keeps the two in step when the palette moves.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let vm = createEditorVM()
+      let bar = renderPreviewChromeBar[MockRenderer, MockNode](r, vm)
+      let trough = findByAttr(bar, "data-chrome-history-trough", "true")
+      let pill = findByAttr(bar, "data-design-review-history-button", "true")
+      let slot = r.createElement("div")
+      mountSidebarHistoryButtonForEditor[MockRenderer, MockNode](r, slot, vm)
+      let copy = findByAttr(slot, "data-design-review-history-button-sidebar",
+        "true")
+      require trough != nil
+      require pill != nil
+      require copy != nil
+      check copy.styles["background-color"] ==
+        trough.styles["background-color"]
+      check copy.styles["color"] == pill.styles["color"]
+      check copy.styles["border"] == pill.styles["border"]
+      # Theme variables, so each theme's token set applies to the copy.
+      check copy.styles["background-color"].startsWith("var(--isonim-")
+      check copy.styles["color"].startsWith("var(--isonim-")
       dispose()

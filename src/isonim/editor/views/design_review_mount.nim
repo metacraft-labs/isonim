@@ -861,6 +861,20 @@ proc mountSidebarHistoryButtonForEditor*[R, E](r: R; parent: E; vm: EditorVM) =
   # by mouse on wide. The button's visual centre stays the 🕘 glyph;
   # the extra dimension translates to a more generous tap area
   # without changing the chip shape.
+  #
+  # Colours: the chrome-bar pill's theme tokens (``preview_chrome``), so
+  # the copy looks like the control it stands in for in Light and Dark
+  # alike: the pill's trough surface, its idle glyph colour and its
+  # transparent border.
+  #
+  # ``margin_bottom = "-1px"``: the sidebar header row is 44 px with a
+  # 1 px bottom hairline, so its content box is 43 px, and a centred
+  # 44 px target overhung it by half a pixel at the top, where the
+  # sidebar (``overflow: hidden``) cut it off. One pixel less of margin
+  # box centres it at the row's top edge instead: the target spans the
+  # whole 44 px row and sits on the hairline. The search field beside it
+  # keeps its place, and the header keeps the 44 px height all three
+  # sidebar headers share.
   let button = ui(r):
     tdiv(
       `role` = "button",
@@ -875,11 +889,12 @@ proc mountSidebarHistoryButtonForEditor*[R, E](r: R; parent: E; vm: EditorVM) =
       height = "44px",
       min_width = "44px",
       min_height = "44px",
+      margin_bottom = "-1px",
       padding = "0",
       font_size = "18px",
-      color = "#F1F5F9",
-      background_color = "#0F172A",
-      border = "1px solid #334155",
+      color = hbTextDim,
+      background_color = hbTroughBg,
+      border = "1px solid " & hbPillBorder,
       border_radius = "6px",
       cursor = "pointer",
       user_select = "none")

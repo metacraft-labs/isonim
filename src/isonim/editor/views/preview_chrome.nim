@@ -45,12 +45,17 @@ const
   # ``choice_group`` import) — keep these in sync with
   # ``views/widgets/choice_group.nim`` constants ``cgGroupBg``,
   # ``cgPillBgOn``, ``cgPillBorderOn``, ``cgTextOn``, ``cgTextDim``.
-  hbTroughBg      = "var(--isonim-bg-surface, #F2EFE9)"
+  #
+  # The three exported tokens also colour the pill's copy in the sidebar
+  # header, which stands in for it at narrow widths
+  # (``design_review_mount.mountSidebarHistoryButtonForEditor``), so the
+  # two read as one control in every theme.
+  hbTroughBg*     = "var(--isonim-bg-surface, #F2EFE9)"
   hbPillBg        = "transparent"
   hbPillBgOn      = "var(--isonim-accent, #0F766E)"
-  hbPillBorder    = "transparent"
+  hbPillBorder*   = "transparent"
   hbPillBorderOn  = "var(--isonim-accent, #0F766E)"
-  hbTextDim       = "var(--isonim-text-secondary, #4A4742)"
+  hbTextDim*      = "var(--isonim-text-secondary, #4A4742)"
   hbTextOn        = "var(--isonim-accent-on, #FFFFFF)"
   hbPillRadius    = "4px"
   hbPillPadding   = "2px"
