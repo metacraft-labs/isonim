@@ -1676,8 +1676,23 @@ test.describe("IsoNim packaged editor example", () => {
         exact: true,
       }),
     ).toBeVisible();
+    // The scope selector baseline shows the chooser open (M55: "Padding source
+    // scope chooser is open"). Closed, the page is the compact inspector
+    // baseline pixel for pixel, and the release gate requires every M55
+    // baseline to be an image of its own.
+    await paddingScopeGroup
+      .locator('summary[aria-label="More Choose source scope for padding"]')
+      .click();
+    const scopePopup = paddingScopeGroup.locator("[data-compact-choice-popup]");
+    await expect(
+      scopePopup.getByRole("button", {
+        name: "Apply shared class scope for padding",
+        exact: true,
+      }),
+    ).toBeVisible();
     await expectStableVisualSnapshot(page, "m55-scope-selector.png");
     await page.keyboard.press("Escape");
+    await expect(scopePopup).toBeHidden();
 
     const impact = page.locator('[data-design-system-impact="true"]');
     await expect(impact).toHaveAttribute(

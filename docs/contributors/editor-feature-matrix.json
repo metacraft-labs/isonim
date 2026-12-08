@@ -1942,7 +1942,7 @@
         "status": "passing",
         "snapshotFile": "tests/browser/specs/editor-example.spec.ts-snapshots/m55-scope-selector-editor-example-linux.png",
         "assertions": [
-          "Space edit controls are selected",
+          "Component properties section shows the padding row",
           "Padding source scope chooser is open",
           "Shared class source scope option is visible"
         ],
