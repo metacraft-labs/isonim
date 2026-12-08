@@ -177,11 +177,43 @@ proc testName(entry: JsonNode): string =
 proc testFile(entry: JsonNode): string =
   entry["file"].getStr
 
-proc checkedText(path: string): string =
-  check fileExists(path)
+func reporter(source: string): string =
+  ## The name `checkFindings` gives the source of its findings: the called
+  ## proc when `source` is the text of a call, such as `namedTestFindings`
+  ## for `namedTestFindings(where, row, key)`, and `source` itself otherwise.
+  let paren = source.find('(')
+  if paren > 0: source[0 ..< paren] else: source
+
+template checkFindings(findings: seq[string]) =
+  ## Fails the test whose body calls this when `findings` is not empty, and
+  ## prints every finding under the line that produced them.
+  ##
+  ## unittest marks a test FAILED only when `check`, or the `fail` that it
+  ## calls, expands in the test body itself, where the test's status is in
+  ## scope. Inside a helper proc it only sets the exit code: the test still
+  ## prints [OK], the run exits non-zero, and nothing says which test or which
+  ## condition failed. So the helpers below never assert. They return
+  ## findings, one precise message each, and this template, which expands in
+  ## place, fails the test that called it. The `when` below turns a call from
+  ## anywhere else into a compile error instead of a silent pass.
+  when not declared(testStatusIMPL):
+    {.error: "checkFindings must be called from a test body".}
+  let found = findings
+  if found.len > 0:
+    let site = instantiationInfo()
+    checkpoint site.filename & "(" & $site.line & "): " &
+      reporter(astToStr(findings)) & " reported " & $found.len &
+      " problem(s):"
+    for finding in found:
+      checkpoint "  " & finding
+    fail()
+
+proc checkedText(path: string; findings: var seq[string]): string =
+  ## The contents of `path`, or "" plus a finding when it is not a file.
   if fileExists(path):
     readFile(path)
   else:
+    findings.add "no such file: " & path
     ""
 
 proc hasTestDeclaration(path, text, name: string): bool =
@@ -196,17 +228,28 @@ proc isKnownTestPath(path: string): bool =
   path.startsWith("tests/") or
     path.startsWith("../metacraft-web/apps/back-office/tests/")
 
-proc checkNamedTestsExist(row: JsonNode; key: string) =
+proc namedTestFindings(where: string; row: JsonNode; key: string): seq[string] =
+  ## Problems with the tests that `row[key]` names, `where` being the row's
+  ## place in the matrix: each must be a .nim, .ts or .mjs file under a known
+  ## test directory that declares a test of that name. Nothing when `row` has
+  ## no `key`.
   if not row.hasKey(key):
     return
+  let at = where & "." & key
   for entry in row[key].getElems:
     let file = testFile(entry)
     let name = testName(entry)
-    check isKnownTestPath(file)
-    check file.endsWith(".nim") or file.endsWith(".ts") or
-      file.endsWith(".mjs")
-    let text = checkedText(file)
-    check hasTestDeclaration(file, text, name)
+    if not isKnownTestPath(file):
+      result.add at & ": " & file &
+        " is not under tests/ or ../metacraft-web/apps/back-office/tests/"
+    if not (file.endsWith(".nim") or file.endsWith(".ts") or
+        file.endsWith(".mjs")):
+      result.add at & ": " & file & " is not a .nim, .ts or .mjs file"
+    # A missing file declares no test, so it gets one finding, not two.
+    if not fileExists(file):
+      result.add at & ": no such file: " & file
+    elif not hasTestDeclaration(file, readFile(file), name):
+      result.add at & ": " & file & " declares no test \"" & name & "\""
 
 proc sourceFiles(root: string): seq[string] =
   for path in walkDirRec(root):
@@ -230,16 +273,28 @@ proc evidenceDetail(evidence: string): string =
   else:
     ""
 
-proc checkEvidenceReference(evidence: string) =
+proc evidenceReferenceFindings(evidence: string): seq[string] =
+  ## Problems with one evidence reference, `file` or `file:test name`: the
+  ## file must exist, and a .nim, .ts or .mjs file must declare the test the
+  ## reference names. A missing file gets one finding, not one per condition.
   let file = evidenceFile(evidence)
-  check file.len > 0
-  check fileExists(file)
+  if file.len == 0:
+    result.add "\"" & evidence & "\" names no file"
+  elif not fileExists(file):
+    result.add "no such file: " & file
+  else:
+    let detail = evidenceDetail(evidence)
+    if detail.len > 0 and (file.endsWith(".nim") or file.endsWith(".ts") or
+        file.endsWith(".mjs")) and
+        not hasTestDeclaration(file, readFile(file), detail):
+      result.add file & " declares no test \"" & detail & "\""
 
-  let detail = evidenceDetail(evidence)
-  if detail.len > 0 and (file.endsWith(".nim") or file.endsWith(".ts") or
-      file.endsWith(".mjs")):
-    let text = checkedText(file)
-    check hasTestDeclaration(file, text, detail)
+proc evidenceListFindings(at: string; items: JsonNode): seq[string] =
+  ## `evidenceReferenceFindings` for every reference in the array `items`,
+  ## each prefixed with `at`, the array's place in the matrix.
+  for item in items.getElems:
+    for finding in evidenceReferenceFindings(item.getStr):
+      result.add at & ": " & finding
 
 proc hasBrowserBehavior(row: JsonNode): bool =
   if not row.hasKey("browserBehavior"):
@@ -249,77 +304,147 @@ proc hasBrowserBehavior(row: JsonNode): bool =
       return true
   false
 
-proc checkConsumerCoverage(row: JsonNode) =
-  check row.hasKey("consumerCoverage")
+proc consumerCoverageFindings(where: string; row: JsonNode): seq[string] =
+  ## Problems with `row`'s consumerCoverage: each consumer needs a known
+  ## status and at least one evidence reference, and every reference must
+  ## resolve. A part that is missing is reported once, and the parts that
+  ## depend on it are not read.
+  if not row.hasKey("consumerCoverage"):
+    result.add where & ": has no consumerCoverage"
+    return
   for consumer in ["isonimExample", "metacraftWeb"]:
-    check row["consumerCoverage"].hasKey(consumer)
+    let at = where & ".consumerCoverage." & consumer
+    if not row["consumerCoverage"].hasKey(consumer):
+      result.add at & ": missing"
+      continue
     let coverage = row["consumerCoverage"][consumer]
-    check coverage["status"].getStr in ConsumerCoverageStatuses
-    check coverage.hasKey("evidence")
-    check coverage["evidence"].getElems.len > 0
-    for item in coverage["evidence"].getElems:
-      checkEvidenceReference(item.getStr)
+    if coverage["status"].getStr notin ConsumerCoverageStatuses:
+      result.add at & ".status: needs one of " &
+        ConsumerCoverageStatuses.join(", ") & "; got " & $coverage["status"]
+    if not coverage.hasKey("evidence"):
+      result.add at & ": has no evidence"
+      continue
+    if coverage["evidence"].getElems.len == 0:
+      result.add at & ".evidence: needs at least one reference, got none"
+    result.add evidenceListFindings(at & ".evidence", coverage["evidence"])
 
-proc checkScreenshotRecord(row: JsonNode) =
-  check row.hasKey("screenshotVisualAssertions")
+proc screenshotRecordFindings(where: string; row: JsonNode): seq[string] =
+  ## Problems with the shape of `row`'s screenshotVisualAssertions record at
+  ## any status: its required fields, its notes, and its snapshot files.
+  if not row.hasKey("screenshotVisualAssertions"):
+    result.add where & ": has no screenshotVisualAssertions"
+    return
+  let at = where & ".screenshotVisualAssertions"
   let screenshots = row["screenshotVisualAssertions"]
-  check screenshots.hasKey("requiredForFigmaGrade")
-  check screenshots.hasKey("status")
-  check screenshots.hasKey("assertions")
-  check screenshots.hasKey("notes")
-  check screenshots["notes"].getStr.len > 20
+  for key in ["requiredForFigmaGrade", "status", "assertions", "notes"]:
+    if not screenshots.hasKey(key):
+      result.add at & ": has no " & key
+  if screenshots.hasKey("notes") and screenshots["notes"].getStr.len <= 20:
+    result.add at & ".notes: needs more than 20 characters, got " &
+      $screenshots["notes"]
   if screenshots.hasKey("snapshotFiles"):
     for item in screenshots["snapshotFiles"].getElems:
-      check fileExists(item.getStr)
+      if not fileExists(item.getStr):
+        result.add at & ".snapshotFiles: no such file: " & item.getStr
 
-proc checkImplementationReferences(row: JsonNode) =
-  check row.hasKey("implementationReferences")
-  check row["implementationReferences"].getElems.len > 0
+proc implementationReferenceFindings(where: string; row: JsonNode): seq[string] =
+  ## Problems with `row`'s implementationReferences: there must be at least
+  ## one, and each must be an existing file.
+  if not row.hasKey("implementationReferences"):
+    result.add where & ": has no implementationReferences"
+    return
+  let at = where & ".implementationReferences"
+  if row["implementationReferences"].getElems.len == 0:
+    result.add at & ": needs at least one file, got none"
   for item in row["implementationReferences"].getElems:
-    check fileExists(item.getStr)
+    if not fileExists(item.getStr):
+      result.add at & ": no such file: " & item.getStr
 
-proc checkEvidenceArray(entry: JsonNode; key: string) =
-  check entry.hasKey(key)
-  check entry[key].getElems.len > 0
-  for item in entry[key].getElems:
-    checkEvidenceReference(item.getStr)
+proc evidenceArrayFindings(where: string; entry: JsonNode; key: string): seq[string] =
+  ## Problems with the evidence array `entry[key]`: it must exist, hold at
+  ## least one reference, and every reference must resolve.
+  if not entry.hasKey(key):
+    result.add where & ": has no " & key
+    return
+  let at = where & "." & key
+  if entry[key].getElems.len == 0:
+    result.add at & ": needs at least one reference, got none"
+  result.add evidenceListFindings(at, entry[key])
 
 func baselineToken(id: string): string =
   id.replace("_", "-")
 
-proc checkM55VisualBaseline(baseline: JsonNode) =
-  check baseline["status"].getStr == "passing"
+proc m55VisualBaselineFindings(where: string; baseline: JsonNode): seq[string] =
+  ## Problems with one M55 visual baseline: it must be passing, name an
+  ## existing PNG snapshot whose name carries the baseline's id, state at
+  ## least two assertions of more than 20 characters, and cite evidence that
+  ## resolves.
+  if baseline["status"].getStr != "passing":
+    result.add where & ".status: needs \"passing\", got " & $baseline["status"]
   let snapshotFile = baseline["snapshotFile"].getStr
-  check snapshotFile.endsWith(".png")
-  check snapshotFile.contains("m55-" & baselineToken(baseline["id"].getStr))
-  check fileExists(snapshotFile)
-  check baseline.hasKey("assertions")
-  check baseline["assertions"].getElems.len >= 2
-  for assertion in baseline["assertions"].getElems:
-    check assertion.getStr.len > 20
-  checkEvidenceArray(baseline, "evidence")
+  if not snapshotFile.endsWith(".png"):
+    result.add where & ".snapshotFile: needs a .png file, got " & snapshotFile
+  let token = "m55-" & baselineToken(baseline["id"].getStr)
+  if not snapshotFile.contains(token):
+    result.add where & ".snapshotFile: needs a name containing " & token &
+      ", got " & snapshotFile
+  if not fileExists(snapshotFile):
+    result.add where & ".snapshotFile: no such file: " & snapshotFile
+  if not baseline.hasKey("assertions"):
+    result.add where & ": has no assertions"
+  else:
+    let assertions = baseline["assertions"].getElems
+    if assertions.len < 2:
+      result.add where & ".assertions: needs at least 2, got " & $assertions.len
+    for assertion in assertions:
+      if assertion.getStr.len <= 20:
+        result.add where & ".assertions: needs more than 20 characters, got " &
+          $assertion
+  result.add evidenceArrayFindings(where, baseline, "evidence")
 
-proc checkFigmaGradeRequirements(row: JsonNode) =
+proc figmaGradeFindings(where: string; row: JsonNode): seq[string] =
+  ## Problems that keep `row` from the figma_grade or validated_in_metacraft
+  ## status it claims. Nothing for a row at a lower status.
   let status = row["status"].getStr
   if status notin ["figma_grade", "validated_in_metacraft"]:
     return
-  check row["headlessTests"].getElems.len > 0
-  checkNamedTestsExist(row, "headlessTests")
-  check not row["mockOnly"].getBool
-  check not row["placeholderUi"].getBool
-  check row["screenshotVisualAssertions"]["status"].getStr == "passing"
-  check row["screenshotVisualAssertions"]["assertions"].getElems.len > 0
-  check row["screenshotVisualAssertions"].hasKey("evidence")
-  if row["screenshotVisualAssertions"].hasKey("evidence"):
-    check row["screenshotVisualAssertions"]["evidence"].getElems.len > 0
-    for item in row["screenshotVisualAssertions"]["evidence"].getElems:
-      checkEvidenceReference(item.getStr)
-  check row["consumerCoverage"]["isonimExample"]["status"].getStr == "covered"
+  let claim = " at status " & status
+  if row["headlessTests"].getElems.len == 0:
+    result.add where & ".headlessTests: needs at least one test" & claim &
+      ", got none"
+  result.add namedTestFindings(where, row, "headlessTests")
+  if row["mockOnly"].getBool:
+    result.add where & ".mockOnly: needs false" & claim & ", got true"
+  if row["placeholderUi"].getBool:
+    result.add where & ".placeholderUi: needs false" & claim & ", got true"
+  let at = where & ".screenshotVisualAssertions"
+  let screenshots = row["screenshotVisualAssertions"]
+  if screenshots["status"].getStr != "passing":
+    result.add at & ".status: needs \"passing\"" & claim & ", got " &
+      $screenshots["status"]
+  if screenshots["assertions"].getElems.len == 0:
+    result.add at & ".assertions: needs at least one" & claim & ", got none"
+  if not screenshots.hasKey("evidence"):
+    result.add at & ": has no evidence, which it needs" & claim
+  else:
+    if screenshots["evidence"].getElems.len == 0:
+      result.add at & ".evidence: needs at least one reference" & claim &
+        ", got none"
+    result.add evidenceListFindings(at & ".evidence", screenshots["evidence"])
+  let example = row["consumerCoverage"]["isonimExample"]["status"]
+  if example.getStr != "covered":
+    result.add where & ".consumerCoverage.isonimExample.status: needs " &
+      "\"covered\"" & claim & ", got " & $example
   if status == "validated_in_metacraft":
-    check row["consumerCoverage"]["metacraftWeb"]["status"].getStr == "covered"
+    let metacraft = row["consumerCoverage"]["metacraftWeb"]["status"]
+    if metacraft.getStr != "covered":
+      result.add where & ".consumerCoverage.metacraftWeb.status: needs " &
+        "\"covered\"" & claim & ", got " & $metacraft
   if hasBrowserBehavior(row):
-    check row["playwrightTests"].getElems.len > 0
-    checkNamedTestsExist(row, "playwrightTests")
+    if row["playwrightTests"].getElems.len == 0:
+      result.add where & ".playwrightTests: needs at least one test for " &
+        "its browser behavior, got none"
+    result.add namedTestFindings(where, row, "playwrightTests")
 
 const HelperDeclarationKeywords = [
   "const", "let", "var", "function", "proc", "func", "template", "macro"
@@ -443,6 +568,7 @@ suite "IsoNim editor maturity gate":
       check byId.hasKey(featureId)
 
     for row in doc["features"].getElems:
+      let where = "features[" & rowId(row) & "]"
       check row["status"].getStr in MaturityStatuses
       check row["status"].getStr != "completed"
       check row["targetWorkflow"].getStr.len > 40
@@ -454,23 +580,23 @@ suite "IsoNim editor maturity gate":
       check row.hasKey("headlessTests")
       check row.hasKey("playwrightTests")
       check row.hasKey("playwrightRequired")
-      checkImplementationReferences(row)
+      checkFindings implementationReferenceFindings(where, row)
 
       if row["status"].getStr in ["functional", "figma_grade", "validated_in_metacraft"]:
         check not row["mockOnly"].getBool
         check row["headlessTests"].getElems.len > 0
-        checkNamedTestsExist(row, "headlessTests")
+        checkFindings namedTestFindings(where, row, "headlessTests")
 
       if row["playwrightRequired"].getBool or hasBrowserBehavior(row):
         check row["playwrightTests"].getElems.len > 0
-        checkNamedTestsExist(row, "playwrightTests")
+        checkFindings namedTestFindings(where, row, "playwrightTests")
       else:
         check row.hasKey("playwrightReason")
         check row["playwrightReason"].getStr.len > 24
 
-      checkScreenshotRecord(row)
-      checkConsumerCoverage(row)
-      checkFigmaGradeRequirements(row)
+      checkFindings screenshotRecordFindings(where, row)
+      checkFindings consumerCoverageFindings(where, row)
+      checkFindings figmaGradeFindings(where, row)
 
   test "editor_quality_matrix_distinguishes_functional_from_figma_grade":
     let doc = matrix()
@@ -511,13 +637,15 @@ suite "IsoNim editor maturity gate":
       check not row["mockOnly"].getBool
       check not row["placeholderUi"].getBool
       check row["knownLimitations"].getStr.len > 40
-      checkImplementationReferences(row)
+      checkFindings implementationReferenceFindings(
+        "features[" & rowId(row) & "]", row)
 
     for featureId in RequiredMatureCoreFeatureIds:
       check featureId in promoted
       check byId.hasKey(featureId)
       if byId.hasKey(featureId):
         let row = byId[featureId]
+        let where = "features[" & featureId & "]"
         check row["status"].getStr == "validated_in_metacraft"
         check row["screenshotVisualAssertions"]["status"].getStr == "passing"
         check row["screenshotVisualAssertions"]["assertions"].getElems.len >= 2
@@ -527,11 +655,12 @@ suite "IsoNim editor maturity gate":
           "covered"
         check row["consumerCoverage"]["metacraftWeb"]["status"].getStr ==
           "covered"
-        checkNamedTestsExist(row, "headlessTests")
+        checkFindings namedTestFindings(where, row, "headlessTests")
         if row["playwrightRequired"].getBool or hasBrowserBehavior(row):
-          checkNamedTestsExist(row, "playwrightTests")
-        for item in row["screenshotVisualAssertions"]["evidence"].getElems:
-          checkEvidenceReference(item.getStr)
+          checkFindings namedTestFindings(where, row, "playwrightTests")
+        checkFindings evidenceListFindings(
+          where & ".screenshotVisualAssertions.evidence",
+          row["screenshotVisualAssertions"]["evidence"])
 
   test "m48_write_bridge_hardening_evidence_is_versioned_and_bounded":
     let doc = matrix()
@@ -554,7 +683,10 @@ suite "IsoNim editor maturity gate":
 
   test "m49_long_tail_property_matrix_is_honest_and_evidenced":
     let doc = matrix()
-    let guide = checkedText("docs/contributors/editor-long-tail-property-evidence.md")
+    var findings: seq[string]
+    let guide = checkedText(
+      "docs/contributors/editor-long-tail-property-evidence.md", findings)
+    checkFindings findings
     check doc.hasKey("longTailPropertyEvidence")
     check guide.contains("M49 Long-Tail CSS and Property Evidence")
 
@@ -618,13 +750,13 @@ suite "IsoNim editor maturity gate":
         check not row["visualEvidence"].getBool
         check row["metacraftEvidence"].getStr == "not_covered"
 
-    checkNamedTestsExist(%*{
+    checkFindings namedTestFindings("long-tail property tests", %*{
       "headlessTests": [{
         "name": "long_tail_property_schema_and_source_plans",
         "file": "tests/test_editor_viewmodels.nim"
       }]
     }, "headlessTests")
-    checkNamedTestsExist(%*{
+    checkFindings namedTestFindings("long-tail property tests", %*{
       "playwrightTests": [{
         "name": "e2e_long_tail_css_property_visual_evidence",
         "file": "tests/browser/specs/editor-example.spec.ts"
@@ -640,7 +772,9 @@ suite "IsoNim editor maturity gate":
     for command in RequiredCommands:
       check command in commands
 
-    let metacraftJust = checkedText("../metacraft-web/Justfile")
+    var findings: seq[string]
+    let metacraftJust = checkedText("../metacraft-web/Justfile", findings)
+    checkFindings findings
     check metacraftJust.contains("run-back-office-editor ")
     check metacraftJust.contains("run-back-office-editor-dev ")
     check metacraftJust.contains("run-back-office-editor-bridge-prod ")
@@ -661,6 +795,8 @@ suite "IsoNim editor maturity gate":
     var byId: Table[string, JsonNode]
     for entry in gate["featureEvidence"].getElems:
       byId[entry["id"].getStr] = entry
+      let where = "m55DesignSystemEditingGate.featureEvidence[" &
+        entry["id"].getStr & "]"
       check entry["status"].getStr in [
         "functional",
         "validated_in_metacraft"
@@ -676,7 +812,7 @@ suite "IsoNim editor maturity gate":
         "consumerEvidence",
         "visualEvidence"
       ]:
-        checkEvidenceArray(entry, key)
+        checkFindings evidenceArrayFindings(where, entry, key)
 
     for featureId in RequiredM55EvidenceIds:
       check byId.hasKey(featureId)
@@ -688,7 +824,9 @@ suite "IsoNim editor maturity gate":
       let visualId = baseline["id"].getStr
       let snapshotFile = baseline["snapshotFile"].getStr
       visualById[visualId] = baseline
-      checkM55VisualBaseline(baseline)
+      checkFindings m55VisualBaselineFindings(
+        "m55DesignSystemEditingGate.visualBaselines[" & visualId & "]",
+        baseline)
       check not seenVisualPaths.hasKey(snapshotFile)
       seenVisualPaths[snapshotFile] = true
       visualBytesById[visualId] = readFile(snapshotFile)
@@ -732,21 +870,18 @@ suite "IsoNim editor maturity gate":
           scanned[testFile(entry)] = true
     scanned["tests/test_editor_release_gate.nim"] = true
 
-    # The findings are checked here, in the test body. A `check` inside a
-    # helper proc cannot reach this test's status (unittest's `fail` then only
-    # sets the exit code), so a marker printed this test as OK and failed the
-    # run without saying which check failed.
     var findings: seq[string]
     for path in scanned.keys:
       findings.add weakMarkerFindings(path, readFile(path))
-    for finding in findings:
-      checkpoint finding
-    check findings.len == 0
+    checkFindings findings
 
   test "mature_editor_docs_are_actionable_for_new_consumers":
-    let guide = checkedText("docs/contributors/editor-dogfood-release.md")
-    let readme = checkedText("README.md")
-    let metacraftJust = checkedText("../metacraft-web/Justfile")
+    var findings: seq[string]
+    let guide = checkedText("docs/contributors/editor-dogfood-release.md",
+      findings)
+    let readme = checkedText("README.md", findings)
+    let metacraftJust = checkedText("../metacraft-web/Justfile", findings)
+    checkFindings findings
 
     for required in [
       "Add a design-system schema",
@@ -771,9 +906,12 @@ suite "IsoNim editor maturity gate":
     check metacraftJust.contains("run-back-office-editor-test-matrix:")
 
   test "editor_framework_consumer_boundary_is_preserved":
-    let publicApi = checkedText("src/isonim/editor.nim")
-    let browserApi = checkedText("src/isonim/editor/browser.nim")
-    let browserImportTest = checkedText("tests/test_editor_public_browser_imports.nim")
+    var findings: seq[string]
+    let publicApi = checkedText("src/isonim/editor.nim", findings)
+    let browserApi = checkedText("src/isonim/editor/browser.nim", findings)
+    let browserImportTest = checkedText(
+      "tests/test_editor_public_browser_imports.nim", findings)
+    checkFindings findings
 
     check publicApi.contains("export types")
     check publicApi.contains("export viewmodels")
@@ -818,7 +956,7 @@ suite "IsoNim editor maturity gate":
     ]
     for path in metacraftFiles:
       check fileExists(path)
-      let text = checkedText(path)
+      let text = if fileExists(path): readFile(path) else: ""
       check not text.contains("isonim/editor/viewmodels")
       check not text.contains("isonim/editor/types")
       check not text.contains("isonim/editor/workspace")
