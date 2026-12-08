@@ -31,12 +31,13 @@ import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/preview_zoom
 import isonim/editor/streaming_preview
+import isonim/editor/edit_palette
 
 when defined(js):
   from std/dom import Element
 
 const
-  accentBlue* = "#3B82F6"
+  accentBlue* = "var(--isonim-edit-500, " & editBlue500 & ")"  ## Edit Blue (edit_palette.nim)
   handleNames* = [
     "nw", "n", "ne", "e", "se", "s", "sw", "w",
   ]
@@ -106,7 +107,7 @@ proc renderCanvasMount*[R, E](r: R; canvasDataAttr: string = ""):
               position = "absolute",
               border = "3px solid " & accentBlue,
               border_radius = "3px",
-              box_shadow = "0 0 0 6px rgba(59,130,246,.32)",
+              box_shadow = "0 0 0 6px rgba(" & editBlue500Rgb & ", .32)",
               pointer_events = "none",
               box_sizing = "border-box",
               display = "none")
@@ -117,13 +118,13 @@ proc renderCanvasMount*[R, E](r: R; canvasDataAttr: string = ""):
               padding = "5px 9px",
               border_radius = "5px",
               border = "1px solid " & accentBlue,
-              background_color = "rgba(15,23,42,.96)",
-              color = "#F8FAFC",
+              background_color = "rgba(40,40,40,.96)",
+              color = "#F3F3F3",
               font_family = "ui-monospace, SFMono-Regular, Menlo, monospace",
               font_size = "13px",
               font_weight = "600",
               line_height = "1.3",
-              box_shadow = "0 6px 18px rgba(15,23,42,.45)",
+              box_shadow = "0 6px 18px rgba(0,0,0,.4)",
               white_space = "nowrap",
               display = "none"):
           span(ref = hoverLabelText):
@@ -143,7 +144,7 @@ proc renderCanvasMount*[R, E](r: R; canvasDataAttr: string = ""):
                   border = "2px solid #FFFFFF",
                   border_radius = "3px",
                   background_color = accentBlue,
-                  box_shadow = "0 1px 3px rgba(15,23,42,.5)",
+                  box_shadow = "0 1px 3px rgba(0,0,0,.5)",
                   pointer_events = "auto",
                   box_sizing = "border-box")
   discard tree
@@ -163,8 +164,8 @@ proc renderCanvasMount*[R, E](r: R; canvasDataAttr: string = ""):
           padding = "6px 12px",
           border_radius = "6px",
           border = "1px solid " & accentBlue,
-          background_color = "rgba(59,130,246,0.18)",
-          color = accentBlue,
+          background_color = "rgba(" & editBlue500Rgb & ", 0.18)",
+          color = "var(--isonim-edit-ink, " & editBlue700 & ")",
           font_family = "ui-monospace, SFMono-Regular, Menlo, monospace",
           font_size = "12px",
           font_weight = "600",

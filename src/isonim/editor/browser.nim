@@ -6,6 +6,7 @@
 when not defined(js):
   {.error: "isonim/editor/browser must be compiled with `nim js`".}
 
+import isonim/editor/edit_palette
 import std/[dom, strutils]
 
 import isonim/core/[batch, computation, owner, signals]
@@ -37,7 +38,10 @@ proc injectEditorStyles*() =
   ## theme custom properties required by the editor shell. Studio Dark's block
   ## stays below but is hidden from Editor Settings (a saved "dark" opens Gold Dark).
   let style = document.createElement("style")
-  style.textContent = cstring"""
+  style.textContent = cstring("""
+    /* Edit Blue (edit_palette.nim): Edit mode's on-canvas accent, the same
+       in both themes; --isonim-edit-ink is its text step for each theme. */
+    :root { """ & editPaletteCssVars & """ }
     :root,
     [data-theme="light"] {
       color-scheme: light;
@@ -76,6 +80,7 @@ proc injectEditorStyles*() =
       --isonim-accent-button-hover: #C29904;
       --isonim-accent-on-button: #1D1C1A;
       --isonim-border-focus: #775403;
+      --isonim-edit-ink: #0061D6;
       --isonim-ok: #1F7738;
       --isonim-warn: #995C00;
       --isonim-error: #BE302A;
@@ -161,6 +166,7 @@ proc injectEditorStyles*() =
       --isonim-accent-button-hover: #C29904;
       --isonim-accent-on-button: #1B1B1B;
       --isonim-border-focus: #C29904;
+      --isonim-edit-ink: #8ABFFF;
       --isonim-ok: #4ADE80;
       --isonim-warn: #FDBA74;
       --isonim-error: #FCA5A5;
@@ -492,7 +498,7 @@ proc injectEditorStyles*() =
         transition: none !important;
       }
     }
-  """
+  """)
   document.head.appendChild(style)
 
 proc hashEditorView*(): EditorView =

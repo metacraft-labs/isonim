@@ -207,9 +207,20 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   const canvas = new fabricLib.Canvas(canvasEl, {
     selection: true,
     preserveObjectStacking: true,
-    backgroundColor: hasInitialSvg ? artboardBackdrop() : '#111827'
+    backgroundColor: hasInitialSvg ? artboardBackdrop() : '#111827',
+    // Edit Blue (edit_palette.nim) for the drag marquee.
+    selectionColor: 'rgba(69,153,255,0.14)',
+    selectionBorderColor: '#4599FF',
+    selectionLineWidth: 1
   });
   canvas.isDrawingMode = false;
+  // Edit Blue for every object's selection frame and corner handles.
+  canvas.on('object:added', function (e) {
+    const o = e && e.target;
+    if (!o) return;
+    if (o.borderColor === undefined || o.borderColor === 'rgb(178,204,255)' || o.borderColor === 'rgb(178, 204, 255)') o.borderColor = '#4599FF';
+    if (o.cornerColor === undefined || o.cornerColor === 'rgb(178,204,255)' || o.cornerColor === 'rgb(178, 204, 255)') o.cornerColor = '#4599FF';
+  });
 
   let artboardBounds = null;
   // The demo canvas a symbol whose content is not a whole `<svg>` is drawn
@@ -487,9 +498,10 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         anchor.style.width = `${minHitTarget}px`;
         anchor.style.height = `${minHitTarget}px`;
         anchor.style.borderRadius = '999px';
-        anchor.style.border = node.selected ? '2px solid #F97316' : '2px solid #FBBF24';
-        anchor.style.background = node.selected ? '#FED7AA' : '#111827';
-        anchor.style.boxShadow = '0 0 0 2px rgba(15,23,42,0.85)';
+        // Edit Blue (edit_palette.nim): selected anchor filled 500, others hollow.
+        anchor.style.border = node.selected ? '2px solid #FFFFFF' : '2px solid #4599FF';
+        anchor.style.background = node.selected ? '#4599FF' : '#FFFFFF';
+        anchor.style.boxShadow = node.selected ? '0 0 0 1px #0061D6' : '0 0 0 1px rgba(0,0,0,0.35)';
         anchor.style.pointerEvents = 'auto';
         anchor.style.padding = '0';
         anchor.addEventListener('click', (event) => {
@@ -613,8 +625,8 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
             handle.style.top = `${hy * (canvas.viewportTransform ? canvas.viewportTransform[3] : 1) + (canvas.viewportTransform ? canvas.viewportTransform[5] : 0) - 4}px`;
             handle.style.width = '8px';
             handle.style.height = '8px';
-            handle.style.border = '1px solid #93C5FD';
-            handle.style.background = '#DBEAFE';
+            handle.style.border = '1px solid #4599FF';
+            handle.style.background = '#DBEBFF';
             handle.style.pointerEvents = 'none';
             overlay.appendChild(handle);
           }
@@ -1238,8 +1250,8 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
               scaleY: (obj.scaleY || 1) * scale,
               selectable: true,
               cornerSize: 6,
-              cornerColor: '#7C7AED',
-              borderColor: '#7C7AED',
+              cornerColor: '#4599FF',  // Edit Blue 500 (edit_palette.nim)
+              borderColor: '#4599FF',
               transparentCorners: false,
               name: obj.name || obj.id || `symbol-layer-${index + 1}`
             });
