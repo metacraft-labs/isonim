@@ -215,12 +215,13 @@ proc injectEditorStyles*() =
     }
     /* Disabled Inspector controls (layout direction, wrap / grid
        toggles, class-scope chips, add / delete) are drawn in the same
-       grey as enabled ones; fade them so they read as off. */
-    html[data-theme="gold"] .editor-inspector :is([aria-disabled="true"], :disabled) {
-      opacity: var(--isonim-disabled-opacity) !important;
+       grey as enabled ones; fade them so they read as off. Every theme:
+       Gold Dark's --isonim-disabled-opacity, 0.6 elsewhere. */
+    .editor-inspector :is([aria-disabled="true"], :disabled) {
+      opacity: var(--isonim-disabled-opacity, 0.6) !important;
       cursor: not-allowed !important;
     }
-    html[data-theme="gold"] .editor-inspector :is([aria-disabled="true"], :disabled) :is([aria-disabled="true"], :disabled) {
+    .editor-inspector :is([aria-disabled="true"], :disabled) :is([aria-disabled="true"], :disabled) {
       opacity: 1 !important;
     }
     /* Inspector fields other than the numeric pill take the shared
