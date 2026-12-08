@@ -1238,8 +1238,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
           if atFirst: "true" else: "false")
         r.setAttribute(carouselNext, "aria-disabled",
           if atLast: "true" else: "false")
-        r.setStyle(carouselPrev, "opacity", if atFirst: "0.4" else: "1")
-        r.setStyle(carouselNext, "opacity", if atLast: "0.4" else: "1")
+        r.setStyle(carouselPrev, "opacity", if atFirst: "var(--isonim-disabled-opacity, 0.4)" else: "1")
+        r.setStyle(carouselNext, "opacity", if atLast: "var(--isonim-disabled-opacity, 0.4)" else: "1")
         # Rebuild dot indicators.
         r.clearChildren(carouselDots)
         proc appendDot(i: int) =

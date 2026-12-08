@@ -475,6 +475,6 @@ proc renderFoundationsPage*[R, E](r: R; vm: EditorVM): E =
       elif vm.foundations.undoStack.val.len > 0:
         "A more recent edit comes first; undo it with Mod+Z"
       else: "No foundation token edit to undo")
-    r.setStyle(undoButton, "opacity", if enabled: "1" else: "0.5")
+    r.setStyle(undoButton, "opacity", if enabled: "1" else: "var(--isonim-disabled-opacity, 0.5)")
 
   page

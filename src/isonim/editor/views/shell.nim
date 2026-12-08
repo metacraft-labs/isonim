@@ -564,7 +564,7 @@ proc bindQuickNavIcon[R, E](r: R; node: E; vm: EditorVM; kind: StoryKind) =
     r.setStyle(node, "cursor",
       if hasStories: "pointer" else: "default")
     r.setStyle(node, "opacity",
-      if hasStories: "1" else: "0.4")
+      if hasStories: "1" else: "var(--isonim-disabled-opacity, 0.4)")
 
 proc bindInspectorTabState[R, E](r: R; node: E; vm: EditorVM;
     section: InspectorSection) =
@@ -2529,7 +2529,7 @@ proc bindBackendChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
-    r.setStyle(chip, "opacity", if available: "1" else: "0.35")
+    r.setStyle(chip, "opacity", if available: "1" else: "var(--isonim-disabled-opacity, 0.35)")
     r.setStyle(chip, "cursor",
       if available: "pointer" else: "not-allowed")
     r.setStyle(chip, "box-shadow", "none")
@@ -2628,7 +2628,7 @@ proc bindModeChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
-    r.setStyle(chip, "opacity", if enabled: "1" else: "0.35")
+    r.setStyle(chip, "opacity", if enabled: "1" else: "var(--isonim-disabled-opacity, 0.35)")
     r.setStyle(chip, "cursor",
       if enabled: "pointer" else: "not-allowed")
     r.setStyle(chip, "box-shadow", "none")
@@ -4256,7 +4256,7 @@ proc renderCommandPalette[R, E](r: R; vm: EditorVM): E =
               padding = "8px 10px",
               border_radius = "6px",
               cursor = (if disabled: "not-allowed" else: "pointer"),
-              opacity = (if disabled: "0.56" else: "1"),
+              opacity = (if disabled: "var(--isonim-disabled-opacity, 0.56)" else: "1"),
               color = textPrimary,
               outline = "none"):
           tdiv(display = "flex", flex_direction = "column",

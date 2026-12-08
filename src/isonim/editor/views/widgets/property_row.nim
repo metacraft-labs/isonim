@@ -1270,6 +1270,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         let prefix = inlinePrefixGlyph(cfg.name)
         let row = ui(r):
           tdiv(`data-property-row-pill` = "true",
+                `data-property-row-field` = "true",
                 display = "flex", flex = "1",
                 align_items = "center", gap = "4px",
                 min_width = "0",
@@ -1710,7 +1711,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         var swatchNode: E
         var hexInput: E
         let row = ui(r):
-          tdiv(display = "flex", flex = "1",
+          tdiv(`data-property-row-field` = "true",
+                display = "flex", flex = "1",
                 align_items = "center", gap = "6px",
                 min_width = "0",
                 height = prInputHeight,
@@ -1858,11 +1860,13 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         var choiceWrap: E
         let wrapped = ui(r):
           tdiv(ref = choiceWrap,
+                `data-property-row-field` = "true",
                 display = "flex", flex = "1", align_items = "center",
                 gap = "6px", min_width = "0",
                 height = prInputHeight,
                 padding = prInputPadding,
                 background_color = prInputBg,
+                border = prInputBorder,
                 border_radius = prInputRadius,
                 overflow = "hidden"):
             span(`data-property-row-field-label` = "true",
@@ -1947,7 +1951,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       of prkText:
         var inputNode: E
         let row = ui(r):
-          tdiv(display = "flex", flex = "1",
+          tdiv(`data-property-row-field` = "true",
+                display = "flex", flex = "1",
                 align_items = "center", gap = "6px",
                 min_width = "0",
                 height = prInputHeight,

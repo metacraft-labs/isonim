@@ -869,7 +869,7 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
   createRenderEffect proc() =
     let busy = not chat.agentPromptReady()
     r.setAttribute(sendBtn, "aria-disabled", $busy)
-    r.setStyle(sendBtn, "opacity", if busy: "0.45" else: "1")
+    r.setStyle(sendBtn, "opacity", if busy: "var(--isonim-disabled-opacity, 0.45)" else: "1")
     when defined(js) and compiles(panel.ownerDocument):
       {.emit: [sendBtn, ".disabled = ", busy, ";"].}
   when defined(js) and compiles(panel.ownerDocument):

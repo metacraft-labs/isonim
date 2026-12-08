@@ -811,7 +811,7 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
         " font-size: " & cgPillFontSize & "; font-weight: " & cgPillFontWeight &
         "; font-family: inherit; line-height: 1.4; color: " & optColor &
         "; background-color: transparent; border-radius: 4px; white-space: nowrap;" &
-        (if isDisabled: " opacity: 0.35; cursor: not-allowed;"
+        (if isDisabled: " opacity: var(--isonim-disabled-opacity, 0.35); cursor: not-allowed;"
          else: " opacity: 1; cursor: pointer;")
       r.setAttribute(optionNodes[i], "style", optStyle)
 

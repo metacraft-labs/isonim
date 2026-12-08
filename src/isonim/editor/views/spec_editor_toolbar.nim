@@ -778,7 +778,7 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
       elif spec.kind == tbkRedo and not capturedVm.canRedo.val:
         disabled = true
       if disabled:
-        inline.add " opacity: 0.4; cursor: not-allowed;"
+        inline.add " opacity: var(--isonim-disabled-opacity, 0.4); cursor: not-allowed;"
         r.setAttribute(iconButtons[i], "aria-disabled", "true")
         r.setAttribute(iconButtons[i], "data-disabled", "true")
       else:

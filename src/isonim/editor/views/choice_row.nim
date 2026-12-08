@@ -183,7 +183,7 @@ proc buildColumnChip[R, E](r: R; option: CompactChoiceOption;
               if selected: activeText
               elif enabled: textMuted
               else: textDim),
-          opacity = (if enabled: "1" else: "0.35"),
+          opacity = (if enabled: "1" else: "var(--isonim-disabled-opacity, 0.35)"),
           font_size = "11px",
           font_weight = (if selected: "600" else: "500"),
           line_height = "1",
