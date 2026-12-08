@@ -7111,8 +7111,7 @@ suite "Editor ViewModels (cross-surface integration)":
   #
   #  ``test_editor_shell_views.nim``'s
   #  ``component_edit_inspector_explains_and_applies_design_system_scope``
-  #  is the browser-side sibling and is still ``skip()``ped pending the
-  #  section-chrome rewrite; the scope rule itself is covered here.
+  #  is the browser-side sibling; the scope rule itself is covered here.
   # ------------------------------------------------------------------ #
 
   proc writebackVm(root, sourceFile, tree: string;

@@ -91,7 +91,15 @@ const
     "pending" & "(",
     "{." & "skip.",
     "{." & "disabled.",
-    "{." & "ignore."
+    "{." & "ignore.",
+    "test" & ".fix" & "me(",  # Playwright: a fixme test does not run
+    "test" & ".fa" & "il(",   # Playwright: passes only when the test fails
+    "sk" & "ip()",            # Nim unittest: reports the running test SKIPPED
+    "xte" & "st(",            # Jest: a skipped test
+    "fi" & "t(",              # Jasmine and Jest: a focused test
+    "fdes" & "cribe(",        # Jasmine and Jest: a focused suite
+    "sk" & "ip: true",        # node:test: the skip option
+    "to" & "do: true"         # node:test: the todo option
   ]
   PlaceholderAssertions = [
     "check" & " true",
