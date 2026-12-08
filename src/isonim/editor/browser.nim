@@ -148,7 +148,7 @@ proc injectEditorStyles*() =
       --isonim-text-primary: #F3F3F3;
       --isonim-text-secondary: #B4B4B4;
       --isonim-text-muted: #919191;
-      --isonim-text-dim: #727272;
+      --isonim-text-dim: #8E8E8E;
       --isonim-text-body: #F3F3F3;
       --isonim-accent: #9B7300;
       --isonim-accent-soft: #333333;
