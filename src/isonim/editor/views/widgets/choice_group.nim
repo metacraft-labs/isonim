@@ -19,7 +19,11 @@
 ##
 ## ARIA contract:
 ##   * segmented variant uses ``role="group"`` on the parent and
-##     ``aria-pressed`` on each pill.
+##     ``aria-pressed`` on each pill. A pill is a ``role="button"`` element,
+##     so it reads the key itself: Enter and Space choose it, as they press
+##     a native button, and every other key (Tab and the modifiers among
+##     them) leaves it alone
+##     (https://www.w3.org/WAI/ARIA/apg/patterns/button/).
 ##   * chevron variant uses ``aria-haspopup="listbox"`` on the trigger
 ##     and ``role="listbox"`` with ``role="option"`` children in the
 ##     popup.
@@ -39,6 +43,7 @@
 import std/sets
 
 import isonim/editor/views/widgets/anchored_popover
+import isonim/editor/views/choice_row  # bindChoiceKeyboard
 import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
@@ -482,7 +487,9 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
       let pill = pills[idx]
       let handler = proc() = selectIndex(idx)
       r.addEventListener(pill, "click", handler)
-      r.addEventListener(pill, "keydown", handler)
+      # Enter and Space only: Tab and the modifier keys reach the pill too,
+      # and must not choose it. A disabled pill is refused in selectIndex.
+      bindChoiceKeyboard(r, pill, true, handler)
 
   # Reactive visual binding — drives ``aria-pressed`` plus an
   # inline-style string so we avoid ``setStyle`` calls outside this

@@ -14,12 +14,14 @@
  * The production toolbar fits its row at 1440 (bounds guard: every control
  * wholly inside the bar and under its own centre). At 1024 its column is too
  * narrow for the row, which then scrolls (reachability guard: the bar scrolls
- * under the user's control, each control scrolled into view and each one
- * focused is wholly inside the bar and under its own centre, and a shadow marks
- * each side with controls out of view). The guard sets focus directly, as Tab
- * does to its target, rather than pressing Tab: these controls act on any
- * keydown, so a Tab press would also activate the control it leaves. Every
- * control also meets WCAG 2.2 target size (24 px, or its spacing exception).
+ * under the user's control, and each control scrolled into view, each one
+ * focused from script and each one reached by real Tab and Shift+Tab presses
+ * is wholly inside the bar and under its own centre, and a shadow marks each
+ * side with controls out of view). Every control also meets WCAG 2.2 target
+ * size (24 px, or its spacing exception). The chrome-bar keyboard check presses
+ * real keys at 1440: Tab and Shift+Tab across the row, and a modifier alone on
+ * a mode chip, change nothing; Enter and Space activate each kind of
+ * role="button" control and cancel the key's default, so Space does not scroll.
  * In the scrolled row, a mouse press and a touch tap (Chromium's touch input
  * on a touch-enabled page) on a control the edge cuts or its shadow covers
  * complete on that control without moving the row; focusing the shadowed
@@ -144,6 +146,69 @@ const boundedSearchField=paint=>Boolean(paint.tokens.surface&&paint.tokens.borde
 // that width and to the same contrast).
 const accentFocusRing=paint=>paint.outline.style==='solid'&&paint.outline.width==='2px'&&
   Boolean(paint.tokens.accent)&&paint.outline.color===paint.tokens.accent&&contrastRatio(paint.outline.color,paint.background)>=3;
+// The chrome bar's state that a key press on one of its controls could change,
+// as the issue's probe reads it: the sidebar toggles' and the history pill's
+// aria-pressed, the pressed backend chip, the editor's mode and viewport, and
+// the controls whose popup is open.
+async function chromeKeyState(page) {
+  return page.evaluate(()=>{
+    const bar=document.querySelector('[data-preview-chrome-bar]');
+    const pressed=selector=>{const el=bar.querySelector(selector);return el?el.getAttribute('aria-pressed'):null;};
+    const backend=bar.querySelector('[data-toolbar-cluster="backend"] [aria-pressed="true"]');
+    const {mode,viewport}=JSON.parse(window.__chatTest.controlState());
+    return {left:pressed('[aria-label="Toggle left sidebar"]'),right:pressed('[aria-label="Toggle right sidebar"]'),
+      backend:backend?backend.getAttribute('data-preview-backend'):null,mode,viewport,
+      history:pressed('[data-design-review-history-button]'),
+      open:Array.from(bar.querySelectorAll('[aria-expanded="true"]')).map(el=>el.getAttribute('aria-label')||el.title)};
+  });
+}
+// Real Tab (or Shift+Tab) presses across the chrome bar. Focus starts on the
+// control at the row's start (or end), set from script with the row scrolled to
+// that end, as the issue's probe did; each press moves it on, until it leaves
+// the row. After every press this records the control holding focus (its index
+// among the row's displayed buttons and role="button" elements, -1 outside
+// them, and whether it is inside the bar at all), whether it lies wholly inside
+// the bar and is the element under its own centre, and the chrome state.
+async function chromeTabWalk(page,key) {
+  const visit=async()=>({...await page.evaluate(async()=>{
+    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    const bar=document.querySelector('[data-preview-chrome-bar]');
+    const controls=Array.from(bar.querySelectorAll('button,[role="button"]'))
+      .filter(el=>el.getClientRects().length&&!el.closest('[role="dialog"],[role="listbox"]'));
+    const el=document.activeElement||document.body;
+    const b=bar.getBoundingClientRect(),r=el.getBoundingClientRect();
+    return {index:controls.indexOf(el),count:controls.length,inBar:bar.contains(el),
+      label:el===document.body?'':el.getAttribute('aria-label')||el.title||el.textContent.trim().slice(0,40),
+      inside:r.width>0&&r.height>0&&r.left>=b.left-0.5&&r.right<=b.right+0.5&&r.top>=b.top-0.5&&r.bottom<=b.bottom+0.5,
+      hit:el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))};
+  }),state:await chromeKeyState(page)});
+  await page.evaluate(fromEnd=>{
+    const bar=document.querySelector('[data-preview-chrome-bar]');
+    const controls=Array.from(bar.querySelectorAll('button,[role="button"]'))
+      .filter(el=>el.getClientRects().length&&!el.closest('[role="dialog"],[role="listbox"]'));
+    bar.scrollLeft=fromEnd?bar.scrollWidth:0;
+    controls[fromEnd?controls.length-1:0].focus();
+  },key==='Shift+Tab');
+  const visits=[await visit()];
+  // One press per control and one that leaves the row, bounded in case focus
+  // never leaves it.
+  while(visits.at(-1).inBar&&visits.length<=visits[0].count+1) {
+    await page.keyboard.press(key);
+    visits.push(await visit());
+  }
+  return visits;
+}
+// A walk passes when no press changed the chrome state (checked first, since a
+// change can also derail the walk) and it visited every control once, in the
+// row's order (reversed for Shift+Tab), and then left the row.
+function checkTabWalk(visits,key,initial,where) {
+  visits.forEach((at,i)=>assert.deepEqual(at.state,initial,i===0?`${where}: focusing "${at.label}" changed the chrome bar`:
+    `${where}: ${key} pressed on "${visits[i-1].label}" changed the chrome bar`));
+  const order=[...Array(visits[0].count).keys()];
+  if(key==='Shift+Tab') order.reverse();
+  assert.deepEqual(visits.map(at=>at.index>=0?at.index:at.inBar?'bar':'out'),[...order,'out'],
+    `${where}: ${key} visited ${JSON.stringify(visits.map(at=>at.label))}`);
+}
 
 try{
   await startup;
@@ -537,6 +602,83 @@ try{
     writeFileSync(path.join(artifacts,`navigation-outcomes-${width}.json`),JSON.stringify({before,pending,geometry,state,automatic,lifecycle},null,2));
     await nav.close();record(`real navigation approval, rejection, stale reason, keyboard actions and visible destination at ${width}`);
   }
+  // Chrome-bar keyboard (editor spec, "Preview-pane chrome layout"; the WAI-ARIA
+  // APG button pattern, https://www.w3.org/WAI/ARIA/apg/patterns/button/), with
+  // real key presses at 1440 and a 420 px side panel, where the row fits. Tab
+  // from the row's first control until focus leaves it, and Shift+Tab from its
+  // last, visit every control in order and change nothing; a modifier key
+  // pressed alone on a mode chip changes nothing; Enter and Space activate each
+  // kind of role="button" control (sidebar toggle, history pill, mode, viewport
+  // and backend chip; Space on the viewport chevron) and cancel the key's
+  // default, so Space does not scroll the page. A bubbling window listener
+  // reads that from the event, after the control's own handler; it changes
+  // nothing.
+  {
+    const keysPage=await browser.newPage({viewport:{width:1440,height:900}});
+    const keyErrors=[];keysPage.on('pageerror',e=>keyErrors.push(e.message));
+    await keysPage.goto(origin);await keysPage.waitForFunction(()=>window.__chatTest);
+    await keysPage.evaluate(()=>window.__chatTest.width(420));
+    const settleKeys=()=>keysPage.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
+    await settleKeys();
+    const keysBar=keysPage.locator('[data-preview-chrome-bar]');
+    const initial=await chromeKeyState(keysPage);
+    const forward=await chromeTabWalk(keysPage,'Tab');
+    checkTabWalk(forward,'Tab',initial,'chrome bar at 1440');
+    const backward=await chromeTabWalk(keysPage,'Shift+Tab');
+    checkTabWalk(backward,'Shift+Tab',initial,'chrome bar at 1440');
+    const otherMode=initial.mode==='emSpec'?'view':'spec';
+    for(const key of ['Shift','Control','Alt','Meta']) {
+      await keysBar.locator(`[data-preview-mode="${otherMode}"]`).focus();
+      await keysPage.keyboard.press(key);await settleKeys();
+      assert.deepEqual(await chromeKeyState(keysPage),initial,`${key} alone on "Switch to ${otherMode} mode" changed the chrome bar`);
+    }
+    await keysPage.evaluate(()=>{window.__chromeKeyLog=[];
+      window.addEventListener('keydown',event=>window.__chromeKeyLog.push({key:event.key,prevented:event.defaultPrevented}));});
+    const activations=[];
+    async function activate(selector,key) {
+      const control=keysBar.locator(selector);
+      assert.notEqual(await control.getAttribute('aria-disabled'),'true',`${selector} is disabled`);
+      await control.focus();
+      await keysPage.evaluate(()=>{window.__chromeKeyLog.length=0;});
+      await keysPage.keyboard.press(key);await settleKeys();
+      const log=await keysPage.evaluate(()=>window.__chromeKeyLog);
+      assert.deepEqual(log,[{key:key==='Space'?' ':key,prevented:true}],`${key} on ${selector}: its default was not cancelled`);
+      const state=await chromeKeyState(keysPage);
+      activations.push({selector,key,state});
+      return state;
+    }
+    let state=initial;
+    for(const [field,selector] of [['left','[aria-label="Toggle left sidebar"]'],['right','[aria-label="Toggle right sidebar"]'],['history','[data-design-review-history-button]']]) {
+      for(const key of ['Enter','Space']) {
+        const next=await activate(selector,key);
+        assert.deepEqual(next,{...state,[field]:state[field]==='true'?'false':'true'},`${key} on ${selector}`);
+        state=next;
+      }
+    }
+    assert.deepEqual(state,initial);
+    // The viewport chevron is a role="button" element too: Space opens its list
+    // with the key's default cancelled (Enter is checked with the toolbar
+    // below), and Escape closes the list again.
+    const chevron='[data-preview-viewport-overflow]';
+    assert.deepEqual(await activate(chevron,'Space'),{...initial,open:['More viewport sizes']},`Space on ${chevron}`);
+    await keysPage.keyboard.press('Escape');await settleKeys();
+    assert.deepEqual(await chromeKeyState(keysPage),initial,`Escape in the list opened from ${chevron}`);
+    const modeName=mode=>mode.slice(2).toLowerCase();
+    assert.equal((await activate(`[data-preview-mode="${otherMode}"]`,'Enter')).mode,`em${otherMode[0].toUpperCase()}${otherMode.slice(1)}`);
+    assert.equal((await activate(`[data-preview-mode="${modeName(initial.mode)}"]`,'Space')).mode,initial.mode);
+    const strip='[data-preview-viewport-strip-host]';
+    const firstViewport=initial.viewport==='tablet'?'laptop':'tablet';
+    assert.equal((await activate(`${strip} [data-preview-viewport="${firstViewport}"]`,'Enter')).viewport,firstViewport);
+    assert.equal((await activate(`${strip} [data-preview-viewport="phone"]`,'Space')).viewport,'phone');
+    const backends='[data-toolbar-cluster="backend"]';
+    const firstBackend=initial.backend==='tui'?'gpui':'tui';
+    assert.equal((await activate(`${backends} [data-preview-backend="${firstBackend}"]`,'Enter')).backend,firstBackend);
+    assert.equal((await activate(`${backends} [data-preview-backend="${initial.backend}"]`,'Space')).backend,initial.backend);
+    assert.deepEqual(keyErrors,[]);
+    writeFileSync(path.join(artifacts,'chrome-bar-keyboard.json'),JSON.stringify({initial,forward,backward,activations},null,2));
+    await keysPage.close();
+    record('chrome bar: Tab and Shift+Tab across the row and a modifier alone change nothing; Enter and Space activate');
+  }
   // Actual production toolbar, sized by the available preview column rather
   // than the browser width. All backend/mode affordances remain reachable.
   const toolbarPage=await browser.newPage({viewport:{width:1440,height:900}});
@@ -559,11 +701,38 @@ try{
   // row may scroll. A control is reachable when the pointer can scroll it into
   // view (the bar scrolls under the user's control, or the control is already
   // in view) and it then lies wholly inside the bar and is the element under
-  // its own centre; with `keyboard`, also when it is in the Tab sequence and
-  // focusing it, from either end of the row, leaves it wholly inside the bar
-  // and under its centre. The edge shadows are read at both ends of the row.
-  // The bar's and its ancestors' scroll offsets are restored afterwards.
+  // its own centre; with `keyboard`, also when it is in the Tab sequence,
+  // focusing it from script, from either end of the row, leaves it wholly
+  // inside the bar and under its centre, and so does reaching it with real Tab
+  // presses from the row's first control and Shift+Tab presses from its last
+  // (chromeTabWalk, each walk starting with the row scrolled to its end; the
+  // walks visit the controls in order and change nothing). The edge shadows
+  // are read at both ends of the row. The bar's and its ancestors' scroll
+  // offsets are restored afterwards.
   async function toolbarReach(keyboard) {
+    const reach=await toolbarReachByScript(keyboard);
+    if(!keyboard) return reach;
+    const scrolls=await toolbarPage.evaluate(()=>{const kept=[];
+      for(let node=document.querySelector('[data-preview-chrome-bar]');node;node=node.parentElement) kept.push([node.scrollLeft,node.scrollTop]);
+      return kept;});
+    const initial=await chromeKeyState(toolbarPage);
+    const forward=await chromeTabWalk(toolbarPage,'Tab');
+    const backward=await chromeTabWalk(toolbarPage,'Shift+Tab');
+    await toolbarPage.evaluate(async kept=>{
+      if(document.activeElement&&document.activeElement.blur) document.activeElement.blur();
+      let node=document.querySelector('[data-preview-chrome-bar]');
+      for(const [left,top] of kept){node.scrollLeft=left;node.scrollTop=top;node=node.parentElement;}
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    },scrolls);
+    reach.tab={initial,forward,backward};
+    reach.rows.forEach((row,i)=>{
+      row.tab=[forward,backward].map(walk=>walk.find(at=>at.index===i)??null);
+      row.reachable=row.reachable&&row.tab.every(at=>at&&at.inside&&at.hit);
+    });
+    reach.unreachable=reach.rows.filter(row=>!row.reachable).map(row=>row.label);
+    return reach;
+  }
+  async function toolbarReachByScript(keyboard) {
     return toolbarPage.evaluate(async keyboard=>{
       const frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
       const bar=document.querySelector('[data-preview-chrome-bar]');
@@ -607,6 +776,8 @@ try{
   }
   function assertReachable(reach,where) {
     assert(reach.scrollable,`${where}: the toolbar does not scroll ${JSON.stringify(reach)}`);
+    if(reach.tab) for(const [key,walk] of [['Tab',reach.tab.forward],['Shift+Tab',reach.tab.backward]])
+      checkTabWalk(walk,key,reach.tab.initial,where);
     assert.deepEqual(reach.unreachable,[],`${where}: ${JSON.stringify(reach.rows.filter(row=>!row.reachable))}`);
     // Where controls are out of view, a shadow marks that edge, and only that one.
     if(reach.overflows) assert(reach.atStart.before<0.05&&reach.atStart.after>0.95&&reach.atEnd.before>0.95&&reach.atEnd.after<0.05,

@@ -1210,7 +1210,17 @@ suite "Editor Shell Views (M2)":
       viewChip.fireEvent("click")
       check vm.commandState(eckInspect).status == ecsSucceeded
       check vm.editMode.val == emView
-      editChip2.fireEvent("keydown")
+      # The chip reads the key (editor spec, "Preview-pane chrome layout"):
+      # Tab, and a modifier key pressed alone, leave the mode where it is;
+      # Enter chooses the chip.
+      for key in ["Tab", "Shift"]:
+        let passed = MockEvent(`type`: "keydown", key: key)
+        editChip2.fireEventWith("keydown", passed)
+        check not passed.defaultPrevented
+        check vm.editMode.val == emView
+      let enter = MockEvent(`type`: "keydown", key: "Enter")
+      editChip2.fireEventWith("keydown", enter)
+      check enter.defaultPrevented
       check vm.commandState(eckEdit).status == ecsSucceeded
       check vm.editMode.val == emEdit
 

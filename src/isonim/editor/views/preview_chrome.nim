@@ -17,6 +17,7 @@ import std/[options]
 import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
+import isonim/editor/views/choice_row  # bindChoiceKeyboard
 import isonim/editor/views/icons  # historySvg
 
 type
@@ -135,7 +136,10 @@ proc mountHistoryButton*[R, E](r: R; parent: E; vm: HistoryButtonVM;
       capturedOnActivate()
 
   r.addEventListener(button, "click", activate)
-  r.addEventListener(button, "keydown", activate)
+  # Enter and Space only (editor spec, "Preview-pane chrome layout"): the pill
+  # is a ``role="button"`` element, and Tab or a modifier key pressed on it
+  # must not open or close the gallery.
+  bindChoiceKeyboard(r, button, true, activate)
 
   # Reactive bind — gallery-open flips the pill to the accent fill
   # treatment (matching the cluster pills' active state). When the

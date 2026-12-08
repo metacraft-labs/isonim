@@ -40,6 +40,7 @@ import isonim/editor/design_review/daemon_discovery
 import isonim/editor/design_review/editor_http_client
 import isonim/editor/views/preview_chrome
 import isonim/editor/views/gallery_overlay
+import isonim/editor/views/choice_row  # bindChoiceKeyboard
 
 type
   GalleryHostState* = enum
@@ -896,7 +897,10 @@ proc mountSidebarHistoryButtonForEditor*[R, E](r: R; parent: E; vm: EditorVM) =
       else: ghsClosed
     capturedVm.galleryOpen.val = not capturedVm.galleryOpen.val
   r.addEventListener(button, "click", onActivate)
-  r.addEventListener(button, "keydown", onActivate)
+  # Enter and Space only, as on the chrome-bar pill this mirrors (editor spec,
+  # "Preview-pane chrome layout"): Tab or a modifier key pressed on it must not
+  # open or close the gallery.
+  bindChoiceKeyboard(r, button, true, onActivate)
   # Mirror the chrome-bar button's ``data-history-visible`` /
   # ``data-gallery-open`` attributes so the sidebar mirror reflects
   # the same state to css / tooling.

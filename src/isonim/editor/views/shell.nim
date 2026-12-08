@@ -730,7 +730,9 @@ proc statusPanelButton[R, E](r: R; vm: EditorVM; panel: EditorPanel;
   r.setInnerHtml(iconHost, glyph)
   r.makeButton(result, label)
   r.addEventListener(result, "click", proc() = vm.togglePanel(panel))
-  r.addEventListener(result, "keydown", proc() = vm.togglePanel(panel))
+  # Enter and Space only (editor spec, "Preview-pane chrome layout"): Tab and
+  # the modifier keys reach the toggle too, and must not hide the sidebar.
+  r.bindChoiceKeyboard(result, true, proc() = vm.togglePanel(panel))
   r.bindStatusPanelButton(result, vm, panel)
 
 type
