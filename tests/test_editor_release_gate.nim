@@ -321,12 +321,77 @@ proc checkFigmaGradeRequirements(row: JsonNode) =
     check row["playwrightTests"].getElems.len > 0
     checkNamedTestsExist(row, "playwrightTests")
 
-proc checkNoWeakMarkers(path: string) =
-  let text = readFile(path)
+const HelperDeclarationKeywords = [
+  "const", "let", "var", "function", "proc", "func", "template", "macro"
+]
+
+func startsToken(text: string; at: int): bool =
+  ## True when the match at `at` begins a token instead of continuing a longer
+  ## identifier: `exit` holds the letters of `xit`, but calling `exit` does
+  ## not disable a test.
+  at == 0 or text[at - 1] notin IdentChars
+
+func bareCallName(marker: string): string =
+  ## The function name when `marker` calls a test framework's global function
+  ## by bare name (an identifier and an opening parenthesis, like Jasmine's
+  ## `pending`), or "" for a dotted or pragma marker.
+  if marker.len > 1 and marker[^1] == '(' and marker[0] in IdentStartChars and
+      marker[0 ..< ^1].allCharsInSet(IdentChars):
+    result = marker[0 ..< ^1]
+
+func declaresName(text, name: string): bool =
+  ## True when `text` declares its own binding called `name`: a JavaScript or
+  ## TypeScript `const`, `let`, `var` or `function`, or a Nim `proc`, `func`,
+  ## `template`, `macro`, `let`, `var` or `const`.
+  var at = text.find(name)
+  while at >= 0:
+    let after = at + name.len
+    if text.startsToken(at) and
+        (after == text.len or text[after] notin IdentChars):
+      var stop = at - 1
+      while stop >= 0 and text[stop] in Whitespace:
+        dec stop
+      var start = stop
+      while start >= 0 and text[start] in IdentChars:
+        dec start
+      if stop > start and text[start + 1 .. stop] in HelperDeclarationKeywords:
+        return true
+    at = text.find(name, at + 1)
+  false
+
+func lineOf(text: string; at: int): int =
+  ## The one-based line number of byte offset `at` in `text`.
+  result = 1
+  for i in 0 ..< at:
+    if text[i] == '\n':
+      inc result
+
+func weakMarkerFindings(path, text: string): seq[string] =
+  ## Every weak-test marker and placeholder assertion in `text`, the contents
+  ## of the test file `path`, as "path:line: marker".
+  ##
+  ## A marker that starts with an identifier character counts only where it
+  ## starts a token. A marker that calls a framework global by bare name does
+  ## not count in a file that declares a binding of that name itself, because
+  ## the call reaches the file's own helper: the consumer spec's `pending`
+  ## helper returns how many source edits are still queued, and calling it
+  ## marks no test as pending. The same name called on an object (after a
+  ## dot) still counts.
   for marker in WeakTestMarkers:
-    check not text.contains(marker)
+    let callName = bareCallName(marker)
+    let ownHelper = callName.len > 0 and text.declaresName(callName)
+    var at = text.find(marker)
+    while at >= 0:
+      let tokenStart = marker[0] notin IdentChars or text.startsToken(at)
+      let bareCall = at == 0 or text[at - 1] != '.'
+      if tokenStart and not (ownHelper and bareCall):
+        result.add path & ":" & $text.lineOf(at) & ": " & marker
+      at = text.find(marker, at + 1)
   for marker in PlaceholderAssertions:
-    check not text.contains(marker)
+    var at = text.find(marker)
+    while at >= 0:
+      result.add path & ":" & $text.lineOf(at) & ": " & marker
+      at = text.find(marker, at + 1)
 
 const MissingSiblingDiagnostic = """
 test_editor_release_gate requires the metacraft-web sibling repo to be
@@ -665,11 +730,18 @@ suite "IsoNim editor maturity gate":
       for key in ["headlessTests", "playwrightTests"]:
         for entry in row[key].getElems:
           scanned[testFile(entry)] = true
+    scanned["tests/test_editor_release_gate.nim"] = true
 
+    # The findings are checked here, in the test body. A `check` inside a
+    # helper proc cannot reach this test's status (unittest's `fail` then only
+    # sets the exit code), so a marker printed this test as OK and failed the
+    # run without saying which check failed.
+    var findings: seq[string]
     for path in scanned.keys:
-      checkNoWeakMarkers(path)
-
-    checkNoWeakMarkers("tests/test_editor_release_gate.nim")
+      findings.add weakMarkerFindings(path, readFile(path))
+    for finding in findings:
+      checkpoint finding
+    check findings.len == 0
 
   test "mature_editor_docs_are_actionable_for_new_consumers":
     let guide = checkedText("docs/contributors/editor-dogfood-release.md")
