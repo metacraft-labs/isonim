@@ -5,7 +5,9 @@
 ## None may start while another runs. A metadata save asked meanwhile waits
 ## for the write in progress and then saves the newest metadata, once,
 ## however often it was asked; an edit or a build asked meanwhile is
-## refused and its caller told why.
+## refused and its caller told why. An inspector history step refused so
+## is told what it waits for: the build, the inspector write or the
+## metadata save that holds the lane.
 ##
 ## Stand-ins: the catalog service answers with a fixed reply, and the
 ## source transport records each request with its reply callback and
@@ -27,7 +29,7 @@ import std/[json, strutils]
 import nim_everywhere/async_compat
 import isonim/core/[owner, signals]
 import isonim/editor
-import isonim/editor/[workspace, source_browser]
+import isonim/editor/[workspace, source_browser, control]
 
 type
   Held = ref object
@@ -221,6 +223,103 @@ proc reattachDropsTheWaitingSave(s: Scenario) {.async.} =
   vm.sourceProjectMappingDispose()
   stop()
 
+proc undoable(vm: EditorVM) =
+  ## A written native edit of the action's width, 120px to 240px, on the
+  ## undo stack, with the editable-style mapping that offers it.
+  let story = controlStoryId(vm.selectedStory.val)
+  vm.sourceProjectMappings.val = %*[{"key": "style.action",
+    "elementId": "action", "storyId": story, "file": "stories.nim",
+    "values": {"width": "240px"}, "removals": {"width": ""}, "edits": {"width": ""},
+    "sourceHash": repeat('0', 40)}]
+  proc action(width: string): ElementRef =
+    ElementRef(id: "action", tag: "button", properties: @[PropertyInfo(
+      name: "width", value: width, origin: poConstant)])
+  vm.inspector.undoStack.val = @[CSSPropertyEditTransaction(saved: true,
+    beforeElement: action("120px"), afterElement: action("240px"),
+    sourceEdit: SourceEditPlan(file: "stories.nim", property: "width",
+      oldValue: "120px", newValue: "240px", scope: pesLocal, originDetail: story,
+      nativeSourceBefore: "120px", nativeSourceAfter: "240px"))]
+
+proc shown(vm: EditorVM): seq[string] =
+  for diagnostic in vm.workspaceEditDiagnostics.val: result.add diagnostic.message
+
+proc refusedUndo(s: Scenario; vm: EditorVM; held: Held; reason: string) =
+  ## An undo asked now is refused before any request, stays on the undo
+  ## stack, and the workspace says ``reason``.
+  let sent = held.requests.len
+  s.expect(vm.inspectorSourceHistory(false), "the undo is answered")
+  s.expect(held.requests.len == sent, "the refused undo sends nothing: " & $held.requests.len)
+  s.expect(vm.inspector.undoStack.val.len == 1 and vm.inspector.redoStack.val.len == 0,
+    "the refused undo moves nothing")
+  let messages = vm.shown
+  s.expect(messages.len > 0 and messages[^1] == reason, "it says why: " & $messages)
+
+proc undoIsSent(s: Scenario; vm: EditorVM; held: Held) =
+  let sent = held.requests.len
+  s.expect(vm.inspectorSourceHistory(false), "the undo is taken")
+  s.expect(held.requests.len == sent + 1 and
+    held.requests[^1]{"command"}.getStr() == "inspector-edit",
+    "the undo is sent once the lane is free: " & $held.requests.len)
+
+proc stepRefusedWhileABuildRuns(s: Scenario) {.async.} =
+  var stop: proc()
+  var vm: EditorVM
+  var held: Held
+  createRoot proc(dispose: proc()) =
+    stop = dispose
+    (vm, held) = attached()
+  vm.undoable()
+  vm.controlAsyncCommandAdapter(%* {"command": "build"},
+    proc(ok: bool; data: JsonNode) = discard)
+  s.expect(held.requests.len == 1, "the build is sent")
+  s.refusedUndo(vm, held, "Wait for the current source build to complete.")
+  held.replies[0](%* {"ok": false, "diagnostic": "Build failed."})
+  await settle()
+  s.undoIsSent(vm, held)
+  vm.sourceProjectMappingDispose()
+  stop()
+
+proc stepRefusedWhileAnInspectorWriteRuns(s: Scenario) {.async.} =
+  var stop: proc()
+  var vm: EditorVM
+  var held: Held
+  createRoot proc(dispose: proc()) =
+    stop = dispose
+    (vm, held) = attached()
+  vm.undoable()
+  s.undoIsSent(vm, held)
+  s.refusedUndo(vm, held, "Wait for the current source write to complete.")
+  # Answered in this turn: the write still holds the lane until it settles.
+  held.replies[0](%* {"ok": false, "diagnostic": "Authored property changed before this edit."})
+  s.expect(vm.shown == @["Authored property changed before this edit."],
+    "the worker's refusal is shown once: " & $vm.shown)
+  s.refusedUndo(vm, held, "Wait for the current source write to complete.")
+  await settle()
+  s.undoIsSent(vm, held)
+  vm.sourceProjectMappingDispose()
+  stop()
+
+proc stepRefusedWhileAMetadataSaveSettles(s: Scenario) {.async.} =
+  var stop: proc()
+  var vm: EditorVM
+  var held: Held
+  createRoot proc(dispose: proc()) =
+    stop = dispose
+    (vm, held) = attached()
+  vm.undoable()
+  vm.bindColor("background-color")
+  s.expect(held.requests.len == 1 and
+    held.requests[0]{"command"}.getStr() == "bindings-save", "the save is sent")
+  # Saved, answered in this turn: the metadata is clean, but the save holds
+  # the lane until it settles.
+  held.replies[0](%* {"ok": true, "bindingHash": repeat('c', 40)})
+  s.expect(not vm.sourceBindingMetadataDirty.val, "the metadata is saved")
+  s.refusedUndo(vm, held, "Wait for the binding metadata save to complete.")
+  await settle()
+  s.undoIsSent(vm, held)
+  vm.sourceProjectMappingDispose()
+  stop()
+
 {.emit: "process.exitCode = 1;".}
 
 proc main() {.async.} =
@@ -238,6 +337,12 @@ proc main() {.async.} =
     proc(s: Scenario): Future[void] = buildRefusedWhileAWriteRuns(s))
   await run("a re-attach drops the save the earlier attach kept waiting",
     proc(s: Scenario): Future[void] = reattachDropsTheWaitingSave(s))
+  await run("a history step asked while a build runs is refused with the build as the reason",
+    proc(s: Scenario): Future[void] = stepRefusedWhileABuildRuns(s))
+  await run("a history step asked while an inspector write runs is refused with the write as the reason",
+    proc(s: Scenario): Future[void] = stepRefusedWhileAnInspectorWriteRuns(s))
+  await run("a history step asked before a metadata save settled is refused with the save as the reason",
+    proc(s: Scenario): Future[void] = stepRefusedWhileAMetadataSaveSettles(s))
   if ok:
     {.emit: "process.exitCode = 0;".}
 

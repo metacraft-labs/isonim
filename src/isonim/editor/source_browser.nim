@@ -16,15 +16,35 @@ type SourceCatalogService* = proc(): PlatformFuture[cstring] {.closure.}
   ## connection fails. It does not reject: a failure is a reply.
 
 type
+  LaneRun = enum
+    ## Which of an attach's runs holds the source project's write lane, so
+    ## that a write refused because the lane is busy says what it waits for.
+    lrNone
+      ## None of this attach's runs: the lane is free, or a run an earlier
+      ## attach started still holds it (a hot reload).
+    lrBuild           ## a project build asked through the command adapter
+    lrInspectorWrite  ## an inspector edit or a history step
+    lrMetadataSave    ## a binding metadata save
+
   SourceWrite = object
     ## An inspector edit or a build, asked on the source project's write
     ## lane: `write` sends it and calls `settled` when its reply has been
     ## applied; `refused` answers an ask made while another write runs or a
-    ## metadata save waits.
+    ## metadata save waits. `kind` says which it is while it runs.
+    kind: LaneRun
     write: proc(settled: proc()) {.closure.}
     refused: proc() {.closure.}
 
   MetadataSaved = tuple[ok: bool, diagnostic: string]
+
+proc laneBusyRefusal(running: LaneRun): string =
+  ## Why an inspector write asked while ``running`` holds the lane is
+  ## refused. A run this attach did not start is named as a write: an
+  ## earlier attach's run may be any of them.
+  case running
+  of lrBuild: "Wait for the current source build to complete."
+  of lrMetadataSave: "Wait for the binding metadata save to complete."
+  of lrInspectorWrite, lrNone: "Wait for the current source write to complete."
 
 proc fetchSourceCatalog*(): PlatformFuture[cstring] =
   ## The browser's catalog service: the editor server's catalog endpoint
@@ -165,6 +185,11 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
   # and a write already running keeps the lane busy until it settles.
   var saves: Action[bool, MetadataSaved]
   var writes: Action[SourceWrite, bool]
+  # The run of this attach that holds the lane: set when the run starts and
+  # cleared when it settles, which is when the lane is freed (the reply
+  # comes first, and the settling on a later turn). Each attach keeps its
+  # own: a later attach starts with `lrNone`.
+  var laneRun = lrNone
   proc metadataDirty(): bool =
     vm.sourceBindingMetadataDirty != nil and vm.sourceBindingMetadataDirty.val
   # The first catalog read asks for this workspace's catalog until the
@@ -258,8 +283,8 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
         if not reply{"ok"}.getBool(): reply{"diagnostic"}.getStr("Binding metadata was not saved.") else: ""))
   # An inspector edit or a build asked while another write runs, or while a
   # metadata save waits, is refused (`refused`), never queued behind it.
-  proc runWrite(write: proc(settled: proc()) {.closure.}; refused: proc() {.closure.}) =
-    discard writes.call(SourceWrite(write: write, refused: refused))
+  proc runWrite(kind: LaneRun; write: proc(settled: proc()) {.closure.}; refused: proc() {.closure.}) =
+    discard writes.call(SourceWrite(kind: kind, write: write, refused: refused))
   if inspectorEditing:
     vm.sourceBindingMetadataSave = saveMetadata
     vm.inspector.onBindingsChanged = proc() =
@@ -287,17 +312,23 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
     saves = createAction(
       proc(unused: bool): PlatformFuture[MetadataSaved] =
         let saved = newDeferred[MetadataSaved]("bindings-save")
+        laneRun = lrMetadataSave
         saveNow(proc(ok: bool; diagnostic: string) = saved.resolve((ok, diagnostic)))
         saved.future,
-      lane = vm.sourceWriteLane, whenBusy = WhenBusy.coalesce)
+      lane = vm.sourceWriteLane, whenBusy = WhenBusy.coalesce,
+      # A save is never refused; a dropped one never started.
+      onSettled = proc(unused: bool; outcome: Outcome[MetadataSaved]) = laneRun = lrNone)
     writes = createAction(
       proc(write: SourceWrite): PlatformFuture[bool] =
         let settled = newDeferred[bool]("source write")
+        laneRun = write.kind
         write.write(proc() = settled.resolve(true))
         settled.future,
       lane = vm.sourceWriteLane, whenBusy = WhenBusy.refuse,
       onSettled = proc(write: SourceWrite; outcome: Outcome[bool]) =
-        if outcome.kind == OutcomeKind.refused: write.refused())
+        # A refused ask never held the lane: the run that does still runs.
+        if outcome.kind == OutcomeKind.refused: write.refused()
+        else: laneRun = lrNone)
     discard createAsync(proc(): Option[string] = catalogQuestion.val,
       proc(workspace: Option[string]): PlatformFuture[cstring] = readCatalog(),
       onDone = proc(workspace: Option[string]; raw: cstring) =
@@ -503,13 +534,14 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
     if metadataDirty():
       done(false, "Save the pending binding metadata before editing source.", "", "", false, nil)
       return
-    runWrite(proc(settled: proc()) =
+    runWrite(lrInspectorWrite, proc(settled: proc()) =
       transactNow(element, property, value, storyId, schemaKey,
         proc(ok: bool; diagnostic, sourceBefore, sourceAfter: string; unchanged: bool; edit: JsonNode) =
           settled()
           done(ok, diagnostic, sourceBefore, sourceAfter, unchanged, edit),
         restoreLiteral, restoreWrite, expectedPriority, expectedWritten),
-      proc() = done(false, "Wait for the current source build to complete.", "", "", false, nil))
+      # Read when refused: the reason names the run that holds the lane.
+      proc() = done(false, laneBusyRefusal(laneRun), "", "", false, nil))
 
   proc reportedPriority(edit: JsonNode): DeclarationPriority =
     ## The priority of the declaration the worker's write matched
@@ -694,7 +726,18 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
       transact(element, transaction.sourceEdit.property, value, storyId,
         (if removal: transaction.sourceEdit.nativeSchemaKey else: ""),
         proc(ok: bool; diagnostic, sourceBefore, sourceAfter: string; unchanged: bool; edit: JsonNode) =
-          if not ok: return
+          if not ok:
+            # The step did not happen, so the history stays where it is,
+            # and the editor says why, as for the refusals above: a step
+            # refused before any request (a write still holds the lane,
+            # unsaved binding metadata, no connection) records nothing
+            # otherwise. A refusal the worker answered is already recorded
+            # by `transactNow`, and is not recorded twice.
+            let shown = vm.workspaceEditDiagnostics.val
+            if shown.len == 0 or shown[^1].message != diagnostic:
+              vm.workspaceEditDiagnostics.val = @[WorkspaceEditDiagnostic(kind: wedSourceConflict,
+                message: diagnostic)]
+            return
           var moved = transaction
           if removal and redo: moved.lastWrite = nativeReceipt(edit)
           let reported = reportedPriority(edit)
@@ -771,7 +814,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
         if metadataDirty():
           busy()
           return
-        runWrite(proc(settled: proc()) =
+        runWrite(lrBuild, proc(settled: proc()) =
           buildNow(request, proc(ok: bool; data: JsonNode) =
             settled()
             done(ok, data)),
