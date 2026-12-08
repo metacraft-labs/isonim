@@ -212,7 +212,7 @@ proc buildColumnPopupChip[R, E](r: R; option: CompactChoiceOption): E =
               if enabled: "true" else: "false"),
           `data-compact-choice-overflow-option` = "true",
           display = "grid",
-          grid_template_columns = "34px minmax(0, 1fr)",
+          grid_template_columns = "58px minmax(0, 1fr)",
           align_items = "center", column_gap = "5px",
           min_height = "22px",
           padding = "3px 4px",
@@ -245,7 +245,8 @@ proc buildRowChip[R, E](r: R; option: CompactChoiceOption): E =
   let choose = compactChoiceHandler(enabled, option.onChoose)
   result = ui(r):
     tdiv(role = "button", tabindex = (if enabled: "0" else: "-1"),
-          title = option.label,
+          # No title of its own: the strip's tooltip (where the scope
+          # lives) shows through; a refused chip sets its reason as title.
           `aria-label` = option.ariaLabel,
           `aria-pressed` = (if selected: "true" else: "false"),
           `aria-disabled` = (if enabled: "false" else: "true"),
@@ -290,7 +291,7 @@ proc buildRowPopupChip[R, E](r: R; option: CompactChoiceOption): E =
           `data-compact-choice-enabled` = (
               if enabled: "true" else: "false"),
           display = "grid",
-          grid_template_columns = "34px minmax(0, 1fr)",
+          grid_template_columns = "58px minmax(0, 1fr)",
           align_items = "center", column_gap = "5px",
           min_height = "22px",
           padding = "3px 4px",
@@ -352,7 +353,6 @@ proc renderCompactChoiceRow*[R, E](r: R; label, ariaLabel: string;
           `data-compact-choice-field` = (if hasLabel: "true" else: "false")):
       if hasLabel:
         span(`data-compact-choice-label` = "true",
-              title = label,
               font_size = "10px", color = textMuted,
               white_space = "nowrap", overflow = "hidden",
               text_overflow = "ellipsis"):

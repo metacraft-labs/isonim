@@ -2279,13 +2279,13 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
   #  rendered padding. A picker that only records a preference and
   #  waits for the next keystroke would look inert.
   # ------------------------------------------------------------------------- #
+  var scopeStrip: E
+  var hasScopeStrip = false
   if cfg.scopeOptions != nil:
-    # Compound rows may occupy half an inspector column. Keep native source
-    # choices on their own line so their labels/counts cannot squeeze a real
-    # typing/scrubbing control to zero width.
-    r.appendChild(root, scopeSlot)
-    r.setStyle(scopeSlot, "justify-content", "flex-end")
-    r.setStyle(scopeSlot, "width", "100%")
+    # The scope chip sits on the field's own line, after the field: one
+    # property, one row (it had a line of its own under every field). A
+    # row in a side-by-side pair is too narrow for both, so there the line
+    # wraps and the chip drops under the field (browser.nim, "scope chip").
     let scopeOptionsThunk = cfg.scopeOptions
     let rowName = cfg.name
     proc thenCommit(inner: proc()): proc() =
@@ -2372,6 +2372,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
     # scope/admission graph a second time solely to count it duplicates work.
     r.setAttribute(strip.root, "data-source-scope-count", $initialOptionCount)
     r.appendChild(scopeSlot, strip.root)
+    scopeStrip = strip.root
+    hasScopeStrip = true
 
   # Shared edits expose their actual destination and mapped impact before the
   # next value commit. This projection never plans or writes source itself.
@@ -2415,6 +2417,18 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
           "\nOther uses of this shared source may change."
       r.setTextContent(impactText, descriptions.join("\n\n"))
       r.setStyle(impact, "display", if descriptions.len > 0: "block" else: "none")
+      # Where the value is written, on the scope chip's tooltip. The impact
+      # box above stays for rows without a chip; the Inspector hides it.
+      if hasScopeStrip:
+        var details = sourceScopeDetails(selected)
+        if descriptions.len > 0: details.add "\n\n" & descriptions.join("\n\n")
+        r.setAttribute(scopeStrip, "title", details)
+
+  if hasScopeStrip and cfg.sourceScopeChoices == nil and
+      cfg.selectedSourceScope != nil:
+    let selectedOnly = cfg.selectedSourceScope
+    createRenderEffect proc() =
+      r.setAttribute(scopeStrip, "title", sourceScopeDetails(selectedOnly()))
 
   # ------------------------------------------------------------------------- #
   #  Phase G+1: the refusal line.

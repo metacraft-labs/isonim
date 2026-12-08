@@ -789,6 +789,10 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
         "): no mapped source scope."
       else: boxModelFieldLabel(property) & " (" & property & ") · " &
         selected.get.label & " · Owner: " & selected.get.ownerLabel)
+    # The same, where it is asked for: on the scope chips' tooltip (the
+    # note above is hidden in the Inspector).
+    r.setAttribute(strip.root, "title", boxModelFieldLabel(property) & ": " &
+      sourceScopeDetails(selected))
 
   # A canvas handle's drag commits here on release, through the pipeline of
   # the field that edits its property: the same scope, act-time refusals,

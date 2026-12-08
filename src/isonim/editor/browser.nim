@@ -284,6 +284,82 @@ proc injectEditorStyles*() =
       line-height: 14px;
       color: var(--isonim-text-dim) !important;
     }
+    /* ---- Scope chip: on the field's own line, one quiet style --------
+       [ W 1364 px ] [Local|v] (link) (more). The chip and its menu
+       arrow read as one control; the word is the panel's own type, not
+       gold capitals on every row. The scope details are its tooltip. */
+    .editor-inspector [data-property-row-line] > [data-property-row-slot="scope"] {
+      flex: 0 0 auto;
+    }
+    .editor-inspector [data-property-row-line] > [data-property-row-slot="scope"] [data-compact-choice-row] {
+      margin-top: 0 !important;
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] {
+      grid-template-columns: auto auto !important;
+      column-gap: 0 !important;
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] > [role="button"] {
+      height: 24px !important;
+      padding: 0 7px !important;
+      font-size: 11px !important;
+      font-weight: inherit !important;
+      color: var(--isonim-text-secondary) !important;
+      background-color: transparent !important;
+      border-color: var(--isonim-border-strong) !important;
+      border-radius: 6px !important;
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] > [role="button"]:has(+ details) {
+      border-radius: 6px 0 0 6px !important;
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] > details {
+      height: 24px !important;
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] > details > summary {
+      height: 24px !important;
+      border-color: var(--isonim-border-strong) !important;
+      border-left: none !important;
+      border-radius: 0 6px 6px 0 !important;
+      color: var(--isonim-text-muted);
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] > :is([role="button"], details > summary):hover {
+      color: var(--isonim-text-primary) !important;
+      background-color: var(--isonim-bg-hover) !important;
+    }
+    /* Narrower fields (the chip shares their line): a dropdown's value
+       shrinks instead of sliding over the field's name, and a long name
+       ends in an ellipsis (its tooltip has it whole). */
+    .editor-inspector [data-property-row-field] [data-choice-group],
+    .editor-inspector [data-property-row-field] [data-choice-group-trigger] {
+      min-width: 0 !important;
+      max-width: 100%;
+    }
+    .editor-inspector [data-property-row-field] [data-choice-group-trigger-label] {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .editor-inspector [data-property-row-field] > [data-property-row-field-label] {
+      flex-shrink: 4 !important; /* the name gives way before the value */
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    /* A row in a side-by-side pair is too narrow for field and chip: its
+       line wraps and the chip drops under the field. */
+    [data-property-row-pair] [data-property-row-line] {
+      flex-wrap: wrap;
+    }
+    [data-property-row-pair] [data-property-row-line] > [data-property-row-slot="scope"] {
+      order: 9;
+      flex-basis: 100%;
+      justify-content: flex-end;
+    }
+    /* Scope details are the chip's tooltip now, not a note under every
+       field (property_commit.sourceScopeDetails). */
+    .editor-inspector :is([data-layout-source-impact-property], [data-box-model-scope], [data-advanced-controls-scope], [data-property-source-impact]) {
+      display: none !important;
+    }
     /* A labelled choice row (Display, Flex direction) is a field: its
        name inside the well, the choices on the right. */
     .editor-inspector [data-compact-choice-field="true"] {
@@ -451,12 +527,6 @@ proc injectEditorStyles*() =
       margin: 0;
       max-width: none;
       display: flex !important;
-    }
-    /* Scope chip: monospace + uppercase so abbreviations align column-wise. */
-    [data-inspector-scope-selector="true"] [role="button"] {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      letter-spacing: 0.4px;
-      text-transform: uppercase;
     }
     @media (max-width: 768px) {
       .editor-sidebar { width: 100% !important; min-width: 100% !important; }

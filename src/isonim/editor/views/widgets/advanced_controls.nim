@@ -345,6 +345,11 @@ proc mountScopeNote*[R, E](r: R; parent: E; property: string;
         selected.get.label &
         (if selected.get.ownerLabel.len > 0: " \xC2\xB7 Owner: " &
            selected.get.ownerLabel else: ""))
+    # Asked for, not always shown: the note is hidden in the Inspector and
+    # its text is the editor panel's tooltip.
+    r.setAttribute(parent, "title",
+      "Writes through the " & rowName & " row. " &
+      sourceScopeDetails(selected))
 
 proc setButtonAvailability*[R, E](r: R; node: E; reason, title: string) =
   ## A control that cannot act says why: `aria-disabled` and its title. It

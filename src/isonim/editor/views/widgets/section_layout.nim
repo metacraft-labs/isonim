@@ -192,7 +192,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
   # the section's raw CSS registry is looked up here, where the section
   # provides it.
   let sectionCss = useInspectorSectionCss()
-  proc mountScopeDetails(property: string; wiring: InspectorRowWiring) =
+  proc mountScopeDetails(property: string; wiring: InspectorRowWiring; field: E) =
     proc details(): string =
       let selected = wiring.selectedSourceScope()
       if selected.isNone: return property & ": no mapped source scope."
@@ -219,6 +219,9 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
            margin = "2px 0 6px", overflow_wrap = "anywhere"):
         text details()
     r.appendChild(scopeHost, info)
+    # Shown when asked for: the field's tooltip. The note is hidden in the
+    # Inspector (browser.nim, "scope details").
+    r.setAttribute(field, "title", details())
 
   createRenderEffect proc() =
     let story = vm.selectedStory.val
@@ -242,7 +245,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
             visibleLimit = 2)
           r.setAttribute(strip.root, "data-layout-source-scope-property", property)
           r.appendChild(scopeHost, strip.root)
-          mountScopeDetails(property, wiring)))
+          mountScopeDetails(property, wiring, strip.root)))
     inc generation
     scopeGeneration.val = generation
 
