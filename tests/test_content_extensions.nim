@@ -69,6 +69,15 @@ suite "content extension scanner":
     let table = parse("| absolute | value |\n| --- | --- |\n| $|x|$ | $y$ |")
     check seen == @[("|x|", false, 3), ("y", false, 3)]
     check table.blocks[0].rows[0].len == 2
+  test "a formula in an excess table cell is ignored with the cell":
+    # GFM example 204 (https://github.github.com/gfm/#tables-extension-):
+    # the excess cells of a row are ignored, so a formula in one is never
+    # rendered; a formula's own pipes do not count as cells.
+    let table = parse("| A | B |\n| - | - |\n| $|a|$ | $b$ | $c$ |\n| $|d|$ |", 5)
+    check seen == @[("|a|", false, 7), ("b", false, 7), ("|d|", false, 8)]
+    check table.blocks[0].rows == @[@["$|a|$", "$b$"], @["$|d|$", ""]]
+    check renderProseHtml(table).count("<math ") == 3
+    check renderProseHtml(table).count("<td>") == 4
   test "a table without formulas parses and renders the same with maths on or off":
     # Turning maths on must not change a site's other tables: cells are
     # inline content either way, and only a formula keeps its pipes.
@@ -78,10 +87,12 @@ suite "content extension scanner":
     let on = parse(source)
     check seen.len == 0
     check on.blocks[0].rows == off.blocks[0].rows
-    check off.blocks[0].rows[0] == @["a | b", "`|` and `x", "y`"]
-    check off.blocks[0].rows[1] == @["<https://example.test/b>", "`$a", "b$`"]
+    # The pipes inside the backticks end cells either way; the third cell
+    # each makes is ignored, as GFM ignores a row's excess cells (example 204).
+    check off.blocks[0].rows[0] == @["a | b", "`|` and `x"]
+    check off.blocks[0].rows[1] == @["<https://example.test/b>", "`$a"]
     check renderProseHtml(on) == renderProseHtml(off)
-    check "<td><code>|</code> and `x</td><td>y`</td>" in renderProseHtml(off)
+    check "<td><code>|</code> and `x</td></tr>" in renderProseHtml(off)
   test "a display formula scrolls in a focusable, named group; inline maths and diagrams do not":
     # MathML does not break a wide formula, so the page would scroll
     # sideways at a narrow width; a scrolling box must be focusable

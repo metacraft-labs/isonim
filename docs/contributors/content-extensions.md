@@ -168,6 +168,13 @@ With maths on, a formula keeps its pipes. (Before, cells were parsed only
 with maths on, and without it `\|` split the cell, so turning maths on
 changed every table of a site.)
 
+The header row sets the number of columns, as GFM specifies (example 204):
+a body row with fewer cells is padded with empty cells, and the excess cells
+of a longer row are ignored. So every row of `Block.rows` and
+`Block.cellSpans` has one cell per header, and every renderer that reads them
+writes a rectangular table, with no cell outside a column and no column
+without a cell. (Before, each row kept the cells it was written with.)
+
 The pinned KaTeX CLI uses `--format mathml`, default error throwing
 and its default disabled trust option. The adapter removes only the outer
 HTML wrapper and TeX annotation. It validates the presentation tree against
