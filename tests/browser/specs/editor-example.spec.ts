@@ -3022,9 +3022,11 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(
       frame.locator('[data-layout-guide="snap-lines"]'),
     ).toBeVisible();
+    // The size readout shows only while a handle is dragged; at rest it
+    // would cover the page's text above the selection.
     await expect(
       frame.locator('[data-layout-guide="spacing-measurement"]'),
-    ).toBeVisible();
+    ).toBeHidden();
 
     const before = await page.locator(".editor-inspector").boundingBox();
     await page.getByRole("button", { name: "Switch to comment mode" }).click();

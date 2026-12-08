@@ -1162,6 +1162,8 @@ __ISONIM_SCENE_GRAPH_WALK__
     };
     function release() {
       if (handleDrag === drag) handleDrag = null;
+      const measure = document.getElementById('isonim-editor-spacing-measure');
+      if (measure && !handleDrag) measure.hidden = true;
       window.removeEventListener('pointermove', onMove, true);
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onLost, true);
@@ -1762,6 +1764,9 @@ __ISONIM_SCENE_GRAPH_WALK__
     // While a margin or padding handle is dragged, the readout is its value.
     measure.textContent = (handleDrag && handleDrag.readout) ||
       (Math.round(rect.width) + ' x ' + Math.round(rect.height));
+    // Shown only during a handle drag: at rest it sat on the line above the
+    // selection and covered the page's text (the size is in the inspector).
+    measure.hidden = !handleDrag;
   }
   // Every handle keeps a point that a press reaches. On a small box the
   // handles meet (the bottom padding handle lies over the corner width
