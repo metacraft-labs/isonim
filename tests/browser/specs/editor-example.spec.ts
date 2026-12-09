@@ -1773,6 +1773,19 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(page.locator('[data-scene-graph="true"]')).toBeVisible();
     await settleSidebarAtSection(page, "Components");
     await expectStableVisualSnapshot(page, "m55-compact-inspector.png");
+    // The M43 capture of the edit inspector's token, style and layers
+    // surface is the inspector at its top: the style sections, whose rows
+    // carry their token and class scope chips, beside the Layers panel. The
+    // compact-inspector capture above shows the same inspector opened at its
+    // Source rows; each baseline is an image of its own state, which the
+    // release gate checks for every baseline the feature matrix names.
+    await settleScrollAtTop(page.locator(".editor-inspector"));
+    await expect(
+      page
+        .locator('[data-inspector-section-list="true"]')
+        .getByText("Layout", { exact: true })
+        .first(),
+    ).toBeInViewport();
     await expectStableVisualSnapshot(
       page,
       "m43-edit-inspector-token-style-layers.png",
@@ -1931,6 +1944,18 @@ test.describe("IsoNim packaged editor example", () => {
     // row's hover. Rest it on the status bar's empty middle instead.
     await page.mouse.move(desktop.width / 2, desktop.height - 12);
     await expectStableVisualSnapshot(page, "m55-component-api-editor.png");
+    // The variant matrix sits below the component's properties: the M43
+    // capture brings its top to the top of the preview, so it records the
+    // matrix's cells, not the API editor above them (the M55 capture just
+    // taken). The matrix is taller than the viewport, so it is aligned by
+    // its top rather than centred.
+    const variantMatrix = page.locator('[data-component-variant-matrix="true"]');
+    await variantMatrix.evaluate((node) =>
+      node.scrollIntoView({ block: "start", behavior: "instant" }),
+    );
+    await expect(
+      variantMatrix.locator("[data-component-variant-matrix-cell]").first(),
+    ).toBeInViewport();
     await expectStableVisualSnapshot(page, "m43-component-variant-matrix.png");
 
     await page.goto("/?view=foundations#foundations");

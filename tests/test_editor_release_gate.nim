@@ -1,4 +1,4 @@
-import std/[json, os, strutils, tables, unittest]
+import std/[json, os, strutils, tables, tempfiles, unittest]
 
 const
   MatrixPath = "docs/contributors/editor-feature-matrix.json"
@@ -98,9 +98,16 @@ const
     "xte" & "st(",            # Jest: a skipped test
     "fi" & "t(",              # Jasmine and Jest: a focused test
     "fdes" & "cribe(",        # Jasmine and Jest: a focused suite
-    "sk" & "ip: true",        # node:test: the skip option
-    "to" & "do: true"         # node:test: the todo option
+    "xdes" & "cribe(",        # Jasmine and Jest: a skipped suite
+    "describe" & ".fix" & "me(" # Playwright: test.describe.fixme, a suite
+                              # that does not run
   ]
+  # Keys of a test's options object that skip it, mark it pending or focus
+  # it (node:test `{ skip }`, `{ todo }` and `{ only }`, which take a boolean
+  # or a reason string). They are matched by pattern, not as fixed strings:
+  # any spacing around the colon and any value but a literal `false`
+  # (`optionMarkerFindings`).
+  WeakTestOptionKeys = ["sk" & "ip", "to" & "do", "on" & "ly"]
   PlaceholderAssertions = [
     "check" & " true",
     "doAssert" & " true",
@@ -499,6 +506,60 @@ func lineOf(text: string; at: int): int =
     if text[i] == '\n':
       inc result
 
+func optionMarkerFindings(path, text: string): seq[string] =
+  ## Every key of an object literal in `text` that skips, pends or focuses a
+  ## test: one of `WeakTestOptionKeys`, starting a token, right after the
+  ## `{` or `,` that opens the entry (whitespace between), followed by a
+  ## colon at any spacing and a value that is not a literal `false` --
+  ## `{ skip:true }`, `{ skip: "reason" }`, `{ todo: "reason" }`,
+  ## `{ only: true }` and `{skip: process.env.CI}` alike. Only JavaScript and
+  ## TypeScript files take these options; in Nim, `name: value` is a type
+  ## annotation or a named argument.
+  if not (path.endsWith(".ts") or path.endsWith(".mjs") or
+      path.endsWith(".js")):
+    return
+  for key in WeakTestOptionKeys:
+    var at = text.find(key)
+    while at >= 0:
+      let after = at + key.len
+      var before = at - 1
+      while before >= 0 and text[before] in Whitespace:
+        dec before
+      var colon = after
+      while colon < text.len and text[colon] in Whitespace:
+        inc colon
+      var value = colon + 1
+      while value < text.len and text[value] in Whitespace:
+        inc value
+      let isKey = text.startsToken(at) and before >= 0 and
+        text[before] in {'{', ','} and colon < text.len and
+        text[colon] == ':' and
+        (after == text.len or text[after] notin IdentChars)
+      let isFalse = text.continuesWith("false", value) and
+        (value + 5 == text.len or text[value + 5] notin IdentChars)
+      if isKey and not isFalse:
+        result.add path & ":" & $text.lineOf(at) & ": { " & key & ": " &
+          text[value ..< min(text.len, value + 12)].splitLines()[0].strip() &
+          " }"
+      at = text.find(key, at + 1)
+
+func nimSkipStatementFindings(path, text: string): seq[string] =
+  ## Every Nim unittest `skip` written as a bare statement (the command form,
+  ## without parentheses), which reports the running test SKIPPED just as
+  ## the call with parentheses does: a line of a `.nim` file holding nothing
+  ## but that word, before an optional comment.
+  if not path.endsWith(".nim"):
+    return
+  var line = 0
+  for raw in text.splitLines():
+    inc line
+    var code = raw
+    let comment = code.find('#')
+    if comment >= 0:
+      code = code[0 ..< comment]
+    if code.strip() == "sk" & "ip":
+      result.add path & ":" & $line & ": " & "sk" & "ip"
+
 func weakMarkerFindings(path, text: string): seq[string] =
   ## Every weak-test marker and placeholder assertion in `text`, the contents
   ## of the test file `path`, as "path:line: marker".
@@ -525,6 +586,48 @@ func weakMarkerFindings(path, text: string): seq[string] =
     while at >= 0:
       result.add path & ":" & $text.lineOf(at) & ": " & marker
       at = text.find(marker, at + 1)
+  result.add optionMarkerFindings(path, text)
+  result.add nimSkipStatementFindings(path, text)
+
+proc collectSnapshotFiles(node: JsonNode; into: var seq[string]) =
+  ## Every visual baseline `node` names, in document order, each once: the
+  ## values of its `snapshotFile` keys and the items of its `snapshotFiles`
+  ## arrays, at any depth (the M43 rows' screenshot evidence and the M55
+  ## gate's baselines alike).
+  case node.kind
+  of JObject:
+    for key, value in node.pairs:
+      if key == "snapshotFile" and value.kind == JString:
+        if value.getStr notin into: into.add value.getStr
+      elif key == "snapshotFiles" and value.kind == JArray:
+        for item in value.getElems:
+          if item.kind == JString and item.getStr notin into:
+            into.add item.getStr
+      else:
+        collectSnapshotFiles(value, into)
+  of JArray:
+    for item in node.getElems:
+      collectSnapshotFiles(item, into)
+  else:
+    discard
+
+proc identicalBaselineFindings(paths: openArray[string]): seq[string] =
+  ## A finding for every visual baseline among `paths` that is missing or
+  ## empty, and for every two that are byte for byte the same image: a
+  ## baseline is the evidence for its own state, so two identical ones show
+  ## one state twice, whatever their names claim.
+  var bytes: seq[(string, string)]
+  for path in paths:
+    let text = checkedText(path, result)
+    if fileExists(path) and text.len == 0:
+      result.add "empty visual baseline: " & path
+    if text.len > 0:
+      bytes.add (path, text)
+  for i in 0 ..< bytes.len:
+    for j in i + 1 ..< bytes.len:
+      if bytes[i][1] == bytes[j][1]:
+        result.add bytes[i][0] & " and " & bytes[j][0] &
+          " are the same image"
 
 const MissingSiblingDiagnostic = """
 test_editor_release_gate requires the metacraft-web sibling repo to be
@@ -848,6 +951,17 @@ suite "IsoNim editor maturity gate":
         if leftId < rightId:
           check leftBytes != rightBytes
 
+  test "every_visual_baseline_is_an_image_of_its_own":
+    # The M55 check above compares the M55 baselines among themselves; the
+    # M43 baselines the feature rows name are captured in the same visual
+    # test, and two of them were once byte-identical to M55 ones (captured
+    # back to back from one page state). Every baseline the matrix names is
+    # compared with every other.
+    var paths: seq[string]
+    collectSnapshotFiles(matrix(), paths)
+    check paths.len >= RequiredM55VisualBaselines.len
+    checkFindings identicalBaselineFindings(paths)
+
   test "m55_gate_rejects_figma_webflow_overclaim_without_release_evidence":
     let doc = matrix()
     let gate = doc["m55DesignSystemEditingGate"]
@@ -880,8 +994,67 @@ suite "IsoNim editor maturity gate":
 
     var findings: seq[string]
     for path in scanned.keys:
-      findings.add weakMarkerFindings(path, readFile(path))
+      # A test file the matrix names that is not there is a finding, as in
+      # the other checks, rather than an exception that ends the scan.
+      let text = checkedText(path, findings)
+      findings.add weakMarkerFindings(path, text)
     checkFindings findings
+
+  test "weak_test_scan_and_baseline_checks_catch_their_plants":
+    # Each marker form the scan must catch, planted in a file of the kind it
+    # belongs to, and a near miss beside it that must not count. The plants
+    # are built by concatenation so this file holds none of them and the
+    # scan of this file above stays clean.
+    let sk = "sk" & "ip"
+    let caught = [
+      ("plant.spec.ts", "xdes" & "cribe(\"suite\", () => {});"),
+      ("plant.spec.ts", "test.describe" & ".fix" & "me(\"suite\", () => {});"),
+      ("plant.mjs", "test(\"t\", { " & sk & ":true }, () => {});"),
+      ("plant.mjs", "test(\"t\", { " & sk & ": \"later\" }, () => {});"),
+      ("plant.mjs", "test(\"t\", {" & sk & " :process.env.CI}, () => {});"),
+      ("plant.mjs", "test(\"t\", { " & "to" & "do: \"later\" }, () => {});"),
+      ("plant.mjs", "test(\"t\", { timeout: 5, " & "on" & "ly: true }, () => {});"),
+      ("plant.nim", "  test \"t\":\n    " & sk & "\n"),
+      ("plant.nim", "  test \"t\":\n    " & sk & "  # not yet\n")]
+    for (path, text) in caught:
+      checkpoint path & ": " & text
+      check weakMarkerFindings(path, text).len == 1
+    let clean = [
+      # Not starting a token: a longer name that ends in the marker.
+      ("plant.spec.ts", "const subdes" & "cribe = 1; mydes" & "cribe(1);"),
+      # A false option runs the test.
+      ("plant.mjs", "test(\"t\", { " & sk & ": false, " & "on" & "ly:false }, () => {});"),
+      # Not an option key: a longer key, a value, a type annotation.
+      ("plant.mjs", "f({ " & sk & "Count: 1, mode: \"" & sk & "\" });"),
+      ("plant.ts", "function f(a, b) { let " & sk & ": boolean = true; }"),
+      # Nim: an identifier that merely holds the word, a named argument.
+      ("plant.nim", "  let " & sk & "ped = 1\n  run(" & sk & " = true)\n"),
+      # The option form in Nim is a type annotation, not an option.
+      ("plant.nim", "proc f(" & sk & ": bool) = discard\n")]
+    for (path, text) in clean:
+      checkpoint path & ": " & text
+      check weakMarkerFindings(path, text).len == 0
+
+    # A missing file is a finding, not an exception.
+    var missing: seq[string]
+    check checkedText("tests/no-such-test-file.spec.ts", missing) == ""
+    check missing == @["no such file: tests/no-such-test-file.spec.ts"]
+
+    # Two identical baselines are a finding; distinct ones are not.
+    let dir = createTempDir("isonim-gate-", "")
+    try:
+      writeFile(dir / "a.png", "one image")
+      writeFile(dir / "b.png", "one image")
+      writeFile(dir / "c.png", "another image")
+      check identicalBaselineFindings(
+        [dir / "a.png", dir / "c.png"]).len == 0
+      check identicalBaselineFindings(
+        [dir / "a.png", dir / "b.png", dir / "c.png"]) ==
+        @[dir / "a.png" & " and " & dir / "b.png" & " are the same image"]
+      check identicalBaselineFindings([dir / "gone.png"]) ==
+        @["no such file: " & dir / "gone.png"]
+    finally:
+      removeDir(dir)
 
   test "mature_editor_docs_are_actionable_for_new_consumers":
     var findings: seq[string]
