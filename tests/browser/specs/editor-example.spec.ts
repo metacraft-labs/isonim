@@ -1902,6 +1902,20 @@ test.describe("IsoNim packaged editor example", () => {
       (await impact.getAttribute("data-shared-design-commit-preview-count")) ??
         "0",
     );
+    // The panel is taller than the inspector's list, so only part of it is
+    // ever in view. Left to the screenshot's own scroll-into-view, it was
+    // centred in the list and its first row was cut by the list's top edge,
+    // under the search field. Its top is placed at the list's top instead,
+    // where the panel fills the list and the screenshot does not scroll it
+    // again, and its first row is whole.
+    await settleInView(
+      impact,
+      "start",
+      "the impact panel rests at the top of the inspector",
+    );
+    await expect(impact.locator(":scope > div").first()).toBeInViewport({
+      ratio: 1,
+    });
     await expectStableElementSnapshot(page, impact, "m55-impact-panel.png");
 
     const paddingInput = await sourcePropertyInput(page, "padding");

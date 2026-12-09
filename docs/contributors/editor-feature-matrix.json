@@ -1957,7 +1957,8 @@
         "assertions": [
           "Shared design-system editors include padding | Spacing",
           "Shared design editor count is nonzero",
-          "Impact panel includes DestinationCard before the 24px edit is staged"
+          "Impact panel includes DestinationCard before the 24px edit is staged",
+          "Impact panel's first row is whole at the top of the inspector list"
         ],
         "evidence": [
           "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes"
