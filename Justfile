@@ -645,6 +645,7 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_editor_workspace_refresh.js
     {{rq}} nim js -r --out:build/test_editor_control.js tests/test_editor_control.nim
     {{rq}} nim js -r tests/test_choice_row_activation.nim
+    {{rq}} nim js -r tests/test_editor_view_builders_bind_at_definition.nim
     {{rq}} nim js -r tests/test_loop_accessors.nim
     {{rq}} nim js --out:build/test_branded_task_app.js tests/test_branded_task_app.nim
     python3 tools/run_nim_js_test.py build/test_branded_task_app.js
@@ -1621,6 +1622,7 @@ test-editor: node-deps test-design-review-local-harbor test-design-review-harbor
     {{rq}} nim c -r tests/test_editor_loop_handlers.nim
     {{rq}} nim c -r tests/test_loop_accessors.nim
     {{rq}} nim c -r tests/test_choice_row_activation.nim
+    {{rq}} nim c -r tests/test_editor_view_builders_bind_at_definition.nim
     {{rq}} nim c -r tests/test_editor_task_views.nim
     {{rq}} nim c -r tests/test_editor_interactivity.nim
     {{rq}} nim c -r tests/test_editor_responsive.nim
