@@ -249,10 +249,12 @@ suite "Editor ViewModels (M0)":
     # ``flex-``/``text-``/``bg-`` token is allowed only when it spells a
     # real CSS longhand property, so Tailwind utilities such as
     # ``flex-row``, ``flex-1``, ``text-sm`` or ``bg-slate-900`` still fail.
+    # SVG's own text properties (``text-anchor``, ``text-rendering``) are
+    # CSS properties too, and the vector document names them as data.
     const cssLonghands = [
       "flex-grow", "flex-shrink", "flex-basis", "flex-direction",
       "flex-wrap", "flex-flow",
-      "text-align", "text-align-last", "text-combine-upright",
+      "text-align", "text-align-last", "text-anchor", "text-combine-upright",
       "text-decoration", "text-decoration-color", "text-decoration-line",
       "text-decoration-style", "text-decoration-thickness",
       "text-emphasis", "text-emphasis-color", "text-emphasis-position",
@@ -3573,6 +3575,342 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check further.count("id=\"further-dot\"") == 1
       check further.count("<symbol id=\"inner\"") == 1
       check further.count("<linearGradient id=\"paint\"") == 1
+      dispose()
+
+  test "vector_editor_group_and_symbol_use_load_back_after_a_save":
+    # A group and a symbol use made with the editor's operations are
+    # written into the symbol's content, and the symbol opened again after
+    # a save gives them back: a group of the same members, which can be
+    # ungrouped, and a use of the same symbol at the same place and size.
+    createRoot proc(dispose: proc()) =
+      let root = tempWorkspaceDir("vector-group-use-reload")
+      defer: removeDir(root)
+
+      let alphaFile = root / "alpha.svg"
+      let betaFile = root / "beta.svg"
+      let alpha0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"a\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"#111827\" /><rect id=\"b\" x=\"20\" y=\"2\" width=\"8\" height=\"8\" fill=\"#1D4ED8\" /></svg>"
+      let beta0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path id=\"beta-0\" d=\"M2 2h20v20H2z\" /></svg>"
+      atomicWrite(alphaFile, alpha0)
+      atomicWrite(betaFile, beta0)
+      let recorder = WorkspaceEditRecorder()
+      let schema = @[
+        WorkspaceEditableSchemaEntry(key: "symbols.alpha.svg",
+          kind: wskSvgSymbol, file: alphaFile, path: "symbols.alpha.svg",
+          story: writeStory, property: "svgContent"),
+        WorkspaceEditableSchemaEntry(key: "symbols.beta.svg",
+          kind: wskSvgSymbol, file: betaFile, path: "symbols.beta.svg",
+          story: writeStory, property: "svgContent")
+      ]
+      let group = "Vector Symbols"
+      let alphaStory = StoryRef(group: group, name: "Alpha",
+        kind: skVectorSymbol, index: 0)
+      let betaStory = StoryRef(group: group, name: "Beta",
+        kind: skVectorSymbol, index: 1)
+      let vm = createEditorVM(newEditorWorkspace(
+        title = "Vector group and use reload workspace",
+        storyGroups = @[StoryGroup(name: group, kind: skVectorSymbol,
+          items: @[
+            StoryItem(name: "Alpha", kind: skVectorSymbol, group: group),
+            StoryItem(name: "Beta", kind: skVectorSymbol, group: group)])],
+        vectorSymbols = @[
+          VectorSymbol(name: "Alpha", category: "Icons", svgContent: alpha0,
+            width: 32, height: 32),
+          VectorSymbol(name: "Beta", category: "Icons", svgContent: beta0,
+            width: 24, height: 24)
+        ],
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = adapterFor(root, schema, recorder = recorder),
+        initialVectorSymbol = some(0)))
+
+      check vm.openVectorEditor(alphaStory)
+      check vm.selectVectorObjects(@["a", "b"])
+      check vm.groupVectorSelection().ok
+      let groupId = vm.vectorEditor.document.val.selectedIds[0]
+      check vm.reuseVectorSymbol("beta").ok
+      let useId = vm.vectorEditor.document.val.selectedIds[0]
+      let saved = vm.applyWorkspaceFileEdits()
+      check saved.ok
+      check readFile(alphaFile) == vm.vectorEditor.symbols.val[0].svgContent
+
+      check vm.openVectorEditor(betaStory)
+      check vm.openVectorEditor(alphaStory)
+      let reopened = vm.vectorEditor.document.val
+      check reopened.objects.mapIt(it.id) == @["a", "b", groupId, useId]
+      let groups = reopened.objects.filterIt(it.id == groupId)
+      check groups.len == 1
+      check groups.len == 1 and groups[0].kind == vskGroup
+      check groups.len == 1 and groups[0].children == @["a", "b"]
+      let uses = reopened.objects.filterIt(it.id == useId)
+      check uses.len == 1
+      check uses.len == 1 and uses[0].kind == vskSymbolUse
+      check uses.len == 1 and uses[0].symbolRef == "beta"
+      check uses.len == 1 and uses[0].x == 4 and uses[0].y == 4
+      check uses.len == 1 and uses[0].width == 16 and uses[0].height == 16
+
+      # The reopened group is a group: ungrouping it selects its members
+      # and writes the content without it.
+      check vm.selectVectorObjects(@[groupId])
+      check vm.ungroupVectorSelection().ok
+      check vm.vectorEditor.document.val.selectedIds == @["a", "b"]
+      check not vm.vectorEditor.symbols.val[0].svgContent.contains(
+        "id=\"" & groupId & "\"")
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_the_files_own_title_and_description":
+    # The title, description and label the symbol's file gives itself are
+    # its accessible name and description; an operation writes them back
+    # rather than the symbol's name and category.
+    createRoot proc(dispose: proc()) =
+      let titled = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" aria-label=\"Warning sign\"><title>Warning &amp; alert</title><desc>Shown beside a failed check</desc><path id=\"mark\" d=\"M12 2L22 22H2Z\" fill=\"#F59E0B\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Warn", category: "Icons", svgContent: titled,
+          width: 24, height: 24)]
+      check vm.selectVectorSymbol(0)
+      check vm.vectorEditor.document.val.a11y.title == "Warning & alert"
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "mark", kind: vpkFill, value: "#EF4444")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<title>") == 1
+      check content.contains("<title>Warning &amp; alert</title>")
+      check content.count("<desc>") == 1
+      check content.contains("<desc>Shown beside a failed check</desc>")
+      check content.contains("aria-label=\"Warning sign\"")
+      check not content.contains("Icons vector symbol")
+      check content.contains("#EF4444")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.a11y.title == "Warning & alert"
+      check reloaded.a11y.desc == "Shown beside a failed check"
+      check reloaded.a11y.ariaLabel == "Warning sign"
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_inherited_paint":
+    # Paint the root gives its shapes (the common outlined-icon form) is
+    # the shapes' paint: an operation writes the same rendered paint back,
+    # and keeps the root's other attributes. A shape with no paint anywhere
+    # keeps SVG's initial paint, a black fill and no stroke.
+    createRoot proc(dispose: proc()) =
+      let icon = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"icon icon-check\"><path id=\"tick\" d=\"M4 12l5 5L20 6\" /><circle id=\"dot\" cx=\"12\" cy=\"12\" r=\"2\" /></svg>"
+      let plain = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect id=\"plain\" x=\"2\" y=\"2\" width=\"4\" height=\"4\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Check", category: "Icons", svgContent: icon,
+          width: 24, height: 24),
+        VectorSymbol(name: "Plain", category: "Icons", svgContent: plain,
+          width: 24, height: 24)]
+      check vm.selectVectorSymbol(0)
+      for obj in vm.vectorEditor.document.val.objects:
+        check obj.fill == "none"
+        check obj.stroke == "currentColor"
+        check obj.strokeWidth == 2
+        check obj.strokeCap == scRound
+        check obj.strokeJoin == sjRound
+      check vm.selectVectorObjects(@["dot"])
+      check vm.nudgeVectorSelection(1, 0).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.contains("class=\"icon icon-check\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.objects.mapIt(it.id) == @["tick", "dot"]
+      for obj in reloaded.objects:
+        check obj.fill == "none"
+        check obj.stroke == "currentColor"
+        check obj.strokeWidth == 2
+        check obj.strokeCap == scRound
+        check obj.strokeJoin == sjRound
+      check reloaded.objects.len == 2 and reloaded.objects[1].x == 11
+
+      check vm.selectVectorSymbol(1)
+      check vm.selectVectorObjects(@["plain"])
+      check vm.nudgeVectorSelection(1, 0).ok
+      let plainReloaded = importVectorDocumentSvg(
+        vm.vectorEditor.symbols.val[1], vm.vectorEditor.symbols.val[1].svgContent)
+      check plainReloaded.objects.len == 1
+      check plainReloaded.objects.len == 1 and
+        plainReloaded.objects[0].fill == "black"
+      check plainReloaded.objects.len == 1 and
+        plainReloaded.objects[0].stroke == "none"
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_a_group_translation_or_refuses":
+    # A shape inside a translated group is written translated, with the
+    # paint the group gave it, in its drawing order. A group attribute that
+    # does not pass to its members (a group opacity) cannot be written
+    # once the group is not, so the operation is refused, naming it, and
+    # the content stays as it was.
+    createRoot proc(dispose: proc()) =
+      let grouped = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><g transform=\"translate(8 8)\" fill=\"#1D4ED8\"><rect id=\"inner\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" /></g><rect id=\"outer\" x=\"20\" y=\"20\" width=\"4\" height=\"4\" fill=\"#111827\" /></svg>"
+      let faded = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><g opacity=\"0.5\"><rect id=\"under\" x=\"0\" y=\"0\" width=\"8\" height=\"8\" fill=\"#111827\" /><rect id=\"over\" x=\"4\" y=\"4\" width=\"8\" height=\"8\" fill=\"#1D4ED8\" /></g></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Grouped", category: "Icons", svgContent: grouped,
+          width: 32, height: 32),
+        VectorSymbol(name: "Faded", category: "Icons", svgContent: faded,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "outer", kind: vpkFill, value: "#EF4444")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      let innerAt = content.find("<rect id=\"inner\"")
+      check innerAt >= 0
+      check innerAt >= 0 and content[innerAt .. content.find("/>", innerAt)].
+        contains("transform=\"translate(8 8)\"")
+      check innerAt >= 0 and innerAt < content.find("<rect id=\"outer\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.objects.mapIt(it.id) == @["inner", "outer"]
+      check reloaded.objects.len == 2 and reloaded.objects[0].fill == "#1D4ED8"
+      check reloaded.objects.len == 2 and reloaded.objects[1].fill == "#EF4444"
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+
+      check vm.selectVectorSymbol(1)
+      let undoBefore = vm.vectorEditor.undoStack.val.len
+      let refused = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "over", kind: vpkFill, value: "#EF4444"))
+      check not refused.ok
+      check refused.diagnostics.anyIt(it.kind == vdkUnsupportedOperation and
+        it.message.contains("opacity") and it.message.contains("<g>"))
+      check vm.vectorEditor.symbols.val[1].svgContent == faded
+      check vm.vectorEditor.undoStack.val.len == undoBefore
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_or_refuses_what_it_does_not_model":
+    # An element the document does not read (text) is never dropped
+    # silently: the operation is refused, naming it, and the content stays
+    # as it was. Attributes and style declarations of a shape that the
+    # document does not model, and a polygon's outline, are written back.
+    createRoot proc(dispose: proc()) =
+      let labelled = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"badge\" x=\"2\" y=\"2\" width=\"28\" height=\"12\" fill=\"#111827\" /><text id=\"caption\" x=\"4\" y=\"24\">OK</text></svg>"
+      let styled = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"card\" x=\"2\" y=\"2\" width=\"20\" height=\"10\" rx=\"3\" class=\"surface\" style=\"fill:#22C55E;stroke-opacity:0.5\" data-role=\"card\" /><polygon id=\"tri\" points=\"4,30 16,18 28,30\" fill=\"#F59E0B\" fill-rule=\"evenodd\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Labelled", category: "Icons", svgContent: labelled,
+          width: 32, height: 32),
+        VectorSymbol(name: "Styled", category: "Icons", svgContent: styled,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      let refused = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "badge", kind: vpkFill, value: "#EF4444"))
+      check not refused.ok
+      check refused.diagnostics.anyIt(it.kind == vdkUnsupportedOperation and
+        it.message.contains("<text id=\"caption\">"))
+      check vm.vectorEditor.symbols.val[0].svgContent == labelled
+      check vm.vectorEditor.undoStack.val.len == 0
+      check vm.inspector.pendingSourceEdits.val.len == 0
+
+      check vm.selectVectorSymbol(1)
+      check vm.vectorEditor.document.val.objects.len == 2 and
+        vm.vectorEditor.document.val.objects[0].fill == "#22C55E"
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "card", kind: vpkStroke, value: "#1D4ED8")).ok
+      let content = vm.vectorEditor.symbols.val[1].svgContent
+      check content.contains("rx=\"3\"")
+      check content.contains("class=\"surface\"")
+      check content.contains("data-role=\"card\"")
+      check content.contains("stroke-opacity:0.5")
+      check content.contains("fill-rule=\"evenodd\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[1],
+        content)
+      check reloaded.objects.mapIt(it.id) == @["card", "tri"]
+      check reloaded.objects.len == 2 and reloaded.objects[0].fill == "#22C55E"
+      check reloaded.objects.len == 2 and reloaded.objects[0].stroke == "#1D4ED8"
+      check reloaded.objects.len == 2 and
+        reloaded.objects[1].pathData == "M4 30L16 18L28 30Z"
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_a_hidden_layer":
+    # A hidden layer's objects are content of the symbol like any other
+    # layer's. An operation writes the layer, not displayed, and loading the
+    # content gives it back hidden, with the same objects.
+    createRoot proc(dispose: proc()) =
+      let layered = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><g id=\"front\" data-layer=\"Front\"><rect id=\"shown\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"#111827\" /></g><g id=\"back\" data-layer=\"Back\"><rect id=\"behind\" x=\"20\" y=\"20\" width=\"8\" height=\"8\" fill=\"#1D4ED8\" /></g></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Layered", category: "Icons", svgContent: layered,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      var doc = vm.vectorEditor.document.val
+      check doc.layers.mapIt(it.id) == @["front", "back"]
+      if doc.layers.len == 2:
+        doc.layers[1].visible = false
+      vm.vectorEditor.document.val = doc
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "shown", kind: vpkFill, value: "#EF4444")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.contains("<rect id=\"behind\"")
+      check content.contains("#EF4444")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.layers.mapIt(it.id) == @["front", "back"]
+      check reloaded.layers.mapIt(it.visible) == @[true, false]
+      check reloaded.objects.mapIt(it.id) == @["shown", "behind"]
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_character_references":
+    # A character or entity reference in the content stands for the
+    # character it names: the document holds that character, and an
+    # operation writes it back escaped once, however often it is repeated.
+    # A reference XML does not define cannot be written back exactly, so it
+    # refuses the operation, naming it, and the content stays as it was.
+    createRoot proc(dispose: proc()) =
+      let referenced = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\" aria-label=\"Caf&#xE9; sign\"><title>Caf&#233; &amp; bar</title><g id=\"l&amp;1\" data-layer=\"Front &amp; back\"><rect id=\"r&amp;1\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"#111827\" data-note=\"say &quot;hi&quot; &amp; 'bye'\" /></g></svg>"
+      let undefinedRef = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"r\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"#111827\" data-note=\"a&nbsp;b\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Referenced", category: "Icons",
+          svgContent: referenced, width: 32, height: 32),
+        VectorSymbol(name: "Undefined", category: "Icons",
+          svgContent: undefinedRef, width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      let doc = vm.vectorEditor.document.val
+      check doc.a11y.title == "Café & bar"
+      check doc.a11y.ariaLabel == "Café sign"
+      check doc.objects.mapIt(it.id) == @["r&1"]
+      check doc.layers.mapIt(it.id) == @["l&1"]
+      check doc.layers.mapIt(it.name) == @["Front & back"]
+      for fill in ["#EF4444", "#22C55E"]:
+        check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+          objectId: "r&1", kind: vpkFill, value: fill)).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check not content.contains("&amp;amp;")
+      check content.contains("<rect id=\"r&amp;1\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.a11y.title == "Café & bar"
+      check reloaded.a11y.ariaLabel == "Café sign"
+      check reloaded.objects.mapIt(it.id) == @["r&1"]
+      check reloaded.layers.mapIt(it.id) == @["l&1"]
+      check reloaded.layers.mapIt(it.name) == @["Front & back"]
+      check reloaded.objects.len == 1 and reloaded.objects[0].fill == "#22C55E"
+      check reloaded.objects.len == 1 and
+        reloaded.objects[0].keptAttributes.anyIt(it.name == "data-note" and
+          it.value == "say \"hi\" & 'bye'")
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+
+      check vm.selectVectorSymbol(1)
+      let refused = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "r", kind: vpkFill, value: "#EF4444"))
+      check not refused.ok
+      check refused.diagnostics.anyIt(it.kind == vdkUnsupportedOperation and
+        it.message.contains("&nbsp;"))
+      check vm.vectorEditor.symbols.val[1].svgContent == undefinedRef
       dispose()
 
   test "vector_editor_unbacked_freeform_path_editing_is_diagnosed":

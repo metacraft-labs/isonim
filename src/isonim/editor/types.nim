@@ -472,6 +472,19 @@ type
     blendMode*: string
     children*: seq[string]
     symbolRef*: string
+    keptTransform*: string
+      ## The transform list the object's content applied to it that
+      ## ``rotation`` does not express -- an enclosing group's, or the
+      ## object's own when it is not a rotation about the object's centre --
+      ## written verbatim, outermost first. ``rotation`` is applied inside it:
+      ## the angle of its last ``rotate()`` plus any further rotation about
+      ## the object's centre.
+    keptAttributes*: seq[tuple[name, value: string]]
+      ## Attributes of the object's element that the editor does not model
+      ## (``class``, ``rx``, ``fill-rule``, ``data-*``, ...), under
+      ## ``style`` the declarations of its style it does not model, and the
+      ## inheritable properties an enclosing group gave it. Written back
+      ## verbatim, in order, so an edit of the object keeps them.
     source*: VectorSourceOrigin
     a11y*: VectorAccessibilityMeta
 

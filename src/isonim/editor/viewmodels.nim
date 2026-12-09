@@ -7,7 +7,7 @@
 import isonim/core/nondet as nondet
 from nim_everywhere/platform import HttpRequest, HttpResponse, HttpHeader, HttpMethod, hmPost
 import std/[algorithm, hashes, json, math, options, sequtils, strutils, tables]
-from std/unicode import runeLen, runeSubStr
+from std/unicode import runeLen, runeSubStr, Rune, toUTF8
 import isonim/core/[signals, computation, batch]
 import isonim/viewmodel
 import isonim/services/[async_value, streams, actions]
@@ -4187,6 +4187,8 @@ proc isPreviewOnlyControlsVisible*(editor: EditorVM): bool =
 func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument
 func diagnoseUnsupportedVectorSvgFeatures*(svg: string;
     schemaKey = ""): seq[VectorDiagnostic]
+func diagnoseUnkeptVectorSvgContent*(svg: string;
+    schemaKey = ""): seq[VectorDiagnostic]
 func diagnoseUnsupportedVectorPathEditing*(doc: VectorDocument): seq[VectorDiagnostic]
 proc followVectorSymbolDocument(editor: EditorVM; doc: VectorDocument)
 
@@ -4201,6 +4203,8 @@ proc loadVectorSymbolDocument(editor: EditorVM; index: int) =
   editor.vectorEditor.diagnostics.val =
     doc.validateVectorAccessibility() &
     symbols[index].svgContent.diagnoseUnsupportedVectorSvgFeatures(
+      doc.source.schemaKey) &
+    symbols[index].svgContent.diagnoseUnkeptVectorSvgContent(
       doc.source.schemaKey) &
     doc.diagnoseUnsupportedVectorPathEditing()
 
@@ -16690,13 +16694,104 @@ func escapeSvg(value: string): string =
   value.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").
     replace(">", "&gt;")
 
+type
+  VectorTrailingRotation = object
+    ## The last function of an SVG transform list when it is a
+    ## ``rotate(<a> [<cx> <cy>])`` (SVG 1.1 "The transform attribute":
+    ## https://www.w3.org/TR/SVG11/coords.html#TransformAttribute).
+    found: bool
+    prefix: string         ## the list before it, verbatim
+    angle: float
+    hasCenter: bool
+    cx, cy: float
+
+func vectorTrailingRotation(transform: string): VectorTrailingRotation =
+  let list = transform.strip
+  if not list.endsWith(")"):
+    return
+  let at = list.rfind("rotate(")
+  if at < 0 or (at > 0 and list[at - 1] notin {' ', '\t', '\n', '\r', ',', ')'}):
+    return
+  let inner = list[at + "rotate(".len ..< list.len - 1]
+  if '(' in inner or ')' in inner:
+    return
+  var numbers: seq[float] = @[]
+  for part in inner.split({' ', '\t', '\n', '\r', ','}):
+    if part.len == 0:
+      continue
+    try:
+      numbers.add part.parseFloat
+    except ValueError:
+      return
+  if numbers.len notin [1, 3]:
+    return
+  result.found = true
+  result.prefix = list[0 ..< at].strip(leading = false,
+    chars = {' ', '\t', '\n', '\r', ','})
+  result.angle = numbers[0]
+  if numbers.len == 3:
+    result.hasCenter = true
+    result.cx = numbers[1]
+    result.cy = numbers[2]
+
+func vectorKeptRotation(keptTransform: string): float =
+  ## The rotation ``keptTransform`` ends with: the part of an object's
+  ## ``rotation`` that the kept transform already applies.
+  let trailing = keptTransform.vectorTrailingRotation
+  if trailing.found: trailing.angle else: 0.0
+
+func vectorObjectCenter(obj: VectorObject): tuple[x, y: float] =
+  (obj.x + obj.width / 2, obj.y + obj.height / 2)
+
+func vectorTransformAttribute(obj: VectorObject): string =
+  ## The object's ``transform`` attribute: its kept transform, verbatim, and
+  ## inside it the rest of its rotation, about the object's centre.
+  let center = obj.vectorObjectCenter
+  var list = obj.keptTransform
+  let rotation = obj.rotation - list.vectorKeptRotation
+  if rotation != 0:
+    if list.len > 0:
+      list.add " "
+    list.add "rotate(" & $rotation & " " & $center.x & " " & $center.y & ")"
+  if list.len == 0:
+    return ""
+  " transform=\"" & list & "\""
+
+func vectorKeptAttribute(obj: VectorObject; name: string): string =
+  for attribute in obj.keptAttributes:
+    if attribute.name == name:
+      return attribute.value
+
+func vectorAttributeText(name, value: string): string =
+  ## `` name="value"``: ``value`` as read (``vectorTagAttributes``) escaped
+  ## so that reading the attribute again gives it back -- a tab or line
+  ## break it holds is written as a character reference, since a literal
+  ## one would be read as a space.
+  " " & name & "=\"" & value.escapeSvg.replace("\t", "&#9;").
+    replace("\n", "&#10;").replace("\r", "&#13;") & "\""
+
+func vectorKeptAttributes(obj: VectorObject): string =
+  ## The kept attributes but ``style`` (see ``vectorStyleAttribute``), in
+  ## order, with the values they were read with.
+  for attribute in obj.keptAttributes:
+    if attribute.name != "style":
+      result.add vectorAttributeText(attribute.name, attribute.value)
+
+func vectorStyleAttribute(obj: VectorObject): string =
+  ## The object's ``style``: the declarations kept from its content, then
+  ## its blend mode.
+  var style = obj.vectorKeptAttribute("style").strip(leading = false,
+    chars = {' ', ';'})
+  if obj.blendMode.len > 0:
+    if style.len > 0:
+      style.add ";"
+    style.add "mix-blend-mode:" & obj.blendMode
+  if style.len == 0:
+    return ""
+  vectorAttributeText("style", style)
+
 func renderVectorObject(obj: VectorObject): string =
-  let transform =
-    if obj.rotation != 0:
-      " transform=\"rotate(" & $obj.rotation & " " & $(obj.x + obj.width / 2) &
-        " " & $(obj.y + obj.height / 2) & ")\""
-    else:
-      ""
+  let transform = obj.vectorTransformAttribute
   let commonPaint = " fill=\"" & obj.fill.escapeSvg & "\" stroke=\"" &
     obj.stroke.escapeSvg & "\" stroke-width=\"" & $obj.strokeWidth &
     "\" stroke-linecap=\"" & obj.strokeCap.strokeCapName &
@@ -16706,42 +16801,60 @@ func renderVectorObject(obj: VectorObject): string =
     if obj.dashArray.len > 0: " stroke-dasharray=\"" &
         obj.dashArray.escapeSvg & "\""
     else: ""
-  let blend =
-    if obj.blendMode.len > 0: " style=\"mix-blend-mode:" &
-        obj.blendMode.escapeSvg & "\""
-    else: ""
+  let blend = obj.vectorStyleAttribute
+  let kept = obj.vectorKeptAttributes
   case obj.kind
   of vskRect:
     "<rect id=\"" & obj.id.escapeSvg & "\" x=\"" & $obj.x & "\" y=\"" & $obj.y &
       "\" width=\"" & $obj.width & "\" height=\"" & $obj.height &
-      "\"" & commonPaint & dash & transform & blend & " />"
+      "\"" & commonPaint & dash & transform & blend & kept & " />"
   of vskEllipse:
     "<ellipse id=\"" & obj.id.escapeSvg & "\" cx=\"" & $(obj.x + obj.width / 2) &
       "\" cy=\"" & $(obj.y + obj.height / 2) & "\" rx=\"" & $(obj.width / 2) &
       "\" ry=\"" & $(obj.height / 2) & "\"" & commonPaint & dash & transform &
-      blend & " />"
+      blend & kept & " />"
   of vskLine:
+    # A line encloses no area, so its fill draws nothing; its opacity does.
+    let opacity =
+      if obj.opacity != 1: " opacity=\"" & $obj.opacity & "\"" else: ""
     "<line id=\"" & obj.id.escapeSvg & "\" x1=\"" & $obj.x & "\" y1=\"" & $obj.y &
       "\" x2=\"" & $(obj.x + obj.width) & "\" y2=\"" & $(obj.y + obj.height) &
       "\" fill=\"none\" stroke=\"" & obj.stroke.escapeSvg &
       "\" stroke-width=\"" & $obj.strokeWidth & "\" stroke-linecap=\"" &
       obj.strokeCap.strokeCapName & "\" stroke-linejoin=\"" &
-      obj.strokeJoin.strokeJoinName & "\"" & dash & transform & blend & " />"
+      obj.strokeJoin.strokeJoinName & "\"" & opacity & dash & transform & blend &
+      kept & " />"
   of vskPolygon, vskStar:
     "<path id=\"" & obj.id.escapeSvg & "\" d=\"" & obj.pathDataForObject.escapeSvg &
-      "\"" & commonPaint & dash & transform & blend & " />"
+      "\"" & commonPaint & dash & transform & blend & kept & " />"
   of vskText:
     "<text id=\"" & obj.id.escapeSvg & "\" x=\"" & $obj.x & "\" y=\"" & $obj.y &
-      "\" fill=\"" & obj.fill.escapeSvg & "\"" & transform & ">" &
+      "\" fill=\"" & obj.fill.escapeSvg & "\"" & transform & kept & ">" &
       obj.text.escapeSvg & "</text>"
   of vskGroup:
-    "<g id=\"" & obj.id.escapeSvg & "\"" & transform & "></g>"
+    # The group draws nothing itself: its members stay objects of their
+    # layer, and the group names them so that loading the content gives
+    # the group back.
+    let members =
+      if obj.children.len > 0:
+        " data-children=\"" & obj.children.mapIt(it.escapeSvg).join(" ") & "\""
+      else: ""
+    "<g id=\"" & obj.id.escapeSvg & "\"" & members & transform & kept & "></g>"
   of vskSymbolUse:
-    "<use id=\"" & obj.id.escapeSvg & "\" href=\"#" & obj.symbolRef.escapeSvg &
-      "\" x=\"" & $obj.x & "\" y=\"" & $obj.y & "\"" & transform & " />"
+    # ``href`` (SVG 2), unless a kept ``xlink:href`` already names the
+    # same symbol.
+    let href =
+      if obj.vectorKeptAttribute("xlink:href") == "#" & obj.symbolRef: ""
+      else: " href=\"#" & obj.symbolRef.escapeSvg & "\""
+    let size =
+      if obj.width > 0 and obj.height > 0:
+        " width=\"" & $obj.width & "\" height=\"" & $obj.height & "\""
+      else: ""
+    "<use id=\"" & obj.id.escapeSvg & "\"" & href & " x=\"" & $obj.x &
+      "\" y=\"" & $obj.y & "\"" & size & transform & kept & " />"
   of vskPath:
     "<path id=\"" & obj.id.escapeSvg & "\" d=\"" & obj.pathDataForObject.escapeSvg &
-      "\"" & commonPaint & dash & transform & blend & " />"
+      "\"" & commonPaint & dash & transform & blend & kept & " />"
 
 func vectorElementStart(svg, name: string; start: int): int =
   ## Where the next ``<name`` element tag begins at or after ``start``
@@ -16844,28 +16957,841 @@ func renderVectorDefs(doc: VectorDocument; carried = ""): string =
     return ""
   "<defs>" & defs & "</defs>"
 
+func optimizeVectorSvg*(svg: string): string =
+  svg.replace("\n", "").replace("  ", " ").replace("> <", "><").strip()
+
+type
+  VectorSvgAttributes = seq[tuple[name, value: string]]
+
+  VectorReadFrameKind = enum
+    vrfLayer      ## a layer the editor wrote (``<g data-layer>``)
+    vrfWrapper    ## a ``<g>`` whose properties its members take over
+    vrfObject     ## an element read as an object; its children are not
+    vrfSkipped    ## definitions, or an element reported as not kept
+
+  VectorReadFrame = object
+    name: string
+    kind: VectorReadFrameKind
+    label: string                    ## the element, for a report
+    inherited: VectorSvgAttributes   ## inheritable properties in effect
+    pushed: VectorSvgAttributes      ## the part of them enclosing groups set
+    transform: string                ## enclosing groups' transforms
+
+  VectorSvgReading = object
+    ## What a symbol's content holds, as the vector document reads it
+    ## (``readVectorSvgContent``).
+    rootAttributes: VectorSvgAttributes
+    hasTitle, hasDesc: bool
+    title, desc: string
+    carried: seq[string]   ## comments and metadata, verbatim
+    layers: seq[VectorLayer]
+    objects: seq[VectorObject]
+    unkept: seq[string]    ## what neither an object nor a kept part holds
+
+const
+  vectorPaintProperties = ["fill", "stroke", "stroke-width",
+    "stroke-linecap", "stroke-linejoin", "stroke-dasharray"]
+    ## The inheritable properties an object models.
+  vectorInheritableProperties = ["clip-rule", "color", "color-interpolation",
+    "color-interpolation-filters", "color-rendering", "cursor", "direction",
+    "fill", "fill-opacity", "fill-rule", "font", "font-family", "font-size",
+    "font-size-adjust", "font-stretch", "font-style", "font-variant",
+    "font-weight", "glyph-orientation-horizontal",
+    "glyph-orientation-vertical", "image-rendering", "letter-spacing",
+    "marker", "marker-end", "marker-mid", "marker-start", "paint-order",
+    "pointer-events", "shape-rendering", "stroke", "stroke-dasharray",
+    "stroke-dashoffset", "stroke-linecap", "stroke-linejoin",
+    "stroke-miterlimit", "stroke-opacity", "stroke-width", "text-anchor",
+    "text-rendering", "visibility", "word-spacing", "writing-mode"]
+    ## The properties an element passes to its children (SVG 1.1 "Property
+    ## Index", the "Inherited" column:
+    ## https://www.w3.org/TR/SVG11/propidx.html).
+  vectorRootAttributesWritten = ["xmlns", "viewBox", "width", "height",
+    "role", "aria-label"]
+    ## The root attributes the export writes from the document itself.
+
+func vectorAttributeValue(attributes: VectorSvgAttributes;
+    name: string): tuple[found: bool, value: string] =
+  for attribute in attributes:
+    if attribute.name == name:
+      return (true, attribute.value)
+
+func setVectorAttribute(attributes: var VectorSvgAttributes;
+    name, value: string) =
+  for attribute in attributes.mitems:
+    if attribute.name == name:
+      attribute.value = value
+      return
+  attributes.add (name: name, value: value)
+
+func vectorTagEnd(svg: string; start: int): int =
+  ## The ``>`` that ends the tag beginning at ``start``, outside quoted
+  ## attribute values, or -1.
+  var quote = '\0'
+  for i in start + 1 ..< svg.len:
+    let c = svg[i]
+    if quote != '\0':
+      if c == quote:
+        quote = '\0'
+    elif c in {'"', '\''}:
+      quote = c
+    elif c == '>':
+      return i
+  -1
+
+func vectorTagName(tag: string): string =
+  var i = 1
+  while i < tag.len and tag[i] notin {' ', '\t', '\n', '\r', '/', '>'}:
+    result.add tag[i]
+    inc i
+
+type
+  VectorReference = object
+    ## An XML reference in a text: ``&name;``, ``&#n;`` or ``&#xh;``.
+    defined: bool      ## XML defines it without a document type declaration
+    text: string       ## the reference as written
+    character: string  ## the character it stands for, in UTF-8
+    stop: int          ## the index after it
+
+const vectorReferenceMaxLength = 12
+  ## Longer than any reference XML defines (``&#x10FFFF;``, ``&#1114111;``),
+  ## so the scan for a reference's ``;`` stays bounded.
+
+func vectorReferenceAt(text: string; start: int): VectorReference =
+  ## The reference that begins with the ``&`` at ``text[start]``. Without a
+  ## document type declaration XML defines only its five predefined
+  ## entities and character references to the characters it allows (XML
+  ## 1.0 "Character and Entity References" and "Characters":
+  ## https://www.w3.org/TR/xml/#sec-references,
+  ## https://www.w3.org/TR/xml/#charsets).
+  let limit = min(text.len, start + vectorReferenceMaxLength)
+  var stop = -1
+  for i in start + 1 ..< limit:
+    if text[i] == ';':
+      stop = i
+      break
+  if stop < 0:
+    result.text = text[start ..< limit]
+    result.stop = start + 1
+    return
+  result.text = text[start .. stop]
+  result.stop = stop + 1
+  let name = text[start + 1 ..< stop]
+  case name
+  of "amp": result.character = "&"
+  of "lt": result.character = "<"
+  of "gt": result.character = ">"
+  of "quot": result.character = "\""
+  of "apos": result.character = "'"
+  else:
+    if name.len > 1 and name[0] == '#':
+      let hex = name[1] in {'x', 'X'}
+      let digits = name[(if hex: 2 else: 1) .. ^1]
+      if digits.len > 0 and
+          digits.allIt(it in (if hex: HexDigits else: Digits)):
+        var code = -1
+        try:
+          code = if hex: parseHexInt(digits) else: parseInt(digits)
+        except ValueError:
+          discard
+        if code in [0x9, 0xA, 0xD] or code in 0x20 .. 0xD7FF or
+            code in 0xE000 .. 0xFFFD or code in 0x10000 .. 0x10FFFF:
+          result.character = Rune(code).toUTF8
+  result.defined = result.character.len > 0
+
+func unescapeVectorText(text: string): string =
+  ## ``text`` with each reference replaced by the character it stands for.
+  ## A reference XML does not define is left as written.
+  var i = 0
+  while i < text.len:
+    if text[i] == '&':
+      let reference = text.vectorReferenceAt(i)
+      if reference.defined:
+        result.add reference.character
+        i = reference.stop
+        continue
+    result.add text[i]
+    inc i
+
+func vectorUndefinedReference(text: string): string =
+  ## The first reference in ``text`` that XML does not define, as written,
+  ## or "" when there is none. The content cannot be written back exactly
+  ## with one: the character it stands for is unknown.
+  var i = text.find('&')
+  while i >= 0:
+    let reference = text.vectorReferenceAt(i)
+    if not reference.defined:
+      return reference.text
+    i = text.find('&', reference.stop)
+
+func vectorTagAttributes(tag: string): VectorSvgAttributes =
+  ## The attributes of the start tag ``tag``, in order, with their values
+  ## as XML reads them: a literal tab or line break is a space and each
+  ## reference is the character it stands for (XML 1.0 "Attribute-Value
+  ## Normalization": https://www.w3.org/TR/xml/#AVNormalize). A reference
+  ## XML does not define is left as written; ``vectorUndefinedReference``
+  ## names it.
+  var i = 1 + tag.vectorTagName.len
+  while i < tag.len:
+    while i < tag.len and tag[i] in {' ', '\t', '\n', '\r'}:
+      inc i
+    if i >= tag.len or tag[i] in {'/', '>'}:
+      break
+    var name = ""
+    while i < tag.len and tag[i] notin {'=', ' ', '\t', '\n', '\r', '/', '>'}:
+      name.add tag[i]
+      inc i
+    while i < tag.len and tag[i] in {' ', '\t', '\n', '\r'}:
+      inc i
+    var value = ""
+    if i < tag.len and tag[i] == '=':
+      inc i
+      while i < tag.len and tag[i] in {' ', '\t', '\n', '\r'}:
+        inc i
+      if i < tag.len and tag[i] in {'"', '\''}:
+        let quote = tag[i]
+        inc i
+        while i < tag.len and tag[i] != quote:
+          value.add tag[i]
+          inc i
+        inc i
+      else:
+        while i < tag.len and tag[i] notin {' ', '\t', '\n', '\r', '>'}:
+          value.add tag[i]
+          inc i
+    if name.len > 0:
+      for c in value.mitems:
+        if c in {'\t', '\n', '\r'}:
+          c = ' '
+      result.add (name: name, value: value.unescapeVectorText)
+    else:
+      inc i
+
+func vectorStyleDeclarations(style: string): VectorSvgAttributes =
+  ## The declarations of a ``style`` attribute, names lower-cased.
+  for declaration in style.split(';'):
+    let colon = declaration.find(':')
+    if colon <= 0:
+      continue
+    result.add (name: declaration[0 ..< colon].strip.toLowerAscii,
+      value: declaration[colon + 1 .. ^1].strip)
+
+func vectorLength(value: string; number: var float): bool =
+  ## ``value`` as a number in user units (a bare number, or one in ``px``).
+  var text = value.strip
+  if text.endsWith("px"):
+    text = text[0 ..< text.len - 2]
+  if text.len == 0:
+    return false
+  try:
+    number = text.parseFloat
+    true
+  except ValueError:
+    false
+
+func vectorElementLabel(name: string; attributes: VectorSvgAttributes): string =
+  let id = attributes.vectorAttributeValue("id")
+  if id.found: "<" & name & " id=\"" & id.value & "\">" else: "<" & name & ">"
+
+func vectorOwnProperties(attributes: VectorSvgAttributes): VectorSvgAttributes =
+  ## The presentation properties an element sets itself: its attributes,
+  ## overridden by the declarations of its ``style``.
+  result = attributes.filterIt(it.name != "style")
+  let style = attributes.vectorAttributeValue("style")
+  if style.found:
+    for declaration in style.value.vectorStyleDeclarations:
+      result.setVectorAttribute(declaration.name, declaration.value)
+
+func vectorInheritedFrom(parent: VectorSvgAttributes;
+    own: VectorSvgAttributes): VectorSvgAttributes =
+  ## The inheritable properties in effect inside an element with ``own``
+  ## properties, whose parent has ``parent`` in effect.
+  result = parent
+  for property in own:
+    if property.name in vectorInheritableProperties and
+        property.value != "inherit":
+      result.setVectorAttribute(property.name, property.value)
+
+func vectorResolvedProperty(own, inherited: VectorSvgAttributes;
+    name, initial: string; inherits: bool): string =
+  ## A property's value: the element's own, else the inherited one when the
+  ## property inherits, else its initial value.
+  let mine = own.vectorAttributeValue(name)
+  if mine.found and mine.value != "inherit":
+    return mine.value
+  if inherits:
+    let fromParent = inherited.vectorAttributeValue(name)
+    if fromParent.found:
+      return fromParent.value
+  initial
+
+func vectorLengthAttribute(attributes: VectorSvgAttributes; name: string;
+    initial: float; label: string; unkept: var seq[string]): float =
+  ## A length attribute's value, ``initial`` when it is absent; a value
+  ## that is not a number in user units is named in ``unkept``.
+  let raw = attributes.vectorAttributeValue(name)
+  result = initial
+  if raw.found and not raw.value.vectorLength(result):
+    unkept.add "the " & name & " value '" & raw.value & "' of " & label
+    result = initial
+
+func vectorObjectFromElement(name: string; attributes: VectorSvgAttributes;
+    frame: VectorReadFrame; index: int;
+    unkept: var seq[string]): VectorObject =
+  ## The object an element is read as. Its paint is resolved -- its own,
+  ## else inherited, else SVG's initial value -- since the export writes it
+  ## explicitly; everything else of it is kept (``keptAttributes``,
+  ## ``keptTransform``). What it cannot hold exactly is named in ``unkept``.
+  let label = vectorElementLabel(name, attributes)
+  let id = attributes.vectorAttributeValue("id")
+  result = vectorObjectBase(if id.found: id.value else: "import-" & $index,
+    if id.found: id.value else: "import-" & $index, vskPath,
+    VectorSourceOrigin(), VectorAccessibilityMeta())
+  let own = attributes.vectorOwnProperties
+  template property(name, initial: string; inherits = true): string =
+    vectorResolvedProperty(own, frame.inherited, name, initial, inherits)
+  template length(attribute: string; initial: float): float =
+    vectorLengthAttribute(attributes, attribute, initial, label, unkept)
+
+  var modeled = @["id", "style", "transform"]
+  case name
+  of "rect":
+    result.kind = vskRect
+    result.x = length("x", 0)
+    result.y = length("y", 0)
+    result.width = length("width", 0)
+    result.height = length("height", 0)
+    modeled.add ["x", "y", "width", "height"]
+  of "circle":
+    let r = length("r", 0)
+    result.kind = vskEllipse
+    result.x = length("cx", 0) - r
+    result.y = length("cy", 0) - r
+    result.width = r * 2
+    result.height = r * 2
+    modeled.add ["cx", "cy", "r"]
+  of "ellipse":
+    let rx = length("rx", 0)
+    let ry = length("ry", 0)
+    result.kind = vskEllipse
+    result.x = length("cx", 0) - rx
+    result.y = length("cy", 0) - ry
+    result.width = rx * 2
+    result.height = ry * 2
+    modeled.add ["cx", "cy", "rx", "ry"]
+  of "line":
+    let x1 = length("x1", 0)
+    let y1 = length("y1", 0)
+    result.kind = vskLine
+    result.x = x1
+    result.y = y1
+    result.width = length("x2", 0) - x1
+    result.height = length("y2", 0) - y1
+    modeled.add ["x1", "y1", "x2", "y2"]
+  of "polygon", "polyline":
+    # The same outline as a path: a polygon closes it, a polyline does not,
+    # and both are filled as if closed (SVG 1.1 "Basic Shapes":
+    # https://www.w3.org/TR/SVG11/shapes.html#PolylineElement).
+    var numbers: seq[string] = @[]
+    for part in attributes.vectorAttributeValue("points").value.split(
+        {' ', '\t', '\n', '\r', ','}):
+      if part.len > 0:
+        numbers.add part
+    var data = ""
+    var pointsOk = numbers.len >= 2 and numbers.len mod 2 == 0
+    for i in countup(0, numbers.len - 2, 2):
+      var x, y: float
+      if not numbers[i].vectorLength(x) or not numbers[i + 1].vectorLength(y):
+        pointsOk = false
+        break
+      data.add (if i == 0: "M" else: "L") & numbers[i] & " " & numbers[i + 1]
+    if not pointsOk:
+      unkept.add "the points of " & label
+    if name == "polygon" and data.len > 0:
+      data.add "Z"
+    result.kind = vskPath
+    result.pathData = data
+    if data.len > 0:
+      result.pathNodes = data.pathNodesFromPathData
+    modeled.add "points"
+  of "use":
+    let href = attributes.vectorAttributeValue("href")
+    let xlink = attributes.vectorAttributeValue("xlink:href")
+    let reference = if href.found: href.value else: xlink.value
+    result.kind = vskSymbolUse
+    if reference.startsWith("#") and reference.len > 1:
+      result.symbolRef = reference[1 .. ^1]
+    else:
+      unkept.add "the reference '" & reference & "' of " & label
+    result.x = length("x", 0)
+    result.y = length("y", 0)
+    result.width = length("width", 0)
+    result.height = length("height", 0)
+    modeled.add ["href", "x", "y", "width", "height"]
+  of "g":
+    # An empty group: what the editor writes for a group object, whose
+    # members stay objects of their layer.
+    result.kind = vskGroup
+    for member in attributes.vectorAttributeValue("data-children").value.split(' '):
+      if member.len > 0:
+        result.children.add member
+    modeled.add "data-children"
+  else:
+    result.kind = vskPath
+    result.pathData = attributes.vectorAttributeValue("d").value
+    if result.pathData.len > 0:
+      result.pathNodes = result.pathData.pathNodesFromPathData
+    modeled.add "d"
+
+  if result.kind in {vskRect, vskEllipse, vskLine, vskPath}:
+    result.fill = property("fill", "black")
+    result.stroke = property("stroke", "none")
+    let strokeWidth = property("stroke-width", "1")
+    if not strokeWidth.vectorLength(result.strokeWidth):
+      unkept.add "the stroke-width value '" & strokeWidth & "' of " & label
+      result.strokeWidth = 1
+    let dash = property("stroke-dasharray", "none")
+    result.dashArray = if dash == "none": "" else: dash
+    let cap = property("stroke-linecap", "butt")
+    if cap.toLowerAscii notin ["butt", "round", "square"]:
+      unkept.add "the stroke-linecap value '" & cap & "' of " & label
+    result.strokeCap = cap.strokeCapFromString
+    let join = property("stroke-linejoin", "miter")
+    if join.toLowerAscii notin ["miter", "round", "bevel"]:
+      unkept.add "the stroke-linejoin value '" & join & "' of " & label
+    result.strokeJoin = join.strokeJoinFromString
+    let opacity = property("opacity", "1", inherits = false)
+    try:
+      result.opacity =
+        if opacity.endsWith("%"): opacity[0 ..< opacity.len - 1].parseFloat / 100
+        else: opacity.parseFloat
+    except ValueError:
+      unkept.add "the opacity value '" & opacity & "' of " & label
+      result.opacity = 1
+    result.blendMode = property("mix-blend-mode", "", inherits = false)
+    if result.blendMode == "normal" and
+        not own.vectorAttributeValue("mix-blend-mode").found:
+      result.blendMode = ""
+    modeled.add ["fill", "stroke", "stroke-width", "stroke-dasharray",
+      "stroke-linecap", "stroke-linejoin", "opacity", "mix-blend-mode"]
+
+  # The element's other attributes, and the declarations of its style the
+  # object does not model, are kept as they are.
+  for attribute in attributes:
+    if attribute.name notin modeled:
+      result.keptAttributes.add attribute
+  let style = attributes.vectorAttributeValue("style")
+  if style.found:
+    var keptStyle: seq[string] = @[]
+    for declaration in style.value.vectorStyleDeclarations:
+      if declaration.name notin modeled:
+        keptStyle.add declaration.name & ":" & declaration.value
+    if keptStyle.len > 0:
+      result.keptAttributes.add (name: "style", value: keptStyle.join(";"))
+  # An inheritable property an enclosing group set and the object does not
+  # model or set itself goes with it, since the group is not written.
+  for property in frame.pushed:
+    if (result.kind notin {vskRect, vskEllipse, vskLine, vskPath} or
+        property.name notin vectorPaintProperties) and
+        not own.vectorAttributeValue(property.name).found:
+      result.keptAttributes.add property
+
+  # The transform: a rotation about the object's centre (what the editor
+  # writes) is its rotation; anything else is kept verbatim, inside the
+  # enclosing groups' transforms.
+  let ownTransform = attributes.vectorAttributeValue("transform").value.strip
+  var kept = frame.transform
+  var rotation = 0.0
+  let trailing = ownTransform.vectorTrailingRotation
+  let center = result.vectorObjectCenter
+  let aboutCenter = trailing.found and
+    (if trailing.hasCenter:
+      abs(trailing.cx - center.x) < 1e-9 and abs(trailing.cy - center.y) < 1e-9
+    else:
+      abs(center.x) < 1e-9 and abs(center.y) < 1e-9)
+  let ownKept = if aboutCenter: trailing.prefix else: ownTransform
+  if ownKept.len > 0:
+    kept = if kept.len > 0: kept & " " & ownKept else: ownKept
+  rotation = kept.vectorKeptRotation
+  if aboutCenter:
+    rotation += trailing.angle
+  result.keptTransform = kept
+  result.rotation = rotation
+
+func readVectorSvgContent(svg: string): VectorSvgReading =
+  ## Read a symbol's content -- one ``<svg>`` element -- as the vector
+  ## document holds it: its root attributes, its title and description, its
+  ## layers and their objects, in drawing order, and the comments and
+  ## metadata it carries. A ``<g>`` the editor wrote for a layer is that
+  ## layer; any other ``<g>`` with members passes its inheritable properties
+  ## and its transform to them and is not itself kept, so an attribute of it
+  ## that does not pass to its members is reported. Definitions (``<defs>``,
+  ## ``<symbol>``) are skipped; the export keeps them verbatim. Everything
+  ## that would not be written back is named in ``unkept``.
+  let rootStart = svg.vectorElementStart("svg", 0)
+  if rootStart < 0:
+    result.unkept.add "content outside an <svg> element"
+    return
+  # Before the root: the XML declaration and a document type declaration
+  # say nothing about the drawing unless they name an encoding other than
+  # UTF-8 or declare entities; comments are carried.
+  var cursor = 0
+  while cursor < rootStart:
+    if svg[cursor] in {' ', '\t', '\n', '\r'}:
+      inc cursor
+    elif svg.continuesWith("<!--", cursor):
+      let stop = svg.find("-->", cursor + 4)
+      if stop < 0 or stop > rootStart:
+        result.unkept.add "content before the <svg> element"
+        break
+      result.carried.add svg[cursor .. stop + 2]
+      cursor = stop + 3
+    elif svg.continuesWith("<?xml", cursor):
+      let stop = svg.find("?>", cursor)
+      if stop < 0 or stop > rootStart:
+        result.unkept.add "content before the <svg> element"
+        break
+      let encoding = svg[cursor .. stop + 1].vectorTagAttributes.
+        vectorAttributeValue("encoding")
+      if encoding.found and encoding.value.toLowerAscii notin ["utf-8", "utf8"]:
+        result.unkept.add "the XML declaration's encoding '" &
+          encoding.value & "'"
+      cursor = stop + 2
+    elif svg.continuesWith("<!DOCTYPE", cursor):
+      let stop = svg.vectorTagEnd(cursor)
+      if stop < 0 or stop > rootStart or '[' in svg[cursor .. stop]:
+        result.unkept.add "the document type declaration"
+        break
+      cursor = stop + 1
+    else:
+      result.unkept.add "content before the <svg> element"
+      break
+  let rootEnd = svg.vectorTagEnd(rootStart)
+  if rootEnd < 0:
+    result.unkept.add "an <svg> element that is not closed"
+    return
+  let rootTag = svg[rootStart .. rootEnd]
+  result.rootAttributes = rootTag.vectorTagAttributes
+  template reportUndefinedReference(raw, place: string) =
+    let undefinedReference = raw.vectorUndefinedReference
+    if undefinedReference.len > 0:
+      result.unkept.add "the reference '" & undefinedReference & "' in " & place
+  reportUndefinedReference(rootTag, "the <svg> element")
+  for name in ["width", "height"]:
+    let size = result.rootAttributes.vectorAttributeValue(name)
+    var number = 0.0
+    if size.found and not size.value.vectorLength(number):
+      result.unkept.add "the " & name & " value '" & size.value &
+        "' of the <svg> element"
+  let role = result.rootAttributes.vectorAttributeValue("role")
+  if role.found and role.value notin ["img", "presentation", "none"]:
+    result.unkept.add "the role '" & role.value & "' of the <svg> element"
+  let rootInherited = newSeq[tuple[name, value: string]]().vectorInheritedFrom(
+    result.rootAttributes.vectorOwnProperties)
+  var frames: seq[VectorReadFrame] = @[]
+  var index = 0
+  var ids = initTable[string, bool]()
+  var closed = rootTag.endsWith("/>")
+  cursor = rootEnd + 1
+
+  template current(): VectorReadFrame =
+    if frames.len > 0: frames[^1]
+    else: VectorReadFrame(name: "svg", kind: vrfWrapper,
+      inherited: rootInherited)
+
+  var layer = -1
+  while not closed and cursor < svg.len:
+    let lt = svg.find('<', cursor)
+    if lt < 0:
+      break
+    cursor = lt
+    if svg.continuesWith("<!--", cursor):
+      let stop = svg.find("-->", cursor + 4)
+      if stop < 0:
+        result.unkept.add "a comment that is not closed"
+        return
+      if frames.len == 0 or frames[^1].kind != vrfSkipped:
+        result.carried.add svg[cursor .. stop + 2]
+      cursor = stop + 3
+      continue
+    if svg.continuesWith("<![CDATA[", cursor):
+      let stop = svg.find("]]>", cursor)
+      if stop < 0:
+        result.unkept.add "a CDATA section that is not closed"
+        return
+      cursor = stop + 3
+      continue
+    if svg.continuesWith("<?", cursor) or svg.continuesWith("<!", cursor):
+      let stop = svg.vectorTagEnd(cursor)
+      if stop < 0:
+        result.unkept.add "markup that is not closed"
+        return
+      if frames.len == 0 or frames[^1].kind != vrfSkipped:
+        result.unkept.add "the markup '" & svg[cursor .. stop] & "'"
+      cursor = stop + 1
+      continue
+    let stop = svg.vectorTagEnd(cursor)
+    if stop < 0:
+      result.unkept.add "a tag that is not closed"
+      return
+    let tag = svg[cursor .. stop]
+    cursor = stop + 1
+    if tag.startsWith("</"):
+      let name = tag[2 ..< tag.len - 1].strip
+      if frames.len == 0:
+        if name == "svg":
+          closed = true
+        else:
+          result.unkept.add "a stray </" & name & ">"
+        continue
+      if frames[^1].name != name:
+        result.unkept.add "a </" & name & "> that closes <" &
+          frames[^1].name & ">"
+        return
+      if frames[^1].kind == vrfLayer and frames.len == 1:
+        layer = -1
+      discard frames.pop
+      continue
+    let name = tag.vectorTagName
+    let attributes = tag.vectorTagAttributes
+    let selfClosing = tag.endsWith("/>")
+    let parent = current()
+    let label = vectorElementLabel(name, attributes)
+    template enter(frameKind: VectorReadFrameKind) =
+      if not selfClosing:
+        frames.add VectorReadFrame(name: name, kind: frameKind, label: label,
+          inherited: parent.inherited, pushed: parent.pushed,
+          transform: parent.transform)
+    if parent.kind == vrfSkipped:
+      enter(vrfSkipped)
+      continue
+    if parent.kind == vrfObject:
+      result.unkept.add "the <" & name & "> inside " & parent.label
+      enter(vrfSkipped)
+      continue
+    # Definitions and metadata are written back as they are; anything else
+    # is written from what was read of it.
+    if name notin ["defs", "symbol", "metadata"]:
+      reportUndefinedReference(tag, label)
+    case name
+    of "defs", "symbol":
+      enter(vrfSkipped)
+    of "metadata":
+      let ends = svg.vectorElementEnd(name, cursor - tag.len)
+      if selfClosing:
+        result.carried.add tag
+      elif ends < 0:
+        result.unkept.add "a <metadata> that is not closed"
+        return
+      else:
+        result.carried.add svg[cursor - tag.len .. ends]
+        cursor = ends + 1
+    of "title", "desc":
+      let isTitle = name == "title"
+      let already = if isTitle: result.hasTitle else: result.hasDesc
+      let close = svg.find("</" & name, cursor)
+      if not selfClosing and close < 0:
+        result.unkept.add "a " & label & " that is not closed"
+        return
+      let text = if selfClosing: "" else: svg[cursor ..< close]
+      if frames.len > 0 or already or attributes.len > 0 or '<' in text:
+        result.unkept.add (if frames.len > 0: "the " & label & " inside " &
+          parent.label else: "the " & label & " of the <svg> element")
+        enter(vrfSkipped)
+        continue
+      reportUndefinedReference(text, label)
+      if isTitle:
+        result.hasTitle = true
+        result.title = text.unescapeVectorText
+      else:
+        result.hasDesc = true
+        result.desc = text.unescapeVectorText
+      if not selfClosing:
+        let closeEnd = svg.find('>', close)
+        cursor = if closeEnd < 0: svg.len else: closeEnd + 1
+    of "rect", "circle", "ellipse", "line", "path", "polygon", "polyline",
+        "use", "g":
+      var isEmptyGroup = name == "g" and selfClosing
+      if name == "g" and not selfClosing:
+        var next = cursor
+        while next < svg.len and svg[next] in {' ', '\t', '\n', '\r'}:
+          inc next
+        isEmptyGroup = svg.continuesWith("</g", next)
+      let dataLayer = attributes.vectorAttributeValue("data-layer")
+      let layerId = attributes.vectorAttributeValue("id").value
+      let display = attributes.vectorAttributeValue("display")
+      let hidden = display.found and display.value == "none"
+      if name == "g" and frames.len == 0 and dataLayer.found and
+          (hidden or not display.found) and
+          attributes.allIt(it.name in ["id", "data-layer", "display"]) and
+          (layerId notin result.layers.mapIt(it.id) or
+            (result.layers.len > 0 and result.layers[^1].id == layerId and
+              result.layers[^1].visible == not hidden)):
+        # A layer the editor wrote: its members are the layer's objects. A
+        # hidden one is written not displayed.
+        if layerId notin result.layers.mapIt(it.id):
+          result.layers.add VectorLayer(id: layerId,
+            name: dataLayer.value, visible: not hidden,
+            locked: false)
+        layer = result.layers.len - 1
+        enter(vrfLayer)
+        continue
+      if name == "g" and not isEmptyGroup:
+        # A group with members, not kept as an element: its inheritable
+        # properties and its transform go to its members.
+        let own = attributes.vectorOwnProperties
+        for property in own:
+          if property.name notin vectorInheritableProperties and
+              property.name != "transform":
+            result.unkept.add "the " & property.name & " of " & label
+        if not selfClosing:
+          var frame = VectorReadFrame(name: name, kind: vrfWrapper,
+            label: label, inherited: parent.inherited.vectorInheritedFrom(own),
+            pushed: parent.pushed.vectorInheritedFrom(own),
+            transform: parent.transform)
+          let groupTransform = attributes.vectorAttributeValue("transform")
+          if groupTransform.found and groupTransform.value.strip.len > 0:
+            frame.transform =
+              if frame.transform.len > 0:
+                frame.transform & " " & groupTransform.value.strip
+              else: groupTransform.value.strip
+          frames.add frame
+        continue
+      inc index
+      var obj = vectorObjectFromElement(name, attributes, parent, index,
+        result.unkept)
+      if ids.hasKeyOrPut(obj.id, true):
+        result.unkept.add "a second element with the id '" & obj.id & "'"
+      # An object directly in the root goes to the last layer, so the
+      # drawing order stays; to an unnamed one when there is none yet.
+      if layer < 0 and result.layers.len == 0:
+        result.layers.add VectorLayer(id: "base", name: "Base", visible: true,
+          locked: false)
+      let target = if layer >= 0: layer else: result.layers.len - 1
+      obj.layerId = result.layers[target].id
+      result.layers[target].objectIds.add obj.id
+      result.objects.add obj
+      if isEmptyGroup and not selfClosing:
+        let closeEnd = svg.find('>', svg.find("</g", cursor))
+        cursor = if closeEnd < 0: svg.len else: closeEnd + 1
+      else:
+        enter(vrfObject)
+    else:
+      result.unkept.add "the " & label & " element"
+      enter(vrfSkipped)
+  if not closed:
+    result.unkept.add "an <svg> element that is not closed"
+    return
+  # After the root: only whitespace.
+  if svg[cursor .. ^1].strip.len > 0:
+    result.unkept.add "content after the <svg> element"
+
+func wrappedVectorContent(svg: string; width, height: float): string =
+  ## ``svg`` as one ``<svg>`` element: a symbol's content may be its shapes
+  ## alone.
+  if "<svg" in svg:
+    svg
+  else:
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " &
+      $width & " " & $height & "\">" & svg & "</svg>"
+
+func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument =
+  ## The vector document of ``symbol`` whose content is ``svg``: its view
+  ## box and size, its title, description and label, and one object for
+  ## each shape, group and symbol use, in drawing order, in its layers
+  ## (``readVectorSvgContent``). What the objects do not hold of the
+  ## content is kept in it (the definitions, the root's other attributes,
+  ## comments) or named by ``diagnoseUnkeptVectorSvgContent``.
+  let base = symbol.vectorDocumentFromSymbol
+  if '<' notin svg:
+    return base
+  let sourceSvg = svg.wrappedVectorContent(base.width, base.height)
+  var doc = base
+  doc.objects = @[]
+  doc.layers = @[]
+  let reading = sourceSvg.readVectorSvgContent
+  let root = reading.rootAttributes
+  let importedViewBox = root.vectorAttributeValue("viewBox")
+  if importedViewBox.found and importedViewBox.value.len > 0:
+    doc.viewBox = importedViewBox.value
+  var size = 0.0
+  if root.vectorAttributeValue("width").value.vectorLength(size):
+    doc.width = size
+  if root.vectorAttributeValue("height").value.vectorLength(size):
+    doc.height = size
+  if reading.hasTitle:
+    doc.a11y.title = reading.title
+  if reading.hasDesc:
+    doc.a11y.desc = reading.desc
+  let label = root.vectorAttributeValue("aria-label")
+  if label.found:
+    doc.a11y.ariaLabel = label.value
+  let role = root.vectorAttributeValue("role")
+  if role.found:
+    doc.a11y.role =
+      if role.value in ["presentation", "none"]: varDecorative else: varSemantic
+  doc.symbols = @[VectorSymbolDefinition(id: symbol.name.normalize,
+    name: symbol.name, svgContent: svg, source: doc.source, a11y: doc.a11y)]
+  for obj in reading.objects:
+    var item = obj
+    item.source = doc.source
+    item.a11y = doc.a11y
+    doc.objects.add item
+  doc.layers = reading.layers
+  if doc.objects.len == 0:
+    doc.objects = base.objects
+    doc.layers = base.layers
+  doc.selectedIds = if doc.objects.len > 0: @[doc.objects[0].id] else: @[]
+  doc
+
+func diagnoseUnkeptVectorSvgContent*(svg: string;
+    schemaKey = ""): seq[VectorDiagnostic] =
+  ## What of a symbol's content ``svg`` a structured vector operation could
+  ## not write back -- an element the document does not read, an attribute
+  ## of a group that does not pass to its members, a value it cannot hold
+  ## exactly -- one diagnostic each, naming it. An operation on such a
+  ## symbol is refused rather than dropping it.
+  if '<' notin svg:
+    return
+  for item in svg.wrappedVectorContent(24, 24).readVectorSvgContent.unkept:
+    result.add VectorDiagnostic(kind: vdkUnsupportedOperation,
+      message: "This change is not saved: it would drop " & item &
+        " from the symbol's SVG, which the vector editor cannot keep.",
+      schemaKey: schemaKey)
+
 func exportVectorDocumentSvg*(doc: VectorDocument): string =
   ## The document as one SVG: what a structured operation writes as the
   ## symbol's content (editor spec "Symbols"). ``symbols[0]`` is the
   ## document's own symbol, whose content the objects were loaded from
   ## (``importVectorDocumentSvg``, ``vectorDocumentFromSymbol``). Its shapes
-  ## are the objects, so only its definitions are written, before the
-  ## objects; embedding the whole content beside them would give every
-  ## shape twice when the export is loaded again, and nest the previous
-  ## content one level deeper with each further edit. Any further symbol is
-  ## embedded whole, as a definition.
+  ## are the objects, so of it only what the objects do not hold is written:
+  ## the root's attributes the document does not set, its comments and
+  ## metadata, and its definitions, before the objects. Embedding the whole
+  ## content beside them would give every shape twice when the export is
+  ## loaded again, and nest the previous content one level deeper with each
+  ## further edit. Any further symbol is embedded whole, as a definition.
+  let content =
+    if doc.symbols.len > 0: doc.symbols[0].svgContent else: ""
+  let reading =
+    if '<' in content:
+      content.wrappedVectorContent(doc.width, doc.height).readVectorSvgContent
+    else: VectorSvgReading()
+  var rootKept = ""
+  for attribute in reading.rootAttributes:
+    if attribute.name notin vectorRootAttributesWritten:
+      rootKept.add vectorAttributeText(attribute.name, attribute.value)
   var body = ""
   if doc.a11y.title.len > 0:
     body.add "<title>" & doc.a11y.title.escapeSvg & "</title>"
   if doc.a11y.desc.len > 0:
     body.add "<desc>" & doc.a11y.desc.escapeSvg & "</desc>"
+  for item in reading.carried:
+    body.add item
   var further: seq[string] = @[]
   for i, symbol in doc.symbols:
     if i > 0 and symbol.svgContent.len > 0:
       further.add symbol.id.escapeSvg
-  let carried =
-    if doc.symbols.len > 0: doc.symbols[0].svgContent.vectorDefinitions(further)
-    else: ""
+  let carried = content.vectorDefinitions(further)
   body.add carried
   body.add doc.renderVectorDefs(carried)
   for i, symbol in doc.symbols:
@@ -16873,10 +17799,11 @@ func exportVectorDocumentSvg*(doc: VectorDocument): string =
       body.add "<symbol id=\"" & symbol.id.escapeSvg & "\">" &
         symbol.svgContent & "</symbol>"
   for layer in doc.layers:
-    if not layer.visible:
-      continue
+    # A hidden layer is written, not displayed: its objects are content of
+    # the symbol, and loading the content gives the layer back hidden.
     body.add "<g id=\"" & layer.id.escapeSvg & "\" data-layer=\"" &
-      layer.name.escapeSvg & "\">"
+      layer.name.escapeSvg & "\"" &
+      (if layer.visible: "" else: " display=\"none\"") & ">"
     for objectId in layer.objectIds:
       let idx = doc.objectIndex(objectId)
       if idx >= 0:
@@ -16885,117 +17812,8 @@ func exportVectorDocumentSvg*(doc: VectorDocument): string =
   "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"" & doc.viewBox.escapeSvg &
     "\" width=\"" & $doc.width & "\" height=\"" & $doc.height &
     "\" role=\"" & (if doc.a11y.role == varDecorative: "presentation" else: "img") &
-    "\" aria-label=\"" & doc.a11y.ariaLabel.escapeSvg & "\">" & body & "</svg>"
-
-func optimizeVectorSvg*(svg: string): string =
-  svg.replace("\n", "").replace("  ", " ").replace("> <", "><").strip()
-
-func importedObjectFromTag(tag: string; index: int; source: VectorSourceOrigin;
-    a11y: VectorAccessibilityMeta): VectorObject =
-  let id = if tag.vectorAttr("id").len > 0: tag.vectorAttr("id") else: "import-" & $index
-  var obj = vectorObjectBase(id, id, vskPath, source, a11y)
-  obj.fill = tag.vectorAttr("fill")
-  if obj.fill.len == 0:
-    obj.fill = "none"
-  obj.stroke = tag.vectorAttr("stroke")
-  if obj.stroke.len == 0:
-    obj.stroke = "currentColor"
-  obj.strokeWidth = tag.vectorFloatAttr("stroke-width", 1)
-  obj.opacity = tag.vectorFloatAttr("opacity", 1)
-  obj.dashArray = tag.vectorAttr("stroke-dasharray")
-  obj.strokeCap = tag.vectorAttr("stroke-linecap").strokeCapFromString
-  obj.strokeJoin = tag.vectorAttr("stroke-linejoin").strokeJoinFromString
-  obj.blendMode = tag.vectorAttr("mix-blend-mode")
-  obj.rotation = tag.vectorAttr("transform").rotationFromTransform
-  if tag.startsWith("<rect"):
-    obj.kind = vskRect
-    obj.x = tag.vectorFloatAttr("x", 0)
-    obj.y = tag.vectorFloatAttr("y", 0)
-    obj.width = tag.vectorFloatAttr("width", 0)
-    obj.height = tag.vectorFloatAttr("height", 0)
-  elif tag.startsWith("<circle"):
-    let r = tag.vectorFloatAttr("r", 0)
-    obj.kind = vskEllipse
-    obj.x = tag.vectorFloatAttr("cx", r) - r
-    obj.y = tag.vectorFloatAttr("cy", r) - r
-    obj.width = r * 2
-    obj.height = r * 2
-  elif tag.startsWith("<ellipse"):
-    let rx = tag.vectorFloatAttr("rx", 0)
-    let ry = tag.vectorFloatAttr("ry", 0)
-    obj.kind = vskEllipse
-    obj.x = tag.vectorFloatAttr("cx", rx) - rx
-    obj.y = tag.vectorFloatAttr("cy", ry) - ry
-    obj.width = rx * 2
-    obj.height = ry * 2
-  elif tag.startsWith("<line"):
-    let x1 = tag.vectorFloatAttr("x1", 0)
-    let y1 = tag.vectorFloatAttr("y1", 0)
-    obj.kind = vskLine
-    obj.x = x1
-    obj.y = y1
-    obj.width = tag.vectorFloatAttr("x2", x1) - x1
-    obj.height = tag.vectorFloatAttr("y2", y1) - y1
-  else:
-    obj.kind = vskPath
-    obj.pathData = tag.vectorAttr("d")
-    if obj.pathData.len > 0:
-      obj.pathNodes = obj.pathData.pathNodesFromPathData
-  obj
-
-func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument =
-  let base = symbol.vectorDocumentFromSymbol
-  if "<svg" notin svg and "<path" notin svg and "<rect" notin svg and
-      "<circle" notin svg and "<ellipse" notin svg and "<line" notin svg:
-    return base
-  let sourceSvg =
-    if "<svg" in svg:
-      svg
-    else:
-      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " &
-        $base.width & " " & $base.height & "\">" & svg & "</svg>"
-  var doc = base
-  doc.objects = @[]
-  doc.layers = @[VectorLayer(id: "base", name: "Base", visible: true,
-    locked: false, objectIds: @[])]
-  doc.symbols = @[VectorSymbolDefinition(id: symbol.name.normalize,
-    name: symbol.name, svgContent: svg, source: doc.source, a11y: doc.a11y)]
-  let svgOpenEnd = sourceSvg.find(">")
-  if svgOpenEnd >= 0:
-    let openTag = sourceSvg[0 .. svgOpenEnd]
-    let importedViewBox = openTag.vectorAttr("viewBox")
-    if importedViewBox.len > 0:
-      doc.viewBox = importedViewBox
-    doc.width = openTag.vectorFloatAttr("width", doc.width)
-    doc.height = openTag.vectorFloatAttr("height", doc.height)
-  # Shapes inside <defs> or <symbol> are definitions, not objects (editor
-  # spec "Symbols"): reading them as objects would draw them, and the
-  # export, which keeps the definitions, would then hold them twice.
-  let definitions = sourceSvg.vectorDefinitionSpans
-  var index = 0
-  for tagName in ["rect", "circle", "ellipse", "line", "path"]:
-    var cursor = 0
-    while true:
-      let start = sourceSvg.find("<" & tagName, cursor)
-      if start < 0:
-        break
-      let stop = sourceSvg.find(">", start)
-      if stop < 0:
-        break
-      if definitions.anyIt(start > it.start and start < it.stop):
-        cursor = stop + 1
-        continue
-      inc index
-      let tag = sourceSvg[start .. stop]
-      let obj = importedObjectFromTag(tag, index, doc.source, doc.a11y)
-      doc.objects.add obj
-      doc.layers[0].objectIds.add obj.id
-      cursor = stop + 1
-  if doc.objects.len == 0:
-    doc.objects = base.objects
-    doc.layers = base.layers
-  doc.selectedIds = if doc.objects.len > 0: @[doc.objects[0].id] else: @[]
-  doc
+    "\" aria-label=\"" & doc.a11y.ariaLabel.escapeSvg & "\"" & rootKept & ">" &
+    body & "</svg>"
 
 func sourceFor(doc: VectorDocument): VectorSourceOrigin =
   if doc.source.schemaKey.len > 0 or doc.source.file.len > 0:
@@ -17180,8 +17998,13 @@ proc commitVectorDocument(editor: EditorVM; operation: VectorOperationKind;
     return
   let unsupportedSource =
     beforeDoc.sourceSvgForDiagnostics & "\n" & edited.sourceSvgForDiagnostics
+  # The content is written as the edited document renders it, so what of
+  # the content the document does not hold refuses the edit rather than
+  # being dropped from the symbol's file.
   let unsupported = unsupportedSource.diagnoseUnsupportedVectorSvgFeatures(
-    edited.source.schemaKey)
+    edited.source.schemaKey) &
+    beforeDoc.sourceSvgForDiagnostics.diagnoseUnkeptVectorSvgContent(
+      edited.source.schemaKey)
   if unsupported.len > 0:
     editor.vectorEditor.diagnostics.val = unsupported
     return VectorOperationResult(ok: false, operation: operation,
