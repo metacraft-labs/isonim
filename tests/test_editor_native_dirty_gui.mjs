@@ -131,7 +131,7 @@ try {
   await page.mouse.move(x,y);await page.mouse.down();for(let i=1;i<=3;i++)await page.mouse.move(x-20*i/3,y);await page.mouse.up();
   const deadline=Date.now()+30000;
   while(Date.now()<deadline&&!(await message()).trim())await page.waitForTimeout(100);
-  assert.match((await message()).trim(),/read-only/,'the reason is shown on the canvas');
+  assert.match((await message()).trim(),/view-only/,'the reason is shown on the canvas');
   assert.equal(await previewWidth(),before,'the preview is put back');
   const state=await snapshot();
   assert.equal(state.undoCount,state0.undoCount,'nothing is put in history');assert.equal(state.sourcePlans,0,'nothing staged');
