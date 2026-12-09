@@ -1929,9 +1929,9 @@
         "status": "passing",
         "snapshotFile": "tests/browser/specs/editor-example.spec.ts-snapshots/m55-compact-inspector-editor-example-linux.png",
         "assertions": [
-          "Token manager is visible",
-          "Style class cascade token manager is visible",
-          "Element tree selected state is visible"
+          "Component properties padding row is in view and hovered, showing its Bind padding to variable control",
+          "Padding source scope chooser is in view and closed",
+          "Layers panel shows the selected element row"
         ],
         "evidence": [
           "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes"

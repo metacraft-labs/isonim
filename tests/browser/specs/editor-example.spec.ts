@@ -342,6 +342,32 @@ async function settleScrollAtTop(root: Locator) {
     .toBe(true);
 }
 
+// Scroll `target` to `block` within its scrolling ancestors, and wait until
+// it stays there across two animation frames. Where a list rests after the
+// controls above it open is not the same on every run, so a capture of a
+// row in it sets the row's place instead of taking whatever offset the last
+// click left (as settleScrollAtTop does for a list's top).
+async function settleInView(
+  target: Locator,
+  block: "start" | "center",
+  message: string,
+) {
+  await expect
+    .poll(
+      async () =>
+        target.evaluate(async (node, block) => {
+          node.scrollIntoView({ block, inline: "nearest", behavior: "instant" });
+          const placed = node.getBoundingClientRect().top;
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          );
+          return node.getBoundingClientRect().top === placed;
+        }, block),
+      { message },
+    )
+    .toBe(true);
+}
+
 // The theme colour `property` resolves to where `frameSelector` sits in the
 // editor, as the browser computes it (rgb), for comparing with a computed
 // colour inside the frame.
@@ -1771,14 +1797,55 @@ test.describe("IsoNim packaged editor example", () => {
       page.locator('[data-component-props-list] [data-property-row-css-property="padding"]').getByRole("group", { name: "Choose source scope for padding", exact: true }),
     ).toBeVisible();
     await expect(page.locator('[data-scene-graph="true"]')).toBeVisible();
+    // The compact-inspector baseline is the inspector opened at its source
+    // property rows: the padding row, with its variable binding shown and its
+    // source scope chooser closed (the scope-selector capture below opens
+    // it), beside the Layers panel with the selected element. Opening the
+    // Source section leaves the inspector wherever its reveal scrolled it,
+    // which showed the Fill section instead, so the row is placed in view.
+    const compactPaddingRow = page.locator(
+      '[data-component-props-list] [data-property-row-css-property="padding"]',
+    );
+    await settleInView(
+      compactPaddingRow,
+      "center",
+      "the padding row rests in the middle of the inspector",
+    );
+    // The row's bind and more controls show only while it is hovered or
+    // focused. The pointer rests on the padding row, so the capture shows
+    // its controls, and not the hover of whichever row the last click left
+    // under the pointer.
+    await compactPaddingRow.hover();
+    const compactBind = compactPaddingRow.getByRole("button", {
+      name: "Bind padding to variable",
+      exact: true,
+    });
+    await expect(compactBind).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() => compactBind.evaluate((n) => getComputedStyle(n).opacity), {
+        message: "the padding row's bind control is shown",
+      })
+      .toBe("1");
+    const compactScopeGroup = compactPaddingRow.getByRole("group", {
+      name: "Choose source scope for padding",
+      exact: true,
+    });
+    await expect(compactScopeGroup).toBeInViewport({ ratio: 1 });
+    await expect(
+      compactScopeGroup.locator("[data-compact-choice-popup]"),
+    ).toBeHidden();
+    await expect(
+      page.locator('[data-scene-graph-row][data-selected="true"]').first(),
+    ).toBeInViewport({ ratio: 1 });
     await settleSidebarAtSection(page, "Components");
     await expectStableVisualSnapshot(page, "m55-compact-inspector.png");
     // The M43 capture of the edit inspector's token, style and layers
     // surface is the inspector at its top: the style sections, whose rows
     // carry their token and class scope chips, beside the Layers panel. The
-    // compact-inspector capture above shows the same inspector opened at its
-    // Source rows; each baseline is an image of its own state, which the
-    // release gate checks for every baseline the feature matrix names.
+    // compact-inspector capture above shows the same inspector at its source
+    // property rows (the padding row); each baseline is an image of its own
+    // state, which the release gate checks for every baseline the feature
+    // matrix names.
     await settleScrollAtTop(page.locator(".editor-inspector"));
     await expect(
       page
