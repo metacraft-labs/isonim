@@ -726,6 +726,7 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_gallery_no_setstyle"),
   dr("test_design_review_gallery_drag_rearrange_vm"),
   dr("test_design_review_gallery_side_by_side_vm"),
+  dr("test_design_review_gallery_theme_tokens"),
   # FUP-J — product fix: ``src/isonim/editor/agent_harbor.nim`` now covers
   # the ``aekMilestoneProgress`` / ``aekWorkspaceReady`` variants the landed
   # ``nim_agents`` sibling defines (and qualifies the newly-ambiguous

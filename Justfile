@@ -1497,6 +1497,10 @@ test-design-review-gallery: _require-dev-chromium node-deps isonim-review-build
     # state that renders nothing, and keep ESC bound.
     {{rq}} nim c -r --path:src --path:. --path:../nim-everywhere/src --hints:off \
         tests/test_design_review_gallery_full_screen.nim
+    # The overlay paints only the editor theme's colour tokens, so it
+    # follows the Light and Dark themes.
+    {{rq}} nim c -r --path:src --path:. --path:../nim-everywhere/src --hints:off \
+        tests/test_design_review_gallery_theme_tokens.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src \
         --path:../nim-everywhere/src --hints:off \
         tests/test_design_review_api_list_history.nim
