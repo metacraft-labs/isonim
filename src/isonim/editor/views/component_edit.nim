@@ -3328,33 +3328,70 @@ __ISONIM_SCENE_GRAPH_WALK__
     window.__isonimSelectedElement = null;
     parent.dispatchEvent(new CustomEvent('isonim-preview-selection-cleared'));
   }
+  // The editor theme's value of one of its colour properties (`--isonim-*`),
+  // read where the editor shows this frame. The frame's own document has
+  // none of them: Light and Dark set them per `data-theme` in the editor's
+  // document (`injectEditorStyles`), and the frame element inherits them
+  // from the editor shell. `fallback` (the Dark theme's colour) is used
+  // when the frame has no editor around it to ask.
+  function editorThemeColor(name, fallback) {
+    try {
+      const frame = window.frameElement;
+      const view = frame && frame.ownerDocument && frame.ownerDocument.defaultView;
+      if (view) {
+        const value = view.getComputedStyle(frame).getPropertyValue(name).trim();
+        if (value) return value;
+      }
+    } catch (e) {}
+    return fallback;
+  }
+  // The comment popover is the editor's own control, opened over the page
+  // the editor shows, so it wears the editor's theme, read each time it
+  // opens: the popover surface and its border, the primary and secondary
+  // text, an input's ground, a quiet button on the theme's surface and the
+  // accent button.
   function showCommentPopup(el) {
     const existing = document.getElementById('isonim-editor-comment-popup');
     if (existing) existing.remove();
     const rect = el.getBoundingClientRect();
+    const theme = {
+      surface: editorThemeColor('--isonim-bg-popup', '#151D2E'),
+      border: editorThemeColor('--isonim-border-popup', '#334155'),
+      shadow: editorThemeColor('--isonim-shadow-popover', '0 16px 40px rgba(15,23,42,.35)'),
+      text: editorThemeColor('--isonim-text-primary', '#F1F3F9'),
+      label: editorThemeColor('--isonim-text-secondary', '#B4B8C8'),
+      input: editorThemeColor('--isonim-bg-input', '#0F172A'),
+      quiet: editorThemeColor('--isonim-bg-surface', '#1A1B26'),
+      accent: editorThemeColor('--isonim-accent', '#5B58D6'),
+      onAccent: editorThemeColor('--isonim-accent-on', '#FFFFFF')
+    };
     const popup = document.createElement('div');
     popup.id = 'isonim-editor-comment-popup';
     popup.style.cssText =
       'position:fixed;z-index:2147483647;left:' + Math.max(8, Math.min(rect.left, window.innerWidth - 300)) +
       'px;top:' + Math.min(window.innerHeight - 150, rect.bottom + 10) +
-      'px;width:280px;padding:8px;border:1px solid #334155;border-radius:6px;background:#111827;box-shadow:0 16px 40px rgba(15,23,42,.35);font:12px/1.4 system-ui,sans-serif;color:#E2E8F0';
+      'px;width:280px;padding:8px;border:1px solid ' + theme.border + ';border-radius:6px;background:' + theme.surface +
+      ';box-shadow:' + theme.shadow + ';font:12px/1.4 system-ui,sans-serif;color:' + theme.text;
     const label = document.createElement('div');
     label.textContent = 'Comment on ' + stableSelector(el);
-    label.style.cssText = 'font-weight:700;margin-bottom:6px;color:#CBD5E1';
+    label.style.cssText = 'font-weight:700;margin-bottom:6px;color:' + theme.label;
     const input = document.createElement('textarea');
     input.setAttribute('aria-label', 'Comment on selected element');
     input.placeholder = 'Leave a note for the AI assistant...';
-    input.style.cssText = 'box-sizing:border-box;width:100%;height:68px;resize:vertical;border:1px solid #334155;border-radius:5px;background:#0F172A;color:#F8FAFC;padding:6px;outline:none';
+    input.style.cssText = 'box-sizing:border-box;width:100%;height:68px;resize:vertical;border:1px solid ' + theme.border +
+      ';border-radius:5px;background:' + theme.input + ';color:' + theme.text + ';padding:6px;outline:none';
     const actions = document.createElement('div');
     actions.style.cssText = 'display:flex;justify-content:flex-end;gap:6px;margin-top:7px';
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
     dismiss.textContent = 'Dismiss';
-    dismiss.style.cssText = 'border:1px solid #334155;border-radius:4px;background:#1E293B;color:#CBD5E1;padding:4px 7px';
+    dismiss.style.cssText = 'border:1px solid ' + theme.border + ';border-radius:4px;background:' + theme.quiet +
+      ';color:' + theme.label + ';padding:4px 7px';
     const add = document.createElement('button');
     add.type = 'button';
     add.textContent = 'Add';
-    add.style.cssText = 'border:1px solid #3B82F6;border-radius:4px;background:#3B82F6;color:white;padding:4px 9px;font-weight:700';
+    add.style.cssText = 'border:1px solid ' + theme.accent + ';border-radius:4px;background:' + theme.accent +
+      ';color:' + theme.onAccent + ';padding:4px 9px;font-weight:700';
     dismiss.addEventListener('click', function () { popup.remove(); });
     add.addEventListener('click', function () {
       const text = input.value.trim();

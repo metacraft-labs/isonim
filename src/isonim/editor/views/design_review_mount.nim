@@ -666,6 +666,16 @@ proc fetchGalleryTiles*(st: DesignReviewState) =
 # a stub daemon socket — it goes red if either wiring is removed.
 # ---------------------------------------------------------------------------
 
+const
+  # The drawer-mode close chip's colours: the editor theme's popup surface,
+  # border and primary text (``injectEditorStyles`` sets them per
+  # ``data-theme``), so the chip follows the Light and Dark themes the way
+  # the sidebar history button does. The fallbacks are the Light values,
+  # the default theme's.
+  galleryCloseChipText = "var(--isonim-text-primary, #1D1C1A)"
+  galleryCloseChipBg = "var(--isonim-bg-popup, #FFFFFF)"
+  galleryCloseChipBorder = "var(--isonim-border-popup, #CFCCC7)"
+
 const DefaultGalleryLayoutOwner* = "local"
   ## The editor has no session / identity layer yet, so ``scope: "user"``
   ## saves need a stable owner id to satisfy the API's
@@ -1039,8 +1049,10 @@ proc mountGalleryHostForEditor*[R, E](r: R; parent: E; vm: EditorVM): E =
       width = "100%",
       `aria-live` = "polite")
   # CHRM-M7 — close affordance that surfaces only in drawer (narrow)
-  # mode. The chip is appended to the host BEFORE the overlay body
-  # so it floats above the gallery toolbar at the top-right corner.
+  # mode. Its colours are the editor theme's popup tokens
+  # (``galleryCloseChip*``), so it follows Light and Dark. The chip is
+  # appended to the host BEFORE the overlay body so it floats above the
+  # gallery toolbar at the top-right corner.
   # Wide / laptop modes hide it via the same data-attribute path
   # used elsewhere in the file. The chip drives the gallery host
   # state back to ``ghsClosed`` so the drawer dismisses cleanly.
@@ -1055,9 +1067,9 @@ proc mountGalleryHostForEditor*[R, E](r: R; parent: E; vm: EditorVM): E =
       width = "32px", height = "32px",
       align_items = "center", justify_content = "center",
       font_size = "16px", font_weight = "600",
-      color = "#F1F5F9",
-      background_color = "#1E293B",
-      border = "1px solid #334155",
+      color = galleryCloseChipText,
+      background_color = galleryCloseChipBg,
+      border = "1px solid " & galleryCloseChipBorder,
       border_radius = "16px",
       cursor = "pointer",
       z_index = "10",

@@ -20,8 +20,13 @@ const
   textSecondary = "var(--isonim-text-secondary, #4A4742)"
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "var(--isonim-text-dim, #8D887E)"
-  warn = "#F59E0B"
+  # Ownership conflicts: the theme's warning colour (Dark: #F59E0B).
+  warn = "var(--isonim-warn, #9A3412)"
   border = "var(--isonim-border, #E5E0D7)"
+  # The Ownership row's ground: the theme's input surface, which in the
+  # Dark theme is the colour the row had (``#0F172A``) and in Light is a
+  # white ground under the row's theme-coloured text and border.
+  ownershipBg* = "var(--isonim-bg-input, #FFFFFF)"
 
 proc propertyScopeLabel(schema: DesignSystemSchema; element: ElementRef;
     prop: PropertyInfo): string =
@@ -143,7 +148,7 @@ proc mountSectionSource*[R, E](r: R; parent: E; vm: EditorVM) =
       tdiv(`data-source-row` = "ownership",
             display = "flex", flex_direction = "column", gap = "4px",
             border = "1px solid " & border, border_radius = "4px",
-            padding = "6px 8px", background_color = "#0F172A",
+            padding = "6px 8px", background_color = ownershipBg,
             font_size = "11px"):
         span(color = textDim, font_size = "10px",
               text_transform = "uppercase", letter_spacing = "0.4px"):

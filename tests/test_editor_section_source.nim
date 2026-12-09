@@ -75,6 +75,38 @@ suite "Phase G section_source":
         "data-source-ownership-warning") == "true"
       dispose()
 
+  test "the Ownership row wears the theme's colours in every state":
+    # The row is drawn on the theme's input surface, as its text and border
+    # already were in theme colours. A fixed Studio Dark ground here left
+    # dark text on a near-black box in the Light theme. Each colour the row
+    # paints, with and without conflicts, must be a theme variable, so the
+    # theme's own token set decides it in Light and Dark alike.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let root = r.createElement("div")
+      let vm = createEditorVM()
+      mountSectionSource[MockRenderer, MockNode](r, root, vm)
+      let row = findByAttr(root, "data-source-row", "ownership")
+      let ownership = findByAttr(root, "data-source-ownership", "true")
+      require row != nil
+      require ownership != nil
+      check row.styles["background-color"] == ownershipBg
+      check row.styles["background-color"].startsWith("var(--isonim-")
+      check row.styles["border"].contains("var(--isonim-")
+      proc themed(node: MockNode) =
+        for key in ["color", "background-color"]:
+          if node.styles.hasKey(key):
+            check node.styles[key].startsWith("var(--isonim-")
+        for child in node.children:
+          if child.kind == mnkElement: themed(child)
+      themed(row)
+      vm.inspector.conflicts.val = @[CSSSourceConflict()]
+      check ownership.attributes.getOrDefault(
+        "data-source-ownership-warning") == "true"
+      check ownership.styles["color"].startsWith("var(--isonim-warn")
+      themed(row)
+      dispose()
+
 
   test "mapped readonly owners and style API agree with shared scope semantics":
     createRoot do (dispose: proc()):

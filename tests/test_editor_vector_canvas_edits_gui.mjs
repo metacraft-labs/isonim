@@ -22,7 +22,10 @@
  * viewport cuts one, and nothing is drawn over it -- and clicking one does
  * not scroll the canvas away. (8) A symbol whose content is a whole
  * `<svg>` (as a sidebar SVG symbol row's "Edit" opens it, on its artboard):
- * the editable path's nodes are shown on the overlay, each at the point
+ * the artboard wears the editor theme's card surface and follows a theme
+ * switch, without its ground entering the export (editor spec "Built with
+ * IsoNim (Dogfooding)": theme tokens); the editable path's nodes are shown
+ * on the overlay, each at the point
  * where the canvas draws the symbol's path, and a node drag moves the
  * symbol's own shape, keeping its fill and adding no shape: one source
  * change, written, one path-history entry, which the path undo takes back
@@ -367,6 +370,24 @@ try {
         paths:e.canvas.getObjects().filter(o=>o instanceof fabric.Path).length,
         bound:!!e.editablePathObject&&e.canvas.getObjects().includes(e.editablePathObject),
         fill:e.editablePathObject?String(e.editablePathObject.fill):null};});
+    // The artboard is editor chrome, so it takes the theme's card surface
+    // and follows a theme switch; its background stays out of the export.
+    const ground=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');
+      return {canvas:String(h.__isonimVectorEditor.canvas.backgroundColor),theme:getComputedStyle(h).getPropertyValue('--isonim-bg-card').trim(),
+        exported:h.__isonimVectorEditor.rawSvg()};});
+    const setTheme=(t)=>p.evaluate((t)=>{document.documentElement.setAttribute('data-theme',t);
+      for(const e of document.querySelectorAll('[data-isonim-editor]'))e.setAttribute('data-theme',t);},t);
+    {
+      const light=await ground();
+      assert.ok(light.theme.length>0,'the host sits in a theme');
+      assert.equal(light.canvas,light.theme,'the artboard wears the theme\'s card surface');
+      await setTheme('dark');
+      await assertPoll(async()=>{const g=await ground();return g.canvas===g.theme&&g.canvas!==light.canvas;},true,'the artboard follows a switch to Dark');
+      await setTheme('light');
+      await assertPoll(async()=>(await ground()).canvas,light.canvas,'and back to Light');
+      // fabric writes a canvas background as a full-size rect first thing.
+      assert.ok(!/<rect[^>]*width="100%"[^>]*height="100%"/.test(light.exported),'the artboard\'s ground is not exported with the symbol');
+    }
     const s0=await sources();const before=await shown();const objects=await count();
     assert.equal(before.display!=='none',true,'the path-node overlay is shown on the artboard');
     assert.equal(before.visible,'true','the overlay draws the path\'s nodes');
@@ -401,7 +422,7 @@ try {
     await assertPoll(node0,[190,70],'the toolbar path undo takes the drag back');
     await written(s1,'the path undo');
     svgSymbol='';
-    cases.push('an <svg> symbol on its artboard shows its path\'s nodes where they are drawn, and a node drag is one edit of its own shape');
+    cases.push('an <svg> symbol on its artboard, in the theme\'s colours, shows its path\'s nodes where they are drawn, and a node drag is one edit of its own shape');
   }
 
   // 9. From an `<svg>` symbol on its artboard to a bare-path symbol: the

@@ -189,14 +189,59 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   overlay.style.zIndex = '3';
   host.appendChild(overlay);
 
+  // A symbol's artboard is editor chrome: its background is left out of
+  // the symbol's export (`rawSvg`), so it takes the editor theme's card
+  // surface, read from the theme's custom property where the host sits
+  // (Light and Dark set `--isonim-*` per `data-theme`, `injectEditorStyles`).
+  // A fabric canvas takes a colour, not a `var()`, so the property's
+  // computed value is read when the canvas is created, when a symbol is
+  // loaded, and again whenever a `data-theme` changes. The fallback is the
+  // Dark theme's sidebar colour the artboard used before, for a host with
+  // no theme above it.
+  //
+  // The demo canvas (a symbol whose content is not a whole `<svg>`) keeps
+  // its fixed dark ground: that canvas is exported with its background, so
+  // its colour is part of what the symbol's file receives, and its sample
+  // shapes and title are drawn for a dark ground.
+  const artboardFallback = '#15161F';
+  const demoCanvasBackground = '#111827';
+  const artboardBackground = () => {
+    try {
+      const value = getComputedStyle(host).getPropertyValue('--isonim-bg-card').trim();
+      if (value) return value;
+    } catch (e) {}
+    return artboardFallback;
+  };
   const canvas = new fabricLib.Canvas(canvasEl, {
     selection: true,
     preserveObjectStacking: true,
-    backgroundColor: hasInitialSvg ? '#15161F' : '#111827'
+    backgroundColor: hasInitialSvg ? artboardBackground() : demoCanvasBackground
   });
   canvas.isDrawingMode = false;
+  host.dataset.vectorCanvasBackground = canvas.backgroundColor;
 
   let artboardBounds = null;
+  // Paint the artboard again from the theme, when it shows one.
+  const repaintArtboard = () => {
+    if (!artboardBounds) return;
+    const next = artboardBackground();
+    if (canvas.backgroundColor === next) return;
+    canvas.backgroundColor = next;
+    host.dataset.vectorCanvasBackground = next;
+    canvas.requestRenderAll();
+  };
+  // A host not yet in the document has no theme to read; once the mount
+  // has placed it, the artboard is painted from the theme it sits in.
+  globalThis.__isonimDeferView(host, repaintArtboard, 0);
+  if (typeof MutationObserver === 'function') {
+    // The theme is switched by setting `data-theme` on the document root and
+    // on the editor shell's root; either change can move the property's
+    // value at the host.
+    const themeObserver = new MutationObserver(repaintArtboard);
+    themeObserver.observe(document.documentElement,
+      { attributes: true, attributeFilter: ['data-theme'], subtree: true });
+    globalThis.__isonimViewCleanup(host, () => themeObserver.disconnect());
+  }
   // The demo canvas a symbol whose content is not a whole `<svg>` is drawn
   // on: a title naming the symbol and a few sample shapes, beside the
   // symbol's own path (the editable path) and its imported content. Drawn
@@ -1145,7 +1190,8 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         overlay.style.height = `${size}px`;
         overlay.style.display = 'block';
         sizeHost(size, size);
-        canvas.backgroundColor = '#15161F';
+        canvas.backgroundColor = artboardBackground();
+        host.dataset.vectorCanvasBackground = canvas.backgroundColor;
         artboardBounds = { x: 46, y: 46, size: 288 };
         this.clearEditablePath();
         // As the mount does: the cleared artboard is accepted at once, so
@@ -1161,7 +1207,8 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         overlay.style.height = '420px';
         overlay.style.display = 'block';
         sizeHost(720, 420);
-        canvas.backgroundColor = '#111827';
+        canvas.backgroundColor = demoCanvasBackground;
+        host.dataset.vectorCanvasBackground = canvas.backgroundColor;
         artboardBounds = null;
         // As the mount draws such a symbol: the previous symbol's editable
         // path and its history go, the demo canvas is drawn again, the new

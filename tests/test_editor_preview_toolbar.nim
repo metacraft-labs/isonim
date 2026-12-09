@@ -9,7 +9,7 @@ import isonim/core/[computation, owner, signals]
 import isonim/editor/[viewmodels, types]
 import isonim/editor/views/shell
 from isonim/editor/views/design_review_mount import
-  mountSidebarHistoryButtonForEditor
+  mountSidebarHistoryButtonForEditor, mountGalleryHostForEditor
 import isonim/testing/mock_dom
 
 proc findByAttr(node: MockNode; name, value: string): MockNode =
@@ -183,4 +183,24 @@ suite "Responsive preview toolbar":
       # Theme variables, so each theme's token set applies to the copy.
       check copy.styles["background-color"].startsWith("var(--isonim-")
       check copy.styles["color"].startsWith("var(--isonim-")
+      dispose()
+
+  test "the gallery's drawer close chip wears the theme's colours":
+    # At 768 px and narrower the open gallery is a drawer over the editor,
+    # with a close chip at its top-right corner. The chip was painted in
+    # fixed Studio Dark colours, a dark patch in the Light theme; its text,
+    # ground and border are now the theme's popup tokens, so each theme's
+    # token set applies to it.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let vm = createEditorVM()
+      let parent = r.createElement("div")
+      discard mountGalleryHostForEditor[MockRenderer, MockNode](r, parent, vm)
+      let chip = findByAttr(parent, "data-design-review-gallery-close", "true")
+      require chip != nil
+      check chip.styles["color"] == "var(--isonim-text-primary, #1D1C1A)"
+      check chip.styles["background-color"] ==
+        "var(--isonim-bg-popup, #FFFFFF)"
+      check chip.styles["border"] ==
+        "1px solid var(--isonim-border-popup, #CFCCC7)"
       dispose()

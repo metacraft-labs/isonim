@@ -275,6 +275,29 @@ async function resizeRightPanel(page: Page, width: number) {
   await page.mouse.up();
 }
 
+// The theme colour `property` resolves to where `frameSelector` sits in the
+// editor, as the browser computes it (rgb), for comparing with a computed
+// colour inside the frame.
+async function editorThemeColorAt(
+  page: Page,
+  frameSelector: string,
+  cssProperty: "background-color" | "color",
+  variable: string,
+) {
+  return page.evaluate(
+    ({ frameSelector, cssProperty, variable }) => {
+      const frame = document.querySelector(frameSelector)!;
+      const probe = document.createElement("div");
+      probe.style.setProperty(cssProperty, `var(${variable})`);
+      frame.parentElement!.appendChild(probe);
+      const value = getComputedStyle(probe).getPropertyValue(cssProperty);
+      probe.remove();
+      return value;
+    },
+    { frameSelector, cssProperty, variable },
+  );
+}
+
 async function sourcePropertyInput(page: Page, property: string) {
   await openSourcePropertyRows(page);
   const row = page.locator(`[data-component-props-list] [data-property-row-css-property="${property}"]`).first();
@@ -1783,6 +1806,33 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(
       editFrame.getByLabel("Comment on selected element"),
     ).toBeVisible();
+    // The popover is the editor's control over the page it shows, so it
+    // wears the editor's theme: its surface and text are the theme's popup
+    // surface and primary text where the frame sits in the editor.
+    const previewFrame = 'iframe[title="Editable component preview"]';
+    const popover = editFrame.locator("#isonim-editor-comment-popup");
+    expect(
+      await popover.evaluate((n) => getComputedStyle(n).backgroundColor),
+      "the comment popover's surface is the theme's popup surface",
+    ).toBe(
+      await editorThemeColorAt(
+        page,
+        previewFrame,
+        "background-color",
+        "--isonim-bg-popup",
+      ),
+    );
+    expect(
+      await popover.evaluate((n) => getComputedStyle(n).color),
+      "the comment popover's text is the theme's primary text",
+    ).toBe(
+      await editorThemeColorAt(
+        page,
+        previewFrame,
+        "color",
+        "--isonim-text-primary",
+      ),
+    );
     await expectStableVisualSnapshot(page, "m43-comment-mode-popover.png");
 
     await page.goto("/");
