@@ -1,4 +1,6 @@
-import std/[json, os, strutils, tables, tempfiles, unittest]
+import std/[json, os, osproc, streams, strutils, tables, tempfiles, unittest]
+
+import isonim/editor/design_review/png_codec
 
 const
   MatrixPath = "docs/contributors/editor-feature-matrix.json"
@@ -611,23 +613,95 @@ proc collectSnapshotFiles(node: JsonNode; into: var seq[string]) =
   else:
     discard
 
-proc identicalBaselineFindings(paths: openArray[string]): seq[string] =
+const
+  BaselinePixelDiffScript = "tests/browser/baseline_pixel_diff.mjs"
+  MinDistinctPixelRatio = 0.002
+    ## Two baselines of one size show distinct states only when the visual
+    ## test's comparison finds more than this share of their pixels
+    ## different. Below it they are one state captured twice, whatever their
+    ## bytes. Measured at isonim `c0b00cee`, the closest two of the 16
+    ## baselines are 12251 of 1296000 pixels apart (0.95%), and the scope
+    ## chooser, the smallest state one capture adds over another, is about
+    ## 1.3%; two captures of one state differ by anti-aliasing noise, a few
+    ## pixels. 0.2% (2592 pixels of a 1440 x 900 capture) sits between the
+    ## two, well clear of each.
+
+proc baselinePixelDistances(paths: openArray[string];
+                            findings: var seq[string]): JsonNode =
+  ## What `tests/browser/baseline_pixel_diff.mjs` measures for `paths`: each
+  ## image's size, and the pixels the visual test's own comparison finds
+  ## different between every two of one size. nil, with a finding, when it
+  ## cannot be measured.
+  let node = findExe("node")
+  if node.len == 0:
+    findings.add "cannot compare the visual baselines by their pixels: " &
+      "no `node` on PATH (the dev shell provides it)"
+    return nil
+  if not fileExists(BaselinePixelDiffScript):
+    findings.add "no such file: " & BaselinePixelDiffScript
+    return nil
+  var args = @[BaselinePixelDiffScript]
+  args.add paths
+  let process = startProcess(node, args = args,
+                             options = {poUsePath, poStdErrToStdOut})
+  let output = process.outputStream.readAll
+  let code = process.waitForExit
+  process.close
+  if code != 0:
+    findings.add "cannot compare the visual baselines by their pixels: " &
+      BaselinePixelDiffScript & " exited " & $code & ": " & output.strip
+    return nil
+  try:
+    result = parseJson(output)
+  except JsonParsingError:
+    findings.add "cannot compare the visual baselines by their pixels: " &
+      BaselinePixelDiffScript & " printed no JSON: " & output.strip
+    return nil
+
+proc sameStateBaselineFindings(paths: openArray[string]): seq[string] =
   ## A finding for every visual baseline among `paths` that is missing or
-  ## empty, and for every two that are byte for byte the same image: a
-  ## baseline is the evidence for its own state, so two identical ones show
-  ## one state twice, whatever their names claim.
+  ## empty, and for every two that show the same thing: byte for byte the
+  ## same, or the same size with no more than `MinDistinctPixelRatio` of
+  ## their pixels different by the visual test's own comparison. A baseline
+  ## is the evidence for its own state, so two that look the same show one
+  ## state twice, whatever their names claim, and two captures of one state
+  ## need not be the same bytes.
+  var present: seq[string]
   var bytes: seq[(string, string)]
   for path in paths:
     let text = checkedText(path, result)
     if fileExists(path) and text.len == 0:
       result.add "empty visual baseline: " & path
     if text.len > 0:
+      present.add path
       bytes.add (path, text)
+  var reported: seq[(string, string)]
   for i in 0 ..< bytes.len:
     for j in i + 1 ..< bytes.len:
       if bytes[i][1] == bytes[j][1]:
         result.add bytes[i][0] & " and " & bytes[j][0] &
           " are the same image"
+        reported.add (bytes[i][0], bytes[j][0])
+  if present.len < 2:
+    return
+  let measured = baselinePixelDistances(present, result)
+  if measured.isNil:
+    return
+  var pixelsOf: Table[string, int]
+  for image in measured["images"].getElems:
+    pixelsOf[image["path"].getStr] =
+      image["width"].getInt * image["height"].getInt
+  for pair in measured["pairs"].getElems:
+    let left = pair["left"].getStr
+    let right = pair["right"].getStr
+    if (left, right) in reported:
+      continue
+    let different = pair["differentPixels"].getInt
+    let pixels = pixelsOf.getOrDefault(left)
+    if pixels > 0 and different.float <= MinDistinctPixelRatio * pixels.float:
+      result.add left & " and " & right & " show the same thing: " &
+        $different & " of " & $pixels & " pixels differ, no more than " &
+        formatFloat(MinDistinctPixelRatio * 100, ffDecimal, 1) & "%"
 
 const MissingSiblingDiagnostic = """
 test_editor_release_gate requires the metacraft-web sibling repo to be
@@ -956,11 +1030,13 @@ suite "IsoNim editor maturity gate":
     # M43 baselines the feature rows name are captured in the same visual
     # test, and two of them were once byte-identical to M55 ones (captured
     # back to back from one page state). Every baseline the matrix names is
-    # compared with every other.
+    # compared with every other, by what it shows: the visual test's own
+    # pixel comparison, so a second capture of one state is caught even
+    # when its bytes differ.
     var paths: seq[string]
     collectSnapshotFiles(matrix(), paths)
     check paths.len >= RequiredM55VisualBaselines.len
-    checkFindings identicalBaselineFindings(paths)
+    checkFindings sameStateBaselineFindings(paths)
 
   test "m55_gate_rejects_figma_webflow_overclaim_without_release_evidence":
     let doc = matrix()
@@ -1040,19 +1116,69 @@ suite "IsoNim editor maturity gate":
     check checkedText("tests/no-such-test-file.spec.ts", missing) == ""
     check missing == @["no such file: tests/no-such-test-file.spec.ts"]
 
-    # Two identical baselines are a finding; distinct ones are not.
+    # Two baselines that show the same thing are a finding, whether their
+    # bytes are equal or not; distinct ones are not. The images are drawn
+    # here: a striped ground with a few marks, the same with five pixels
+    # changed (a second capture of one state: other bytes, the same
+    # picture), the same with a 60 x 40 panel added (another state), and
+    # one of another size.
+    proc drawn(width, height: int; panel = false;
+               changed: openArray[(int, int)] = []): string =
+      var image = PngImage(width: width, height: height,
+                           pixels: newSeq[byte](width * height * 4))
+      proc put(x, y: int; r, g, b: byte) =
+        let at = (y * width + x) * 4
+        image.pixels[at] = r
+        image.pixels[at + 1] = g
+        image.pixels[at + 2] = b
+        image.pixels[at + 3] = 255
+      for y in 0 ..< height:
+        for x in 0 ..< width:
+          let shade = byte(if (y div 10) mod 2 == 0: 245 else: 225)
+          put(x, y, shade, shade, shade)
+      for x in 20 ..< 120:
+        put(x, 50, 30, 30, 30)
+      if panel:
+        for y in 20 ..< 60:
+          for x in 130 ..< 190:
+            put(x, y, 79, 70, 229)
+      for (x, y) in changed:
+        put(x, y, 20, 20, 20)
+      let encoded = encodePng32(image)
+      result = newString(encoded.len)
+      for i, b in encoded:
+        result[i] = char(b)
     let dir = createTempDir("isonim-gate-", "")
     try:
-      writeFile(dir / "a.png", "one image")
-      writeFile(dir / "b.png", "one image")
-      writeFile(dir / "c.png", "another image")
-      check identicalBaselineFindings(
-        [dir / "a.png", dir / "c.png"]).len == 0
-      check identicalBaselineFindings(
-        [dir / "a.png", dir / "b.png", dir / "c.png"]) ==
+      let ground = drawn(200, 100)
+      writeFile(dir / "a.png", ground)
+      writeFile(dir / "b.png", ground)
+      writeFile(dir / "near.png", drawn(200, 100,
+        changed = [(5, 5), (150, 80), (90, 20), (199, 0), (0, 99)]))
+      writeFile(dir / "panel.png", drawn(200, 100, panel = true))
+      writeFile(dir / "tall.png", drawn(100, 200))
+      check readFile(dir / "near.png") != ground
+      check sameStateBaselineFindings(
+        [dir / "a.png", dir / "panel.png", dir / "tall.png"]).len == 0
+      check sameStateBaselineFindings(
+        [dir / "a.png", dir / "b.png", dir / "panel.png"]) ==
         @[dir / "a.png" & " and " & dir / "b.png" & " are the same image"]
-      check identicalBaselineFindings([dir / "gone.png"]) ==
+      let near = sameStateBaselineFindings(
+        [dir / "a.png", dir / "near.png", dir / "panel.png"])
+      checkpoint $near
+      check near.len == 1
+      check near.len == 1 and near[0].startsWith(
+        dir / "a.png" & " and " & dir / "near.png" & " show the same thing: ")
+      check sameStateBaselineFindings([dir / "gone.png"]) ==
         @["no such file: " & dir / "gone.png"]
+      # A file that is not a PNG cannot be compared by its pixels: that is
+      # a finding too, not a pass.
+      writeFile(dir / "text.png", "not an image")
+      let unreadable = sameStateBaselineFindings(
+        [dir / "a.png", dir / "text.png"])
+      checkpoint $unreadable
+      check unreadable.len == 1 and
+        unreadable[0].contains("not a PNG: " & dir / "text.png")
     finally:
       removeDir(dir)
 
