@@ -220,6 +220,48 @@ async function expectPagePreviewShows(page: Page, texts: string[]) {
   }
 }
 
+// Put the story tree's `label` section header at the top of the tree's
+// scroller (or the scroller at its end, when the tree is too short for
+// that), and wait until it stays there across two frames. Where the tree
+// comes to rest after opening a story is not the same on every run: the
+// click scrolls its target into view, and the rows that load afterwards
+// move the offset by different amounts (measured: the Components captures
+// showed the tree at two different offsets in consecutive runs, while each
+// passed against the baseline). A capture is evidence only when it shows
+// the same state every time, so the offset is set, not waited for.
+async function settleSidebarAtSection(page: Page, label: string) {
+  const header = page
+    .locator(`[data-quicknav-section]:has([aria-label="Open ${label} section"])`)
+    .first();
+  await expect
+    .poll(
+      async () =>
+        header.evaluate(async (node) => {
+          let scroller = node.parentElement;
+          while (scroller && scroller.scrollHeight <= scroller.clientHeight + 1)
+            scroller = scroller.parentElement;
+          if (!scroller) return true;
+          const offset = () =>
+            node.getBoundingClientRect().top -
+            scroller!.getBoundingClientRect().top;
+          scroller.scrollTop += offset();
+          const placed = scroller.scrollTop;
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          );
+          const atEnd =
+            scroller.scrollTop >=
+            scroller.scrollHeight - scroller.clientHeight - 1;
+          return (
+            scroller.scrollTop === placed &&
+            (Math.abs(offset()) <= 1 || atEnd)
+          );
+        }),
+      { message: `the story tree rests at its ${label} section` },
+    )
+    .toBe(true);
+}
+
 async function openDestinationComponentDetail(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: "Open Components section" }).click();
@@ -273,6 +315,31 @@ async function resizeRightPanel(page: Page, width: number) {
   await page.mouse.down();
   await page.mouse.move(box!.x + box!.width / 2 + before!.width - width, box!.y + 40);
   await page.mouse.up();
+}
+
+// Scroll every scrollable element under `root` to its top, and wait until
+// each stays there across animation frames. A capture of a scrolled list is
+// evidence only when the list is at the same offset on every run: after the
+// shared-edit review and its undo, the inspector's list was left at an
+// offset that differed by about 2% of the capture's pixels between runs.
+async function settleScrollAtTop(root: Locator) {
+  await expect
+    .poll(
+      async () =>
+        root.evaluate(async (node) => {
+          const scrollers = [node, ...Array.from(node.querySelectorAll("*"))]
+            .filter((el) => el.scrollHeight > el.clientHeight + 1);
+          for (const el of scrollers) el.scrollTop = 0;
+          // Two frames: a smooth scroll or a scrollIntoView still running
+          // would move one of them off the top again in that time.
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          );
+          return scrollers.every((el) => el.scrollTop === 0);
+        }),
+      { message: "the inspector's lists settle at their top" },
+    )
+    .toBe(true);
 }
 
 // The theme colour `property` resolves to where `frameSelector` sits in the
@@ -1682,6 +1749,15 @@ test.describe("IsoNim packaged editor example", () => {
     expect(historyHitBox!.height).toBeGreaterThanOrEqual(44 - subpixel);
     expect(historyGlyphBox!.width).toBeCloseTo(18, 2);
     expect(historyGlyphBox!.height).toBeCloseTo(18, 2);
+    // At this width the preview is hidden, so the Layers panel settles on its
+    // empty state. It first shows a row of the page as loaded, and two equal
+    // screenshots of that row would satisfy toHaveScreenshot as well: wait
+    // for the state the baseline records.
+    const mobileLayers = page.locator('[data-scene-graph-rows="true"]');
+    await expect(
+      mobileLayers.locator('[data-scene-graph-empty="true"]'),
+    ).toContainText("Nothing to show");
+    await expect(mobileLayers.locator("[data-scene-graph-row]")).toHaveCount(0);
     await expectStableVisualSnapshot(page, "m43-shell-mobile-width.png");
 
     await page.setViewportSize(desktop);
@@ -1695,6 +1771,7 @@ test.describe("IsoNim packaged editor example", () => {
       page.locator('[data-component-props-list] [data-property-row-css-property="padding"]').getByRole("group", { name: "Choose source scope for padding", exact: true }),
     ).toBeVisible();
     await expect(page.locator('[data-scene-graph="true"]')).toBeVisible();
+    await settleSidebarAtSection(page, "Components");
     await expectStableVisualSnapshot(page, "m55-compact-inspector.png");
     await expectStableVisualSnapshot(
       page,
@@ -1726,6 +1803,7 @@ test.describe("IsoNim packaged editor example", () => {
         exact: true,
       }),
     ).toBeVisible();
+    await settleSidebarAtSection(page, "Components");
     await expectStableVisualSnapshot(page, "m55-scope-selector.png");
     await page.keyboard.press("Escape");
     await expect(scopePopup).toBeHidden();
@@ -1793,6 +1871,8 @@ test.describe("IsoNim packaged editor example", () => {
       "data-right-panel-width",
       "280",
     );
+    await settleScrollAtTop(page.locator(".editor-inspector"));
+    await settleSidebarAtSection(page, "Components");
     await expectStableVisualSnapshot(page, "m43-narrow-right-panel.png");
 
     await openDestinationComponentEdit(page);
@@ -1833,6 +1913,7 @@ test.describe("IsoNim packaged editor example", () => {
         "--isonim-text-primary",
       ),
     );
+    await settleSidebarAtSection(page, "Components");
     await expectStableVisualSnapshot(page, "m43-comment-mode-popover.png");
 
     await page.goto("/");
@@ -1844,6 +1925,11 @@ test.describe("IsoNim packaged editor example", () => {
     await expectStableVisualSnapshot(page, "m43-ai-mode-proposals.png");
 
     await openDestinationComponentDetail(page);
+    await settleSidebarAtSection(page, "Components");
+    // The story was opened by a click in the tree, so the pointer rests over
+    // whichever row the settled tree puts under it, and would capture that
+    // row's hover. Rest it on the status bar's empty middle instead.
+    await page.mouse.move(desktop.width / 2, desktop.height - 12);
     await expectStableVisualSnapshot(page, "m55-component-api-editor.png");
     await expectStableVisualSnapshot(page, "m43-component-variant-matrix.png");
 
