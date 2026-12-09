@@ -3913,6 +3913,254 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check vm.vectorEditor.symbols.val[1].svgContent == undefinedRef
       dispose()
 
+  test "vector_editor_imported_gradient_reference_is_the_objects_gradient":
+    # A shape whose fill, or else whose stroke, refers to a linear or
+    # radial gradient the content defines paints with that gradient: it is
+    # loaded as the object's gradient paint, as the gradient property sets
+    # it. A gradient that takes its stops from another (``href``) is still
+    # the gradient the shape names. A reference to an id the content does
+    # not define is the fill as written, and no gradient is made up for it.
+    # An operation writes each reference and each definition back as it
+    # was, once, and loading that content gives the same gradients again.
+    createRoot proc(dispose: proc()) =
+      let painted = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 64 64\"><defs><linearGradient id=\"lin\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#60A5FA\" /><stop offset=\"1\" stop-color=\"#1D4ED8\" /></linearGradient><radialGradient id=\"rad\" cx=\"0.5\" cy=\"0.5\" r=\"0.5\"><stop offset=\"0\" stop-color=\"#FDE68A\" /><stop offset=\"1\" stop-color=\"#F59E0B\" /></radialGradient><linearGradient id=\"chained\" href=\"#lin\" x2=\"0\" y2=\"1\" /><linearGradient id=\"old-chained\" xlink:href=\"#lin\" gradientTransform=\"rotate(45)\" /></defs><rect id=\"filled\" x=\"2\" y=\"2\" width=\"12\" height=\"12\" fill=\"url(#lin)\" /><circle id=\"radial\" cx=\"24\" cy=\"8\" r=\"6\" fill=\"url(#rad)\" /><rect id=\"stroked\" x=\"34\" y=\"2\" width=\"12\" height=\"12\" fill=\"#111827\" stroke=\"url(#lin)\" stroke-width=\"2\" /><rect id=\"chain\" x=\"2\" y=\"20\" width=\"12\" height=\"12\" fill=\"url(#chained)\" /><rect id=\"old-chain\" x=\"20\" y=\"20\" width=\"12\" height=\"12\" fill=\"url(#old-chained)\" /><rect id=\"quoted\" x=\"38\" y=\"20\" width=\"12\" height=\"12\" style=\"fill:url('#rad') #F59E0B\" /><rect id=\"missing\" x=\"2\" y=\"40\" width=\"12\" height=\"12\" fill=\"url(#nowhere)\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Painted", category: "Icons", svgContent: painted,
+          width: 64, height: 64)]
+      check vm.selectVectorSymbol(0)
+      check painted.diagnoseUnkeptVectorSvgContent.len == 0
+      let expected = @[("filled", "lin", "url(#lin)"),
+        ("radial", "rad", "url(#rad)"), ("stroked", "lin", "#111827"),
+        ("chain", "chained", "url(#chained)"),
+        ("old-chain", "old-chained", "url(#old-chained)"),
+        ("quoted", "rad", "url('#rad') #F59E0B"),
+        ("missing", "", "url(#nowhere)")]
+      template checkGradients(doc: VectorDocument) =
+        check doc.objects.mapIt(it.id) == expected.mapIt(it[0])
+        check doc.objects.mapIt(it.gradient) == expected.mapIt(it[1])
+        check doc.objects.mapIt(it.fill) == expected.mapIt(it[2])
+        check doc.objects.filterIt(it.id == "stroked").mapIt(it.stroke) ==
+          @["url(#lin)"]
+      checkGradients(vm.vectorEditor.document.val)
+
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "filled", kind: vpkOpacity, value: "0.5")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient id=\"lin\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#60A5FA\" /><stop offset=\"1\" stop-color=\"#1D4ED8\" /></linearGradient>") == 1
+      check content.count("<radialGradient id=\"rad\" cx=\"0.5\" cy=\"0.5\" r=\"0.5\">") == 1
+      check content.count("<linearGradient id=\"chained\" href=\"#lin\" x2=\"0\" y2=\"1\" />") == 1
+      check content.count("<linearGradient id=\"old-chained\" xlink:href=\"#lin\" gradientTransform=\"rotate(45)\" />") == 1
+      for id in ["lin", "rad", "chained", "old-chained"]:
+        check content.count("id=\"" & id & "\"") == 1
+      check not content.contains("id=\"nowhere\"")
+      check content.contains("stroke=\"url(#lin)\"")
+      check content.contains("fill=\"url('#rad') #F59E0B\"")
+      check content.contains("fill=\"url(#nowhere)\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      checkGradients(reloaded)
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
+  test "vector_editor_gradient_outside_defs_is_a_definition":
+    # A gradient is never drawn, so SVG lets it stand outside ``<defs>``.
+    # It is a definition there too, matched by its whole element name: a
+    # ``<linearGradient>`` is not a ``<line>``. The shapes painted with it
+    # load with it as their gradient paint, and an operation writes it
+    # back as it was, outside ``<defs>``, with the shapes' references.
+    createRoot proc(dispose: proc()) =
+      let loose = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><linearGradient id=\"sky\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#60A5FA\" /><stop offset=\"1\" stop-color=\"#1D4ED8\" /></linearGradient><rect id=\"box\" x=\"2\" y=\"2\" width=\"12\" height=\"12\" fill=\"url(#sky)\" /><line id=\"rule\" x1=\"2\" y1=\"20\" x2=\"30\" y2=\"20\" stroke=\"#111827\" /><g id=\"front\" data-layer=\"Front\"><radialGradient id=\"sun\"><stop offset=\"0\" stop-color=\"#FDE68A\" /></radialGradient><circle id=\"disc\" cx=\"24\" cy=\"8\" r=\"4\" fill=\"url(#sun)\" /></g></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Loose", category: "Icons", svgContent: loose,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      check loose.diagnoseUnkeptVectorSvgContent.len == 0
+      let doc = vm.vectorEditor.document.val
+      check doc.objects.mapIt(it.id) == @["box", "rule", "disc"]
+      check doc.objects.mapIt(it.kind) == @[vskRect, vskLine, vskEllipse]
+      check doc.objects.mapIt(it.gradient) == @["sky", "", "sun"]
+
+      let edited = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#111827"))
+      check edited.ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient id=\"sky\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#60A5FA\" /><stop offset=\"1\" stop-color=\"#1D4ED8\" /></linearGradient>") == 1
+      check content.count("<radialGradient id=\"sun\"><stop offset=\"0\" stop-color=\"#FDE68A\" /></radialGradient>") == 1
+      check content.count("id=\"sky\"") == 1
+      check content.count("id=\"sun\"") == 1
+      check not content.contains("<defs")
+      check content.count("<line ") == 1
+      check content.contains("fill=\"url(#sky)\"")
+      check content.contains("fill=\"url(#sun)\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.objects.mapIt(it.id) == @["box", "rule", "disc"]
+      check reloaded.objects.mapIt(it.gradient) == @["sky", "", "sun"]
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
+  test "vector_editor_gradient_in_a_painting_group_is_refused":
+    # A gradient inside a ``<g>`` that sets inheritable properties takes
+    # them (a ``currentColor`` stop takes the group's ``color``). The group
+    # is not written, so the gradient could not be written back exactly:
+    # the operation is refused, naming it, and the content stays as it was.
+    createRoot proc(dispose: proc()) =
+      let tinted = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><g color=\"#1D4ED8\"><linearGradient id=\"tint\"><stop offset=\"0\" stop-color=\"currentColor\" /></linearGradient><rect id=\"box\" x=\"2\" y=\"2\" width=\"12\" height=\"12\" fill=\"url(#tint)\" /></g></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Tinted", category: "Icons", svgContent: tinted,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      check vm.vectorEditor.document.val.objects.mapIt(it.id) == @["box"]
+      let refused = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#111827"))
+      check not refused.ok
+      check refused.diagnostics.anyIt(it.kind == vdkUnsupportedOperation and
+        it.message.contains("<linearGradient id=\"tint\">"))
+      check vm.vectorEditor.symbols.val[0].svgContent == tinted
+      dispose()
+
+  test "vector_editor_gradient_paint_loads_back_after_a_save":
+    # A gradient given to an object with the gradient property is written
+    # into the symbol's content with its definition, and the symbol opened
+    # again after a save paints the object with the same gradient. A
+    # further operation keeps one definition of it, and the document
+    # written and loaded again is the same document.
+    createRoot proc(dispose: proc()) =
+      let root = tempWorkspaceDir("vector-gradient-reload")
+      defer: removeDir(root)
+
+      let alphaFile = root / "alpha.svg"
+      let betaFile = root / "beta.svg"
+      let alpha0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"a\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"#111827\" /><rect id=\"b\" x=\"20\" y=\"2\" width=\"8\" height=\"8\" fill=\"#1D4ED8\" /></svg>"
+      let beta0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path id=\"beta-0\" d=\"M2 2h20v20H2z\" /></svg>"
+      atomicWrite(alphaFile, alpha0)
+      atomicWrite(betaFile, beta0)
+      let recorder = WorkspaceEditRecorder()
+      let schema = @[
+        WorkspaceEditableSchemaEntry(key: "symbols.alpha.svg",
+          kind: wskSvgSymbol, file: alphaFile, path: "symbols.alpha.svg",
+          story: writeStory, property: "svgContent"),
+        WorkspaceEditableSchemaEntry(key: "symbols.beta.svg",
+          kind: wskSvgSymbol, file: betaFile, path: "symbols.beta.svg",
+          story: writeStory, property: "svgContent")
+      ]
+      let group = "Vector Symbols"
+      let alphaStory = StoryRef(group: group, name: "Alpha",
+        kind: skVectorSymbol, index: 0)
+      let betaStory = StoryRef(group: group, name: "Beta",
+        kind: skVectorSymbol, index: 1)
+      let vm = createEditorVM(newEditorWorkspace(
+        title = "Vector gradient reload workspace",
+        storyGroups = @[StoryGroup(name: group, kind: skVectorSymbol,
+          items: @[
+            StoryItem(name: "Alpha", kind: skVectorSymbol, group: group),
+            StoryItem(name: "Beta", kind: skVectorSymbol, group: group)])],
+        vectorSymbols = @[
+          VectorSymbol(name: "Alpha", category: "Icons", svgContent: alpha0,
+            width: 32, height: 32),
+          VectorSymbol(name: "Beta", category: "Icons", svgContent: beta0,
+            width: 24, height: 24)
+        ],
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = adapterFor(root, schema, recorder = recorder),
+        initialVectorSymbol = some(0)))
+
+      check vm.openVectorEditor(alphaStory)
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "a", kind: vpkGradient, value: "brand")).ok
+      let painted = vm.vectorEditor.document.val
+      let roundTrip = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        painted.exportVectorDocumentSvg)
+      check roundTrip.objects.mapIt(it.gradient) ==
+        painted.objects.mapIt(it.gradient)
+      check roundTrip.objects.mapIt(it.fill) == painted.objects.mapIt(it.fill)
+      check vm.applyWorkspaceFileEdits().ok
+      check readFile(alphaFile) == vm.vectorEditor.symbols.val[0].svgContent
+
+      check vm.openVectorEditor(betaStory)
+      check vm.openVectorEditor(alphaStory)
+      let reopened = vm.vectorEditor.document.val
+      check reopened.objects.mapIt(it.id) == @["a", "b"]
+      check reopened.objects.mapIt(it.gradient) == @["brand", ""]
+      check reopened.objects.mapIt(it.fill) == @["url(#brand)", "#1D4ED8"]
+
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "b", kind: vpkStroke, value: "#22C55E")).ok
+      check vm.applyWorkspaceFileEdits().ok
+      let saved = readFile(alphaFile)
+      check saved.count("id=\"brand\"") == 1
+      check saved.contains("fill=\"url(#brand)\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        saved)
+      check reloaded.objects.mapIt(it.gradient) == @["brand", ""]
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == saved
+      dispose()
+
+  test "vector_editor_imported_gradient_is_defined_once_however_its_id_is_written":
+    # A gradient the content defines is the one definition of its id,
+    # however the id attribute is written: in single quotes, with spaces
+    # around the ``=``, or with a character reference. The objects painted
+    # with it keep it as their gradient paint, and an operation writes no
+    # second gradient under that id -- a second definition would be a
+    # duplicate id, and a linear one would replace a radial gradient's
+    # paint. Giving an object a gradient the content already defines
+    # refers to that definition; a gradient it does not define is written
+    # once, beside the kept definitions.
+    createRoot proc(dispose: proc()) =
+      let written = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><defs><radialGradient id='glow'><stop offset=\"0\" stop-color=\"#FDE68A\" /></radialGradient><linearGradient id = \"band\"><stop offset=\"0\" stop-color=\"#22C55E\" /></linearGradient></defs><radialGradient id=\"r&#105;ng\"><stop offset=\"0\" stop-color=\"#F59E0B\" /></radialGradient><rect id=\"lit\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"url(#glow)\" /><rect id=\"banded\" x=\"12\" y=\"2\" width=\"8\" height=\"8\" fill=\"url(#band)\" /><circle id=\"ringed\" cx=\"26\" cy=\"6\" r=\"4\" fill=\"url(#ring)\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Written", category: "Icons", svgContent: written,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      check written.diagnoseUnkeptVectorSvgContent.len == 0
+      check vm.vectorEditor.document.val.objects.mapIt(it.gradient) ==
+        @["glow", "band", "ring"]
+
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "lit", kind: vpkOpacity, value: "0.5")).ok
+      var content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient") == 1
+      check content.count("<radialGradient") == 2
+      check content.contains("<radialGradient id='glow'>")
+      check content.contains("<linearGradient id = \"band\">")
+      check content.contains("<radialGradient id=\"r&#105;ng\">")
+      check not content.contains("id=\"glow\"")
+      check not content.contains("id=\"band\"")
+      check not content.contains("id=\"ring\"")
+
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "lit", kind: vpkGradient, value: "band")).ok
+      content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient") == 1
+      check content.count("<radialGradient") == 2
+      check content.contains("fill=\"url(#band)\"")
+
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "banded", kind: vpkGradient, value: "fresh")).ok
+      content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient") == 2
+      check content.count("id=\"fresh\"") == 1
+      check content.contains("<radialGradient id='glow'>")
+      check content.contains("<linearGradient id = \"band\">")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.objects.mapIt(it.gradient) == @["band", "fresh", "ring"]
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
   test "vector_editor_unbacked_freeform_path_editing_is_diagnosed":
     createRoot proc(dispose: proc()) =
       let vm = createEditorVM()

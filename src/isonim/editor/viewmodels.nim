@@ -16940,14 +16940,20 @@ func vectorDefinitions(svg: string; written: seq[string] = @[]): string =
         continue
     result.add element
 
-func renderVectorDefs(doc: VectorDocument; carried = ""): string =
-  ## The gradients the objects paint with that ``carried`` (the definitions
-  ## kept from the symbol's content) does not define already.
+func renderVectorDefs(doc: VectorDocument; carried = "";
+    defined: seq[string] = @[]): string =
+  ## The gradients the objects paint with that the symbol's content does
+  ## not define already: neither one of ``defined`` (the ids of the
+  ## gradients the content defines, as read) nor an ``id="..."`` written
+  ## in ``carried`` (the definitions kept from the content). The content's
+  ## own definition is written back as it is, so writing one here too
+  ## would give its id twice, and a linear gradient written under a radial
+  ## gradient's id would change the paint.
   var defs = ""
   for obj in doc.objects:
     let idAttr = "id=\"" & obj.gradient.escapeSvg & "\""
-    if obj.gradient.len > 0 and defs.find(idAttr) < 0 and
-        carried.find(idAttr) < 0:
+    if obj.gradient.len > 0 and obj.gradient notin defined and
+        defs.find(idAttr) < 0 and carried.find(idAttr) < 0:
       defs.add "<linearGradient id=\"" & obj.gradient.escapeSvg &
         "\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"100%\">" &
         "<stop offset=\"0%\" stop-color=\"#60A5FA\" />" &
@@ -16987,6 +16993,12 @@ type
     layers: seq[VectorLayer]
     objects: seq[VectorObject]
     unkept: seq[string]    ## what neither an object nor a kept part holds
+    definitions: seq[string]
+      ## The gradients outside ``<defs>``, verbatim: definitions too, since
+      ## they are never drawn.
+    gradientIds: seq[string]
+      ## The ids of the ``linearGradient`` and ``radialGradient`` elements
+      ## the content defines, wherever they are.
 
 const
   vectorPaintProperties = ["fill", "stroke", "stroke-width",
@@ -17418,6 +17430,30 @@ func vectorObjectFromElement(name: string; attributes: VectorSvgAttributes;
   result.keptTransform = kept
   result.rotation = rotation
 
+const vectorGradientElements = ["linearGradient", "radialGradient"]
+  ## The paint servers an object's gradient paint names (SVG 2 "Paint
+  ## Servers": https://www.w3.org/TR/SVG2/pservers.html).
+
+func vectorPaintReference(paint: string): string =
+  ## The id a paint refers to, or "" when it refers to none. A paint that
+  ## refers to a paint server is ``url(#id)``, the URL optionally quoted,
+  ## optionally followed by a fallback (SVG 2 "Specifying paint":
+  ## https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint; CSS "URLs":
+  ## https://www.w3.org/TR/css-values-4/#urls).
+  let text = paint.strip
+  if not text.toLowerAscii.startsWith("url("):
+    return ""
+  let close = text.find(')')
+  if close < 0:
+    return ""
+  var url = text[4 ..< close].strip
+  if url.len >= 2 and url[0] in {'"', '\''} and url[^1] == url[0]:
+    url = url[1 ..< url.len - 1]
+  if url.len > 1 and url[0] == '#':
+    url[1 .. ^1]
+  else:
+    ""
+
 func readVectorSvgContent(svg: string): VectorSvgReading =
   ## Read a symbol's content -- one ``<svg>`` element -- as the vector
   ## document holds it: its root attributes, its title and description, its
@@ -17557,6 +17593,12 @@ func readVectorSvgContent(svg: string): VectorSvgReading =
     let selfClosing = tag.endsWith("/>")
     let parent = current()
     let label = vectorElementLabel(name, attributes)
+    if name in vectorGradientElements:
+      # A gradient defines its id wherever it is: in ``<defs>``, in a
+      # ``<symbol>`` or outside them.
+      let gradientId = attributes.vectorAttributeValue("id")
+      if gradientId.found:
+        result.gradientIds.add gradientId.value
     template enter(frameKind: VectorReadFrameKind) =
       if not selfClosing:
         frames.add VectorReadFrame(name: name, kind: frameKind, label: label,
@@ -17571,11 +17613,28 @@ func readVectorSvgContent(svg: string): VectorSvgReading =
       continue
     # Definitions and metadata are written back as they are; anything else
     # is written from what was read of it.
-    if name notin ["defs", "symbol", "metadata"]:
+    if name notin ["defs", "symbol", "metadata", "linearGradient",
+        "radialGradient"]:
       reportUndefinedReference(tag, label)
     case name
     of "defs", "symbol":
       enter(vrfSkipped)
+    of "linearGradient", "radialGradient":
+      # A gradient outside ``<defs>`` is a definition too: it is never
+      # drawn, so where it stands does not matter, and it is written back
+      # as it is. Inside a group that sets inheritable properties its stops
+      # could take them (a ``currentColor`` stop takes the group's
+      # ``color``), and the group is not written.
+      let ends = svg.vectorElementEnd(name, cursor - tag.len)
+      if parent.pushed.len > 0:
+        result.unkept.add "the " & label & " inside " & parent.label
+        enter(vrfSkipped)
+      elif ends < 0:
+        result.unkept.add "a " & label & " that is not closed"
+        return
+      else:
+        result.definitions.add svg[cursor - tag.len .. ends]
+        cursor = ends + 1
     of "metadata":
       let ends = svg.vectorElementEnd(name, cursor - tag.len)
       if selfClosing:
@@ -17679,6 +17738,18 @@ func readVectorSvgContent(svg: string): VectorSvgReading =
     else:
       result.unkept.add "the " & label & " element"
       enter(vrfSkipped)
+  # An object whose fill, else whose stroke, refers to a gradient the
+  # content defines paints with that gradient -- what the gradient property
+  # sets. The definition may come after the object, so this is resolved
+  # once the content is read. A reference to an id the content does not
+  # define names no gradient: the fill is kept as written, and no gradient
+  # is made up for it.
+  for obj in result.objects.mitems:
+    for paint in [obj.fill, obj.stroke]:
+      let reference = paint.vectorPaintReference
+      if reference.len > 0 and reference in result.gradientIds:
+        obj.gradient = reference
+        break
   if not closed:
     result.unkept.add "an <svg> element that is not closed"
     return
@@ -17791,9 +17862,15 @@ func exportVectorDocumentSvg*(doc: VectorDocument): string =
   for i, symbol in doc.symbols:
     if i > 0 and symbol.svgContent.len > 0:
       further.add symbol.id.escapeSvg
-  let carried = content.vectorDefinitions(further)
-  body.add carried
-  body.add doc.renderVectorDefs(carried)
+  # The gradients written for the objects go in a ``<defs>`` before the
+  # gradients kept from outside ``<defs>``: loaded again, that ``<defs>``
+  # is one of the content's own, and the next export writes the
+  # definitions in the same order.
+  let kept = content.vectorDefinitions(further)
+  let loose = reading.definitions.join
+  body.add kept
+  body.add doc.renderVectorDefs(kept & loose, reading.gradientIds)
+  body.add loose
   for i, symbol in doc.symbols:
     if i > 0 and symbol.svgContent.len > 0:
       body.add "<symbol id=\"" & symbol.id.escapeSvg & "\">" &
