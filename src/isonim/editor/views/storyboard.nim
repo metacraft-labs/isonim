@@ -6,7 +6,10 @@ import isonim/editor/views/view_lifecycle
 ## pages are accessed via the sidebar. This follows the Figma/Overflow
 ## pattern: canvas shows spatial relationships, sidebar shows details.
 
-import std/[math, strutils]
+# `tables` closes the binding of `getOrDefault` in `headerRight`, which reads
+# a renderer's table of inline styles off the browser; left open, it bound
+# wherever the view was instantiated.
+import std/[math, strutils, tables]
 import isonim/core/[signals, computation, owner]
 from isonim/core/batch import untrack
 import isonim/core/nondet as nondet
