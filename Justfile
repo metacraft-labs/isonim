@@ -593,6 +593,8 @@ test-c: build-tailwind
     {{rq}} nim c -r --out:build/tests/test_editor_preview_fullscreen tests/test_editor_preview_fullscreen.nim
     {{rq}} nim c -r --out:build/tests/test_editor_preview_renderer_fell_back tests/test_editor_preview_renderer_fell_back.nim
     {{rq}} nim c -r --out:build/tests/test_editor_preview_zoom tests/test_editor_preview_zoom.nim
+    {{rq}} nim c -r --out:build/tests/test_editor_promo_features tests/test_editor_promo_features.nim
+    {{rq}} nim c -r --out:build/tests/test_editor_property_labels tests/test_editor_property_labels.nim
     {{rq}} nim c -r --out:build/tests/test_editor_section_collapse_vm tests/test_editor_section_collapse_vm.nim
     {{rq}} nim c -r --out:build/tests/test_editor_section_export tests/test_editor_section_export.nim
     {{rq}} nim c -r --out:build/tests/test_editor_spec_comment_vm tests/test_editor_spec_comment_vm.nim
