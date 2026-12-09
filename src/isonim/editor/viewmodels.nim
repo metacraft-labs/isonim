@@ -18174,7 +18174,16 @@ proc commitVectorSourceSnapshot*(editor: EditorVM; operation: VectorOperationKin
 
 proc commitBrowserVectorSvg*(editor: EditorVM;
     exportedSvg: string): VectorOperationResult {.discardable.} =
-  if editor.workspacePermissions.val.writeSource and editor.hasAsyncSourceProject:
+  ## Commit the vector canvas's SVG export of the open symbol.
+  ##
+  ## A native-inspector composition takes the export as the open symbol's
+  ## content directly, without the journal, but only when its writer can
+  ## write a vector edit at all. When it cannot (`stagedWriteRefusal`), the
+  ## export goes to `commitVectorSourceSnapshot`, which refuses it at the act
+  ## with the writer's reason, as a structured vector edit is refused, so the
+  ## document, the symbol list and the canvas are left as they were.
+  if editor.workspacePermissions.val.writeSource and
+      editor.hasAsyncSourceProject and editor.stagedWriteRefusal().len == 0:
     let normalized = exportedSvg.optimizeVectorSvg
     if normalized.len > 0 and "<svg" in normalized:
       # The document first, then the list, as every commit does
