@@ -23,10 +23,9 @@
 ## identifier. Keep it that way: adding a token here, or importing a view
 ## module whole, hides exactly the defect this test exists to find.
 ##
-## `isonim/core/computation` is imported because the `ui` DSL expands into
-## calls to `createRenderEffect` that resolve where a builder is
-## instantiated, so every instantiating module needs it; it exports no theme
-## tokens.
+## It imports no `isonim/core/computation` of its own: the `ui` blocks in
+## these builders bind their render effects where they are written, which
+## `test_ui_block_effects_bind_at_definition` checks directly.
 ##
 ## Each call carries one cheap assertion that it produced or mounted a node,
 ## so the instantiation is used and the test is not vacuous. The assertions say
@@ -44,7 +43,7 @@
 ## particular backend draws them. The builders and the view model are the
 ## production code, unchanged.
 import std/unittest
-import isonim/core/[computation, owner, signals]
+import isonim/core/[owner, signals]
 import isonim/testing/mock_dom
 import isonim/editor/types
 import isonim/editor/viewmodels

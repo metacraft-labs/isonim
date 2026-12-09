@@ -38,9 +38,10 @@ when sceneGraphEnabled:
   # exists. `bindSym` resolves it here, so a project writing client-mode DSL
   # needs no import of its own.
   #
-  # This is the one place the DSL touches the reactive core, and only in an
-  # editor build -- `sceneGraphEnabled` is false in production, the import does
-  # not happen, and a shipped page links none of it.
+  # In production `sceneGraphEnabled` is false, the import does not happen,
+  # and a shipped page links none of the registry. (`ui.nim` imports the
+  # core's `computation` in every build, for the render effects of the client
+  # arm; this import adds the editor's cells and the core's signals.)
   import ../editor/editable_cells
   export editable_cells
 else:

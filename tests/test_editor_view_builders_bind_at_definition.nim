@@ -16,6 +16,10 @@
 ## that identifier. Keep it that way: adding a token here, or importing a
 ## module that exports one, hides exactly the defect this test exists to find.
 ##
+## It imports no `isonim/core/computation` of its own: the `ui` blocks in
+## these builders bind their render effects where they are written, which
+## `test_ui_block_effects_bind_at_definition` checks directly.
+##
 ## Each call carries one cheap assertion that it produced a node, so the
 ## instantiation is used and the test is not vacuous.
 ##
@@ -29,7 +33,7 @@
 ## particular backend draws them. The builders themselves are the production
 ## code, unchanged.
 import std/[options, tables, unittest]
-import isonim/core/[computation, owner, signals]
+import isonim/core/[owner, signals]
 import isonim/testing/mock_dom
 import isonim/editor/types
 import isonim/editor/user_project_vms
