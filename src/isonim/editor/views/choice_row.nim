@@ -30,6 +30,11 @@ const
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "var(--isonim-text-dim, #8D887E)"
   accent = "var(--isonim-accent, #0F766E)"
+  # The generic chip builders below use these too. Declaring every token
+  # they use here closes the binding at the definition, so a caller's own
+  # token of the same name cannot leak in at instantiation.
+  borderFaint = "var(--isonim-border-faint, #E4E2DF)"
+  textSecondary = "var(--isonim-text-secondary, #4D4B48)"
 
 type
   CompactChoiceOption* = object
