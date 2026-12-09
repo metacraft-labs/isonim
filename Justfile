@@ -2390,6 +2390,15 @@ test-editor-c2-headless:
 # Genuine temporary source, authenticated native transactions/compiler/preview.
 test-editor-c2-source: _require-dev-chromium node-deps isonim-review-build editor-inspector-build
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_fill_readonly_gui.mjs
+    # Source-backed Inspector, native-field and persistence acceptance on
+    # the same bundle. They run before the longer source suite below, so
+    # a stop in that suite does not leave them unrun.
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_source_breakpoint_gui.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_source_overridden_gui.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_source_scheme_gui.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_native_field_gui.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_native_dirty_gui.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/verify_ux_inspector_persistence.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_source_gui.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_source_lease_stall_gui.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_native_reset_gui.mjs
