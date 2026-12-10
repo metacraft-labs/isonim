@@ -822,6 +822,14 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/tests/test_hmr_component.js
     {{rq}} nim js -d:nodejs --out:build/tests/test_hmr_component_parametric.js tests/test_hmr_component_parametric.nim
     python3 tools/run_nim_js_test.py build/tests/test_hmr_component_parametric.js
+    # The same three with -d:isonimHmr: their active-path suites (the registry,
+    # its memos, re-registration and pruning) compile only under the flag.
+    {{rq}} nim js -d:nodejs -d:isonimHmr --out:build/tests/test_hmr_on.js tests/test_hmr.nim
+    python3 tools/run_nim_js_test.py build/tests/test_hmr_on.js
+    {{rq}} nim js -d:nodejs -d:isonimHmr --out:build/tests/test_hmr_component_on.js tests/test_hmr_component.nim
+    python3 tools/run_nim_js_test.py build/tests/test_hmr_component_on.js
+    {{rq}} nim js -d:nodejs -d:isonimHmr --out:build/tests/test_hmr_component_parametric_on.js tests/test_hmr_component_parametric.nim
+    python3 tools/run_nim_js_test.py build/tests/test_hmr_component_parametric_on.js
 
 # Run only signal tests
 test-signals:
