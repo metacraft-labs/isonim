@@ -644,6 +644,34 @@ suite "LayoutEngine - style values":
     check engine.getLayout(3).width == 60
     engine.freeAll()
 
+  test "width: 0 replaces an earlier width, as in CSS":
+    # 0 is a valid width in CSS, as it is a valid min-width: it must not be
+    # dropped like a value that is not a number, which would leave the view
+    # at its earlier width.
+    # https://developer.mozilla.org/en-US/docs/Web/CSS/width
+    let engine = engineWith([1'i64, 2, 3])
+    engine.row(1, [2'i64, 3], kidW = 100)
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 100
+    check engine.xs([2'i64, 3]) == @[0.0, 100.0]
+    engine.setLayoutStyle(2, "width", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 0
+    check engine.xs([2'i64, 3]) == @[0.0, 0.0]
+    engine.freeAll()
+
+  test "height: 0 replaces an earlier height, as in CSS":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.column(1, [2'i64, 3])
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(2).height == 50
+    check engine.ys([2'i64, 3]) == @[0.0, 50.0]
+    engine.setLayoutStyle(2, "height", "0")
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(2).height == 0
+    check engine.ys([2'i64, 3]) == @[0.0, 0.0]
+    engine.freeAll()
+
   test "min-height: 0 removes an earlier minimum":
     let engine = engineWith([1'i64, 2])
     engine.setLayoutStyle(1, "height", "100")
@@ -668,6 +696,34 @@ suite "LayoutEngine - style values":
     engine.calculateLayout(300, 300)
     check engine.getLayout(2).width == 120
     check engine.getLayout(2).height == 30
+    engine.freeAll()
+
+  test "max-width: 0 caps the width at 0, as in CSS":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.row(1, [2'i64, 3])
+    engine.setLayoutStyle(2, "width", "200")
+    engine.setLayoutStyle(2, "max-width", "120")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 120
+    check engine.xs([2'i64, 3]) == @[0.0, 120.0]
+    engine.setLayoutStyle(2, "max-width", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 0
+    check engine.xs([2'i64, 3]) == @[0.0, 0.0]
+    engine.freeAll()
+
+  test "max-height: 0 caps the height at 0, as in CSS":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.column(1, [2'i64, 3])
+    engine.setLayoutStyle(2, "height", "90")
+    engine.setLayoutStyle(2, "max-height", "30")
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(2).height == 30
+    check engine.ys([2'i64, 3]) == @[0.0, 30.0]
+    engine.setLayoutStyle(2, "max-height", "0")
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(2).height == 0
+    check engine.ys([2'i64, 3]) == @[0.0, 0.0]
     engine.freeAll()
 
   test "padding pads every edge, and padding: 0 removes it":
@@ -755,6 +811,25 @@ suite "LayoutEngine - style values":
     engine.calculateLayout(300, 100)
     check engine.getLayout(2).width == 150
     check engine.getLayout(3).width == 150
+    engine.freeAll()
+
+  test "flex: 0 replaces an earlier flex, so the view does not grow":
+    # The engine hands `flex` to Yoga, where 0 neither grows nor shrinks the
+    # view; CSS's `flex: 0` (0 1 0%) does not grow it either. View 2 has no
+    # width and no content, so it is 0 wide under both.
+    let engine = engineWith([1'i64, 2, 3])
+    engine.setLayoutStyle(1, "flex-direction", "row")
+    engine.addChild(1, 2)
+    engine.addChild(1, 3)
+    engine.setLayoutStyle(2, "flex", "1")
+    engine.setLayoutStyle(3, "width", "100")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 200
+    check engine.xs([2'i64, 3]) == @[0.0, 200.0]
+    engine.setLayoutStyle(2, "flex", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 0
+    check engine.xs([2'i64, 3]) == @[0.0, 0.0]
     engine.freeAll()
 
   test "flex-grow: 0 stops an item from growing":

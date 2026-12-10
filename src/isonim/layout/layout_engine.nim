@@ -111,6 +111,8 @@ proc parseLayoutFloat(value: string): float =
 proc setLayoutStyle*(engine: LayoutEngine; viewHandle: int64; prop, value: string) =
   ## Apply a CSS-like style property to the Yoga node for this view.
   ## Non-layout properties (colors, fonts, etc.) are silently ignored.
+  ## As in CSS, 0 is a real value for every numeric property (`width: 0`
+  ## makes the view 0 wide); a negative or non-numeric value is ignored.
   if viewHandle notin engine.handleToIndex: return
   let idx = engine.handleToIndex[viewHandle]
   let node = engine.nodes[idx].yogaNode
@@ -125,10 +127,10 @@ proc setLayoutStyle*(engine: LayoutEngine; viewHandle: int64; prop, value: strin
   case prop
   of "width":
     let numVal = parseLayoutFloat(value)
-    if numVal > 0: YGNodeStyleSetWidth(node, cfloat(numVal))
+    if numVal >= 0: YGNodeStyleSetWidth(node, cfloat(numVal))
   of "height":
     let numVal = parseLayoutFloat(value)
-    if numVal > 0: YGNodeStyleSetHeight(node, cfloat(numVal))
+    if numVal >= 0: YGNodeStyleSetHeight(node, cfloat(numVal))
   of "min-width":
     # 0 is a real value here, as in CSS: no minimum. It clears a minimum set
     # earlier (a renderer seeds a text view's `min-width` with its measured
@@ -141,10 +143,10 @@ proc setLayoutStyle*(engine: LayoutEngine; viewHandle: int64; prop, value: strin
     if numVal >= 0: YGNodeStyleSetMinHeight(node, cfloat(numVal))
   of "max-width":
     let numVal = parseLayoutFloat(value)
-    if numVal > 0: YGNodeStyleSetMaxWidth(node, cfloat(numVal))
+    if numVal >= 0: YGNodeStyleSetMaxWidth(node, cfloat(numVal))
   of "max-height":
     let numVal = parseLayoutFloat(value)
-    if numVal > 0: YGNodeStyleSetMaxHeight(node, cfloat(numVal))
+    if numVal >= 0: YGNodeStyleSetMaxHeight(node, cfloat(numVal))
   of "padding":
     let numVal = parseLayoutFloat(value)
     if numVal >= 0: YGNodeStyleSetPadding(node, YGEdge.All, cfloat(numVal))
@@ -186,7 +188,7 @@ proc setLayoutStyle*(engine: LayoutEngine; viewHandle: int64; prop, value: strin
     else: YGNodeStyleSetFlexDirection(node, YGFlexDirection.Column)
   of "flex":
     let numVal = parseLayoutFloat(value)
-    if numVal > 0: YGNodeStyleSetFlex(node, cfloat(numVal))
+    if numVal >= 0: YGNodeStyleSetFlex(node, cfloat(numVal))
   of "flex-grow":
     let numVal = parseLayoutFloat(value)
     if numVal >= 0: YGNodeStyleSetFlexGrow(node, cfloat(numVal))
