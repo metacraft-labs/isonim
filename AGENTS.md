@@ -53,6 +53,7 @@ just test              # repro test: every test-c and test-js leg, plus the
 just test-c            # native framework tests, run directly (no repro)
 just test-js           # JS framework tests, run directly (no repro)
 just test-runquota-bridge # the {{rq}} RunQuota bridge of the direct recipes
+just test-sibling-prerequisites # test-js names a missing sibling and its remedy
 just test-dsl          # DSL and SSR DSL tests
 just test-tailwind-loader # C/JS/NimScript map checks; POSIX adds permissions/links
 just test-tailwind-loader-nix # explicit pinned Nix sandbox packaging gate

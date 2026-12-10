@@ -187,6 +187,49 @@ check-siblings:
 
     echo "[check-siblings] all $(printf '%s\n' "$declared" | wc -l | tr -d ' ') declared sibling(s) present"
 
+# Fail before any compile when a sibling checkout that a recipe's suites import
+# is not beside this one: `require-siblings <repo>...`, for each named repo.
+# `check-siblings` asks for every declared sibling, which a workspace that
+# runs only some recipes need not have; this asks for the ones a recipe needs,
+# so the gap is reported as a missing prerequisite with its remedy rather than
+# as `cannot open file: <nim module>` from inside src/, which reads like a
+# regression. Each name must be declared in `.github/sibling-repos`, so a
+# recipe cannot come to need a sibling that workspace tooling does not
+# provision. `tests/test_just_sibling_prerequisite.sh` covers it.
+require-siblings +repos:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "{{justfile_directory()}}"
+    decl_file=".github/sibling-repos"
+    # The `name[=rev]` entries, comments and blanks stripped (as check-siblings).
+    entries="$(sed -e 's/#.*//' -e 's/[[:space:]]*$//' "$decl_file" | sed -e 's#^.*/##' | grep -v '^$')"
+    missing=""
+    for repo in {{repos}}; do
+      entry="$(printf '%s\n' "$entries" | grep -E "^${repo}(!?=|$)" || true)"
+      if [ -z "$entry" ]; then
+        echo "ERROR: require-siblings: $repo is not declared in $decl_file;" >&2
+        echo "declare it there so workspace tooling provisions it." >&2
+        exit 1
+      fi
+      [ -d "../$repo" ] || missing="$missing $entry"
+    done
+    if [ -n "$missing" ]; then
+      echo "ERROR: prerequisite missing: sibling checkout(s) not present beside $(basename "$PWD"):" >&2
+      for entry in $missing; do name="${entry%%=*}"; echo "  - ../${name%!}" >&2; done
+      echo "" >&2
+      echo "Suites this recipe runs import them; without them Nim stops with" >&2
+      echo "'cannot open file: <module>'. That is a workspace gap, not a regression." >&2
+      echo "" >&2
+      echo "Fix, in a repro workspace:   repro ws enable isonim" >&2
+      echo "Otherwise clone each beside this checkout:" >&2
+      for entry in $missing; do
+        name="${entry%%=*}"
+        echo "  git -C .. clone https://github.com/metacraft-labs/${name%!}" >&2
+      done
+      exit 1
+    fi
+    echo "[require-siblings] present: {{repos}}"
+
 # Generate build/tailwind.css + build/tailwind-styles.json from the
 # isonim source via the real Tailwind CSS CLI. Utility-class consumers and
 # the provisioned DSL suites need the actual extracted styles; the loader's
@@ -640,7 +683,16 @@ test-hcr-shim:
 #
 # As for `test-c`, `repro.nim` turns every command line of this recipe into a
 # graph edge that `just test` runs.
-test-js: build-tailwind
+#
+# `require-siblings` reports a missing sibling checkout as a missing
+# prerequisite before anything compiles. `test_js_siblings` is every sibling
+# the legs below reach, measured by compiling each with
+# `--processing:filenames`: the editor suites import `isonim_render_serve`
+# (isonim-render-serve) and the nim-agents client (nim-agents, nim-acp,
+# nim-agent-harbor); nearly all reach nim-everywhere.
+test_js_siblings := "isonim-render-serve nim-agents nim-acp nim-agent-harbor nim-everywhere"
+
+test-js: (require-siblings test_js_siblings) build-tailwind
     {{rq}} nim js -r tests/test_escape_writers.nim
     {{rq}} nim js -r --out:build/test_credential_comparison_is_constant_time.js tests/test_credential_comparison_is_constant_time.nim
     {{rq}} nim js -d:nodejs --out:build/test_editor_workspace_refresh.js tests/test_editor_workspace_refresh.nim
@@ -3215,6 +3267,13 @@ test-internal-flush-observation minimum_available_mib="0" minimum_free_mib="0":
 # tools and a private RunQuota daemon); then the same run with `{{rq}}`
 # stripped from the Justfile, which must fail. Needs `runquota` with the
 # `run` verb and `runquotad` on PATH (or in RUNQUOTA_BIN_DIR).
+# `just test-js` with a sibling it imports missing stops on a named
+# prerequisite with its remedy, not on a Nim `cannot open file`; and the
+# editor's own guard says the same to a direct compile. Needs nim, node and
+# the other siblings `test_js_siblings` names; not part of `just test`.
+test-sibling-prerequisites:
+    bash tests/test_just_sibling_prerequisite.sh
+
 test-runquota-bridge:
     bash tests/test_runquota_bridge.sh --require
     bash tests/test_runquota_bridge.sh --require --mutate-drop-bridge

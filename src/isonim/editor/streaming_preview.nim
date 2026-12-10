@@ -89,6 +89,7 @@ when defined(js):
   from isonim/core/owner import runWithOwner
 import isonim/editor/types
 import isonim/editor/preview_canvas
+import isonim/editor/render_serve_sibling  # names the sibling if it is missing
 import isonim_render_serve
 
 export types.PreviewBackend

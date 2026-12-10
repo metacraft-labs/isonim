@@ -39,6 +39,7 @@
 
 import std/options
 import isonim/core/signals
+import isonim/editor/render_serve_sibling  # names the sibling if it is missing
 import isonim_render_serve
 
 type

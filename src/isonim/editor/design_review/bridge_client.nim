@@ -26,6 +26,7 @@
 import std/[asyncdispatch, asyncnet, base64, json, nativesockets,
             random, strutils, times]
 
+import isonim/editor/render_serve_sibling  # names the sibling if it is missing
 import isonim_render_serve/ws_frame
 import isonim_render_serve/packet
 import isonim/editor/types
