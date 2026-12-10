@@ -247,3 +247,60 @@ suite "HTML comments and foreign-content contexts":
     for foreign in ["<svg/>", "<svg></svg>", "<math/>", "<math></math>"]:
       check executableScripts(foreign & "<style><script>x()</script></style>").len == 0
       check executableScripts(foreign & "<script>x()</script>").len == 1
+
+suite "script declarations and rendering":
+  test "a script with neither a body nor a src is dropped under every policy":
+    for policy in [spDeclared, spNone]:
+      check applyScriptPolicy(policy, [inlineScript("", role = srAnalytics),
+        externalScript("", role = srAnalytics)]).len == 0
+
+  test "script attribute values are escaped":
+    check renderScriptHtml(externalScript("/a.js?x=1&y=\"2\"", id = "a\"b&c")) ==
+      "<script id=\"a&quot;b&amp;c\" src=\"/a.js?x=1&amp;y=&quot;2&quot;\" defer></script>"
+    check renderScriptHtml(inlineScript("x()", id = "\"")) == "<script id=\"&quot;\">x()</script>"
+
+suite "the checker's less common cases":
+  test "every JavaScript MIME type of the HTML standard is executable":
+    for value in ["text/jscript", "text/livescript", "application/x-javascript", "text/javascript1.5"]:
+      check executableScripts("<script type='" & value & "'>x()</script>").len == 1
+
+  test "handlers need a name after on, and every URL attribute is checked":
+    check eventHandlerAttributes("<p on=\"x()\">a</p>").len == 0
+    check eventHandlerAttributes("<button formaction=\"javascript:x()\">b</button>") == @["javascript:"]
+    check eventHandlerAttributes("<form action=\"javascript:x()\"></form>") == @["javascript:"]
+    # URL parsing strips leading C0 controls and space before the scheme.
+    check eventHandlerAttributes("<a href=\"\x01\x1f javascript:x()\">a</a>") == @["javascript:"]
+    # A numeric character reference may omit its semicolon.
+    check eventHandlerAttributes("<a href='javascript&#58x()'>a</a>") == @["javascript:"]
+
+  test "plaintext and noscript contents are not markup":
+    check executableScripts("<plaintext><script>x()</script>").len == 0
+    check executableScripts("<noscript><script>x()</script></noscript>").len == 0
+    check executableScripts("<noscript></noscript><script>x()</script>").len == 1
+
+  test "a font with a presentational attribute breaks out of SVG":
+    check executableScripts("<svg><font color=red><style><script>x()</script></style>").len == 0
+    # Without one, the font is an SVG element and so is the script.
+    check executableScripts("<svg><font><style><script>x()</script></style>").len == 1
+
+suite "CSP assembly":
+  test "a policy without script-src gets one that allows 'self' and the hashes":
+    # The hash is Python's base64(sha256(b"x()")), an independent oracle.
+    let cfg = CspConfig(enabled: true, directives: @[CspDirective(name: "default-src", sources: @["'self'"])])
+    check buildCspPolicy(cfg, @["x()", "x()"]) ==
+      "default-src 'self'; script-src 'self' 'sha256-D6IGS8VMvCoyaR/l0h9tERrBTATY01CoPS7l6xDv0kI='"
+    check buildCspPolicy(cfg, @[]) == "default-src 'self'"
+
+  test "a configured hash is not repeated, and the meta tag escapes the policy":
+    let hash = cspHashSource("x()")
+    let cfg = CspConfig(enabled: true, directives: @[CspDirective(name: "script-src",
+      sources: @["'self'", hash, "https://cdn.example.net/?a=\"b\"&c"])])
+    check buildCspPolicy(cfg, @["x()"]) == "script-src 'self' " & hash & " https://cdn.example.net/?a=\"b\"&c"
+    check renderCspMetaHtml(cfg, @[]) ==
+      "<meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'self' " & hash &
+      " https://cdn.example.net/?a=&quot;b&quot;&amp;c\" />"
+
+  test "the strict starting point":
+    check buildCspPolicy(strictCspConfig(), @[]) ==
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " &
+      "img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'"
