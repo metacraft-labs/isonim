@@ -1844,6 +1844,182 @@ suite "Revert and Discard show the file in the preview":
       check project.files[TokenFile] == "space.card=24px\n"
       dispose()
 
+suite "Revert and Discard put back an unwritten undo once a later edit ended redo":
+  ## Editor spec "Saving": an undo that was staged but not written is
+  ## discarded so the model again matches the file, and a new edit of any
+  ## kind ends every redo. Ending redo does not write the undo: its plan
+  ## stays pending, Revert and Discard drop it, and the file keeps the edit
+  ## it undid. So the model shows that edit afterwards, and the edit is in
+  ## the history again, as when no later edit was made.
+  ##
+  ## Revert and Discard used to find an unwritten undo only on the redo
+  ## stack, which the later edit had emptied. The model kept the undone
+  ## value while the file kept the edit, and Undo had nothing to undo.
+
+  test "inspector: an edit after the undo, then Discard":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.selectBadge()
+      vm.editGap("8px")
+      vm.save()
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.gap == "4px"
+      vm.editGap("12px")
+      check vm.inspector.redoStack.val.len == 0
+      check vm.inspector.pendingSourceEdits.val.len == 2
+      check vm.runEditorCommand(eckDiscard).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check project.files[ComponentFile].contains("badge.gap=8px")
+      check vm.gap == "8px"
+      check vm.inspector.undoStack.val.len == 1
+      # The 12px edit is withdrawn to the 4px it found, then the 8px edit
+      # put back, as undoing and redoing them would: the preview ends on
+      # the file.
+      let request = vm.inspector.previewValueRequest.val
+      check (request.property, request.value) == ("gap", "4px")
+      check request.andThen.len == 1
+      if request.andThen.len == 1:
+        check (request.andThen[0].property, request.andThen[0].value) ==
+          ("gap", "8px")
+      # The edit is undoable again, by a write that restores its lines.
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.gap == "4px"
+      vm.save()
+      check project.files[ComponentFile] == ComponentOriginal
+      dispose()
+
+  test "foundation token: an edit after the undo, then Revert":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      check vm.editFoundationToken("space.card", "24px").status == pesAccepted
+      vm.save()
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.token == "16px"
+      check vm.editFoundationToken("space.card", "32px").status == pesAccepted
+      check vm.runEditorCommand(eckRevert).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check project.files[TokenFile] == "space.card=24px\n"
+      check vm.token == "24px"
+      check vm.foundations.undoStack.val.len == 1
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      vm.save()
+      check project.files[TokenFile] == TokenOriginal
+      check vm.token == "16px"
+      dispose()
+
+  test "component property: an edit after the undo, then Discard":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      check vm.editComponentProperty("StatusBadge", "default", "tone",
+        "success").status == pesAccepted
+      vm.save()
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.tone == "neutral"
+      check vm.editComponentProperty("StatusBadge", "default", "label",
+        "Clients").status == pesAccepted
+      check vm.runEditorCommand(eckDiscard).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check project.files[ComponentFile].contains("badge.tone=success")
+      check vm.tone == "success"
+      check vm.variants.undoStack.val.len == 1
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      vm.save()
+      check project.files[ComponentFile] == ComponentOriginal
+      check vm.tone == "neutral"
+      dispose()
+
+  test "vector: an edit after the undo, then Discard":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.openVector(project)
+      let original = project.files[SymbolFile]
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkFill, value: "#22C55E")).ok
+      vm.save()
+      let edited = project.files[SymbolFile]
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check not vm.vectorEditor.document.val.exportVectorDocumentSvg.contains(
+        "#22C55E")
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#EF4444")).ok
+      check vm.runEditorCommand(eckDiscard).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check project.files[SymbolFile] == edited
+      let shown = vm.vectorEditor.document.val.exportVectorDocumentSvg
+      check shown.contains("#22C55E")
+      check not shown.contains("#EF4444")
+      check vm.vectorEditor.undoStack.val.len == 1
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      vm.save()
+      check project.files[SymbolFile] == original
+      dispose()
+
+  test "an edit in another history, then Undo, then Discard":
+    ## The token edit ends the inspector's redo at the next Undo
+    ## (`pruneCutOffRedo`), which withdraws the token edit.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.selectBadge()
+      vm.editGap("8px")
+      vm.save()
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.editFoundationToken("space.card", "24px").status == pesAccepted
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.token == "16px"
+      check vm.inspector.redoStack.val.len == 0
+      check vm.runEditorCommand(eckDiscard).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check project.files[ComponentFile].contains("badge.gap=8px")
+      check project.files[TokenFile] == TokenOriginal
+      check vm.gap == "8px"
+      check vm.token == "16px"
+      check vm.inspector.undoStack.val.len == 1
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      vm.save()
+      check project.files[ComponentFile] == ComponentOriginal
+      dispose()
+
+  test "control: an undo written before the later edit stays undone":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.selectBadge()
+      vm.editGap("8px")
+      vm.save()
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      vm.save()
+      check project.files[ComponentFile] == ComponentOriginal
+      vm.editGap("12px")
+      check vm.runEditorCommand(eckDiscard).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.gap == "4px"
+      check vm.inspector.undoStack.val.len == 0
+      check project.files[ComponentFile] == ComponentOriginal
+      dispose()
+
+  test "control: a redo that withdrew the undo leaves nothing to put back":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.selectBadge()
+      vm.editGap("8px")
+      vm.save()
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.runEditorCommand(eckRedo).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.gap == "8px"
+      vm.editGap("12px")
+      check vm.runEditorCommand(eckDiscard).status == ecsSucceeded
+      check vm.gap == "8px"
+      check vm.inspector.undoStack.val.len == 1
+      check project.files[ComponentFile].contains("badge.gap=8px")
+      dispose()
+
 suite "An accepted proposal asks the questions its commit would":
   ## isonim-pm issue 2026-11-19-an-accepted-agent-proposal-can-write-a-token-
   ## removal-the-preview-does-not-record; editor spec "Saving": "a commit"
