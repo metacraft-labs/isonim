@@ -4,7 +4,7 @@
 ## Compile with: nim c -r -d:useFaststreams -d:isServer tests/test_faststreams_ssr.nim
 
 import unittest
-import std/[strutils, tables]
+import std/[os, strutils, tables]
 import faststreams/outputs as fsOutputs
 import isonim/ssr/stream
 import isonim/ssr/renderer
@@ -238,3 +238,31 @@ suite "renderToStream with faststreams OutputStream":
     let fullOutput = sr.getFullOutput()
     check "<template id=\"a\"><p>Resolved A</p></template>" in fullOutput
     check "<template id=\"b\"><p>Resolved B</p></template>" in fullOutput
+
+suite "faststreams-backed OutputStream flush":
+  test "flush_hands_buffered_output_to_the_backend":
+    ## `flush` delegates to the faststreams stream, so a file-backed output
+    ## holds what was written once it is flushed, before it is closed.
+    let path = getTempDir() / "isonim_faststreams_flush.html"
+    defer: removeFile(path)
+    let s = wrapFastStream(fsOutputs.fileOutput(path))
+    s.write("<p>shell</p>")
+    s.flush()
+    check readFile(path) == "<p>shell</p>"
+    s.write("<p>chunk</p>")
+    s.flush()
+    check readFile(path) == "<p>shell</p><p>chunk</p>"
+    s.close()
+
+  test "stream_scripts_to_external_stream_carry_the_nonce":
+    ## The context built over an external stream keeps StreamOptions.nonce
+    ## for the $df definition and each boundary's swap.
+    let handle = fsOutputs.memoryOutput()
+    let sr = renderToStream(proc(ctx: StreamContext): string =
+      ctx.ssrSuspense(fallback = "<p>Loading</p>",
+        content = proc(): string = "", boundaryId = "n1")
+    , handle.s, StreamOptions(nonce: "Zm9v"))
+    sr.ctx.resolveBoundary("n1", "<p>one</p>")
+    let output = fsOutputs.getOutput(handle.s, string)
+    check output.count("<script") == 2
+    check output.count("<script nonce=\"Zm9v\">") == 2
