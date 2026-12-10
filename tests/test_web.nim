@@ -706,3 +706,264 @@ suite "WebRenderer skips writes of the value a node already holds":
     r.setTextContent(e, "10")
     check writes(Node(e)) == 1
     check Node(e).firstChild.nextSibling.isNil
+
+  test "an element whose text node is followed by another child is rewritten":
+    let r = WebRenderer()
+    let e = r.createElement("div")
+    r.appendChild(e, r.createTextNode("10"))
+    r.appendChild(e, r.createElement("br"))
+    countWrites(Node(e))
+    # The first child already holds "10", but the `br` after it goes only
+    # when the text is written.
+    r.setTextContent(e, "10")
+    check writes(Node(e)) == 1
+    check Node(e).firstChild.nodeType == 3
+    check Node(e).firstChild.nextSibling.isNil
+
+  test "an element whose only child is an element holding the text is rewritten":
+    let r = WebRenderer()
+    let e = r.createElement("div")
+    let inner = r.createElement("b")
+    r.appendChild(inner, r.createTextNode("10"))
+    r.appendChild(e, inner)
+    countWrites(Node(e))
+    r.setTextContent(e, "10")
+    check writes(Node(e)) == 1
+    check Node(e).firstChild.nodeType == 3
+    check $Node(e).textContent == "10"
+
+suite "WebRenderer markup and style writes":
+  proc styleOf(e: Element; prop: cstring): cstring {.importjs: "(#.style[#])".}
+  proc innerHtmlOf(e: Element): cstring {.importjs: "#.innerHTML".}
+
+  test "setStyle writes the element's style property":
+    let r = WebRenderer()
+    let e = r.createElement("div")
+    r.setStyle(e, "color", "red")
+    check styleOf(e, "color") == "red"
+    r.setStyle(e, "color", "blue")
+    check styleOf(e, "color") == "blue"
+
+  test "setInnerHtml writes the element's markup":
+    let r = WebRenderer()
+    let e = r.createElement("div")
+    r.setInnerHtml(e, "<b>x</b>")
+    check innerHtmlOf(e) == "<b>x</b>"
+
+  test "appendRawHtml appends the parsed nodes after the existing children":
+    let r = WebRenderer()
+    let e = r.createElement("div")
+    r.appendChild(e, r.createTextNode("a"))
+    r.appendRawHtml(e, "<b>x</b><i>y</i>")
+    check $Node(e).textContent == "axy"
+    let b = Node(e).firstChild.nextSibling
+    check b.nodeType == 1
+    check $Element(b).tagName == "B"
+    check $Element(b.nextSibling).tagName == "I"
+    check b.nextSibling.nextSibling.isNil
+
+suite "Event delegation":
+  proc listenerCount(event: cstring): int {.importjs:
+    "((document._eventListeners[#] || []).length)".}
+  proc fire(event: cstring; target: Node) {.importjs:
+    "document._dispatchOnDelegate({type: #, target: #, cancelBubble: false})".}
+
+  test "a delegated handler on an ancestor runs for an event on a descendant":
+    let outer = document.createElement("div")
+    let inner = document.createElement("span")
+    outer.Node.appendChild(inner.Node)
+    var outerRuns = 0
+    let onUp = proc(ev: Event) = inc outerRuns
+    addEventListenerWeb(outer.Node, "mouseup", onUp, delegate = true)
+    delegateEvents(["mouseup"])
+    fire("mouseup", inner.Node)
+    check outerRuns == 1
+    clearDelegatedEvents()
+
+  test "cancelBubble set by a handler stops the walk to the ancestors":
+    let outer = document.createElement("div")
+    let inner = document.createElement("span")
+    outer.Node.appendChild(inner.Node)
+    var log: seq[string]
+    let onOuter = proc(ev: Event) = log.add "outer"
+    let onInner = proc(ev: Event) =
+      log.add "inner"
+      ev.cancelBubble = true
+    addEventListenerWeb(outer.Node, "mousedown", onOuter, delegate = true)
+    addEventListenerWeb(inner.Node, "mousedown", onInner, delegate = true)
+    delegateEvents(["mousedown"])
+    fire("mousedown", inner.Node)
+    check log == @["inner"]
+    clearDelegatedEvents()
+
+  test "a handler's data is passed to it before the event":
+    let button = document.createElement("button")
+    {.emit: [button, """["$$keyup"] = function(data, ev) {
+      this.__seen = [data, ev.type]; };""", button, """["$$keyupData"] = 42;"""].}
+    delegateEvents([cstring"keyup"])
+    fire("keyup", button.Node)
+    var data: int
+    var kind: cstring
+    {.emit: [data, " = ", button, ".__seen[0]; ", kind, " = ", button, ".__seen[1];"].}
+    check data == 42
+    check kind == "keyup"
+    clearDelegatedEvents()
+
+  test "each event name is delegated once, by either overload":
+    delegateEvents([cstring"keydown"])
+    delegateEvents([cstring"keydown"])
+    check listenerCount("keydown") == 1
+    delegateEvents(["focusin"])
+    delegateEvents(["focusin"])
+    check listenerCount("focusin") == 1
+    clearDelegatedEvents()
+
+  test "clearDelegatedEvents removes the listeners, and delegating again restores them":
+    let button = document.createElement("button")
+    var runs = 0
+    let onInput = proc(ev: Event) = inc runs
+    addEventListenerWeb(button.Node, "input", onInput, delegate = true)
+    delegateEvents(["input"])
+    check listenerCount("input") == 1
+    clearDelegatedEvents()
+    check listenerCount("input") == 0
+    fire("input", button.Node)
+    check runs == 0
+    delegateEvents(["input"])
+    check listenerCount("input") == 1
+    fire("input", button.Node)
+    check runs == 1
+    clearDelegatedEvents()
+
+suite "insert and render":
+  proc stepAccessor(values: JsObject; step: typeof(createSignal(0))): JsRoot =
+    ## A reactive accessor answering `values[step]`, as compiled templates
+    ## hand `insert` one.
+    let f = proc(): JsRoot =
+      let i = step.val
+      {.emit: [result, " = ", values, "[", i, "];"].}
+    {.emit: [result, " = ", f, ";"].}
+
+  proc childTags(n: Node): seq[string] =
+    var c = n.firstChild
+    while not c.isNodeNil:
+      if c.nodeType == 1: result.add $Element(c).tagName
+      elif c.nodeType == 3: result.add "#" & $c.textContent
+      c = c.nextSibling
+
+  test "a number is inserted as its text":
+    let parent = makeContainer()
+    let step = createSignal(0)
+    var values: JsObject
+    {.emit: [values, " = [42, 7];"].}
+    createRoot proc(dispose: proc()) =
+      insert(parent.Node, stepAccessor(values, step))
+      check $parent.Node.textContent == "42"
+      step.val = 1
+      check $parent.Node.textContent == "7"
+      dispose()
+
+  test "a node replaces the node inserted before it":
+    let parent = makeContainer()
+    let step = createSignal(0)
+    let a = document.createElement("a")
+    let b = document.createElement("b")
+    var values: JsObject
+    {.emit: [values, " = [", a, ", ", b, "];"].}
+    createRoot proc(dispose: proc()) =
+      insert(parent.Node, stepAccessor(values, step))
+      check childTags(parent.Node) == @["A"]
+      step.val = 1
+      check childTags(parent.Node) == @["B"]
+      dispose()
+
+  test "a new array replaces the nodes of the previous one":
+    let parent = makeContainer()
+    let step = createSignal(0)
+    let a = document.createElement("a")
+    let b = document.createElement("b")
+    let i = document.createElement("i")
+    var values: JsObject
+    {.emit: [values, " = [[", a, "], [", b, ", ", i, "]];"].}
+    createRoot proc(dispose: proc()) =
+      insert(parent.Node, stepAccessor(values, step))
+      check childTags(parent.Node) == @["A"]
+      step.val = 1
+      check childTags(parent.Node) == @["B", "I"]
+      dispose()
+
+  test "before a marker, null and an empty array remove what was inserted":
+    let parent = makeContainer()
+    let marker = document.createElement("hr")
+    parent.Node.appendChild(marker.Node)
+    let step = createSignal(0)
+    let a = document.createElement("a")
+    let b = document.createElement("b")
+    let i = document.createElement("i")
+    var values: JsObject
+    {.emit: [values, " = [", a, ", null, [", b, ", ", i, "], []];"].}
+    createRoot proc(dispose: proc()) =
+      insert(parent.Node, stepAccessor(values, step), marker.Node)
+      check childTags(parent.Node) == @["A", "HR"]
+      step.val = 1
+      check childTags(parent.Node) == @["#", "HR"]
+      step.val = 2
+      check childTags(parent.Node) == @["B", "I", "HR"]
+      step.val = 3
+      check childTags(parent.Node) == @["#", "HR"]
+      dispose()
+
+  test "render's disposer stops the tree's effects and empties the element":
+    let target = makeContainer()
+    let count = createSignal(0)
+    var runs = 0
+    let dispose = render(proc(): Node =
+      let span = document.createElement("span")
+      createRenderEffect proc() =
+        inc runs
+        span.Node.textContent = cstring($count.val)
+      span.Node, target)
+    check runs == 1
+    check $target.Node.textContent == "0"
+    count.val = 1
+    check runs == 2
+    dispose()
+    check target.Node.firstChild.isNodeNil
+    count.val = 2
+    check runs == 2
+
+suite "attribute, class and style setters":
+  proc attr(e: Element; name: cstring): cstring {.importjs: "#.getAttribute(#)".}
+  proc hasAttr(e: Element; name: cstring): bool {.importjs:
+    "(function(e, n) { return Object.prototype.hasOwnProperty.call(e.attributes, n); })(#, #)".}
+  proc styleProp(e: Element; name: cstring): cstring {.importjs:
+    "(#.style._props[#] ?? null)".}
+
+  test "setAttributeWeb sets a value and removes the attribute for nil":
+    let e = document.createElement("div")
+    setAttributeWeb(e, "title", "x")
+    check attr(e, "title") == "x"
+    setAttributeWeb(e, "title", nil)
+    check attr(e, "title").isNil
+
+  test "setBoolAttribute sets an empty attribute for true and removes it for false":
+    let e = document.createElement("input")
+    setBoolAttribute(e, "disabled", true)
+    check hasAttr(e, "disabled")
+    setBoolAttribute(e, "disabled", false)
+    check not hasAttr(e, "disabled")
+
+  test "setClassName sets the class and removes it for nil":
+    let e = document.createElement("div")
+    setClassName(e, "row")
+    check e.className == "row"
+    e.setAttribute("class", "row")
+    setClassName(e, nil)
+    check attr(e, "class").isNil
+
+  test "setStyle sets a property and removes it for nil":
+    let e = document.createElement("div")
+    setStyle(e, "color", "red")
+    check styleProp(e, "color") == "red"
+    setStyle(e, "color", nil)
+    check styleProp(e, "color").isNil

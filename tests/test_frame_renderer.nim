@@ -163,6 +163,14 @@ suite "same-value elision":
     r.setTextContent(p, "")
     check wireOpCount() == 0
 
+  test "clearChildren makes a parent with unknown text known to be empty":
+    let p = r.createElement("div")
+    r.appendChild(p, r.createElement("span"))
+    r.clearChildren(p)
+    wireReset()
+    r.setTextContent(p, "")
+    check wireOpCount() == 0
+
   test "forgetHandle makes every tracked write cross again":
     let n = r.createElement("div")
     r.setAttribute(n, "class", "a")
@@ -272,6 +280,17 @@ suite "events":
     discard dispatchFrameEvent(1, "input", "hello", "", 0.0, 0)
     check seen == "hello"
     check readCrossings == 0
+
+  test "change, blur and focus events carry the value as input does":
+    for kind in ["change", "blur", "focus"]:
+      resetFrameRenderer()
+      resetFrameHandlers()
+      let input = r.createElement("input")
+      var seen = ""
+      r.addEventListener(input, kind, proc() = seen = r.inputValue(input))
+      discard dispatchFrameEvent(1, kind, "v-" & kind, "", 0.0, 0)
+      check seen == "v-" & kind
+      check readCrossings == 0
 
   test "a value the core set answers inputValue too":
     let input = r.createElement("input")
