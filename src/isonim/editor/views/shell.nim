@@ -384,11 +384,16 @@ proc searchInputHandler[R, E](r: R; vm: EditorVM; input: E): proc() =
 
 proc dispatchSidebarSectionScroll(sectionId: string) =
   ## M-EVP-9: ask the host page to scroll the matching sidebar section
-  ## into view. Native renderers (and the headless mock) make this a
-  ## no-op; only the JS target wires this through to ``scrollIntoView``.
+  ## into view. Native renderers make this a no-op; only the JS target
+  ## wires this through to ``scrollIntoView``, and only where a host
+  ## document exists. A JS build with no document (Node, rendering
+  ## through the headless mock) has no section to scroll, so the click
+  ## still activates the category and the scroll is skipped.
   when defined(js):
     {.emit: ["""
       (function () {
+        if (typeof document === 'undefined' ||
+            typeof document.querySelector !== 'function') return;
         const toJsString = (raw) => Array.isArray(raw)
           ? String.fromCharCode.apply(null, raw)
           : String(raw || '');
