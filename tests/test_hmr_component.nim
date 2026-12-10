@@ -104,6 +104,30 @@ when defined(isonimHmr):
       check g1 > g0
       check g2 > g1
 
+    proc hasSlot(suffix: string): bool =
+      try:
+        discard findSlotEndingWith(suffix)
+        true
+      except Defect:
+        false
+
+    test "after a reload, pruning drops a slot the reload did not register":
+      ensureUiRegistry()
+      # First load: two blocks. Reload: only the second is still in the source.
+      registerForTest("test:prune-gone", "h1", realCompA)
+      registerForTest("test:prune-kept", "h1", realCompB)
+      registerForTest("test:prune-kept", "h1", realCompB)
+      pruneUnclaimed()
+      check not hasSlot("test:prune-gone")
+      check hasSlot("test:prune-kept")
+
+    test "after a reload, a slot the reload registered again is kept":
+      ensureUiRegistry()
+      registerForTest("test:reclaim", "h1", realCompA)
+      registerForTest("test:reclaim", "h1", realCompA)
+      pruneUnclaimed()
+      check hasSlot("test:reclaim")
+
 else:
   suite "HMR component pragma is a no-op without -d:isonimHmr":
     test "the module compiles without flag":
