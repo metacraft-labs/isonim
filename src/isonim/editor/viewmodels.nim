@@ -11987,20 +11987,31 @@ proc stageComponentVariantJournal(editor: EditorVM;
       sourceEdit: staged)
   editor.variants.redoStack.val = @[]
 
-proc componentWriterRefusal(editor: EditorVM;
+proc componentCommitRefusal(editor: EditorVM;
     variant: ComponentVariantDefinition;
     plan: SourceEditPlan): seq[ComponentVariantDiagnostic] =
-  ## What the project's writer states against ``plan``, the plan of a
-  ## component-variant edit (`writerEditRefusal`), as the diagnostic the edit
-  ## is refused with, or none.
+  ## Why ``plan``, the plan of a component-variant commit (a field, property
+  ## or state value, or a story created for a state), is refused at the act,
+  ## as the diagnostic the commit is refused with, or none.
+  ##
+  ## It asks what the inspector's commit asks (`sourcePlanCommitRefusal`)
+  ## that applies to a component plan: the schema admission
+  ## (`sourcePlanAdmissionRefusal`), then the writer's own statement
+  ## (`writerEditRefusal`). A component plan is never a removal and carries
+  ## no selected element, so the removal and cascade questions do not apply.
   ##
   ## Asked when the edit is committed, before the variant, the journal or the
-  ## history move, as the Foundations page and the inspector's rows ask it. A
-  ## value the writer states it cannot write (a line break in a writer's
-  ## single-line `key=value` entry, say) is then refused at the act with the
-  ## writer's reason, instead of being shown and staged and refused only by
-  ## the write afterwards.
-  let refusal = editor.writerEditRefusal(plan)
+  ## history move, as the Foundations page and the inspector's rows ask it.
+  ## A plan no schema entry represents, or a value the writer states it
+  ## cannot write (a line break in a writer's single-line `key=value` entry,
+  ## say), is then refused at the act with its reason, instead of being shown
+  ## and staged and refused only by the write afterwards (editor spec
+  ## "Saving": a refusal the editor can know at the act is made at the act).
+  ## The admission comes first: the writer's statement is made only about a
+  ## plan the schema resolves.
+  var refusal = editor.sourcePlanAdmissionRefusal(plan)
+  if refusal.len == 0:
+    refusal = editor.writerEditRefusal(plan)
   if refusal.len > 0:
     result.add ComponentVariantDiagnostic(kind: cvdMissingVariantSchema,
       message: refusal & " Nothing was changed.",
@@ -12096,9 +12107,9 @@ proc editComponentVariantField*(editor: EditorVM; component, variantKey, fieldNa
   var plan = variant.sourcePlan(field, newValue)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
-  # And what the project's writer states against writing it
-  # (`componentWriterRefusal`), before anything moves.
-  let refused = editor.componentWriterRefusal(variant, plan)
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
   if refused.len > 0:
     editor.variants.diagnostics.val = refused
     return ComponentVariantEditResult(status: pesRejected,
@@ -12167,9 +12178,9 @@ proc editComponentProperty*(editor: EditorVM; component, variantKey,
   var plan = variant.sourcePlan(prop, newValue, mode)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
-  # And what the project's writer states against writing it
-  # (`componentWriterRefusal`), before anything moves.
-  let refused = editor.componentWriterRefusal(variant, plan)
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
   if refused.len > 0:
     editor.variants.diagnostics.val = refused
     return ComponentVariantEditResult(status: pesRejected,
@@ -12234,9 +12245,9 @@ proc editComponentStateControl*(editor: EditorVM; component, variantKey,
   var plan = variant.sourcePlan(state, newValue, mode)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
-  # And what the project's writer states against writing it
-  # (`componentWriterRefusal`), before anything moves.
-  let refused = editor.componentWriterRefusal(variant, plan)
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
   if refused.len > 0:
     editor.variants.diagnostics.val = refused
     return ComponentVariantEditResult(status: pesRejected,
@@ -12329,6 +12340,14 @@ proc createStoryForComponentState*(editor: EditorVM; component, variantKey,
       variantKey & ":" & stateKey & ":story")
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
+  # Creating the story stages a source edit, so it is a commit like the
+  # value edits above: refused at the act, before the variant, the journal,
+  # the history or the scheduled write move (`componentCommitRefusal`).
+  let refused = editor.componentCommitRefusal(variant, plan)
+  if refused.len > 0:
+    editor.variants.diagnostics.val = refused
+    return ComponentVariantEditResult(status: pesRejected,
+      diagnostics: refused, affectedStory: variant.story)
   let selectedBefore = editor.variants.selectedVariant.val
   var updated = editor.variants.variants.val
   for i, control in updated[variantIndex].stateControls:
