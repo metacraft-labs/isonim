@@ -145,6 +145,79 @@ suite "static vocabulary — checkElement":
     check nestingNoAlt.startsWith("E-STRUCT-NESTING: 'p'")
     check "instead" notin nestingNoAlt
 
+suite "static vocabulary — schema lookups and suggestions":
+  # The queries `checkElement` is made of are ordinary procs, VM-safe and
+  # callable at run time, so this suite builds its own vocabulary and asks
+  # for the cases the fixture renderer's schema does not have.
+  let v = VocabularyRef(
+    tags: @[
+      TagDef(name: "panel", attrs: @[
+        AttrDef(name: "background-color", kind: akStyle),
+        AttrDef(name: "title", kind: akAttr)]),
+      TagDef(name: "pane", attrs: @[]),
+      TagDef(name: "leaf", attrs: @[AttrDef(name: "label", kind: akAttr)],
+        allowAnyStyle: true, allowedParents: @["panel"]),
+      TagDef(name: "cell", allowedParents: @["", "panel"]),
+    ],
+    forbidden: @[ForbiddenTag(tag: "blink", reason: "it blinks",
+      alternative: "", code: "")])
+
+  test "attribute names match across `_` and `-`":
+    check v.attrKind("panel", "background_color") == akStyle
+    check v.attrKind("panel", "background-color") == akStyle
+    check v.attrKind("panel", "title") == akAttr
+    check v.attrKind("panel", "label") == akUnknown
+    check v.attrKind("nosuch", "title") == akUnknown
+    check checkElement(v, "panel", ["background_color"], ["title"], "",
+      parentKnown = false) == ""
+
+  test "nesting restricts only the tags that list their parents":
+    # No list: anywhere. An unknown child: hasTag reports it, not nesting.
+    check v.allowedChild("leaf", "panel")
+    check v.allowedChild("panel", "nosuch")
+    check v.allowedChild("panel", "leaf")
+    check not v.allowedChild("pane", "leaf")
+    check checkElement(v, "pane", [], [], "leaf") == ""
+    check checkElement(v, "cell", [], [], "") == ""
+    check checkElement(v, "cell", [], [], "pane") ==
+      "E-STRUCT-NESTING: 'cell' must not be a child of 'pane' (allowed " &
+      "parents: the top level, 'panel')."
+    check checkElement(v, "leaf", [], [], "") ==
+      "E-STRUCT-NESTING: 'leaf' must not appear at the top level (allowed " &
+      "parents: 'panel')."
+
+  test "an empty forbidden code reports the default code":
+    check checkElement(v, "blink", [], [], "panel") ==
+      "E-VOCAB-FORBIDDEN-TAG: 'blink' is forbidden (it blinks). It is not " &
+      "expressible here."
+
+  test "class is never checked; style keywords skip only an any-style tag":
+    check checkElement(v, "panel", ["class"], ["class"], "") == ""
+    check checkElement(v, "leaf", ["margin_top"], [], "panel") == ""
+    check checkElement(v, "leaf", [], ["margin_top"], "panel").startsWith(
+      "E-VOCAB-UNKNOWN-ATTR: 'leaf' has no attribute 'margin_top'.")
+    check checkElement(v, "panel", ["margin_top"], [], "").startsWith(
+      "E-VOCAB-UNKNOWN-ATTR: 'panel' has no attribute 'margin_top'.")
+
+  test "an unknown name suggests the nearest one by edit distance":
+    check checkElement(v, "pannel", [], [], "") ==
+      "E-VOCAB-UNKNOWN-TAG: unknown tag 'pannel'. Did you mean 'panel'?"
+    check checkElement(v, "panel", [], ["titel"], "") ==
+      "E-VOCAB-UNKNOWN-ATTR: 'panel' has no attribute 'titel'. Did you " &
+      "mean 'title'?"
+    check checkElement(v, "pane", [], ["title"], "") ==
+      "E-VOCAB-UNKNOWN-ATTR: 'pane' has no attribute 'title'."
+    # A substitution is one edit: `pine` is one edit from `pane`, `pa` two.
+    let w = VocabularyRef(tags: @[TagDef(name: "pa"), TagDef(name: "pine")])
+    check checkElement(w, "pane", [], [], "") ==
+      "E-VOCAB-UNKNOWN-TAG: unknown tag 'pane'. Did you mean 'pine'?"
+    # Equally near: the one the vocabulary lists first.
+    check checkElement(v, "panes", [], [], "") ==
+      "E-VOCAB-UNKNOWN-TAG: unknown tag 'panes'. Did you mean 'panel'?"
+    let empty = VocabularyRef()
+    check checkElement(empty, "x", [], [], "") ==
+      "E-VOCAB-UNKNOWN-TAG: unknown tag 'x'."
+
 const testsDir = parentDir(currentSourcePath())
 const repoRoot = parentDir(testsDir)
 
