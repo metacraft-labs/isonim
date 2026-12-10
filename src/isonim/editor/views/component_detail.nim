@@ -332,10 +332,14 @@ proc renderComponentPropertyInput[R, E](r: R; vm: EditorVM; frame: E;
   if propOptions.len > 0:
     var choices: seq[CompactChoiceOption] = @[]
     for option in propOptions:
+      # Shown in plain words (a platform by its backend's display name);
+      # the stored value chosen stays `option`.
+      let optionLabel = componentPropertyOptionLabel(prop.kind, option)
       choices.add CompactChoiceOption(
-        label: option,
-        shortLabel: option,
-        ariaLabel: "Apply component property " & propName & " option " & option,
+        label: optionLabel,
+        shortLabel: optionLabel,
+        ariaLabel: "Apply component property " & propName & " option " &
+          optionLabel,
         selected: option == prop.value,
         enabled: true,
         onChoose: choosePropertyOption(option))
