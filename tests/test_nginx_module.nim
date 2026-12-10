@@ -511,3 +511,17 @@ when defined(isNginxTest):
       let chain = newMockNginxChain()
       check chain.chunks.len == 0
       check not chain.flushed
+
+    test "mock_stream_flush_marks_chain_flushed":
+      ## Flush marks the chain as flushed; a write does not, and a flush
+      ## appends no chunk.
+      let chain = newMockNginxChain()
+      let stream = nginxOutputStream(chain)
+
+      stream.write("chunk1")
+      check not chain.flushed
+
+      stream.flush()
+      check chain.flushed
+      check chain.chunks.len == 1
+      check chain.chunks[0].data == "chunk1"

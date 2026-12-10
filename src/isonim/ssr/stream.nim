@@ -26,6 +26,7 @@ type
       buffer: string
     of skCallback:
       writeProc: WriteProc
+      flushProc: proc()
       cbBuffer: string
     of skFast:
       when defined(useFaststreams):
@@ -39,9 +40,11 @@ proc newStringOutputStream*(): OutputStream =
   ## Retrieve the result with getOutput().
   OutputStream(kind: skString, buffer: "", flushed: false)
 
-proc newCallbackOutputStream*(cb: WriteProc): OutputStream =
-  ## Creates an OutputStream that forwards all writes to a callback.
-  OutputStream(kind: skCallback, writeProc: cb, cbBuffer: "", flushed: false)
+proc newCallbackOutputStream*(cb: WriteProc; onFlush: proc() = nil): OutputStream =
+  ## Creates an OutputStream that forwards all writes to a callback, and
+  ## each flush to `onFlush` when one is given.
+  OutputStream(kind: skCallback, writeProc: cb, flushProc: onFlush,
+    cbBuffer: "", flushed: false)
 
 when defined(useFaststreams):
   proc newFastOutputStream*(): OutputStream =
@@ -71,9 +74,12 @@ proc write*(s: OutputStream, data: string) =
 
 proc flush*(s: OutputStream) =
   ## Flushes the stream. For faststreams, delegates to its flush.
-  ## For callback streams this is a no-op since data is already forwarded.
+  ## For callback streams the data is already forwarded; flush calls the
+  ## stream's `onFlush`, if it was given one.
   ## For string streams, signals that the current buffer content is a complete chunk.
   s.flushed = true
+  if s.kind == skCallback and s.flushProc != nil:
+    s.flushProc()
   when defined(useFaststreams):
     if s.kind == skFast:
       fsOutputs.flush(s.fastStream)

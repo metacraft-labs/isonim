@@ -54,9 +54,10 @@ else:
     ## Creates an OutputStream backed by a mock nginx chain.
     ## Each write appends a chunk to the mock chain.
     ## Flush marks the chain as flushed.
-    result = newCallbackOutputStream(proc(data: string) =
-      chain.chunks.add(MockChunk(data: data))
-    )
+    result = newCallbackOutputStream(
+      proc(data: string) = chain.chunks.add(MockChunk(data: data)),
+      onFlush = proc() =
+        chain.flushed = true)
 
   proc nginxOutputStream*(): OutputStream =
     ## Creates a simple mock OutputStream for testing.
