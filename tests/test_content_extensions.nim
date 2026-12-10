@@ -191,6 +191,22 @@ suite "content extension scanner":
       "| A |\n| - |\n| 1 |\n\nTable: $x$", sourceRelPath = "page.md",
       firstLine = 3, tableCaptions = true)
     check seen == @[("x", false, 7)]
+  test "math fragments: only display=block is display math, text stays escaped":
+    const ns = "xmlns=\"http://www.w3.org/1998/Math/MathML\""
+    check not isDisplayMath(mathFragment("<math display=\"inline\" " & ns & "><mi>x</mi></math>"))
+    check isDisplayMath(mathFragment("<math display=\"block\" " & ns & "><mi>x</mi></math>"))
+    # Attributes are written in one stable (sorted) order, whatever the
+    # order of the source, and text is escaped again on the way out.
+    check fragmentHtml(mathFragment("<math " & ns & " display=\"block\" dir=\"rtl\" " &
+      "mathcolor=\"red\" scriptlevel=\"1\"><mo>&lt;</mo><mtext>a &amp; b</mtext></math>")) ==
+      "<math dir=\"rtl\" display=\"block\" mathcolor=\"red\" scriptlevel=\"1\" " & ns &
+      "><mo>&lt;</mo><mtext>a &amp; b</mtext></math>"
+  test "a second root element is refused":
+    const ns = "xmlns=\"http://www.w3.org/1998/Math/MathML\""
+    expect ValueError: discard strictXml("<a/><b/>")
+    expect ValueError:
+      discard mathFragment("<math " & ns & "><mi>x</mi></math><math " & ns & "><mi>y</mi></math>")
+    check strictXml("<!-- c --> <a/> ") != nil
 
 static:
   doAssert not compiles(ContentFragment(markup: "<script/>"))
