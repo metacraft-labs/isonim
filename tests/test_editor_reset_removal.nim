@@ -255,9 +255,11 @@ suite "editor example writer: removal":
       check added.committed
       check added.recorded == dpNormal
       check not added.saved
+      # The write took the edit back, and says so after the writer's reason.
       check added.message == "Refused to " & what & " padding: " & File &
         " declares padding: 18px !important, which gained an `!important` " &
-        "since this edit was made. No source was changed."
+        "since this edit was made. No source was changed. The edit was " &
+        "taken back; make it again to change the source as it is now."
       check added.file == added.expectedFile
       # Removed.
       let removed = priorityCase("padding: 18px !important;",
@@ -266,7 +268,8 @@ suite "editor example writer: removal":
       check removed.recorded == dpImportant
       check not removed.saved
       check removed.message.endsWith("which lost its `!important` since " &
-        "this edit was made. No source was changed.")
+        "this edit was made. No source was changed. The edit was taken " &
+        "back; make it again to change the source as it is now.")
       check removed.file == removed.expectedFile
 
   test "an unchanged priority is not a change, whatever its layout":
