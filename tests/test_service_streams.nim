@@ -121,3 +121,82 @@ suite "service streams":
     check chunkText("", 3).len == 0
     check chunkText("abc", 0) == @["abc"]
     check chunkText("äöüß", 3) == @["äöü", "ß"]
+
+  test "cancel after the stream has ended is ignored":
+    let log = Log()
+    var e: StreamEmitter[string]
+    let sub = newServiceStream[string](proc(em: StreamEmitter[string]) =
+      e = em)(sinkFor(log))
+    e.finish()
+    sub.cancel()
+    check sub.isEnded
+    check not sub.isCancelled
+    let failed = newServiceStream[string](proc(em: StreamEmitter[string]) =
+      em.fail("boom"))(sinkFor(log))
+    failed.cancel()
+    check failed.isEnded
+    check not failed.isCancelled
+
+  test "failAfter 0 fails before the first chunk":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let log = Log()
+    discard pacedStream(@["a", "b"], failAfter = 0,
+                        failure = "no luck")(sinkFor(log))
+    ctx.step(5)
+    check log.chunks.len == 0
+    check log.errors == @["no luck"]
+    check log.done == 0
+
+  test "chunkText gives an empty text no pieces, and one-rune pieces at 1":
+    check chunkText("", 0).len == 0
+    check chunkText("", -1).len == 0
+    check chunkText("añb", 1) == @["a", "ñ", "b"]
+
+  test "tee reports a failure to the observer and forwards it":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let seen = Log()
+    let got = Log()
+    discard tee(pacedStream(@["p", "q"], failAfter = 1, failure = "cut"),
+                sinkFor(seen))(sinkFor(got))
+    ctx.step(5)
+    check seen.chunks == @["p"]
+    check got.chunks == @["p"]
+    check seen.errors == @["cut"]
+    check got.errors == @["cut"]
+
+  test "cancelling a tee cancels the source stream":
+    var producerCancelled = 0
+    let source = newServiceStream[string](proc(em: StreamEmitter[string]) =
+      em.onCancel(proc() = inc producerCancelled))
+    let seen = Log()
+    let got = Log()
+    let sub = tee(source, sinkFor(seen))(sinkFor(got))
+    sub.cancel()
+    check producerCancelled == 1
+    check sub.isCancelled
+
+  test "after a tee is cancelled the observer sees nothing more":
+    # A raw producer that ignores the cancel and keeps delivering.
+    var raw: StreamSink[string]
+    let source: ServiceStream[string] = proc(sink: StreamSink[string]):
+        StreamSubscription =
+      raw = sink
+      newStreamEmitter[string](sink).subscription
+    let seen = Log()
+    let got = Log()
+    let sub = tee(source, sinkFor(seen))(sinkFor(got))
+    raw.onChunk("a")
+    sub.cancel()
+    raw.onChunk("late")
+    raw.onDone()
+    raw.onError("late")
+    check seen.chunks == @["a"]
+    check got.chunks == @["a"]
+    check seen.done == 0
+    check seen.errors.len == 0
+    check got.done == 0
+    check got.errors.len == 0
