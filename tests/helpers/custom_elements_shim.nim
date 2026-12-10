@@ -18,13 +18,16 @@
 ##   (the shadow root is a plain element);
 ## - `customElements` with `define` and `get`, and `create(name, attrs)`,
 ##   which makes an instance, sets its attributes and calls its
-##   `connectedCallback`, as a browser does when the element enters the
-##   document. `document.createElement` of a registered tag does the same.
+##   `connectedCallback` at once. `document.createElement` of a registered
+##   tag does the same. Connecting on creation is a shim simplification: a
+##   browser calls `connectedCallback` when the element is inserted into the
+##   document, not when it is created.
 ##
-## Imported first, so that the shim exists before anything uses `document`;
-## with `helpers/ssr_dom_shim`, imported after it, so that the custom
-## elements are built on the server-rendering shim's elements (that shim
-## replaces any `document` it did not make).
+## Import it before anything that uses `document`, so that the shim exists
+## first. When a test also uses `helpers/ssr_dom_shim`, import it after
+## `helpers/ssr_dom_shim`, so that the custom elements are built on the
+## server-rendering shim's elements (that shim replaces any `document` it did
+## not make).
 ## `registerCustomElement` and the element class it defines are the real
 ## ones.
 
@@ -321,10 +324,12 @@ when not defined(js):
 })();
 """.}
 
-# The custom elements, on whichever document is there.
+# The custom elements, on whichever document is there, only when no
+# `customElements` registry exists yet (a real DOM's, or this shim's own on a
+# second import).
 {.emit: """
 (function() {
-  if (globalThis.customElements && globalThis.customElements.__isonimShim) return;
+  if (typeof globalThis.customElements !== 'undefined') return;
   var plainCreate = document.createElement;
   var proto = Object.getPrototypeOf(plainCreate.call(document, 'div'));
   var Base = proto.constructor;
@@ -353,8 +358,9 @@ when not defined(js):
     __isonimShim: true,
     define: function(name, cls) { registry[name] = cls; },
     get: function(name) { return registry[name]; },
-    // What a browser does when the element enters the document: the
-    // attributes are set, then `connectedCallback` runs.
+    // The attributes are set, then `connectedCallback` runs at once. A
+    // shim simplification: a browser connects the element when it is
+    // inserted into the document, not when it is created.
     create: function(name, attrs) {
       var Cls = registry[name];
       if (!Cls) throw new Error('Custom element not registered: ' + name);
