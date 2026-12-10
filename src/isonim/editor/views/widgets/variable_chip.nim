@@ -59,6 +59,7 @@ import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
 import isonim/editor/types
+import isonim/editor/views/ct_icons
 
 # --------------------------------------------------------------------------- #
 #  Configuration.
@@ -111,15 +112,15 @@ const
   # chip"). The tinted purple is the design system accent at 12% alpha;
   # the border is the same accent at 30% so the chip reads as a tinted
   # surface, not as a button.
-  vcChipBg          = "rgba(124, 122, 237, 0.12)"
-  vcChipBorder      = "1px solid rgba(124, 122, 237, 0.30)"
+  vcChipBg          = "var(--isonim-accent-pill-bg, #FCEEB0)"
+  vcChipBorder      = "1px solid var(--isonim-accent-border, rgba(155, 115, 0, 0.5))"
   vcChipRadius      = "4px"
   vcChipHeight      = "26px"
   vcChipPadding     = "0 4px 0 6px"
   vcChipGap         = "4px"
 
-  vcAccent          = "var(--isonim-accent, #0F766E)"           ## Indigo accent (diamond glyph)
-  vcAccentMissing   = "var(--isonim-error, #B91C1C)"           ## Red — broken-link state
+  vcAccent          = "var(--isonim-accent, #775403)"           ## Indigo accent (diamond glyph)
+  vcAccentMissing   = "var(--isonim-error, #BE302A)"           ## Red — broken-link state
   vcTextPrimary     = "var(--isonim-text-primary, #1D1C1A)"           ## Variable name
   vcTextMuted       = "var(--isonim-text-secondary, #4A4742)"           ## Chevron + detach idle colour
 
@@ -225,11 +226,13 @@ proc mountVariableChip*[R, E](r: R; parent: E;
         `data-variable-chip-glyph` = "true",
         `aria-hidden` = "true",
         flex_shrink = "0",
-        font_size = vcGlyphFont,
+        display = "inline-flex",
         color = glyphColor,
         line_height = "1",
         user_select = "none"):
-        text "\xE2\x97\x87"
+        # extended-icon-set/link, the same mark as the bind buttons
+        # (was a "◇" text glyph).
+        r.newCtIconHost(ctExtLink, "12px")
       # Variable name — clickable. Carries its own data-attr so the
       # picker and the inline editor can tell the two click surfaces
       # apart.
@@ -296,7 +299,7 @@ proc mountVariableChip*[R, E](r: R; parent: E;
         title = (if cfg.onChevronClick == nil: cfg.unavailableReason else: ""),
         cursor = (if cfg.onChevronClick != nil: "pointer" else: "default"),
         user_select = "none"):
-        text "\xE2\x96\xBE"
+        r.newCtIconHost(ctUiChevronDown)
 
   # Reactive driver for the hover-state mirror. A signal carries the
   # hover state so the detach affordance's display style can be driven

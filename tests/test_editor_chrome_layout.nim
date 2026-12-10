@@ -2123,15 +2123,26 @@ suite "M-EVP-9 sidebar quick nav":
           icons.add child
       check icons.len == 5
 
-      # Each icon must carry its StoryKind as the data-category-kind.
-      let expectedKinds = [skFoundation, skComponent, skPage, skFlow,
+      # Each icon carries its StoryKind as the data-category-kind, and
+      # the icons run in the same order as the sidebar sections below
+      # (User Journeys, Pages, Components, Foundations, Guidelines).
+      let expectedKinds = [skFlow, skPage, skComponent, skFoundation,
           skGuideline]
       var seenKinds: seq[string]
       for icon in icons:
         seenKinds.add icon.attributes["data-category-kind"]
-      for k in expectedKinds:
-        check $k in seenKinds
       check seenKinds.len == expectedKinds.len
+      for i, k in expectedKinds:
+        check seenKinds[i] == $k
+
+      # Icons only: no caption under the glyph; the full section name
+      # is the hover tooltip.
+      var tooltips: seq[string]
+      for icon in icons:
+        check findByAttr(icon, "data-quicknav-caption", "true") == nil
+        tooltips.add icon.attributes.getOrDefault("title")
+      check tooltips == @["User Journeys", "Pages", "Components",
+          "Foundations", "Guidelines"]
 
       # Every icon must declare role=button so it's keyboard-reachable.
       for icon in icons:

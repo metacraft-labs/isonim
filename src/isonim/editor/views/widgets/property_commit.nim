@@ -48,14 +48,31 @@ import isonim/editor/views/choice_row
 # --------------------------------------------------------------------------- #
 
 func sourceScopeAbbrev*(kind: SourceScopeChoiceKind): string =
+  ## The scope chip's word. Whole words, one spelling everywhere (they
+  ## were three-letter codes -- Loc, Cls, Tok -- that read as noise).
   case kind
-  of sskLocalInstance: "Loc"
-  of sskStoryFixture: "Fix"
-  of sskComponentSchemaApi: "API"
-  of sskSharedClass: "Cls"
-  of sskComponentToken: "Tok"
-  of sskSemanticToken: "Sem"
-  of sskGlobalPrimitiveToken: "Prim"
+  of sskLocalInstance: "Local"
+  of sskStoryFixture: "Fixture"
+  of sskComponentSchemaApi: "Schema"
+  of sskSharedClass: "Class"
+  of sskComponentToken: "Token"
+  of sskSemanticToken: "Semantic"
+  of sskGlobalPrimitiveToken: "Primitive"
+
+func sourceScopeDetails*(selected: Option[SourceScopeChoice]): string =
+  ## Where the scope a field commits at lives: the scope chip's tooltip.
+  ## These lines used to sit under every field as a note.
+  if selected.isNone: return "No mapped source scope."
+  let choice = selected.get
+  result = choice.label
+  if choice.ownerLabel.len > 0: result.add " \xC2\xB7 Owner: " & choice.ownerLabel
+  if choice.sourceFile.len > 0:
+    result.add "\nSource: " & choice.sourceFile
+    if choice.sourceLine > 0: result.add ":" & $choice.sourceLine
+  elif choice.schemaKey.len > 0:
+    result.add "\nSchema: " & choice.schemaKey
+  result.add "\nKnown uses: " &
+    (if choice.usageCount > 0: $choice.usageCount else: "unknown")
 
 func sourceScopeRiskLabel*(risk: SourceScopeRiskLevel): string =
   case risk

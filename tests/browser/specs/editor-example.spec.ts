@@ -510,6 +510,17 @@ async function markPreviewSelected(page: Page) {
 
 test.describe("IsoNim packaged editor example", () => {
   test.beforeEach(async ({ page }) => {
+    // The suite's captures are taken in the Light theme. The editor opens in
+    // Gold Dark by default, so Light is stored as the choice before the first
+    // load (`isonim-editor-theme-gold-default` marks the one-time move to the
+    // Gold Dark default as done). A theme a test picks later is left alone.
+    await page.addInitScript(() => {
+      if (window.top !== window) return;
+      localStorage.setItem("isonim-editor-theme-gold-default", "1");
+      if (!localStorage.getItem("isonim-editor-theme")) {
+        localStorage.setItem("isonim-editor-theme", "light");
+      }
+    });
     await page.goto("/");
     await expect(page.getByText("IsoNim Editor")).toBeVisible();
   });
@@ -3442,9 +3453,11 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(
       frame.locator('[data-layout-guide="snap-lines"]'),
     ).toBeVisible();
+    // The size readout shows only while a handle is dragged; at rest it
+    // would cover the page's text above the selection.
     await expect(
       frame.locator('[data-layout-guide="spacing-measurement"]'),
-    ).toBeVisible();
+    ).toBeHidden();
 
     const before = await page.locator(".editor-inspector").boundingBox();
     await page.getByRole("button", { name: "Switch to comment mode" }).click();

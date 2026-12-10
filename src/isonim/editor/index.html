@@ -7,6 +7,46 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="vendor/xterm.css" />
     <style>
+      /* Gold Dark theme fonts (self-hosted, variable weight). Geist and
+         Geist Mono are SIL OFL 1.1 (Vercel). */
+      @font-face {
+        font-family: "Geist";
+        src: url("fonts/Geist-latin.woff2") format("woff2");
+        font-weight: 100 900;
+        font-display: swap;
+        unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6,
+          U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122,
+          U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+      }
+      @font-face {
+        font-family: "Geist";
+        src: url("fonts/Geist-latin-ext.woff2") format("woff2");
+        font-weight: 100 900;
+        font-display: swap;
+        unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7,
+          U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+          U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+          U+A720-A7FF;
+      }
+      @font-face {
+        font-family: "Geist Mono";
+        src: url("fonts/GeistMono-latin.woff2") format("woff2");
+        font-weight: 100 900;
+        font-display: swap;
+        unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6,
+          U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122,
+          U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+      }
+      @font-face {
+        font-family: "Geist Mono";
+        src: url("fonts/GeistMono-latin-ext.woff2") format("woff2");
+        font-weight: 100 900;
+        font-display: swap;
+        unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7,
+          U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F,
+          U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F,
+          U+A720-A7FF;
+      }
       *,
       *::before,
       *::after {
@@ -28,7 +68,7 @@
           sans-serif;
         font-size: 14px;
         line-height: 1.6;
-        color: var(--isonim-text-primary, #1D1C1A);
+        color: var(--isonim-text-body, #2B2926);
         max-width: 760px;
         /* Wave B: left-align via `margin: 0` instead of
           `margin: 0 auto`; see isonim-examples/editor/index.html
@@ -43,7 +83,7 @@
         comment in isonim-examples/editor/index.html. */
       [data-spec-pane-tiptap-host="true"] .ProseMirror ::selection,
       [data-spec-pane-tiptap-host="true"] .ProseMirror::selection {
-        background: var(--isonim-spec-selection, rgba(79, 70, 229, 0.18));
+        background: var(--isonim-spec-selection, rgba(119, 84, 3, 0.3));
         color: inherit;
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror > * + * {
@@ -71,7 +111,7 @@
         letter-spacing: -0.005em;
         /* Wave C: thin underline-style accent under each H2. */
         padding-bottom: 6px;
-        border-bottom: 1px solid var(--isonim-border, #D9D6D1);
+        border-bottom: 1px solid var(--isonim-border, #E5E0D7);
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror h3 {
         font-size: 15px;
@@ -85,7 +125,7 @@
       [data-spec-pane-tiptap-host="true"] .ProseMirror p {
         font-size: 14px;
         line-height: 1.65;
-        color: var(--isonim-text-body, #262523);
+        color: var(--isonim-text-body, #2B2926);
         margin-top: 8px;
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror p:first-child {
@@ -99,33 +139,33 @@
         font-style: italic;
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror a {
-        color: var(--isonim-spec-link, #4F46E5);
+        color: var(--isonim-spec-link, #775403);
         text-decoration: underline;
         text-underline-offset: 2px;
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror a:hover {
-        color: var(--isonim-spec-link-hover, #4338CA);
+        color: var(--isonim-spec-link-hover, #563900);
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror code {
         font-family:
           ui-monospace, SFMono-Regular, "Menlo", "Consolas", monospace;
         font-size: 0.88em;
-        background: var(--isonim-bg-code, #EFEEEC);
+        background: var(--isonim-bg-code, #F2EFE9);
         color: var(--isonim-text-primary, #1D1C1A);
         padding: 1px 6px;
         border-radius: 4px;
-        border: 1px solid var(--isonim-border, #D9D6D1);
+        border: 1px solid var(--isonim-border, #E5E0D7);
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror pre {
         font-family:
           ui-monospace, SFMono-Regular, "Menlo", "Consolas", monospace;
         font-size: 12.5px;
         line-height: 1.55;
-        background: var(--isonim-bg-code-block, #EFEEEC);
-        color: var(--isonim-text-body, #262523);
+        background: var(--isonim-bg-code-block, #FFFFFF);
+        color: var(--isonim-text-body, #2B2926);
         padding: 12px 14px;
         border-radius: 6px;
-        border: 1px solid var(--isonim-border, #D9D6D1);
+        border: 1px solid var(--isonim-border, #E5E0D7);
         overflow-x: auto;
         margin-top: 12px;
       }
@@ -139,13 +179,13 @@
       [data-spec-pane-tiptap-host="true"] .ProseMirror blockquote {
         margin-top: 12px;
         padding: 4px 14px;
-        border-left: 3px solid var(--isonim-spec-quote-border, #A5B4FC);
-        color: var(--isonim-text-secondary, #4D4B48);
+        border-left: 3px solid var(--isonim-spec-quote-border, #D5CFC5);
+        color: var(--isonim-text-secondary, #4A4742);
         font-style: italic;
-        background: var(--isonim-spec-quote-bg, rgba(29, 28, 26, 0.03));
+        background: var(--isonim-spec-quote-bg, #F2EFE9);
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror blockquote p {
-        color: var(--isonim-text-secondary, #4D4B48);
+        color: var(--isonim-text-secondary, #4A4742);
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror ul,
       [data-spec-pane-tiptap-host="true"] .ProseMirror ol {
@@ -155,7 +195,7 @@
       [data-spec-pane-tiptap-host="true"] .ProseMirror li {
         margin-top: 4px;
         line-height: 1.6;
-        color: var(--isonim-text-body, #262523);
+        color: var(--isonim-text-body, #2B2926);
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror li > p {
         margin-top: 0;
@@ -166,7 +206,7 @@
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror hr {
         border: 0;
-        border-top: 1px solid var(--isonim-border, #D9D6D1);
+        border-top: 1px solid var(--isonim-border, #E5E0D7);
         margin: 24px 0;
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror table {
@@ -175,12 +215,12 @@
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror th,
       [data-spec-pane-tiptap-host="true"] .ProseMirror td {
-        border: 1px solid var(--isonim-border, #D9D6D1);
+        border: 1px solid var(--isonim-border, #E5E0D7);
         padding: 6px 10px;
         text-align: left;
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror th {
-        background: var(--isonim-bg-code, #EFEEEC);
+        background: var(--isonim-bg-code, #F2EFE9);
         font-weight: 600;
       }
       /* Wave B: align the CHRM-M4 formatting toolbar with the prose
@@ -196,21 +236,69 @@
         background: transparent;
       }
       [data-spec-pane-tiptap="true"]::-webkit-scrollbar-thumb {
-        background: var(--isonim-scrollbar, rgba(29, 28, 26, 0.20));
+        background: var(--isonim-scrollbar, rgba(29, 28, 26, 0.18));
         border-radius: 6px;
         border: 2px solid transparent;
         background-clip: padding-box;
       }
       [data-spec-pane-tiptap="true"]::-webkit-scrollbar-thumb:hover {
-        background: var(--isonim-scrollbar-hover, rgba(29, 28, 26, 0.36));
+        background: var(--isonim-scrollbar-hover, rgba(29, 28, 26, 0.32));
         background-clip: padding-box;
         border: 2px solid transparent;
       }
 
       /* ── Editor UI states (IsoNim design system) ─────────────────────
         Colors come from the theme variables in browser.nim
-        (--isonim-*), so each rule follows the Warm Light and Studio Dark
+        (--isonim-*), so each rule follows the Gold Dark and Warm Light
         themes. */
+
+      /* Checkbox: 16px box, 1px outline, 1.5px check, no fill when on,
+        in the IsoNim theme colours. Put the class on
+        the real <input type="checkbox">; it replaces the browser's box.
+        The check is an SVG, which cannot read CSS variables, so each theme
+        carries its own stroke colour (text/primary). */
+      .isonim-checkbox {
+        appearance: none;
+        -webkit-appearance: none;
+        flex: 0 0 16px;
+        width: 16px;
+        height: 16px;
+        margin: 0;
+        border-radius: 2px;
+        background: var(--isonim-bg-input) center / 16px 16px no-repeat;
+        box-shadow: inset 0 0 0 1px var(--isonim-border-strong);
+        cursor: pointer;
+        transition: background-color 0.14s ease, box-shadow 0.14s ease;
+      }
+      .isonim-checkbox:checked {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3 8.063L6.663 11.5L13 4.5' stroke='%231D1C1A' stroke-width='1.5' stroke-linecap='square'/%3E%3C/svg%3E");
+      }
+      .isonim-checkbox:indeterminate {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3 8L13 8' stroke='%231D1C1A' stroke-width='1' stroke-linecap='square'/%3E%3C/svg%3E");
+      }
+      [data-theme="dark"] .isonim-checkbox:checked,
+      [data-theme="gold"] .isonim-checkbox:checked {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3 8.063L6.663 11.5L13 4.5' stroke='%23F3F3F3' stroke-width='1.5' stroke-linecap='square'/%3E%3C/svg%3E");
+      }
+      [data-theme="dark"] .isonim-checkbox:indeterminate,
+      [data-theme="gold"] .isonim-checkbox:indeterminate {
+        background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M3 8L13 8' stroke='%23F3F3F3' stroke-width='1' stroke-linecap='square'/%3E%3C/svg%3E");
+      }
+      .isonim-checkbox:hover:not(:disabled),
+      label:hover > .isonim-checkbox:not(:disabled) {
+        background-color: var(--isonim-bg-hover);
+        box-shadow: inset 0 0 0 1px var(--isonim-text-muted);
+      }
+      .isonim-checkbox:focus-visible {
+        outline: 2px solid var(--isonim-accent);
+        outline-offset: 1px;
+      }
+      .isonim-checkbox:disabled {
+        background-color: var(--isonim-bg-surface);
+        box-shadow: inset 0 0 0 1px var(--isonim-border);
+        cursor: default;
+        opacity: 0.6;
+      }
 
       /* Tooltip: shown by the script at the end of <body> in place of the
         browser's own `title` tooltip. Small by default, wide once it wraps. */
@@ -234,6 +322,38 @@
       }
       .isonim-tooltip--shown { display: block; }
       .isonim-tooltip--lg { width: 20rem; padding: 0.375rem 0.5rem; }
+
+      /* Chrome bar (top toolbar) and quick-nav: quiet active state. The
+        active control has no fill or outline, only an accent label / icon
+        (--isonim-accent-hot, set by the views). Inactive ones dim to 70 %
+        on hover; the active one never does (a quick-nav tile dims its icon,
+        not its caption). Opacity only, so it costs a composite and nothing
+        else. */
+      [data-choice-group-quiet],
+      [data-preview-zoom-mode],
+      [data-preview-zoom-actual],
+      [data-design-review-history-button],
+      [aria-label="Toggle left sidebar"],
+      [aria-label="Toggle right sidebar"],
+      [data-quicknav-icon] > :not([data-quicknav-caption]) {
+        transition: opacity 0.12s;
+      }
+      [data-choice-group-quiet][aria-disabled="false"]:not([data-active="true"]):hover,
+      [data-preview-zoom-mode][aria-pressed="false"]:hover,
+      [data-preview-zoom-actual][aria-pressed="false"]:hover,
+      [data-design-review-history-button][aria-pressed="false"]:hover,
+      [aria-label="Toggle left sidebar"][aria-pressed="false"]:hover,
+      [aria-label="Toggle right sidebar"][aria-pressed="false"]:hover,
+      [data-quicknav-icon][aria-disabled="false"]:not([data-active="true"]):hover > :not([data-quicknav-caption]) {
+        opacity: 0.7;
+      }
+
+      /* Inspector scope chips: unselected chips dim to 70 % on hover; the
+        selected one never does. A column chip carries an inline opacity
+        (1, or 0.35 when disabled), hence !important on the hover only. */
+      [data-compact-choice-enabled="true"][aria-pressed="false"]:hover {
+        opacity: 0.7 !important;
+      }
 
       /* Inspector (right side panel): clickable headers, icon buttons and
         row affordances dim to 70 % on hover. Pressed toggles never dim. A
@@ -373,6 +493,108 @@
       [data-property-row-slot="scope"] [data-compact-choice-row]:has(> [data-compact-choice-strip]:empty) {
         display: none !important; /* the row sets display: grid inline */
       }
+      /* ---- Inspector spacing ------------------------------------------
+         One rule for the right sidebar: fields that belong together sit
+         4px apart, unrelated groups 8px apart. The spacing comes from the
+         containers (gap), not from padding on each row, so it adds up the
+         same everywhere. Rows and blocks set their padding inline, hence
+         !important. */
+      .editor-inspector [data-property-row-line] {
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+      }
+      /* A note under a field ("Can't edit here...") sits 4px below it. */
+      .editor-inspector [data-property-row-message] {
+        padding-top: 4px !important;
+        padding-bottom: 0 !important;
+      }
+      /* Any container that holds fields spaces them 4px apart. */
+      .editor-inspector [data-inspector-section-rows],
+      .editor-inspector :has(> [data-property-row], > [data-exposed-css-property]) {
+        gap: 4px !important;
+      }
+      /* A new group starts 8px below the previous one (4px gap + 4px).
+         Groups: every block that is not a field (button bars, X/Y, W/H,
+         Padding, disclosures), the first field after such a block, and
+         the named splits inside long lists of fields. */
+      .editor-inspector [data-inspector-section-rows] > :not([data-property-row], [data-exposed-css-property], [data-advanced-controls-host], [data-layout-constraint], [data-stroke-dash-host]),
+      .editor-inspector [data-inspector-section-rows] > :not([data-property-row], [data-exposed-css-property], [data-advanced-controls-host], [data-layout-constraint], [data-stroke-dash-host]) + :is([data-property-row], [data-exposed-css-property], [data-stroke-dash-host]),
+      .editor-inspector [data-inspector-section-rows] > :is([data-exposed-css-property="padding"], [data-exposed-css-property="outline-offset"], [data-exposed-css-property="filter"], [data-exposed-css-property="transition-property"], [data-property-row="text-alignment"]) {
+        margin-top: 4px !important;
+      }
+      .editor-inspector [data-inspector-section-rows] > :first-child {
+        margin-top: 0 !important;
+      }
+      /* Blocks that carried their own top/bottom padding now use the gap. */
+      .editor-inspector :is([data-position-alignment-row], [data-position-flip-row], [data-layout-constraint], [data-layout-controls-host], [data-box-model-host], [data-advanced-controls-host], [data-fill-section-body]) {
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+      }
+      .editor-inspector :is([data-layout-mode-row], [data-layout-mode-extras]) {
+        margin-top: 0 !important;
+        margin-bottom: 0 !important;
+      }
+      .editor-inspector [data-layout-padding-label] {
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+      }
+      .editor-inspector [data-layout-mode-message]:empty {
+        display: none !important;
+      }
+      /* display / flex-direction scope rows: note 4px under its row, 8px to
+         the next row. */
+      .editor-inspector [data-layout-source-impact-property] {
+        margin-top: 4px !important;
+        margin-bottom: 8px !important;
+      }
+      .editor-inspector [data-layout-source-impact-property]:last-child {
+        margin-bottom: 0 !important;
+      }
+      /* Scope chips (Loc / Cls) take their own height, not a 24-28px row
+         with the chip centred in it; under a field they sit 4px below it. */
+      .editor-inspector :is([data-compact-choice-row], [data-compact-choice-strip]) {
+        min-height: 0 !important;
+      }
+      .editor-inspector [data-property-row-slot="scope"] [data-compact-choice-row] {
+        margin-top: 4px !important;
+      }
+      .editor-inspector [data-fill-section-body] > :has(> [data-fill-source-scope]) {
+        margin-top: 0 !important;
+      }
+      /* A checkbox row (Per-corner) is as tall as its checkbox. */
+      .editor-inspector [data-property-row-kind="boolean"],
+      .editor-inspector [data-property-row-kind="boolean"] :is([data-property-row-line], [data-property-row-slot], [data-property-row-slot="value"] > div) {
+        min-height: 0 !important;
+        height: auto !important;
+      }
+      /* A hidden first block (empty-state note) does not push the first
+         field down. */
+      .editor-inspector [data-inspector-section-rows] > :first-child[style*="display: none"] + * {
+        margin-top: 0 !important;
+      }
+      .editor-inspector [data-effects-section-body] {
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+      }
+      /* The raw CSS field closes each section, 8px below the last group. */
+      .editor-inspector [data-section-raw-css] {
+        padding-top: 0 !important;
+        margin-top: 8px !important;
+      }
+      /* ---- Inspector fields: no border line ------------------------------
+         Every input field in the right sidebar is drawn by its fill alone,
+         at rest and on hover, in every theme. Typing into a field (Active)
+         and reaching it with the keyboard (Focus) still show their state.
+         The variables switch off Gold Dark's field outline; the rule below
+         covers the borders fields set inline and the pill's hover line. */
+      .editor-inspector {
+        --isonim-border-field: transparent;
+        --isonim-border-field-hover: transparent;
+      }
+      html .editor-inspector :is([data-property-row-field], [data-property-row-pill], [data-compact-choice-field="true"], [data-sidebar-search-field], input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:focus):not(:focus-within),
+      html .editor-inspector [data-property-row]:is(:hover, :focus-within) :is([data-property-row-field], [data-property-row-pill], [data-compact-choice-field="true"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:focus):not(:focus-within) {
+        border-color: transparent !important;
+      }
     </style>
   </head>
   <body>
@@ -418,6 +640,11 @@
       // An open control (aria-expanded) or a just-pressed one shows nothing.
       // Listeners sit on the document once, so views that rebuild are covered;
       // nothing is measured until a tooltip is about to show.
+      // While a control is shown, its `title` (and its ancestors') is held here
+      // and kept off the element, so the browser's tooltip cannot come back: the
+      // held titles still name their controls, and a title the views set again
+      // meanwhile is taken over. Preview frames get no tooltip of ours: the
+      // pointer is in the previewed page then, which has its own.
       (function () {
         if (globalThis.__isonimTooltips) return;
         globalThis.__isonimTooltips = true;
@@ -429,6 +656,25 @@
         // frame and nothing is shown for it.
         var OWN_TOOLTIPS = '.xterm, iframe, frame, embed, object';
         var box = null, current = null, timer = 0, quiet = null;
+        // Watches only the held elements, and only while one is shown.
+        var watch = new MutationObserver(function (records) {
+          if (!current) return;
+          records.forEach(function (rec) {
+            var el = rec.target;
+            if (!el.hasAttribute('title')) return;
+            var title = el.getAttribute('title'), held = null;
+            current.saved.forEach(function (one) { if (one.el === el) held = one; });
+            if (held) held.title = title;
+            else current.saved.push({ el: el, title: title });
+            el.removeAttribute('title');
+            if (el !== current.el) return;
+            if (current.named) el.setAttribute('aria-label', title);
+            current.text = fromTitle(el, title, el).text;
+            if (box && box.classList.contains('isonim-tooltip--shown')) {
+              if (current.text) place(); else hide();
+            }
+          });
+        });
 
         function words(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
         function isCut(el) {
@@ -441,6 +687,7 @@
         }
         function restore() {
           if (!current) return;
+          watch.disconnect();
           current.saved.forEach(function (one) {
             if (!one.el.hasAttribute('title')) one.el.setAttribute('title', one.title);
           });
@@ -493,10 +740,26 @@
             }
           }
           current = { el: el, text: found.text, saved: saved, named: named, how: how };
+          var watched = saved.map(function (one) { return one.el; });
+          if (watched.indexOf(el) < 0) watched.push(el);
+          watched.forEach(function (one) {
+            watch.observe(one, { attributes: true, attributeFilter: ['title'] });
+          });
           if (found.text) timer = setTimeout(place, DELAY);
         }
-        function fromTitle(el, target) {
+        function heldTitle(el) {
+          var title = null;
+          if (current) current.saved.forEach(function (one) {
+            if (one.el === el) title = one.title;
+          });
+          return title;
+        }
+        function titleOf(el) {
           var title = el.getAttribute('title');
+          return title !== null ? title : heldTitle(el);
+        }
+        function isFrame(el) { return el.tagName === 'IFRAME' || el.tagName === 'FRAME'; }
+        function fromTitle(el, title, target) {
           // Repeats the visible text when it matches the whole text or any one
           // line of it (an icon glyph above a caption is a line of its own).
           var t = words(title).toLowerCase();
@@ -508,8 +771,13 @@
         }
         function sourceOf(target) {
           if (!target || !target.closest || target.closest(OWN_TOOLTIPS)) return null;
-          var titled = target.closest('[title]');
-          if (titled) return fromTitle(titled, target);
+          if (isFrame(target)) return null;
+          // The nearest titled element, a held title included: the control
+          // shown now, or an outer one it sits in, still counts.
+          for (var up = target; up; up = up.parentElement) {
+            var title = titleOf(up);
+            if (title !== null) return fromTitle(up, title, target);
+          }
           var el = target;
           for (var i = 0; el && i < CUT_DEPTH; i++, el = el.parentElement) {
             if (isCut(el)) return { el: el, text: words(el.textContent) };
@@ -517,14 +785,21 @@
           return null;
         }
         function focusSource(el) {
-          if (el.hasAttribute('title')) return fromTitle(el, el);
+          if (isFrame(el)) return null;
+          var title = titleOf(el);
+          if (title !== null) return fromTitle(el, title, el);
           return isCut(el) ? { el: el, text: words(el.textContent) } : null;
         }
 
         document.addEventListener('pointerover', function (ev) {
           if (quiet && !quiet.contains(ev.target)) quiet = null;
           var found = sourceOf(ev.target);
-          if (found && current && current.el === found.el) return;
+          // Still the control shown (or back onto it, e.g. from a preview
+          // while it has focus): keep it, now held by the pointer.
+          if (found && current && current.el === found.el) {
+            current.how = 'pointer';
+            return;
+          }
           if (found) enter(found, 'pointer');
           else if (current) leave();
         }, { capture: true, passive: true });

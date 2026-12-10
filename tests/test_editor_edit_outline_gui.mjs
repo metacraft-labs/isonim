@@ -19,7 +19,7 @@
  *   - every computed property of the card is what it was before, its outline
  *     included;
  *   - the hover outline (dashed, 1px, 3px out) and the selection outline
- *     (solid #3B82F6, 2px, 2px out) are overlays on the card's border box,
+ *     (solid Edit Blue #4599FF, 2px, 2px out) are overlays on the card's border box,
  *     and the screen shows their colour there.
  * Cases: in place, on a scrolled page (the page's scroller scrolled before
  * the hover and again once the card is selected), at a 200% preview scale, on a card with `zoom`, and under a
@@ -100,8 +100,8 @@ const TRANSITION='.destination-card{transition:all .4s linear}';
 const SCROLLER='html{overflow:hidden}body{height:380px;overflow:auto;box-sizing:border-box}.destination-card{margin-top:520px}';
 // The outlines the editor spec's selection and hover show, as the element
 // used to draw them: [style, width, colour, offset].
-const SELECTION=['solid','2px','rgb(59, 130, 246)','2px'];
-const HOVER=['dashed','1px','rgba(59, 130, 246, 0.75)','3px'];
+const SELECTION=['solid','2px','rgb(69, 153, 255)','2px'];
+const HOVER=['dashed','1px','rgba(69, 153, 255, 0.75)','3px'];
 const cases=[],errors=[],proof=[];
 // ISONIM_EDIT_OUTLINE_ONLY: a regular expression; only the cases whose name
 // matches run (the fault controls use it to run the cases a mutant is about).

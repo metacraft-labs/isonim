@@ -282,13 +282,16 @@ try{
   await reloadPage.evaluate(()=>window.__chatTest.recoverBuild());
   assert((await refreshError.textContent()).includes('Existing source write refusal.'));
   await reloadPage.close();record('production hot bundle rejects foreign workspace and retains mounted adapter scope');
-  // The editor has a light and a dark theme and keeps the user's choice in
-  // localStorage (`isonim-editor-theme`). The Layers case runs in each, chosen
+  // The editor has a light theme (Warm Light) and a dark one (Gold Dark, the
+  // default) and keeps the user's choice in localStorage
+  // (`isonim-editor-theme`; `isonim-editor-theme-gold-default` marks that the
+  // one-time move to the Gold Dark default is done, so the stored choice is
+  // used as it is). The Layers case runs in each, chosen
   // before the page loads, and measures the field against the colours of the
   // theme the page shows rather than against a fixed palette.
-  for (const theme of ['light','dark']) for (const [width,height] of [[1440,900],[1024,768]]) {
+  for (const theme of ['light','gold']) for (const [width,height] of [[1440,900],[1024,768]]) {
     const layersPage=await browser.newPage({viewport:{width,height}});
-    await layersPage.addInitScript(theme=>{if(window.top===window)localStorage.setItem('isonim-editor-theme',theme);},theme);
+    await layersPage.addInitScript(theme=>{if(window.top===window){localStorage.setItem('isonim-editor-theme-gold-default','1');localStorage.setItem('isonim-editor-theme',theme);}},theme);
     await layersPage.goto(origin);
     await mountedReady(layersPage,`layers-search-${theme}-${width}`);
     const layers=layersPage.getByRole('region',{name:'Layers',exact:true});

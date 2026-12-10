@@ -15,6 +15,7 @@ import std/[strutils, math, strformat]
 import isonim/core/[signals, computation, owner, batch]
 import isonim/dsl/ui
 import isonim/editor/viewmodels
+import isonim/editor/edit_palette
 import isonim/editor/preview_identity
 import isonim/editor/types
 import isonim/editor/views/preview_mount
@@ -96,6 +97,8 @@ const editablePreviewBridgeTemplate = block:
   let bridge = """
 <script>var ISONIM_EDITABLE_PROPS = """ & editablePropsJs & """;</script>
 <style id="isonim-editor-selection-paint-style">
+  /* Edit Blue (edit_palette.nim): Edit mode's on-canvas accent. */
+  :root { """ & editPaletteCssVars & """ }
   /* The selection and hover outlines are drawn by these overlays, each
      placed on its element's border box, and not by the element: an outline
      on the page's own element is a change to its style, so a page
@@ -115,11 +118,11 @@ const editablePreviewBridgeTemplate = block:
     background: transparent;
   }
   #isonim-editor-selection-outline {
-    outline: 2px solid #3B82F6;
+    outline: 2px solid var(--isonim-edit-500);
     outline-offset: 2px;
   }
   #isonim-editor-hover-outline {
-    outline: 1px dashed rgba(59,130,246,.75);
+    outline: 1px dashed rgba(var(--isonim-edit-500-rgb), .75);
     outline-offset: 3px;
   }
   /* The agent's highlight (`select --highlight` from the editor's control
@@ -169,10 +172,10 @@ const editablePreviewBridgeTemplate = block:
     pointer-events: none;
     padding: 3px 6px;
     border-radius: 4px;
-    background: rgba(15,23,42,.94);
-    color: #E2E8F0;
+    background: rgba(40,40,40,.96);
+    color: #F3F3F3;
     font: 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
-    box-shadow: 0 4px 14px rgba(15,23,42,.28);
+    box-shadow: 0 4px 14px rgba(0,0,0,.3);
     transform: translateY(-100%);
   }
   /* The selection's halo is drawn by this overlay, which sits on the
@@ -184,15 +187,15 @@ const editablePreviewBridgeTemplate = block:
     position: fixed;
     z-index: 2147483646;
     pointer-events: none;
-    border: 1px solid rgba(59,130,246,.9);
-    box-shadow: 0 0 0 4px rgba(59,130,246,.22);
+    border: 1px solid rgba(var(--isonim-edit-500-rgb), .9);
+    box-shadow: 0 0 0 4px rgba(var(--isonim-edit-500-rgb), .22);
   }
   #isonim-editor-selection-handles > span {
     position: absolute;
     width: 7px;
     height: 7px;
     border-radius: 2px;
-    background: #3B82F6;
+    background: var(--isonim-edit-500);
     border: 1px solid white;
     pointer-events: auto;
     cursor: ew-resize;
@@ -204,12 +207,12 @@ const editablePreviewBridgeTemplate = block:
     width: 10px;
     height: 10px;
     border-radius: 5px;
-    background: #22C55E;
+    background: var(--isonim-edit-700);
     cursor: ns-resize;
   }
-  /* Margin and padding handles: a bar on each side's margin edge (amber, as
-     the box model's margin ring) and content edge (green, as its padding
-     ring). */
+  /* Margin and padding handles: a bar on each side's margin edge (dark
+     Edit Blue) and content edge (light Edit Blue with a mid-blue edge, so it
+     still shows on a white page). */
   #isonim-editor-selection-handles > span[data-box-handle] {
     width: 16px;
     height: 5px;
@@ -224,14 +227,15 @@ const editablePreviewBridgeTemplate = block:
     cursor: ew-resize;
   }
   #isonim-editor-selection-handles > span[data-box-handle^="margin-"] {
-    background: #F59E0B;
+    background: var(--isonim-edit-700);
   }
   #isonim-editor-selection-handles > span[data-box-handle^="padding-"] {
-    background: #34D399;
+    background: var(--isonim-edit-300);
+    box-shadow: inset 0 0 0 1px var(--isonim-edit-600);
   }
   #isonim-editor-selection-handles > span[data-box-handle]:hover,
   #isonim-editor-selection-handles > span[data-box-handle][data-dragging] {
-    box-shadow: 0 0 0 2px rgba(15,23,42,.85), 0 0 0 4px rgba(255,255,255,.9);
+    box-shadow: 0 0 0 2px var(--isonim-edit-900), 0 0 0 4px rgba(255,255,255,.9);
   }
   #isonim-editor-box-drag-message {
     max-width: 280px;
@@ -246,20 +250,20 @@ const editablePreviewBridgeTemplate = block:
     z-index: 2147483645;
     pointer-events: none;
     font: 10px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
-    color: #DBEAFE;
+    color: var(--isonim-edit-100);
   }
   #isonim-editor-gap-overlay {
-    border: 1px dashed rgba(34,197,94,.85);
-    background: rgba(34,197,94,.14);
+    border: 1px dashed var(--isonim-edit-400);
+    background: rgba(var(--isonim-edit-500-rgb), .14);
   }
   #isonim-editor-snap-lines {
-    border-top: 1px solid rgba(245,158,11,.9);
-    border-left: 1px solid rgba(245,158,11,.9);
+    border-top: 1px solid var(--isonim-edit-400);
+    border-left: 1px solid var(--isonim-edit-400);
   }
   #isonim-editor-spacing-measure {
     padding: 2px 5px;
     border-radius: 3px;
-    background: rgba(15,23,42,.92);
+    background: rgba(40,40,40,.96);
   }
   #isonim-editor-selection-breadcrumb {
     position: fixed;
@@ -271,35 +275,35 @@ const editablePreviewBridgeTemplate = block:
     overflow: hidden;
     padding: 2px;
     border-radius: 4px;
-    background: rgba(15,23,42,.94);
-    box-shadow: 0 2px 6px rgba(15,23,42,.24);
+    background: rgba(40,40,40,.96);
+    box-shadow: 0 2px 6px rgba(0,0,0,.3);
   }
   #isonim-editor-selection-breadcrumb > span {
     padding: 1px 4px;
     border-radius: 3px;
-    background: rgba(30,41,59,.9);
-    color: #CBD5E1;
+    background: rgba(51,51,51,.92);
+    color: #B4B4B4;
     font: 10px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
     white-space: nowrap;
   }
   #isonim-editor-selection-breadcrumb > span:last-child {
-    background: rgba(59,130,246,.9);
+    background: var(--isonim-edit-700);
     color: white;
   }
   #isonim-editor-selection-breadcrumb > span[data-drill] {
-    background: rgba(148,163,184,.28);
-    color: #E2E8F0;
+    background: rgba(255,255,255,.14);
+    color: #F3F3F3;
   }
   #isonim-editor-context-menu {
     position: fixed;
     z-index: 2147483647;
     min-width: 186px;
     padding: 5px;
-    border: 1px solid #334155;
+    border: 1px solid #3A3A3A;
     border-radius: 6px;
-    background: rgba(15,23,42,.98);
-    box-shadow: 0 16px 40px rgba(15,23,42,.35);
-    color: #E2E8F0;
+    background: rgba(40,40,40,.96);
+    box-shadow: 0 16px 40px rgba(0,0,0,.3);
+    color: #F3F3F3;
     font: 12px/1.35 system-ui, sans-serif;
   }
   #isonim-editor-context-menu button {
@@ -316,7 +320,7 @@ const editablePreviewBridgeTemplate = block:
   }
   #isonim-editor-context-menu button:hover,
   #isonim-editor-context-menu button:focus {
-    background: rgba(59,130,246,.24);
+    background: rgba(var(--isonim-edit-500-rgb), .28);
     outline: none;
   }
 </style>
@@ -1162,6 +1166,8 @@ __ISONIM_SCENE_GRAPH_WALK__
     };
     function release() {
       if (handleDrag === drag) handleDrag = null;
+      const measure = document.getElementById('isonim-editor-spacing-measure');
+      if (measure && !handleDrag) measure.hidden = true;
       window.removeEventListener('pointermove', onMove, true);
       window.removeEventListener('pointerup', onUp, true);
       window.removeEventListener('pointercancel', onLost, true);
@@ -1762,6 +1768,9 @@ __ISONIM_SCENE_GRAPH_WALK__
     // While a margin or padding handle is dragged, the readout is its value.
     measure.textContent = (handleDrag && handleDrag.readout) ||
       (Math.round(rect.width) + ' x ' + Math.round(rect.height));
+    // Shown only during a handle drag: at rest it sat on the line above the
+    // selection and covered the page's text (the size is in the inspector).
+    measure.hidden = !handleDrag;
   }
   // Every handle keeps a point that a press reaches. On a small box the
   // handles meet (the bottom padding handle lies over the corner width
@@ -3332,7 +3341,7 @@ __ISONIM_SCENE_GRAPH_WALK__
   // read where the editor shows this frame. The frame's own document has
   // none of them: Light and Dark set them per `data-theme` in the editor's
   // document (`injectEditorStyles`), and the frame element inherits them
-  // from the editor shell. `fallback` (the Dark theme's colour) is used
+  // from the editor shell. `fallback` (the default theme's colour) is used
   // when the frame has no editor around it to ask.
   function editorThemeColor(name, fallback) {
     try {
@@ -3355,15 +3364,15 @@ __ISONIM_SCENE_GRAPH_WALK__
     if (existing) existing.remove();
     const rect = el.getBoundingClientRect();
     const theme = {
-      surface: editorThemeColor('--isonim-bg-popup', '#151D2E'),
-      border: editorThemeColor('--isonim-border-popup', '#334155'),
-      shadow: editorThemeColor('--isonim-shadow-popover', '0 16px 40px rgba(15,23,42,.35)'),
-      text: editorThemeColor('--isonim-text-primary', '#F1F3F9'),
-      label: editorThemeColor('--isonim-text-secondary', '#B4B8C8'),
-      input: editorThemeColor('--isonim-bg-input', '#0F172A'),
-      quiet: editorThemeColor('--isonim-bg-surface', '#1A1B26'),
-      accent: editorThemeColor('--isonim-accent', '#5B58D6'),
-      onAccent: editorThemeColor('--isonim-accent-on', '#FFFFFF')
+      surface: editorThemeColor('--isonim-bg-popup', '#282828'),
+      border: editorThemeColor('--isonim-border-popup', '#3A3A3A'),
+      shadow: editorThemeColor('--isonim-shadow-popover', '0 16px 40px rgba(0,0,0,.3)'),
+      text: editorThemeColor('--isonim-text-primary', '#F3F3F3'),
+      label: editorThemeColor('--isonim-text-secondary', '#B4B4B4'),
+      input: editorThemeColor('--isonim-bg-input', '#242424'),
+      quiet: editorThemeColor('--isonim-bg-hover', '#333333'),
+      accent: editorThemeColor('--isonim-accent-button', '#ECC930'),
+      onAccent: editorThemeColor('--isonim-accent-on-button', '#1B1B1B')
     };
     const popup = document.createElement('div');
     popup.id = 'isonim-editor-comment-popup';
@@ -3405,7 +3414,7 @@ __ISONIM_SCENE_GRAPH_WALK__
       marker.style.cssText =
         'position:fixed;z-index:2147483646;left:' + Math.max(8, rect.left - 8) +
         'px;top:' + Math.max(8, rect.top - 8) +
-        'px;width:20px;height:20px;border-radius:10px;border:1px solid #F59E0B;background:#111827;color:#FDE68A;font:700 11px/18px system-ui,sans-serif;box-shadow:0 8px 22px rgba(15,23,42,.35)';
+        'px;width:20px;height:20px;border-radius:10px;border:1px solid #C29904;background:#282828;color:#ECC930;font:700 11px/18px system-ui,sans-serif;box-shadow:0 8px 22px rgba(0,0,0,.3)';
       marker.title = text;
       document.body.appendChild(marker);
       parent.dispatchEvent(new CustomEvent('isonim-preview-comment-added', {

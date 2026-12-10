@@ -6,6 +6,7 @@
 when not defined(js):
   {.error: "isonim/editor/browser must be compiled with `nim js`".}
 
+import isonim/editor/edit_palette
 import std/[dom, strutils]
 
 import isonim/core/[batch, computation, owner, signals]
@@ -195,61 +196,76 @@ const chromeOverflowCss = """
 """
 
 proc injectEditorStyles*() =
-  ## Inject base responsive styles and CodeTracer-inspired Light (default) /
-  ## IsoNim Studio Dark theme custom properties required by the editor shell.
+  ## Inject base responsive styles and Gold Dark (default) / Warm Light Editorial
+  ## theme custom properties required by the editor shell. Studio Dark's block
+  ## stays below but is hidden from Editor Settings (a saved "dark" opens Gold Dark).
   let style = document.createElement("style")
   style.textContent = cstring("""
+    /* Edit Blue (edit_palette.nim): Edit mode's on-canvas accent, the same
+       in both themes; --isonim-edit-ink is its text step for each theme. */
+    :root { """ & editPaletteCssVars & """ }
     :root,
     [data-theme="light"] {
       color-scheme: light;
-      --isonim-bg-base: #F7F6F4;
-      --isonim-bg-sidebar: #EFEEEC;
-      --isonim-bg-toolbar: #F7F6F4;
-      --isonim-bg-edge: #E4E2DF;
-      --isonim-bg-surface: #E4E2DF;
+      --isonim-bg-base: #F7F5F0;
+      --isonim-bg-sidebar: #FAF8F4;
+      --isonim-bg-toolbar: #FCFBF8;
+      --isonim-bg-edge: #EFECE5;
+      --isonim-bg-surface: #F2EFE9;
       --isonim-bg-input: #FFFFFF;
-      --isonim-bg-card: #FFFFFF;
-      --isonim-bg-popup: #FFFFFF;
-      --isonim-bg-elevated: #FFFFFF;
-      --isonim-bg-preview: #ECEAE6;
-      --isonim-bg-canvas: #E4E2DF;
-      --isonim-bg-activity: #EFEEEC;
-      --isonim-bg-hover: #E7E5E1;
-      --isonim-bg-code: #EFEEEC;
-      --isonim-bg-code-block: #EFEEEC;
-      --isonim-preview-dots: rgba(29, 28, 26, 0.14);
-      --isonim-border: #D9D6D1;
-      --isonim-border-strong: #B8B4AC;
-      --isonim-border-faint: #E4E2DF;
-      --isonim-border-popup: #CFCCC7;
-      --isonim-border-elevated: #CFCCC7;
+      --isonim-bg-card: #FCFBF8;
+      --isonim-bg-popup: #FCFBF8;
+      --isonim-bg-elevated: #EAE6DD;
+      --isonim-bg-preview: #F2EFE9;
+      --isonim-bg-canvas: #E9E5DC;
+      --isonim-bg-activity: #F4F1EA;
+      --isonim-bg-hover: #EAE6DD;
+      --isonim-bg-code: #F2EFE9;
+      --isonim-bg-code-block: #FFFFFF;
+      --isonim-preview-dots: rgba(29, 28, 26, 0.11);
+      /* Borders sit 30% further from the panel (#FCFBF8) than the
+         first values (#E5E0D7 / #D5CFC5 / #ECE8E1). */
+      --isonim-border: #DED8CD;
+      --isonim-border-strong: #C9C2B6;
+      --isonim-border-faint: #E7E2DA;
+      --isonim-border-popup: #DED8CD;
+      --isonim-border-elevated: #DED8CD;
       --isonim-text-primary: #1D1C1A;
-      --isonim-text-secondary: #4D4B48;
-      --isonim-text-muted: #5B5955;
-      --isonim-text-dim: #6A6864;
-      --isonim-text-disabled: #787570;
-      --isonim-text-body: #262523;
-      --isonim-accent: #4F46E5;
-      --isonim-accent-soft: #E0E7FF;
-      --isonim-accent-hot: #4338CA;
+      --isonim-text-secondary: #4A4742;
+      --isonim-text-muted: #646058;
+      --isonim-text-dim: #66625A;
+      --isonim-text-disabled: #66625A;
+      --isonim-text-body: #2B2926;
+      /* Gold accent, the same family as Gold Dark, one or two steps
+         darker so it reads on paper: gold 800 = selected fill (white text)
+         and accent text, gold 100/200 = faint selected backgrounds,
+         gold 500 = real action buttons (dark text). */
+      --isonim-accent: #775403;
+      --isonim-accent-soft: #FFF8D4;
+      --isonim-accent-hot: #775403;
       --isonim-accent-on: #FFFFFF;
-      --isonim-accent-pill-bg: rgba(79, 70, 229, 0.11);
-      --isonim-accent-pill-ink: #3730A3;
-      --isonim-accent-border: rgba(79, 70, 229, 0.36);
-      --isonim-accent-gradient: linear-gradient(135deg, #4F46E5, #6366F1);
-      --isonim-spec-link: #4F46E5;
-      --isonim-spec-link-hover: #4338CA;
-      --isonim-spec-quote-border: #A5B4FC;
-      --isonim-spec-quote-bg: rgba(29, 28, 26, 0.03);
-      --isonim-spec-selection: rgba(79, 70, 229, 0.18);
-      --isonim-scrim: rgba(247, 246, 244, 0.88);
-      --isonim-ok: #166534;
-      --isonim-warn: #9A3412;
-      --isonim-error: #B91C1C;
-      --isonim-shadow-frame: 0 18px 48px rgba(29, 28, 26, 0.10);
-      --isonim-shadow-popover: 0 12px 32px rgba(29, 28, 26, 0.14);
-      --isonim-scrollbar: rgba(29, 28, 26, 0.20);
-      --isonim-scrollbar-hover: rgba(29, 28, 26, 0.36);
+      --isonim-accent-pill-bg: #FCEEB0;
+      --isonim-accent-pill-ink: #563900;
+      --isonim-accent-border: rgba(155, 115, 0, 0.5);
+      --isonim-accent-button: #ECC930;
+      --isonim-accent-button-hover: #C29904;
+      --isonim-accent-on-button: #1D1C1A;
+      --isonim-accent-gradient: linear-gradient(135deg, #ECC930, #ECC930);
+      --isonim-border-focus: #775403;
+      --isonim-edit-ink: #0061D6;
+      --isonim-spec-link: #775403;
+      --isonim-spec-link-hover: #563900;
+      --isonim-spec-quote-border: #C9C2B6;
+      --isonim-spec-quote-bg: #F2EFE9;
+      --isonim-spec-selection: rgba(119, 84, 3, 0.3);
+      --isonim-scrim: rgba(247, 245, 240, 0.86);
+      --isonim-ok: #1F7738;
+      --isonim-warn: #995C00;
+      --isonim-error: #BE302A;
+      --isonim-shadow-frame: 0 18px 48px rgba(29, 28, 26, 0.11);
+      --isonim-shadow-popover: 0 16px 40px rgba(29, 28, 26, 0.14);
+      --isonim-scrollbar: rgba(29, 28, 26, 0.18);
+      --isonim-scrollbar-hover: rgba(29, 28, 26, 0.32);
     }
 
     [data-theme="dark"] {
@@ -288,7 +304,12 @@ proc injectEditorStyles*() =
       --isonim-accent-pill-bg: rgba(124, 122, 237, 0.22);
       --isonim-accent-pill-ink: #D8DFFF;
       --isonim-accent-border: rgba(124, 122, 237, 0.42);
+      --isonim-accent-button: #5B58D6;
+      --isonim-accent-button-hover: #7C7AED;
+      --isonim-accent-on-button: #FFFFFF;
       --isonim-accent-gradient: linear-gradient(135deg, #7C7AED, #A5A4F3);
+      --isonim-border-focus: #C4C6FF;
+      --isonim-edit-ink: #8ABFFF;
       --isonim-spec-link: #8E8EE6;
       --isonim-spec-link-hover: #A8A8F0;
       --isonim-spec-quote-border: #4B4B6A;
@@ -302,6 +323,263 @@ proc injectEditorStyles*() =
       --isonim-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.44);
       --isonim-scrollbar: rgba(255, 255, 255, 0.16);
       --isonim-scrollbar-hover: rgba(255, 255, 255, 0.28);
+    }
+
+    /* Gold Dark: neutral greys with the IsoNim gold accent. Same values
+       as the "IsoNim Editor Theme — Gold Dark" collection in the IsoNim
+       Figma file. Gold 700 = selected fill (light text on it), gold 600 =
+       quiet active icon and text, gold 500 = real action buttons (dark
+       text). */
+    [data-theme="gold"] {
+      color-scheme: dark;
+      --isonim-bg-base: #161616;
+      --isonim-bg-sidebar: #282828;
+      --isonim-bg-toolbar: #282828;
+      --isonim-bg-edge: #161616;
+      --isonim-bg-surface: #262626;
+      --isonim-bg-input: #242424;
+      --isonim-bg-card: #262626;
+      --isonim-bg-popup: #282828;
+      --isonim-bg-elevated: #333333;
+      --isonim-bg-preview: #1B1B1B;
+      --isonim-bg-canvas: #262626;
+      --isonim-bg-activity: #161616;
+      --isonim-bg-hover: #333333;
+      --isonim-bg-code: #262626;
+      --isonim-bg-code-block: #242424;
+      --isonim-preview-dots: #333333;
+      --isonim-border: #3A3A3A;
+      --isonim-border-strong: #565656;
+      --isonim-border-faint: #282828;
+      --isonim-border-popup: #3A3A3A;
+      --isonim-border-elevated: #3A3A3A;
+      /* Text-field outline: a quiet edge at rest (halfway between the
+         panel #282828 and #707070), the full #707070 (3:1) on hover. */
+      --isonim-border-field: #4C4C4C;
+      --isonim-border-field-hover: #707070;
+      /* Disabled controls fade less than in Warm Light: a muted label
+         at 0.6 still reads (about 2.6:1) yet clearly sits behind the
+         enabled ones (4.6:1). */
+      --isonim-disabled-opacity: 0.6;
+      --isonim-text-primary: #F3F3F3;
+      --isonim-text-secondary: #B4B4B4;
+      --isonim-text-muted: #919191;
+      --isonim-text-dim: #8E8E8E;
+      --isonim-text-disabled: #8E8E8E;
+      --isonim-text-body: #F3F3F3;
+      --isonim-accent: #9B7300;
+      --isonim-accent-soft: #333333;
+      --isonim-accent-hot: #C29904;
+      --isonim-accent-on: #F3F3F3;
+      --isonim-accent-pill-bg: #333333;
+      --isonim-accent-pill-ink: #C29904;
+      --isonim-accent-border: rgba(194, 153, 4, 0.5);
+      --isonim-accent-button: #ECC930;
+      --isonim-accent-button-hover: #C29904;
+      --isonim-accent-on-button: #1B1B1B;
+      --isonim-accent-gradient: linear-gradient(135deg, #ECC930, #ECC930);
+      --isonim-border-focus: #C29904;
+      --isonim-edit-ink: #8ABFFF;
+      --isonim-spec-link: #C29904;
+      --isonim-spec-link-hover: #C29904;
+      --isonim-spec-quote-border: #565656;
+      --isonim-spec-quote-bg: #262626;
+      --isonim-spec-selection: rgba(194, 153, 4, 0.3);
+      --isonim-scrim: rgba(22, 22, 22, 0.86);
+      --isonim-ok: #4ADE80;
+      --isonim-warn: #FDBA74;
+      --isonim-error: #FCA5A5;
+      --isonim-shadow-frame: 0 20px 60px rgba(0, 0, 0, 0.38);
+      --isonim-shadow-popover: 0 16px 40px rgba(0, 0, 0, 0.44);
+      --isonim-scrollbar: rgba(255, 255, 255, 0.16);
+      --isonim-scrollbar-hover: rgba(255, 255, 255, 0.28);
+      --isonim-font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+      --isonim-font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    /* Gold Dark type rule: Geist, no weight above 300, across the
+       editor chrome. The preview frame keeps the
+       page's own fonts. */
+    [data-theme="gold"] [data-isonim-editor] *:not([data-preview-zoom-frame], [data-preview-zoom-frame] *) {
+      font-weight: 300 !important;
+    }
+    [data-theme="gold"] [data-preview-zoom-frame] {
+      font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif;
+      font-weight: 400;
+    }
+    [data-theme="gold"] code,
+    [data-theme="gold"] pre,
+    [data-theme="gold"] kbd {
+      font-family: var(--isonim-font-mono);
+    }
+    /* Gold Dark text fields: a visible outline at rest, brighter on
+       hover. Same field set as the shared text-field rule in
+       index.html; fields drawn without a border (border: none) stay
+       borderless, and Active / Focus / read-only keep their own look. */
+    html[data-theme="gold"] :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field], [data-compact-choice-field="true"]) *):not(:focus, :disabled, [readonly]),
+    html[data-theme="gold"] :is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field], [data-compact-choice-field="true"]):not(:focus-within, [data-property-row-readonly="true"] *) {
+      border-color: var(--isonim-border-field) !important;
+    }
+    html[data-theme="gold"] :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field], [data-compact-choice-field="true"]) *):not(:focus, :disabled, [readonly]):hover,
+    html[data-theme="gold"] :is([data-sidebar-search-field], [data-property-row-pill], [data-property-row-field], [data-compact-choice-field="true"]):not(:focus-within, [data-property-row-readonly="true"] *):hover,
+    html[data-theme="gold"] [data-property-row]:hover [data-property-row-field="true"]:not(:focus-within, [data-property-row-readonly="true"] *) {
+      border-color: var(--isonim-border-field-hover) !important;
+    }
+    /* Disabled Inspector controls (layout direction, wrap / grid
+       toggles, class-scope chips, add / delete) are drawn in the same
+       grey as enabled ones; fade them so they read as off. Every theme:
+       Gold Dark's --isonim-disabled-opacity, 0.6 elsewhere. */
+    .editor-inspector :is([aria-disabled="true"], :disabled) {
+      opacity: var(--isonim-disabled-opacity, 0.6) !important;
+      cursor: not-allowed !important;
+    }
+    .editor-inspector :is([aria-disabled="true"], :disabled) :is([aria-disabled="true"], :disabled) {
+      opacity: 1 !important;
+    }
+    /* Inspector fields other than the numeric pill take the shared
+       Active border too (index.html gives it to the pill only). */
+    html [data-property-row-field]:focus-within:not([data-property-row-readonly="true"] *) {
+      border-color: color-mix(in srgb, var(--isonim-text-primary) 50%, transparent) !important;
+    }
+
+    /* ---- Inspector text roles (views/inspector_text.nim) ------------
+       Five kinds of text, one look each:
+         section title  13px primary            (set by the section header)
+         group heading  11px secondary + hairline to the right edge
+         field name     11px muted, inside its field
+         value          12px, inside its field
+         note           10px dim
+       Views set their own sizes inline, hence !important here. */
+    .editor-inspector [data-inspector-text="group"],
+    .editor-inspector [data-layout-padding-label] {
+      display: flex !important;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
+      box-sizing: border-box;
+      font-size: 11px !important;
+      line-height: 16px;
+      color: var(--isonim-text-secondary) !important;
+      text-transform: none !important;
+      letter-spacing: 0 !important;
+    }
+    .editor-inspector [data-inspector-text="group"]::after,
+    .editor-inspector [data-layout-padding-label]::after {
+      content: "";
+      order: 1;
+      flex: 1 1 auto;
+      min-width: 12px;
+      height: 1px;
+      /* border-strong: plain border vanishes on an open section's fill */
+      background-color: var(--isonim-border-strong);
+    }
+    /* A tag on a heading (the responsive mode chip) sits after the line. */
+    .editor-inspector [data-inspector-text="group"] > [data-inspector-group-tag] {
+      order: 2;
+      margin-left: 0 !important;
+    }
+    /* Fold-out headings are buttons: brighter on hover. */
+    .editor-inspector button[data-inspector-text="group"]:hover {
+      color: var(--isonim-text-primary) !important;
+    }
+    .editor-inspector :is([data-property-row-field-label], [data-compact-choice-label], [data-inspector-text="name"]) {
+      font-size: 11px !important;
+      color: var(--isonim-text-muted) !important;
+    }
+    .editor-inspector [data-property-row-field] :is(input, [data-choice-group-trigger-label]) {
+      font-size: 12px !important;
+    }
+    .editor-inspector :is([data-inspector-text="note"], [data-layout-source-impact-property]) {
+      font-size: 10px !important;
+      line-height: 14px;
+      color: var(--isonim-text-dim) !important;
+    }
+    /* ---- Scope chip: on the field's own line, one quiet style --------
+       [ W 1364 px ] [Local|v] (link) (more). The chip and its menu
+       arrow read as one control; the word is the panel's own type, not
+       gold capitals on every row. The scope details are its tooltip. */
+    .editor-inspector [data-property-row-line] > [data-property-row-slot="scope"] {
+      flex: 0 0 auto;
+    }
+    .editor-inspector [data-property-row-line] > [data-property-row-slot="scope"] [data-compact-choice-row] {
+      margin-top: 0 !important;
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] {
+      grid-template-columns: auto auto !important;
+      column-gap: 0 !important;
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] > [role="button"] {
+      height: 24px !important;
+      padding: 0 7px !important;
+      font-size: 11px !important;
+      font-weight: inherit !important;
+      color: var(--isonim-text-secondary) !important;
+      background-color: transparent !important;
+      border-color: var(--isonim-border-strong) !important;
+      border-radius: 6px !important;
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] > [role="button"]:has(+ details) {
+      border-radius: 6px 0 0 6px !important;
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] > details {
+      height: 24px !important;
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] > details > summary {
+      height: 24px !important;
+      border-color: var(--isonim-border-strong) !important;
+      border-left: none !important;
+      border-radius: 0 6px 6px 0 !important;
+      color: var(--isonim-text-muted);
+    }
+    .editor-inspector [data-property-row-scope-selector="true"] [data-compact-choice-strip] > :is([role="button"], details > summary):hover {
+      color: var(--isonim-text-primary) !important;
+      background-color: var(--isonim-bg-hover) !important;
+    }
+    /* Narrower fields (the chip shares their line): a dropdown's value
+       shrinks instead of sliding over the field's name, and a long name
+       ends in an ellipsis (its tooltip has it whole). */
+    .editor-inspector [data-property-row-field] [data-choice-group],
+    .editor-inspector [data-property-row-field] [data-choice-group-trigger] {
+      min-width: 0 !important;
+      max-width: 100%;
+    }
+    .editor-inspector [data-property-row-field] [data-choice-group-trigger-label] {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .editor-inspector [data-property-row-field] > [data-property-row-field-label] {
+      flex-shrink: 4 !important; /* the name gives way before the value */
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    /* A row in a side-by-side pair is too narrow for field and chip: its
+       line wraps and the chip drops under the field. */
+    [data-property-row-pair] [data-property-row-line] {
+      flex-wrap: wrap;
+    }
+    [data-property-row-pair] [data-property-row-line] > [data-property-row-slot="scope"] {
+      order: 9;
+      flex-basis: 100%;
+      justify-content: flex-end;
+    }
+    /* Scope details are the chip's tooltip now, not a note under every
+       field (property_commit.sourceScopeDetails). */
+    .editor-inspector :is([data-layout-source-impact-property], [data-box-model-scope], [data-advanced-controls-scope], [data-property-source-impact]) {
+      display: none !important;
+    }
+    /* A labelled choice row (Display, Flex direction) is a field: its
+       name inside the well, the choices on the right. */
+    .editor-inspector [data-compact-choice-field="true"] {
+      grid-template-columns: auto minmax(0, 1fr) !important;
+      column-gap: 8px !important;
+      min-height: 28px !important;
+      box-sizing: border-box;
+      padding: 0 3px 0 8px;
+      border: 1px solid transparent;
+      border-radius: 6px;
+      background-color: var(--isonim-bg-input);
     }
 
     html, body {
@@ -445,12 +723,6 @@ proc injectEditorStyles*() =
       max-width: none;
       display: flex !important;
     }
-    /* Scope chip: monospace + uppercase so abbreviations align column-wise. */
-    [data-inspector-scope-selector="true"] [role="button"] {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      letter-spacing: 0.4px;
-      text-transform: uppercase;
-    }
     @media (max-width: 768px) {
       .editor-sidebar { width: 100% !important; min-width: 100% !important; }
       .editor-preview { display: none !important; }
@@ -484,24 +756,23 @@ proc injectEditorStyles*() =
 
     /* ---- Phase H — Property row visual polish (2026-05-28) ---- */
 
-    /* Hover-revealed affordances. The bind and more buttons sit
-       quietly until the row is hovered or focused — Figma's pattern. */
+    /* Bind and more: icon buttons, always visible (no controls that
+       appear only on hover). Like every inspector icon button they dim
+       to 70 % on hover, and keyboard focus draws the focus ring. */
     [data-property-row] [data-property-row-slot="bind"],
     [data-property-row] [data-property-row-slot="more"] {
-      opacity: 0;
+      opacity: 1;
+      border-radius: 4px;
       transition: opacity 120ms ease-out;
     }
-    [data-property-row]:hover [data-property-row-slot="bind"],
-    [data-property-row]:hover [data-property-row-slot="more"],
-    [data-property-row]:focus-within [data-property-row-slot="bind"],
-    [data-property-row]:focus-within [data-property-row-slot="more"] {
-      opacity: 1;
+    [data-property-row] [data-property-row-slot="bind"]:hover,
+    [data-property-row] [data-property-row-slot="more"]:hover {
+      opacity: 0.7;
     }
-    /* Linked rows keep their bind affordance visible (it carries the
-       chip's swap chevron). */
-    [data-property-row][data-property-row-linked="true"]
-      [data-property-row-slot="bind"] {
-      opacity: 1;
+    [data-property-row] [data-property-row-slot="bind"]:focus-visible,
+    [data-property-row] [data-property-row-slot="more"]:focus-visible {
+      outline: 2px solid var(--isonim-accent);
+      outline-offset: -2px;
     }
     /* Hover state on the input pill — subtle border so the user
        sees the click target without a permanent 1px line. */

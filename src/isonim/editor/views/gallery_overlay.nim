@@ -541,41 +541,39 @@ proc closeDetail*(vm: GalleryVM) =
 const
   # The gallery's palette is the editor theme's colour tokens, the CSS
   # custom properties ``injectEditorStyles`` (``browser.nim``) sets per
-  # ``data-theme``, so the overlay follows the Light and Dark themes the
-  # way its drawer close chip (``design_review_mount.nim``) does. Each
-  # ``var()`` falls back to the Light value, the default theme's. In the
-  # Dark theme the tokens resolve to the editor's own dark colours, close
-  # to the fixed Studio Dark values this palette carried before.
-  gBg          = "var(--isonim-bg-base, #F7F6F4)"
-  gPanelBg     = "var(--isonim-bg-card, #FFFFFF)"
-  gBorder      = "var(--isonim-border-popup, #CFCCC7)"
-  gBorderSoft  = "var(--isonim-border, #D9D6D1)"
+  # ``data-theme``, so the overlay follows the editor's theme the way its
+  # drawer close chip (``design_review_mount.nim``) does. Each ``var()``
+  # falls back to the Warm Light value.
+  gBg          = "var(--isonim-bg-base, #F7F5F0)"
+  gPanelBg     = "var(--isonim-bg-card, #FCFBF8)"
+  gBorder      = "var(--isonim-border-strong, #D5CFC5)"
+  gBorderSoft  = "var(--isonim-border, #E5E0D7)"
   # CHRM-M6 Wave B — match the CHRM-M2 ChoiceGroup ``cgvTransparent``
   # variant: idle pills carry a 1 px border on a transparent fill;
   # selected pills carry the editor accent fill with the accent's
   # on-colour text; the label tone ``gAccent`` is kept for the GALLERY
   # cluster label so the chip family doesn't compete with the label
   # visually.
-  gChipBorder  = "var(--isonim-border-strong, #B8B4AC)"
-  gChipAccent  = "var(--isonim-accent, #4F46E5)"
+  gChipBorder  = "var(--isonim-border, #E5E0D7)"
+  gChipAccent  = "var(--isonim-accent, #775403)"
   gOnAccent    = "var(--isonim-accent-on, #FFFFFF)"
-  gAccent      = "var(--isonim-accent-hot, #4338CA)"
+  gAccent      = "var(--isonim-accent-hot, #775403)"
+  # Real action buttons: the theme's button fill with its own text colour.
+  gButtonBg    = "var(--isonim-accent-button, #ECC930)"
+  gButtonInk   = "var(--isonim-accent-on-button, #1D1C1A)"
   gTextPrim    = "var(--isonim-text-primary, #1D1C1A)"
-  # CHRM-M6 Wave B — tile metadata text (the score) in the theme's body
+  # CHRM-M6 Wave B — tile metadata text (the score) in the theme's primary
   # text for readability against the tile.
-  gTextScore   = "var(--isonim-text-body, #262523)"
-  gTextMuted   = "var(--isonim-text-muted, #5B5955)"
-  gTextDim     = "var(--isonim-text-dim, #6A6864)"
-  gTextOff     = "var(--isonim-text-disabled, #787570)"
-  gStatusOk    = "var(--isonim-ok, #166534)"
-  gStatusErr   = "var(--isonim-error, #B91C1C)"
-  gStatusPend  = "var(--isonim-warn, #9A3412)"
-  # Text on a status-coloured fill (the "Saved" chip): the base ground,
-  # which contrasts with the status colour in either theme.
-  gOnStatus    = gBg
+  gTextScore   = "var(--isonim-text-primary, #1D1C1A)"
+  gTextMuted   = "var(--isonim-text-secondary, #4A4742)"
+  gTextDim     = "var(--isonim-text-muted, #646058)"
+  gTextOff     = "var(--isonim-text-dim, #66625A)"
+  gStatusOk    = "var(--isonim-ok, #1F7738)"
+  gStatusErr   = "var(--isonim-error, #BE302A)"
+  gStatusPend  = "var(--isonim-warn, #995C00)"
   # The compare columns' letterbox behind an image: the preview ground.
-  gImageBg     = "var(--isonim-bg-preview, #ECEAE6)"
-  gScrollbar   = "var(--isonim-scrollbar, rgba(29, 28, 26, 0.20))"
+  gImageBg     = "var(--isonim-bg-preview, #F2EFE9)"
+  gScrollbar   = "var(--isonim-scrollbar, rgba(29, 28, 26, 0.18))"
 
 proc statusColor(status: string): string =
   case status.toLowerAscii
@@ -782,9 +780,9 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
               `data-saved` = "false",
               `aria-label` = "Save layout",
               padding = "3px 10px", font_size = "11px",
-              font_weight = "600", color = gOnAccent,
-              background_color = gChipAccent,
-              border = "1px solid " & gChipAccent,
+              font_weight = "600", color = gButtonInk,
+              background_color = gButtonBg,
+              border = "1px solid " & gButtonBg,
               border_radius = "999px",
               white_space = "nowrap",
               flex = "0 0 auto",
@@ -917,9 +915,9 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
                 `data-design-review-conflict-reload` = "true",
                 padding = "4px 10px",
                 font_size = "11px", font_weight = "600",
-                color = gOnAccent,
-                background_color = gChipAccent,
-                border = "1px solid " & gChipAccent,
+                color = gButtonInk,
+                background_color = gButtonBg,
+                border = "1px solid " & gButtonBg,
                 border_radius = "4px",
                 cursor = "pointer"):
             text "Reload"
@@ -1316,12 +1314,12 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
         (function(node) {
           if (!node || !node.addEventListener) return;
           node.addEventListener("mouseenter", function() {
-            this.style.backgroundColor = "var(--isonim-bg-hover, #E7E5E1)";
-            this.style.borderColor = "var(--isonim-border-popup, #CFCCC7)";
+            this.style.backgroundColor = "var(--isonim-bg-hover, #EAE6DD)";
+            this.style.borderColor = "var(--isonim-border-strong, #D5CFC5)";
           });
           node.addEventListener("mouseleave", function() {
-            this.style.backgroundColor = "var(--isonim-bg-card, #FFFFFF)";
-            this.style.borderColor = "var(--isonim-border, #D9D6D1)";
+            this.style.backgroundColor = "var(--isonim-bg-card, #FCFBF8)";
+            this.style.borderColor = "var(--isonim-border, #E5E0D7)";
           });
         })(""", tileNode, """);
       """].}
@@ -2086,14 +2084,14 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
       " flex: 0 0 auto;"
     r.setAttribute(saveButton, "style",
                    if dirty:
-                     "background-color: " & gChipAccent &
-                       "; color: " & gOnAccent & "; border-color: " & gChipAccent &
+                     "background-color: " & gButtonBg &
+                       "; color: " & gButtonInk & "; border-color: " & gButtonBg &
                        "; cursor: pointer; " & chipLayoutCssSave
                    elif savedEdge:
                      # Subdued green tone to read as "saved"; still
                      # visible so the e2e can assert the transition.
-                     "background-color: " & gStatusOk &
-                       "; color: " & gOnStatus & "; border-color: " & gStatusOk &
+                     "background-color: color-mix(in srgb, " & gStatusOk & " 14%, transparent)" &
+                       "; color: " & gStatusOk & "; border-color: color-mix(in srgb, " & gStatusOk & " 40%, transparent)" &
                        "; cursor: default; " & chipLayoutCssSave
                    else:
                      "display: none;")
@@ -2219,9 +2217,9 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
         s.id = styleId;
         s.textContent = [
           "[data-design-review-gallery-tile]:focus-visible {",
-          "  outline: 2px solid var(--isonim-accent-hot, #4338CA);",
+          "  outline: 2px solid var(--isonim-border-focus, #775403);",
           "  outline-offset: -1px;",
-          "  box-shadow: inset 0 0 0 1px var(--isonim-bg-base, #F7F6F4);",
+          "  box-shadow: inset 0 0 0 1px var(--isonim-bg-base, #F7F5F0);",
           "}",
           "[data-design-review-gallery-tile]:focus:not(:focus-visible) {",
           "  outline: none;",

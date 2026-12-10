@@ -47,6 +47,7 @@ import isonim/editor/views/choice_row  # bindChoiceKeyboard
 import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
+import isonim/editor/views/ct_icons
 
 type
   ChoiceGroupVariant* = enum
@@ -254,19 +255,20 @@ const
   # = #16171F) so the strip reads as a distinct surface. The active
   # pill sits inset with breathing room on all sides — the user
   # should clearly see the pill is INSIDE the strip, not edge-to-edge.
-  cgGroupBg     = "var(--isonim-bg-surface, #E4E2DF)"
-  cgGroupBorder = "var(--isonim-border, #D9D6D1)"
+  cgGroupBg     = "var(--isonim-bg-surface, #F2EFE9)"
+  cgGroupBorder = "var(--isonim-border, #E5E0D7)"
 
   # Pill chrome — matches settings_app ChoiceItem.
   cgPillBg        = "transparent"
-  cgPillBgOn      = "var(--isonim-accent, #4F46E5)"
+  cgPillBgOn      = "var(--isonim-accent, #775403)"
   cgPillBorder    = "transparent"
-  cgPillBorderOn  = "var(--isonim-accent, #4F46E5)"
+  cgPillBorderOn  = "var(--isonim-accent, #775403)"
   cgPillBorderDis = "transparent"
-  cgTextDim       = "var(--isonim-text-secondary, #4D4B48)"
+  cgTextDim       = "var(--isonim-text-secondary, #4A4742)"
   cgTextOn        = "var(--isonim-accent-on, #FFFFFF)"
+  cgTextQuietOn   = "var(--isonim-accent-hot, #775403)"  ## quiet active label
   cgTextPrim      = "var(--isonim-text-primary, #1D1C1A)"
-  cgTextDisabled  = "var(--isonim-text-disabled, #787570)"
+  cgTextDisabled  = "var(--isonim-text-disabled, #66625A)"
 
   # Pill geometry — every property below is 1:1 with the filterBar.
   # 2026-05-28: tightened across the board so all four chrome-bar
@@ -302,8 +304,9 @@ const
   cgPillIconSize     = "18px"
 
   # Popup chrome (chevron variant).
-  cgPopupBg     = "var(--isonim-bg-popup, #FFFFFF)"
-  cgPopupBorder = "var(--isonim-border-popup, #CFCCC7)"
+  cgPopupBg     = "var(--isonim-bg-popup, #FCFBF8)"
+  cgPopupBorder = "var(--isonim-border-popup, #E5E0D7)"
+  cgPopupShadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"
 
 # --------------------------------------------------------------------------- #
 #  Segmented variant mount.
@@ -313,7 +316,12 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
                                   onChange: proc(i: int) {.closure.};
                                   variant: ChoiceGroupContainerVariant =
                                     cgvFilled;
-                                  onPillMounted: proc(pill: E; index: int) {.closure.} = nil) =
+                                  onPillMounted: proc(pill: E; index: int) {.closure.} = nil;
+                                  quietActive = false) =
+  ## ``quietActive``: the chrome bar's look. The active pill has no fill and
+  ## no outline; only its label / icon take the text accent
+  ## (``--isonim-accent-hot``). Hover dims inactive pills to 70 % (CSS on
+  ## ``[data-choice-group-quiet]`` in index.html); the active one never dims.
   ## Mount the segmented pill row into ``parent``. The mount body
   ## structure:
   ##
@@ -506,6 +514,8 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
                      if isActive: "true" else: "false")
       r.setAttribute(pills[i], "aria-disabled",
                      if isDisabled: "true" else: "false")
+      if quietActive:
+        r.setAttribute(pills[i], "data-choice-group-quiet", "true")
       r.setAttribute(pills[i], "data-active",
                      if isActive: "true" else: "false")
       r.setAttribute(pills[i], "data-choice-group-disabled",
@@ -544,6 +554,10 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
             "; color: " & cgTextDisabled &
             "; border-color: " & cgPillBorderDis &
             "; cursor: not-allowed;"
+        elif isActive and quietActive:
+          layoutCss &
+            " background-color: transparent; color: " & cgTextQuietOn &
+            "; border-color: transparent; cursor: pointer;"
         elif isActive:
           layoutCss &
             " background-color: " & cgPillBgOn &
@@ -656,12 +670,8 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
           font_size = "10px",
           color = cgTextDim,
           margin_left = "4px"):
-          # Unicode chevron down (U+25BE BLACK DOWN-POINTING SMALL
-          # TRIANGLE). Chosen over inline SVG because the editor's
-          # other toolbar glyphs (the history-button clock face, the
-          # ``choice_row.nim`` overflow chevron) all use Unicode
-          # symbols — staying consistent keeps the bundle smaller.
-          text "\xE2\x96\xBE"
+          # CodeTracer ui-icons/chevron-down (never a Unicode glyph).
+          r.newCtIconHost(ctUiChevronDown, "14px")
       tdiv(
         ref = popupNode,
         `role` = "listbox",
@@ -678,7 +688,7 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
         background_color = cgPopupBg,
         border = "1px solid " & cgPopupBorder,
         border_radius = "6px",
-        box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+        box_shadow = cgPopupShadow,
         z_index = "40")
 
   # Build the popup options imperatively so each one gets its own
@@ -766,7 +776,7 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
       "display: " & (if open: "flex" else: "none") &
       "; flex-direction: column; position: fixed; width: 320px; padding: 4px;" &
       " background-color: " & cgPopupBg & "; border: 1px solid " & cgPopupBorder &
-      "; border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.28); z-index: 1100;")
+      "; border-radius: 6px; box-shadow: " & cgPopupShadow & "; z-index: 1100;")
     syncAnchoredPopover(popupNode, capturedVm, open, 0, 0, 0, 0)
 
 
@@ -800,7 +810,7 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
       # The whole inline style is rewritten here, so it must carry the
       # option's full look (text colour, padding, font). Writing only
       # opacity/cursor dropped the colour and left browser-default black
-      # text, unreadable on the Studio Dark popup. The selected option
+      # text, unreadable on the dark popup. The selected option
       # takes the accent colour.
       let optColor = if i == safe: cgPillBgOn else: cgTextPrim
       let optStyle =
@@ -808,7 +818,7 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
         " font-size: " & cgPillFontSize & "; font-weight: " & cgPillFontWeight &
         "; font-family: inherit; line-height: 1.4; color: " & optColor &
         "; background-color: transparent; border-radius: 4px; white-space: nowrap;" &
-        (if isDisabled: " opacity: 0.35; cursor: not-allowed;"
+        (if isDisabled: " opacity: var(--isonim-disabled-opacity, 0.35); cursor: not-allowed;"
          else: " opacity: 1; cursor: pointer;")
       r.setAttribute(optionNodes[i], "style", optStyle)
 

@@ -16,21 +16,22 @@ import isonim/editor/views/canvas_mount
 import isonim/editor/views/component_edit
 import isonim/editor/views/choice_row
 import isonim/editor/views/preview_mount
+import isonim/editor/views/ct_icons
 
 const
-  bgBase = "var(--isonim-bg-base, #F7F6F4)"
-  bgSurface = "var(--isonim-bg-surface, #E4E2DF)"
-  bgCard = "var(--isonim-bg-card, #FFFFFF)"
-  bgPreview = "var(--isonim-bg-preview, #ECEAE6)"
-  border = "var(--isonim-border, #D9D6D1)"
-  borderFaint = "var(--isonim-border-faint, #E4E2DF)"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgCard = "var(--isonim-bg-card, #FCFBF8)"
+  bgPreview = "var(--isonim-bg-preview, #F2EFE9)"
+  border = "var(--isonim-border, #E5E0D7)"
+  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textSecondary = "var(--isonim-text-secondary, #4D4B48)"
-  textMuted = "var(--isonim-text-muted, #5B5955)"
-  textDim = "var(--isonim-text-dim, #6A6864)"
-  accent = "var(--isonim-accent, #4F46E5)"
-  green = "var(--isonim-ok, #166534)"
-  red = "var(--isonim-error, #B91C1C)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  accent = "var(--isonim-accent, #775403)"
+  green = "var(--isonim-ok, #1F7738)"
+  red = "var(--isonim-error, #BE302A)"
 
 proc detailPreviewDocument*(documentHtml: string;
     metadata: StoryRenderMetadata; mode: EditMode): string =
@@ -65,7 +66,7 @@ proc renderGenericComponentPreview[R, E](r: R; title, description: string): E =
           border_radius = "14px",
           display = "flex", flex_direction = "column", gap = "14px"):
       tdiv(height = "100px", border_radius = "10px",
-            background_image = "linear-gradient(135deg, #272752, #15161F)",
+            background_color = "var(--isonim-accent-soft, #FFF8D4)",
             border = "1px solid " & border)
       span(font_size = "16px", font_weight = "600",
             letter_spacing = "-0.01em",
@@ -1242,8 +1243,15 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
             border_radius = "6px",
             border_left = (if isDo: "3px solid " & green else: "3px solid " & red)):
         span(font_size = "12px", font_weight = "600",
-              color = (if isDo: green else: red)):
-          text(if isDo: "\xE2\x9C\x93 Do" else: "\xC3\x97 Don't")
+              color = (if isDo: green else: red),
+              display = "inline-flex", align_items = "center", gap = "4px",
+              flex_shrink = "0"):
+          if isDo:
+            r.newCtIconHost(ctUiCheckSm, "14px")
+            text "Do"
+          else:
+            r.newCtIconHost(ctUiCloseSm, "14px")
+            text "Don't"
         span(font_size = "12px", color = textSecondary):
           text gdesc
     r.appendChild(content, rule)

@@ -20,6 +20,7 @@ import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/css_color_literal
+import isonim/editor/views/ct_icons
 import isonim/editor/views/widgets/[property_commit, property_row, anchored_popover, variable_chip]
 
 const
@@ -104,7 +105,7 @@ proc mountSectionSelectionColors*[R, E](r: R; parent: E; vm: EditorVM) =
         tdiv(display = "flex", align_items = "center", gap = "6px"):
           tdiv(`data-selection-color-swatch` = $idx,
                 width = "16px", height = "16px",
-                border = "1px solid rgba(255, 255, 255, 0.12)",
+                border = "1px solid var(--isonim-border, #E5E0D7)",
                 border_radius = "3px", background_color = value, flex_shrink = "0")
           span(`data-selection-color-hex` = $idx,
                 flex = "1", min_width = "0", color = textPrimary,
@@ -131,9 +132,10 @@ proc mountSectionSelectionColors*[R, E](r: R; parent: E; vm: EditorVM) =
                 title = reason, width = "20px", height = "20px",
                 display = (if binding.isSome: "none" else: "flex"),
                 align_items = "center", justify_content = "center",
-                color = textMuted, font_size = "12px",
+                color = textMuted,
                 cursor = (if reason.len > 0: "default" else: "pointer")):
-            text "\xE2\x97\x87"
+            # extended-icon-set/link, as every other bind button.
+            r.newCtIconHost(ctExtLink, "14px")
         if reason.len > 0:
           span(`data-selection-color-reason` = $idx, role = "note",
                 color = textMuted, font_size = "10px"):

@@ -712,12 +712,11 @@ proc fetchGalleryTiles*(st: DesignReviewState) =
 const
   # The drawer-mode close chip's colours: the editor theme's popup surface,
   # border and primary text (``injectEditorStyles`` sets them per
-  # ``data-theme``), so the chip follows the Light and Dark themes the way
-  # the sidebar history button does. The fallbacks are the Light values,
-  # the default theme's.
+  # ``data-theme``), so the chip follows the editor's theme the way the
+  # sidebar history button does. The fallbacks are the Warm Light values.
   galleryCloseChipText = "var(--isonim-text-primary, #1D1C1A)"
-  galleryCloseChipBg = "var(--isonim-bg-popup, #FFFFFF)"
-  galleryCloseChipBorder = "var(--isonim-border-popup, #CFCCC7)"
+  galleryCloseChipBg = "var(--isonim-bg-popup, #FCFBF8)"
+  galleryCloseChipBorder = "var(--isonim-border-popup, #E5E0D7)"
 
 const DefaultGalleryLayoutOwner* = "local"
   ## The editor has no session / identity layer yet, so ``scope: "user"``
@@ -1117,7 +1116,7 @@ proc mountGalleryHostForEditor*[R, E](r: R; parent: E; vm: EditorVM): E =
       cursor = "pointer",
       z_index = "10",
       user_select = "none"):
-      text "\xC3\x97"  # × MULTIPLICATION SIGN
+      r.newCtIconHost(ctUiCloseSm)
   let onClose = proc() =
     capturedState.galleryHostState.val = ghsClosed
   r.addEventListener(closeChip, "click", onClose)

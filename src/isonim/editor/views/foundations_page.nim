@@ -12,17 +12,17 @@ import isonim/editor/streaming_preview
 import isonim/editor/views/canvas_mount
 
 const
-  bgBase = "var(--isonim-bg-base, #F7F6F4)"
-  bgSurface = "var(--isonim-bg-surface, #E4E2DF)"
-  bgCard = "var(--isonim-bg-card, #FFFFFF)"
-  border = "var(--isonim-border, #D9D6D1)"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgCard = "var(--isonim-bg-card, #FCFBF8)"
+  border = "var(--isonim-border, #E5E0D7)"
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textSecondary = "var(--isonim-text-secondary, #4D4B48)"
-  textMuted = "var(--isonim-text-muted, #5B5955)"
-  textDim = "var(--isonim-text-dim, #6A6864)"
-  accent = "var(--isonim-accent, #4F46E5)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  accent = "var(--isonim-accent, #775403)"
   accentOn = "var(--isonim-accent-on, #FFFFFF)"
-  danger = "var(--isonim-error, #B91C1C)"
+  danger = "var(--isonim-error, #BE302A)"
 
 proc categoryButtonHandler[R, E](r: R; node: E; vm: EditorVM;
     kind: FoundationTokenKind): proc() =
@@ -84,13 +84,13 @@ proc tokenPreviewStyle(token: FoundationTokenEntry): string =
     if value.startsWith("#"):
       "background:" & value & ";"
     else:
-      "background:#CBD5E1;"
+      "background:var(--isonim-border-strong, #D5CFC5);"
   of ftkTypographyScale:
     "font-size:" & value & ";"
   of ftkSpacingScale:
-    "width:" & value & ";height:" & value & ";background:#3B82F6;"
+    "width:" & value & ";height:" & value & ";background:var(--isonim-accent, #775403);"
   of ftkRadiusScale:
-    "border-radius:" & value & ";background:#3B82F6;"
+    "border-radius:" & value & ";background:var(--isonim-accent, #775403);"
   of ftkShadow:
     "box-shadow:" & value & ";background:white;"
   of ftkMotion:
@@ -476,6 +476,6 @@ proc renderFoundationsPage*[R, E](r: R; vm: EditorVM): E =
       elif vm.foundations.undoStack.val.len > 0:
         "A more recent edit comes first; undo it with Mod+Z"
       else: "No foundation token edit to undo")
-    r.setStyle(undoButton, "opacity", if enabled: "1" else: "0.5")
+    r.setStyle(undoButton, "opacity", if enabled: "1" else: "var(--isonim-disabled-opacity, 0.5)")
 
   page
