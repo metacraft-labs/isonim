@@ -543,6 +543,73 @@ proc ownerDisposalEndsActionsAndLane(s: Scenario) {.async.} =
            "a call after the owner ended: " & $askers.got)
   stop()
 
+proc laneEndsBeforeItsActions(s: Scenario) {.async.} =
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let svc = newWriteService(latencyMs = 10)
+  let settled = new seq[string]
+  var workspace: Lane
+  var endLaneOwner: proc()
+  createRoot proc(d: proc()) =
+    endLaneOwner = d
+    workspace = newLane()
+  # The action lives under another owner, which outlives the lane's.
+  var save: Action[string, string]
+  var endActionOwner: proc()
+  createRoot proc(d: proc()) =
+    endActionOwner = d
+    save = createAction(svc.writer(ctx), lane = workspace,
+                        onSettled = settled.hookLog)
+  let askers = Askers()
+  askers.ask(save, "running", "a")
+  askers.ask(save, "waiting", "b")
+  await ctx.stepAsync(2)
+  endLaneOwner()
+  await ctx.stepAsync(1)
+  s.expect(askers.got.getOrDefault("waiting") == "interrupted",
+           "the lane's waiting run is dropped: " & $askers.got)
+  s.expect(not save.isDisposed, "the action itself goes on")
+  askers.ask(save, "later", "c")
+  await ctx.stepAsync(1)
+  s.expect(askers.got.getOrDefault("later") == "interrupted",
+           "an ask on an ended lane settles interrupted: " & $askers.got)
+  await ctx.stepAsync(20)
+  s.expect(askers.got.getOrDefault("running") == "answered saved:a",
+           "the running run settles for its asker: " & $askers.got)
+  s.expect(svc.started == @["a"], "nothing else ran: " & $svc.started)
+  s.expect(not save.inFlight,
+           "no run of the action is running or waiting: inFlight false")
+  s.expect(settled[] == @["a: answered saved:a"],
+           "the live action's hook still runs: " & $settled[])
+  endActionOwner()
+
+proc coalesceJoinsOnlyItsOwnRun(s: Scenario) {.async.} =
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let svc = newWriteService(latencyMs = 10)
+  var stop: proc()
+  var save, build: Action[string, string]
+  createRoot proc(d: proc()) =
+    stop = d
+    let workspace = newLane()
+    save = createAction(svc.writer(ctx), lane = workspace)
+    build = createAction(svc.writer(ctx), lane = workspace,
+                         whenBusy = WhenBusy.coalesce)
+  let askers = Askers()
+  askers.ask(save, "save running", "s1")
+  askers.ask(save, "save waiting", "s2")
+  askers.ask(build, "build", "b1")
+  await ctx.stepAsync(40)
+  s.expect(svc.started == @["s1", "s2", "b1"],
+           "the coalescing action waits with a run of its own: " &
+           $svc.started)
+  s.expect(askers.got.getOrDefault("save waiting") == "answered saved:s2" and
+           askers.got.getOrDefault("build") == "answered saved:b1",
+           "each asker gets its own action's outcome: " & $askers.got)
+  stop()
+
 # --------------------------------------------------------------------------
 # A hook that raises.
 # --------------------------------------------------------------------------
@@ -603,6 +670,10 @@ proc main() {.async.} =
     proc(s: Scenario): Future[void] = disposalDropsWaitingRuns(s))
   await run("the owner's end ends its actions and its lane",
     proc(s: Scenario): Future[void] = ownerDisposalEndsActionsAndLane(s))
+  await run("a lane that ends before its actions drops its waiting runs",
+    proc(s: Scenario): Future[void] = laneEndsBeforeItsActions(s))
+  await run("coalesce joins only a waiting run of its own action",
+    proc(s: Scenario): Future[void] = coalesceJoinsOnlyItsOwnRun(s))
   await run("a hook that raises is an error of the graph, and the lane moves on",
     proc(s: Scenario): Future[void] = raisingHookIsAGraphError(s))
   when defined(js):
