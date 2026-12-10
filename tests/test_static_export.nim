@@ -452,4 +452,80 @@ suite "exporter ownership and asset boundaries":
       check waitpid(child, status, 0) == child
     check WIFEXITED(status)
     check WEXITSTATUS(status) == 0
+suite "assets: CSS purge, content hashes and data: images":
+  test "content hashes are the first ten hex digits of the MD5 digest":
+    # Python: hashlib.md5(b"body{margin:0}\n").hexdigest()[:10]
+    check contentHash("body{margin:0}\n") == "3c7253c0b1"
+    check hashedAssetName("css/style.css", "body{margin:0}\n") == "css/style.3c7253c0b1.css"
+
+  test "class attributes in either quote style are found":
+    check extractUsedClasses("<p class='a b'></p><p class=\"c\"></p>") == toHashSet(["a", "b", "c"])
+
+  test "the purge keeps class-free and partly used rules and drops the rest":
+    check purgeCss("body { margin: 0 }\n.a .b { x: 1 }\n.c { x: 2 }\n", toHashSet(["a"])) ==
+      "body { margin: 0 }\n\n.a .b { x: 1 }\n"
+
+  test "comments cannot hide braces or classes from the purge":
+    check purgeCss("/* {.x} .c */\n.a { color: red }\n", toHashSet(["a"])) == ".a { color: red }\n"
+
+  test "@media and @supports keep only their used rules, and vanish when none is":
+    check purgeCss("@media (min-width: 1px) { .x { a: b } }\n" &
+      "@supports (display: grid) { .a { a: b } .x { c: d } }\n", toHashSet(["a"])) ==
+      "@supports (display: grid) {\n.a { a: b }\n}\n"
+
+  test "hashAndPurgeAssets purges the listed CSS and removes the unhashed copies":
+    let site = regressionScratch / "purge"
+    createDir(site / "assets")
+    writeFile(site / "assets/style.css", ".used { a: b }\n.unused { c: d }\n")
+    writeFile(site / "assets/app.js", "x()\n")
+    let rewrites = hashAndPurgeAssets(site, toHashSet(["used"]))
+    let purged = ".used { a: b }\n"
+    let css = hashedAssetName("style.css", purged)
+    let js = hashedAssetName("app.js", "x()\n")
+    check rewrites == @[("/assets/app.js", "/assets/" & js), ("/assets/style.css", "/assets/" & css)]
+    check readFile(site / "assets" / css) == purged
+    check treeOnDisk(site / "assets") == @[js, css].sorted
+    check parseJson(readFile(site / "asset-manifest.json"))["assets/style.css"].getStr == "assets/" & css
+
+  test "a data: URL in any letter case needs no image tool and no allowed origin":
+    let images = newResponsiveImages(ImageVariantConfig(), proc(path: string): string = "/" & path)
+    let html = "<img src=\"DATA:image/gif;base64,R0lGODlhAQABAAAAACw=\" alt=\"Dot\">"
+    let page = images.rewritePageImages(html, "a.md",
+      proc(src: string): ImageReference = ImageReference(kind: irExternal))
+    check page.contains("src=\"DATA:image/gif;base64,R0lGODlhAQABAAAAACw=\"")
+
+  test "an at-rule whose name holds a dot is kept verbatim":
+    check purgeCss("@layer theme.base { p { a: b } }\n", initHashSet[string]()) ==
+      "@layer theme.base { p { a: b } }\n"
+
+suite "exporter paths and reports":
+  test "drive letters and dot segments are refused, an upper-case .HTML route is a file":
+    for route in ["/c:/evil", "/a/./b", "/./a"]:
+      expect ExportError: discard outputRelPath(route)
+    check outputRelPath("/Error.HTML") == "Error.HTML"
+    for path in ["C:/evil.txt", "a/./b.txt"]:
+      expect ExportError: discard writeSiteTree(regressionScratch / "refused", [], [SiteFile(path: path)])
+    check not dirExists(regressionScratch / "refused")
+
+  test "the report names the output directory and its sitemap leaves out noindex pages":
+    let target = regressionScratch / "report"
+    let report = exportSite(fixturePages(), target)
+    check report.outDir == target
+    check sitemapEntriesFor(report, baseUrl) == sitemapEntriesFor(fixturePages(), baseUrl)
+    check sitemapEntriesFor(report, baseUrl).len == 5
+
+  test "readTreeFiles of a missing directory is empty":
+    check readTreeFiles(regressionScratch / "no-such-directory").len == 0
+
+  test "SOURCE_DATE_EPOCH may not be negative":
+    let saved = getEnv("SOURCE_DATE_EPOCH")
+    let had = existsEnv("SOURCE_DATE_EPOCH")
+    try:
+      putEnv("SOURCE_DATE_EPOCH", "-1")
+      expect ValueError: discard sourceDateEpochFromEnv()
+      putEnv("SOURCE_DATE_EPOCH", "0")
+      check sourceDateEpochFromEnv() == 0
+    finally:
+      if had: putEnv("SOURCE_DATE_EPOCH", saved) else: delEnv("SOURCE_DATE_EPOCH")
+
 removeDir(regressionScratch)

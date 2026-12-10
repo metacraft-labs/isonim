@@ -115,6 +115,18 @@ suite "variants from the real libvips":
     check readFile(counter).count('\n') == encodes + 3
     check readImageInfo(readFile(entries[0])).format == ifWebp
 
+  test "a source outside assets/ gets its variants under assets/":
+    let work = createTempDir("isonim-variants-", "")
+    defer: removeDir(work)
+    var cfg = config()
+    cfg.widths = @[480]
+    cfg.formats = @[ifWebp]
+    let images = newResponsiveImages(cfg, site())
+    let found = images.imageSet("posts/b/photo.png", source(work, 600, 400))
+    check images.files.len == 1
+    check images.files[0].path.startsWith("assets/posts/b/photo-480.")
+    check found.variants[0].url.startsWith("/assets/posts/b/photo-480.")
+
   test "an SVG and an animated GIF get no raster variants":
     let work = createTempDir("isonim-variants-", "")
     defer: removeDir(work)
