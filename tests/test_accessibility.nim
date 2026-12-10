@@ -511,6 +511,35 @@ suite "Accessibility - ARIA Attributes":
   test "srOnlyClass returns correct class name":
     check srOnlyClass() == "sr-only"
 
+  test "boolean ARIA helpers write both states and toggle back":
+    ## ariaChecked, ariaHidden and ariaExpanded write the literal strings
+    ## "true" and "false", and a later call overwrites the earlier state.
+    let renderer = MockRenderer()
+
+    let checkbox = renderer.createElement("div")
+    renderer.ariaChecked(checkbox, true)
+    check checkbox.attributes["aria-checked"] == "true"
+    renderer.ariaChecked(checkbox, false)
+    check checkbox.attributes["aria-checked"] == "false"
+    renderer.ariaChecked(checkbox, true)
+    check checkbox.attributes["aria-checked"] == "true"
+
+    let decoration = renderer.createElement("span")
+    renderer.ariaHidden(decoration, false)
+    check decoration.attributes["aria-hidden"] == "false"
+    renderer.ariaHidden(decoration, true)
+    check decoration.attributes["aria-hidden"] == "true"
+    renderer.ariaHidden(decoration, false)
+    check decoration.attributes["aria-hidden"] == "false"
+
+    let section = renderer.createElement("button")
+    renderer.ariaExpanded(section, true)
+    check section.attributes["aria-expanded"] == "true"
+    renderer.ariaExpanded(section, false)
+    check section.attributes["aria-expanded"] == "false"
+    renderer.ariaExpanded(section, true)
+    check section.attributes["aria-expanded"] == "true"
+
 # ============================================================================
 # Suite 2: Semantic HTML Structure (MockRenderer, C+JS)
 # ============================================================================
