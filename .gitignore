@@ -328,6 +328,7 @@ tests/test_callbacks
 tests/test_callbacks_editor_example
 tests/test_actions
 tests/test_action
+tests/test_actions_void_result
 tests/test_fan_out
 tests/test_dsl_stylesheet_classes
 tests/test_just_recipes_run_every_suite

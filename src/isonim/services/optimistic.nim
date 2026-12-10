@@ -685,12 +685,13 @@ type
     ## `Action[A, R]`, so it cannot be asked through the plain `call` by
     ## mistake. Not yet a stable API.
 
-proc createAction*[A, R](run: proc(arg: A): PlatformFuture[R];
-                         lane: Lane = nil;
-                         whenBusy = WhenBusy.queue;
-                         onSettled: proc(arg: A;
-                                         outcome: Outcome[R]) = nil;
-                         guess: Optimistic[A]): OptimisticAction[A, R] =
+proc createAction*[A; R: not void](run: proc(arg: A): PlatformFuture[R];
+                                   lane: Lane = nil;
+                                   whenBusy = WhenBusy.queue;
+                                   onSettled: proc(arg: A;
+                                                   outcome: Outcome[R]) = nil;
+                                   guess: Optimistic[A]):
+    OptimisticAction[A, R] =
   ## An action like the one `createAction` of `isonim/services/actions`
   ## makes from the same arguments, whose runs also show guesses: `guess`
   ## (made by `guessing`) begins a guess for each new run in the batch that
@@ -706,7 +707,17 @@ proc createAction*[A, R](run: proc(arg: A): PlatformFuture[R];
   OptimisticAction[A, R](createGuessedAction(run, lane, whenBusy, onSettled,
                                              guess))
 
-proc call*[A, R](action: OptimisticAction[A, R]; arg: A):
+proc createAction*[A](run: proc(arg: A): PlatformFuture[void];
+                      lane: Lane = nil;
+                      whenBusy = WhenBusy.queue;
+                      onSettled: proc(arg: A;
+                                      outcome: Outcome[void]) = nil;
+                      guess: Optimistic[A]):
+    OptimisticAction[A, void] {.error: voidResultError.}
+  ## Refused at the call, as for the plain action (see `createAction` of
+  ## `isonim/services/actions`): an action's result cannot be `void`.
+
+proc call*[A; R: not void](action: OptimisticAction[A, R]; arg: A):
     PlatformFuture[Outcome[R]] =
   ## Ask for a run with `arg`, showing its guess (see `call` of
   ## `isonim/services/actions`, whose outcome rules it follows). Not yet a
