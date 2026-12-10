@@ -117,6 +117,32 @@ suite "isonim/content/markdown -- block and inline parsing":
     check blocks[0].cellSpans[0][1].len == 0
     check blocks[0].cellSpans[1][2] == @[InlineSpan(kind: ikText, text: "3")]
 
+  test "parseMarkdownBlocks recognises no table whose delimiter row has another cell count than the header":
+    # https://github.github.com/gfm/#tables-extension-, example 203: the
+    # header and delimiter rows must have the same number of cells, or the
+    # lines are not a table; they are one paragraph.
+    let src = "| abc | def |\n| --- |\n| bar |"
+    let blocks = parseMarkdownBlocks(src)
+    check blocks.len == 1
+    check blocks[0].kind == bkParagraph
+    check blocks[0].spans == @[InlineSpan(kind: ikText, text: "| abc | def | | --- | | bar |")]
+    # A longer delimiter row is no table either.
+    let longer = parseMarkdownBlocks("| a |\n| --- | --- |\n| 1 |")
+    check longer.len == 1
+    check longer[0].kind == bkParagraph
+    # Every delimiter cell is `:?-+:?`: an empty or other cell makes no table.
+    for delimiter in ["| --- | |", "| --- | :: |", "| --- | -:- |"]:
+      let other = parseMarkdownBlocks("| a | b |\n" & delimiter & "\n| 1 | 2 |")
+      check other.len == 1
+      check other[0].kind == bkParagraph
+    # A matching delimiter row still makes the table, after a paragraph too.
+    let matching = parseMarkdownBlocks("Intro\n| abc | def |\n| :-- | --: |\n| bar |")
+    check matching.len == 2
+    check matching[0].kind == bkParagraph
+    check matching[1].kind == bkTable
+    check matching[1].headers == @["abc", "def"]
+    check matching[1].rows == @[@["bar", ""]]
+
   test "parseMarkdownBlocks translates a standalone image line into a single-span paragraph with a normalized asset path":
     let blocks = parseMarkdownBlocks("![Diagram](./diagram.png)", "guide/page.md")
     check blocks.len == 1
