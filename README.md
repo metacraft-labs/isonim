@@ -259,6 +259,16 @@ yielded as `lent` (as `items` over a `seq` does) can be read there. The loop
 itself, `break` and `continue` included, runs as written. Handlers and other
 closures you write yourself in that body still need the helper above.
 
+Those values are copied when the effect is created, that is when its element
+is built: a body `var` assigned again later in the same iteration is still
+read with its earlier value. Only names declared before the effect, in a
+scope around it, are copied (the loop variables, and `let`/`var` above it in
+the body); anything else, such as a signal or a variable from outside the
+loop, is read live as usual, and `row.label` reads a field, not a variable
+named `label`. So a loop-body value an effect reads must be copyable: one
+whose `=copy` is an error does not compile there; read it through a `ref`, or
+compute what the effect shows into a copyable `let` first.
+
 ### Bare proc calls inside `ui()` blocks can be silently dropped
 
 The DSL macro recognises an `nnkCall` / `nnkCommand` node as a DSL

@@ -1056,3 +1056,149 @@ suite "DSL — loop iterations keep their own values":
         for k, i in [0, 2, 3]:
           check root.children[k].attributes["title"] == $i & value
       dispose()
+
+# Which loop-local names an effect receives: only those declared BEFORE it in
+# a scope that encloses it, and never a name in a field or key position.
+type
+  LoopRow = object
+    name, label: string
+    pinned: bool
+    cells: seq[string]
+  RowConfig = object
+    label: string
+  TokenHolder = object
+    token: string
+
+iterator copies[T](s: seq[T]): T =
+  for x in s:
+    yield x
+
+proc tokenTag(token: int): string = "t" & $token
+
+let loopRows = @[
+  LoopRow(name: "r0", label: "zero", pinned: true, cells: @["a", "b"]),
+  LoopRow(name: "r1", label: "one", pinned: false, cells: @["c"])]
+
+suite "DSL — loop effects read only the names in scope":
+  test "a name declared after the effect, in its element's children":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let s = createSignal("x")
+      let config = RowConfig(label: "cfg")
+      let root = ui(r):
+        ul:
+          for i in 0 .. 1:
+            li(title = config.label & s.val):
+              let label = "row" & $i
+              text label
+      for value in ["x", "y"]:
+        s.val = value
+        for i in 0 .. 1:
+          check root.children[i].attributes["title"] == "cfg" & value
+          check root.children[i].children[0].text == "row" & $i
+      dispose()
+
+  test "a name an inner loop declares, read as a field outside it":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let s = createSignal("x")
+      let root = ui(r):
+        table:
+          for row in copies(loopRows):
+            tr(title = row.name & s.val):
+              for name in copies(row.cells):
+                td: text name & s.val
+      for value in ["x", "y"]:
+        s.val = value
+        for i, row in loopRows:
+          let tr = root.children[i]
+          check tr.attributes["title"] == row.name & value
+          check tr.children.len == row.cells.len
+          for j, cell in row.cells:
+            check tr.children[j].children[0].text == cell & value
+      dispose()
+
+  test "a name a sibling branch declares":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let suffix = createSignal("x")
+      var label = "outer1"
+      let root = ui(r):
+        tdiv:
+          for row in loopRows:
+            if row.pinned:
+              let label = row.label
+              b: text label & suffix.val
+            span(title = row.label & suffix.val)
+            i(title = label & suffix.val)
+      check root.children.len == 5
+      for value in ["x", "y"]:
+        if value == "y":
+          label = "outer2"
+        suffix.val = value
+        check root.children[0].children[0].text == "zero" & value
+        check root.children[1].attributes["title"] == "zero" & value
+        check root.children[3].attributes["title"] == "one" & value
+        # The `label` the branch declared is out of scope here: this is the
+        # outer variable, read live.
+        check root.children[2].attributes["title"] == label & value
+        check root.children[4].attributes["title"] == label & value
+      dispose()
+
+  test "an outer variable read before the body declares its name stays live":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let s = createSignal("x")
+      var label = "outer1"
+      let root = ui(r):
+        tdiv:
+          for row in copies(loopRows):
+            span(title = row.label & "/" & label & s.val)
+            let label = "inner" & row.name
+            p: text label
+      check root.children[0].attributes["title"] == "zero/outer1x"
+      label = "outer2"
+      s.val = "y"
+      check root.children[0].attributes["title"] == "zero/outer2y"
+      check root.children[2].attributes["title"] == "one/outer2y"
+      check root.children[1].children[0].text == "innerr0"
+      check root.children[3].children[0].text == "innerr1"
+      dispose()
+
+  test "field, tuple-field and named-argument names are not reads":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let s = createSignal("x")
+      var holder = TokenHolder(token: "h")
+      let root = ui(r):
+        tdiv:
+          for i in 0 .. 1:
+            let token = "local" & $i
+            span(title = holder.token & $(token: i) & tokenTag(token = i) & s.val):
+              text token
+      check root.children[0].attributes["title"] == "h" & $(token: 0) & "t0x"
+      for value in ["y", "z"]:
+        holder.token = "h" & value
+        s.val = value
+        for i in 0 .. 1:
+          check root.children[i].attributes["title"] ==
+            "h" & value & $(token: i) & "t" & $i & value
+          check root.children[i].children[0].text == "local" & $i
+      dispose()
+
+  test "a body var is copied when its effect is created":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let s = createSignal("x")
+      let root = ui(r):
+        tdiv:
+          for i in 0 .. 1:
+            var tag = "early" & $i
+            span(title = tag & s.val)
+            tag = "late" & $i
+      check root.children[0].attributes["title"] == "early0x"
+      check root.children[1].attributes["title"] == "early1x"
+      s.val = "y"
+      check root.children[0].attributes["title"] == "early0y"
+      check root.children[1].attributes["title"] == "early1y"
+      dispose()

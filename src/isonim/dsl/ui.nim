@@ -834,10 +834,26 @@ proc processIfStmt(rendererSym, parentSym: NimNode; node: NimNode;
 #   )(el, label)
 #
 # Each call has its own environment, so each effect keeps its iteration's
-# values; names the body did not declare (signals, outer variables) are still
-# captured by reference, as before. A nested loop wraps its effects first; the
-# outer loop then wraps that wrapper, so an inner effect keeps the outer
-# iteration's values too.
+# values. A nested loop wraps its effects first; the outer loop then wraps
+# that wrapper, so an inner effect keeps the outer iteration's values too.
+#
+# Which names an effect receives. The body is walked in order, scope by
+# scope, the way Nim resolves names: a name is passed only when a loop
+# variable, or a `let`/`var` of the body, declares it BEFORE the effect in a
+# scope that encloses it. A name declared later, in an inner loop or in a
+# sibling branch is not passed, so the effect reads whatever it read before
+# (an outer variable of that name stays a live reference). Field and key
+# positions are not reads of a variable: the `label` of `row.label`, of
+# `Obj(label: x)`, of `(label: x)` and of `f(label = x)` is never passed.
+# Names the body does not declare (signals, outer variables) are captured by
+# reference, as before.
+#
+# The snapshot rule. A passed value is COPIED WHEN THE EFFECT IS CREATED: a
+# body `var` assigned again after the element is built is read by its effect
+# with the value it had when the element was built, in every iteration
+# alike. A loop-local value an effect reads must therefore be copyable; one
+# whose `=copy` is an error does not compile there (read it through a `ref`,
+# or compute what the effect needs into a copyable `let` first).
 
 const routineKinds = {nnkProcDef, nnkFuncDef, nnkMethodDef, nnkIteratorDef,
   nnkConverterDef, nnkTemplateDef, nnkMacroDef, nnkLambda, nnkDo}
@@ -862,33 +878,6 @@ proc addDeclaredName(n: NimNode; names: var seq[string]) {.compileTime.} =
   else:
     discard
 
-proc collectBodyLocals(n: NimNode; names: var seq[string]) {.compileTime.} =
-  ## Names a generated loop body declares with `let`/`var` (its own and the
-  ## element and text-node names the DSL emits), and the variables of the
-  ## loops nested in it. Nested routines declare nothing the body can see.
-  case n.kind
-  of routineKinds:
-    discard
-  of nnkLetSection, nnkVarSection:
-    for defs in n:
-      case defs.kind
-      of nnkIdentDefs:
-        for i in 0 ..< defs.len - 2:
-          addDeclaredName(defs[i], names)
-      of nnkVarTuple:
-        addDeclaredName(defs, names)
-      else:
-        discard
-      collectBodyLocals(defs[^1], names)
-  of nnkForStmt:
-    for i in 0 ..< n.len - 2:
-      addDeclaredName(n[i], names)
-    for i in n.len - 2 ..< n.len:
-      collectBodyLocals(n[i], names)
-  else:
-    for child in n:
-      collectBodyLocals(child, names)
-
 proc isRenderEffect(n: NimNode): bool {.compileTime.} =
   ## A `createRenderEffect` call this macro emitted, or the per-iteration
   ## wrapper an inner loop already put around one (a lambda called on the
@@ -908,37 +897,107 @@ proc isRenderEffect(n: NimNode): bool {.compileTime.} =
   else:
     false
 
-proc collectUsedNames(n: NimNode; locals: seq[string];
-    used: var seq[string]) {.compileTime.} =
-  if n.kind == nnkIdent:
-    for name in locals:
-      if n.eqIdent(name) and name notin used:
-        used.add(name)
+proc collectUsedNames(n: NimNode; visible: seq[string]; used: var seq[string];
+    parentKind = nnkEmpty) {.compileTime.} =
+  ## The `visible` names `n` reads as variables, in first-use order. Field and
+  ## key positions are skipped: the right of a dot, the name of an object or
+  ## tuple field (`Obj(f: x)`, `(f: x)`) and of a named argument (`f(a = x)`).
+  case n.kind
+  of nnkIdent:
+    for name in visible:
+      if n.eqIdent(name):
+        if name notin used:
+          used.add(name)
         break
+  of nnkDotExpr:
+    collectUsedNames(n[0], visible, used, n.kind)
+  of nnkExprEqExpr:
+    collectUsedNames(n[1], visible, used, n.kind)
+  of nnkExprColonExpr:
+    if parentKind notin {nnkObjConstr, nnkPar, nnkTupleConstr, nnkCall,
+        nnkCommand, nnkCallStrLit}:
+      collectUsedNames(n[0], visible, used, n.kind)
+    collectUsedNames(n[1], visible, used, n.kind)
   else:
     for child in n:
-      collectUsedNames(child, locals, used)
+      collectUsedNames(child, visible, used, n.kind)
 
-proc giveEffectsIterationEnvs(n: NimNode; locals: seq[string]): NimNode {.compileTime.} =
-  ## `n` with every render effect in it wrapped as described above.
-  if isRenderEffect(n):
-    var used: seq[string]
-    collectUsedNames(n, locals, used)
-    if used.len == 0:
-      return n
-    var params = @[newEmptyNode()]
-    var args: seq[NimNode]
-    for name in used:
-      params.add(newIdentDefs(ident(name), newCall(ident"typeof", ident(name))))
-      args.add(ident(name))
-    let wrapper = newProc(params = params, body = newStmtList(n),
-      procType = nnkLambda)
-    return newCall(newPar(wrapper), args)
-  if n.kind in routineKinds:
+proc wrapEffect(n: NimNode; visible: seq[string]): NimNode {.compileTime.} =
+  ## The render effect `n`, wrapped as described above.
+  var used: seq[string]
+  collectUsedNames(n, visible, used)
+  if used.len == 0:
     return n
+  var params = @[newEmptyNode()]
+  var args: seq[NimNode]
+  for name in used:
+    params.add(newIdentDefs(ident(name), newCall(ident"typeof", ident(name))))
+    args.add(ident(name))
+  let wrapper = newProc(params = params, body = newStmtList(n),
+    procType = nnkLambda)
+  newCall(newPar(wrapper), args)
+
+proc giveEffectsIterationEnvs(n: NimNode; visible: var seq[string]): NimNode {.compileTime.} =
+  ## `n` with every render effect in it wrapped, walked in order. `visible`
+  ## holds the loop-local names declared so far in the scopes enclosing `n`;
+  ## a statement list adds its `let`/`var` names to it as it goes, and every
+  ## other construct (a branch, a loop, a block) works on a copy, so what it
+  ## declares does not leak out. A `when` is not a scope in Nim: what every
+  ## branch of one with an `else` declares is visible after it.
+  if isRenderEffect(n):
+    return wrapEffect(n, visible)
   result = n
-  for i in 0 ..< n.len:
-    result[i] = giveEffectsIterationEnvs(n[i], locals)
+  case n.kind
+  of routineKinds:
+    discard
+  of nnkStmtList, nnkStmtListExpr:
+    for i in 0 ..< n.len:
+      result[i] = giveEffectsIterationEnvs(n[i], visible)
+  of nnkLetSection, nnkVarSection:
+    for defs in n:
+      if defs.kind in {nnkIdentDefs, nnkVarTuple}:
+        var inner = visible
+        defs[^1] = giveEffectsIterationEnvs(defs[^1], inner)
+    for defs in n:
+      case defs.kind
+      of nnkIdentDefs:
+        for i in 0 ..< defs.len - 2:
+          addDeclaredName(defs[i], visible)
+      of nnkVarTuple:
+        addDeclaredName(defs, visible)
+      else:
+        discard
+  of nnkForStmt:
+    var header = visible
+    result[^2] = giveEffectsIterationEnvs(n[^2], header)
+    var inner = visible
+    for i in 0 ..< n.len - 2:
+      addDeclaredName(n[i], inner)
+    result[^1] = giveEffectsIterationEnvs(n[^1], inner)
+  of nnkWhenStmt:
+    var declaredByAll: seq[string]
+    var hasElse = false
+    for b, branch in n:
+      var inner = visible
+      for i in 0 ..< branch.len:
+        result[b][i] = giveEffectsIterationEnvs(branch[i], inner)
+      if branch.kind == nnkElse:
+        hasElse = true
+      if b == 0:
+        declaredByAll = inner
+      else:
+        var kept: seq[string]
+        for name in declaredByAll:
+          if name in inner:
+            kept.add(name)
+        declaredByAll = kept
+    if hasElse:
+      for name in declaredByAll:
+        addDeclaredName(ident(name), visible)
+  else:
+    for i in 0 ..< n.len:
+      var inner = visible
+      result[i] = giveEffectsIterationEnvs(n[i], inner)
 
 proc processForStmt(rendererSym, parentSym: NimNode; node: NimNode;
     stmts: NimNode) {.compileTime.} =
@@ -948,14 +1007,13 @@ proc processForStmt(rendererSym, parentSym: NimNode; node: NimNode;
   let body = node[^1]
   let bodyStmts = newStmtList()
   processChildren(rendererSym, parentSym, body, bodyStmts)
-  var locals: seq[string]
+  var visible: seq[string]
   for i in 0 ..< node.len - 2:
-    addDeclaredName(node[i], locals)
-  collectBodyLocals(bodyStmts, locals)
+    addDeclaredName(node[i], visible)
   var newFor = newNimNode(nnkForStmt)
   for i in 0 ..< node.len - 1:
     newFor.add(node[i])
-  newFor.add(giveEffectsIterationEnvs(bodyStmts, locals))
+  newFor.add(giveEffectsIterationEnvs(bodyStmts, visible))
   stmts.add(newFor)
 
 proc processCaseStmt(rendererSym, parentSym: NimNode; node: NimNode;

@@ -38,6 +38,15 @@ proc dump(n: MockNode): string =
   result.add "[" & attrs.join(",") & "|" & styles.join(",") & "]"
   result.add "(" & n.children.mapIt(dump(it)).join(",") & ")"
 
+proc loopRows(r: MockRenderer; suffix: Signal[string]): MockNode =
+  ## A loop whose body is a template with holes: each row's holes are its own.
+  ui(r):
+    ul(class = "rows"):
+      for i, label in ["alpha", "beta", "gamma"]:
+        li(class = "row"):
+          span(title = label & suffix.val):
+            text $i & label & suffix.val
+
 suite "static subtree templates":
   test "a fixed subtree is one template call and the same tree":
     createRoot proc(dispose: proc()) =
@@ -138,4 +147,21 @@ suite "static subtree templates":
       # ul, three li and their three texts: no node for either fragment.
       check lastTemplate.nodes.len == 7
       check dump(templated) == dump(template_plain.withFragment(r))
+      dispose()
+
+  test "each row of a loop keeps its own holes after a signal write":
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      let suffix = createSignal("before")
+      templateCalls = 0
+      let templated = loopRows(r, suffix)
+      # The `ul` holds a loop, so it is built node by node; each `li` is a template.
+      check templateCalls == 3
+      check lastTemplate.holes > 0
+      for value in ["before", "after", "again"]:
+        suffix.val = value
+        for i, label in ["alpha", "beta", "gamma"]:
+          let span = templated.children[i].children[0]
+          check span.attributes["title"] == label & value
+          check span.textContent == $i & label & value
       dispose()
