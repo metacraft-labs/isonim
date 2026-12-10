@@ -241,6 +241,52 @@ suite "Owners":
         observed = s.val
     check observed == 0
 
+  test "a root created by an effect runs its body untracked":
+    # What the root's body reads does not subscribe the effect that made it.
+    let s = createSignal(0)
+    var effectRuns = 0
+    var bodyReads: seq[int]
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      createEffect proc() =
+        inc effectRuns
+        createRoot proc(inner: proc()) =
+          bodyReads.add s.val
+    check effectRuns == 1
+    s.val = 1
+    check effectRuns == 1
+    check bodyReads == @[0]
+    dispose()
+
+  test "runWithOwner runs its function untracked":
+    let s = createSignal(0)
+    var effectRuns = 0
+    var ownerRef: OwnerBase
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      ownerRef = getOwner()
+      createEffect proc() =
+        inc effectRuns
+        runWithOwner(ownerRef, proc() = discard s.val)
+    check effectRuns == 1
+    s.val = 1
+    check effectRuns == 1
+    dispose()
+
+  test "onMount runs once, and what it reads does not run it again":
+    let s = createSignal(0)
+    var mounted: seq[int]
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      onMount proc() = mounted.add s.val
+    check mounted == @[0]
+    s.val = 1
+    check mounted == @[0]
+    dispose()
+
 suite "Batch":
   test "batch coalesces multiple writes":
     createRoot do (dispose: proc()):
@@ -255,6 +301,21 @@ suite "Batch":
         s.val = 2
         s.val = 3
       check runCount == 2  # Only one re-execution after batch
+
+  test "flushUpdates inside a batch leaves the writes for the batch's end":
+    let s = createSignal(0)
+    var seen: seq[int]
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      createEffect proc() = seen.add s.val
+    batch proc() =
+      s.val = 1
+      flushUpdates()
+      check seen == @[0]
+      s.val = 2
+    check seen == @[0, 2]
+    dispose()
 
   test "untrack prevents dependency registration":
     createRoot do (dispose: proc()):
@@ -306,6 +367,29 @@ suite "Batch":
     check seen == @[30]
     a.val = 4
     check seen == @[30, 40]
+    dispose()
+
+  test "an effect left out of date by a Defect runs on the next change":
+    # The memo the second effect reads has already changed when the first
+    # effect raises a Defect, so the second one is out of date and abandoned.
+    # It must still hear of the next change of that memo.
+    let s = createSignal(0)
+    var seen: seq[int]
+    var dispose: proc()
+    createRoot proc(stop: proc()) =
+      dispose = stop
+      createEffect proc() =
+        if s.val == 1: raise newException(AssertionDefect, "boom")
+      let doubled = createMemo(proc(): int = s.val * 2)
+      createEffect proc() =
+        seen.add doubled.val
+    check seen == @[0]
+    expect AssertionDefect:
+      s.val = 1
+    s.val = 2
+    check seen[^1] == 4
+    s.val = 3
+    check seen[^1] == 6
     dispose()
 
   test "an error from a memo another memo is pulling lets the flush finish":
