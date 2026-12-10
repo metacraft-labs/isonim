@@ -51,13 +51,20 @@ parameter, a constant, a loop over a plain `seq`:
 import isonim/dsl/ui
 
 proc navMenu*[R, N](r: R; compact: bool): N =
+  let names = @["Section 1", "Section 2", "Section 3"]
   ui(r):
     ul(class = "nav"):
       if not compact:
         li: text "Home"
-      for i in 1 .. 3:
-        li: text "Section " & $i
+      for n0 in names:
+        let name = n0
+        li: text name
 ```
+
+The loop copies its variable before using it: `text name` is wrapped in an
+effect, which captures `name`, and a loop variable over a `seq` is a `lent`
+view that cannot be captured, so `for name in names: li: text name` does
+not compile inside a proc.
 
 :::warning
 A signal read in an `if` condition, a `for` header or a `case` selector is
@@ -100,9 +107,11 @@ proc itemList*[R, N](r: R; items: proc(): seq[string]): N =
     fallback = rows)
 ```
 
-Called as `itemList(r, proc(): seq[string] = items.val)` with
-`items = createSignal(@["a"])`, the `<div>` holds a `<ul>` with one `<li>`;
-`items.val = @["a", "b", "c"]` grows the list to three, and
+Called as `itemList[R, N](r, proc(): seq[string] = items.val)` (the type
+arguments spelled out, such as `itemList[MockRenderer, MockNode]` under the
+test renderer, because `N` appears only in the return type and cannot be
+inferred) with `items = createSignal(@["a"])`, the `<div>` holds a `<ul>`
+with one `<li>`; `items.val = @["a", "b", "c"]` grows the list to three, and
 `items.val = @[]` replaces it with the "Nothing yet" `<span>`. Each row gets
 its item as an accessor (`item()`), so the row's `text` follows the item and
 no loop variable is captured by an effect.
