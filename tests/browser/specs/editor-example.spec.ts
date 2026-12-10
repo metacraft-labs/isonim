@@ -564,8 +564,20 @@ test.describe("IsoNim packaged editor example", () => {
     await pen.click();
     await expect(pen).toHaveAttribute("aria-pressed", "true");
 
+    // The Layers panel lists the shapes the open symbol draws. The example
+    // opens on Compass, whose content is one bare path, so its one row is
+    // "Path 1", and no row stands for an object the symbol does not draw.
+    await expect(page.getByText("Compass · 64 × 64 px · SVG Symbol")).toBeVisible();
+    const layerRows = page.locator('[aria-label^="Select vector layer "]');
+    await expect(layerRows).toHaveCount(1);
+    for (const absent of ["Circle", "Rectangle", "Line"]) {
+      await expect(
+        page.getByRole("button", { name: `Select vector layer ${absent}`, exact: true }),
+      ).toHaveCount(0);
+    }
     const layer = page.getByRole("button", {
-      name: "Select vector layer Rectangle",
+      name: "Select vector layer Path 1",
+      exact: true,
     });
     await layer.click();
     await expect(layer).toHaveAttribute("aria-selected", "true");
