@@ -2158,6 +2158,24 @@ suite "a typed value is checked against its property's CSS grammar":
         PropertyEditRequest(property: "width", newValue: v, kind: pekCss),
         parseCssPropertyValue("width", v)).len > 0
 
+  test "flex-basis takes a zero in any number spelling as a zero length":
+    # Editor spec "Planned interaction parity": a value valid for the
+    # property is accepted. A zero length may drop its unit, and `-0`, `+0`,
+    # `0.0` and `0e0` are the `<number>` zero as much as `0` is (CSS Values 4
+    # §6.1, CSS Syntax 3 §4.3.12), so each is a flex-basis of zero.
+    proc reasons(p, v: string): seq[PropertyEditDiagnostic] =
+      validateCssPropertyValue(PropertyInfo(name: p, directStyleAllowed: true),
+        PropertyEditRequest(property: p, newValue: v, kind: pekCss),
+        parseCssPropertyValue(p, v))
+    for v in ["0", "-0", "+0", "0.0", "-0.0", "+.0", "0e0", "-0e5"]:
+      checkpoint "flex-basis: " & v
+      check normalizePrimitiveInputValue("flex-basis", v) == v
+      check reasons("flex-basis", v).len == 0
+    # Only a zero may drop its unit, and the basis stays non-negative.
+    for v in ["1", "-1", "0.5", "1e-9", "-1px", "0.", "0x0"]:
+      checkpoint "flex-basis: " & v
+      check reasons("flex-basis", v).len > 0
+
 suite "a numeric row writes what was typed":
   # The DOM is the mock renderer's (the suite's own harness, mkRoot); the
   # row's commit logic, the evaluator and the property validator are real.
