@@ -945,3 +945,114 @@ suite "DSL — control flow inside an element":
       check n == 21
       check root.tagsAndTexts == @["p:shown"]
       dispose()
+
+# ---------------------------------------------------------------------------
+# Loop iterations keep their own values
+#
+# A `for` inside `ui(r)` is a plain Nim loop, and every closure created in a
+# Nim loop body shares the one environment of the enclosing proc. The render
+# effects the DSL emits for dynamic attributes and text are such closures: if
+# they captured the loop's variables (and the element they write to) from that
+# shared environment, every effect would see the LAST iteration's values once
+# it re-ran, so the earlier elements would stay stale after a signal write.
+# ---------------------------------------------------------------------------
+iterator labelledRows(): (string, string) =
+  ## Yields copies, unlike `items` over a `seq`, which yields `lent` values.
+  for row in [("alpha", "1"), ("beta", "2"), ("gamma", "3")]:
+    yield row
+
+suite "DSL — loop iterations keep their own values":
+  test "text and attributes update every iteration after construction":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let suffix = createSignal("before")
+      let root = ui(r):
+        tdiv:
+          for i, label in ["alpha", "beta", "gamma"]:
+            span(title = label & suffix.val):
+              text $i & label & suffix.val
+      for value in ["before", "after", "again"]:
+        suffix.val = value
+        for i, label in ["alpha", "beta", "gamma"]:
+          check root.children[i].attributes["title"] == label & value
+          check root.children[i].children[0].text == $i & label & value
+      dispose()
+
+  test "tuple-destructured loop variables":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let selected = createSignal("")
+      let root = ui(r):
+        tdiv:
+          for (label, value) in labelledRows():
+            span(title = label & value & (if selected.val == label: "*" else: "")):
+              text value
+      check root.children.len == 3
+      for pick in ["alpha", "gamma", ""]:
+        selected.val = pick
+        var i = 0
+        for (label, value) in labelledRows():
+          let mark = if pick == label: "*" else: ""
+          check root.children[i].attributes["title"] == label & value & mark
+          check root.children[i].children[0].text == value
+          inc i
+      dispose()
+
+  test "a loop variable yielded as lent can drive an effect":
+    # `items` over a `seq` yields `lent` values, which no closure may
+    # capture; each effect gets its own copy instead.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let suffix = createSignal("before")
+      let rows = @[("alpha", "1"), ("beta", "2"), ("gamma", "3")]
+      let root = ui(r):
+        tdiv:
+          for (label, value) in rows:
+            span(title = label & value & suffix.val)
+      for s in ["before", "after"]:
+        suffix.val = s
+        for i, (label, value) in rows:
+          check root.children[i].attributes["title"] == label & value & s
+      dispose()
+
+  test "body-local values and nested loops":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let suffix = createSignal("a")
+      let root = ui(r):
+        table:
+          for row in 0 .. 1:
+            let rowName = "r" & $row
+            tr(title = rowName & suffix.val):
+              for col in 0 .. 2:
+                td(title = rowName & "c" & $col & suffix.val):
+                  text $(row * 10 + col) & suffix.val
+      for value in ["a", "b"]:
+        suffix.val = value
+        for row in 0 .. 1:
+          let tr = root.children[row]
+          check tr.attributes["title"] == "r" & $row & value
+          check tr.children.len == 3
+          for col in 0 .. 2:
+            check tr.children[col].attributes["title"] == "r" & $row & "c" & $col & value
+            check tr.children[col].children[0].text == $(row * 10 + col) & value
+      dispose()
+
+  test "break and continue still steer the loop":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let suffix = createSignal("x")
+      let root = ui(r):
+        tdiv:
+          for i in 0 .. 9:
+            if i == 1:
+              continue
+            if i == 4:
+              break
+            span(title = $i & suffix.val)
+      check root.children.len == 3
+      for value in ["x", "y"]:
+        suffix.val = value
+        for k, i in [0, 2, 3]:
+          check root.children[k].attributes["title"] == $i & value
+      dispose()

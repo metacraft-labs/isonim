@@ -8,7 +8,9 @@
 ## - ``ui(renderer): body`` — client mode. Creates a reactive element tree
 ##   via the renderer API (createElement, setAttribute, appendChild, etc.).
 ##   Dynamic attributes and text are wrapped in ``createRenderEffect`` for
-##   fine-grained reactivity. Event handlers are attached via addEventListener;
+##   fine-grained reactivity; in a ``for`` body each effect keeps its own
+##   iteration's values (see "Per-iteration environments for the effects of a
+##   `for` body"). Event handlers are attached via addEventListener;
 ##   an ``on*`` attribute whose value is a ``string`` is an inline handler and
 ##   is set as an attribute instead (see "Inline event-handler attributes").
 ##
@@ -810,17 +812,150 @@ proc processIfStmt(rendererSym, parentSym: NimNode; node: NimNode;
       discard
   stmts.add(newIf)
 
+# ---------------------------------------------------------------------------
+# Per-iteration environments for the effects of a `for` body
+# ---------------------------------------------------------------------------
+#
+# A `for` inside a client block stays a plain Nim loop, so `break`,
+# `continue`, nested loops and the elements it creates are exactly what the
+# author wrote. But every closure created in a Nim loop body shares ONE
+# environment, the enclosing proc's, on the C and the JS backend alike: a
+# render effect that read a loop variable, a body `let` or the element it
+# writes to would read the LAST iteration's value when it re-runs, so after a
+# signal write every element but the last would keep its old value. (A loop
+# variable an iterator yields as `lent` cannot be captured at all.)
+#
+# So each render effect the body emits is wrapped in a proc that is called on
+# the spot with the loop-local names the effect reads, as parameters
+# (`typeof` drops `lent` and `var`, so they are copies):
+#
+#   (proc (el: typeof(el), label: typeof(label)) =
+#     createRenderEffect(proc () = r.setAttribute(el, "title", label & s.val))
+#   )(el, label)
+#
+# Each call has its own environment, so each effect keeps its iteration's
+# values; names the body did not declare (signals, outer variables) are still
+# captured by reference, as before. A nested loop wraps its effects first; the
+# outer loop then wraps that wrapper, so an inner effect keeps the outer
+# iteration's values too.
+
+const routineKinds = {nnkProcDef, nnkFuncDef, nnkMethodDef, nnkIteratorDef,
+  nnkConverterDef, nnkTemplateDef, nnkMacroDef, nnkLambda, nnkDo}
+
+proc addDeclaredName(n: NimNode; names: var seq[string]) {.compileTime.} =
+  ## The name(s) a loop variable or `let`/`var` target declares.
+  case n.kind
+  of nnkIdent, nnkSym:
+    if n.strVal == "_":
+      return
+    for name in names:
+      if n.eqIdent(name):
+        return
+    names.add(n.strVal)
+  of nnkPragmaExpr:
+    addDeclaredName(n[0], names)
+  of nnkPostfix:
+    addDeclaredName(n[1], names)
+  of nnkVarTuple:
+    for child in n:
+      addDeclaredName(child, names)
+  else:
+    discard
+
+proc collectBodyLocals(n: NimNode; names: var seq[string]) {.compileTime.} =
+  ## Names a generated loop body declares with `let`/`var` (its own and the
+  ## element and text-node names the DSL emits), and the variables of the
+  ## loops nested in it. Nested routines declare nothing the body can see.
+  case n.kind
+  of routineKinds:
+    discard
+  of nnkLetSection, nnkVarSection:
+    for defs in n:
+      case defs.kind
+      of nnkIdentDefs:
+        for i in 0 ..< defs.len - 2:
+          addDeclaredName(defs[i], names)
+      of nnkVarTuple:
+        addDeclaredName(defs, names)
+      else:
+        discard
+      collectBodyLocals(defs[^1], names)
+  of nnkForStmt:
+    for i in 0 ..< n.len - 2:
+      addDeclaredName(n[i], names)
+    for i in n.len - 2 ..< n.len:
+      collectBodyLocals(n[i], names)
+  else:
+    for child in n:
+      collectBodyLocals(child, names)
+
+proc isRenderEffect(n: NimNode): bool {.compileTime.} =
+  ## A `createRenderEffect` call this macro emitted, or the per-iteration
+  ## wrapper an inner loop already put around one (a lambda called on the
+  ## spot whose body is that effect).
+  if n.kind != nnkCall or n.len == 0:
+    return false
+  let callee = n[0]
+  case callee.kind
+  of nnkSym:
+    callee.strVal == "createRenderEffect"
+  of nnkClosedSymChoice, nnkOpenSymChoice:
+    callee.len > 0 and callee[0].strVal == "createRenderEffect"
+  of nnkPar:
+    callee.len == 1 and callee[0].kind == nnkLambda and
+      callee[0].body.kind == nnkStmtList and callee[0].body.len == 1 and
+      isRenderEffect(callee[0].body[0])
+  else:
+    false
+
+proc collectUsedNames(n: NimNode; locals: seq[string];
+    used: var seq[string]) {.compileTime.} =
+  if n.kind == nnkIdent:
+    for name in locals:
+      if n.eqIdent(name) and name notin used:
+        used.add(name)
+        break
+  else:
+    for child in n:
+      collectUsedNames(child, locals, used)
+
+proc giveEffectsIterationEnvs(n: NimNode; locals: seq[string]): NimNode {.compileTime.} =
+  ## `n` with every render effect in it wrapped as described above.
+  if isRenderEffect(n):
+    var used: seq[string]
+    collectUsedNames(n, locals, used)
+    if used.len == 0:
+      return n
+    var params = @[newEmptyNode()]
+    var args: seq[NimNode]
+    for name in used:
+      params.add(newIdentDefs(ident(name), newCall(ident"typeof", ident(name))))
+      args.add(ident(name))
+    let wrapper = newProc(params = params, body = newStmtList(n),
+      procType = nnkLambda)
+    return newCall(newPar(wrapper), args)
+  if n.kind in routineKinds:
+    return n
+  result = n
+  for i in 0 ..< n.len:
+    result[i] = giveEffectsIterationEnvs(n[i], locals)
+
 proc processForStmt(rendererSym, parentSym: NimNode; node: NimNode;
     stmts: NimNode) {.compileTime.} =
   ## Process a for loop, transforming DSL children in the body.
   ## for x in collection: dslBody
+  ## The render effects of the body get per-iteration environments (above).
   let body = node[^1]
   let bodyStmts = newStmtList()
   processChildren(rendererSym, parentSym, body, bodyStmts)
+  var locals: seq[string]
+  for i in 0 ..< node.len - 2:
+    addDeclaredName(node[i], locals)
+  collectBodyLocals(bodyStmts, locals)
   var newFor = newNimNode(nnkForStmt)
   for i in 0 ..< node.len - 1:
     newFor.add(node[i])
-  newFor.add(bodyStmts)
+  newFor.add(giveEffectsIterationEnvs(bodyStmts, locals))
   stmts.add(newFor)
 
 proc processCaseStmt(rendererSym, parentSym: NimNode; node: NimNode;

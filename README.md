@@ -251,6 +251,14 @@ for value in filters:
 When an effect captures both an item and its rendered node, build and bind
 the whole item in the helper so both retain their own identities.
 
+A `for` written inside a `ui(r)` block does this for you for the dynamic
+attributes and text the DSL turns into render effects: each effect gets its
+own copy of the loop variables and of the body's `let`/`var` values, so every
+row keeps its own values when a signal it reads changes, and a loop variable
+yielded as `lent` (as `items` over a `seq` does) can be read there. The loop
+itself, `break` and `continue` included, runs as written. Handlers and other
+closures you write yourself in that body still need the helper above.
+
 ### Bare proc calls inside `ui()` blocks can be silently dropped
 
 The DSL macro recognises an `nnkCall` / `nnkCommand` node as a DSL
