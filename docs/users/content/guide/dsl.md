@@ -41,17 +41,71 @@ automatically, so the `<span>`'s class and text content update whenever
 ## Control flow
 
 `if`, `for`, and `case` all work directly inside a `ui(...)` block and
-rewrite their branches' DSL children in place:
+rewrite their branches' DSL children in place. They stay plain Nim
+statements: each one is evaluated **once**, when the block builds its
+elements, and is not wrapped in a `createRenderEffect`. That makes them the
+right tool for structure that is fixed when the block runs -- a proc
+parameter, a constant, a loop over a plain `seq`:
 
-```nim
-ui(r):
-  tdiv:
-    if items.val.len == 0:
-      span: text "Nothing yet"
-    else:
-      for item in items.val:
-        li: text item
+```nim runnable
+import isonim/dsl/ui
+
+proc navMenu*[R, N](r: R; compact: bool): N =
+  ui(r):
+    ul(class = "nav"):
+      if not compact:
+        li: text "Home"
+      for i in 1 .. 3:
+        li: text "Section " & $i
 ```
+
+:::warning
+A signal read in an `if` condition, a `for` header or a `case` selector is
+read once, when the elements are built. A later write to that signal adds,
+removes and switches nothing: the children stay as they were first built.
+Only attribute values and `text` arguments update by themselves, as
+described under "Dynamic attributes and text" above.
+:::
+
+A list or a conditional that has to follow a signal is written with the
+control-flow components instead of `for` and `if`: `forEachKeyed` (rows
+keyed by item) or `indexEach` (rows kept by position) for a list, and
+`show` for a conditional. Each one takes an accessor, re-reads it in its
+own effect, and adds, removes or swaps the children of the element you hand
+it. Build that element with `ui(...)`, then attach the component to it.
+This is the reactive form of an "empty state, else one `<li>` per item"
+view:
+
+```nim runnable
+import isonim/dsl/[ui, components]
+
+proc itemList*[R, N](r: R; items: proc(): seq[string]): N =
+  proc emptyState(): N =
+    ui(r):
+      span: text "Nothing yet"
+
+  proc rows(): N =
+    result = ui(r):
+      ul()
+    forEachKeyed(r, result, items,
+      proc(item: proc(): string; index: proc(): int): N =
+        ui(r):
+          li: text item())
+
+  result = ui(r):
+    tdiv(class = "items")
+  show(r, result,
+    condition = proc(): bool = items().len == 0,
+    body = emptyState,
+    fallback = rows)
+```
+
+Called as `itemList(r, proc(): seq[string] = items.val)` with
+`items = createSignal(@["a"])`, the `<div>` holds a `<ul>` with one `<li>`;
+`items.val = @["a", "b", "c"]` grows the list to three, and
+`items.val = @[]` replaces it with the "Nothing yet" `<span>`. Each row gets
+its item as an accessor (`item()`), so the row's `text` follows the item and
+no loop variable is captured by an effect.
 
 :::note
 A bare proc call as a loop body (instead of a literal DSL element) is _not_
