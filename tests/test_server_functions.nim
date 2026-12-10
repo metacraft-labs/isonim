@@ -144,6 +144,21 @@ when not defined(js):
       check not r.ok
       check "csrfNone is only valid for safe methods" in r.output
 
+    test "a server function must return a value, not Future[void]":
+      let r = nimCheck("server_fn_void_return.nim")
+      check not r.ok
+      check "must return a value" in r.output
+
+    test "`target` applies to actions only":
+      let r = nimCheck("server_fn_target_not_action.nim")
+      check not r.ok
+      check "`target` applies to {.action.} server functions only" in r.output
+
+    test "the RequestContext parameter must be the first one":
+      let r = nimCheck("server_fn_ctx_not_first.nim")
+      check not r.ok
+      check "the RequestContext parameter must be the first one" in r.output
+
     proc nimJs(file, flags: string): tuple[ok: bool, output: string] =
       let src = currentSourcePath().parentDir.parentDir / "src"
       let (output, code) = execCmdEx("nim js --compileOnly --hints:off -d:nimStringHash2 " & flags & " --path:" &
