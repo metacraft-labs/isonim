@@ -308,6 +308,29 @@ suite "Batch":
     check seen == @[30, 40]
     dispose()
 
+  test "an effect left out of date by a Defect runs on the next change":
+    # The memo the second effect reads has already changed when the first
+    # effect raises a Defect, so the second one is out of date and abandoned.
+    # It must still hear of the next change of that memo.
+    let s = createSignal(0)
+    var seen: seq[int]
+    var dispose: proc()
+    createRoot proc(stop: proc()) =
+      dispose = stop
+      createEffect proc() =
+        if s.val == 1: raise newException(AssertionDefect, "boom")
+      let doubled = createMemo(proc(): int = s.val * 2)
+      createEffect proc() =
+        seen.add doubled.val
+    check seen == @[0]
+    expect AssertionDefect:
+      s.val = 1
+    s.val = 2
+    check seen[^1] == 4
+    s.val = 3
+    check seen[^1] == 6
+    dispose()
+
   test "an error from a memo another memo is pulling lets the flush finish":
     # The same graph with an ordinary error. The pulling memo takes the
     # error as its own state, the effect reading it fails with the same
