@@ -69,7 +69,19 @@ type
     # touch / phone widths.
     narrow*: Signal[bool]
 
-var states {.threadvar.}: seq[(EditorVM, DesignReviewState)]
+type
+  DesignReviewEntry = object
+    vm: EditorVM
+    state: DesignReviewState
+    holders: int
+      ## Owners that called ``ensureDesignReviewState`` for ``vm`` and are
+      ## not yet disposed.
+    dispose: proc()
+      ## Disposes the root that owns the state's effects.
+
+var states {.threadvar.}: seq[DesignReviewEntry]
+  ## One entry per mounted editor. An entry keeps its editor's whole
+  ## ViewModel reachable, so it is dropped when its last holder is disposed.
 
 proc previewIdFor*(story: StoryRef; backend: PreviewBackend): string =
   ## Project ``StoryRef`` + backend onto the canonical preview-id form.
@@ -120,9 +132,33 @@ proc resolveBriefId*(story: StoryRef; backend: PreviewBackend;
       return id
   ""
 
+proc releaseDesignReviewState(st: DesignReviewState) =
+  for i in 0 ..< states.len:
+    if states[i].state == st:
+      dec states[i].holders
+      if states[i].holders <= 0:
+        let dispose = states[i].dispose
+        states.delete(i)
+        dispose()
+      return
+
+proc holdDesignReviewState(st: DesignReviewState) =
+  ## The current owner holds ``st`` until it is disposed (or re-runs).
+  ## Without an owner the hold is never released, as nothing would.
+  if getOwner() != nil:
+    onCleanup proc() = releaseDesignReviewState(st)
+
 proc ensureDesignReviewState*(vm: EditorVM): DesignReviewState =
-  for (k, v) in states:
-    if k == vm: return v
+  ## The review state shared by every mount of ``vm``'s editor (chrome-bar
+  ## and sidebar history buttons, gallery host, Spec pane). Each call holds
+  ## it for the current owner; when the last holder is disposed the state's
+  ## effects are disposed and the entry is dropped, so a disposed editor is
+  ## not kept alive by this cache.
+  for e in states.mitems:
+    if e.vm == vm:
+      inc e.holders
+      holdDesignReviewState(e.state)
+      return e.state
   let discovery = discoverDaemonBaseUrl()
   let client =
     if discovery.baseUrl.len > 0:
@@ -146,39 +182,46 @@ proc ensureDesignReviewState*(vm: EditorVM): DesignReviewState =
     # ``mountGalleryHostForEditor`` installs the JS resize probe that
     # flips it reactively based on ``window.innerWidth``.
     narrow: createSignal(false))
-  states.add((vm, st))
-  # Drive ``briefId`` reactively off the EditorVM's selected story + platform.
+  # The effects belong to the state, not to whichever mount created it:
+  # they live in their own root until the last holder releases the state.
+  var disposeEffects: proc()
   let capturedVm = vm
   let capturedState = st
-  createRenderEffect proc() =
-    let story = capturedVm.selectedStory.val
-    let backend = capturedVm.platform.val
-    let bid = resolveBriefId(story, backend, capturedState.index)
-    capturedState.briefId.val = bid
-    capturedState.galleryVm.briefId.val = bid
-    discard previewIdFor(story, backend)
-  # Mirror briefHasHistory onto the history-button VM.
-  createRenderEffect proc() =
-    capturedState.historyVm.briefHasHistory.val =
-      capturedState.briefHasHistory.val
-  # User-requested follow-up — project the editor's active preview
-  # (the (story, backend) the user is navigated to) onto the gallery
-  # VM so the grid filters to that specific preview when the history
-  # button is clicked.  Driven reactively so navigating to a
-  # different story / backend WHILE the gallery is open re-filters in
-  # place.  When the gallery is closed the filter still tracks the
-  # active preview so the next open is already aligned.
-  createRenderEffect proc() =
-    let story = capturedVm.selectedStory.val
-    let backend = capturedVm.platform.val
-    capturedState.galleryVm.currentPreviewId.val =
-      previewIdFor(story, backend)
-  # User-requested follow-up — drop the detail-panel selection when
-  # the gallery host closes so re-opening doesn't surface a stale
-  # detail view for a capture the user is no longer thinking about.
-  createRenderEffect proc() =
-    if capturedState.galleryHostState.val == ghsClosed:
-      capturedState.galleryVm.selectedDetailCaptureId.val = ""
+  createDetachedRoot proc(dispose: proc()) =
+    disposeEffects = dispose
+    # Drive ``briefId`` reactively off the EditorVM's selected story + platform.
+    createRenderEffect proc() =
+      let story = capturedVm.selectedStory.val
+      let backend = capturedVm.platform.val
+      let bid = resolveBriefId(story, backend, capturedState.index)
+      capturedState.briefId.val = bid
+      capturedState.galleryVm.briefId.val = bid
+      discard previewIdFor(story, backend)
+    # Mirror briefHasHistory onto the history-button VM.
+    createRenderEffect proc() =
+      capturedState.historyVm.briefHasHistory.val =
+        capturedState.briefHasHistory.val
+    # User-requested follow-up — project the editor's active preview
+    # (the (story, backend) the user is navigated to) onto the gallery
+    # VM so the grid filters to that specific preview when the history
+    # button is clicked.  Driven reactively so navigating to a
+    # different story / backend WHILE the gallery is open re-filters in
+    # place.  When the gallery is closed the filter still tracks the
+    # active preview so the next open is already aligned.
+    createRenderEffect proc() =
+      let story = capturedVm.selectedStory.val
+      let backend = capturedVm.platform.val
+      capturedState.galleryVm.currentPreviewId.val =
+        previewIdFor(story, backend)
+    # User-requested follow-up — drop the detail-panel selection when
+    # the gallery host closes so re-opening doesn't surface a stale
+    # detail view for a capture the user is no longer thinking about.
+    createRenderEffect proc() =
+      if capturedState.galleryHostState.val == ghsClosed:
+        capturedState.galleryVm.selectedDetailCaptureId.val = ""
+  states.add(DesignReviewEntry(vm: vm, state: st, holders: 1,
+                               dispose: disposeEffects))
+  holdDesignReviewState(st)
   st
 
 # ---------------------------------------------------------------------------
