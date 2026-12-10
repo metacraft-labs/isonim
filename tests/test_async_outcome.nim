@@ -622,3 +622,55 @@ suite "async value: the owner and listener of a settle hook":
     readByCall.val = 1                    # only the service call read it
     check effectRuns == 2
     disposeAll()
+
+suite "async value: Outcome equality":
+  ## A signal compares the value it is given with the one it holds, so an
+  ## `Outcome`, or a value that contains one, must have an `==` to be held
+  ## by a signal or an async value at all.
+  test "outcomes are equal when they settled the same way with the same answer or message":
+    let a1 = Outcome[int](kind: OutcomeKind.answered, value: 1)
+    check a1 == Outcome[int](kind: OutcomeKind.answered, value: 1)
+    check a1 != Outcome[int](kind: OutcomeKind.answered, value: 2)
+    check a1 != Outcome[int](kind: OutcomeKind.failed, error: "")
+    let f = Outcome[int](kind: OutcomeKind.failed, error: "offline")
+    check f == Outcome[int](kind: OutcomeKind.failed, error: "offline")
+    check f != Outcome[int](kind: OutcomeKind.failed, error: "timeout")
+    check f != Outcome[int](kind: OutcomeKind.refused)
+    check Outcome[int](kind: OutcomeKind.interrupted) ==
+      Outcome[int](kind: OutcomeKind.interrupted)
+    check Outcome[int](kind: OutcomeKind.interrupted) !=
+      Outcome[int](kind: OutcomeKind.refused)
+    check @[a1, f] == @[Outcome[int](kind: OutcomeKind.answered, value: 1),
+                        Outcome[int](kind: OutcomeKind.failed, error: "offline")]
+
+  test "a signal holds an outcome, and an equal write notifies nothing":
+    let s = createSignal(Outcome[int](kind: OutcomeKind.answered, value: 1))
+    var seen: seq[string]
+    var stop: proc()
+    createRoot proc(d: proc()) =
+      stop = d
+      createEffect proc() = seen.add s.val.describe
+    s.val = Outcome[int](kind: OutcomeKind.answered, value: 1)
+    check seen == @["answered 1"]
+    s.val = Outcome[int](kind: OutcomeKind.failed, error: "offline")
+    s.val = Outcome[int](kind: OutcomeKind.failed, error: "offline")
+    s.val = Outcome[int](kind: OutcomeKind.answered, value: 1)
+    check seen == @["answered 1", "failed offline", "answered 1"]
+    stop()
+
+  test "an async value whose answer is a list of outcomes":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let answer = @[Outcome[int](kind: OutcomeKind.answered, value: 7),
+                   Outcome[int](kind: OutcomeKind.failed, error: "offline")]
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val,
+      proc(question: string): PlatformFuture[seq[Outcome[int]]] =
+        newCompletedFuture(answer))
+    ctx.step(10)
+    check av.ready
+    check av.val == answer
+    av.mutate(answer)                 # an equal local write changes nothing
+    check av.val == answer
+    av.dispose()

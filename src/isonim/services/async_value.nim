@@ -319,6 +319,19 @@ type
         ## revalidated once, however often the replay answered it and
         ## however many refreshes it registered.
 
+proc `==`*[T](a, b: Outcome[T]): bool =
+  ## Equal when both settled the same way, with equal answers (`answered`) or
+  ## equal messages (`failed`); two `interrupted` or two `refused` outcomes
+  ## are equal. A signal compares the value it is given with the one it
+  ## holds, so an outcome, or a value that contains one, needs this to be
+  ## held by a signal or an async value (Nim's object `==` refuses case
+  ## objects).
+  if a.kind != b.kind: return false
+  case a.kind
+  of OutcomeKind.answered: a.value == b.value
+  of OutcomeKind.failed: a.error == b.error
+  of OutcomeKind.interrupted, OutcomeKind.refused: true
+
 proc never[T](a, b: T): bool = false
 
 proc stop(f: Flight) =

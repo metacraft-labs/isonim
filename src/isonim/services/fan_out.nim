@@ -62,7 +62,7 @@ import ./streams
 import ./async_value
 
 export streams
-export async_value.Outcome, async_value.OutcomeKind
+export async_value.Outcome, async_value.OutcomeKind, async_value.`==`
 
 type
   FanOutChunk*[T] = object
@@ -86,13 +86,10 @@ type
     pumping: bool         ## `pump` is on the stack: a nested call returns.
 
 proc `==`*[T](a, b: FanOutChunk[T]): bool =
-  ## Equal index and equal outcome (same kind, and the same answer or the
-  ## same message). An async value compares the chunks it holds with it.
-  if a.index != b.index or a.outcome.kind != b.outcome.kind: return false
-  case a.outcome.kind
-  of OutcomeKind.answered: a.outcome.value == b.outcome.value
-  of OutcomeKind.failed: a.outcome.error == b.outcome.error
-  of OutcomeKind.interrupted, OutcomeKind.refused: true
+  ## Equal index and equal outcome (`Outcome`'s `==`: same kind, and the
+  ## same answer or the same message). An async value compares the chunks it
+  ## holds with it.
+  a.index == b.index and a.outcome == b.outcome
 
 proc answeredChunk[T](index: int; value: T): FanOutChunk[T] =
   FanOutChunk[T](index: index,
