@@ -14,6 +14,7 @@
 ## Fixture values mirror real Tailwind v4 extractor output
 ## (`text-decoration-line`, `#fff`, stripped numbers). `md:p-6` carries
 ## `units` but no `variant`, as the extractor emits for unlisted variants.
+## `outline-1.5` is a decimal value the extractor stripped `px` from.
 ##
 ## C backend only: class expansion to setStyle calls is native-only (the
 ## ui.nim call site is `when not defined(js)`); on JS, classes pass
@@ -48,8 +49,16 @@ template classStyles(lit: untyped): Table[string, string] =
 
 suite "variant-preserving tailwind expansion":
   test "fixture map loaded through the override":
-    check tailwindStyles.len == 5
+    check tailwindStyles.len == 6
     check "sm:p-2" in tailwindStyles
+
+  test "a class list splits on any whitespace":
+    let styles = expandTailwindClasses("p-2\tmd:p-6\n  outline-1.5 ")
+    check styles.len == 3
+    check styles[0] == (prop: "padding", val: "8")
+    check styles[1] == (prop: "padding", val: "24")
+    check styles[2] == (prop: "outline-width", val: "1.5")
+    check expandTailwindClasses("not-a-class").len == 0
 
   when defined(isonimTailwindVariants):
     test "opt-in: variant classes arrive as @-prefixed keys with units":
@@ -70,6 +79,11 @@ suite "variant-preserving tailwind expansion":
       let m = classStyles("md:p-6")
       check m.len == 1
       check m["padding"] == "24px"
+
+    test "opt-in: a decimal stripped value gets its unit back":
+      let o = classStyles("outline-1.5")
+      check o.len == 1
+      check o["outline-width"] == "1.5px"
   else:
     test "default: variant conditions dropped as today":
       let s = classStyles("sm:p-2 dark:text-white")
@@ -85,6 +99,9 @@ suite "variant-preserving tailwind expansion":
       let m = classStyles("md:p-6")
       check m.len == 1
       check m["padding"] == "24"
+      let o = classStyles("outline-1.5")
+      check o.len == 1
+      check o["outline-width"] == "1.5"
 
     test "default: no metadata or @-prefixed keys leak into setStyle calls":
       for styles in [classStyles("sm:p-2 dark:text-white"),

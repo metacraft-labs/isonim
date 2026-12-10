@@ -20,6 +20,12 @@
     "text-decoration-line": "underline",
     "variant": "hover"
   },
+  "outline-1.5": {
+    "outline-width": "1.5",
+    "units": {
+      "outline-width": "px"
+    }
+  },
   "md:p-6": {
     "padding": "24",
     "units": {
