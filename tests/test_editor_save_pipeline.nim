@@ -5028,22 +5028,40 @@ suite "An edit the write refuses is taken back and holds back no later edit":
       dispose()
 
   test "the preview's answer to a taken-back inspector edit schedules no write for the edits still waiting":
+    ## The preview view answers through a render effect, as
+    ## `views/component_edit` does: it runs as soon as the request that shows
+    ## the restored value is written, so the take-back must already have
+    ## marked that request as its own by then.
     createRoot proc(dispose: proc()) =
       let foundation = new(string)
       foundation[] = DemoFoundationInitialSource
       let vm = wanderlustVm(foundation)
+      var lastAnswered = 0
+      var answers = 0
+      createRenderEffect proc() =
+        let request = vm.inspector.previewValueRequest.val
+        if request.generation == 0 or request.generation == lastAnswered:
+          return
+        lastAnswered = request.generation
+        inc answers
+        vm.notePreviewValueApplied(true)
       check vm.commitInspectorValue("overflow", "hidden", sskSharedClass).ok
       let changed = DemoFoundationInitialSource.replace(" overflow: visible;",
         " overflow: clip;")
       foundation[] = changed
       check vm.commitInspectorValue("flex-wrap", "wrap", sskSharedClass).ok
       let scheduled = vm.autoSaveGeneration.val
+      let answered = answers
+      let showsWaiting = vm.previewShowsPendingEdits.val
       check not vm.applyWorkspaceFileEdits().ok
       check vm.rowValue("overflow") == "visible"
       check vm.inspector.previewValueRequest.val.value == "visible"
-      # The preview view applies the request and answers.
-      vm.notePreviewValueApplied(true)
+      # The preview answered the take-back's request ...
+      check answers == answered + 1
+      # ... and that answer scheduled no write and claimed nothing about the
+      # edit still waiting.
       check vm.autoSaveGeneration.val == scheduled
+      check vm.previewShowsPendingEdits.val == showsWaiting
       check vm.saveIndicator().state == sisFailed
       check vm.inspector.pendingSourceEdits.val.len == 1
       # An explicit save writes the edit still waiting.
@@ -5051,10 +5069,37 @@ suite "An edit the write refuses is taken back and holds back no later edit":
       check foundation[] == changed.replace(" flex-wrap: nowrap;",
         " flex-wrap: wrap;")
       # An undo's answer still schedules its write, as before.
+      let beforeUndo = vm.autoSaveGeneration.val
       check vm.runEditorCommand(eckUndo).status == ecsSucceeded
-      let beforeAnswer = vm.autoSaveGeneration.val
-      vm.notePreviewValueApplied(true)
-      check vm.autoSaveGeneration.val > beforeAnswer
+      check answers == answered + 2
+      check vm.autoSaveGeneration.val > beforeUndo
+      dispose()
+
+  test "a check at the keystroke that finds a stale pending edit takes nothing back, and says nothing of it":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      check vm.commitInspectorValue("overflow", "hidden", sskSharedClass).ok
+      foundation[] = DemoFoundationInitialSource.replace(" overflow: visible;",
+        " overflow: clip;")
+      check vm.commitInspectorValue("flex-wrap", "wrap", sskSharedClass).ok
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      # The redo would join a write the stale overflow edit makes refused.
+      let redo = vm.runEditorCommand(eckRedo)
+      check redo.status != ecsSucceeded
+      checkpoint redo.diagnostic
+      check redo.diagnostic.contains("Source changed before the pending edit")
+      check not redo.diagnostic.contains("taken back")
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      check vm.rowValue("overflow") == "hidden"
+      # The write itself takes it back, and says so.
+      let refused = vm.applyWorkspaceFileEdits()
+      check not refused.ok
+      check refused.diagnostics.len == 1
+      check refused.diagnostics[0].message.contains("taken back")
+      check vm.inspector.pendingSourceEdits.val.len == 0
       dispose()
 
   test "an undo whose restoration the write refuses is taken back; the edit stays undoable":
@@ -5084,4 +5129,112 @@ suite "An edit the write refuses is taken back and holds back no later edit":
       check vm.applyWorkspaceFileEdits().ok
       check foundation[] == changed.replace(" flex-wrap: nowrap;",
         " flex-wrap: wrap;")
+      dispose()
+
+suite "An edit the write refuses is taken back from every history":
+  ## The take-back of `applyWorkspaceFileEdits` in the component-variant,
+  ## vector and foundation histories and for a plan no history entry owns,
+  ## through the in-memory writer, which refuses a plan whose expected value
+  ## is no longer in its file (the write's own check refuses it first).
+  test "a component property edit is taken back; another property then saves":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      check vm.editComponentProperty("StatusBadge", "default", "tone",
+        "success").status == pesAccepted
+      check vm.tone == "success"
+      let changed = ComponentOriginal.replace("tone=neutral", "tone=warning")
+      project.files[ComponentFile] = changed
+      let refused = vm.applyWorkspaceFileEdits()
+      check not refused.ok
+      check refused.diagnostics.len == 1
+      check refused.diagnostics[0].message.contains("taken back")
+      check project.files[ComponentFile] == changed
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.tone == "neutral"
+      check vm.variants.undoStack.val.len == 0
+      check vm.variants.redoStack.val.len == 0
+      check vm.editComponentProperty("StatusBadge", "default", "label",
+        "Clients").status == pesAccepted
+      check vm.applyWorkspaceFileEdits().ok
+      check project.files[ComponentFile] == changed.replace(
+        "label=Customers", "label=Clients")
+      dispose()
+
+  test "a vector edit is taken back and the open canvas loads its symbol again":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.openVector(project)
+      # The canvas follows the history steps as `views/vector_editor` does.
+      var stepsSeen = -1
+      var reloads: seq[tuple[owned: bool; svg: string]] = @[]
+      createRenderEffect proc() =
+        let steps = vm.vectorEditor.historySteps.val
+        if stepsSeen < 0 or steps == stepsSeen:
+          stepsSeen = steps
+          return
+        stepsSeen = steps
+        untrack proc() =
+          reloads.add vm.openVectorSymbolSource()
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkFill, value: "#22C55E")).ok
+      check vm.vectorEditor.document.val.exportVectorDocumentSvg.contains(
+        "#22C55E")
+      let changed = SafeSvg.replace("#111827", "#000000")
+      project.files[SymbolFile] = changed
+      let refused = vm.applyWorkspaceFileEdits()
+      check not refused.ok
+      check project.files[SymbolFile] == changed
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.vectorEditor.undoStack.val.len == 0
+      check vm.vectorEditor.redoStack.val.len == 0
+      check not vm.vectorEditor.document.val.exportVectorDocumentSvg.contains(
+        "#22C55E")
+      # One reload of the open symbol, which the taken-back edit was made on.
+      check reloads.len == 1
+      if reloads.len == 1:
+        check reloads[0].owned
+        check not reloads[0].svg.contains("#22C55E")
+      dispose()
+
+  test "a foundation undo whose restoration is refused is taken back; the edit stays undoable":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      check vm.editFoundationToken("space.card", "20px").status == pesAccepted
+      vm.save()
+      check project.files[TokenFile] == "space.card=20px\n"
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.foundations.tokens.val[0].value == "16px"
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      project.files[TokenFile] = "space.card=24px\n"
+      let refused = vm.applyWorkspaceFileEdits()
+      check not refused.ok
+      check project.files[TokenFile] == "space.card=24px\n"
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.foundations.tokens.val[0].value == "20px"
+      check vm.foundations.undoStack.val.len == 1
+      check vm.foundations.redoStack.val.len == 0
+      dispose()
+
+  test "a plan no history entry owns, as an accepted proposal stages it, is taken back":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.inspector.journalSourceEdit(SourceEditPlan(file: TokenFile,
+        line: 1, property: "space.card", oldValue: "16px", newValue: "18px",
+        expectedOldValue: "space.card=16px",
+        originDetail: "schema:fixture.tokens", scope: pesShared,
+        sourceScope: sskSharedClass, planKind: cspTokenUpdate,
+        schemaKey: "fixture.tokens", conflictKey: TokenFile & ":space.card"))
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      check vm.inspector.pendingSourceEdits.val[0].historyId == 0
+      project.files[TokenFile] = "space.card=24px\n"
+      let refused = vm.applyWorkspaceFileEdits()
+      check not refused.ok
+      check refused.diagnostics.len == 1
+      check refused.diagnostics[0].message.contains("taken back")
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check project.files[TokenFile] == "space.card=24px\n"
       dispose()

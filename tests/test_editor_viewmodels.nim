@@ -7119,7 +7119,7 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check readFile(componentFile).contains("title=Sofia")
       dispose()
 
-  test "m54_conflict_retry_and_stale_source_diagnostics_keep_journal_dirty":
+  test "m54_stale_source_conflict_is_taken_back_and_the_edit_made_again_is_written":
     createRoot proc(dispose: proc()) =
       let root = tempWorkspaceDir("m54-conflict")
       defer: removeDir(root)
