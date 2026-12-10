@@ -31,7 +31,16 @@ proc dump(n: MockNode): string =
   if n.kind == mnkText:
     return "'" & n.text & "'"
   result = n.tag
-  var attrs = toSeq(n.attributes.pairs).mapIt(it[0] & "=" & it[1])
+  # `setStyle` writes the `style` attribute as a browser does, in call order, and
+  # the two builds set styles in a different order: compare its declarations as
+  # a set, as `styles` is compared below.
+  var attrs = toSeq(n.attributes.pairs).mapIt:
+    if it[0] == "style":
+      var declarations = it[1].split(';').mapIt(it.strip()).filterIt(it.len > 0)
+      declarations.sort()
+      "style=" & declarations.join("; ")
+    else:
+      it[0] & "=" & it[1]
   attrs.sort()
   var styles = toSeq(n.styles.pairs).mapIt(it[0] & ":" & it[1])
   styles.sort()

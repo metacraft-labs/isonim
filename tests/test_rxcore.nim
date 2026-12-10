@@ -117,6 +117,59 @@ suite "MockRenderer":
     r.setStyle(el, "color", "red")
     check el.styles["color"] == "red"
 
+  # A browser keeps one inline style per element: `setAttribute("style", css)`
+  # replaces the whole declaration, and `style.setProperty` (`setStyle`)
+  # rewrites the attribute. The mock must agree, or a View that hides a node
+  # with `setStyle(display, none)` and then writes its `style` attribute reads
+  # hidden here and shows in the browser.
+  test "a style attribute replaces the styles setStyle set":
+    let r = MockRenderer()
+    let el = r.createElement("button")
+    r.setStyle(el, "display", "none")
+    r.setAttribute(el, "style", "color: red")
+    check "display" notin el.styles
+    check el.styles["color"] == "red"
+    check el.styles.len == 1
+
+  test "a style attribute's declarations are parsed into styles":
+    let r = MockRenderer()
+    let el = r.createElement("div")
+    r.setAttribute(el, "style",
+      "  Display :flex; background: url(\"a;b.png\") ;;--Gap: 4px ;margin:0")
+    check el.styles["display"] == "flex"
+    check el.styles["background"] == "url(\"a;b.png\")"
+    check el.styles["--Gap"] == "4px"
+    check el.styles["margin"] == "0"
+    check el.styles.len == 4
+    r.setAttribute(el, "style", "")
+    check el.styles.len == 0
+
+  test "removing the style attribute clears the inline styles":
+    let r = MockRenderer()
+    let el = r.createElement("div")
+    r.setStyle(el, "display", "none")
+    r.setAttribute(el, "style", "color: red")
+    r.removeAttribute(el, "style")
+    check el.styles.len == 0
+    check "style" notin el.attributes
+    r.setStyle(el, "display", "none")
+    r.removeAttribute(el, "style")
+    check "display" notin el.styles
+
+  test "setStyle adds to the style attribute, as the browser serializes it":
+    let r = MockRenderer()
+    let el = r.createElement("div")
+    r.setAttribute(el, "style", "color: red")
+    r.setStyle(el, "display", "none")
+    check el.styles["color"] == "red"
+    check el.styles["display"] == "none"
+    check el.attributes["style"] == "color: red; display: none;"
+    r.setStyle(el, "color", "blue")
+    check el.attributes["style"] == "color: blue; display: none;"
+    let fresh = r.createElement("div")
+    r.setStyle(fresh, "opacity", "0.6")
+    check fresh.attributes["style"] == "opacity: 0.6;"
+
   test "addEventListener and fireEvent":
     let r = MockRenderer()
     let btn = r.createElement("button")

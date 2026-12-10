@@ -4,7 +4,7 @@
 ## with an in-memory tree of MockNode objects. Useful for unit testing
 ## renderer logic without requiring a real browser DOM.
 
-import std/[tables, hashes]
+import std/[tables, hashes, strutils]
 
 import ../core/boundary_meter
 export boundary_meter
@@ -161,15 +161,95 @@ proc activeElement*(r: MockRenderer): MockNode =
   ## Returns the currently-focused mock element, or nil.
   mockActiveElement
 
+# ---- Inline style ----
+#
+# A browser element has ONE inline style, reachable two ways:
+# `setAttribute("style", css)` replaces the whole declaration (every property
+# set before is gone, `display` included), and `style.setProperty` -- what
+# `setStyle` is on the web renderers -- changes one property and rewrites the
+# `style` attribute from the result. The mock keeps the two views in
+# `MockNode.styles` and `MockNode.attributes["style"]` and holds them in step
+# the same way, so a Tier 2 test reads the inline style the browser would show.
+
+proc splitStyleDeclarations(css: string): seq[string] =
+  ## `css` split at the `;` that end declarations: one inside a string or
+  ## between parentheses (`url("a;b")`) belongs to the value.
+  var current = ""
+  var depth = 0
+  var quote = '\0'
+  var i = 0
+  while i < css.len:
+    let c = css[i]
+    if quote != '\0':
+      current.add c
+      if c == '\\' and i + 1 < css.len:
+        inc i
+        current.add css[i]
+      elif c == quote:
+        quote = '\0'
+    elif c in {'"', '\''}:
+      quote = c
+      current.add c
+    elif c == '(':
+      inc depth
+      current.add c
+    elif c == ')':
+      if depth > 0: dec depth
+      current.add c
+    elif c == ';' and depth == 0:
+      result.add current
+      current = ""
+    else:
+      current.add c
+    inc i
+  result.add current
+
+proc parseInlineStyle(css: string): seq[(string, string)] =
+  ## The `prop: value` declarations of a `style` attribute, in order. Property
+  ## names are case-insensitive in CSS and read lowercased, except custom
+  ## properties (`--name`), which keep their case. A declaration without a
+  ## name or a `:` is dropped, as the browser drops it; a property declared
+  ## twice keeps its last value.
+  for declaration in splitStyleDeclarations(css):
+    let colon = declaration.find(':')
+    if colon < 0: continue
+    var prop = declaration[0 ..< colon].strip()
+    if prop.len == 0: continue
+    if not prop.startsWith("--"): prop = prop.toLowerAscii()
+    let value = declaration[colon + 1 .. ^1].strip()
+    var seen = false
+    for entry in result.mitems:
+      if entry[0] == prop:
+        entry[1] = value
+        seen = true
+    if not seen:
+      result.add (prop, value)
+
+proc serializeInlineStyle(declarations: seq[(string, string)]): string =
+  ## The `style` attribute a browser writes back after `style.setProperty`:
+  ## `a: b; c: d;`.
+  for (prop, value) in declarations:
+    if result.len > 0: result.add ' '
+    result.add prop & ": " & value & ";"
+
 proc setAttribute*(r: MockRenderer; node: MockNode; name, value: string) =
+  ## A `style` attribute replaces the node's inline style: `node.styles`
+  ## becomes exactly the declarations of `value`.
   noteOp(boSetAttribute, 1, name, value)
   node.attributes[name] = value
   if name == "value":
     node.text = value
+  elif name == "style":
+    node.styles.clear()
+    for (prop, v) in parseInlineStyle(value):
+      node.styles[prop] = v
 
 proc removeAttribute*(r: MockRenderer; node: MockNode; name: string) =
+  ## Removing the `style` attribute removes the node's inline style.
   noteOp(boRemoveAttribute, 1, name)
   node.attributes.del(name)
+  if name == "style":
+    node.styles.clear()
 
 proc setTextContent*(r: MockRenderer; node: MockNode; text: string) =
   noteOp(boSetTextContent, 1, text)
@@ -186,8 +266,26 @@ proc setTextContent*(r: MockRenderer; node: MockNode; text: string) =
     node.children.add(textNode)
 
 proc setStyle*(r: MockRenderer; node: MockNode; prop, value: string) =
+  ## Sets one inline style property and rewrites the `style` attribute to
+  ## match, as `style.setProperty` does: the property keeps its place when
+  ## the attribute already declares it and is appended otherwise. An empty
+  ## value removes the property from the attribute, as `setProperty` does;
+  ## `node.styles` records it as given.
   noteOp(boSetStyle, 1, prop, value)
   node.styles[prop] = value
+  var declarations = parseInlineStyle(node.attributes.getOrDefault("style"))
+  var at = -1
+  for i, entry in declarations:
+    if entry[0] == prop:
+      at = i
+      break
+  if value.len == 0:
+    if at >= 0: declarations.delete(at)
+  elif at >= 0:
+    declarations[at][1] = value
+  else:
+    declarations.add (prop, value)
+  node.attributes["style"] = serializeInlineStyle(declarations)
 
 proc setInnerHtml*(r: MockRenderer; node: MockNode; html: string) =
   noteOp(boSetInnerHtml, 1, html)
