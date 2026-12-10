@@ -12382,7 +12382,8 @@ proc stampedForWrite(editor: EditorVM; plan: SourceEditPlan): SourceEditPlan =
     else: editor.viewport.val.width
 
 const StaleSourcePlanMessage = "Source changed before the pending edit " &
-  "could be applied; reload or rebase the stale source plan, then retry."
+  "could be applied, so the edit was taken back; make it again to change " &
+  "the source as it is now."
   ## The write's coarse check (`draftWorkspacePlan`): the value a pending
   ## edit expects is no longer anywhere in its file.
 
@@ -13631,6 +13632,157 @@ proc notePreviewValueApplied*(editor: EditorVM; shown: bool) =
     editor.livePreviewReloadGeneration.val =
       editor.livePreviewReloadGeneration.val + 1
 
+func takeBackRefusedEntries[T](undo, redo: var seq[T];
+    ids: seq[int]): tuple[withdrawn, restored: seq[T]] =
+  ## Takes the entries of one history whose staged plans the write refused
+  ## (their ``historyId`` is in ``ids``) back out of the history.
+  ##
+  ## ``withdrawn``: undo-stack entries, newest first. The refused plan was the
+  ## entry's own edit (or its redo), which never reached disk, so the entry
+  ## leaves the history and the caller reverts its model change, as undoing
+  ## it would, newest first so each slot ends at the value the file holds.
+  ## It does not go to the redo stack: redoing an edit the file has moved
+  ## away from would only be refused again.
+  ##
+  ## ``restored``: redo-stack entries, most recently undone first. The
+  ## refused plan was the restoration an undo of the entry staged, so that
+  ## undo is taken back: the entry is undoable again (its write is still on
+  ## disk) and the caller shows its value again, as redoing it would.
+  var keptUndo: seq[T] = @[]
+  for entry in undo:
+    if entry.sourceEdit.historyId in ids: result.withdrawn.insert(entry, 0)
+    else: keptUndo.add entry
+  var keptRedo: seq[T] = @[]
+  for entry in redo:
+    if entry.sourceEdit.historyId notin ids: keptRedo.add entry
+  for i in countdown(redo.high, 0):
+    if redo[i].sourceEdit.historyId in ids: result.restored.add redo[i]
+  # Live redo entries are newer than every undo entry (`liveRedo`), so the
+  # restored ones go back on top, oldest first, keeping the stack in order.
+  undo = keptUndo & result.restored
+  redo = keptRedo
+
+func refusedAtWrite(diagnostics: seq[WorkspaceEditDiagnostic]): bool =
+  ## Whether the write refused a plan only because of what the file holds
+  ## now: someone else changed it after the edit was staged (the editor's own
+  ## coarse check, the writer's value check, or an undo/redo whose lines are
+  ## gone). That is the one refusal only the write can make (editor spec
+  ## "Saving"); every other refusal is the editor's to make at the act.
+  diagnostics.len > 0 and diagnostics.allIt(it.kind == wedSourceConflict)
+
+proc takeBackRefusedEdits(editor: EditorVM; refused: seq[SourceEditPlan]) =
+  ## Withdraw the plans the write refused because the file changed under
+  ## them (`refusedAtWrite`), in the journal, the histories, the model and
+  ## the preview, so that they hold back no later write.
+  ##
+  ## Left pending, a refused plan was drafted again by every later write and
+  ## refused again, and the write is one transaction: every later edit,
+  ## however unrelated, was refused with it until the user found and undid
+  ## the refused one, while its row kept showing the refused value. The
+  ## editor spec ("Planned interaction parity") says a refused source edit
+  ## restores the control and the preview and explains the refusal; the
+  ## explanation is the write's diagnostic, which the status bar shows.
+  var ids: seq[int] = @[]
+  for plan in refused:
+    if plan.historyId > 0:
+      if plan.historyId notin ids: ids.add plan.historyId
+      editor.inspector.dropPendingHistoryPlans(plan.historyId)
+    else:
+      # An accepted agent proposal: no history entry, only the journal.
+      editor.inspector.removeJournaledSourceEdit(plan)
+  if ids.len > 0:
+    block inspectorHistory:
+      var undo = editor.inspector.undoStack.val
+      var redo = editor.inspector.redoStack.val
+      let taken = takeBackRefusedEntries(undo, redo, ids)
+      if taken.withdrawn.len == 0 and taken.restored.len == 0:
+        break inspectorHistory
+      var selected = editor.inspector.selectedElement.val
+      var shown: seq[PreviewValueRequest] = @[]
+      for txn in taken.withdrawn:
+        if selected.sameElementAs(txn.beforeElement):
+          selected = selected.withSlotFrom(txn.sourceEdit, txn.beforeElement)
+        shown.add previewValueFor(txn.beforeElement, txn.sourceEdit.property,
+          txn.sourceEdit.oldValue, txn.sourceEdit.sourceScope,
+          txn.sourceEdit.breakpointCondition, txn.sideFollowersBefore,
+          txn.previewRule)
+      for txn in taken.restored:
+        if selected.sameElementAs(txn.afterElement):
+          selected = selected.withSlotFrom(txn.sourceEdit, txn.afterElement)
+        shown.add previewValueFor(txn.afterElement, txn.sourceEdit.property,
+          txn.sourceEdit.newValue, txn.sourceEdit.sourceScope,
+          txn.sourceEdit.breakpointCondition, txn.sideFollowersAfter,
+          txn.previewRule)
+      # A restored entry's write is on disk: a later Revert keeps it.
+      for i in undo.len - taken.restored.len ..< undo.len:
+        if undo[i].historyEntryOnDisk: undo[i].saved = true
+      editor.inspector.selectedElement.val = selected
+      editor.inspector.undoStack.val = undo
+      editor.inspector.redoStack.val = redo
+      editor.inspector.requestPreviewValues(shown)
+    block foundationHistory:
+      var undo = editor.foundations.undoStack.val
+      var redo = editor.foundations.redoStack.val
+      let taken = takeBackRefusedEntries(undo, redo, ids)
+      if taken.withdrawn.len == 0 and taken.restored.len == 0:
+        break foundationHistory
+      var tokens = editor.foundations.tokens.val
+      for entry in taken.withdrawn:
+        for i, token in tokens:
+          if token.key.sameTokenKey(entry.key):
+            tokens[i] = entry.beforeToken
+            break
+      for entry in taken.restored:
+        for i, token in tokens:
+          if token.key.sameTokenKey(entry.key):
+            tokens[i] = entry.afterToken
+            break
+      editor.foundations.tokens.val = tokens
+      editor.foundations.undoStack.val = undo
+      editor.foundations.redoStack.val = redo
+    block variantHistory:
+      var undo = editor.variants.undoStack.val
+      var redo = editor.variants.redoStack.val
+      let taken = takeBackRefusedEntries(undo, redo, ids)
+      if taken.withdrawn.len == 0 and taken.restored.len == 0:
+        break variantHistory
+      var variants = editor.variants.variants.val
+      var selected = editor.variants.selectedVariant.val
+      for entry in taken.withdrawn:
+        for i, variant in variants:
+          if variant.component == entry.beforeVariant.component and
+              variant.variantKey == entry.beforeVariant.variantKey:
+            variants[i] = entry.beforeVariant
+            break
+        selected = entry.selectedBefore
+      for entry in taken.restored:
+        for i, variant in variants:
+          if variant.component == entry.afterVariant.component and
+              variant.variantKey == entry.afterVariant.variantKey:
+            variants[i] = entry.afterVariant
+            break
+        selected = entry.selectedAfter
+      editor.variants.variants.val = variants
+      editor.variants.selectedVariant.val = selected
+      editor.variants.undoStack.val = undo
+      editor.variants.redoStack.val = redo
+    block vectorHistory:
+      var undo = editor.vectorEditor.undoStack.val
+      var redo = editor.vectorEditor.redoStack.val
+      let taken = takeBackRefusedEntries(undo, redo, ids)
+      if taken.withdrawn.len == 0 and taken.restored.len == 0:
+        break vectorHistory
+      editor.vectorEditor.undoStack.val = undo
+      editor.vectorEditor.redoStack.val = redo
+      for entry in taken.withdrawn:
+        editor.followVectorSymbolDocument(entry.beforeDocument)
+      for entry in taken.restored:
+        editor.followVectorSymbolDocument(entry.afterDocument)
+  if editor.inspector.pendingSourceEdits.val.len == 0:
+    # Nothing is left for a write to describe (as after Revert).
+    editor.previewShowsPendingEdits.val = false
+    editor.previewMissesPendingEdits.val = false
+
 proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardable.} =
   ## Apply pending source plans through a project-owned adapter transaction.
   ## Files are read and patched before writes begin; failed post-write operations
@@ -13700,6 +13852,8 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
   var reviewDiagnostics: seq[WorkspaceEditDiagnostic] = @[]
   var drafts: seq[WorkspaceFileDraft] = @[]
   var fullReload = false
+  var refusedPlans: seq[SourceEditPlan] = @[]
+  var refusedOtherwise = false
 
   for basePlan in pending:
     # Stamp the width the preview is showing, so a responsive stylesheet can
@@ -13714,6 +13868,10 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
       editor.stampedForWrite(basePlan))
     if not drafted.ok:
       diagnostics.add drafted.diagnostics
+      if drafted.diagnostics.refusedAtWrite:
+        refusedPlans.add basePlan
+      else:
+        refusedOtherwise = true
       continue
     let patch = drafted.patch
     patches.add patch
@@ -13724,7 +13882,18 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
     fullReload = fullReload or patch.fullReload
 
   if diagnostics.len > 0:
-    return editor.failWorkspaceEdit(diagnostics, patches)
+    # A plan refused because the file changed under it is reported and taken
+    # back (`takeBackRefusedEdits`); nothing is written, as with any refusal,
+    # since the write is one transaction. When it was the only refusal, the
+    # other pending edits are written by the next automatic write, as they
+    # would have been had the refused edit never been made.
+    if refusedPlans.len > 0:
+      editor.takeBackRefusedEdits(refusedPlans)
+    result = editor.failWorkspaceEdit(diagnostics, patches)
+    if refusedPlans.len > 0 and not refusedOtherwise and
+        editor.inspector.pendingSourceEdits.val.len > 0:
+      editor.scheduleStagedWrite()
+    return
 
   if adapter.review != nil:
     editor.workspaceEditStage.val = wesReviewing

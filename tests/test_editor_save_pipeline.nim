@@ -4616,7 +4616,12 @@ suite "A foundation token edit writes only the token's own declaration":
           check foundation[] == changed.replace(underneath, written)
         else:
           check foundation[] == changed
-          check vm.inspector.pendingSourceEdits.val.len == 1
+          # Refused by the write, so taken back: the row shows the token's
+          # value from before the edit, and nothing holds back a later write.
+          check vm.inspector.pendingSourceEdits.val.len == 0
+          for token in vm.foundations.tokens.val:
+            if token.key == "shadow.card":
+              check token.value == "0 12px 28px #0F172A"
         dispose()
 
   test "a class value spread over lines, tabs or comments is written; Reset of one too":
@@ -4870,6 +4875,151 @@ suite "A foundation token edit writes only the token's own declaration":
       let outcome = overrideCase(declared, "4px 8px", "12px", underneath)
       check outcome.committed
       check not outcome.saved
-      check outcome.pending == 1
+      # Refused by the write, so taken back rather than left pending.
+      check outcome.pending == 0
       check outcome.file == outcome.source.replace(declared, underneath)
+      dispose()
+
+suite "An edit the write refuses is taken back and holds back no later edit":
+  ## Editor spec "Planned interaction parity" and "Saving": a refused source
+  ## edit restores the control and preview and explains the refusal, and only
+  ## what depends on the file at the moment of writing -- someone else changed
+  ## it after the edit was staged -- is refused by the write itself. Such an
+  ## edit is reported and taken out of the pending set and its history, so the
+  ## edits after it are written; it used to stay pending and every later
+  ## write was refused with it. The example's production writer over its
+  ## foundation source, as `main.nim` mounts it.
+  proc tokenValue(vm: EditorVM; key: string): string =
+    for token in vm.foundations.tokens.val:
+      if token.key == key: return token.value
+
+  proc rowValue(vm: EditorVM; property: string): string =
+    for prop in vm.inspector.selectedElement.val.properties:
+      if prop.name == property: return prop.value
+
+  const Shadow = "--wl-shadow-card: 0 12px 28px #0F172A;"
+  const ShadowChanged = "--wl-shadow-card: 0 12px 30px #0F172A;"
+
+  test "a token edit refused at save is taken back; an unrelated edit then saves":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      check vm.editFoundationToken("shadow.card", "0 4px 8px #0F172A").status ==
+        pesAccepted
+      # Someone else changes the token in the file before the write.
+      let changed = DemoFoundationInitialSource.replace(Shadow, ShadowChanged)
+      foundation[] = changed
+      let refused = vm.applyWorkspaceFileEdits()
+      check not refused.ok
+      check foundation[] == changed
+      check refused.diagnostics.len == 1
+      check refused.diagnostics[0].message.startsWith(
+        "Source changed before the pending edit")
+      # Reported in the status bar ...
+      check vm.saveIndicator().state == sisFailed
+      check vm.saveIndicator().detail == refused.diagnostics[0].message
+      # ... and taken back: nothing pending, the row shows the value from
+      # before the edit, and the history no longer holds it.
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.saveIndicator().pending == 0
+      check vm.tokenValue("shadow.card") == "0 12px 28px #0F172A"
+      check vm.foundations.undoStack.val.len == 0
+      check vm.foundations.redoStack.val.len == 0
+      # An edit of an unrelated token is written.
+      check vm.editFoundationToken("radius.card", "16px").status == pesAccepted
+      let saved = vm.applyWorkspaceFileEdits()
+      check saved.ok
+      check saved.diagnostics.len == 0
+      check foundation[] == changed.replace("--wl-radius-card: 14px;",
+        "--wl-radius-card: 16px;")
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.saveIndicator().state == sisClean
+      dispose()
+
+  test "an inspector edit refused at save restores its row and preview; an unrelated property then saves":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      let committed = vm.commitInspectorValue("overflow", "hidden",
+        sskSharedClass)
+      check committed.ok
+      check vm.rowValue("overflow") == "hidden"
+      let changed = DemoFoundationInitialSource.replace(" overflow: visible;",
+        " overflow: clip;")
+      check changed != DemoFoundationInitialSource
+      foundation[] = changed
+      let refused = vm.applyWorkspaceFileEdits()
+      check not refused.ok
+      check foundation[] == changed
+      check refused.diagnostics.len == 1
+      check vm.saveIndicator().state == sisFailed
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.rowValue("overflow") == "visible"
+      let shown = vm.inspector.previewValueRequest.val
+      check shown.property == "overflow"
+      check shown.value == "visible"
+      check vm.inspector.undoStack.val.len == 0
+      check vm.inspector.redoStack.val.len == 0
+      check vm.commitInspectorValue("flex-wrap", "wrap", sskSharedClass).ok
+      let saved = vm.applyWorkspaceFileEdits()
+      check saved.ok
+      check foundation[] == changed.replace(" flex-wrap: nowrap;",
+        " flex-wrap: wrap;")
+      check vm.rowValue("overflow") == "visible"
+      check vm.rowValue("flex-wrap") == "wrap"
+      dispose()
+
+  test "a refused edit written together with an unrelated one: the refused one is taken back, the other is written next":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      check vm.editFoundationToken("shadow.card", "0 4px 8px #0F172A").status ==
+        pesAccepted
+      let changed = DemoFoundationInitialSource.replace(Shadow, ShadowChanged)
+      foundation[] = changed
+      # Inside the same debounce window, before the write.
+      check vm.editFoundationToken("radius.card", "16px").status == pesAccepted
+      let refused = vm.applyWorkspaceFileEdits()
+      check not refused.ok
+      check foundation[] == changed
+      check vm.tokenValue("shadow.card") == "0 12px 28px #0F172A"
+      check vm.tokenValue("radius.card") == "16px"
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      check vm.foundations.undoStack.val.len == 1
+      let saved = vm.applyWorkspaceFileEdits()
+      check saved.ok
+      check foundation[] == changed.replace("--wl-radius-card: 14px;",
+        "--wl-radius-card: 16px;")
+      dispose()
+
+  test "an undo whose restoration the write refuses is taken back; the edit stays undoable":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      check vm.commitInspectorValue("overflow", "hidden", sskSharedClass).ok
+      vm.save()
+      let written = foundation[]
+      check written == longTailWith([("overflow", "hidden")])
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.rowValue("overflow") == "visible"
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      # The lines the edit wrote change before the undo is written.
+      let changed = written.replace(" overflow: hidden;", " overflow: scroll;")
+      foundation[] = changed
+      let refused = vm.applyWorkspaceFileEdits()
+      check not refused.ok
+      check foundation[] == changed
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.rowValue("overflow") == "hidden"
+      check vm.inspector.previewValueRequest.val.value == "hidden"
+      check vm.inspector.undoStack.val.len == 1
+      check vm.inspector.redoStack.val.len == 0
+      check vm.commitInspectorValue("flex-wrap", "wrap", sskSharedClass).ok
+      check vm.applyWorkspaceFileEdits().ok
+      check foundation[] == changed.replace(" flex-wrap: nowrap;",
+        " flex-wrap: wrap;")
       dispose()

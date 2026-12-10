@@ -2785,7 +2785,8 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check not conflicted.ok
       check conflicted.diagnostics.anyIt(it.kind == wedSourceConflict)
       check readFile(schemaFile) == "padding=20px\nmargin=8px"
-      check vm.inspector.pendingSourceEdits.val.len == 1
+      # Refused because the file changed: taken back, not left pending.
+      check vm.inspector.pendingSourceEdits.val.len == 0
 
       atomicWrite(schemaFile, "padding=16px\nmargin=8px")
       vm.inspector.pendingSourceEdits.val = @[
@@ -6965,14 +6966,26 @@ suite "Editor ViewModels (M27 workspace file writes)":
         "24px", "components.card.padding"))
       vm.workspaceEditStage.val = wesDirty
 
+      # The file no longer holds the value the edit expects: the write refuses
+      # it, says so, and takes it back (editor spec "Saving" and "Planned
+      # interaction parity"), so it holds back no later write.
       let conflicted = vm.applyWorkspaceFileEdits()
       check not conflicted.ok
       check conflicted.diagnostics.anyIt(
-        it.kind == wedSourceConflict and it.message.contains("retry"))
-      check vm.inspector.pendingSourceEdits.val.len == 1
+        it.kind == wedSourceConflict and it.message.contains("taken back"))
+      check vm.inspector.pendingSourceEdits.val.len == 0
       check vm.workspaceEditStage.val == wesFailed
+      check vm.saveIndicator().state == sisFailed
+      check readFile(schemaFile) == "padding=20px\n"
 
-      atomicWrite(schemaFile, "padding=16px\n")
+      # A retry has nothing left to write and changes nothing; the edit made
+      # again over the current source is written.
+      let retriedEmpty = vm.retryWorkspaceFileEdits()
+      check retriedEmpty.ok
+      check readFile(schemaFile) == "padding=20px\n"
+      vm.inspector.journalSourceEdit(planFor(schemaFile, "padding", "20px",
+        "24px", "components.card.padding"))
+      vm.workspaceEditStage.val = wesDirty
       let retried = vm.retryWorkspaceFileEdits()
       check retried.ok
       check readFile(schemaFile).contains("padding=24px")
