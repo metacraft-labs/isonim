@@ -10741,17 +10741,19 @@ func isTokenAliasValue(value: string): bool =
   value.startsWith("token(") or value.startsWith("$")
 
 func validCssLength(value: string): bool =
+  ## Whether ``value`` is a length a Foundations length token may hold. The
+  ## amount must be a finite number, as the inspector's length check
+  ## requires (`tryParseFloatValue`): `1e999px` overflows to infinity, and
+  ## `infpx` or `nanpx` name no number at all, so each is refused rather
+  ## than written into the token.
   let normalized = value.strip().toLowerAscii()
   if normalized == "0":
     return true
   for suffix in ["px", "rem", "em", "%", "vh", "vw"]:
     if normalized.endsWith(suffix):
-      let number = normalized[0 ..< normalized.len - suffix.len]
-      try:
-        discard parseFloat(number)
-        return true
-      except ValueError:
-        return false
+      var amount = 0.0
+      return tryParseFloatValue(normalized[0 ..< normalized.len - suffix.len],
+        amount)
   false
 
 func tokenMatchesSearch(token: FoundationTokenEntry; query: string): bool =
