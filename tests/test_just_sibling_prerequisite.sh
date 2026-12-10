@@ -36,8 +36,10 @@ done
 
 # The working tree, tracked and untracked-but-not-ignored files, as they are.
 mkdir -p "$COPY"
+# Files deleted in the working tree are skipped (tar would refuse them).
 (cd "$ROOT" && git ls-files -z --cached --others --exclude-standard) \
-  | tar -C "$ROOT" --null --no-recursion --ignore-failed-read -T - -cf - 2>/dev/null \
+  | while IFS= read -r -d '' f; do [ -e "$ROOT/$f" ] && printf '%s\0' "$f"; done \
+  | tar -C "$ROOT" --null --no-recursion -T - -cf - \
   | tar -C "$COPY" -xf -
 [ -f "$COPY/Justfile" ] || fail "copying the working tree to $COPY failed"
 [ -d "$ROOT/node_modules" ] && ln -s "$ROOT/node_modules" "$COPY/node_modules"

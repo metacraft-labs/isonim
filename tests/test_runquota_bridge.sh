@@ -160,10 +160,17 @@ staged_programs=(
 while IFS= read -r p; do
   staged_programs+=("${p}")
 done < <(grep -o '{{rq}} build/tests/[A-Za-z0-9_]*' "${repo_root}/Justfile" | sed 's/^{{rq}} //' | sort -u)
+# `test-js` first runs `require-siblings`, which reads `.github/sibling-repos`
+# and needs each `../<repo>` its `test_js_siblings` names; the staged
+# checkouts sit in ${work}, so an empty directory there stands in for each.
+for p in $(sed -n 's/^test_js_siblings := "\(.*\)"$/\1/p' "${repo_root}/Justfile"); do
+  mkdir -p "${work}/${p}"
+done
 stage() {
   local dir="$1" p
-  mkdir -p "${dir}/tests/browser"
+  mkdir -p "${dir}/tests/browser" "${dir}/.github"
   cp "${repo_root}/Justfile" "${repo_root}/runquota.just" "${dir}/"
+  cp "${repo_root}/.github/sibling-repos" "${dir}/.github/"
   for p in "${staged_programs[@]}"; do
     mkdir -p "${dir}/$(dirname "${p}")"
     cp "${stubs}/nim" "${dir}/${p}"

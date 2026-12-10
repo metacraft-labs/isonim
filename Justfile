@@ -675,6 +675,9 @@ test-hcr:
 test-hcr-shim:
     {{rq}} bash tests/test_hx_s0_isonim_link_line_names_something_that_exists.sh
 
+# Every sibling checkout the `test-js` legs reach (see `require-siblings`).
+test_js_siblings := "isonim-render-serve nim-agents nim-acp nim-agent-harbor nim-everywhere"
+
 # Run tests on JS target.
 #
 # Keep the real extraction prerequisite: these utility-class consumers need
@@ -682,17 +685,15 @@ test-hcr-shim:
 # without the optional default native map. An absent-map fallback does not
 # qualify provisioned utility behavior.
 #
-# As for `test-c`, `repro.nim` turns every command line of this recipe into a
-# graph edge that `just test` runs.
-#
 # `require-siblings` reports a missing sibling checkout as a missing
 # prerequisite before anything compiles. `test_js_siblings` is every sibling
 # the legs below reach, measured by compiling each with
 # `--processing:filenames`: the editor suites import `isonim_render_serve`
 # (isonim-render-serve) and the nim-agents client (nim-agents, nim-acp,
 # nim-agent-harbor); nearly all reach nim-everywhere.
-test_js_siblings := "isonim-render-serve nim-agents nim-acp nim-agent-harbor nim-everywhere"
-
+#
+# As for `test-c`, `repro.nim` turns every command line of this recipe into a
+# graph edge that `just test` runs.
 test-js: (require-siblings test_js_siblings) build-tailwind
     {{rq}} nim js -r tests/test_escape_writers.nim
     {{rq}} nim js -r --out:build/test_credential_comparison_is_constant_time.js tests/test_credential_comparison_is_constant_time.nim
@@ -3262,13 +3263,6 @@ test-listener-observer-owner:
 test-internal-flush-observation minimum_available_mib="0" minimum_free_mib="0":
     python3 tools/test_internal_flush_observation.py --minimum-available-mib {{minimum_available_mib}} --minimum-free-mib {{minimum_free_mib}}
 
-# The gate for the `{{rq}}` bridge: each bridged recipe it runs (`test-c`,
-# `test-js` and their prerequisites, and recipes that reach `npx` and
-# `nim js`) takes a lease for every heavy command, and two sessions at once
-# stay inside one budget (`tests/test_runquota_bridge.sh`, with stand-in
-# tools and a private RunQuota daemon); then the same run with `{{rq}}`
-# stripped from the Justfile, which must fail. Needs `runquota` with the
-# `run` verb and `runquotad` on PATH (or in RUNQUOTA_BIN_DIR).
 # `just test-js` with a sibling it imports missing stops on a named
 # prerequisite with its remedy, not on a Nim `cannot open file`; and the
 # editor's own guard says the same to a direct compile. Needs nim, node and
@@ -3276,6 +3270,13 @@ test-internal-flush-observation minimum_available_mib="0" minimum_free_mib="0":
 test-sibling-prerequisites:
     bash tests/test_just_sibling_prerequisite.sh
 
+# The gate for the `{{rq}}` bridge: each bridged recipe it runs (`test-c`,
+# `test-js` and their prerequisites, and recipes that reach `npx` and
+# `nim js`) takes a lease for every heavy command, and two sessions at once
+# stay inside one budget (`tests/test_runquota_bridge.sh`, with stand-in
+# tools and a private RunQuota daemon); then the same run with `{{rq}}`
+# stripped from the Justfile, which must fail. Needs `runquota` with the
+# `run` verb and `runquotad` on PATH (or in RUNQUOTA_BIN_DIR).
 test-runquota-bridge:
     bash tests/test_runquota_bridge.sh --require
     bash tests/test_runquota_bridge.sh --require --mutate-drop-bridge
