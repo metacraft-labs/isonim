@@ -2054,6 +2054,42 @@ test.describe("IsoNim packaged editor example", () => {
     await page.goto("/?view=vector#vector-editor");
     await expect(page.locator('[data-vector-adapter="fabric"]')).toBeVisible();
     await assertVectorCanvasHasPixels(page);
+    // The dark ground in this capture is not the symbol's artboard, which
+    // follows the theme's card surface: the example's symbols hold a bare
+    // `<path>`, not a whole `<svg>`, so the vector editor draws them on its
+    // demo canvas (720 x 420, with sample shapes). That canvas is exported
+    // with its background, so its fixed dark ground is part of the symbol's
+    // file and does not follow the theme (browser_vector_adapter.nim). The
+    // checks below pin that reading, so a dark canvas in the Light theme is
+    // not taken for an unthemed artboard, and a change that shows the
+    // artboard here instead fails them and needs a new baseline.
+    const vectorCanvas = await page
+      .locator('[data-vector-adapter="fabric"]')
+      .first()
+      .evaluate((node) => {
+        const editor = (node as any).__isonimVectorEditor;
+        return {
+          symbolIsWholeSvg: String(editor.initialSvg ?? "").includes("<svg"),
+          width: editor.canvas.width,
+          height: editor.canvas.height,
+          shown: (node as HTMLElement).dataset.vectorCanvasBackground,
+          exported: editor.rawSvg() as string,
+        };
+      });
+    expect(
+      vectorCanvas.symbolIsWholeSvg,
+      "the vector capture's symbol is not a whole <svg>, so it opens on the demo canvas",
+    ).toBe(false);
+    expect(
+      { width: vectorCanvas.width, height: vectorCanvas.height },
+      "the vector capture shows the demo canvas, not the 380 x 380 artboard",
+    ).toEqual({ width: 720, height: 420 });
+    expect(
+      vectorCanvas.exported,
+      "the demo canvas's dark ground is the background its export carries",
+    ).toContain(
+      `<rect x="0" y="0" width="100%" height="100%" fill="${vectorCanvas.shown}"></rect>`,
+    );
     await expectStableVisualSnapshot(page, "m43-vector-editor.png");
   });
 
