@@ -882,6 +882,10 @@ test-dsl: build-tailwind
     {{rq}} nim js -r tests/test_hydration_dsl_markup.nim
     # Static vocabulary checks. C only: shells out to `nim check`.
     {{rq}} nim c -r tests/test_dsl_vocabulary.nim
+    # The user guide's "Control flow" section: it says `if`/`for`/`case` are
+    # built once, and its examples compile inside a proc and update as it
+    # describes. C only: shells out to `nim c -r` for the guide's examples.
+    {{rq}} nim c -r tests/test_dsl_guide_control_flow.nim
     # Backend element hook (a renderer's typed `noteElement` overload), alone
     # and alongside the editor's scene-graph recording, which must both run.
     {{rq}} nim c -r tests/test_dsl_element_hook.nim
