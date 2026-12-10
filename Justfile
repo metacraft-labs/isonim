@@ -579,6 +579,7 @@ test-c: build-tailwind
     # theme tokens, DSL templates, the faststreams SSR writer, and headless
     # editor ViewModel and layout suites.
     {{rq}} nim c -r --out:build/tests/test_branded_ui tests/test_branded_ui.nim
+    {{rq}} nim c -r --out:build/tests/test_branded_ui_layout tests/test_branded_ui_layout.nim
     {{rq}} nim c -r --out:build/tests/test_task_manager_state tests/test_task_manager_state.nim
     {{rq}} nim c -r --out:build/tests/test_theme tests/test_theme.nim
     {{rq}} nim c -r --out:build/tests/test_dsl_templates tests/test_dsl_templates.nim
