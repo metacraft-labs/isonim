@@ -489,6 +489,8 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_frame_renderer.nim
     {{rq}} nim c -r tests/test_native_renderer.nim
     {{rq}} nim c -r tests/test_renderer_element_nav.nim
+    # An event-argument handler body is portable across the renderers.
+    {{rq}} nim c -r --out:build/tests/test_event_handler_portability tests/test_event_handler_portability.nim
     # NH-M1: the shared reactive-root scaffold (`renderNative`).
     {{rq}} nim c -r tests/test_render_native_reactive.nim
     {{rq}} nim c -r tests/test_nginx_module.nim
@@ -770,6 +772,8 @@ test-js: build-tailwind
     {{rq}} nim js -r tests/test_dsl.nim
     {{rq}} nim js -r tests/test_dsl_helper_calls.nim
     {{rq}} nim js -r tests/test_web.nim
+    # The same handler bodies on WebRenderer (test-c runs the other renderers).
+    {{rq}} nim js -r --out:build/tests/test_event_handler_portability.js tests/test_event_handler_portability.nim
     {{rq}} nim js -r tests/test_demo_vm.nim
     {{rq}} nim js -r tests/test_benchmark.nim
     {{rq}} nim js -r tests/test_viewmodel.nim
