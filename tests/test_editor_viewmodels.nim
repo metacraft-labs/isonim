@@ -4162,6 +4162,182 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
       dispose()
 
+  test "vector_svg_normalisation_keeps_what_line_breaks_separate":
+    # The normalisation every vector commit runs its SVG through may drop
+    # the whitespace between elements, but each attribute value and each
+    # text must keep its meaning. XML reads a line break or tab inside an
+    # attribute value as a space (https://www.w3.org/TR/xml/#AVNormalize),
+    # and SVG path data, point lists and transform lists treat any
+    # whitespace as one separator, so a line break there becomes a space
+    # and is never deleted. Runs of spaces inside a value or a text are
+    # kept, a text (and a comment or CDATA section) is written as it is,
+    # and normalising twice gives what normalising once gave.
+    let multiLine = "<svg xmlns=\"http://www.w3.org/2000/svg\"\n" &
+      "     viewBox=\"0 0 32 32\">\n" &
+      "  <title>Two  spaces\nhere</title>\n" &
+      "  <desc>Points > </desc>\n" &
+      "  <!-- keep  this\n  comment -->\n" &
+      "  <g transform=\"translate(8\n8)\" fill=\"#1D4ED8\">\n" &
+      "    <rect id=\"inner\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" />\n" &
+      "  </g>\n" &
+      "  <path id=\"curve\" d=\"M0 0 10\n20 L5 5\" fill=\"#111827\" />\n" &
+      "  <polygon id=\"tri\" points=\"1,2\n3,4 5,6\" fill=\"#F59E0B\" />\n" &
+      "  <rect id=\"card\" x=\"2\" y=\"2\" width=\"4\" height=\"4\"\n" &
+      "        data-note=\"first\nsecond  third\" />\n" &
+      "</svg>\n"
+    let normalized = multiLine.optimizeVectorSvg
+    check normalized ==
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\">" &
+      "<title>Two  spaces\nhere</title>" &
+      "<desc>Points > </desc>" &
+      "<!-- keep  this\n  comment -->" &
+      "<g transform=\"translate(8 8)\" fill=\"#1D4ED8\">" &
+      "<rect id=\"inner\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" />" &
+      "</g>" &
+      "<path id=\"curve\" d=\"M0 0 10 20 L5 5\" fill=\"#111827\" />" &
+      "<polygon id=\"tri\" points=\"1,2 3,4 5,6\" fill=\"#F59E0B\" />" &
+      "<rect id=\"card\" x=\"2\" y=\"2\" width=\"4\" height=\"4\" " &
+      "data-note=\"first second  third\" /></svg>"
+    check normalized.optimizeVectorSvg == normalized
+    check "<svg" in normalized and "<path" in normalized
+
+    # A carriage return or a tab is a separator too; a CR LF pair is one
+    # line break (https://www.w3.org/TR/xml/#sec-line-ends). A CDATA
+    # section is text: its brackets and spaces are written as they are.
+    let crlf = "<svg viewBox=\"0 0 8 8\">\r\n\t<g transform=\"translate(1\r\n2)" &
+      "\tscale(2)\"><rect id=\"r\" width=\"1\" height=\"1\" /></g>\r\n" &
+      "<desc><![CDATA[a  > <b>  c]]></desc>\r\n</svg>"
+    let crlfNormalized = crlf.optimizeVectorSvg
+    check crlfNormalized ==
+      "<svg viewBox=\"0 0 8 8\"><g transform=\"translate(1 2) scale(2)\">" &
+      "<rect id=\"r\" width=\"1\" height=\"1\" /></g>" &
+      "<desc><![CDATA[a  > <b>  c]]></desc></svg>"
+    check crlfNormalized.optimizeVectorSvg == crlfNormalized
+
+    # A processing instruction is written as it is too: a quote inside it
+    # opens no attribute value, so the line breaks of the text after it
+    # stay line breaks.
+    let instruction = "<?xml version=\"1.0\"?>\n<?note it's\n here?>\n" &
+      "<svg><title>a\nb</title></svg>"
+    let instructionNormalized = instruction.optimizeVectorSvg
+    check instructionNormalized ==
+      "<?xml version=\"1.0\"?><?note it's\n here?>" &
+      "<svg><title>a\nb</title></svg>"
+    check instructionNormalized.optimizeVectorSvg == instructionNormalized
+
+  test "vector_editor_browser_export_written_with_line_breaks_saves_the_same_shapes":
+    # A browser export written across lines is committed, saved and loaded
+    # again: the symbol's file gives the objects, title and description the
+    # export itself gives, and committing what was saved changes nothing.
+    createRoot proc(dispose: proc()) =
+      let root = tempWorkspaceDir("vector-line-breaks")
+      defer: removeDir(root)
+
+      let svgFile = root / "symbols.schema"
+      let initial = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><path id=\"path-1\" d=\"M0 0h24v24H0z\" /></svg>"
+      atomicWrite(svgFile, initial)
+      let recorder = WorkspaceEditRecorder()
+      let schema = @[
+        WorkspaceEditableSchemaEntry(key: "symbols.logo.svg",
+          kind: wskSvgSymbol, file: svgFile, path: "symbols.logo.svg",
+          story: writeStory, property: "svgContent")
+      ]
+      let adapter = adapterFor(root, schema, recorder = recorder)
+      adapter.patchFile = proc(plan: SourceEditPlan; content: string;
+          schema: WorkspaceEditableSchemaEntry): WorkspacePatchResult =
+        WorkspacePatchResult(ok: true, patch: WorkspaceFilePatch(
+          file: schema.file,
+          beforeContent: content,
+          afterContent: plan.newValue,
+          affectedStory: schema.story,
+          fullReload: true))
+      let vm = createEditorVM(newEditorWorkspace(
+        title = "Vector line breaks workspace",
+        storyGroups = @[],
+        vectorSymbols = @[
+          VectorSymbol(name: "Logo", category: "Icons", svgContent: initial,
+            width: 32, height: 32)
+        ],
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = adapter))
+      check vm.selectVectorSymbol(0)
+
+      let exported = "<svg xmlns=\"http://www.w3.org/2000/svg\"\n" &
+        "     viewBox=\"0 0 32 32\">\n" &
+        "  <title>Two  spaces\nhere</title>\n" &
+        "  <desc>Points > </desc>\n" &
+        "  <g transform=\"translate(8\n8)\" fill=\"#1D4ED8\">\n" &
+        "    <rect id=\"inner\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" />\n" &
+        "  </g>\n" &
+        "  <path id=\"curve\" d=\"M0 0 10\n20 L5 5\" fill=\"#111827\" />\n" &
+        "  <polygon id=\"tri\" points=\"1,2\n3,4 5,6\" fill=\"#F59E0B\" />\n" &
+        "  <rect id=\"card\" x=\"2\" y=\"2\" width=\"4\" height=\"4\"\n" &
+        "        fill=\"#22C55E\" data-note=\"first\nsecond  third\" />\n" &
+        "</svg>\n"
+      let symbol = vm.vectorEditor.symbols.val[0]
+      let fromExport = importVectorDocumentSvg(symbol, exported)
+      check fromExport.objects.mapIt(it.id) ==
+        @["inner", "curve", "tri", "card"]
+      check fromExport.a11y.title == "Two  spaces\nhere"
+
+      check vm.commitBrowserVectorSvg(exported).ok
+      check vm.runEditorCommand(eckSave).status == ecsSucceeded
+      let saved = readFile(svgFile)
+      check saved.contains("translate(8 8)")
+      check saved.contains("d=\"M0 0 10 20 L5 5\"")
+      check saved.contains("data-note=\"first second  third\"")
+      let reloaded = importVectorDocumentSvg(symbol, saved)
+      check reloaded.objects == fromExport.objects
+      check reloaded.a11y == fromExport.a11y
+      check saved.optimizeVectorSvg == saved
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_the_spacing_of_texts_and_values":
+    # A structured operation writes the symbol's title and description and
+    # the attributes it does not model as they were: their spaces and line
+    # breaks are part of them. Loading what it wrote gives the same title,
+    # description and objects, apart from the property it set.
+    createRoot proc(dispose: proc()) =
+      let spaced = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\">\n" &
+        "  <title>Two  spaces\nhere</title>\n" &
+        "  <desc>Points > </desc>\n" &
+        "  <g transform=\"translate(8\n8)\" fill=\"#1D4ED8\">\n" &
+        "    <rect id=\"inner\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" />\n" &
+        "  </g>\n" &
+        "  <path id=\"curve\" d=\"M0 0 10\n20 L5 5\" fill=\"#111827\" />\n" &
+        "  <rect id=\"card\" x=\"2\" y=\"2\" width=\"4\" height=\"4\" fill=\"#22C55E\"\n" &
+        "        data-note=\"first  second\" />\n" &
+        "</svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Spaced", category: "Icons", svgContent: spaced,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      let loaded = vm.vectorEditor.document.val
+      check loaded.objects.mapIt(it.id) == @["inner", "curve", "card"]
+      check loaded.a11y.title == "Two  spaces\nhere"
+      check loaded.a11y.desc == "Points > "
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "card", kind: vpkStroke, value: "#1D4ED8")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.contains("data-note=\"first  second\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.a11y == loaded.a11y
+      check reloaded.objects.len == 3
+      if reloaded.objects.len == 3 and loaded.objects.len == 3:
+        check reloaded.objects[0] == loaded.objects[0]
+        check reloaded.objects[1] == loaded.objects[1]
+        check reloaded.objects[2].keptAttributes ==
+          loaded.objects[2].keptAttributes
+        check reloaded.objects[2].stroke == "#1D4ED8"
+      check content.optimizeVectorSvg == content
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
   test "vector_editor_unbacked_freeform_path_editing_is_diagnosed":
     createRoot proc(dispose: proc()) =
       let vm = createEditorVM()
