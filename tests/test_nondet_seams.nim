@@ -149,6 +149,16 @@ suite "nondeterminism boundaries":
       expect ValueError: pushState("/new")
       expect ValueError: replaceState("/new")
       expect ValueError: discard env()
+  test "an interval must be positive, and only a scripted backend takes a script":
+    let b = newTestBackend()
+    install(b)
+    defer: nondet.install(NondetBackend(nil))
+    var ticks = 0
+    expect ValueError: discard nondet.scheduleEvery(0, proc() = inc ticks)
+    expect ValueError: discard nondet.scheduleEvery(-5, proc() = inc ticks)
+    check ticks == 0
+    expect ValueError: newRealBackend(1).script("random", @[%1])
+
   test "storage observations preserve absence and consume one read":
     # Scripted storage permits native checks of browser-only seams. Chromium
     # below exercises the identical helper against actual localStorage.
