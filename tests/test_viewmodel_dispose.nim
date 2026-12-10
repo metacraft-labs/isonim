@@ -283,6 +283,47 @@ suite "ViewModel async work: the edges of track and own":
     check svc.armedTimers == 0
     check vm.track(none).isNil
 
+  test "a future that fails reaches onError on a live ViewModel only":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = RecordingService(intervalMs: 10)
+    let live = newReplyVM(svc)
+    var successes = 0
+    live.own(newFailedFuture[string]("boom"),
+      proc(value: string) = inc(successes),
+      proc(message: string) = live.answer.val = "error: " & message)
+    ctx.step(1)
+    check live.answer.value == "error: boom"
+    check successes == 0
+    live.dispose()
+
+    let vm = newReplyVM(svc)
+    var errors = 0
+    vm.own(newFailedFuture[string]("late"),
+      proc(value: string) = inc(successes),
+      proc(message: string) =
+        inc errors
+        vm.answer.val = "error: " & message)
+    vm.dispose()
+    ctx.step(1)
+    check errors == 0
+    check successes == 0
+    check vm.answer.value == ""
+
+  test "a failed future owned without onError is ignored":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let vm = newReplyVM(RecordingService(intervalMs: 10))
+    var successes = 0
+    vm.own(newFailedFuture[string]("ignored"),
+      proc(value: string) = inc successes)
+    ctx.step(1)
+    check successes == 0
+    check vm.answer.value == ""
+    vm.dispose()
+
   test "dispose clears disposeProc and disposes the root once":
     var cleanups = 0
     let vm = withViewModel proc(dispose: proc()): ReplyVM =
