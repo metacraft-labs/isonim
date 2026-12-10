@@ -1343,6 +1343,10 @@ proc ssrRow(label: string): string =
 
 proc ssrNothing() = discard
 
+proc place(count: int): string =
+  ## A caller's own `place`: an argument that is not markup reaches it.
+  "<b>" & $count & "</b>"
+
 suite "server backends: closureScope, place and statements":
 
   test "closureScope renders its children where it stands":
@@ -1369,6 +1373,10 @@ suite "server backends: closureScope, place and statements":
         place row
         ssrRow("b")
     check html == "<div><span class=\"row\">a</span><span class=\"row\">b</span></div>"
+    let helped = ui:
+      tdiv:
+        place 3
+    check helped == "<div><b>3</b></div>"
     let output = newStringOutputStream()
     uiWrite(output):
       tdiv:

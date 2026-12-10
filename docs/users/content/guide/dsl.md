@@ -139,8 +139,11 @@ A call followed by a block is a component call when its name is not an HTML
 tag and it has a positional argument (`appShell(r):`); otherwise it is an
 element. A component without positional arguments, one named like an HTML
 tag, or one called through a qualified or generic name takes its children
-through `place` (`place views.appShell(r):`). `raw <node>` also places a
-node as itself, but `raw` is meant for pre-rendered markup. Adding children
+through `place` (`place views.appShell(r):`). `place` is recognised by its
+argument's type: a node the renderer can append (on the server, markup) is
+placed as itself, and any other argument goes to your own `place` proc, if
+you have one. `raw <node>` also places a node as itself, but `raw` is meant
+for pre-rendered markup. Adding children
 to a node is client-only: on the server a component returns markup as a
 string, so a child block after it does not compile there.
 

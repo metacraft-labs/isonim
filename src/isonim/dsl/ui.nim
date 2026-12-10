@@ -546,7 +546,11 @@ proc isHtmlElement(tag: string): bool {.compileTime.} =
 # - `place <node>`: any node expression, such as a `let` holding a node that
 #   was built before the block (`place header`). This is the documented form
 #   for an already-built node; `raw <node>` places a node as itself too, but
-#   `raw` is for pre-rendered markup;
+#   `raw` is for pre-rendered markup. The form is recognised by the type of
+#   its argument, not by its name alone: an argument the renderer can append
+#   (on the server: markup, a `string`) is placed as itself; any other
+#   argument is passed to the caller's own `place` routine, so a helper named
+#   `place` keeps working (`place "label"` calls it);
 #
 # and either may be followed by a child block, whose children are appended to
 # that node (after the children it already has), before it is placed:
@@ -620,11 +624,40 @@ proc callWithoutChildren(node: NimNode): NimNode {.compileTime.} =
   for i in 0 ..< node.len - 1:
     result.add node[i]
 
-proc componentHost(node: NimNode): tuple[expr, children: NimNode] {.compileTime.} =
+proc placedValue(node, isBuilt: NimNode): NimNode {.compileTime.} =
+  ## The value of `place <arg>`, decided by the type of `arg` (see "Nodes
+  ## built elsewhere"): `arg` itself when `isBuilt` (a probe on its type)
+  ## holds, else the caller's own `place(arg)`, else a compile error.
+  let arg = node[1]
+  let helper = newCall(node[0], arg.copyNimTree)
+  copyLineInfo(helper, node)
+  let typeOfHelper = newCall(ident"typeof", helper.copyNimTree)
+  nnkWhenStmt.newTree(
+    nnkElifBranch.newTree(isBuilt,
+      newStmtList(scopedInstanceExpr(node, arg.copyNimTree))),
+    nnkElifBranch.newTree(
+      infix(newCall(ident"compiles", helper.copyNimTree), "and",
+        nnkPar.newTree(prefix(infix(typeOfHelper, "is", ident"void"), "not"))),
+      newStmtList(scopedInstanceExpr(node, helper))),
+    nnkElse.newTree(newStmtList(errorPragmaAt("ui: `" & node.repr & "`: " &
+      "`place` takes an already-built node (on the server: markup), and no " &
+      "`place` routine in scope takes this argument and returns a node.", node))))
+
+proc clientIsBuilt(rendererSym, arg: NimNode): NimNode {.compileTime.} =
+  ## Can this renderer append `arg`? (Compiled, never run.)
+  newCall(ident"compiles", newCall(newDotExpr(rendererSym.copyNimTree, ident"appendChild"),
+    newCall(newDotExpr(rendererSym.copyNimTree, ident"createElement"), newLit("div")),
+    arg.copyNimTree))
+
+proc serverIsBuilt(arg: NimNode): NimNode {.compileTime.} =
+  ## Is `arg` markup?
+  infix(newCall(ident"typeof", arg.copyNimTree), "is", ident"string")
+
+proc componentHost(rendererSym, node: NimNode): tuple[expr, children: NimNode] {.compileTime.} =
   ## The node a component call or `place` builds, and the child block added
   ## to it (nil for none).
   if isPlaceNode(node):
-    (scopedInstanceExpr(node, node[1]), placedChildren(node))
+    (placedValue(node, clientIsBuilt(rendererSym, node[1])), placedChildren(node))
   else:
     (scopedInstanceExpr(node, callWithoutChildren(node)), node[^1])
 
@@ -1163,11 +1196,15 @@ proc processNode(rendererSym: NimNode; node: NimNode;
     if isPlaceNode(node) or isComponentWithChildren(name, node):
       # A node built elsewhere, with the children of its block appended to
       # it (see "Nodes built elsewhere").
-      let (host, children) = componentHost(node)
-      if children == nil:
+      let (host, children) = componentHost(rendererSym, node)
+      if children == nil and not isPlaceNode(node):
         return host
+      # Bound first: `place` chooses its value with a `when` (see
+      # `placedValue`).
       let hostSym = genName("host")
       stmts.add(newLetStmt(hostSym, host))
+      if children == nil:
+        return hostSym
       # The children's parent is not an element this block spells, so the
       # vocabulary's nesting rule has no parent to check them against.
       # Moved out element by element: the VM's seq assignment of a
@@ -1866,10 +1903,16 @@ proc ssrNodeInto(node, stmts, acc, res: NimNode): bool {.compileTime.} =
       return true
     if hasChildBlock(node):
       serverChildBlock(node)
-    if isPlaceNode(node) or name.len == 0 or not isElementCall(name, node):
+    if isPlaceNode(node):
+      # Markup built elsewhere, or the caller's own `place` (see
+      # "Nodes built elsewhere"), bound first and then appended.
+      let placed = genName("placed")
+      acc.add(newLetStmt(placed, placedValue(node, serverIsBuilt(node[1]))))
+      ssrAdd(acc, res, placed)
+      return true
+    if name.len == 0 or not isElementCall(name, node):
       # Markup built elsewhere (see "Nodes built elsewhere").
-      let value = if isPlaceNode(node): scopedInstanceExpr(node, node[1])
-                  else: scopedInstanceExpr(node, node)
+      let value = scopedInstanceExpr(node, node)
       acc.add(voidIsNotAChild(value,
         newCall(newDotExpr(res, ident"add"), value.copyNimTree), node))
       return true
@@ -2354,11 +2397,18 @@ proc collectNode(node: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
       return
     if hasChildBlock(node):
       serverChildBlock(node)
-    if isPlaceNode(node) or name.len == 0 or not isElementCall(name, node):
+    if isPlaceNode(node):
+      # Markup built elsewhere, or the caller's own `place` (see
+      # "Nodes built elsewhere"), bound first and then written.
+      let placed = genName("placed")
+      ops.add(StreamOp(kind: sokNimStmt,
+        stmt: newLetStmt(placed, placedValue(node, serverIsBuilt(node[1])))))
+      ops.add(StreamOp(kind: sokRaw, expr: placed))
+      return
+    if name.len == 0 or not isElementCall(name, node):
       # Markup built elsewhere (see "Nodes built elsewhere"); a call that
       # returns nothing is reported when the write is emitted.
-      let value = if isPlaceNode(node): scopedInstanceExpr(node, node[1])
-                  else: scopedInstanceExpr(node, node)
+      let value = scopedInstanceExpr(node, node)
       ops.add(StreamOp(kind: sokRaw, expr: value, site: node))
       return
 

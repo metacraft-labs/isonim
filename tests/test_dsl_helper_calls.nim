@@ -188,3 +188,34 @@ suite "ui nodes built elsewhere":
         tdiv:
           made.add taskRow(r, "z")
     check not compiles(statementAsChild())
+
+proc place(label: string): MockNode =
+  ## A caller's own helper that happens to be named `place`: `place` is
+  ## recognised by its argument's type, so a label reaches this proc.
+  let r = MockRenderer()
+  result = r.createElement("em")
+  r.appendChild(result, r.createTextNode(label))
+
+suite "ui place is decided by its argument's type":
+
+  test "a helper named place still works for an argument that is not a node":
+    let r = MockRenderer()
+    let built = taskRow(r, "built")
+    let root = ui(r):
+      tdiv(class = "page"):
+        place "from helper"
+        place built
+        place "helper with children":
+          span(class = "appended")
+    check tags(root) == @["em.", "span.row", "em."]
+    check root.children[0].textContent == "from helper"
+    check root.children[1] == built
+    check tags(root.children[2]) == @[".", "span.appended"]
+
+  test "an argument that is neither a node nor taken by a helper does not compile":
+    let r = MockRenderer()
+    template notANode(): untyped =
+      ui(r):
+        tdiv:
+          place 42
+    check not compiles(notANode())
