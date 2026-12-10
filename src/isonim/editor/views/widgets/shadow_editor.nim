@@ -19,7 +19,8 @@
 ## * the crosshair (`Edit shadow with crosshair`) moves the selected layer's
 ##   X/Y offset with a drag, a pixel per pixel, committed on release; the
 ##   arrow keys move it one pixel (Shift 10);
-## * X, Y, Blur and Spread are number fields whose labels scrub;
+## * X, Y, Blur and Spread are number fields whose labels scrub; each takes
+##   only a length (`inset` is the toggle's, not a field's);
 ## * the colour swatch opens the colour picker; `Toggle inset shadow`
 ##   switches the layer between a drop shadow and an inner shadow;
 ## * the presets commit a whole list; `Bind elevation token` opens the
@@ -393,11 +394,15 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
       commit: proc(text: string): bool =
         var layer = untrack(base)[untrack(layerIndex)]
         put(layer, text)
-        # The field takes a length; what is not one is refused here rather
-        # than written into the list as a colour.
-        let checked = parseCssShadowList(serializeCssShadowLayer(layer))
-        if not checked.ok or checked.layers.len != 1 or
-            checked.layers[0].color != layer.color:
+        # The field takes one length, as the shadow's parse reads one. What
+        # is not one is refused here rather than written into the list,
+        # where the parse would read it as another part of the shadow: a
+        # colour, the `inset` keyword (typed into X of `0 8px 24px`, it
+        # would be read as an inner shadow offset `8px 24px` with no blur),
+        # or a second length that moves the others along. A length the
+        # property refuses (a negative blur) is refused too.
+        if not isCssLength(text) or
+            not parseCssShadowList(serializeCssShadowLayer(layer)).ok:
           reject(label & ": type a length (" & text & ").")
           return false
         commitLayers(withLayer(layer), label),
