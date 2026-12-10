@@ -520,6 +520,81 @@ suite "handing answers over: the data is inert":
       rp.close()
       dispose()
 
+from isonim/services/replayed import answerEntryKey
+
+suite "handing answers over: misses and the end of the window":
+  proc warnCount(): int {.importjs: "(globalThis.__isonimWarns || 0)".}
+  proc countWarns() {.importjs: """(function() {
+    globalThis.__isonimWarns = 0;
+    globalThis.__isonimRealWarn = console.warn;
+    console.warn = function() { globalThis.__isonimWarns++; };
+  })()""".}
+  proc restoreWarn() {.importjs: "(console.warn = globalThis.__isonimRealWarn)".}
+
+  test "an entry that is not a JSON object is a miss, not an error":
+    startHydration()
+    {.emit: ["globalThis._$HY.r.$a = {}; globalThis._$HY.r.$a[",
+             cstring(answerEntryKey("load", $(%"a"))), "] = '42';"].}
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let clientSvc = newRecordingService()
+    let rp = openAnswerReplay()
+    createRoot proc(dispose: proc()) =
+      let av = createAsync(proc(): string = "a",
+                           rp.replay("load", clientSvc.fetchOf))
+      check av.loading
+      check rp.misses == 1
+      check clientSvc.asks == @["a"]
+      rp.close()
+      dispose()
+
+  test "stream chunks that do not decode are a miss, and the stream is asked":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService(intervalMs = 10, chunkCount = 2)
+    let rec = newAnswerRecorder()
+    let feed = rec.recordStream("feed", svc.streamOf)
+    createRoot proc(dispose: proc()) =
+      discard createAsyncStream(proc(): string = "f", feed)
+      ctx.step(50)
+      dispose()
+    discard loadPage(rec.answersScript())
+    let clientSvc = newRecordingService(intervalMs = 10, chunkCount = 2)
+    let rp = openAnswerReplay()
+    createRoot proc(dispose: proc()) =
+      let av = createAsyncStream(proc(): string = "f",
+        rp.replayStream("feed", clientSvc.streamOf,
+                        decode = proc(j: JsonNode): string =
+                          raise newException(ValueError, "not mine")))
+      check not av.done
+      check rp.misses == 1
+      check clientSvc.asks == @["f"]
+      rp.close()
+      dispose()
+
+  test "a second close does nothing: the misses are reported once":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let server = renderServer(ctx)
+    discard loadPage(server.html)
+    let clientSvc = newRecordingService()
+    let rp = openAnswerReplay()
+    countWarns()
+    try:
+      createRoot proc(dispose: proc()) =
+        discard createAsync(proc(): string = "b",
+                            rp.replay("load", clientSvc.fetchOf))
+        check rp.misses == 1
+        rp.close()
+        rp.close()
+        dispose()
+      check warnCount() == 1
+    finally:
+      restoreWarn()
+
 # --- A pending entry's fallback, and the refresh of a later hybrid answer ---
 #
 # A pending answer settles on a promise, whose callback a synchronous test
@@ -703,6 +778,41 @@ proc laterHybridRefreshes(s: Scenario) {.async.} =
   await ctx.stepAsync(2)
   stop()
 
+proc pendingHybridAfterClose(s: Scenario) {.async.} =
+  # A hybrid answer that was pending when the page was sent, and arrives
+  # after the replay has closed: it is asked again as soon as it is shown.
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let svc = newRecordingService()
+  let rec = newAnswerRecorder()
+  let load = rec.record("load",
+    proc(q: string): PlatformFuture[string] = svc.fetch(q), HydrationPolicy.hybrid)
+  var shell, last = ""
+  createRoot proc(dispose: proc()) =
+    discard createAsync(proc(): string = "a", load)
+    shell = rec.answersScript()
+    ctx.step(1)
+    last = rec.answersScript()
+    dispose()
+  setDocumentLoading(true)
+  let container = loadPage(shell)
+  let clientSvc = newRecordingService()
+  let rp = openAnswerReplay()
+  var stop: proc()
+  var av: AsyncValue[string]
+  createRoot proc(dispose: proc()) =
+    stop = dispose
+    av = createAsync(proc(): string = "a", rp.replay("load", clientSvc.fetchOf))
+  s.expect(av.loading, "a waits for its pending entry")
+  rp.close()
+  s.expect(clientSvc.asks.len == 0, "nothing asked at close: " & $clientSvc.asks)
+  discard loadHtml(container, last)
+  setDocumentLoading(false)
+  await ctx.stepAsync(2)
+  s.expect(clientSvc.asks == @["a"], "a refreshed once it was shown: " & $clientSvc.asks)
+  stop()
+
 {.emit: "process.exitCode = 1;".}
 
 proc main() {.async.} =
@@ -726,6 +836,8 @@ proc main() {.async.} =
     proc(s: Scenario): Future[void] = laterEntriesStored(s))
   await run("a later hybrid answer in the window is refreshed after a pending one",
     proc(s: Scenario): Future[void] = laterHybridRefreshes(s))
+  await run("a pending hybrid answer shown after close is refreshed at once",
+    proc(s: Scenario): Future[void] = pendingHybridAfterClose(s))
   if ok:
     {.emit: "process.exitCode = 0;".}
 

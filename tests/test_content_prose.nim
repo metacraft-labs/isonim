@@ -647,3 +647,44 @@ suite "image alt text and decorative images":
     var found: seq[string]
     for image in proseImages(doc.blocks): found.add image.href
     check found == @["/h.png", "/n.png", "/z.png"]
+
+suite "prose block rendering and scopes":
+  test "ordered lists, admonition paragraphs and one-letter fence languages":
+    check renderProseHtml(parseMarkdownDoc("1. a\n2. b")) == "<ol><li>a</li><li>b</li></ol>"
+    check renderProseHtml(parseMarkdownDoc(":::note\nA\n\nB\n:::")) == "<aside><p>A</p><p>B</p></aside>"
+    check renderProseHtml(parseMarkdownDoc("```c\nint x;\n```")) ==
+      "<pre tabindex=\"0\"><code class=\"language-c\">int x;</code></pre>"
+
+  test "a caption with no text of its own is still rendered":
+    let html = renderProseHtml(parseMarkdownDoc("Table: ![](x.png)\n\n| A |\n| - |\n| 1 |",
+      tableCaptions = true))
+    check "<caption><img src=\"/x.png\" alt=\"\"></caption>" in html
+    check "aria-label=\"Table\"" in html
+
+  test "a generated ID is not one an avoided scope used, directly or reserved":
+    let content = newProsePageScope()
+    check "id=\"table_caption-1\"" in renderProseHtml(
+      parseMarkdownDoc("| A |\n| - |\n| 1 |\n\nTable: Totals", tableCaptions = true), content)
+    let other = parseMarkdownDoc("| B |\n| - |\n| 2 |\n\nTable: Other", tableCaptions = true)
+    # Both scopes generate unprefixed IDs: only the avoided one keeps them apart.
+    let direct = renderProseHtml(other, newProsePageScope(), content)
+    check "id=\"table_caption-2\"" in direct
+    check "table_caption-1" notin direct
+    let contents = newProsePageScope()
+    contents.reserve(content)
+    let reserved = renderProseHtml(other, newProsePageScope(), contents)
+    check "id=\"table_caption-2\"" in reserved
+    check "table_caption-1" notin reserved
+
+  test "an anchor prefix already used in an avoided scope, directly or reserved, is refused":
+    let doc = parseMarkdownDoc("## Setup\n\nText.")
+    let content = newProsePageScope()
+    discard renderProseHtml(doc, content, anchorPrefix = "p_")
+    expect ValueError:
+      discard renderProseHtml(doc, newProsePageScope(), content, anchorPrefix = "p_")
+    let contents = newProsePageScope()
+    contents.reserve(content)
+    expect ValueError:
+      discard renderProseHtml(doc, newProsePageScope(), contents, anchorPrefix = "p_")
+    # Another prefix is fine.
+    check "id=\"q_setup\"" in renderProseHtml(doc, newProsePageScope(), contents, anchorPrefix = "q_")

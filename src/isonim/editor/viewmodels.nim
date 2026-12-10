@@ -59,10 +59,32 @@ type PreviewMountHook* = proc(story: StoryRef; host: PreviewMountHost) {.closure
   ## parses, rewrites or re-serialises the project's markup.
 
 import isonim/editor/style_provenance_decode
+from isonim/core/graph import trackRead
 
 export types
 export streaming_preview
 export style_provenance_decode
+
+template inPlace*[T](s: Signal[T]): untyped =
+  ## The value of ``s``, read as `val` reads it -- tracked inside a
+  ## computation -- but not copied: for a read-only use within the
+  ## expression, such as a field read, a loop over a field or a non-`var`
+  ## argument.
+  ##
+  ## On the JS backend `val` returns a deep copy, and an `ElementRef` is a
+  ## whole subtree with its matched rules. The inspector's rows ask the
+  ## selected element for one property, its id or its rules several times
+  ## per row each time it changes (`property_commit.inspectorRowWiring`), so
+  ## every commit and every undo of an inspector value copied it hundreds
+  ## of times: on the example's card, about 0.7 s of the 2 s such a step
+  ## held the main thread.
+  ##
+  ## Keep nothing it returns past the expression: a later write of ``s``
+  ## replaces the value, which the kept one no longer follows. Use `val` to
+  ## keep a snapshot.
+  let signalRead = s
+  trackRead(signalRead)
+  signalRead.value
 
 # ===========================================================================
 # All ViewModel types (single type block for forward references)
@@ -6378,11 +6400,10 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   if not resolved.ok: return
   let rule = adapter.editRule(plan, resolved.entry)
   if rule.len == 0: return
-  let element = editor.inspector.selectedElement.val
   # More than one matching rule carries the writer's name (the same selector
   # in two style sheets): only a stated answer, which tells such rules
   # apart (`cascadeUnsure`), can say whether the edit changes what renders.
-  let matched = element.matchedRules.count(rule)
+  let matched = editor.inspector.selectedElement.inPlace.matchedRules.count(rule)
   if matched == 0: return
   # A token-scope edit of a row writes the token, not ``rule``: ``rule`` is
   # the element's rule whose `var()` carries the token (`editRule`), and it
@@ -6392,7 +6413,7 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   # is what the user sees the edit against.
   let tokenScope = plan.sourceScope in {sskComponentToken, sskSemanticToken,
     sskGlobalPrimitiveToken}
-  for prop in element.properties:
+  for prop in editor.inspector.selectedElement.inPlace.properties:
     if prop.name != plan.property: continue
     if matched != 1 and not prop.cascadeStated: return
     let decider = prop.cascadeDecider
@@ -8944,8 +8965,8 @@ func sharedScopePlan(prop: PropertyInfo; request: PropertyEditRequest;
 
 proc sourceScopeChoices*(editor: EditorVM; prop: PropertyInfo): seq[
     SourceScopeChoice] =
-  result = sourceScopeChoices(editor.designSystemSchema.val,
-    editor.inspector.selectedElement.val, prop)
+  result = sourceScopeChoices(editor.designSystemSchema.inPlace,
+    editor.inspector.selectedElement.inPlace, prop)
   # Native source editing owns CSS constants, not winning inline declarations.
   # Keep their disclosure metadata while projecting the adapter's refusal.
   if editor.hasAsyncSourceProject and prop.origin == poSetStyle:
@@ -9004,8 +9025,8 @@ proc sourceScopeImpacts*(schema: DesignSystemSchema; element: ElementRef;
 
 proc sourceScopeImpacts*(editor: EditorVM; prop: PropertyInfo): seq[
     SourceScopeImpact] =
-  sourceScopeImpacts(editor.designSystemSchema.val,
-    editor.inspector.selectedElement.val, prop)
+  sourceScopeImpacts(editor.designSystemSchema.inPlace,
+    editor.inspector.selectedElement.inPlace, prop)
 
 func sharedDesignCategory*(prop: PropertyInfo;
     sourceScope = sskLocalInstance): SharedDesignEditorCategory =
@@ -15709,7 +15730,7 @@ proc inspectorBindingFor*(vm: EditorVM;
   ## the sections render exactly as before (the inert ``◇``).
   if propertyName.len == 0:
     return none(VariableBinding)
-  let elementId = vm.inspector.selectedElement.val.fallbackElementId()
+  let elementId = vm.inspector.selectedElement.inPlace.fallbackElementId()
   if elementId.len == 0:
     return none(VariableBinding)
   vm.propertyBindingFor(PropertyBindingKey(
@@ -16964,7 +16985,78 @@ func renderVectorDefs(doc: VectorDocument; carried = "";
   "<defs>" & defs & "</defs>"
 
 func optimizeVectorSvg*(svg: string): string =
-  svg.replace("\n", "").replace("  ", " ").replace("> <", "><").strip()
+  ## ``svg`` with the whitespace that says nothing removed, so the content a
+  ## vector commit writes does not depend on how its source was laid out.
+  ##
+  ## Only whitespace XML itself ignores is rewritten: a text between two
+  ## pieces of markup that is nothing but whitespace is dropped, and inside
+  ## a tag each run of whitespace between its name and attributes becomes
+  ## one space. Inside an attribute value a tab or line break becomes a
+  ## space (a CR LF pair one space), which is how XML reads it
+  ## (https://www.w3.org/TR/xml/#AVNormalize and
+  ## https://www.w3.org/TR/xml/#sec-line-ends); the line break may be the
+  ## only separator between two numbers of path data, a point list or a
+  ## transform list, so it is never deleted. Runs of spaces inside a value
+  ## are kept. Every other text, comment, CDATA section and processing
+  ## instruction is written as it is. Normalising the result again leaves it
+  ## as it is.
+  const whitespace = {' ', '\t', '\n', '\r'}
+  var i = 0
+  while i < svg.len:
+    if svg[i] != '<':
+      # A text, up to the next markup: kept as written unless it is only
+      # whitespace, which lays out the elements around it.
+      var stop = svg.find('<', i)
+      if stop < 0:
+        stop = svg.len
+      for j in i ..< stop:
+        if svg[j] notin whitespace:
+          result.add svg[i ..< stop]
+          break
+      i = stop
+    elif svg.continuesWith("<!--", i) or svg.continuesWith("<![CDATA[", i) or
+        svg.continuesWith("<?", i):
+      # A comment, a CDATA section or a processing instruction, verbatim:
+      # what looks like markup or a quote inside it is neither, so an
+      # apostrophe in an instruction does not open a value that would run
+      # on into the content after it.
+      let (opener, terminator) =
+        if svg[i + 1] == '?': ("<?", "?>")
+        elif svg[i + 2] == '-': ("<!--", "-->")
+        else: ("<![CDATA[", "]]>")
+      let stop = svg.find(terminator, i + opener.len)
+      let next = if stop < 0: svg.len else: stop + terminator.len
+      result.add svg[i ..< next]
+      i = next
+    else:
+      # A tag, up to its ``>`` outside quoted attribute values.
+      var quote = '\0'
+      while i < svg.len:
+        let c = svg[i]
+        if quote != '\0':
+          if c == quote:
+            quote = '\0'
+            result.add c
+          elif c == '\r':
+            result.add ' '
+            if i + 1 < svg.len and svg[i + 1] == '\n':
+              inc i
+          elif c in {'\t', '\n'}:
+            result.add ' '
+          else:
+            result.add c
+          inc i
+        elif c in whitespace:
+          while i < svg.len and svg[i] in whitespace:
+            inc i
+          result.add ' '
+        else:
+          result.add c
+          inc i
+          if c in {'"', '\''}:
+            quote = c
+          elif c == '>':
+            break
 
 type
   VectorSvgAttributes = seq[tuple[name, value: string]]

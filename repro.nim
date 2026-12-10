@@ -463,6 +463,7 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_ssr"),
   spec("test_ssr_routing"),
   spec("test_streaming"),
+  spec("test_ssr_streaming_deprecations"),
   spec("test_streaming_stress"),
   spec("test_round_trip"),
   spec("test_benchmark"),
@@ -1670,7 +1671,18 @@ package isonim:
       source = "tests/test_design_review_harbor_preparation.py",
       actionId = "isonim.chat_execute.harbor_preparation",
       after = @[controlCliEdge],
-      extraInputs = @["tests/test_design_review_harbor_preparation.py", "tools/isonim_review", drReviewBin, "build/bin/isonim"]))
+      extraInputs = @["tests/test_design_review_harbor_preparation.py", "tests/helpers/repro_workspace_fixture.py",
+        "isonim.nimble", "tools/isonim_review", drReviewBin, "build/bin/isonim"]))
+    # The same suite from inside a workspace that declares another Harbor: it
+    # declares its own fixture Harbor rather than rely on having no workspace.
+    testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_design_review_harbor_preparation_workspace.py",
+      actionId = "isonim.chat_execute.harbor_preparation_workspace",
+      after = @[controlCliEdge],
+      extraInputs = @["tests/test_design_review_harbor_preparation_workspace.py",
+        "tests/test_design_review_harbor_preparation.py", "tests/helpers/repro_workspace_fixture.py",
+        "tests/helpers/editor_workspace_roles.py", "isonim.nimble", "tools/isonim_review", drReviewBin,
+        "build/bin/isonim"]))
 
     fullWorkspaceActions.add(pythonUnittest.run(
       source = "tests/test_editor_harbor_scenario.py",
