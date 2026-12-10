@@ -52,7 +52,14 @@
  * its file holds it, and the editor's undo of the Compass nudge shows the
  * Compass symbol as it was before the nudge -- none of the Pin symbol's
  * content -- and the next edit writes exactly what the same edit wrote on
- * the Compass symbol as opened (the same spec section).
+ * the Compass symbol as opened (the same spec section). (13) The
+ * inspector's Fill row reports the fill the canvas draws: a path with no
+ * `fill` is drawn black, the SVG initial value, and the row shows that
+ * colour marked as the default; `fill="none"` shows "No fill"; an explicit
+ * colour shows that colour. Recolouring the selected path from the
+ * toolbar is one written edit after which the row shows the new colour,
+ * for each of the three paths (SVG 2 "Painting": the `fill` property,
+ * https://www.w3.org/TR/SVG2/painting.html#FillProperty).
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -73,8 +80,8 @@ const pub=mkdtempSync(path.join(process.env.ISONIM_POPUP_ARTIFACTS||tmpdir(),'ve
 copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
-let readOnly='',svgSymbol='',pinSymbol='';
-const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';window.__isonimShorthandVectorPinSymbol='+JSON.stringify(pinSymbol)+';</script><script src="editor.js"></script>');
+let readOnly='',svgSymbol='',pinSymbol='',symbolFill='';
+const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';window.__isonimShorthandVectorPinSymbol='+JSON.stringify(pinSymbol)+';window.__isonimShorthandVectorSymbolFill='+JSON.stringify(symbolFill)+';</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html'};
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page());return;}
@@ -702,6 +709,41 @@ try {
     assert.equal(await events(),n+1,'undo and opening a symbol record no canvas edit of their own');
     svgSymbol='';pinSymbol='';
     cases.push('an edit of a symbol opened after another symbol\'s edit is that symbol\'s, each symbol opened again shows its own edit, and an undo of it shows the symbol as it was before the edit');
+  }
+
+  // 13. The inspector's Fill row reports what the canvas draws, for a path
+  // with no `fill` (drawn in the initial black), `fill="none"` (no fill) and
+  // an explicit colour, and a toolbar recolour of each is shown there.
+  {
+    const fillRow=()=>p.evaluate(()=>{const l=document.querySelector('[data-vector-inspector-fill]');const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');
+      const sw=l.previousElementSibling;const o=h.__isonimVectorEditor.editablePathObject;
+      return {text:l.textContent,color:l.getAttribute('data-vector-inspector-fill'),implicit:l.getAttribute('data-vector-inspector-fill-default'),
+        swatch:getComputedStyle(sw).backgroundColor,drawn:o?String(o.fill):null};});
+    const black='rgb(0, 0, 0)';
+    for(const [fill,drawn,expected] of [
+      ['','rgb(0,0,0)',{text:'#000000 (default)',color:'#000000',implicit:'true',swatch:black}],
+      ['none','',{text:'No fill',color:'',implicit:'false',swatch:'rgba(0, 0, 0, 0)'}],
+      ['#2563EB','#2563EB',{text:'#2563EB',color:'#2563EB',implicit:'false',swatch:'rgb(37, 99, 235)'}]]){
+      const what='a path with '+(fill?'fill="'+fill+'"':'no fill');
+      svgSymbol='1';symbolFill=fill;
+      await openVector(false);
+      const row=await fillRow();
+      assert.equal(row.drawn,drawn,what+': the canvas draws the path with this fill');
+      assert.deepEqual({text:row.text,color:row.color,implicit:row.implicit,swatch:row.swatch},expected,what+': the inspector reports the fill drawn');
+      // Recolour the path from the toolbar: select it on the canvas (the
+      // centre of the Compass arrow's box, which the arrow covers), then
+      // "Recolor Fill".
+      const centre=await p.evaluate(()=>{const o=document.querySelector('[data-vector-adapter="fabric"][role="application"]').__isonimVectorEditor.editablePathObject;const c=o.getCenterPoint();return [c.x,c.y];});
+      await click(...centre);
+      const s0=await sources();
+      await p.locator('[data-vector-action="set-fill"]').first().click();
+      const s1=await written(s0,what+': the recolour');
+      assert.equal(await events(),1,what+': the recolour is one source change');
+      assert.match(s1,/#D97A2B|rgb\(217,\s*122,\s*43\)/i,what+': the written symbol has the new fill');
+      await assertPoll(async()=>{const r=await fillRow();return {text:r.text,implicit:r.implicit,drawn:r.drawn};},{text:'#D97A2B',implicit:'false',drawn:'#D97A2B'},what+': the inspector shows the new fill');
+    }
+    svgSymbol='';symbolFill='';
+    cases.push('the inspector\'s Fill row reports the fill drawn -- the default black for a path without one, "No fill" for fill="none", an explicit colour as given -- and a recolour of each');
   }
 
   assert.deepEqual(errors,[]);

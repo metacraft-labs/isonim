@@ -119,9 +119,45 @@ proc extractStyleProp(tag, propName: string): string =
         return decl[colon + 1 .. ^1].strip()
   ""
 
-proc extractSvgPrimaryColor(svg, attrName, fallback: string): string =
+type
+  SvgPaint = tuple
+    ## A paint the vector inspector reports: ``color`` is a hex colour, or
+    ## empty for no paint; ``implicit`` marks the SVG initial value, drawn
+    ## because neither the shape nor an ancestor specifies the property.
+    color: string
+    implicit: bool
+
+const svgInitialFill = "#000000"
+  ## The initial value of ``fill``: black
+  ## (https://www.w3.org/TR/SVG2/painting.html#FillProperty).
+
+const svgPaintContainers = ["svg", "g", "a", "symbol", "switch"]
+  ## Container elements whose paint properties their shapes inherit.
+
+proc svgSpecifiedPaint(tag, attrName: string): string =
+  ## The paint ``tag`` itself specifies for ``attrName`` (presentation
+  ## attribute, else its ``style``), or empty when it specifies none. The
+  ## ``inherit`` keyword is the same as leaving the property out.
+  result = extractSvgAttrValue(tag, attrName).strip()
+  if result.len == 0:
+    result = extractStyleProp(tag, attrName).strip()
+  if result.toLowerAscii == "inherit":
+    result = ""
+
+proc extractSvgPrimaryColor(svg, attrName, fallback: string;
+    initial = ""): SvgPaint =
+  ## The paint the inspector reports for ``attrName`` of the symbol's
+  ## artwork. A shape that does not specify the property inherits it from
+  ## its container elements, and a shape no ancestor gives it either is
+  ## drawn with the property's SVG initial value, ``initial`` (black for
+  ## ``fill``: https://www.w3.org/TR/SVG2/painting.html#FillProperty); a
+  ## ``<line>`` encloses no area, so its fill is never drawn. An explicit
+  ## ``none`` or ``transparent`` paints nothing and is not reported. With
+  ## nothing painted, ``fallback`` is returned.
   var pos = 0
-  var candidates: seq[string] = @[]
+  var candidates: seq[SvgPaint] = @[]
+  # The paint each open container specifies or inherits ("" for none).
+  var inherited: seq[string] = @[]
   while pos < svg.len:
     let lt = svg.find('<', pos)
     if lt < 0: break
@@ -129,22 +165,35 @@ proc extractSvgPrimaryColor(svg, attrName, fallback: string): string =
     if gt < 0: break
     let rawTag = svg[lt + 1 ..< gt].strip()
     pos = gt + 1
-    if rawTag.len == 0 or rawTag[0] in {'/', '!', '?'}: continue
+    if rawTag.len == 0 or rawTag[0] in {'!', '?'}: continue
+    if rawTag[0] == '/':
+      if rawTag[1 .. ^1].strip().toLowerAscii in svgPaintContainers and
+          inherited.len > 0:
+        inherited.setLen(inherited.len - 1)
+      continue
     let spaceIdx = rawTag.find({' ', '\t', '\n', '\r', '/'})
     let tagName = (if spaceIdx >= 0: rawTag[0 ..< spaceIdx] else: rawTag).toLowerAscii
+    var paint = svgSpecifiedPaint(rawTag, attrName)
+    if paint.len == 0 and inherited.len > 0:
+      paint = inherited[^1]
+    if tagName in svgPaintContainers:
+      if not rawTag.endsWith("/"):
+        inherited.add paint
+      continue
     if tagName notin ["rect", "path", "circle", "ellipse", "line", "polygon", "polyline"]:
       continue
-    var rawCol = extractSvgAttrValue(rawTag, attrName)
-    if rawCol.len == 0:
-      rawCol = extractStyleProp(rawTag, attrName)
-    let hexCol = normalizeCssColorToHex(rawCol)
+    if paint.len == 0:
+      if initial.len > 0 and not (attrName == "fill" and tagName == "line"):
+        candidates.add (color: initial, implicit: true)
+      continue
+    let hexCol = normalizeCssColorToHex(paint)
     if hexCol.len > 0:
-      candidates.add hexCol
+      candidates.add (color: hexCol, implicit: false)
   if candidates.len >= 2 and attrName == "fill":
     return candidates[1] # Prefer foreground artwork fill over background frame fill
   if candidates.len > 0:
     return candidates[0]
-  fallback
+  (color: fallback, implicit: false)
 
 proc extractSvgViewBoxSize(svg: string): tuple[w, h: string] =
   let lt = svg.find("<svg")
@@ -894,16 +943,24 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       let (vbW, vbH) = extractSvgViewBoxSize(svgStr)
       r.setTextContent(captW, vbW)
       r.setTextContent(captH, vbH)
-      let fillCol = extractSvgPrimaryColor(svgStr, "fill", "")
-      if fillCol.len > 0:
-        r.setStyle(captFillSw, "background-color", fillCol)
-        r.setTextContent(captFillLbl, fillCol)
+      # The fill the canvas draws: a shape without one is drawn black, the
+      # SVG initial value, so that is reported, marked as the default; only
+      # an explicit `none` (or no filled shape at all) is "No fill".
+      let fill = extractSvgPrimaryColor(svgStr, "fill", "",
+        initial = svgInitialFill)
+      r.setAttribute(captFillLbl, "data-vector-inspector-fill", fill.color)
+      r.setAttribute(captFillLbl, "data-vector-inspector-fill-default",
+        $fill.implicit)
+      if fill.color.len > 0:
+        r.setStyle(captFillSw, "background-color", fill.color)
+        r.setTextContent(captFillLbl,
+          if fill.implicit: fill.color & " (default)" else: fill.color)
         r.setStyle(captFillLbl, "color", textPrimary)
       else:
         r.setStyle(captFillSw, "background-color", "transparent")
         r.setTextContent(captFillLbl, "No fill")
         r.setStyle(captFillLbl, "color", textMuted)
-      let strokeCol = extractSvgPrimaryColor(svgStr, "stroke", accent)
+      let strokeCol = extractSvgPrimaryColor(svgStr, "stroke", accent).color
       r.setStyle(captStrokeSw, "background-color", strokeCol)
       r.setTextContent(captStrokeLbl, strokeCol)
       r.setTextContent(captTitle, symName)
