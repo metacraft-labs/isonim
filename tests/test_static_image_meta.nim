@@ -42,7 +42,8 @@ proc box(kind, body: string): string = be32(body.len + 8) & kind & body
 proc fullBox(kind: string; version: int; body: string): string =
   box(kind, $chr(version) & "\0\0\0" & body)
 
-proc craftedAvif(width, height: int; turns = -1; brand = "avif"): string =
+proc craftedAvif(width, height: int; turns = -1; brand = "avif"; ipmaVersion = 0;
+    major = ""): string =
   ## The header boxes of an AVIF whose primary item (id 1) has an `ispe`
   ## (property 1) and, with `turns`, an `irot` (property 2); `ipma`
   ## version 0 with 7-bit property indexes. No image data: only the header
@@ -52,10 +53,12 @@ proc craftedAvif(width, height: int; turns = -1; brand = "avif"): string =
   if turns >= 0:
     properties.add box("irot", $chr(turns))
     links = $chr(1) & $chr(2)
-  let ipma = fullBox("ipma", 0, be32(1) & be16(1) & $chr(links.len) & links)
+  # Version 1 widens item ids to 32 bits.
+  let item = if ipmaVersion == 0: be16(1) else: be32(1)
+  let ipma = fullBox("ipma", ipmaVersion, be32(1) & item & $chr(links.len) & links)
   let meta = fullBox("meta", 0, fullBox("pitm", 0, be16(1)) &
     box("iprp", box("ipco", properties) & ipma))
-  box("ftyp", brand & be32(0) & "mif1" & brand) & meta
+  box("ftyp", (if major.len > 0: major else: brand) & be32(0) & "mif1" & brand) & meta
 
 suite "image headers":
   test "real encoder output of every raster format":
@@ -223,3 +226,77 @@ suite "content images and decoding":
     # An unclosed main runs to the end of the document.
     let open = "<main><img src=a alt=a>"
     check mainContentRange(open) == (6, open.len)
+
+suite "image header edge cases":
+  test "a zero height, a PNG without IHDR and a GIF without a frame are errors":
+    var flat = tinyPng
+    for i in 20 .. 23: flat[i] = '\0'
+    expect ImageError: discard readImageInfo(flat)
+    var noHeader = tinyPng
+    noHeader[12 .. 15] = "IDAT"
+    expect ImageError: discard readImageInfo(noHeader)
+    # Signature, a 1x1 screen without a colour table, then the trailer.
+    expect ImageError: discard readImageInfo("GIF89a" & le16(1) & le16(1) & "\0\0\0" & "\x3b")
+
+  test "every quarter-turn Exif orientation turns the size":
+    for orientation in [5, 6, 7, 8]:
+      let info = readImageInfo(withOrientation(tinyJpeg, orientation))
+      check info.width == 5 and info.height == 7
+
+  test "a Huffman table before the frame header is not a frame header":
+    # DHT (0xFFC4) is in the SOF marker range but carries no size: its
+    # payload here would read as 9x9 if it were taken for one.
+    let dht = "\xff\xc4" & be16(7) & "\x00\x00\x09\x00\x09"
+    let info = readImageInfo(tinyJpeg[0 .. 1] & dht & tinyJpeg[2 .. ^1])
+    check info.width == 7 and info.height == 5
+
+  test "AVIF: a three-quarter turn, 32-bit item ids and a compatible avif brand":
+    let turned = readImageInfo(craftedAvif(640, 480, turns = 3))
+    check turned.width == 480 and turned.height == 640
+    let wide = readImageInfo(craftedAvif(640, 480, ipmaVersion = 1))
+    check wide.width == 640 and wide.height == 480
+    let compatible = readImageInfo(craftedAvif(320, 200, major = "mif1"))
+    check compatible.format == ifAvif and compatible.width == 320
+
+  test "an SVG's size is rounded to the nearest pixel":
+    let info = svgSize("<svg width=\"10.6\" height=\"4.4\"/>")
+    check info.width == 11 and info.height == 4
+
+suite "img markup edge cases":
+  test "apostrophe references are decoded and textarea text is not markup":
+    check imgTags("<img src=a alt='it&apos;s'>")[0].attr("alt") == "it's"
+    let tags = imgTags("<textarea><img src=no.png></textarea><img src=yes.png alt=y>")
+    check tags.len == 1 and tags[0].attr("src") == "yes.png"
+
+  test "the first main element counts up to its own end tag":
+    let html = "<main>a<main>b</main>c</main>"
+    let range = mainContentRange(html)
+    check html[range.first ..< range.last] == "a<main>b"
+
+  test "a derived dimension is rounded to the nearest pixel":
+    let info = ImageInfo(format: ifPng, width: 1000, height: 600)
+    let html = responsiveImageHtml(imgTags("<img src=a alt=a width=333>")[0], info, [], false)
+    check "height=\"200\"" in html
+
+  test "an Exif header with an unknown byte order is ignored":
+    var unknown = withOrientation(tinyJpeg, 6)
+    unknown[12 .. 13] = "XX"  # the TIFF byte-order mark, after SOI, APP1 and "Exif\0\0"
+    let info = readImageInfo(unknown)
+    check info.width == 7 and info.height == 5
+
+  test "a viewBox without area does not size an SVG":
+    for svg in ["<svg width=\"100\" viewBox=\"0 0 50 0\"/>", "<svg viewBox=\"0 0 50 0\"/>"]:
+      let info = svgSize(svg)
+      check info.width == 0 and info.height == 0
+
+  test "an AVIF box shorter than its own header is an error":
+    expect ImageError: discard readImageInfo(craftedAvif(4, 4) & be32(4) & "free")
+
+  test "only the primary item's properties size an AVIF":
+    # Item 1 (primary) has ispe 640x480; item 2 has ispe 100x100.
+    let properties = fullBox("ispe", 0, be32(640) & be32(480)) & fullBox("ispe", 0, be32(100) & be32(100))
+    let ipma = fullBox("ipma", 0, be32(2) & be16(1) & "\x01\x01" & be16(2) & "\x01\x02")
+    let meta = fullBox("meta", 0, fullBox("pitm", 0, be16(1)) &
+      box("iprp", box("ipco", properties) & ipma))
+    let info = readImageInfo(box("ftyp", "avif" & be32(0) & "mif1avif") & meta)
+    check info.width == 640 and info.height == 480
