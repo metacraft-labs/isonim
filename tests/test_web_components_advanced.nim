@@ -681,3 +681,34 @@ suite "Web component task loop callbacks":
       fireTaskControl(el, 0, "BUTTON", "click")
       check demoTasks(el) == cstring"""[{"id":2,"text":"third","done":true}]"""
       dispose()
+
+suite "Web Components Advanced - Connection and observed attributes":
+  registerCustomElement(
+    cstring"adv-counted",
+    [propDef(cstring"first", cstring""), propDef(cstring"second", cstring"")],
+    proc(ctx: CustomElementContext, getProp: proc(name: cstring): cstring) =
+      {.emit: [ctx.element, "._renders = (", ctx.element, "._renders || 0) + 1;"].}
+      let span = document.createElement("span")
+      span.textContent = cstring"rendered"
+      ctx.renderRoot.appendChild(span)
+  )
+
+  proc renders(el: Element): int =
+    {.emit: [result, " = ", el, "._renders || 0;"].}
+
+  test "the observed attributes are the declared props":
+    var observed: cstring
+    {.emit: [observed, """ = customElements.get("adv-counted").observedAttributes.join(",");"""].}
+    check observed == cstring"first,second"
+
+  test "a second connectedCallback while connected does not render again":
+    let el = createCustomInstance(cstring"adv-counted")
+    check renders(el) == 1
+    {.emit: [el, ".connectedCallback();"].}
+    check renders(el) == 1
+
+  test "connecting again after a disconnect renders again":
+    let el = createCustomInstance(cstring"adv-counted")
+    check renders(el) == 1
+    {.emit: [el, ".disconnectedCallback(); ", el, ".connectedCallback();"].}
+    check renders(el) == 2
