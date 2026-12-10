@@ -1,10 +1,9 @@
 /** A Foundations token edit writes only that token's declaration (Chromium).
  *
- * isonim-pm issue 2026-11-23-a-foundation-token-edit-rewrites-every-token-
- * that-shares-its-old-value; editor spec "Native project source
- * capabilities" (editing a token changes its owner declaration and keeps the
- * use-site `var()` binding) and "Saving" (an applied edit is written
- * automatically; an edit changes exactly the one owning declaration).
+ * Editor spec "Native project source capabilities" (editing a token changes its
+ * owner declaration and keeps the use-site `var()` binding) and "Saving" (an
+ * applied edit is written automatically; an edit changes exactly the one owning
+ * declaration).
  *
  * The example's foundation source declares `--wl-type-body-size` and
  * `--wl-space-card` both as `16px`. Through the Foundations page's real
@@ -132,8 +131,7 @@ try {
     assert.equal(await pending(),0,'nothing is left pending');
   });
   await caseRun('a token whose value spans lines is written, not refused as a source change',async(trail)=>{
-    // isonim-pm issue 2026-11-23-a-multi-line-token-value-is-refused-at-
-    // save-as-source-changed: the value's line layout is not a change.
+    // The value's line layout is not a change.
     const spread='--wl-shadow-card: 0 12px 28px\\n  #0F172A;';
     await open({__isonimShorthandSourceReplace:'--wl-shadow-card: 0 12px 28px #0F172A;\t'+spread});
     const before=await source();

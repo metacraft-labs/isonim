@@ -1,12 +1,11 @@
 ## A refusal happens when the user acts, never only when the edit is written.
 ##
-## isonim-pm issues
-## 2026-10-14-consumer-corner-radius-edit-is-previewed-then-refused-only-at-save
-## and 2026-10-13-unsafe-undo-with-a-pending-same-file-edit-is-refused-only-at-save,
-## and the Foundations-page Undo button that bypassed the shared undo timeline
-## and its keystroke-time refusal. Editor spec "Saving" and "Planned
-## interaction parity and popup containment" ("A refused source edit restores
-## the control and preview and explains the refusal").
+## Covered: a consumer corner-radius edit that was previewed and then refused
+## only at save, an unsafe undo with a pending same-file edit that was refused
+## only at save, and the Foundations-page Undo button that bypassed the shared
+## undo timeline and its keystroke-time refusal. Editor spec "Saving" and
+## "Planned interaction parity and popup containment" ("A refused source edit
+## restores the control and preview and explains the refusal").
 ##
 ## Mock justification: the workspace adapter below keeps the project files in
 ## memory instead of on disk. IsoNim cannot depend on the consumer that owns
@@ -387,8 +386,7 @@ suite "An unsafe undo is refused at the keystroke while another edit is pending"
       dispose()
 
   test "foundation: edits written together undo one at a time past an external change":
-    ## Review R1 of the act-time refusals, revisited for isonim-pm issue
-    ## 2026-10-23-undo-is-refused-after-a-batched-write-to-a-single-line-rule.
+    ## An undo after a batched write to a single-line rule is not refused.
     ## 16px -> 24px -> 32px inside the debounce used to collapse into one
     ## write, and the undo re-staged the 24px plan expecting 16px, which an
     ## external comment quoting 16px made ambiguous. Now each edit is its own
@@ -466,10 +464,9 @@ suite "An unsafe undo is refused at the keystroke while another edit is pending"
     ## The check computes the journal exactly as the command leaves it. A
     ## redo no longer withdraws the pending plan of the edit below it: that
     ## plan is written first, and the redo's receipt was written on top of
-    ## what it writes (isonim-pm issue 2026-10-23-undo-is-refused-after-a-
-    ## batched-write-to-a-single-line-rule). So a pending plan below that
-    ## cannot be written refuses the redo at the keystroke, with nothing
-    ## moved, like any command whose write would be refused.
+    ## what it writes. So a pending plan below that cannot be written
+    ## refuses the redo at the keystroke, with nothing moved, like any
+    ## command whose write would be refused.
     createRoot proc(dispose: proc()) =
       let project = MemoryProject()
       let vm = newEditor(project)

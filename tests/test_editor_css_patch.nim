@@ -234,15 +234,13 @@ suite "css_patch: not matching the wrong text":
     check r.outcome == cpoRuleNotFound
 
 suite "css_patch: a value edit keeps the declaration's priority":
-  ## isonim-pm issue 2026-11-15-a-value-edit-writes-the-declaration-without-
-  ## its-important-while-the-preview-keeps-it. Editor spec "Saving" (an edit
-  ## changes the one declaration that owns the property) and "Visual box
-  ## model" (the preview shows the same values before the write and after
-  ## it): the preview keeps a declaration's `!important` and never adds one,
-  ## and the inspector field takes a value without one, so the written file
-  ## keeps the priority as written and gains none. CSS allows whitespace and
-  ## comments between `!` and `important`, in either case
-  ## (https://www.w3.org/TR/css-syntax-3/#consume-declaration).
+  ## Editor spec "Saving" (an edit changes the one declaration that owns the
+  ## property) and "Visual box model" (the preview shows the same values
+  ## before the write and after it): the preview keeps a declaration's
+  ## `!important` and never adds one, and the inspector field takes a value
+  ## without one, so the written file keeps the priority as written and gains
+  ## none. CSS allows whitespace and comments between `!` and `important`, in
+  ## either case (https://www.w3.org/TR/css-syntax-3/#consume-declaration).
 
   const issueCss = ".destination-card { padding: 18px !important; }\n" &
     ".long-tail-card { padding: 30px; }\n"
@@ -342,11 +340,10 @@ suite "css_patch: a value edit keeps the declaration's priority":
     check r.oldValue == "8px !important"
     check r.content == "const styles* = \"\"\".panel { padding:10px !important; }\"\"\"\n"
 
-  # Round-1 review residuals R2-R4 (isonim-pm issue 2026-11-15-a-value-edit-
-  # writes-the-declaration-without-its-important-...): comments are read as
-  # CSS reads them (https://www.w3.org/TR/css-syntax-3/#consume-comment): one
-  # runs from `/*` to the FIRST `*/` and does not nest, and `/*` inside a
-  # quoted string is text.
+  # Comments are read as CSS reads them
+  # (https://www.w3.org/TR/css-syntax-3/#consume-comment): one runs from `/*`
+  # to the FIRST `*/` and does not nest, and `/*` inside a quoted string is
+  # text.
   proc edit(declared, newValue: string): CssPatchResult =
     patchCssDeclaration(".card { padding: " & declared & "; }", ".card",
       "padding", newValue)
@@ -612,12 +609,11 @@ suite "css_patch: a value edit keeps the declaration's priority":
     check not cssValueMatches("18px !important", "20px")
 
 suite "css_patch: the width-aware target follows the cascade":
-  # isonim-pm issue 2026-11-15-edit-target-at-width-ignores-important-and-
-  # never-targets-a-rule-in-layer. Among the rules with the edited selector
-  # (one specificity), the cascade orders by importance, then cascade layer
-  # (reversed for `!important`; outside every layer is after every layer),
-  # then order of appearance -- as the preview runtime's `resolveRule` does.
-  # Not by order of appearance alone, and a rule in `@layer` is a candidate.
+  # Among the rules with the edited selector (one specificity), the cascade
+  # orders by importance, then cascade layer (reversed for `!important`;
+  # outside every layer is after every layer), then order of appearance -- as
+  # the preview runtime's `resolveRule` does. Not by order of appearance
+  # alone, and a rule in `@layer` is a candidate.
 
   test "the issue's example: an important base rule decides over a later @media rule":
     const css = ".x { padding: 1px !important; }\n" &
@@ -1188,13 +1184,11 @@ suite "css_patch: removing the one owning declaration (Reset)":
     check not removeCssInNimConst(module, "missing", "#a", "height").ok
 
 suite "the editor's writers ask before writing a selector list or inserting":
-  # isonim-pm issues 2026-10-16-selector-list-rules-are-admitted-for-edit-
-  # and-removal and 2026-10-16-compiled-bindings-cannot-be-re-set-after-
-  # reset-removes-their-last-declaration. Editor spec "Saving": an edit
-  # changes exactly the one owning declaration; "Universal Patterns": after
-  # Reset the property can be set again in the rule it was removed from. The
-  # patcher still accepts a list as a home for its members (the grouped-rule
-  # cases above); these are the questions the writers ask first.
+  # Editor spec "Saving": an edit changes exactly the one owning declaration;
+  # "Universal Patterns": after Reset the property can be set again in the
+  # rule it was removed from. The patcher still accepts a list as a home for
+  # its members (the grouped-rule cases above); these are the questions the
+  # writers ask first.
   test "a declaration in a selector-list rule, or an insertion into one, is refused":
     let message = cssSelectorListRefusal("html,body { margin:0; }\n", "body", "margin")
     check message == "`body` is styled here by the selector list `html,body`; " &
@@ -1227,11 +1221,10 @@ suite "the editor's writers ask before writing a selector list or inserting":
     check not cssInsertionHome("#b { }\n", "#a", "width")
 
 suite "A selector list is split only at its top-level commas":
-  ## Shared-noeffect review probe SP3b (isonim-pm UX-M3): an escaped comma is
-  ## part of the name it occurs in (CSS Syntax 4.3.7), so `.a\,b` is one
-  ## member, the class `a,b` -- not the list `.a` / `b`. The splitter skips
-  ## escapes, strings and comments (`skipCssOpaque`) before it looks for a
-  ## comma; without that it split here.
+  ## An escaped comma is part of the name it occurs in (CSS Syntax 4.3.7), so
+  ## `.a\,b` is one member, the class `a,b` -- not the list `.a` / `b`. The
+  ## splitter skips escapes, strings and comments (`skipCssOpaque`) before it
+  ## looks for a comma; without that it split here.
   test "an escaped comma, a string or a comment does not split the list":
     check splitSelectorList(".a\\,b") == @[".a\\,b"]
     check splitSelectorList(".a\\,b, .c") == @[".a\\,b", ".c"]
@@ -1239,10 +1232,9 @@ suite "A selector list is split only at its top-level commas":
     check splitSelectorList(".zz/* , */.yy") == @[".zz/* , */.yy"]
 
 suite "A value's layout in the source is not a difference to it":
-  # isonim-pm issue 2026-11-23-a-multi-line-token-value-is-refused-at-save-
-  # as-source-changed: CSS reads a run of whitespace as one whitespace token
-  # and a comment as none (CSS Syntax 3 §4), so a value spread over lines
-  # is the value an inspector field shows on one line.
+  # CSS reads a run of whitespace as one whitespace token and a comment as
+  # none (CSS Syntax 3 §4), so a value spread over lines is the value an
+  # inspector field shows on one line.
   test "line breaks, indentation, tabs, CR LF and comments collapse to one space":
     check cssCollapsedValue("0 12px 28px\n  #0F172A") == "0 12px 28px #0F172A"
     check cssCollapsedValue("\n    0\n    12px\t\t28px\r\n  #0F172A\n  ") ==
