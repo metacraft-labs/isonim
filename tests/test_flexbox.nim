@@ -596,6 +596,31 @@ suite "LayoutEngine - box properties":
     check engine.getLayout(2).height == 30
     engine.freeAll()
 
+  test "width: 0 replaces an earlier width, as in CSS":
+    # 0 is a valid width in CSS, as it is a valid min-width: it must not be
+    # dropped like a value that is not a number, which would leave the view
+    # at its earlier width.
+    # https://developer.mozilla.org/en-US/docs/Web/CSS/width
+    let engine = rowOfTwo({"flex-direction": "row"},
+                          {"width": "100"}, {"width": "50"})
+    check engine.getLayout(2).width == 100
+    check engine.getLayout(3).x == 100
+    engine.setLayoutStyle(2, "width", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 0
+    check engine.getLayout(3).x == 0
+    engine.freeAll()
+
+  test "height: 0 replaces an earlier height, as in CSS":
+    let engine = rowOfTwo(noStyles, {"height": "30"}, {"height": "20"})
+    check engine.getLayout(2).height == 30
+    check engine.getLayout(3).y == 30
+    engine.setLayoutStyle(2, "height", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).height == 0
+    check engine.getLayout(3).y == 0
+    engine.freeAll()
+
   test "min-height holds, and min-height: 0 removes it":
     let engine = rowOfTwo(noStyles, {"height": "10", "min-height": "30"},
                           {"height": "10"})
@@ -612,6 +637,29 @@ suite "LayoutEngine - box properties":
                           {"flex-grow": "1", "max-height": "40"})
     check engine.getLayout(2).width == 120
     check engine.getLayout(3).height == 40
+    engine.freeAll()
+
+  test "max-width: 0 caps a growing view at 0, as in CSS":
+    let engine = rowOfTwo({"flex-direction": "row"},
+                          {"flex-grow": "1", "max-width": "120"},
+                          {"width": "50"})
+    check engine.getLayout(2).width == 120
+    check engine.getLayout(3).x == 120
+    engine.setLayoutStyle(2, "max-width", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 0
+    check engine.getLayout(3).x == 0
+    engine.freeAll()
+
+  test "max-height: 0 caps a growing view at 0, as in CSS":
+    let engine = rowOfTwo(noStyles, {"flex-grow": "1", "max-height": "40"},
+                          {"height": "20"})
+    check engine.getLayout(2).height == 40
+    check engine.getLayout(3).y == 40
+    engine.setLayoutStyle(2, "max-height", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).height == 0
+    check engine.getLayout(3).y == 0
     engine.freeAll()
 
   test "padding on all edges, and padding: 0 removes it":
@@ -700,6 +748,18 @@ suite "LayoutEngine - flex properties":
     let engine = rowOfTwo({"flex-direction": "row"},
                           {"flex": "1"}, {"width": "100"})
     check engine.getLayout(2).width == 200
+    engine.freeAll()
+
+  test "flex: 0 replaces an earlier flex, so the view takes no free space":
+    # In CSS `flex: 0` is `flex: 0 1 0%`: the view does not grow.
+    let engine = rowOfTwo({"flex-direction": "row"},
+                          {"flex": "1"}, {"width": "100"})
+    check engine.getLayout(2).width == 200
+    check engine.getLayout(3).x == 200
+    engine.setLayoutStyle(2, "flex", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 0
+    check engine.getLayout(3).x == 0
     engine.freeAll()
 
   test "flex-shrink shrinks, and flex-shrink: 0 stops it":
