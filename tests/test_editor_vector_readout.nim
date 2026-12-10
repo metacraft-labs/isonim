@@ -156,3 +156,66 @@ suite "vector layers":
     check svgLayerNames("<path d=\"M0 0h9v9z\"/>") == @["Path 1"]
     check svgLayerNames(svg("<circle data-name=\"Dial\" r=\"4\"/><rect id=\"frame\" width=\"2\" height=\"2\"/>")) ==
       @["Dial", "frame"]
+
+  test "at most eight rows, in drawing order":
+    var markup = ""
+    for i in 1 .. 9:
+      markup.add "<path d=\"M0 0h" & $i & "v1z\"/>"
+    let names = svgLayerNames(svg(markup))
+    check names.len == 8
+    check names[0] == "Path 1"
+    check names[^1] == "Path 8"
+
+suite "vector inspector paint inheritance and transparency":
+  test "inherit takes the group's value, as no value would":
+    check fill("<g fill=\"red\"><path d=\"M0 0h9v9z\" fill=\"inherit\"/></g>") ==
+      (color: "#FF0000", implicit: false)
+    check stroke("<g stroke=\"#112233\"><path d=\"M0 0h9v9z\" style=\"stroke: INHERIT\"/></g>") ==
+      (color: "#112233", implicit: false)
+
+  test "a closed group's paint does not reach the shapes after it":
+    check fill("<g fill=\"red\"></g><path d=\"M0 0h9v9z\"/>") ==
+      (color: "#000000", implicit: true)
+    check stroke("<g stroke=\"red\"><path d=\"M0 0h9v9z\"/></g>" &
+      "<g><path d=\"M0 0h9v9z\"/></g>") == (color: "#FF0000", implicit: false)
+    check stroke("<g stroke=\"red\"></g><path d=\"M0 0h9v9z\"/>") ==
+      (color: "", implicit: false)
+
+  test "a fully transparent colour paints nothing":
+    check svgPaintHex("rgba(255, 0, 0, 0)") == ""
+    check svgPaintHex("#FF000000") == ""
+    check svgPaintHex("hsl(0 100% 50% / 0%)") == ""
+    check stroke("<path d=\"M0 0h9v9z\" stroke=\"rgb(0 0 255 / 0)\"/>") ==
+      (color: "", implicit: false)
+
+  test "with two filled shapes the fill is the second, the first being the frame":
+    check fill("<rect width=\"24\" height=\"24\" fill=\"#FFFFFF\"/>" &
+      "<path d=\"M0 0h9v9z\" fill=\"#2563EB\"/>") ==
+      (color: "#2563EB", implicit: false)
+    # A stroke is the first shape's.
+    check stroke("<rect width=\"24\" height=\"24\" stroke=\"#111111\"/>" &
+      "<path d=\"M0 0h9v9z\" stroke=\"#222222\"/>") ==
+      (color: "#111111", implicit: false)
+
+suite "literal colour channels":
+  ## `css_color_literal.literalColorChannels`: the hex, rgb() and hsl()
+  ## colours the inspector decodes to channels (CSS Color 4 §5, §7).
+  test "a unitless hue is in degrees, and every angle unit converts":
+    check literalColorChannels("hsl(120, 100%, 50%)") == (true, 0, 255, 0, 255)
+    check literalColorChannels("hsl(120deg 100% 50%)") == (true, 0, 255, 0, 255)
+    check literalColorChannels("hsl(100grad 100% 50%)") == (true, 128, 255, 0, 255)
+    check literalColorChannels("hsl(3.14159rad 100% 50%)") == (true, 0, 255, 255, 255)
+    check literalColorChannels("hsl(0.5turn 100% 50%)") == (true, 0, 255, 255, 255)
+
+  test "each hue sector puts chroma on its own channel":
+    check literalColorChannels("hsl(30 100% 50%)") == (true, 255, 128, 0, 255)
+    check literalColorChannels("hsl(90 100% 50%)") == (true, 128, 255, 0, 255)
+    check literalColorChannels("hsl(150 100% 50%)") == (true, 0, 255, 128, 255)
+    check literalColorChannels("hsl(210 100% 50%)") == (true, 0, 128, 255, 255)
+    check literalColorChannels("hsl(270 100% 50%)") == (true, 128, 0, 255, 255)
+    check literalColorChannels("hsl(330 100% 50%)") == (true, 255, 0, 128, 255)
+
+  test "alpha is clamped to the opaque end":
+    check literalColorChannels("rgb(0 0 0 / 1.5)").alpha == 255
+    check literalColorChannels("rgba(0, 0, 0, 150%)").alpha == 255
+    check literalColorChannels("rgb(0 0 0 / -1)").alpha == 0

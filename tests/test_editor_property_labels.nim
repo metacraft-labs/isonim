@@ -19,3 +19,11 @@ suite "property labels":
 
   test "an empty name reads as this setting":
     check propertyLabel("") == "this setting"
+
+  test "a custom property keeps the case it was written in":
+    check propertyLabel("--Brand-Gap") == "the --Brand-Gap variable"
+    check propertyLabel("  --spacing-L  ") == "the --spacing-L variable"
+
+  test "a name of only whitespace reads as this setting":
+    check propertyLabel("   ") == "this setting"
+    check propertyLabel("\t") == "this setting"
