@@ -10,7 +10,7 @@
 ## files resolve a real 3-level mapped->alias->brand chain to its real hex
 ## primitive. Missing runtime fixtures fail the suite. No test doubles.
 
-import std/[unittest, os]
+import std/[unittest, os, json, sets]
 import isonim/theming/dtcg
 
 const
@@ -137,3 +137,153 @@ suite "isonim/theming/dtcg -- loader and alias resolver":
     check ts.categoryOf("colors.ui.text.primary.headings") == tcColor
     # The merged set carries hundreds of tokens from all three layers.
     check ts.len > 100
+
+suite "isonim/theming/dtcg -- token categories":
+
+  test "every DTCG $type maps to its category":
+    # One token per `$type` string the category enum names.
+    var doc = newJObject()
+    for c in TokenCategory:
+      if c == tcOther: continue
+      doc[$c] = %*{"$type": $c, "$value": "x"}
+    let ts = loadTokensFromStrings([$doc])
+    for c in TokenCategory:
+      if c == tcOther: continue
+      check ts.categoryOf($c) == c
+    check ts.categoryOf("dimension") == tcDimension
+    check ts.categoryOf("shadow") == tcShadow
+    check ts.categoryOf("fontFamilies") == tcFontFamily
+
+  test "an unknown or missing $type is tcOther":
+    let ts = loadTokensFromStrings(["""
+    {
+      "d": { "$type": "duration", "$value": "200ms" },
+      "untyped": { "$value": "plain" }
+    }
+    """])
+    check ts.categoryOf("d") == tcOther
+    check ts.categoryOf("untyped") == tcOther
+    check ts.resolveToken("untyped").category == tcOther
+
+  test "categoryOf and resolveToken raise TokenError for an unknown key":
+    let ts = loadTokensFromStrings([brandJson])
+    expect TokenError:
+      discard ts.categoryOf("no.such.token")
+    expect TokenError:
+      discard ts.resolveToken("no.such.token")
+
+suite "isonim/theming/dtcg -- concrete values":
+
+  test "only a string wrapped in braces on both ends is an alias":
+    let ts = loadTokensFromStrings(["""
+    {
+      "open":  { "$type": "text", "$value": "{not an alias" },
+      "close": { "$type": "text", "$value": "not an alias}" },
+      "mid":   { "$type": "text", "$value": "a {b} c" }
+    }
+    """])
+    check ts.resolve("open") == "{not an alias"
+    check ts.resolve("close") == "not an alias}"
+    check ts.resolve("mid") == "a {b} c"
+
+  test "numbers, booleans and null render as a CSS emitter would":
+    let ts = loadTokensFromStrings(["""
+    {
+      "intFloat":  { "$type": "number", "$value": 16.0 },
+      "fraction":  { "$type": "number", "$value": 1.5 },
+      "negative":  { "$type": "number", "$value": -0.25 },
+      "yes":       { "$type": "text", "$value": true },
+      "no":        { "$type": "text", "$value": false },
+      "nothing":   { "$type": "text", "$value": null }
+    }
+    """])
+    # An integral float drops its fraction, so 16.0 emits as 16.
+    check ts.resolve("intFloat") == "16"
+    check ts.resolve("fraction") == "1.5"
+    check ts.resolve("negative") == "-0.25"
+    check ts.resolve("yes") == "true"
+    check ts.resolve("no") == "false"
+    check ts.resolve("nothing") == ""
+
+  test "a composite value resolves to its JSON, losing nothing":
+    let ts = loadTokensFromStrings(["""
+    {
+      "type": {
+        "heading": {
+          "$type": "typography",
+          "$value": { "fontFamily": "Inter", "fontSize": 24, "lineHeight": 1.25 }
+        }
+      },
+      "ui": { "heading": { "$type": "typography", "$value": "{type.heading}" } }
+    }
+    """])
+    let expected = %*{"fontFamily": "Inter", "fontSize": 24, "lineHeight": 1.25}
+    check parseJson(ts.resolve("type.heading")) == expected
+    # Through an alias too.
+    check parseJson(ts.resolve("ui.heading")) == expected
+    check ts.categoryOf("ui.heading") == tcTypography
+
+suite "isonim/theming/dtcg -- flattening and merging":
+
+  test "a node with $value is a leaf: its other keys are not tokens":
+    let ts = loadTokensFromStrings(["""
+    {
+      "a": {
+        "$type": "color",
+        "$value": "#010203",
+        "nested": { "$type": "color", "$value": "#040506" }
+      }
+    }
+    """])
+    check ts.len == 1
+    check "a" in ts
+    check "a.nested" notin ts
+    check ts.resolve("a") == "#010203"
+
+  test "$-prefixed metadata keys are ignored, never flattened":
+    let ts = loadTokensFromStrings(["""
+    {
+      "$description": "top-level metadata",
+      "colors": {
+        "$description": "group metadata",
+        "$extensions": {
+          "vendor": { "hidden": { "$type": "color", "$value": "#ffffff" } }
+        },
+        "red": { "$type": "color", "$value": "#ff0000",
+                 "$extensions": { "x": { "$value": "y" } } }
+      }
+    }
+    """])
+    check ts.len == 1
+    var all: seq[string]
+    for k in ts.keys: all.add k
+    check all == @["colors.red"]
+
+  test "len counts every token of every layer":
+    let ts = loadTokensFromStrings([brandJson, aliasJson, mappedJson])
+    # brand: 5 tokens, alias: 2, mapped: 2.
+    check ts.len == 9
+    check loadTokensFromStrings([brandJson]).len == 5
+    check loadTokensFromStrings(newSeq[string]()).len == 0
+
+  test "keys yields every dotted path of the merged set":
+    let ts = loadTokensFromStrings([brandJson, aliasJson, mappedJson])
+    var got: seq[string]
+    for k in ts.keys: got.add k
+    check got.toHashSet == toHashSet([
+      "colors.grey.50", "colors.grey.900", "colors.base.blue",
+      "scale.0", "scale.4",
+      "colors.neutral.50", "colors.brand.primary",
+      "colors.ui.text.primary", "colors.ui.accent"])
+    check got.len == ts.len
+
+  test "merges any number of layers, in any order":
+    let extra = """
+    { "colors": { "ui": { "link": { "$type": "color", "$value": "{colors.ui.accent}" } } } }
+    """
+    for docs in [@[brandJson, aliasJson, mappedJson, extra],
+                 @[extra, mappedJson, aliasJson, brandJson]]:
+      let ts = loadTokensFromStrings(docs)
+      check ts.len == 10
+      # A 4-level chain: extra -> mapped -> alias -> brand.
+      check ts.resolve("colors.ui.link") == "#0055ff"
