@@ -168,3 +168,244 @@ suite "LayoutEngine - CSS-like styles":
     check engine.getLayout(2).width == 40     # 100 - 60: no minimum now
     check engine.getLayout(3).x == 40
     engine.freeAll()
+
+# ---------------------------------------------------------------------------
+# FlexNode API: every style setter reaches the computed layout.
+# ---------------------------------------------------------------------------
+
+proc fixedRoot(w, h: float; dir = YGFlexDirection.Column): FlexNode =
+  result = newFlexNode()
+  result.setWidth(w)
+  result.setHeight(h)
+  result.setFlexDirection(dir)
+
+proc sizedChild(w, h: float): FlexNode =
+  result = newFlexNode()
+  if w >= 0: result.setWidth(w)
+  if h >= 0: result.setHeight(h)
+
+suite "Yoga Flexbox - FlexNode setters":
+  test "addChild keeps the children in order and counts them":
+    var root = fixedRoot(300, 200)
+    let c1 = sizedChild(10, 10)
+    let c2 = sizedChild(20, 20)
+    root.addChild(c1)
+    root.addChild(c2)
+    check root.childCount == 2
+    check root.children.len == 2
+    check root.children[0].ygNode == c1.ygNode
+    check root.children[1].ygNode == c2.ygNode
+    root.free()
+
+  test "min and max sizes bound the given size":
+    var root = fixedRoot(300, 300)
+    root.setAlignItems(YGAlign.FlexStart)
+    let grows = sizedChild(50, 20)
+    grows.setMinWidth(100)
+    let capped = sizedChild(200, 20)
+    capped.setMaxWidth(120)
+    let tall = sizedChild(20, 10)
+    tall.setMinHeight(40)
+    let short = sizedChild(20, 90)
+    short.setMaxHeight(30)
+    for c in [grows, capped, tall, short]: root.addChild(c)
+    root.calculateLayout(300, 300)
+    check grows.getLayout().width == 100
+    check capped.getLayout().width == 120
+    check tall.getLayout().height == 40
+    check short.getLayout().height == 30
+    root.free()
+
+  test "percent sizes are relative to the parent":
+    var root = fixedRoot(300, 200)
+    root.setAlignItems(YGAlign.FlexStart)
+    let c = newFlexNode()
+    c.setWidthPercent(50)
+    c.setHeightPercent(25)
+    root.addChild(c)
+    root.calculateLayout(300, 200)
+    check c.getLayout().width == 150
+    check c.getLayout().height == 50
+    root.free()
+
+  test "align-self overrides the parent's align-items":
+    var root = fixedRoot(300, 200)
+    let c = sizedChild(100, 50)
+    c.setAlignSelf(YGAlign.Center)
+    root.addChild(c)
+    root.calculateLayout(300, 200)
+    check c.getLayout().x == 100
+    root.free()
+
+  test "flex-wrap moves an overflowing item to the next line":
+    var root = fixedRoot(300, 200, YGFlexDirection.Row)
+    root.setFlexWrap(YGWrap.Wrap)
+    let a = sizedChild(120, 50)
+    let b = sizedChild(120, 50)
+    let c = sizedChild(120, 50)
+    for n in [a, b, c]: root.addChild(n)
+    root.calculateLayout(300, 200)
+    check c.getLayout().x == 0
+    check c.getLayout().y == 50
+    root.free()
+
+  test "flex-wrap reverse stacks the lines from the cross end":
+    var root = fixedRoot(300, 200, YGFlexDirection.Row)
+    root.setFlexWrap(YGWrap.WrapReverse)
+    let a = sizedChild(120, 50)
+    let b = sizedChild(120, 50)
+    let c = sizedChild(120, 50)
+    for n in [a, b, c]: root.addChild(n)
+    root.calculateLayout(300, 200)
+    check a.getLayout().y == 150
+    check c.getLayout().y == 100
+    root.free()
+
+  test "align-content places the wrapped lines":
+    var root = fixedRoot(300, 200, YGFlexDirection.Row)
+    root.setFlexWrap(YGWrap.Wrap)
+    root.setAlignContent(YGAlign.FlexEnd)
+    let a = sizedChild(120, 50)
+    let b = sizedChild(120, 50)
+    let c = sizedChild(120, 50)
+    for n in [a, b, c]: root.addChild(n)
+    root.calculateLayout(300, 200)
+    check a.getLayout().y == 100
+    check c.getLayout().y == 150
+    root.free()
+
+  test "an absolutely positioned child takes no room in the flow":
+    var root = fixedRoot(300, 200)
+    let a = sizedChild(100, 50)
+    a.setPositionType(YGPositionType.Absolute)
+    let b = sizedChild(100, 50)
+    root.addChild(a)
+    root.addChild(b)
+    root.calculateLayout(300, 200)
+    check b.getLayout().y == 0
+    root.free()
+
+  test "setPadding pads only the given edge":
+    var root = fixedRoot(300, 200)
+    root.setPadding(YGEdge.Top, 20)
+    let c = sizedChild(100, 50)
+    root.addChild(c)
+    root.calculateLayout(300, 200)
+    check c.getLayout().x == 0
+    check c.getLayout().y == 20
+    root.free()
+
+  test "setPadding(Left) pads the left edge":
+    var root = fixedRoot(300, 200)
+    root.setPadding(YGEdge.Left, 15)
+    let c = sizedChild(100, 50)
+    root.addChild(c)
+    root.calculateLayout(300, 200)
+    check c.getLayout().x == 15
+    check c.getLayout().y == 0
+    root.free()
+
+  test "setMargin offsets only the given edge; setMarginAll every edge":
+    var root = fixedRoot(300, 200)
+    root.setAlignItems(YGAlign.FlexStart)
+    let a = sizedChild(100, 50)
+    a.setMargin(YGEdge.Left, 10)
+    let b = sizedChild(100, 50)
+    b.setMarginAll(7)
+    root.addChild(a)
+    root.addChild(b)
+    root.calculateLayout(300, 200)
+    check a.getLayout().x == 10
+    check a.getLayout().y == 0
+    check b.getLayout().x == 7
+    check b.getLayout().y == 57
+    root.free()
+
+  test "setGap applies to its gutter only, and to both without one":
+    var rowGapOnly = fixedRoot(300, 100, YGFlexDirection.Row)
+    rowGapOnly.setGap(YGGutter.Row, 10)
+    let a1 = sizedChild(100, 50)
+    let a2 = sizedChild(100, 50)
+    rowGapOnly.addChild(a1)
+    rowGapOnly.addChild(a2)
+    rowGapOnly.calculateLayout(300, 100)
+    check a2.getLayout().x == 100   # row-gap does not separate items of a row
+
+    var colGap = fixedRoot(300, 100, YGFlexDirection.Row)
+    colGap.setGap(YGGutter.Column, 10)
+    let b1 = sizedChild(100, 50)
+    let b2 = sizedChild(100, 50)
+    colGap.addChild(b1)
+    colGap.addChild(b2)
+    colGap.calculateLayout(300, 100)
+    check b2.getLayout().x == 110
+
+    var both = fixedRoot(300, 100, YGFlexDirection.Row)
+    both.setGap(10)
+    let c1 = sizedChild(100, 50)
+    let c2 = sizedChild(100, 50)
+    both.addChild(c1)
+    both.addChild(c2)
+    both.calculateLayout(300, 100)
+    check c2.getLayout().x == 110
+    rowGapOnly.free()
+    colGap.free()
+    both.free()
+
+  test "setFlexShrink shrinks overflowing items":
+    var root = fixedRoot(300, 100, YGFlexDirection.Row)
+    let a = sizedChild(200, 50)
+    a.setFlexShrink(1)
+    let b = sizedChild(200, 50)
+    b.setFlexShrink(1)
+    root.addChild(a)
+    root.addChild(b)
+    root.calculateLayout(300, 100)
+    check a.getLayout().width == 150
+    check b.getLayout().width == 150
+    root.free()
+
+  test "setFlex grows from a zero basis, unlike flex-grow alone":
+    var root = fixedRoot(300, 100, YGFlexDirection.Row)
+    let a = sizedChild(100, 50)
+    a.setFlex(1)
+    let b = sizedChild(-1, 50)
+    b.setFlex(1)
+    root.addChild(a)
+    root.addChild(b)
+    root.calculateLayout(300, 100)
+    check a.getLayout().width == 150
+    check b.getLayout().width == 150
+    root.free()
+
+  test "a border offsets the content like padding":
+    var root = fixedRoot(300, 200)
+    root.setBorderWidth(YGEdge.Left, 10)
+    let c = sizedChild(100, 50)
+    root.addChild(c)
+    root.calculateLayout(300, 200)
+    check c.getLayout().x == 10
+    root.free()
+
+  test "RTL direction lays a row out from the right":
+    var byArg = fixedRoot(300, 100, YGFlexDirection.Row)
+    let a = sizedChild(100, 50)
+    byArg.addChild(a)
+    byArg.calculateLayout(300, 100, YGDirection.RTL)
+    check a.getLayout().x == 200
+
+    var byStyle = fixedRoot(300, 100, YGFlexDirection.Row)
+    byStyle.setDirection(YGDirection.RTL)
+    let b = sizedChild(100, 50)
+    byStyle.addChild(b)
+    byStyle.calculateLayout(300, 100)
+    check b.getLayout().x == 200
+    byArg.free()
+    byStyle.free()
+
+  test "a root without a size fills the available width and height":
+    var root = newFlexNode()
+    root.calculateLayout(300, 200)
+    check root.getLayout().width == 300
+    check root.getLayout().height == 200
+    root.free()
