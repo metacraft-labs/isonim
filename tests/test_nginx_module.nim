@@ -316,6 +316,35 @@ suite "nginx Module - Handler":
     check not res.responseBody.contains("<li data-hk=")
 
 
+suite "nginx Module - Config defaults and validation edges":
+  test "parse_config_defaults_match_default_loc_conf":
+    ## Only `enabled` is required; the other directive arguments default to
+    ## the same values as `defaultLocConf`, hydration on included.
+    let conf = parseLocConf(enabled = true)
+    check conf.enabled
+    check conf.appName == ""
+    check conf.maxBufferSize == 0
+    check conf.hydrationEnabled
+    check conf.scriptNonce == ""
+
+  test "enabled_location_without_app_name_argument_is_invalid":
+    check not parseLocConf(enabled = true).isValid()
+
+  test "single_character_app_name_is_valid":
+    check parseLocConf(enabled = true, appName = "a").isValid()
+
+  test "zero_and_positive_buffer_sizes_are_valid":
+    check parseLocConf(enabled = true, appName = "a",
+        maxBufferSize = 0).isValid()
+    check parseLocConf(enabled = true, appName = "a",
+        maxBufferSize = 1).isValid()
+
+  test "disabled_location_is_valid_whatever_its_arguments":
+    check not parseLocConf(enabled = false, appName = "a").enabled
+    check parseLocConf(enabled = false, appName = "",
+        maxBufferSize = -1).isValid()
+
+
 when defined(isNginxTest):
   suite "nginx Module - Mock Chain":
     test "mock_chain_collects_chunks":
