@@ -37,7 +37,7 @@ const mutants = {
     new: "let width = 1\n      let close = text.find('`', i + 1)",
   },
   'table-rows-unfitted': {
-    after: 'if isTableRow(stripped) and i + 1 < lines.len',
+    after: 'if startsTable(lines, i, ctx.renderers.math != nil):',
     old: 'rows.add fitTableRow(splitTableRow(lines[i], ctx.renderers.math != nil), headers.len)',
     new: 'rows.add splitTableRow(lines[i], ctx.renderers.math != nil)',
   },
