@@ -1364,6 +1364,70 @@ suite "Editor Shell Views (M2)":
 
       dispose()
 
+  test "component detail shows why a component commit was refused":
+    ## A refused commit changes nothing, so the reason is shown where it was
+    ## made (editor spec "Saving"): under the property panel's header, as an
+    ## alert carrying the full text in `title`. The project's writer here
+    ## states, without a write (`WorkspaceEditAdapter.editRefusal`), that it
+    ## cannot write the one value it refuses; it reads nothing else, and
+    ## nothing is ever written. The next accepted commit clears the reason.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let vm = createEditorVM()
+      let story = StoryRef(group: "StatusBadge", name: "Neutral",
+        kind: skComponent, index: 0)
+      vm.sidebar.groups.val = @[
+        StoryGroup(name: "Components", kind: skComponent, expanded: true,
+          items: @[StoryItem(name: story.name, kind: story.kind,
+            group: story.group)])
+      ]
+      vm.variants.variants.val = @[ComponentVariantDefinition(
+        component: "StatusBadge", variantKey: "base", story: story,
+        properties: @[ComponentPropertyDefinition(name: "tone",
+          kind: cpkEnum, value: "neutral",
+          options: @["neutral", "success", "error"],
+          sourceFile: "components/status_badge.nim", sourceLine: 12,
+          schemaKey: "status.tone")])]
+      const reason = "components/status_badge.nim cannot hold this tone value."
+      vm.workspaceEditAdapter = WorkspaceEditAdapter(
+        bridgeLabel: "stating writer",
+        schema: @[WorkspaceEditableSchemaEntry(key: "components",
+          kind: wskComponentVariant, file: "components/status_badge.nim",
+          path: "components", property: "")],
+        editRefusal: proc(plan: SourceEditPlan;
+            schema: WorkspaceEditableSchemaEntry): string =
+          if plan.newValue == "success": reason else: "")
+      discard vm.selectStory(story)
+
+      let detail = renderComponentDetail[MockRenderer, MockNode](r, vm)
+      let refusal = findByAttr(detail, "data-component-edit-refusal", "true")
+      check refusal != nil
+      if refusal != nil:
+        check refusal.attributes["role"] == "alert"
+        check refusal.styles["display"] == "none"
+        check refusal.textContent == ""
+      let success = findByAttr(detail, "aria-label",
+        "Apply component property tone option success")
+      check success != nil
+      if success != nil and refusal != nil:
+        success.fireEvent("click")
+        check vm.variants.variants.val[0].properties[0].value == "neutral"
+        let shown = findByAttr(detail, "data-component-edit-refusal", "true")
+        check shown == refusal
+        check refusal.textContent == reason & " Nothing was changed."
+        check refusal.attributes["title"] == reason & " Nothing was changed."
+        check refusal.styles["display"] == "block"
+        let error = findByAttr(detail, "aria-label",
+          "Apply component property tone option error")
+        check error != nil
+        if error != nil:
+          error.fireEvent("click")
+          check vm.variants.variants.val[0].properties[0].value == "error"
+          check refusal.textContent == ""
+          check refusal.styles["display"] == "none"
+
+      dispose()
+
   test "no panel renders a manual save or revert control":
     ## Component properties, foundations, vector and the inspector all write
     ## automatically. Each used to carry its own Save/Revert pair.
