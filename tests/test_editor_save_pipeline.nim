@@ -2509,6 +2509,39 @@ suite "An accepted proposal asks the questions its commit would":
             typed.diagnostics[0].message
         dispose()
 
+  test "a non-finite Foundations length is refused by the page and by a proposal, nothing written":
+    # Editor spec "Planned interaction parity": every exposed editable
+    # property uses the same validation, and invalid or non-finite values
+    # are rejected without changing source. `1e999` overflows to infinity;
+    # the inspector's padding row refuses it, and so must a spacing token,
+    # whether typed on the Foundations page or proposed by an agent.
+    for value in ["1e999px", "-1e999px", "1e999rem", "1E999%", "infpx",
+        "nanpx"]:
+      checkpoint value
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = wanderlustVm(foundation)
+        check vm.typedReason("padding", value).len > 0
+        let pendingBefore = vm.inspector.pendingSourceEdits.val.len
+        let typed = vm.editFoundationToken("space.card", value)
+        check typed.status == pesRejected
+        check typed.diagnostics.len > 0
+        if typed.diagnostics.len > 0:
+          check typed.diagnostics[0].message ==
+            "Spacing tokens must use a CSS length or token alias."
+        check vm.inspector.pendingSourceEdits.val.len == pendingBefore
+        check foundation[] == DemoFoundationInitialSource
+        let id = vm.propose(scratchTokenPlan("space.card", "20px").withValue(value))
+        let accepted = vm.acceptAgentProposedEdit(id)
+        check not accepted.ok
+        if typed.diagnostics.len > 0:
+          check vm.refusalOf(id) == "The proposed value of the space.card " &
+            "token, `" & value & "`, is refused: " &
+            typed.diagnostics[0].message
+        check foundation[] == DemoFoundationInitialSource
+        dispose()
+
   test "a proposal value is judged with the row's own property record where the inspector shows it":
     # Review L3: the row says its value comes from a theme token, which a
     # bare record does not; a typed literal colour there is token drift.
