@@ -2595,6 +2595,14 @@ test-editor-tooltip-gui: _require-dev-chromium node-deps
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     {{rq}} timeout --signal=TERM --kill-after=15s 300s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_tooltip_gui.mjs
 
+# A mode change keeps a component story on the preview frame View shows it in,
+# at the same width and scale: View, Comment, Edit and View again, for the
+# Desktop and Phone chips. Same host as the tooltip case.
+test-editor-mode-switch-surface-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 300s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_mode_switch_surface_gui.mjs
+
 # A written Reset (or any removal) stays removed when the preview is rebuilt
 # without a write, View then Edit, in a document preview and a mounted one
 # (isonim-pm issue 2026-11-18-after-a-reset-the-preview-shows-the-removed-

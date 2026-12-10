@@ -15,7 +15,7 @@
  * `title` until the pointer left it, so nothing could find the preview by
  * its name while it was being edited: selecting an element in it or
  * editing its text and then looking for the result in the frame named
- * "Editable component preview" found no such frame.
+ * "Component preview DestinationCard / Default" found no such frame.
  *
  * Cases: the settings button's title shown in the editor's tooltip and
  * taken off the button while the pointer is on it, then put back when the
@@ -59,8 +59,8 @@ try {
   await p.route(url=>!url.href.startsWith(origin),route=>route.abort());
   // The preview frame, found by a mark the tooltip never touches, so a
   // title it took away is reported instead of waited for.
-  const previewFrame=()=>p.locator('iframe[data-component-edit-frame="true"]');
-  const content=()=>p.frameLocator('iframe[data-component-edit-frame="true"]');
+  const previewFrame=()=>p.locator('iframe[data-component-project-frame="true"]');
+  const content=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
   const titlePath='article[data-testid="component-edit-preview"] > h1';
   const naming=()=>previewFrame().evaluate(f=>({title:f.getAttribute('title'),
     label:f.getAttribute('aria-label'),describedBy:f.getAttribute('aria-describedby')}));
@@ -94,7 +94,8 @@ try {
   await p.getByRole('button',{name:'Select story DestinationCard / Default'}).click();
   await p.getByRole('button',{name:'Switch to edit mode'}).click();
   await content().locator(titlePath).waitFor();
-  const frameName={title:'Editable component preview',label:null,describedBy:null};
+  const frameTitle='Component preview DestinationCard / Default';
+  const frameName={title:frameTitle,label:null,describedBy:null};
   assert.deepEqual(await naming(),frameName,'the preview frame starts named by its title alone');
 
   // Control: the tooltip shows a control's title on this page.
@@ -121,7 +122,7 @@ try {
     await content().locator(titlePath).click();
     await content().locator(titlePath+'[data-isonim-selected="true"]').waitFor();
     // The preview is found by its name while the pointer is in it.
-    await p.frameLocator('iframe[title="Editable component preview"]').locator(titlePath+'[data-isonim-selected="true"]').waitFor({timeout:5000});
+    await p.frameLocator('iframe[title="'+frameTitle+'"]').locator(titlePath+'[data-isonim-selected="true"]').waitFor({timeout:5000});
     await afterPageTimer(600);
     assert.equal(await shownTooltip(),null,'no tooltip after the click');
     assert.deepEqual(await naming(),frameName,'the frame keeps its naming after the click');

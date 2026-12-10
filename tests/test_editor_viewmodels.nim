@@ -418,12 +418,10 @@ suite "Editor ViewModels (M18 headless contracts)":
           var observed: seq[(EditMode, Surface, EditorView)] = @[]
           createEffect proc() =
             observed.add((vm.editMode.val, vm.surfaceSig.val, vm.activeView.val))
-          var expectedView = initialView
+          # A mode change never moves the story to another surface.
+          let expectedView = initialView
           for mode in [emSpec, emComment, emView, emEdit]:
             observed.setLen(0)
-            if backend == pbWeb and expectedView == evComponentDetail and
-                mode in {emComment, emEdit}:
-              expectedView = evComponentEdit
             vm.setEditMode(mode)
             let expectedSurface = if mode == emSpec: sSpec else: sPreview
             check observed == @[(mode, expectedSurface, expectedView)]
@@ -716,10 +714,11 @@ suite "Editor ViewModels (M25 edit commands)":
       check vm.evaluateCommand(eckEdit).status == ecsAvailable
       check vm.runEditorCommand(eckEdit).status == ecsSucceeded
       check vm.editMode.val == emEdit
-      check vm.activeView.val == evComponentEdit
+      # The mode overlays the story's own surface; it does not move it.
+      check vm.activeView.val == evComponentDetail
       check vm.runEditorCommand(eckComment).status == ecsSucceeded
       check vm.editMode.val == emComment
-      check vm.activeView.val == evComponentEdit
+      check vm.activeView.val == evComponentDetail
       check vm.runEditorCommand(eckInspect).status == ecsSucceeded
       check vm.editMode.val == emView
 

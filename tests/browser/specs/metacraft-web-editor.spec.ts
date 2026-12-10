@@ -121,7 +121,7 @@ async function openTopbarInEditMode(page) {
     name: "Select story Operational components / Topbar", exact: true,
   }).click();
   await switchMode(page, "Edit");
-  const editFrame = page.frameLocator('iframe[title="Editable component preview"]');
+  const editFrame = page.frameLocator('iframe[data-component-project-frame="true"]');
   const topbar = editFrame.getByTestId("component-topbar");
   await expect(topbar).toBeVisible();
   await expect.poll(() => topbar.evaluate(node => node.ownerDocument.readyState)).toBe("complete");
@@ -465,7 +465,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       }).click();
       await page.locator('[data-toolbar-cluster="mode"] [data-choice-group-label="View"]').click();
       await page.locator('[data-toolbar-cluster="mode"] [data-choice-group-label="Edit"]').click();
-      const topbar = page.frameLocator('iframe[title="Editable component preview"]')
+      const topbar = page.frameLocator('iframe[data-component-project-frame="true"]')
         .getByTestId("component-topbar");
       await expect(topbar).toBeVisible();
       await page.getByRole("button", {
@@ -514,7 +514,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     await page.getByRole("button", { name: "Select story Operational components / Topbar", exact: true }).click();
     await page.locator('[data-toolbar-cluster="mode"] [data-choice-group-label="View"]').click();
     await page.locator('[data-toolbar-cluster="mode"] [data-choice-group-label="Edit"]').click();
-    const restoredTopbar = page.frameLocator('iframe[title="Editable component preview"]')
+    const restoredTopbar = page.frameLocator('iframe[data-component-project-frame="true"]')
       .getByTestId("component-topbar");
     await expect(restoredTopbar).toBeVisible();
     await expect.poll(() => restoredTopbar.evaluate(node => getComputedStyle(node).display)).toBe("flex");
@@ -1029,14 +1029,14 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       ).toBeVisible();
 
       await switchMode(page, "Edit");
-      await expect(page).toHaveURL(/view=edit/);
+      await expect(page).toHaveURL(/view=detail/);
       await expect(page.getByText("Project component preview")).toHaveCount(0);
       await expect(page.locator('[data-sidebar-content="ai-assistant"]')).toHaveCount(0);
       const inspector = page.locator('[data-sidebar-content="inspector"]');
       await expect(inspector).toBeVisible();
 
       const editFrame = page.frameLocator(
-        'iframe[title="Editable component preview"]',
+        'iframe[data-component-project-frame="true"]',
       );
       const topbar = editFrame.getByTestId("component-topbar");
       await expect(topbar).toBeVisible();
@@ -1511,9 +1511,9 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     const beforeText = readFileSync(devBridgeSourceFile, "utf8");
 
     const { topbar } = await openTopbarInEditMode(page);
-    await expect(page).toHaveURL(/view=edit/);
+    await expect(page).toHaveURL(/view=detail/);
     const editFrameElement = page.locator(
-      'iframe[title="Editable component preview"]',
+      'iframe[data-component-project-frame="true"]',
     );
     await expect.poll(() => iframeReloadGeneration(editFrameElement)).toBe(0);
     await selectTopbarElement(page, topbar);
@@ -1558,13 +1558,13 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       ).toBeVisible();
 
       await page.goBack();
-      await expect(page).toHaveURL(/view=edit/);
+      await expect(page).toHaveURL(/view=detail/);
       await expect(topbar).toHaveAttribute("data-isonim-selected", "true");
       await expect(padTop).toBeFocused();
       await page.goForward();
       await expect(page).toHaveURL(/view=page/);
       await page.goBack();
-      await expect(page).toHaveURL(/view=edit/);
+      await expect(page).toHaveURL(/view=detail/);
       await expect(topbar).toHaveAttribute("data-isonim-selected", "true");
       await expect(padTop).toBeFocused();
     } finally {
@@ -1880,7 +1880,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     // "<id>=<state>:<inclusion>" text.
 
     const editFrame = page.frameLocator(
-      'iframe[title="Editable component preview"]',
+      'iframe[data-component-project-frame="true"]',
     );
     await editFrame.locator("h1.bo-title").first().click({ force: true });
     const comment = editFrame.getByLabel("Comment on selected element");
@@ -2520,7 +2520,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     }).click();
     await modeButton(page, "View").click();
     await modeButton(page, "Edit").click();
-    const editFrame = page.frameLocator('iframe[title="Editable component preview"]');
+    const editFrame = page.frameLocator('iframe[data-component-project-frame="true"]');
     const topbar = editFrame.getByTestId("component-topbar");
     const title = topbar.locator("h1.bo-title");
     await title.click();
@@ -4069,7 +4069,7 @@ test("metacraft_topbar_padding_edges_survive_actual_save_and_reload", async ({ p
     }).click();
     await page.locator('[data-toolbar-cluster="mode"] [data-choice-group-label="View"]').click();
     await page.locator('[data-toolbar-cluster="mode"] [data-choice-group-label="Edit"]').click();
-    const topbar = page.frameLocator('iframe[title="Editable component preview"]')
+    const topbar = page.frameLocator('iframe[data-component-project-frame="true"]')
       .getByTestId("component-topbar");
     await expect(topbar).toBeVisible();
     await expect.poll(() => topbar.evaluate(node => node.ownerDocument.readyState)).toBe("complete");
@@ -4253,7 +4253,7 @@ test("metacraft_topbar_sibling_padding_undo_restores_only_its_own_marker", async
     }).click();
     await page.locator('[data-toolbar-cluster="mode"] [data-choice-group-label="View"]').click();
     await page.locator('[data-toolbar-cluster="mode"] [data-choice-group-label="Edit"]').click();
-    const topbar = page.frameLocator('iframe[title="Editable component preview"]')
+    const topbar = page.frameLocator('iframe[data-component-project-frame="true"]')
       .getByTestId("component-topbar");
     await expect(topbar).toBeVisible();
     await expect.poll(() => topbar.evaluate(node => node.ownerDocument.readyState)).toBe("complete");

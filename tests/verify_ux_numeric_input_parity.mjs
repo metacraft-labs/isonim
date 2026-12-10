@@ -59,7 +59,7 @@ try {
   await p.addInitScript(()=>{if(window.top!==window)return;window.__held=[];window.__holdCommits=false;window.addEventListener('isonim-preview-box-drag',e=>{if(e.detail&&e.detail.phase==='commit'&&window.__holdCommits){e.stopImmediatePropagation();e.detail.reply='pending';window.__held.push(e.detail.settle);}},true);});
   await p.route(url=>!url.href.startsWith(origin),route=>route.abort());
 
-  const frame=()=>p.frameLocator('iframe[title="Editable component preview"]');
+  const frame=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
   const card=()=>frame().getByTestId('component-edit-preview');
   const source=()=>p.evaluate(f=>window.__isonimDemoSources?.[f]??'',foundation);
   const cardRule=async()=>(await source()).match(/\.destination-card \{[^}]*\}/)[0];
@@ -74,7 +74,7 @@ try {
   async function select(){
     const at=await card().evaluate(n=>{const r=n.getBoundingClientRect();for(let y=r.top+3;y<r.bottom;y+=4)for(let x=r.left+3;x<r.right;x+=4)if(document.elementFromPoint(x,y)===n)return {x,y};return null;});
     assert.ok(at,'a point of the card can be clicked');
-    const f=await p.evaluate(()=>{const n=document.querySelector('iframe[title="Editable component preview"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
+    const f=await p.evaluate(()=>{const n=document.querySelector('iframe[data-component-project-frame="true"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
     await p.mouse.click(f.x+at.x*f.s,f.y+at.y*f.s);
     await frame().locator('[data-isonim-selected="true"]').waitFor();
   }

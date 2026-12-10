@@ -4666,37 +4666,23 @@ proc setEditMode*(editor: EditorVM; mode: EditMode) =
     else:
       if editor.surfaceSig.val != sPreview:
         editor.surfaceSig.val = sPreview
-    # M-EVP-12 fix-cycle 2: when the canvas-preview path is active
-    # (Pattern A: any non-Web preview backend), the chrome bar Edit
-    # chip toggles the M-EVP-10 overlay handles *in place* on the
-    # component_detail / page_preview canvas — it must NOT swap the
-    # whole view to `evComponentEdit` (the source-edit screen), which
-    # would unmount the canvas + handles. The auto-switch only applies
-    # to the Web/iframe path where the canvas overlay is not painted.
-    let canvasActive =
-      editor.streamingPreview != nil and
-      editor.streamingPreview.selectedBackend.val != pbWeb
-    # Layout-invariance fix (preview layout identical across modes): a
-    # PAGE story (``evPagePreview``) must NOT swap to the source-edit
-    # canvas (``evComponentEdit``) when entering emComment/emEdit. That
-    # surface lays the composed page out at the fluid centre-column width
-    # (iframe ``width:100%`` inside a ``padding:24px`` scroll box) instead
-    # of the viewport-sized white device frame ``page_preview.nim`` uses,
-    # so the previewed page visibly re-wraps at a different width the
-    # instant the operator toggles the mode chip — and because nothing
-    # restored the surface on leaving Edit (emView left ``activeView`` on
-    # ``evComponentEdit``), View-after-Edit no longer matched
-    # View-before-Edit. Page stories now stay on ``evPagePreview`` across
-    # View/Comment/Edit; ``page_preview.nim`` overlays the editable
-    # selection bridge on the SAME device-frame render so element
-    # selection + the property inspector (the M1-M7 variable binding)
-    # still work. Keeping the surface constant also makes the round-trip
-    # emView→emEdit→emView invariant hold for free. Component stories keep
-    # their existing in-place-vs-source-edit split
-    # (``evComponentDetail`` → ``evComponentEdit``).
-    if mode in {emComment, emEdit} and
-        editor.activeView.val == evComponentDetail and not canvasActive:
-      editor.activeView.val = evComponentEdit
+    # Preview layout invariant: a mode change only overlays the mode's
+    # affordances on the render the story already has. It never moves the
+    # story to another render surface, so ``activeView`` is left exactly as
+    # it is.
+    #
+    # Every story kind's View surface already hosts the edit overlay in
+    # place: ``page_preview.nim`` and ``component_detail.nim`` inject the
+    # selection bridge into their own frame outside View mode
+    # (``detailPreviewDocument``), and a non-Web backend paints its handles
+    # on the same canvas. Entering Comment or Edit on a component story used
+    # to swap ``evComponentDetail`` for ``evComponentEdit`` (the source-edit
+    # screen): a second iframe, laid out at the viewport chip's width and
+    # scaled to the column, where View lays the same story out at the
+    # column's width. The visible frame changed, the text re-wrapped and
+    # shrank, and leaving Edit did not swap back, so View after Edit was not
+    # View before it. ``evComponentEdit`` stays reachable by name (a route,
+    # ``setActiveView``); a mode chip does not open it.
 
 proc setVectorTool*(editor: EditorVM; tool: VectorTool) =
   editor.vectorEditor.activeTool.val = tool

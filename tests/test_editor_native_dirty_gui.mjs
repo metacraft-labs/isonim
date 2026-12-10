@@ -78,7 +78,7 @@ try {
   assert(await page.evaluate(()=>window.__popupAcceptance.sameClient()),'HMR retains the backend client');
  };
 
- const frame=page.frameLocator('iframe[title="Editable component preview"]');
+ const frame=page.frameLocator('iframe[data-component-project-frame="true"]');
  const message=()=>frame.locator('#isonim-editor-box-drag-message').textContent().catch(()=>'');
  const original=source();
  const startState=await snapshot();

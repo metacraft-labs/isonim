@@ -74,7 +74,7 @@ try {
   const p=await browser.newPage({viewport:{width:1440,height:900}});p.setDefaultTimeout(30000);
   p.on('pageerror',e=>errors.push(e.message));
   await p.route(url=>!url.href.startsWith(origin),route=>route.abort());
-  const frame=()=>p.frameLocator('iframe[title="Editable component preview"]');
+  const frame=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
   const card=()=>frame().getByTestId('component-edit-preview');
   const computed=(prop)=>card().evaluate((n,prop)=>getComputedStyle(n).getPropertyValue(prop),prop);
   const source=()=>p.evaluate(f=>window.__isonimDemoSources?.[f]??'',foundation);
@@ -109,7 +109,7 @@ try {
     await p.getByRole('button',{name:'Switch to edit mode'}).click();
     await card().waitFor();
     const inner=await card().evaluate(n=>{const r=n.getBoundingClientRect();for(let y=r.top+3;y<r.bottom;y+=4)for(let x=r.left+3;x<r.right;x+=4)if(document.elementFromPoint(x,y)===n)return {x,y};return null;});
-    const f=await p.evaluate(()=>{const n=document.querySelector('iframe[title="Editable component preview"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
+    const f=await p.evaluate(()=>{const n=document.querySelector('iframe[data-component-project-frame="true"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
     at={x:f.x+inner.x*f.s,y:f.y+inner.y*f.s};
     await p.mouse.click(at.x,at.y);
     await frame().locator('[data-isonim-selected="true"]').waitFor();

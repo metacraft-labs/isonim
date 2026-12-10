@@ -1177,7 +1177,8 @@ suite "Editor Shell Views (M2)":
 
       editChip.fireEvent("click")
       check vm.editMode.val == emEdit
-      check vm.activeView.val == evComponentEdit
+      # Edit overlays the story's own surface; it does not move it.
+      check vm.activeView.val == evComponentDetail
 
       dispose()
 
@@ -1231,7 +1232,7 @@ suite "Editor Shell Views (M2)":
       editChip.fireEvent("click")
       check vm.commandState(eckEdit).status == ecsSucceeded
       check vm.editMode.val == emEdit
-      check vm.activeView.val == evComponentEdit
+      check vm.activeView.val == evComponentDetail
 
       let pageShell = renderEditorShell[MockRenderer, MockNode](r, vm)
       let viewChip = modePill(pageShell, 0)

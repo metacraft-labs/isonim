@@ -84,7 +84,7 @@ try {
   await p.clock.install();
   p.on('pageerror',e=>proof.errors.push(e.message));
   await p.route(url=>!url.href.startsWith(origin),route=>route.abort());
-  const frame=()=>p.frameLocator('iframe[title="Editable component preview"]');
+  const frame=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
   const card=()=>frame().getByTestId('component-edit-preview');
   const source=()=>p.evaluate(f=>window.__isonimDemoSources?.[f]??'',foundation);
   const tokenDecl=async()=>((await source()).match(/--wl-space-card:[^;]*;/)||[''])[0];
@@ -96,8 +96,8 @@ try {
   async function assertPoll(read,expected,what){const r=await poll(read,expected);assert.deepEqual(r.last,expected,what);}
   async function looks(want,what){const r=await poll(look,want);if(!r.ok)throw new Error(what+': the preview shows '+JSON.stringify(r.last)+' while the file renders '+JSON.stringify(want)+' (token '+JSON.stringify(await tokenDecl())+')');}
   const modeButton=(m)=>p.locator('[aria-label="Preview mode"]').getByRole('button',{name:'Switch to '+m+' mode',exact:true});
-  const mark=()=>p.evaluate(()=>{const w=document.querySelector('iframe[title="Editable component preview"]')?.contentWindow;if(w)w.__ptMark=true;});
-  const replaced=()=>p.waitForFunction(()=>{const w=document.querySelector('iframe[title="Editable component preview"]')?.contentWindow;return !!w&&!w.__ptMark&&w.document.readyState==='complete'&&!!w.document.querySelector('[data-testid="component-edit-preview"]');});
+  const mark=()=>p.evaluate(()=>{const w=document.querySelector('iframe[data-component-project-frame="true"]')?.contentWindow;if(w)w.__ptMark=true;});
+  const replaced=()=>p.waitForFunction(()=>{const w=document.querySelector('iframe[data-component-project-frame="true"]')?.contentWindow;return !!w&&!w.__ptMark&&w.document.readyState==='complete'&&!!w.document.querySelector('[data-testid="component-edit-preview"]');});
   async function toMode(m){await mark();await modeButton(m).click();await replaced();}
   async function rebuild(){await toMode('view');await toMode('edit');}
   async function select(){

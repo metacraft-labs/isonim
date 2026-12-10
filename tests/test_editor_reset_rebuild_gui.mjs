@@ -106,7 +106,7 @@ try {
   await p.clock.install();
   p.on('pageerror',e=>proof.errors.push(e.message));
   await p.route(url=>!url.href.startsWith(origin),route=>route.abort());
-  const frame=()=>p.frameLocator('iframe[title="Editable component preview"]');
+  const frame=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
   const card=()=>frame().getByTestId('component-edit-preview');
   const source=()=>p.evaluate(f=>window.__isonimDemoSources?.[f]??'',foundation);
   const cardRule=async()=>((await source()).match(/\.destination-card \{[^}]*\}/)||[''])[0];
@@ -141,8 +141,8 @@ try {
   const modeButton=(mode)=>p.locator('[aria-label="Preview mode"]').getByRole('button',{name:'Switch to '+mode+' mode',exact:true});
   // Each switch replaces the frame's document (the mode is part of it):
   // wait for the replacement, marked on the old window, not for a time.
-  const mark=()=>p.evaluate(()=>{const w=document.querySelector('iframe[title="Editable component preview"]')?.contentWindow;if(w)w.__resetRebuildMark=true;});
-  const replaced=()=>p.waitForFunction(()=>{const w=document.querySelector('iframe[title="Editable component preview"]')?.contentWindow;return !!w&&!w.__resetRebuildMark&&w.document.readyState==='complete'&&!!w.document.querySelector('[data-testid="component-edit-preview"]');});
+  const mark=()=>p.evaluate(()=>{const w=document.querySelector('iframe[data-component-project-frame="true"]')?.contentWindow;if(w)w.__resetRebuildMark=true;});
+  const replaced=()=>p.waitForFunction(()=>{const w=document.querySelector('iframe[data-component-project-frame="true"]')?.contentWindow;return !!w&&!w.__resetRebuildMark&&w.document.readyState==='complete'&&!!w.document.querySelector('[data-testid="component-edit-preview"]');});
   async function rebuild(){await mark();await modeButton('view').click();await replaced();await mark();await modeButton('edit').click();await replaced();}
   // The first visible inspector row for `property`, its Component properties
   // section opened.
@@ -181,7 +181,7 @@ try {
   const handle=()=>frame().getByLabel('Resize selected element',{exact:true});
   async function resizeBy(css){
     await select();await handle().waitFor();
-    const s=await p.evaluate(()=>{const n=document.querySelector('iframe[title="Editable component preview"]');return n.getBoundingClientRect().width/n.contentWindow.innerWidth;});
+    const s=await p.evaluate(()=>{const n=document.querySelector('iframe[data-component-project-frame="true"]');return n.getBoundingClientRect().width/n.contentWindow.innerWidth;});
     const b=await handle().boundingBox();const x=b.x+b.width/2,y=b.y+b.height/2;
     await p.mouse.move(x,y);await p.mouse.down();for(let i=1;i<=3;i++)await p.mouse.move(x+css*s*i/3,y);await p.mouse.up();
   }
@@ -379,11 +379,11 @@ try {
       await mp.goto(mountOrigin+'/');
       await mp.waitForFunction(()=>window.__resetMount);
       assert.equal(await mp.evaluate(()=>window.__resetMount.select()),true,'a component story is selected');
-      // Into the component's edit view, where the edit document (and the
-      // declaration runtime) is.
+      // Into Edit mode, where the edit document (and the declaration
+      // runtime) is. The story stays on its detail view in every mode.
       for(const m of ['view','edit']){const b=mp.locator('[aria-label="Preview mode"]').getByRole('button',{name:'Switch to '+m+' mode',exact:true});await b.first().click();}
-      await mp.waitForFunction(()=>JSON.parse(window.__resetMount.snapshot()).view==='evComponentEdit');
-      const frameSel='iframe[title="Editable component preview"]';
+      await mp.waitForFunction(()=>JSON.parse(window.__resetMount.snapshot()).view==='evComponentDetail');
+      const frameSel='iframe[data-component-project-frame="true"]';
       const button=()=>mp.evaluate(s=>{const d=document.querySelector(s)?.contentDocument;const b=d?.querySelector('#fixture-action');return b?{width:getComputedStyle(b).width,runtime:typeof d.defaultView.__isonimSetDeclaration==='function'}:null;},frameSel);
       const mountedOk=async(want,what)=>{const deadline=Date.now()+60000;let last;while(Date.now()<deadline){last=await button();if(last&&last.width===want)return;await mp.waitForTimeout(100);}throw new Error(what+': the mounted button is '+JSON.stringify(last)+', want width '+want+' ('+await mp.evaluate(()=>window.__resetMount.snapshot()+' frames '+[...document.querySelectorAll('iframe')].map(f=>f.title).join('|'))+')');};
       await mountedOk('160px','mounted');

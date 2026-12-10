@@ -1912,7 +1912,7 @@ suite "M-EVP-7 sidebar drives view":
     ## Inverse of the mapping test: for every ``EditorView`` value the
     ## sidebar can reach, click the corresponding sidebar surface and
     ## confirm ``activeView`` lands there. The sidebar-unreachable
-    ## views (``evComponentEdit`` — opened by Edit mode;
+    ## views (``evComponentEdit`` — opened only by name;
     ## ``evVectorEditor`` — owned by the M-EVP-8 affordance) are
     ## intentionally excluded. ``evStoryboard`` is reached through the
     ## ``Open <Flow> journey`` group row, not an individual story row.

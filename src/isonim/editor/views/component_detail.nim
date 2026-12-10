@@ -793,6 +793,48 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
   # `view=detail` is also where selecting a story in the sidebar LANDS, so
   # this was the first thing a user touched.
   r.installPreviewSelectionBridge(projectFrame, vm)
+  # Report the width the story is laid out at, while this view is the one
+  # showing it.
+  #
+  # A mode change keeps a component story on this view (see `setEditMode`),
+  # so Comment and Edit happen here, and the breakpoint scope and every
+  # written edit are stamped with `previewRenderedWidth`. This frame is the
+  # column's width, not the viewport chip's, so without its own report they
+  # would read the chip's nominal width (Desktop: 1440) for a story laid out
+  # at about 900 -- the wrong `@media` block. The frame's content box is its
+  # layout width, the one its media queries are evaluated against. A hidden
+  # frame measures 0 and reports nothing; leaving this view withdraws the
+  # width it reported, so the next view is not asked about this frame.
+  when isDomViewHost(E):
+    var reportedDetailWidth = 0
+    let reportDetailWidth = proc(width: int) =
+      if width <= 0 or vm.activeView.val != evComponentDetail: return
+      reportedDetailWidth = width
+      if vm.previewRenderedWidth.val != width:
+        vm.previewRenderedWidth.val = width
+    {.emit: ["""
+      (function (frame, report) {
+        if (!frame || frame.__isonimDetailWidthInstalled) return;
+        frame.__isonimDetailWidthInstalled = true;
+        // The observer fires when the frame is first shown (its width goes
+        // from 0) and whenever the column resizes it, with the frame's
+        // content box: its layout width, as the frame has no border or
+        // padding.
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver((entries) => {
+          const entry = entries[entries.length - 1];
+          if (entry) report(Math.round(entry.contentRect.width));
+        });
+        observer.observe(frame);
+        globalThis.__isonimViewCleanup(frame, () => observer.disconnect());
+      })(""", projectFrame, ", ", reportDetailWidth, ");"].}
+    createRenderEffect proc() =
+      if vm.activeView.val != evComponentDetail and reportedDetailWidth > 0:
+        let reported = reportedDetailWidth
+        reportedDetailWidth = 0
+        untrack(proc() =
+          if vm.previewRenderedWidth.val == reported:
+            vm.previewRenderedWidth.val = 0)
   # Mount the shared canvas+overlay subtree into the preview row.
   r.appendChild(previewRow, canvasWrapper)
   r.appendChild(projectPreviewSection, previewRowNode)

@@ -80,7 +80,7 @@ try {
   await p.clock.install();
   p.on('pageerror',e=>proof.errors.push(e.message));
   await p.route(url=>!url.href.startsWith(origin),route=>route.abort());
-  const frame=()=>p.frameLocator('iframe[title="Editable component preview"]');
+  const frame=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
   const card=()=>frame().getByTestId('component-edit-preview');
   const handle=()=>frame().getByLabel('Resize selected element',{exact:true});
   const computedWidth=()=>card().evaluate(n=>getComputedStyle(n).width);
@@ -91,7 +91,7 @@ try {
   const cardRule=async()=>((await source()).match(/\.destination-card \{[^}]*\}/)||[''])[0];
   const pending=()=>p.evaluate(()=>Number(window.__isonimEditor.pendingSourceEdits()));
   const undoCount=()=>p.evaluate(()=>window.__isonimEditorVm.inspector.undoStack.value.length);
-  const frameScale=()=>p.evaluate(()=>{const n=document.querySelector('iframe[title="Editable component preview"]');return n.getBoundingClientRect().width/n.contentWindow.innerWidth;});
+  const frameScale=()=>p.evaluate(()=>{const n=document.querySelector('iframe[data-component-project-frame="true"]');return n.getBoundingClientRect().width/n.contentWindow.innerWidth;});
   // Deadlines wait on state: a write on a loaded host can take well over 20s.
   async function poll(read,expected,ms=60000){
     const deadline=Date.now()+ms;let last;
@@ -153,8 +153,8 @@ try {
   const modeButton=(mode)=>p.locator('[aria-label="Preview mode"]').getByRole('button',{name:'Switch to '+mode+' mode',exact:true});
   // Each switch replaces the frame's document (the mode is part of it):
   // wait for the replacement, marked on the old window, not for a time.
-  const frameWindowMarked=()=>p.evaluate(()=>{const w=document.querySelector('iframe[title="Editable component preview"]')?.contentWindow;if(w)w.__previewWriteMark=true;});
-  const frameReplaced=()=>p.waitForFunction(()=>{const w=document.querySelector('iframe[title="Editable component preview"]')?.contentWindow;return !!w&&!w.__previewWriteMark&&w.document.readyState==='complete'&&!!w.document.querySelector('[data-testid="component-edit-preview"]');});
+  const frameWindowMarked=()=>p.evaluate(()=>{const w=document.querySelector('iframe[data-component-project-frame="true"]')?.contentWindow;if(w)w.__previewWriteMark=true;});
+  const frameReplaced=()=>p.waitForFunction(()=>{const w=document.querySelector('iframe[data-component-project-frame="true"]')?.contentWindow;return !!w&&!w.__previewWriteMark&&w.document.readyState==='complete'&&!!w.document.querySelector('[data-testid="component-edit-preview"]');});
   async function rebuild(){
     await frameWindowMarked();
     await modeButton('view').click();

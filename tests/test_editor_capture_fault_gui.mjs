@@ -82,7 +82,7 @@ try {
   const p=await browser.newPage({viewport:{width:1440,height:900}});p.setDefaultTimeout(30000);
   p.on('pageerror',e=>errors.push(e.message));
   await p.route(url=>!url.href.startsWith(origin),route=>route.abort());
-  const frame=()=>p.frameLocator('iframe[title="Editable component preview"]');
+  const frame=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
   const card=()=>frame().getByTestId('component-edit-preview');
   const notice=p.locator('[data-preview-capture-fault]');
   const said=()=>notice.locator('[data-preview-capture-fault-message]').textContent();
@@ -101,7 +101,7 @@ try {
   async function pointOn(locator){
     const inner=await locator.evaluate(n=>{const r=n.getBoundingClientRect();for(let y=r.top+2;y<r.bottom;y+=2)for(let x=r.left+2;x<r.right;x+=2)if(document.elementFromPoint(x,y)===n)return {x,y};return null;});
     assert(inner,'no free point on the element');
-    const f=await p.evaluate(()=>{const n=document.querySelector('iframe[title="Editable component preview"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
+    const f=await p.evaluate(()=>{const n=document.querySelector('iframe[data-component-project-frame="true"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
     return {x:f.x+inner.x*f.s,y:f.y+inner.y*f.s};
   }
   async function open(startRule,css=''){
@@ -417,7 +417,7 @@ try {
     if((await toggle.getAttribute('aria-expanded'))!=='true')await toggle.click();
     const titleLabel=await faultOnTitle();
     assert.ok(await reload.isVisible());
-    if(how==='srcdoc')await p.evaluate(()=>{const f=document.querySelector('iframe[title="Editable component preview"]');f.srcdoc=f.srcdoc+'<!-- reloaded -->';});
+    if(how==='srcdoc')await p.evaluate(()=>{const f=document.querySelector('iframe[data-component-project-frame="true"]');f.srcdoc=f.srcdoc+'<!-- reloaded -->';});
     else await card().evaluate(()=>{setTimeout(()=>location.reload(),0);});
     await assertPoll(()=>notice.isVisible(),false,'5 '+how+': the new document withdraws the notice');
     await card().waitFor();

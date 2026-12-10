@@ -92,7 +92,7 @@ try {
   // The delayed-answer stand-in (see the header): off unless a case sets it.
   await p.addInitScript(()=>{if(window.top!==window)return;window.__held=[];window.__holdCommits=false;window.addEventListener('isonim-preview-box-drag',e=>{if(e.detail&&e.detail.phase==='commit'&&window.__holdCommits){e.stopImmediatePropagation();e.detail.reply='pending';window.__held.push(e.detail.settle);}},true);});
   await p.route(url=>!url.href.startsWith(origin),route=>route.abort());
-  const frame=()=>p.frameLocator('iframe[title="Editable component preview"]');
+  const frame=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
   const card=()=>frame().getByTestId('component-edit-preview');
   const AXIS={width:{label:'Resize selected element',edge:'right',x:true},height:{label:'Adjust selected element height',edge:'bottom',x:false}};
   const handleOf=(axis='width')=>frame().getByLabel(AXIS[axis].label,{exact:true});
@@ -107,7 +107,7 @@ try {
   const undoCount=()=>p.evaluate(()=>window.__isonimEditorVm.inspector.undoStack.value.length);
   // Screen (editor page) pixels per preview CSS pixel: the fit-to-column or
   // zoom transform on the frame.
-  const frameScale=()=>p.evaluate(()=>{const n=document.querySelector('iframe[title="Editable component preview"]');return n.getBoundingClientRect().width/n.contentWindow.innerWidth;});
+  const frameScale=()=>p.evaluate(()=>{const n=document.querySelector('iframe[data-component-project-frame="true"]');return n.getBoundingClientRect().width/n.contentWindow.innerWidth;});
   // 60s: on a loaded host an automatic write can take well over 20s to settle.
   async function assertPoll(read,expected,what){
     const deadline=Date.now()+60000;let last;
@@ -120,7 +120,7 @@ try {
   async function select(){
     const at=await card().evaluate(n=>{const r=n.getBoundingClientRect();for(let y=r.top+3;y<r.bottom;y+=4)for(let x=r.left+3;x<r.right;x+=4)if(document.elementFromPoint(x,y)===n)return {x,y};return null;});
     assert.ok(at,'a point of the card can be clicked');
-    const f=await p.evaluate(()=>{const n=document.querySelector('iframe[title="Editable component preview"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
+    const f=await p.evaluate(()=>{const n=document.querySelector('iframe[data-component-project-frame="true"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
     await p.mouse.click(f.x+at.x*f.s,f.y+at.y*f.s);
     await frame().locator('[data-isonim-selected="true"]').waitFor();
     await handleOf().waitFor();
@@ -132,7 +132,9 @@ try {
     await p.getByRole('button',{name:'Toggle DestinationCard stories'}).click();
     await p.getByRole('button',{name:'Select story DestinationCard / Default'}).click();
     await p.getByRole('button',{name:'Switch to edit mode'}).click();
-    if(zoom)await p.addStyleTag({content:'[data-component-edit-device-frame]{transform:scale('+zoom+') !important}'});
+    // Zoom the preview frame itself: Edit shows the story in the frame View
+    // shows it in, which the editor draws at 1:1.
+    if(zoom)await p.addStyleTag({content:'iframe[data-component-project-frame]{transform:scale('+zoom+') !important;transform-origin:top left !important}'});
     await select();
     if(zoom)assert.ok(Math.abs(await frameScale()-zoom)<1e-6,'the preview is shown at '+zoom);
   }
@@ -605,7 +607,7 @@ try {
     // (border + padding) times 2. The bottom margin handle on the margin edge.
     const pr=await frame().getByLabel('Adjust padding right',{exact:true}).boundingBox();
     const contentRight=r.right-(1+18)*2;
-    assert.ok(Math.abs((pr.x+pr.width/2)/s-(await p.evaluate(()=>document.querySelector('iframe[title="Editable component preview"]').getBoundingClientRect().x))/s-contentRight)<3,'the padding handle sits on the zoomed content edge');
+    assert.ok(Math.abs((pr.x+pr.width/2)/s-(await p.evaluate(()=>document.querySelector('iframe[data-component-project-frame="true"]').getBoundingClientRect().x))/s-contentRight)<3,'the padding handle sits on the zoomed content edge');
     cases.push('a zoomed card\'s padding handle sits on its content edge');
     const history=await undoCount();
     const before=await source();

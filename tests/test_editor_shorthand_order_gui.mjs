@@ -93,7 +93,7 @@ try {
   const p=await browser.newPage({viewport:{width:1440,height:900}});p.setDefaultTimeout(30000);
   p.on('pageerror',e=>errors.push(e.message));
   await p.route(url=>!url.href.startsWith(origin)&&!url.href.startsWith(otherOrigin),route=>route.abort());
-  const card=()=>p.frameLocator('iframe[title="Editable component preview"]').getByTestId('component-edit-preview');
+  const card=()=>p.frameLocator('iframe[data-component-project-frame="true"]').getByTestId('component-edit-preview');
   const computed=(prop)=>card().evaluate((n,prop)=>getComputedStyle(n).getPropertyValue(prop),prop);
   const rendered=async(prefix)=>{const out=[];for(const side of ['top','right','bottom','left'])out.push(await computed(prefix+side));return out;};
   const source=()=>p.evaluate(f=>window.__isonimDemoSources?.[f]??'',foundation);
@@ -111,7 +111,7 @@ try {
     let at=null;
     if(host.onCard){
       const inFrame=await card().evaluate(n=>{const r=n.getBoundingClientRect();for(let y=r.top+1;y<r.bottom;y+=2)for(let x=r.left+1;x<r.right;x+=2)if(document.elementFromPoint(x,y)===n)return {x,y};return null;});
-      const f=await p.evaluate(()=>{const n=document.querySelector('iframe[title="Editable component preview"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
+      const f=await p.evaluate(()=>{const n=document.querySelector('iframe[data-component-project-frame="true"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
       if(inFrame)at={page:true,x:f.x+inFrame.x*f.s,y:f.y+inFrame.y*f.s};
     }
     await selectExactly(!!host.hover,!!host.moving,at||undefined);
@@ -124,7 +124,7 @@ try {
   // every rule block (cssText, and each longhand's value and priority) and
   // the card's inline style are compared before and after a selection, and
   // no MutationObserver record touches the card's `style` attribute.
-  const frame=()=>p.frameLocator('iframe[title="Editable component preview"]');
+  const frame=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
   async function blocks(){return card().evaluate((n)=>{const out=[];const visit=(rules)=>{for(const r of rules){if(r.style)out.push((r.selectorText||'')+'{'+window.__isonimShorthandBlockSnapshot(r.style)+'}');if(r.cssRules)visit(r.cssRules);}};for(const sh of document.styleSheets){if(sh.ownerNode&&sh.ownerNode.id==='isonim-editor-selection-paint-style')continue;try{visit(sh.cssRules);}catch(e){}}return {rules:out,inline:n.getAttribute('style'),sides:['top','right','bottom','left'].map(s=>getComputedStyle(n).getPropertyValue('padding-'+s)).concat(['top-left','top-right','bottom-right','bottom-left'].map(c=>getComputedStyle(n).getPropertyValue('border-'+c+'-radius'))),animations:n.getAnimations().length};});}
   // ``hovered``: the case has a `:hover` rule, so the click that selects the
   // card hovers it and its rendered sides change by the hover itself; the
@@ -578,7 +578,7 @@ try {
   const armCapture=(props)=>p.evaluate((props)=>{
     if(window.__isonimCaptureListener)window.removeEventListener('isonim-preview-set-declaration',window.__isonimCaptureListener);
     window.__isonimCaptured=[];
-    const f=document.querySelector('iframe[title="Editable component preview"]');
+    const f=document.querySelector('iframe[data-component-project-frame="true"]');
     window.__isonimCaptureListener=(e)=>{const w=f.contentWindow,d=f.contentDocument;const n=d.querySelector('[data-testid="component-edit-preview"]');const out=[];
       const visit=(rs)=>{for(const r of rs){if(r.style&&r.selectorText!==undefined)out.push(w.__isonimRuleIdentity(r)+' {'+r.style.cssText+'}');if(r.cssRules)visit(r.cssRules);}};
       for(const sh of d.styleSheets){const o=sh.ownerNode;if(o&&o.id&&o.id.startsWith('isonim-editor'))continue;try{visit(sh.cssRules);}catch(x){}}
@@ -1059,12 +1059,18 @@ try {
   await settleWrite('.destination-card { padding: 20px; }');
   assert.deepEqual(await rendered('padding-'),['20px','20px','20px','20px']);
   cases.push('a deciding rule that applies only at another width does not stop the edit');
+  // A component story is laid out at the preview column's width in every
+  // mode, so this half needs an editor wide enough for that column to be
+  // 1000px or more.
+  await p.setViewportSize({width:1920,height:900});
   await open('padding: 18px;','@media (min-width: 1000px) { #wl-card { padding: 10px; } }\n',false,false,'','','','wl-card');
+  assert.ok(await p.evaluate(()=>document.querySelector('iframe[data-component-project-frame="true"]').clientWidth)>=1000,'the preview is at least 1000px wide');
   await assertPoll(()=>rendered('padding-'),['10px','10px','10px','10px'],'the override decides at this width');
   await commit('Padding, all sides','20');
   await settleWrite('.destination-card { padding: 20px; }');
   assert.deepEqual(await rendered('padding-'),['10px','10px','10px','10px']);
   cases.push('a deciding rule under a width condition is not a refusal: the edit still changes other widths');
+  await p.setViewportSize({width:1440,height:900});
 
   // 59. The card rule declares no padding and an earlier rule of the same
   // specificity does: a declaration inserted into the card rule outranks it
@@ -1144,7 +1150,7 @@ try {
     assert.equal(await pending(),0);assert.equal(await cardRule(),'.destination-card { '+all+' }');
     assert.deepEqual(await rendered('padding-'),['24px','2px','3px','4px']);
     cases.push('the all-sides field is refused at the act when every side is declared after the shorthand');
-    const pf=()=>p.frameLocator('iframe[title="Editable component preview"]');
+    const pf=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
     const drag=async(dy)=>{const h=pf().getByLabel('Adjust selected spacing',{exact:true});await h.waitFor();const b=await h.boundingBox();const x=b.x+b.width/2,y=b.y+b.height/2;
       await p.mouse.move(x,y);await p.mouse.down();for(let i=1;i<=3;i++)await p.mouse.move(x,y+dy*i/3);const mid=await rendered('padding-');await p.mouse.up();return mid;};
     await open(all);
@@ -1360,7 +1366,7 @@ try {
     // padding near 12px, so a corner point may be on a child.
     const inFrame=await card().evaluate(n=>{const r=n.getBoundingClientRect();for(let y=r.top+1;y<r.bottom;y+=1)for(let x=r.left+2;x<r.right;x+=4)if(document.elementFromPoint(x,y)===n&&document.elementFromPoint(x,y+1)===n&&document.elementFromPoint(x,y-1)===n)return {x,y};return null;});
     assert.ok(inFrame,what+': a point on the card');
-    const view=await p.evaluate(()=>{const f=document.querySelector('iframe[title="Editable component preview"]');const r=f.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/f.contentWindow.innerWidth};});
+    const view=await p.evaluate(()=>{const f=document.querySelector('iframe[data-component-project-frame="true"]');const r=f.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/f.contentWindow.innerWidth};});
     await selectExactly(true,false,{page:true,x:view.x+inFrame.x*view.s,y:view.y+inFrame.y*view.s});
     assert.equal(await card().getAttribute('data-isonim-selected'),'true',what+': the card is selected');
     assert.deepEqual(await motion(),running,what+': the selection leaves the transition as it was');

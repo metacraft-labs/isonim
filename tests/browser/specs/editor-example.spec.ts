@@ -453,7 +453,7 @@ async function forceSelectedStyle(page: Page, property: string, value: string) {
   await page.evaluate(
     ({ property, value }) => {
       const frame = document.querySelector<HTMLIFrameElement>(
-        'iframe[title="Editable component preview"]',
+        'iframe[data-component-project-frame="true"]',
       );
       const selected =
         frame?.contentDocument?.querySelector<HTMLElement>(
@@ -468,7 +468,7 @@ async function forceSelectedStyle(page: Page, property: string, value: string) {
 async function previewStyle(page: Page) {
   return page.evaluate(() => {
     const frame = document.querySelector<HTMLIFrameElement>(
-      'iframe[title="Editable component preview"]',
+      'iframe[data-component-project-frame="true"]',
     );
     const node =
       frame?.contentDocument?.querySelector<HTMLElement>(
@@ -503,7 +503,7 @@ async function demoSourceContent(page: Page, file: string) {
 async function markPreviewSelected(page: Page) {
   // A physical selection must bind the real DOM identity to the VM. Merely
   // painting a selected attribute leaves the source writer targeting another node.
-  const frame = page.frameLocator('iframe[title="Editable component preview"]');
+  const frame = page.frameLocator('iframe[data-component-project-frame="true"]');
   await frame.getByTestId("component-edit-preview").click({ force: true });
   await expect(frame.locator('[data-isonim-selected="true"]')).toBeVisible();
 }
@@ -770,7 +770,7 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(page.locator(".editor-chat")).toBeVisible();
 
     const editFrame = page.frameLocator(
-      'iframe[title="Editable component preview"]',
+      'iframe[data-component-project-frame="true"]',
     );
     await expect(editFrame.getByTestId("component-edit-preview")).toBeVisible();
     await editFrame
@@ -994,7 +994,7 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(editModeButton).toBeFocused();
 
     const editFrame = page.frameLocator(
-      'iframe[title="Editable component preview"]',
+      'iframe[data-component-project-frame="true"]',
     );
     await editFrame
       .getByRole("heading", { name: /DestinationCard \/ Default/ })
@@ -1097,11 +1097,11 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(page.locator(".editor-inspector")).toBeVisible();
 
     const editFrame = page.frameLocator(
-      'iframe[title="Editable component preview"]',
+      'iframe[data-component-project-frame="true"]',
     );
     await page.evaluate(async () => {
       const frame = document.querySelector<HTMLIFrameElement>(
-        'iframe[title="Editable component preview"]',
+        'iframe[data-component-project-frame="true"]',
       );
       const target =
         frame?.contentDocument?.querySelector<HTMLElement>(
@@ -1178,7 +1178,7 @@ test.describe("IsoNim packaged editor example", () => {
     test.setTimeout(180_000);
     await openDestinationComponentEdit(page);
     const editFrame = page.frameLocator(
-      'iframe[title="Editable component preview"]',
+      'iframe[data-component-project-frame="true"]',
     );
     const target = editFrame
       .locator('[data-testid="component-edit-preview"]')
@@ -2016,7 +2016,7 @@ test.describe("IsoNim packaged editor example", () => {
     await openDestinationComponentEdit(page);
     await page.getByRole("button", { name: "Switch to comment mode" }).click();
     const editFrame = page.frameLocator(
-      'iframe[title="Editable component preview"]',
+      'iframe[data-component-project-frame="true"]',
     );
     await editFrame
       .getByTestId("component-edit-preview")
@@ -2027,7 +2027,7 @@ test.describe("IsoNim packaged editor example", () => {
     // The popover is the editor's control over the page it shows, so it
     // wears the editor's theme: its surface and text are the theme's popup
     // surface and primary text where the frame sits in the editor.
-    const previewFrame = 'iframe[title="Editable component preview"]';
+    const previewFrame = 'iframe[data-component-project-frame="true"]';
     const popover = editFrame.locator("#isonim-editor-comment-popup");
     expect(
       await popover.evaluate((n) => getComputedStyle(n).backgroundColor),
@@ -2221,7 +2221,7 @@ test.describe("IsoNim packaged editor example", () => {
     await openDestinationComponentEdit(page);
     await markPreviewSelected(page);
     const selected = page
-      .frameLocator('iframe[title="Editable component preview"]')
+      .frameLocator('iframe[data-component-project-frame="true"]')
       .locator('[data-isonim-selected="true"]')
       .first();
     const undoCount = () =>
@@ -2296,7 +2296,7 @@ test.describe("IsoNim packaged editor example", () => {
     // card's heading is captured off the preview, and no rule of the
     // example's writer owns its gap.
     await page
-      .frameLocator('iframe[title="Editable component preview"]')
+      .frameLocator('iframe[data-component-project-frame="true"]')
       .locator('[data-testid="component-edit-preview"] h1')
       .first()
       .click({ force: true });
@@ -2363,7 +2363,7 @@ test.describe("IsoNim packaged editor example", () => {
     await openDestinationComponentEdit(page);
     await markPreviewSelected(page);
     const selected = page
-      .frameLocator('iframe[title="Editable component preview"]')
+      .frameLocator('iframe[data-component-project-frame="true"]')
       .locator('[data-isonim-selected="true"]')
       .first();
     const undoCount = () =>
@@ -2532,7 +2532,7 @@ test.describe("IsoNim packaged editor example", () => {
     await page.setViewportSize(desktop);
     await openDestinationComponentEdit(page);
     await markPreviewSelected(page);
-    const frame = page.frameLocator('iframe[title="Editable component preview"]');
+    const frame = page.frameLocator('iframe[data-component-project-frame="true"]');
     const card = () => frame.getByTestId("component-edit-preview");
     const layout = page.locator('[data-inspector-section-header="layout"]');
     if ((await layout.getAttribute("aria-expanded")) !== "true") await layout.click();
@@ -2731,7 +2731,7 @@ test.describe("IsoNim packaged editor example", () => {
     await page.setViewportSize(desktop);
     await openDestinationComponentEdit(page);
     await markPreviewSelected(page);
-    const frame = page.frameLocator('iframe[title="Editable component preview"]');
+    const frame = page.frameLocator('iframe[data-component-project-frame="true"]');
     const card = frame.getByTestId("component-edit-preview");
     const header = page.locator(`[data-inspector-section-header="${section}"]`);
     if ((await header.getAttribute("aria-expanded")) !== "true") await header.click();
@@ -2957,7 +2957,7 @@ test.describe("IsoNim packaged editor example", () => {
     await page.setViewportSize(desktop);
     await openDestinationComponentEdit(page);
     await markPreviewSelected(page);
-    const frame = page.frameLocator('iframe[title="Editable component preview"]');
+    const frame = page.frameLocator('iframe[data-component-project-frame="true"]');
     const card = frame.getByTestId("component-edit-preview");
     await expect(card).toHaveAttribute("data-isonim-selected", "true");
     const undoCount = () =>
@@ -2965,7 +2965,7 @@ test.describe("IsoNim packaged editor example", () => {
     const used = (property: string) =>
       card.evaluate((node, name) => getComputedStyle(node).getPropertyValue(name), property);
     const scale = await page.evaluate(() => {
-      const node = document.querySelector('iframe[title="Editable component preview"]') as HTMLIFrameElement;
+      const node = document.querySelector('iframe[data-component-project-frame="true"]') as HTMLIFrameElement;
       return node.getBoundingClientRect().width / node.contentWindow!.innerWidth;
     });
     const px = (n: number) => n * scale;
@@ -3069,7 +3069,7 @@ test.describe("IsoNim packaged editor example", () => {
     await page.setViewportSize(desktop);
     await openDestinationComponentEdit(page);
     await markPreviewSelected(page);
-    const frame = page.frameLocator('iframe[title="Editable component preview"]');
+    const frame = page.frameLocator('iframe[data-component-project-frame="true"]');
     const card = frame.getByTestId("component-edit-preview");
     await expect(card).toHaveAttribute("data-isonim-selected", "true");
     const undoCount = () =>
@@ -3099,7 +3099,7 @@ test.describe("IsoNim packaged editor example", () => {
     // The preview is scaled to fit its pane; a handle follows the pointer in
     // the frame's own CSS pixels, so the moves below are in those.
     const scale = await page.evaluate(() => {
-      const node = document.querySelector('iframe[title="Editable component preview"]') as HTMLIFrameElement;
+      const node = document.querySelector('iframe[data-component-project-frame="true"]') as HTMLIFrameElement;
       return node.getBoundingClientRect().width / node.contentWindow!.innerWidth;
     });
     const px = (n: number) => n * scale;
@@ -3313,7 +3313,7 @@ test.describe("IsoNim packaged editor example", () => {
     await page.setViewportSize(desktop);
     await openDestinationComponentEdit(page);
     const editFrame = page.frameLocator(
-      'iframe[title="Editable component preview"]',
+      'iframe[data-component-project-frame="true"]',
     );
     await markPreviewSelected(page);
     await expect(
@@ -3396,7 +3396,7 @@ test.describe("IsoNim packaged editor example", () => {
     await markPreviewSelected(page);
     await openSourcePropertyRows(page);
     await assertVisibleBox(
-      page.locator('iframe[title="Editable component preview"]'),
+      page.locator('iframe[data-component-project-frame="true"]'),
       "component edit preview iframe",
     );
     await assertVisibleBox(
@@ -3429,7 +3429,7 @@ test.describe("IsoNim packaged editor example", () => {
     await assertNoClippedEssentialText(page);
 
     const frame = page.frameLocator(
-      'iframe[title="Editable component preview"]',
+      'iframe[data-component-project-frame="true"]',
     );
     await frame.getByTestId("component-edit-preview").click({ force: true });
     await expect(frame.locator('[data-isonim-selected="true"]')).toBeVisible();

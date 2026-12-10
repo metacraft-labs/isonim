@@ -117,9 +117,9 @@ try {
   await p.route(url=>!url.href.startsWith(origin),route=>route.abort());
   // Decodes screenshots; a blank page, so nothing in it touches the editor.
   const decoder=await browser.newPage();
-  const frame=()=>p.frameLocator('iframe[title="Editable component preview"]');
+  const frame=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
   const card=()=>frame().getByTestId('component-edit-preview');
-  const frameGeometry=()=>p.evaluate(()=>{const n=document.querySelector('iframe[title="Editable component preview"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
+  const frameGeometry=()=>p.evaluate(()=>{const n=document.querySelector('iframe[data-component-project-frame="true"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
   const rectOf=(locator)=>locator.evaluate(n=>{const r=n.getBoundingClientRect();return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,width:r.width,height:r.height};});
   // Every computed property of the card, as page code reads it.
   const cardStyle=()=>card().evaluate(n=>{const s=getComputedStyle(n);return Array.from(s).map(k=>k+':'+s.getPropertyValue(k)).join(';');});
@@ -166,9 +166,11 @@ try {
       const img=new Image();img.src='data:image/png;base64,'+png;await img.decode();
       const c=document.createElement('canvas');c.width=img.width;c.height=img.height;
       const g=c.getContext('2d');g.drawImage(img,0,0);
-      // Off the screen: no colour.
+      // Off the screen: no colour. A point's colour is the pixel that
+      // contains it: at 1:1 the point 3.5px out is inside the 1px hover line,
+      // and rounding it would read the pixel just past the line.
       return points.map(([x,y])=>x<0||y<0||x>=img.width||y>=img.height?null:
-        Array.from(g.getImageData(Math.round(x),Math.round(y),1,1).data).slice(0,3));
+        Array.from(g.getImageData(Math.floor(x),Math.floor(y),1,1).data).slice(0,3));
     },[png,points.map(([x,y])=>[f.x+x*f.s,f.y+y*f.s])]);
   }
   // Blue as the outlines are, and not the page's near-white background or
@@ -197,7 +199,9 @@ try {
     await p.getByRole('button',{name:'Toggle DestinationCard stories'}).click();
     await p.getByRole('button',{name:'Select story DestinationCard / Default'}).click();
     await p.getByRole('button',{name:'Switch to edit mode'}).click();
-    if(zoom)await p.addStyleTag({content:'[data-component-edit-device-frame]{transform:scale('+zoom+') !important}'});
+    // Zoom the preview frame itself: Edit shows the story in the frame View
+    // shows it in, which the editor draws at 1:1.
+    if(zoom)await p.addStyleTag({content:'iframe[data-component-project-frame]{transform:scale('+zoom+') !important;transform-origin:top left !important}'});
     await card().waitFor();
     await frame().locator('#isonim-editor-selection-paint-style').waitFor({state:'attached'});
     if(zoom)assert.ok(Math.abs((await frameGeometry()).s-zoom)<1e-6,'the preview is shown at '+zoom);
@@ -461,14 +465,14 @@ try {
     const count=function(){st.frames++;st.max=Math.max(st.max,st.ticks-st.last);st.last=st.ticks;orig(count);};
     orig(count);
   });
-  const watchStats=()=>p.evaluate(()=>{const f=[...document.querySelectorAll('iframe[title="Editable component preview"]')][0];const st=f.contentWindow.__watch;return {ticks:st.ticks,cost:st.cost,frames:st.frames};});
+  const watchStats=()=>p.evaluate(()=>{const f=[...document.querySelectorAll('iframe[data-component-project-frame="true"]')][0];const st=f.contentWindow.__watch;return {ticks:st.ticks,cost:st.cost,frames:st.frames};});
   // Ticks, frames, the most ticks in one frame and the watcher's time per
   // frame over `k` frames (or, when the frame is hidden, `ms` of time).
   async function sampleWatch(k=30){
-    await p.evaluate(()=>{const f=[...document.querySelectorAll('iframe[title="Editable component preview"]')][0];const st=f.contentWindow.__watch;st.max=0;st.last=st.ticks;});
+    await p.evaluate(()=>{const f=[...document.querySelectorAll('iframe[data-component-project-frame="true"]')][0];const st=f.contentWindow.__watch;st.max=0;st.last=st.ticks;});
     const a=await watchStats();const deadline=Date.now()+15000;let b=a;
     while(Date.now()<deadline){await p.waitForTimeout(100);b=await watchStats();if(b.frames-a.frames>=k)break;}
-    const max=await p.evaluate(()=>[...document.querySelectorAll('iframe[title="Editable component preview"]')][0].contentWindow.__watch.max);
+    const max=await p.evaluate(()=>[...document.querySelectorAll('iframe[data-component-project-frame="true"]')][0].contentWindow.__watch.max);
     const frames=b.frames-a.frames;
     return {ticks:b.ticks-a.ticks,frames,max,msPerFrame:frames?(b.cost-a.cost)/frames:0};
   }
@@ -620,11 +624,11 @@ try {
     await selectCardPointerOff();
     let w=await sampleWatch(15);
     assert.ok(w.ticks>0,name+': the loop runs while selected ('+JSON.stringify(w)+')');
-    await p.evaluate(()=>{document.querySelector('iframe[title="Editable component preview"]').style.display='none';});
+    await p.evaluate(()=>{document.querySelector('iframe[data-component-project-frame="true"]').style.display='none';});
     await p.waitForTimeout(400);
     const a=await watchStats();await p.waitForTimeout(1200);const b=await watchStats();
     assert.equal(b.ticks-a.ticks,0,name+': hidden, no loop ('+JSON.stringify({a,b})+')');
-    await p.evaluate(()=>{document.querySelector('iframe[title="Editable component preview"]').style.display='';});
+    await p.evaluate(()=>{document.querySelector('iframe[data-component-project-frame="true"]').style.display='';});
     await frames(3);
     await card().evaluate(n=>{n.style.marginLeft='40px';});
     await p.waitForTimeout(700);
@@ -640,7 +644,7 @@ try {
     await selectCardPointerOff();
     let w=await sampleWatch(15);
     assert.ok(w.ticks>0,name+': the loop runs while selected');
-    await p.evaluate(()=>{const f=document.querySelector('iframe[title="Editable component preview"]');f.__isonimEmbeddedBridgeCleanup();});
+    await p.evaluate(()=>{const f=document.querySelector('iframe[data-component-project-frame="true"]');f.__isonimEmbeddedBridgeCleanup();});
     await p.waitForTimeout(200);
     w=await sampleWatch(20);
     assert.equal(w.ticks,0,name+': disposed, no loop ('+JSON.stringify(w)+')');

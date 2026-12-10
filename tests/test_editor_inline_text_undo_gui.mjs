@@ -73,7 +73,7 @@ try {
   const p=await browser.newPage({viewport:{width:1440,height:900}});p.setDefaultTimeout(60000);
   p.on('pageerror',e=>proof.errors.push(e.message));
   await p.route(url=>!url.href.startsWith(origin),route=>route.abort());
-  const frame=()=>p.frameLocator('iframe[title="Editable component preview"]');
+  const frame=()=>p.frameLocator('iframe[data-component-project-frame="true"]');
   const card=()=>frame().getByTestId('component-edit-preview');
   const titlePath='article[data-testid="component-edit-preview"] > h1';
   const title=()=>frame().locator(titlePath);
@@ -131,8 +131,8 @@ try {
   // replaces the frame's document; wait for the replacement, marked on the
   // old window, not for a time.
   const modeButton=(mode)=>p.locator('[aria-label="Preview mode"]').getByRole('button',{name:'Switch to '+mode+' mode',exact:true});
-  const frameWindowMarked=()=>p.evaluate(()=>{const w=document.querySelector('iframe[title="Editable component preview"]')?.contentWindow;if(w)w.__inlineTextMark=true;});
-  const frameReplaced=()=>p.waitForFunction(()=>{const w=document.querySelector('iframe[title="Editable component preview"]')?.contentWindow;return !!w&&!w.__inlineTextMark&&w.document.readyState==='complete'&&!!w.document.querySelector('[data-testid="component-edit-preview"]');});
+  const frameWindowMarked=()=>p.evaluate(()=>{const w=document.querySelector('iframe[data-component-project-frame="true"]')?.contentWindow;if(w)w.__inlineTextMark=true;});
+  const frameReplaced=()=>p.waitForFunction(()=>{const w=document.querySelector('iframe[data-component-project-frame="true"]')?.contentWindow;return !!w&&!w.__inlineTextMark&&w.document.readyState==='complete'&&!!w.document.querySelector('[data-testid="component-edit-preview"]');});
   async function rebuild(){
     await frameWindowMarked();
     await modeButton('view').click();

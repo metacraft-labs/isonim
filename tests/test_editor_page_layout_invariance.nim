@@ -14,8 +14,8 @@
 ## shell mounts (``activeView``) and the device-frame layout stay constant,
 ## and Edit only OVERLAYS the selection/inspector bridge on the same page
 ## render. Leaving Edit restores the exact prior surface (round-trip
-## invariance). Component stories keep their evComponentDetail →
-## evComponentEdit split unchanged.
+## invariance). A component story likewise stays on its View surface,
+## ``evComponentDetail``, in every mode.
 
 import std/[unittest, strutils, tables]
 import isonim/core/[signals, computation, owner]
@@ -136,10 +136,16 @@ suite "Editor preview layout invariance across View/Edit":
 
       dispose()
 
-  test "component story still opens the source-edit canvas in Edit (unchanged)":
-    ## Guard against over-broadening the fix: component stories keep their
-    ## existing evComponentDetail → evComponentEdit behavior.
+  test "component story keeps its one preview surface across View, Comment and Edit":
+    ## The same invariant for a component story. Entering Comment or Edit
+    ## used to swap ``evComponentDetail`` for ``evComponentEdit``: a second
+    ## iframe, sized by the viewport chip and scaled down to the column,
+    ## where View lays the story out at the column's width. The visible
+    ## frame changed, and leaving Edit did not swap back. Now every mode
+    ## shows the detail view's frame, at the same width, and only Comment
+    ## and Edit add the selection bridge to its document.
     createRoot do (dispose: proc()):
+      let r = MockRenderer()
       let vm = createEditorVM()
       vm.sidebar.groups.val = @[
         StoryGroup(
@@ -150,11 +156,42 @@ suite "Editor preview layout invariance across View/Edit":
                       kind: skComponent, group: "TaskRow")
         ])
       ]
+      vm.preview.hook = proc(story: StoryRef; platform: Platform): ProjectPreview =
+        ProjectPreview(
+          status: ppsRendered,
+          story: story,
+          title: story.name,
+          documentHtml: "<main data-testid=\"" & pageDocMarker &
+            "\">component story</main>")
       check vm.selectStory(StoryRef(group: "TaskRow", name: "Active task",
         kind: skComponent, index: 0))
       check vm.activeView.val == evComponentDetail
-      vm.setEditMode(emEdit)
-      check vm.editMode.val == emEdit
-      check vm.activeView.val == evComponentEdit
-      # Leaving to View keeps the component-story behavior as it was.
+      let shell = renderEditorShell[MockRenderer, MockNode](r, vm)
+      let detail = findByAttr(shell, "data-component-detail", "true")
+      let edit = findByAttr(shell, "data-component-edit", "true")
+      let frame = findByAttr(shell, "data-component-project-frame", "true")
+      check detail != nil
+      check edit != nil
+      check frame != nil
+
+      var viewWidth = ""
+      for (mode, bridged) in [(emView, false), (emComment, true),
+          (emEdit, true), (emView, false), (emEdit, true)]:
+        vm.setEditMode(mode)
+        check vm.editMode.val == mode
+        # The surface the shell shows is the one View showed ...
+        check vm.activeView.val == evComponentDetail
+        check detail.styles["display"] == "flex"
+        check edit.styles["display"] == "none"
+        # ... the frame is laid out at the same width ...
+        if viewWidth.len == 0:
+          viewWidth = frame.styles["width"]
+          check viewWidth.len > 0
+        check frame.styles["width"] == viewWidth
+        check frame.styles["display"] == "block"
+        # ... and holds the same story, with the bridge only outside View.
+        let srcdoc = frame.attributes["srcdoc"]
+        check srcdoc.contains(pageDocMarker)
+        check srcdoc.contains("isonim-editor-selection-style") == bridged
+
       dispose()
