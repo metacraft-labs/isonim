@@ -2217,6 +2217,174 @@ __ISONIM_SCENE_GRAPH_WALK__
       return value;
     } catch (e) { return ''; }
   }
+  // A math function in a value. The CSSOM keeps no authored text for one: it
+  // serialises `calc(2px + 3px)` as `calc(5px)`, so a deciding block's text
+  // for a side that holds one is read from source (`authoredSideText`).
+  const ISONIM_MATH_FUNCTION = /(^|[^\w-])(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp)\(/i;
+  // What the key of a rule says of where it is: its kind and selector as
+  // written (`authoredSelector`, so a rule held at rest keeps its name), or
+  // its condition or layer name. A rule of the preview's sheet and one
+  // parsed from source text in a scratch sheet have the same key when they
+  // are the same rule.
+  function sourceRuleKey(rule) {
+    const kind = rule.constructor && rule.constructor.name;
+    if (kind === 'CSSStyleRule') return kind + ' ' + authoredSelector(rule);
+    if (kind === 'CSSMediaRule' || kind === 'CSSSupportsRule' || kind === 'CSSContainerRule') {
+      return kind + ' ' + rule.conditionText;
+    }
+    if (kind === 'CSSLayerBlockRule') return kind + ' ' + rule.name;
+    if (kind === 'CSSScopeRule') return kind + ' ' + (rule.start || '') + ' to ' + (rule.end || '');
+    return kind || '';
+  }
+  // The blocks of a sheet's source text, as a tree: each block's prelude,
+  // where it starts, and its own text (its body less the blocks nested in
+  // it) as the pieces between them. Comments are blanked first; strings and
+  // escapes are skipped over, so a brace in either is not a block.
+  function sourceBlocks(raw) {
+    const text = raw.replace(/\/\*[\s\S]*?\*\//g, (comment) => ' '.repeat(comment.length));
+    const root = { prelude: '', children: [], pieces: [], from: 0 };
+    const stack = [root];
+    let statement = 0, parens = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (c === '\\') { i++; continue; }
+      if (c === '"' || c === "'") {
+        for (i++; i < text.length && text[i] !== c; i++) if (text[i] === '\\') i++;
+        continue;
+      }
+      if (c === '(') parens++;
+      else if (c === ')') { if (parens > 0) parens--; }
+      else if (c === ';' && parens === 0) statement = i + 1;
+      else if (c === '{') {
+        const parent = stack[stack.length - 1];
+        parent.pieces.push(text.slice(parent.from, statement));
+        const node = { prelude: text.slice(statement, i).trim(), children: [], pieces: [], from: i + 1 };
+        parent.children.push(node);
+        stack.push(node);
+        statement = i + 1;
+        parens = 0;
+      } else if (c === '}') {
+        if (stack.length === 1) return null;
+        const node = stack.pop();
+        node.pieces.push(text.slice(node.from, i));
+        stack[stack.length - 1].from = i + 1;
+        statement = i + 1;
+        parens = 0;
+      }
+    }
+    return stack.length === 1 ? root : null;
+  }
+  // A source block's key: its prelude parsed, inside its ancestors' preludes
+  // (a nested selector is read against its parent's), in a scratch sheet.
+  // `null` for one the browser drops.
+  function sourceBlockKey(context, prelude) {
+    try {
+      const scratch = new CSSStyleSheet();
+      scratch.replaceSync(context.map((outer) => outer + '{').join('') + prelude + '{}' +
+        '}'.repeat(context.length));
+      let rule = scratch.cssRules[0];
+      for (let depth = 0; depth < context.length && rule; depth++) rule = rule.cssRules && rule.cssRules[0];
+      return rule ? sourceRuleKey(rule) : null;
+    } catch (e) { return null; }
+  }
+  // What ``rule`` declares for ``side`` as written in the text of the
+  // `<style>` element that holds it, checked against the preview's
+  // stylesheet; '' where it cannot be told.
+  //
+  // The rule's block is found by its CSSOM rule path: the keys of the rules
+  // it is nested in (`@media`, `@supports`, `@layer`, `@container`,
+  // `@scope`, style rules) and its own. The sheet's rules with that path
+  // and the source's blocks with it must be as many, and the rule is the
+  // block at its own place among them (the same selector under another
+  // condition, or at another depth, is another path). Its own declarations
+  // are read as the cascade reads one block: the side's own or a
+  // single-value shorthand's, each kept only if the browser parses it, the
+  // last one winning, an `!important` one over the others. Where the rule's
+  // own declaration of it follows a rule nested in the block, it is not the
+  // block's and nothing is read.
+  //
+  // The text does not see CSSOM edits made since it was parsed, so it is
+  // taken only where it parses to what the preview's block holds for the
+  // side, value and priority: a block a script changed in place, or a sheet
+  // the editor has since edited, shows the rendered value instead.
+  function authoredSideText(rule, side, shorthand) {
+    try {
+      const sheet = rule.parentStyleSheet;
+      const node = sheet && sheet.ownerNode;
+      if (!node || node.localName !== 'style') return '';
+      const root = sourceBlocks(node.textContent || '');
+      if (!root) return '';
+      const chain = [rule];
+      for (let parent = rule.parentRule; parent; parent = parent.parentRule) chain.unshift(parent);
+      const keys = chain.map(sourceRuleKey);
+      const live = [];
+      const walkLive = (rules, depth) => {
+        for (const candidate of rules) {
+          if (sourceRuleKey(candidate) !== keys[depth]) continue;
+          if (depth === keys.length - 1) live.push(candidate);
+          else if (candidate.cssRules) walkLive(candidate.cssRules, depth + 1);
+        }
+      };
+      walkLive(sheet.cssRules, 0);
+      const written = [];
+      const keyMemo = new Map();
+      const keyOf = (context, prelude) => {
+        const at = context.join('\x1f') + '\x1e' + prelude;
+        if (!keyMemo.has(at)) keyMemo.set(at, sourceBlockKey(context, prelude));
+        return keyMemo.get(at);
+      };
+      const walkSource = (blocks, depth, context) => {
+        for (const block of blocks) {
+          if (keyOf(context, block.prelude) !== keys[depth]) continue;
+          if (depth === keys.length - 1) written.push(block);
+          else walkSource(block.children, depth + 1, context.concat([block.prelude]));
+        }
+      };
+      walkSource(root.children, 0, []);
+      const at = live.indexOf(rule);
+      if (at < 0 || live.length !== written.length) return '';
+      const block = written[at];
+      let winner = null;
+      for (let piece = 0; piece < block.pieces.length; piece++) {
+        const declarations = [];
+        let depth = 0, current = '';
+        for (const c of block.pieces[piece] + ';') {
+          if (c === '(') depth++;
+          if (c === ')') depth--;
+          if (c === ';' && depth === 0) { declarations.push(current); current = ''; }
+          else current += c;
+        }
+        for (const declaration of declarations) {
+          const colon = declaration.indexOf(':');
+          if (colon < 0) continue;
+          const name = declaration.slice(0, colon).trim().toLowerCase();
+          if (name !== side && name !== shorthand) continue;
+          if (piece > 0) return '';
+          let value = declaration.slice(colon + 1).trim();
+          const important = /!\s*important\s*$/i.test(value);
+          value = value.replace(/\s*!\s*important\s*$/i, '');
+          const scratch = new CSSStyleSheet();
+          scratch.replaceSync('x{' + name + ':' + value + (important ? ' !important' : '') + '}');
+          const parsed = scratch.cssRules[0] && scratch.cssRules[0].style;
+          const reads = parsed ? parsed.getPropertyValue(side) : '';
+          if (!reads) continue;
+          // A shorthand of several values gives the side only part of its
+          // text: where it wins, nothing is read.
+          let outer = value;
+          while (/\([^()]*\)/.test(outer)) outer = outer.replace(/\([^()]*\)/g, '');
+          const several = name === shorthand && /\s/.test(outer);
+          if (!winner || important || !winner.important) {
+            winner = { value: several ? '' : value, important, reads };
+          }
+        }
+      }
+      if (!winner || !winner.value) return '';
+      if (winner.reads !== rule.style.getPropertyValue(side) ||
+          (winner.important ? 'important' : '') !== rule.style.getPropertyPriority(side)) return '';
+      return winner.value;
+    } catch (e) { return ''; }
+  }
+  window.__isonimAuthoredSideText = authoredSideText;
   // The family a property sets part of, for telling whether a logical
   // property can set a physical one: the logical side, corner or size maps
   // to a physical one by the writing mode and direction, so any member of
@@ -2968,6 +3136,13 @@ __ISONIM_SCENE_GRAPH_WALK__
             if (!specified && block !== el.style && !hold.selfMoving) {
               const rule = rules.find((candidate) => ruleIdentity(candidate) === decided);
               if (rule) specified = sourceSpecified(rule, shorthand, side, el);
+            }
+            // A math function as the CSSOM serialises it (`calc(5px)`) is not
+            // what was written: it is read from the rule's source, wherever
+            // the rule sits, or the field shows the rendered value.
+            if (block !== el.style && ISONIM_MATH_FUNCTION.test(specified)) {
+              const rule = rules.find((candidate) => ruleIdentity(candidate) === decided);
+              specified = rule ? authoredSideText(rule, side, shorthand) : '';
             }
             if (/^-?(\d+\.?\d*|\.\d+)(px|rem|em|%|vw|vh|vmin|vmax|ch|ex|pt|cm|mm|in|pc)?$/i.test(specified)) {
               specified = '';
