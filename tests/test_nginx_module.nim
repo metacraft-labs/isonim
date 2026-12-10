@@ -483,6 +483,66 @@ suite "nginx Module - Handler response contract":
     check streamed.body == "<p>POST /r</p>" & script
 
 
+suite "nginx Module - Response buffer limit":
+  ## `maxBufferSize` bounds the response body in bytes: the page and the
+  ## hydration script after it; 0 means unlimited.  A larger response is
+  ## answered with 500 and none of it is sent.
+  let page = "<main>page</main>"
+  let script = generateHydrationScript()
+  let reqApp: AppRendererReq = proc(req: RequestInfo): string = pageApp()
+
+  test "buffered_response_over_max_buffer_size_is_500_and_unsent":
+    let conf = parseLocConf(enabled = true, appName = "a",
+        maxBufferSize = page.len + script.len - 1)
+    for res in [handleSsrRequest(conf, RequestInfo(uri: "/"), pageApp),
+        handleSsrRequest(conf, RequestInfo(uri: "/"), reqApp)]:
+      check res.statusCode == 500
+      check res.body == "IsoNim SSR: response too large"
+      check res.chunks.len == 0
+
+  test "streamed_response_over_max_buffer_size_is_500_before_any_chunk":
+    let conf = parseLocConf(enabled = true, appName = "a",
+        maxBufferSize = page.len + script.len - 1)
+    var received: seq[string]
+    let onChunk = proc(chunk: string) = received.add chunk
+    for res in [
+        handleStreamingSsrRequest(conf, RequestInfo(uri: "/"), pageApp, onChunk),
+        handleStreamingSsrRequest(conf, RequestInfo(uri: "/"), reqApp, onChunk)]:
+      check res.statusCode == 500
+      check res.body == "IsoNim SSR: response too large"
+      check res.chunks.len == 0
+    check received.len == 0
+
+  test "response_of_exactly_max_buffer_size_is_sent_whole":
+    ## The hydration script counts only where the location emits it.
+    for (hydration, body) in [(true, page & script), (false, page)]:
+      let conf = parseLocConf(enabled = true, appName = "a",
+          maxBufferSize = body.len, hydrationEnabled = hydration)
+      let buffered = handleSsrRequest(conf, RequestInfo(uri: "/"), pageApp)
+      check buffered.statusCode == 200
+      check buffered.body == body
+      var received: seq[string]
+      let streamed = handleStreamingSsrRequest(conf, RequestInfo(uri: "/"),
+        pageApp, proc(chunk: string) = received.add chunk)
+      check streamed.statusCode == 200
+      check streamed.body == body
+      check received.join("") == body
+
+  test "zero_max_buffer_size_is_unlimited":
+    let big = repeat('x', 1 shl 20)
+    let conf = parseLocConf(enabled = true, appName = "a", maxBufferSize = 0,
+        hydrationEnabled = false)
+    let app = proc(): string = big
+    let buffered = handleSsrRequest(conf, RequestInfo(uri: "/"), app)
+    check buffered.statusCode == 200
+    check buffered.body.len == big.len
+    var received: seq[string]
+    let streamed = handleStreamingSsrRequest(conf, RequestInfo(uri: "/"), app,
+      proc(chunk: string) = received.add chunk)
+    check streamed.statusCode == 200
+    check received.join("").len == big.len
+
+
 when defined(isNginxTest):
   suite "nginx Module - Mock Chain":
     test "mock_chain_collects_chunks":

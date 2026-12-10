@@ -44,7 +44,8 @@ proc handleSsrRequest*(conf: IsoNimLocConf; reqInfo: RequestInfo;
   ## 1. Validates configuration
   ## 2. Calls renderToString with the app
   ## 3. Optionally appends hydration script
-  ## 4. Returns the complete response
+  ## 4. Refuses a response larger than `maxBufferSize` (500)
+  ## 5. Returns the complete response
   if not conf.isValid():
     return HandlerResult(
       statusCode: NGX_HTTP_INTERNAL_SERVER_ERROR.int,
@@ -64,6 +65,13 @@ proc handleSsrRequest*(conf: IsoNimLocConf; reqInfo: RequestInfo;
   if conf.hydrationEnabled:
     html = html & generateHydrationScript(nonce = conf.scriptNonce)
 
+  # Enforce the location's response buffer limit (0 = unlimited)
+  if conf.maxBufferSize > 0 and html.len > conf.maxBufferSize:
+    return HandlerResult(
+      statusCode: NGX_HTTP_INTERNAL_SERVER_ERROR.int,
+      body: "IsoNim SSR: response too large",
+    )
+
   result = HandlerResult(
     statusCode: NGX_HTTP_OK.int,
     headers: @[
@@ -79,6 +87,8 @@ proc handleStreamingSsrRequest*(conf: IsoNimLocConf; reqInfo: RequestInfo;
   ## Streaming SSR handler. Renders the app and calls onChunk for each
   ## piece of output. This simulates what the real nginx handler would
   ## do: write each chunk to an ngx_buf_t and flush via output_filter.
+  ## A response larger than `maxBufferSize` is refused (500) before any
+  ## chunk is sent.
   if not conf.isValid():
     return HandlerResult(
       statusCode: NGX_HTTP_INTERNAL_SERVER_ERROR.int,
@@ -100,12 +110,23 @@ proc handleStreamingSsrRequest*(conf: IsoNimLocConf; reqInfo: RequestInfo;
       body: "IsoNim SSR: render error",
     )
 
+  let script =
+    if conf.hydrationEnabled: generateHydrationScript(nonce = conf.scriptNonce)
+    else: ""
+
+  # Enforce the location's response buffer limit (0 = unlimited) before
+  # the first chunk goes out
+  if conf.maxBufferSize > 0 and html.len + script.len > conf.maxBufferSize:
+    return HandlerResult(
+      statusCode: NGX_HTTP_INTERNAL_SERVER_ERROR.int,
+      body: "IsoNim SSR: response too large",
+    )
+
   # Write the rendered HTML to the stream
   stream.write(html)
 
   # Append hydration script if enabled
   if conf.hydrationEnabled:
-    let script = generateHydrationScript(nonce = conf.scriptNonce)
     stream.write(script)
     html = html & script
 
