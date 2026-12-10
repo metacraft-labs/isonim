@@ -1,6 +1,10 @@
-## Pure metadata checked on C and JS, without test doubles.
+## Pure metadata checked on C and JS, without test doubles. The head's
+## renderer-backend form is built through `isonim/testing/mock_dom`'s
+## in-memory `MockRenderer`, the backend `isonim/static/head` names for it.
 import std/[unittest, strutils, json, algorithm]
+import std/tables
 import isonim/static/[sitemap, head, buildinfo, robots, urls]
+import isonim/testing/mock_dom
 suite "static metadata boundaries":
   test "calendar and timezone components must be valid":
     for date in ["2026-02-31", "2026-02-29", "2026-04-31", "2026-10-21T12:00+99:99"]:
@@ -91,3 +95,74 @@ suite "web origins":
     for bad in ["https://cdn.example.net/images", "https://cdn.example.net?x", "https://cdn.example.net#x",
         "cdn.example.net", "//cdn.example.net", "ftp://cdn.example.net", "https://a@cdn.example.net", ""]:
       expect ValueError: discard parseWebOrigin(bad)
+
+suite "site URLs and XML text":
+  test "joinSiteUrl drops every trailing slash of the base URL":
+    check joinSiteUrl("https://example.org//", "/a") == "https://example.org/a"
+    check joinSiteUrl("https://example.org///", "a") == "https://example.org/a"
+
+  test "xmlEscape escapes all five XML special characters":
+    check xmlEscape("a&b<c>d\"e'f") == "a&amp;b&lt;c&gt;d&quot;e&apos;f"
+
+  test "webOrigin trims the value, and refuses dotted and trailing-junk hosts":
+    # An attribute value can carry surrounding whitespace; the URL inside is
+    # the same.
+    check webOrigin("  https://cdn.example.net/a.png\n") == "https://cdn.example.net"
+    for other in ["https://.example.org/", "https://[2001:db8::1]x/"]:
+      check webOrigin(other) == ""
+
+suite "W3C Datetime boundaries":
+  test "hours stop at 23, minutes at 59, days start at 01":
+    for bad in ["2026-10-21T24:00Z", "2026-10-21T12:60Z", "2026-10-00",
+        "2026-10-21T12:3Z", "2026-10-21T12:30x00Z", "2026-10-21T12:30:5Z"]:
+      check not isW3cDatetime(bad)
+    for good in ["2026-10-21T23:59Z", "2026-10-01", "2026-10-21T00:00:00Z"]:
+      check isW3cDatetime(good)
+
+suite "robots.txt values":
+  test "a line break in any value, CR included, is refused":
+    for bad in [RobotsGroup(userAgent: "Bot\nUser-agent: *", allow: @["/"]),
+                RobotsGroup(userAgent: "*", allow: @["/a\nDisallow: /"]),
+                RobotsGroup(userAgent: "*", disallow: @["/a\rAllow: /"])]:
+      expect ValueError: discard renderRobots([bad])
+    expect ValueError: discard renderRobots("/sitemap.xml\nUser-agent: Evil")
+    expect ValueError: discard renderRobots("/sitemap.xml\r")
+
+suite "build.json values":
+  test "an epoch of 0 is a time, not an unknown one":
+    check renderBuildJson(SiteBuildInfo(sourceDateEpoch: 0)).contains("\"sourceDateEpoch\": 0,\n")
+    check renderBuildJson(SiteBuildInfo(sourceDateEpoch: -1)).contains("\"sourceDateEpoch\": null,\n")
+
+suite "SEO head optional parts":
+  test "a page without its own title is titled by the site alone":
+    check formatPageTitle("", "Example") == "Example"
+    check formatPageTitle("Post", "Example") == "Post — Example"
+
+  test "JSON-LD names a URL and a publisher only when the head has them":
+    let bare = parseJson(articleJsonLd(DocumentHead(title: "T", description: "D"), "Article"))
+    check not bare.hasKey("url")
+    check not bare.hasKey("publisher")
+    let full = parseJson(articleJsonLd(DocumentHead(title: "T", description: "D",
+      canonicalUrl: "https://example.org/t", siteName: "Example"), "Article"))
+    check full["url"].getStr == "https://example.org/t"
+    check full["publisher"]["name"].getStr == "Example"
+
+  test "a theme color without a media query has no media attribute, and is escaped":
+    let html = renderDocumentHeadHtml(DocumentHead(themeColors: @[
+      ThemeColor(color: "#fff\">&")]))
+    check html.contains("<meta name=\"theme-color\" content=\"#fff&quot;>&amp;\" />")
+    check "media=" notin html
+
+  test "the renderer-backend head carries the title and the image metas":
+    let r = MockRenderer()
+    let head = renderDocumentHead[MockRenderer, MockNode](r, DocumentHead(title: "Post — Example",
+      description: "D", canonicalUrl: "https://example.org/p", ogImage: "https://example.org/og.png"))
+    check head.tag == "head"
+    var title = ""
+    var images: seq[string]
+    for child in head.children:
+      if child.tag == "title": title = child.textContent
+      if child.tag == "meta" and child.attributes.getOrDefault("content") == "https://example.org/og.png":
+        images.add child.attributes.getOrDefault("property") & child.attributes.getOrDefault("name")
+    check title == "Post — Example"
+    check images == @["og:image", "twitter:image"]
