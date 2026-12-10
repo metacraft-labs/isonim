@@ -84,6 +84,11 @@
  * (https://www.w3.org/TR/SVG2/painting.html#StrokeProperties). With no
  * stroke drawn they do not apply: each row is shown disabled, with the
  * reason, and reads as a dash.
+ * (17) The Layers panel lists the symbol's shapes, one row each: a
+ * symbol that draws none shows no rows, only a note that it has no layers
+ * and how one is added, while Fill and Stroke say nothing is drawn; a
+ * symbol whose content is a bare `<path>` lists that path (editor spec
+ * "Symbols": a symbol's drawn shapes are its objects).
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -148,13 +153,14 @@ try {
     await assertPoll(()=>host().getAttribute('data-vector-source-pending'),'0',what+': the canvas marks the source saved');
     return sources();
   }
-  async function openVector(ro){
+  async function openVector(ro,{empty=false}={}){
     readOnly=ro?'1':'';
     await p.goto(origin+'/?view=vector');
     await host().waitFor();
     // The loaded symbol's objects are imported asynchronously; the accepted
-    // canvas is taken once they are.
-    await assertPoll(async()=>(await host().getAttribute('data-vector-accepted-count'))===(await host().getAttribute('data-vector-object-count'))&&(await count())>0,true,'the symbol is loaded');
+    // canvas is taken once they are. A symbol that draws nothing (`empty`)
+    // has no objects to wait for.
+    await assertPoll(async()=>(await host().getAttribute('data-vector-accepted-count'))===(await host().getAttribute('data-vector-object-count'))&&(empty||(await count())>0),true,'the symbol is loaded');
     await p.waitForTimeout(500);
     assert.match(await sources()||'',/<svg/,'the vector file\'s starting content is published');
     await p.evaluate(()=>{window.__vectorEvents=0;document.addEventListener('isonim-vector-source-change',()=>{window.__vectorEvents++;},true);});
@@ -882,6 +888,35 @@ try {
     svgSymbol='';symbolMarkup='';
     assert.deepEqual(wrong,[],'the Width, Cap and Join rows report the stroke the canvas draws');
     cases.push('the Width, Cap and Join rows report the stroke drawn -- own, inherited or SVG\'s initial values -- and do not apply without a stroke');
+  }
+
+  // 17. The Layers panel lists the symbol's shapes: none for a symbol that
+  // draws nothing, which shows the empty note instead, and the path of a
+  // bare-path symbol. Every sample is checked before the case fails.
+  {
+    const panel=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');
+      const note=document.querySelector('[data-vector-layers-empty="true"]');
+      return {rows:Array.from(document.querySelectorAll('[aria-label^="Select vector layer "]')).map(n=>n.getAttribute('aria-label').slice('Select vector layer '.length)),
+        note:note&&note.getClientRects().length>0?note.textContent:null,
+        fill:document.querySelector('[data-vector-inspector-fill]').textContent,
+        stroke:document.querySelector('[data-vector-inspector-stroke]').textContent,
+        symbolObjects:h.__isonimVectorEditor.canvas.getObjects().filter(o=>/^(symbol-layer|imported)-/.test(o.name||'')).length};});
+    const emptyNote='No layers. This symbol draws no shapes; draw one with a shape tool to add a layer.';
+    const samples=[
+      ['a symbol that draws no shapes','1','<!-- nothing drawn -->',true,
+        {rows:[],note:emptyNote,fill:'No fill',stroke:'No stroke',symbolObjects:0}],
+      ['a symbol whose content is a bare path','','',false,
+        {rows:['Path 1'],note:null,fill:'#000000 (default)',stroke:'No stroke',symbolObjects:1}]];
+    const wrong=[];
+    for(const [what,whole,markup,empty,expected] of samples){
+      svgSymbol=whole;symbolMarkup=markup;
+      await openVector(false,{empty});
+      const got=await panel();
+      try{assert.deepEqual(got,expected);}catch{wrong.push({what,got,expected});}
+    }
+    svgSymbol='';symbolMarkup='';
+    assert.deepEqual(wrong,[],'the Layers panel lists the symbol\'s shapes, and says when there are none');
+    cases.push('the Layers panel lists the symbol\'s shapes: an empty note and no rows for a symbol that draws none, the path of a bare-path symbol');
   }
 
   assert.deepEqual(errors,[]);

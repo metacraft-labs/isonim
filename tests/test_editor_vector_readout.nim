@@ -142,3 +142,17 @@ suite "vector inspector stroke width, cap and join":
       check readout.paint == (color: "", implicit: false)
       check strokeDetails(markup) == @[(value: "", implicit: false),
         (value: "", implicit: false), (value: "", implicit: false)]
+
+suite "vector layers":
+  test "a symbol that draws no shapes has no layers":
+    check svgLayerNames(svg("")).len == 0
+    check svgLayerNames(svg("<!-- nothing drawn --><title>Empty</title>")).len == 0
+    check svgLayerNames(svg("<defs><linearGradient id=\"g\"/></defs><g/>")).len == 0
+    check svgLayerNames("").len == 0
+
+  test "one row per drawn shape, whole document or bare markup":
+    check svgLayerNames(svg("<path d=\"M0 0h9v9z\"/><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\"/>")) ==
+      @["Path 1", "Line"]
+    check svgLayerNames("<path d=\"M0 0h9v9z\"/>") == @["Path 1"]
+    check svgLayerNames(svg("<circle data-name=\"Dial\" r=\"4\"/><rect id=\"frame\" width=\"2\" height=\"2\"/>")) ==
+      @["Dial", "frame"]

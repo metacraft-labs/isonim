@@ -263,3 +263,47 @@ proc svgReportedStroke*(svg: string): SvgStrokeReadout =
         linejoin: svgStrokeDetail(shape, sspStrokeLinejoin,
           svgInitialStrokeLinejoin))
   SvgStrokeReadout()
+
+proc svgLayerNames*(svg: string): seq[string] =
+  ## The Layers panel's rows for the symbol's content: one per drawn shape,
+  ## in drawing order (at most eight), named by its ``data-name`` or ``id``,
+  ## else by its kind. ``svg`` may be a whole ``<svg>`` document or bare
+  ## markup. Content that draws no shape has no layers, and the list is
+  ## empty.
+  var pos = 0
+  var pathIdx = 0
+  var rectIdx = 0
+  var lineIdx = 0
+  var circleIdx = 0
+  while pos < svg.len:
+    let lt = svg.find('<', pos)
+    if lt < 0: break
+    let gt = svg.find('>', lt + 1)
+    if gt < 0: break
+    let rawTag = svg[lt + 1 ..< gt].strip()
+    pos = gt + 1
+    if rawTag.len == 0 or rawTag[0] in {'/', '!', '?'}: continue
+    let tagName = svgTagName(rawTag)
+    if tagName notin svgShapeTags:
+      continue
+    let dn = svgAttrValue(rawTag, "data-name")
+    let explicitName = if dn.len > 0: dn else: svgAttrValue(rawTag, "id")
+    if explicitName.len > 0:
+      result.add explicitName
+    else:
+      case tagName
+      of "rect":
+        inc rectIdx
+        result.add (if rectIdx == 1: "Artboard Frame" else: "Rectangle " & $rectIdx)
+      of "path":
+        inc pathIdx
+        result.add "Path " & $pathIdx
+      of "circle", "ellipse":
+        inc circleIdx
+        result.add (if circleIdx == 1: "Circle" else: "Circle " & $circleIdx)
+      of "line":
+        inc lineIdx
+        result.add (if lineIdx == 1: "Line" else: "Line " & $lineIdx)
+      else:
+        result.add tagName.capitalizeAscii
+    if result.len >= 8: break

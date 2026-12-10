@@ -34,50 +34,8 @@ const
     ## An em dash: what the stroke's width, cap and join rows show when no
     ## stroke is drawn.
   noStrokeReason = "No stroke is drawn, so it has no width, cap or join."
-
-proc extractSvgLayers(svg: string): seq[string] =
-  if "<svg" notin svg.toLowerAscii:
-    return @["Circle", "Rectangle", "Line"]
-  var pos = 0
-  var pathIdx = 0
-  var rectIdx = 0
-  var lineIdx = 0
-  var circleIdx = 0
-  while pos < svg.len:
-    let lt = svg.find('<', pos)
-    if lt < 0: break
-    let gt = svg.find('>', lt + 1)
-    if gt < 0: break
-    let rawTag = svg[lt + 1 ..< gt].strip()
-    pos = gt + 1
-    if rawTag.len == 0 or rawTag[0] in {'/', '!', '?'}: continue
-    let spaceIdx = rawTag.find({' ', '\t', '\n', '\r', '/'})
-    let tagName = (if spaceIdx >= 0: rawTag[0 ..< spaceIdx] else: rawTag).toLowerAscii
-    if tagName notin ["rect", "path", "circle", "ellipse", "line", "polygon", "polyline"]:
-      continue
-    let dn = svgAttrValue(rawTag, "data-name")
-    let explicitName = if dn.len > 0: dn else: svgAttrValue(rawTag, "id")
-    if explicitName.len > 0:
-      result.add explicitName
-    else:
-      case tagName
-      of "rect":
-        inc rectIdx
-        result.add (if rectIdx == 1: "Artboard Frame" else: "Rectangle " & $rectIdx)
-      of "path":
-        inc pathIdx
-        result.add "Path " & $pathIdx
-      of "circle", "ellipse":
-        inc circleIdx
-        result.add (if circleIdx == 1: "Circle" else: "Circle " & $circleIdx)
-      of "line":
-        inc lineIdx
-        result.add (if lineIdx == 1: "Line" else: "Line " & $lineIdx)
-      else:
-        result.add tagName.capitalizeAscii
-    if result.len >= 8: break
-  if result.len == 0:
-    result = @["Circle", "Rectangle", "Line"]
+  noLayersNote = "No layers. This symbol draws no shapes; draw one with " &
+    "a shape tool to add a layer."
 
 proc extractSvgViewBoxSize(svg: string): tuple[w, h: string] =
   let lt = svg.find("<svg")
@@ -548,7 +506,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         svgStr = symbols[selected].svgContent
       let (vbW, vbH) = extractSvgViewBoxSize(svgStr)
       r.setTextContent(captMetaEl, symName & " · " & vbW & " × " & vbH & " px · SVG Symbol")
-      let parsedLayers = extractSvgLayers(svgStr)
+      let parsedLayers = svgLayerNames(svgStr)
       let hasSemantic = "data-name=" in svgStr or "id=" in svgStr
       let symChanged = symName != cachedSymName
       if symChanged:
@@ -574,6 +532,16 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       untrack proc() =
         createDetachedRoot proc(dispose: proc()) =
           layersDispose = dispose
+          # A symbol that draws no shapes has no layers; the panel says so,
+          # and how one is added, rather than listing rows for objects that
+          # do not exist.
+          if layerNames.len == 0:
+            let emptyNote = ui(r):
+              tdiv(`data-vector-layers-empty` = "true",
+                    padding = "6px 12px", font_size = "11px",
+                    color = textMuted, line_height = "1.5"):
+                text noLayersNote
+            r.appendChild(captLayersHost, emptyNote)
           for i, lName in layerNames:
             let idx = i
             let isSel = activeLayerSig.val == idx
