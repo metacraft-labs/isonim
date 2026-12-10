@@ -522,6 +522,7 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_ssr.nim
     {{rq}} nim c -r tests/test_escape_writers.nim
     {{rq}} nim c -r tests/test_streaming.nim
+    {{rq}} nim c -r tests/test_ssr_streaming_deprecations.nim
     {{rq}} nim c -r tests/test_dsl_ssr.nim
     {{rq}} nim c -r tests/test_dsl_helper_calls.nim
     {{rq}} nim c -r tests/test_round_trip.nim
@@ -976,6 +977,7 @@ test-ssr:
     {{rq}} nim c -r tests/test_escape_writers.nim
     {{rq}} nim c -r --out:build/test_ssr_serializer_safety tests/test_ssr_serializer_safety.nim
     {{rq}} nim c -r tests/test_streaming.nim
+    {{rq}} nim c -r tests/test_ssr_streaming_deprecations.nim
     {{rq}} nim c -r --out:build/tests/test_loading_boundary_ssr tests/test_loading_boundary_ssr.nim
     {{rq}} nim c -r tests/test_dsl_ssr.nim
     {{rq}} nim c -r tests/test_round_trip.nim
