@@ -8,8 +8,7 @@
 ## a refused edit "explains the refusal"; "Saving": a refusal is an alert in
 ## the status bar carrying the full text in `title`; "Layers": elements are
 ## named as the Layers panel names its rows (the bridge supplies those names;
-## see
-## `tests/test_editor_capture_fault_gui.mjs` for the browser half, which
+## see `tests/test_editor_capture_fault_gui.mjs` for the browser half, which
 ## checks them against the panel).
 ##
 ## Mocks, and why each is here:

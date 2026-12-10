@@ -2,9 +2,8 @@
 ## component-property, foundation-token and vector undo history.
 ##
 ## Editor spec "Saving" and "Universal Patterns". A catalog-only composition
-## with no edit adapter schedules no write
-## (2026-10-11-catalog-only-inline-edits-miss-the-winning-preview-declaration,
-## spec "Native project source capabilities"); that case uses no adapter at
+## with no edit adapter schedules no write (spec "Native project source
+## capabilities"); that case uses no adapter at
 ## all, and its browser half is `tests/test_editor_inline_preview_gui.mjs`.
 ##
 ## Edits written together to a rule that holds every declaration on one line
