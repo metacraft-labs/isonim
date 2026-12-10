@@ -353,11 +353,11 @@ template startAction(action: untyped): untyped =
     onCleanup proc() = action.endAction()
   action
 
-proc createAction*[A, R](run: proc(arg: A): PlatformFuture[R];
-                         lane: Lane = nil;
-                         whenBusy = WhenBusy.queue;
-                         onSettled: proc(arg: A;
-                                         outcome: Outcome[R]) = nil):
+proc createAction*[A; R: not void](run: proc(arg: A): PlatformFuture[R];
+                                   lane: Lane = nil;
+                                   whenBusy = WhenBusy.queue;
+                                   onSettled: proc(arg: A;
+                                                   outcome: Outcome[R]) = nil):
     Action[A, R] =
   ## An action that calls `run` for each run asked with `call` (see the
   ## module documentation). Runs of the actions that share `lane` run one at
@@ -369,10 +369,26 @@ proc createAction*[A, R](run: proc(arg: A): PlatformFuture[R];
   ## Not yet a stable API.
   ##
   ## `run` raising a `CatchableError`, or returning nil, fails that run; a
-  ## `Defect` propagates.
+  ## `Defect` propagates. The result type `R` cannot be `void` (the overload
+  ## below refuses it at the call).
   let action = Action[A, R](lane: (if lane == nil: newLane() else: lane),
                             whenBusy: whenBusy, run: run, hook: onSettled)
   startAction(action)
+
+const voidResultError = "an action's result cannot be void; return a " &
+  "value such as bool or an Ack object"
+  ## The refusal of an action whose `run` returns `PlatformFuture[void]`:
+  ## each asker and `onSettled` receive the run's result in its outcome, so
+  ## a write that answers nothing returns a value such as `bool` or an `Ack`
+  ## object.
+
+proc createAction*[A](run: proc(arg: A): PlatformFuture[void];
+                      lane: Lane = nil;
+                      whenBusy = WhenBusy.queue;
+                      onSettled: proc(arg: A;
+                                      outcome: Outcome[void]) = nil):
+    Action[A, void] {.error: voidResultError.}
+  ## Exists only to refuse a void result; see `createAction`.
 
 template ask(action, arg: untyped; guessed: static bool): untyped =
   ## The body of `call`, for both kinds of action. With `guessed`, `action`
@@ -426,7 +442,8 @@ template ask(action, arg: untyped; guessed: static bool): untyped =
       r.guessRun = GuessedAction[A, R](action).guess.begin(arg)
     untrack(proc() = lane.pump())
 
-proc call*[A, R](action: Action[A, R]; arg: A): PlatformFuture[Outcome[R]] =
+proc call*[A; R: not void](action: Action[A, R]; arg: A):
+    PlatformFuture[Outcome[R]] =
   ## Ask for a run with `arg`. Returns a future of the outcome of the run
   ## that carries the ask (for `coalesce`, the run it joined; for `refuse`,
   ## `refused` when the lane is busy). The future never fails, and `call`
