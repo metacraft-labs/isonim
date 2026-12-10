@@ -491,8 +491,45 @@ proc renderCreateStateStoryButton[R, E](r: R; vm: EditorVM;
   r.addEventListener(result, "click", create)
   r.addEventListener(result, "keydown", create)
 
+proc renderComponentEditRefusal[R, E](r: R; vm: EditorVM;
+    shownComponent: Signal[string]): E =
+  ## Why the last component commit was refused, where it was made: beside
+  ## the property and state controls it came from (editor spec "Saving": a
+  ## refusal the editor can know at the act is made at the act, "with the
+  ## reason where it was made"). A refused commit -- a property or state
+  ## choice, or Create story -- changes nothing, so without this line the
+  ## user saw nothing happen and was not told why. It shows the refusals of
+  ## the component the panel shows (`shownComponent`), and is hidden when
+  ## there are none. The full text is in `title` too, as the status bar's
+  ## refusal carries it.
+  result = ui(r):
+    tdiv(role = "alert",
+          `data-component-edit-refusal` = "true",
+          display = "none",
+          padding = "8px 10px",
+          border = "1px solid " & red,
+          border_radius = "6px",
+          background_color = bgCard,
+          color = red,
+          font_size = "11px",
+          line_height = "1.4"):
+      text ""
+  let node = result
+  createRenderEffect proc() =
+    let component = shownComponent.val
+    var messages: seq[string]
+    for diagnostic in vm.variants.diagnostics.val:
+      if diagnostic.message.len > 0 and
+          (diagnostic.component.len == 0 or diagnostic.component == component):
+        messages.add diagnostic.message
+    let message = messages.join(" ")
+    r.setTextContent(node, message)
+    r.setAttribute(node, "title", message)
+    r.setStyle(node, "display", if message.len > 0: "block" else: "none")
+
 proc populateComponentPropertyPanel[R, E](r: R; vm: EditorVM; panel, frame: E;
-    previewMutations: seq[PreviewVariantMutation]) =
+    previewMutations: seq[PreviewVariantMutation];
+    refusal: E; shownComponent: Signal[string]) =
   r.clearChildren(panel)
   let story = vm.selectedStory.val
   if story.kind notin {skComponent, skPattern}:
@@ -504,6 +541,7 @@ proc populateComponentPropertyPanel[R, E](r: R; vm: EditorVM; panel, frame: E;
     return
   let variant = vm.selectedComponentVariant(variants)
   let componentKey = variant.component
+  shownComponent.val = componentKey
   let coverage = vm.stateCoverageDiagnostics(componentKey)
   let pendingCount = vm.inspector.pendingSourceEdits.val.len
   vm.variants.stateDiagnostics.val = coverage
@@ -531,6 +569,9 @@ proc populateComponentPropertyPanel[R, E](r: R; vm: EditorVM; panel, frame: E;
         # No Save or Revert control: a property choice is written
         # automatically (editor spec "Saving"); Mod+Z takes it back.
   r.appendChild(panel, header)
+  # Kept across rebuilds of the panel, with its own effect: a refused commit
+  # changes nothing the panel reads, so the panel is not rebuilt for it.
+  r.appendChild(panel, refusal)
 
   # Property cards: show the first 3 by default; gate the rest behind a
   # native <details> disclosure so the panel stays compact.
@@ -821,6 +862,11 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
           background_color = bgSurface)
   r.setAttribute(componentProperties, "aria-label",
     "Component property schema and variant matrix")
+  # The component the property panel shows, and the line under its header
+  # that says why a commit made there was refused.
+  let shownComponent = createSignal("")
+  let componentEditRefusal = renderComponentEditRefusal[R, E](r, vm,
+    shownComponent)
   r.appendChild(content, componentProperties)
 
   let genericContent = ui(r):
@@ -1014,7 +1060,7 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
     r.setStyle(projectSection, "display", if showProject: "flex" else: "none")
     r.setStyle(genericContent, "display", if showProject: "none" else: "flex")
     r.populateComponentPropertyPanel(vm, propertyPanel, projectFrame,
-      preview.variantMutations)
+      preview.variantMutations, componentEditRefusal, shownComponent)
 
     # RS-M11 Pattern A + M-EVP-13: when the canvas takes over (non-Web
     # backend), open a real WebSocket from the editor bundle to that
