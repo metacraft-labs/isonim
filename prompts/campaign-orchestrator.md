@@ -477,11 +477,11 @@ IMPLEMENTATION POINTERS:
     - <file path 2> — <why>
 ```
 
-### E4. Relevant specs from `codetracer-specs/`
+### E4. Relevant specs (`spec:<store>/<path>` handles)
 
 ```
 SPECS TO CONSULT:
-  - isonim-specs/<file>.md
+  - spec:isonim/<file>.md
     § <section> — <why this matters here>
   - ...
 ```
@@ -591,7 +591,7 @@ committed locally cannot be captured, and a capture of it would not
 be replayable anywhere else.
 
 Where to push follows the Metacraft branching policy
-(`metacraft-dev-guidelines` `policies/branching-policy.md`): a
+(`spec:guidelines/policies/branching-policy.md`): a
 product repository (`isonim`, `isonim-examples`, ...) takes agent
 work on `agents`, directly and never through a pull request; a
 specification repository takes it on its mainline (`latest`). If
@@ -917,14 +917,14 @@ rather than `inject` during a running campaign.
 | User-facing assistant's prompt                | `isonim/prompts/ai-assistant.md`                                    |
 | Campaign doc format                           | `isonim/prompts/campaign-document.template.md`                      |
 | Reviewer prompt template                      | `isonim/prompts/design_review/reviewer_prompt.template`             |
-| Brief format + DB schema                      | `isonim-specs/isonim-editor.md` § _Design Briefs & Review Database_ |
-| Campaign architecture spec                    | `isonim-specs/isonim-editor.md` § _AI Assistant & Design Campaigns_ |
-| Methodology — visual design iteration         | `codetracer-specs/Methodologies/visual-design-iteration.md`         |
-| Cross-platform architecture                   | `isonim-specs/isonim-cross-platform-architecture.md`                |
-| ViewModel/View testing                        | `isonim-specs/isonim-viewmodel-testing.md`                          |
-| Bridge protocol (capture pipeline lives here) | `isonim-specs/isonim-render-stream.status.org`                      |
-| Code quality guidelines                       | `metacraft-specs/policies/code-quality-guidelines.md`               |
-| Continuous benchmarking                       | `metacraft-specs/policies/continuous-benchmarking.md`               |
+| Brief format + DB schema                      | `spec:isonim/isonim-editor.md` § _Design Briefs & Review Database_ |
+| Campaign architecture spec                    | `spec:isonim/isonim-editor.md` § _AI Assistant & Design Campaigns_ |
+| Methodology — visual design iteration         | `spec:codetracer/Methodologies/visual-design-iteration.md`         |
+| Cross-platform architecture                   | `spec:isonim/isonim-cross-platform-architecture.md`                |
+| ViewModel/View testing                        | `spec:isonim/isonim-viewmodel-testing.md`                          |
+| Bridge protocol (capture pipeline lives here) | `spec:isonim/isonim-render-stream.status.org`                      |
+| Code quality guidelines                       | `spec:metacraft/policies/code-quality-guidelines.md`               |
+| Continuous benchmarking                       | `spec:metacraft/policies/continuous-benchmarking.md`               |
 | Canonical example brief                       | `isonim-examples/briefs/render/task-app.md`                         |
 | `isonim-review` CLI source                    | `isonim/tools/isonim_review/`                                       |
 

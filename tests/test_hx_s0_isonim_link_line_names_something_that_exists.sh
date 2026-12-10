@@ -6,8 +6,8 @@
 # Satisfies NH-M5 "test_hcr_shim_links_against_a_real_library".
 #
 # Design docs:
-# - reprobuild-specs/HCR/HCR-Overview.md §7, §13
-# - isonim-specs/Hot-Module-Reload-Native.md
+# - spec:reprobuild/spec/HCR/HCR-Overview.md §7, §13
+# - spec:isonim/Hot-Module-Reload-Native.md
 #
 # Asserts:
 # 1. Real build of IsoNim with -d:reprobuildHcr links against librepro_hcr_agent.

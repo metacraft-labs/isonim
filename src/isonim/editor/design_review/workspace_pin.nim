@@ -4,8 +4,8 @@
 ## replayed later (``brief_at_revision.nim`` resolves the brief at that
 ## state).  The pin is a reprobuild workspace lock — the same
 ## ``reprobuild.workspace.lock.v1`` record shape reprobuild writes under
-## ``locks/<project>/<repo>/<sha>.toml`` (reprobuild-specs
-## ``Workspace-Manifests.md`` § "Workspace Lock") — reduced to the part
+## ``locks/<project>/<repo>/<sha>.toml`` (
+## ``spec:reprobuild/spec/Workspace-Manifests.md`` § "Workspace Lock") — reduced to the part
 ## that identifies the workspace *state*:
 ##
 ## .. code-block:: toml

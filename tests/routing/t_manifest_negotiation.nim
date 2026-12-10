@@ -1,5 +1,5 @@
 ## test_manifest_json_variant_cache_override_and_handler_404 (IFP-M26 of
-## isonim-specs milestones/2026-10-02-isonim-forum-prerequisites).
+## spec:isonim/milestones/2026-10-02-isonim-forum-prerequisites).
 ##
 ## The route manifest of negotiation_manifest.nim, served by real nginx with
 ## the real ngx-isonim module (the nginx fixture, tests/nginx/README.md;

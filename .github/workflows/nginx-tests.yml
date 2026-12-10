@@ -2,7 +2,7 @@ name: nginx tests (real ngx-isonim)
 
 # `just test-nginx`: server functions over HTTP, the typed route manifest
 # (IFP-M2) and the SSR -> hydrate -> interact round trip (IFP-M3 of
-# isonim-specs/milestones/2026-10-02-isonim-forum-prerequisites.milestones.org)
+# spec:isonim/milestones/2026-10-02-isonim-forum-prerequisites.milestones.org)
 # against real nginx with the real ngx-isonim module.
 # It builds the nginx fixture (tests/nginx/README.md), runs
 # tests/test_route_manifest.nim (whose generated policy tests go over HTTP to

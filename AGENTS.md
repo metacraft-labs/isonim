@@ -40,7 +40,9 @@ or duplicate sibling code.
 - `tests/browser` contains Playwright tests for the packaged editor and the
   metacraft-web consumer integration.
 - `docs` contains repo-local design notes. Cross-project specs and milestones
-  live outside this repo, usually in `codetracer-specs`.
+  live outside this repo, in a specification store that is not public; cite
+  them only as `spec:<store>/<path>` handles (see
+  `docs/contributors/spec-citations.md`), never by repository name or URL.
 
 ## Common Commands
 

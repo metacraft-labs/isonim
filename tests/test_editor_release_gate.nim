@@ -1242,18 +1242,18 @@ suite "IsoNim editor maturity gate":
       check not text.contains("metacraft-web")
       # The framework must not import or reference consumer code
       # (CodeTracer is a downstream consumer of IsoNim). Spec
-      # citations to the ``codetracer-specs`` repo are an accepted
-      # pattern across milestones — they document where to find the
-      # canonical IsoNim Editor spec, not a coupling to the consumer.
-      # Narrow the check to real coupling (imports, qualified refs)
-      # while still allowing ``codetracer-specs/...`` in docstrings.
+      # citations in the ``spec:codetracer/<path>`` handle form (see
+      # docs/contributors/spec-citations.md) are an accepted pattern —
+      # they document where to find a spec, not a coupling to the
+      # consumer. Narrow the check to real coupling (imports,
+      # qualified refs) while still allowing such handles in docstrings.
       check not text.contains("import codetracer")
       check not text.contains("import \"codetracer")
       check not text.contains("from codetracer")
       check not text.contains("include codetracer")
       # Reject any other ``codetracer`` mention that is not a
-      # citation of the ``codetracer-specs`` spec repo.
-      let withoutSpecCitations = text.replace("codetracer-specs", "")
+      # ``spec:codetracer/`` citation handle.
+      let withoutSpecCitations = text.replace("spec:codetracer/", "")
       check not withoutSpecCitations.contains("codetracer")
 
     let metacraftFiles = [

@@ -3,7 +3,7 @@
 # `<hook>.repro-local`.
 #
 # `repro hooks ensure` refuses two shims from different generators or template
-# revisions (reprobuild-pm spec/CLI/hooks.md, "Reclaiming the slot"), and the
+# revisions (spec:reprobuild/spec/CLI/hooks.md, "Reclaiming the slot"), and the
 # dev-shell handoff applies the same rule. This test drives the two pieces of
 # this repository that write a chained hook, in a scratch repository whose
 # dispatchers are the ones the `repro` on PATH installs (nothing is mocked):

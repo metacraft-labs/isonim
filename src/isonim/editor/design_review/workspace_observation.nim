@@ -40,8 +40,8 @@
 ## ``<r>`` whose URL is the repo's declared ``fetchUrl``.
 ##
 ## Both are read-only verbs with a documented JSON report contract
-## (reprobuild-specs ``CLI/README.md`` § "Report Documents",
-## ``CLI/workspace.md`` § ``status`` / ``list``).  We use
+## (``spec:reprobuild/spec/CLI/README.md`` § "Report Documents",
+## ``spec:reprobuild/spec/CLI/workspace.md`` § ``status`` / ``list``).  We use
 ## ``--write-report=<tmp>`` to read the document from a file of our own,
 ## so warnings repro prints on stderr can never corrupt the JSON we
 ## parse.  ``repro workspace lock`` is deliberately *not* used: an

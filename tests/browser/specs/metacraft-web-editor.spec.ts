@@ -4214,8 +4214,8 @@ test("metacraft_topbar_padding_edges_survive_actual_save_and_reload", async ({ p
   expect(errors).toEqual([]);
 });
 
-// Sibling-undo data-loss regression: isonim-specs issue
-// 2026-10-13-undo-of-an-appended-edit-expects-the-bare-value and metacraft-web
+// Sibling-undo data-loss regression: issue
+// spec:isonim/issues/2026-10-13-undo-of-an-appended-edit-expects-the-bare-value and metacraft-web
 // issue 2026-10-13-patch-file-replaces-every-occurrence-of-the-expected-value.
 // No mocks: the genuine compiled consumer bundle, the real dev write bridge
 // over the generated dist/editor-dev-workspace source copy, and real Chromium.

@@ -12,7 +12,7 @@
 ##
 ## `sceneGraphEnabled` is exported for the macro's Design-B arm, which skips
 ## generating the call at all. SGR-M1 measures the two and keeps one; see
-## `isonim-specs/Editor-Scene-Graph.milestones.org`.
+## `spec:isonim/Editor-Scene-Graph.milestones.org`.
 
 const sceneGraphEnabled* = defined(isonimEditor)
 

@@ -1,5 +1,5 @@
-## test_manifest_streaming_page (IFP-M30 of isonim-specs
-## milestones/2026-10-02-isonim-forum-prerequisites).
+## test_manifest_streaming_page (IFP-M30 of
+## spec:isonim/milestones/2026-10-02-isonim-forum-prerequisites).
 ##
 ## The streaming pages of streaming_manifest.nim (isonim-routing-server-
 ## functions.md, "Streaming Pages"), served by real nginx with the real

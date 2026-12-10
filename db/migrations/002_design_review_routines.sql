@@ -1,7 +1,7 @@
 -- REV-M3 — design_review stored-procedure layer.
 --
 -- All twelve routines documented in
--- isonim-specs/isonim-editor.md
+-- spec:isonim/isonim-editor.md
 -- § "Design Briefs & Review Database" → "Routines".
 --
 -- Contract for every routine:

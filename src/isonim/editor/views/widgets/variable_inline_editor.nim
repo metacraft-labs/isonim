@@ -4,7 +4,7 @@
 ## variable directly from the inspector sidebar without trampolining
 ## through the foundations page.
 ##
-## Spec reference: ``isonim-specs/isonim-editor.md``
+## Spec reference: ``spec:isonim/isonim-editor.md``
 ## § "In-sidebar variable editing — IsoNim's 'go beyond Figma'".
 ##
 ## Entry points (per spec):

@@ -7,7 +7,7 @@
 ## original home of the briefs) and ``isonim`` (which previously
 ## cross-referenced them from CLI docs / tests).
 ##
-## codetracer-specs is *not* scanned — that repo intentionally retains
+## The specification store is *not* scanned — it intentionally retains
 ## historical references to document the migration itself.
 ##
 ## NOTE: the forbidden needle is assembled at runtime from two halves

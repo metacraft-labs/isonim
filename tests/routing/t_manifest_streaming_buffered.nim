@@ -1,5 +1,5 @@
-## test_manifest_streaming_page_buffered (IFP-M30 of isonim-specs
-## milestones/2026-10-02-isonim-forum-prerequisites).
+## test_manifest_streaming_page_buffered (IFP-M30 of
+## spec:isonim/milestones/2026-10-02-isonim-forum-prerequisites).
 ##
 ## The streaming pages of streaming_manifest.nim on a host that sets no
 ## body writer (`ctx.bodyWriter` nil: an in-process server, or one that does

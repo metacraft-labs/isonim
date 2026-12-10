@@ -1,5 +1,5 @@
 # Cross-repo siblings cloned by setup-dev-env at workspace-lock-pinned
-# revisions (see codetracer-specs/Testing/Cross-Repo-CI-Integration.md).
+# revisions (see spec:codetracer/Testing/Cross-Repo-CI-Integration.md).
 #
 # This list is the set of `../../<repo>` entries `tests/config.nims` actually
 # resolves, plus the repos those pull in transitively. It has to be COMPLETE:

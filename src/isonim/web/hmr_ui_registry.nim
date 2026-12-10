@@ -3,7 +3,7 @@
 ## Per-ui-block HMR registry — the runtime side of ui-as-boundary HMR.
 ## Active only under `-d:isonimHmr`.
 ##
-## See `isonim-specs/Hot-Module-Reload.md`.
+## See `spec:isonim/Hot-Module-Reload.md`.
 ##
 ## Architecture (browser, JS target):
 ##

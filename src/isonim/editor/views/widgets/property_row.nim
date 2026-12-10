@@ -12,7 +12,7 @@
 ## reuse this widget instead.
 ##
 ## Design contract (mirrors the spec in
-## ``isonim-specs/isonim-editor.md``
+## ``spec:isonim/isonim-editor.md``
 ## § "Property row pattern" + § "Editing Controls"):
 ##
 ##   * **Label scrubber** is a 80px-wide span. For ``prkNumeric`` it
@@ -182,7 +182,7 @@ type
       ## commit it as. Empty means "not an inspector row".
     scopeOptions*: proc(): seq[CompactChoiceOption]
       ## Thunk of source-scope chips for the bind/scope slot. The spec
-      ## (``isonim-specs/isonim-editor.md`` §"Property row pattern",
+      ## (``spec:isonim/isonim-editor.md`` §"Property row pattern",
       ## ~1010) defines slot 3 as **Bind/scope** — "the source-scope
       ## mini-picker (Local / Shared / Component schema / Theme
       ## token)". Phases D–H shipped the bind half (the ``◇``) and not

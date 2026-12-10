@@ -1,6 +1,6 @@
 ## Undo/redo of written inspector edits restores exactly the lines each edit
-## wrote (isonim-specs issue 2026-10-13-undo-of-an-appended-edit-expects-the-
-## bare-value).
+## wrote (issue
+## spec:isonim/issues/2026-10-13-undo-of-an-appended-edit-expects-the-bare-value).
 ##
 ## Mock justification: the workspace adapter below keeps the project file in
 ## memory instead of on disk. IsoNim cannot depend on the consumer that owns

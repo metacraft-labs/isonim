@@ -1,7 +1,7 @@
 # The nginx fixture
 
 Server functions over HTTP and the typed route manifest (milestone IFP-M2
-of `isonim-specs/milestones/2026-10-02-isonim-forum-prerequisites.milestones.org`),
+of `spec:isonim/milestones/2026-10-02-isonim-forum-prerequisites.milestones.org`),
 and the SSR -> hydrate -> interact round trip (IFP-M3), tested against real
 nginx with the real `ngx-isonim` module.
 

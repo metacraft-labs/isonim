@@ -8,7 +8,7 @@
 ##   - ``value`` — number, the measurement.
 ##   - ``extra`` — optional string with free-form metadata.
 ##
-## See ``metacraft-specs/policies/continuous-benchmarking.md`` §
+## See ``spec:metacraft/policies/continuous-benchmarking.md`` §
 ## "Machine-Readable Output" for the canonical shape.
 ##
 ## This test runs the bench once, then re-reads

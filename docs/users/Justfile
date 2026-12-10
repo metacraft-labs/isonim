@@ -21,8 +21,8 @@ build:
 
 # Live-reloading docs server: serves content/ + the themed assets and hot-reloads
 # every open tab on any content edit. (`dev` is reserved for an app dev server;
-# docs commands are namespaced `-docs` -- see metacraft-dev-guidelines
-# repo-requirements.) Run this, then `just open-docs` in another shell.
+# docs commands are namespaced `-docs` -- see
+# spec:guidelines/policies/repo-requirements.md.) Run this, then `just open-docs` in another shell.
 dev-docs port='8000' host='127.0.0.1':
     nim c -r --hints:off src/dev.nim {{port}} {{host}}
 

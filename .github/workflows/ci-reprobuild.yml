@@ -5,8 +5,8 @@ name: CI (reprobuild)
 # `env.ps1`. Runs alongside the existing `ci.yml` (`nix`) and any
 # `windows-build.yml` (`windows-diy`) entries so regressions in either
 # of the older paths still gate merges — see
-# `codetracer-specs/Repo-Requirements.md` §2.9 and
-# `metacraft-dev-guidelines/policies/ci-shared-dev-env.md` §4 for the
+# `spec:codetracer/Repo-Requirements.md` §2.9 and
+# `spec:guidelines/policies/ci-shared-dev-env.md` §4 for the
 # rollout shape.
 #
 # The `setup-dev-env` composite action accepts `env-flavor: reprobuild`

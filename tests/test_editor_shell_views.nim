@@ -273,7 +273,7 @@ suite "Editor Shell Views (M2)":
     ## Phase A demolition (2026-05-28): the prior Manual/Assistant
     ## tab pair plus the 12-sub-tab strip are gone. The sidebar
     ## now renders a single-column scroll surface of section
-    ## placeholders — see ``isonim-specs/isonim-editor.md``
+    ## placeholders — see ``spec:isonim/isonim-editor.md``
     ## §"Property Inspector Panel — Section-Based Design".
     ## Twelve ``data-inspector-section-row`` placeholders appear
     ## in user-decided order (Position / Layout / Appearance /

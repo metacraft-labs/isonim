@@ -1,6 +1,6 @@
 ## `ResponseBody.outputStream` on a nil writer raises `ValueError`
-## (response_body.nim; isonim-specs issues/2026-10-27-nil-ctx-bodywriter-
-## write-crashes-the-process.md).
+## (response_body.nim; issue
+## spec:isonim/issues/2026-10-27-nil-ctx-bodywriter-write-crashes-the-process.md).
 ##
 ## `outputStream` exists only when compiled the way ngx-isonim builds its
 ## production module: `-d:useFaststreams -d:isServer -d:asyncBackend=nginx`

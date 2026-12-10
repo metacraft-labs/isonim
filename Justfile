@@ -463,6 +463,7 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_clock.nim
     {{rq}} nim c -r tests/test_nondet_seams.nim
     python3 tests/test_core_layering.py
+    python3 tests/test_no_private_spec_store_names.py
     {{rq}} nim c -r tests/test_context.nim
     {{rq}} nim c -r tests/test_rxcore.nim
     {{rq}} nim c -r --out:build/test_keyed_effect_lifetime tests/test_keyed_effect_lifetime.nim

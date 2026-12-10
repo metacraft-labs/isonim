@@ -28,7 +28,7 @@
 ##
 ## ## This file is a CROSS-REPO CONTRACT
 ##
-## Reprobuild's ``HLX-M8`` (``reprobuild-specs/HCR-Linux-ELF-Provider.
+## Reprobuild's ``HLX-M8`` (``spec:reprobuild/milestones/HCR-Linux-ELF-Provider.
 ## milestones.org``) carries the deliverable "Conform to the shape of
 ## IsoNim's stub agent ``tests/helpers/hcr_stub.nim``". So the shape here
 ## is not "whatever these four tests needed" — every behaviour below is
@@ -37,7 +37,7 @@
 ## 1. **The declarations IsoNim binds** —
 ##    ``isonim/src/isonim/native/hcr.nim``. Ten functions, exact
 ##    signatures, unchanged.
-## 2. **The specified API** — ``reprobuild-specs/HCR/HCR-Overview.md``
+## 2. **The specified API** — ``spec:reprobuild/spec/HCR/HCR-Overview.md``
 ##    § 13 (lifecycle, registration, callbacks, introspection) and § 7.4
 ##    (the layout-change acceptance rule).
 ## 3. **The shipped baseline implementation** — ``repro_hcr_agent.c``, for
@@ -47,7 +47,7 @@
 ##    pins that § 13 does not: before-reload fires only after prepare has
 ##    fully succeeded, and ``rb_hcr_file_changed`` answers about the most
 ##    recent APPLIED reload rather than the most recent requested one.
-## 5. **``reprobuild-specs/HCR/Patch-Loading-Lifecycle.md`` § 3.1 / § 3.3**
+## 5. **``spec:reprobuild/spec/HCR/Patch-Loading-Lifecycle.md`` § 3.1 / § 3.3**
 ##    — the normative phase ORDER, which HCR-Overview's document index
 ##    designates "Normative specification for the exact ordering of
 ##    operations". Added 2026-09-17; see the next section.

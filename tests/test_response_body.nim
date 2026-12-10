@@ -2,8 +2,8 @@
 ## handler no writer: `ctx.bodyWriter` is nil there, and a write or flush on
 ## it raises `ValueError` instead of dereferencing nil, which kills the
 ## process (under ngx-isonim an nginx worker with every request in flight
-## on it; isonim-specs issues/2026-10-27-nil-ctx-bodywriter-write-crashes-
-## the-process.md).
+## on it; issue
+## spec:isonim/issues/2026-10-27-nil-ctx-bodywriter-write-crashes-the-process.md).
 ##
 ## `just test-c` runs this file twice: in the default build and with
 ## `-d:release -d:danger`, ngx-isonim's release flags, under which the

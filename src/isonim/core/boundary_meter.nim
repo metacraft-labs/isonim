@@ -3,7 +3,7 @@
 ##
 ## ## Why this exists
 ##
-## `codetracer-specs/Architecture/Uniform-WASM-Core.md` §3 says the hazard in
+## `spec:codetracer/Architecture/Uniform-WASM-Core.md` §3 says the hazard in
 ## running a UI core as WebAssembly is **not** call overhead — engines have
 ## optimised the WASM↔JS boundary to tens of millions of calls per second, and
 ## a debugger's update rate is human-driven. The cost that does not disappear

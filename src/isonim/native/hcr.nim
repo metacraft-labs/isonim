@@ -39,14 +39,14 @@
 ## ## Source-of-truth references
 ##
 ## - Native HMR design spec:
-##   ``isonim-specs/Hot-Module-Reload-Native.md``
+##   ``spec:isonim/Hot-Module-Reload-Native.md``
 ##   § "How Reprobuild HCR participates" lists the FFI surface IsoNim
 ##   consumes.
 ## - Native HMR milestones:
-##   ``isonim-specs/Hot-Module-Reload-Native.milestones.org``
+##   ``spec:isonim/Hot-Module-Reload-Native.milestones.org``
 ##   § "NH-M0" pins this module's scope and verification tests.
 ## - Reprobuild HCR C API (canonical):
-##   ``metacraft/reprobuild-specs/HCR/HCR-Overview.md`` § 13
+##   ``spec:reprobuild/spec/HCR/HCR-Overview.md`` § 13
 ##   "Application Runtime API". The C signatures we mirror live there.
 
 when defined(js):

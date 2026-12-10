@@ -5,11 +5,11 @@
 ## ``isonim/web/hmr_ui_registry.nim``.
 ##
 ## Specs:
-## - ``reprobuild-specs/HCR/Patch-Loading-Lifecycle.md`` § 3.1 and § 3.3
+## - ``spec:reprobuild/spec/HCR/Patch-Loading-Lifecycle.md`` § 3.1 and § 3.3
 ##   — **the normative phase order**, and the authority for where each of
 ##   the two agent callbacks may do its work. Read it before moving
 ##   anything between them.
-## - ``isonim-specs/Hot-Module-Reload-Native.md``
+## - ``spec:isonim/Hot-Module-Reload-Native.md``
 ##   — "Reactive root reload sequence" and "Failure mode". The
 ##   "Failure mode" section is implemented literally. The sequence block
 ##   is NOT: its first four lines put trampoline installation before
@@ -17,7 +17,7 @@
 ##   that contradiction was adjudicated on 2026-09-17 in the normative
 ##   order's favour — see the correction in that document.
 ## - ``…/Hot-Module-Reload-Native.milestones.org`` § NH-M2.
-## - ``reprobuild-specs/HCR/HCR-Overview.md`` § 7.4, § 13.
+## - ``spec:reprobuild/spec/HCR/HCR-Overview.md`` § 7.4, § 13.
 ##
 ## ## Where the reload actually happens, and why it is not obvious
 ##
@@ -215,7 +215,7 @@ when defined(isonimHmr):
       ## CORRECTED 2026-09-17. NH-M2 ran this inside ``before_reload``,
       ## on IsoNim's design doc's sequence, which installed trampolines
       ## before firing that callback. Reprobuild's normative ordering
-      ## (``reprobuild-specs/HCR/Patch-Loading-Lifecycle.md`` §3.1, the
+      ## (``spec:reprobuild/spec/HCR/Patch-Loading-Lifecycle.md`` §3.1, the
       ## document HCR-Overview's index designates "Normative
       ## specification for the exact ordering of operations") is the
       ## opposite: Phase E fires ``before_reload`` (steps 12-15), Phase F

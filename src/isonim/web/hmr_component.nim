@@ -23,7 +23,7 @@
 ##   when defined(isonimHmr):
 ##     bootstrapHmr()
 ##
-## See `isonim-specs/Hot-Module-Reload.md` for the
+## See `spec:isonim/Hot-Module-Reload.md` for the
 ## full design rationale.
 
 import std/macros
