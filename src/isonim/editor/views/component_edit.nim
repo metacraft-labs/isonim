@@ -2380,39 +2380,33 @@ __ISONIM_SCENE_GRAPH_WALK__
     try { owner = sheet.ownerNode; } catch (e) {}
     return !!(owner && owner.id && owner.id.indexOf('isonim-editor') === 0);
   }
-  // The rules whose selector names a user state and that can style ``el``:
-  // the selector, as written or at rest, matches the element or an ancestor
-  // (an ancestor's inherited and custom properties reach it). A rule nested
-  // in a style rule or under `@scope` is relative to another selector and
-  // is always taken. `unread` counts the sheets that could not be read (a
-  // cross-origin sheet), whose state rules stay as they are.
-  function userStateRules(el) {
-    const chain = [];
-    for (let node = el; node && node.nodeType === 1; node = node.parentElement) chain.push(node);
+  // The rules whose selector names a user state, wherever in the document
+  // they apply: not only a rule that matches the element or an ancestor
+  // (whose inherited and custom properties reach it) changes what the
+  // element shows, but one on a descendant or a sibling, or on any other
+  // element the layout sizes it by, changes its used width and height (a
+  // child's `:hover` rule that makes the child taller makes the card
+  // taller). Each is held at rest, so the element is read as it renders with
+  // no user state anywhere on the page. A rule nested in a style rule or
+  // under `@scope` is taken like any other. `unread` counts the sheets that
+  // could not be read (a cross-origin sheet), whose state rules stay as they
+  // are.
+  function userStateRules() {
     const found = [];
     found.unread = 0;
-    const visit = (rules, relative) => {
+    const visit = (rules) => {
       for (const rule of rules) {
         if (rule.type === CSSRule.STYLE_RULE) {
           const original = rule.selectorText;
           const rest = selectorAtRest(original);
-          if (rest !== null) {
-            let reaches = relative;
-            if (!reaches) {
-              try {
-                reaches = chain.some((node) => node.matches(original) || node.matches(rest));
-              } catch (e) { reaches = true; }
-            }
-            if (reaches) found.push({ rule: rule, original: original, rest: rest });
-          }
-          if (rule.cssRules && rule.cssRules.length) visit(rule.cssRules, true);
+          if (rest !== null) found.push({ rule: rule, original: original, rest: rest });
+          if (rule.cssRules && rule.cssRules.length) visit(rule.cssRules);
         } else if (rule.type === CSSRule.IMPORT_RULE) {
           let imported = null;
           try { imported = rule.styleSheet && rule.styleSheet.cssRules; } catch (e) {}
-          if (imported) visit(imported, relative); else found.unread++;
+          if (imported) visit(imported); else found.unread++;
         } else if (rule.cssRules) {
-          const kind = rule.constructor && rule.constructor.name;
-          visit(rule.cssRules, relative || kind === 'CSSScopeRule');
+          visit(rule.cssRules);
         }
       }
     };
@@ -2421,7 +2415,7 @@ __ISONIM_SCENE_GRAPH_WALK__
       if (sheet.disabled || editorOwnedSheet(sheet)) continue;
       let rules = null;
       try { rules = sheet.cssRules; } catch (e) { found.unread++; continue; }
-      visit(rules, false);
+      visit(rules);
     }
     return found;
   }
@@ -2745,7 +2739,7 @@ __ISONIM_SCENE_GRAPH_WALK__
         };
         visitScrollers(document);
         adoptStill();
-        const rules = userStateRules(el);
+        const rules = userStateRules();
         hold.unread = rules.unread;
         for (const entry of rules) {
           try { entry.rule.selectorText = entry.rest; } catch (e) {}
@@ -2761,16 +2755,17 @@ __ISONIM_SCENE_GRAPH_WALK__
       hold.ends = transitionEnds(el);
       // A transition the element's value depends on without being the
       // element's own longhand -- a registered custom property its `var()`
-      // reads, an ancestor's `font-size` an `em` reads -- is moved to its end
-      // for the reads (it has no effect after its end, so the element shows
-      // the value at rest) and put back to its time by `release` before
+      // reads, an ancestor's `font-size` an `em` reads, a descendant's or a
+      // sibling's size its used size follows -- is moved to its end for the
+      // reads (it has no effect after its end, so the element shows the
+      // value at rest) and put back to its time by `release` before
       // anything else: moved and put back within this task, it renders and
       // dispatches nothing.
       if (hold.still) {
         for (const animation of document.getAnimations()) {
           if (!runningTransition(animation) || !animation.effect) continue;
           const target = animation.effect.target;
-          if (!target || animation.effect.pseudoElement || !(target === el || target.contains(el))) continue;
+          if (!target || animation.effect.pseudoElement) continue;
           const end = animation.effect.getComputedTiming().endTime;
           if (!(end > 0) || !isFinite(end)) continue;
           seeked.push([animation, { start: animation.startTime, current: animation.currentTime }]);
