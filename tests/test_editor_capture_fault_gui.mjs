@@ -4,9 +4,7 @@
  * preview is reloaded; and a scroll position alone that cannot be put back
  * is reported without dropping the selection (Chromium).
  *
- * isonim-pm issue 2026-11-28-a-capture-that-cannot-restore-the-page-reports-
- * it-only-on-the-preview-console (and its 2026-11-29 related case). Editor
- * spec "Planned interaction parity" (:363-366): a refused edit "restores
+ * Editor spec "Planned interaction parity" (:363-366): a refused edit "restores
  * the control and preview and explains the refusal"; "Saving": a refusal
  * appears in the status bar as an alert carrying the full text in `title`;
  * "Layers": elements are named as the Layers panel names its rows.

@@ -353,10 +353,9 @@ suite "Compiler owned stylesheet capabilities":
     check compiledStyleBindings(htmlRoot,manifest,proc(file:string):string = rootReset).len == 0
 
 suite "A stylesheet binds only the pages that load it":
-  # isonim-pm issue 2026-10-17-compiled-bindings-match-elements-in-stories-
-  # that-do-not-load-their-stylesheet; editor spec "Saving": an edit changes
-  # the one declaration that owns the element's property, and a rule from a
-  # stylesheet the page does not load owns none of its elements' styles.
+  # Editor spec "Saving": an edit changes the one declaration that owns the
+  # element's property, and a rule from a stylesheet the page does not load
+  # owns none of its elements' styles.
   const source = "const cardStyles* = \"\"\"\n.chip { opacity:0.5; }\n#action { width:120px; }\n\"\"\"\n" &
     "const alternateStyles* = \"\"\"\n#alternate { width:180px; }\n\"\"\"\n"
   let manifest = %*{"editableStyleSources":[
@@ -578,9 +577,8 @@ suite "A stylesheet binds only the pages that load it":
       "Card / Ready action .chip opacity= shared 1"]
 
 suite "A re-offered shorthand presents its sides":
-  # isonim-pm issue 2026-10-17-re-offered-shorthand-after-reset-has-no-per-
-  # side-rows; editor spec "Universal Patterns": a re-settable shorthand
-  # presents the same rows as an authored one, so each side can be set again.
+  # Editor spec "Universal Patterns": a re-settable shorthand presents the
+  # same rows as an authored one, so each side can be set again.
   let manifest = %*{"editableStyleSources":[{"file":"s.nim","const":"styles","properties":["width","padding","border-radius"]}]}
   let offers = @[ReofferedDeclaration(file: "s.nim", constName: "styles", selector: ".panel", property: "padding"),
     ReofferedDeclaration(file: "s.nim", constName: "styles", selector: ".panel", property: "border-radius")]
@@ -644,13 +642,11 @@ suite "A re-offered shorthand presents its sides":
     check listed[0]["values"] == %*{"width":"10px"}
 
 suite "A page rule the project does not opt in withholds a class rule only where it could decide":
-  # isonim-pm issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-
-  # nothing-when-another-rule-decides-the-property; editor spec "Native
-  # project source capabilities": a possible override prevents the producer
-  # from presenting an earlier shared rule as that origin. Every `<style>` the
-  # page applies counts, opted in or not, but only an owner that could
-  # outrank the opted-in declaration (specificity, `!important`, layers, a
-  # second rule with the same selector).
+  # Editor spec "Native project source capabilities": a possible override
+  # prevents the producer from presenting an earlier shared rule as that
+  # origin. Every `<style>` the page applies counts, opted in or not, but
+  # only an owner that could outrank the opted-in declaration (specificity,
+  # `!important`, layers, a second rule with the same selector).
   proc offered(extraBefore, extraAfter: string; body = "<div class='panel'></div>";
       opted = ".panel { padding: 4px; width: 20px; }"; wrap = false;
       wrapIn = ""): seq[string] =

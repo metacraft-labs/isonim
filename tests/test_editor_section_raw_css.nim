@@ -4,9 +4,7 @@
 ## Patterns": "Raw CSS toggle -- switch to raw CSS text editing for any
 ## section", and the clause under it that says how the raw CSS is shown,
 ## committed, refused and undone; "Saving" for the act-time refusals, the
-## automatic write and undo across writes. isonim-pm issue
-## 2026-09-26-the-consumer-editor-spec-tests-the-inspector-that-was-demolished,
-## "The removed-controls cases are missing features, not stale tests".
+## automatic write and undo across writes.
 ##
 ## The writer suites use no mock writer: the editor example's production
 ## adapter (`demo_workspace.demoVectorEditAdapter`) writes the example's real
@@ -251,11 +249,10 @@ suite "committing raw CSS through the section's rows":
       dispose()
 
   test "values valid under CSS that hold commas, lists or functions are written; a malformed one is refused":
-    # isonim-pm issue 2026-11-20 "The editor refuses valid CSS values it
-    # mistakes for lengths": the raw CSS editor refuses a value its row
-    # rejects, so a wrongly rejected value had no editor path. These values
-    # are valid (Filter Effects 1 §6 drop-shadow(), CSS Transforms 1 §11,
-    # CSS Transitions 1 §2.2) and are written as typed.
+    # The raw CSS editor refuses a value its row rejects, so a wrongly
+    # rejected value had no editor path. These values are valid (Filter
+    # Effects 1 §6 drop-shadow(), CSS Transforms 1 §11, CSS Transitions 1
+    # §2.2) and are written as typed.
     createRoot proc(dispose: proc()) =
       let r = MockRenderer()
       let foundation = new(string)
@@ -336,11 +333,10 @@ suite "committing raw CSS through the section's rows":
       dispose()
 
   test "a value the source spreads over lines is shown on one line, and left unwritten when unchanged":
-    # isonim-pm issue 2026-11-23-a-multi-line-token-value-is-refused-at-save-
-    # as-source-changed, the Raw CSS path: a value's line layout is not a
-    # change to it. Shown with its line breaks, the text would read back as
-    # a declaration followed by a fragment that is not one; compared
-    # verbatim, the unchanged declaration would be committed again.
+    # On the Raw CSS path, a value's line layout is not a change to it. Shown
+    # with its line breaks, the text would read back as a declaration followed
+    # by a fragment that is not one; compared verbatim, the unchanged
+    # declaration would be committed again.
     createRoot proc(dispose: proc()) =
       let r = MockRenderer()
       let foundation = new(string)
@@ -544,13 +540,12 @@ suite "committing raw CSS through the section's rows":
       dispose()
 
 suite "var() references written as typed":
-  ## isonim-pm issue 2026-11-21 "var() references written in upper case,
-  ## with spaces or after a comment are refused". Each spelling is valid
-  ## CSS (CSS Syntax 3 function names and whitespace; CSS Variables 1 §3.1)
-  ## and is typed through the inspector's own commit -- a row, and the
-  ## section's raw CSS field -- then written by the example's production
-  ## writer; the file must hold exactly what was typed. `var(--name)` keeps
-  ## the token form the editor already writes for it.
+  ## A var() reference is accepted in upper case, with spaces or after a
+  ## comment. Each spelling is valid CSS (CSS Syntax 3 function names and
+  ## whitespace; CSS Variables 1 §3.1) and is typed through the inspector's own
+  ## commit -- a row, and the section's raw CSS field -- then written by the
+  ## example's production writer; the file must hold exactly what was typed.
+  ## `var(--name)` keeps the token form the editor already writes for it.
   const typed = ["VAR(--a)", "var( --a )", "var(/**/--a)", "var(--a) 1px",
     "Var(--a) 1px", "var( --a ) auto", "var(/* c */ --a, 2px)"]
 
@@ -641,9 +636,8 @@ suite "var() references written as typed":
       dispose()
 
   test "a custom property is never refused for its name; a design token must be defined":
-    # isonim-pm issue 2026-11-23-var-missing-is-refused-as-an-unknown-design-
-    # token: `var(--missing)` is valid CSS whatever the name (CSS Variables 1
-    # §3). A design-schema spelling names a token the project defines.
+    # `var(--missing)` is valid CSS whatever the name (CSS Variables 1 §3). A
+    # design-schema spelling names a token the project defines.
     for value in ["var(--missing)", "var(--missing, 1px)"]:
       createRoot proc(dispose: proc()) =
         let foundation = new(string)
@@ -917,14 +911,11 @@ suite "colour and list values holding var() keep their case when written":
         dispose()
 
 suite "quoted family names and multi-part values are written as typed":
-  ## isonim-pm issues 2026-11-22 "font-family write-back adds a space after
-  ## commas inside quoted names" and 2026-11-23 "a flex value is written as
-  ## the result of arithmetic on its parts". Editor spec "Planned
-  ## interaction parity": a value is written, or refused with a reason
-  ## without changing source; typed arithmetic applies to a single numeric
-  ## value. The example's `.long-tail-card` rule is given these declarations,
-  ## each mapped by a schema entry as the example maps its own, and the
-  ## example's production writer writes them.
+  ## Editor spec "Planned interaction parity": a value is written, or refused
+  ## with a reason without changing source; typed arithmetic applies to a single
+  ## numeric value. The example's `.long-tail-card` rule is given these
+  ## declarations, each mapped by a schema entry as the example maps its own,
+  ## and the example's production writer writes them.
   const extra = [("font-family", "serif"), ("flex", "none"),
     ("margin", "0px"), ("inset", "auto"), ("translate", "none"),
     ("z-index", "0"), ("width", "0px"), ("grid-row", "auto"),
@@ -1039,11 +1030,8 @@ suite "quoted family names and multi-part values are written as typed":
       dispose()
 
   test "typed arithmetic is the numeric row's, and a signed number is written as typed":
-    # isonim-pm issues 2026-11-24 "the text path's arithmetic evaluator
-    # differs from the numeric field's" and "a signed number typed without
-    # arithmetic is rewritten on commit". Editor spec "Numeric Inputs": the
-    # arithmetic precision rules, and "A number typed without arithmetic is
-    # kept exactly as authored".
+    # Editor spec "Numeric Inputs": the arithmetic precision rules, and "A
+    # number typed without arithmetic is kept exactly as authored".
     for (property, value, written) in [
         ("width", "1/30000px", "0.00003333px"), ("width", "1.23456+1px", "2.23456px"),
         ("width", "1/1024px", "0.0009765625px"), ("width", "10/3rem", "3.3333rem"),
@@ -1088,10 +1076,9 @@ suite "quoted family names and multi-part values are written as typed":
         dispose()
 
   test "a spaced power or a parenthesised group is one expression, written as the numeric row writes it":
-    # isonim-pm issue 2026-11-24 "the text path splits spaced powers and
-    # parentheses into several values". Editor spec "Planned interaction
-    # parity": typed arithmetic obeys the same constraints on every path, so
-    # `2 ^ 2px` and `( 1+2 )px` are written as the numeric row writes them.
+    # Editor spec "Planned interaction parity": typed arithmetic obeys the
+    # same constraints on every path, so `2 ^ 2px` and `( 1+2 )px` are written
+    # as the numeric row writes them.
     for (property, value, written) in [
         ("width", "2 ^ 2px", "4px"), ("width", "2^ 2px", "4px"),
         ("width", "2 ^2px", "4px"), ("width", "( 1+2 )px", "3px"),
@@ -1168,12 +1155,11 @@ suite "quoted family names and multi-part values are written as typed":
       dispose()
 
   test "grid placements, counters and spaced units are written or refused by their grammar":
-    # isonim-pm issues 2026-11-24 "the grid-line validator accepts text that
-    # is not a grid line" (CSS Grid 2 §8.3-8.4), "counter-set values are
-    # refused" (CSS Lists 3 §4.2) and "the numeric row accepts a space
-    # before the unit that the text path refuses" (CSS Syntax 3 §4.3.3).
-    # Editor spec "Planned interaction parity": a valid value is written as
-    # typed, an invalid one refused with a reason, source unchanged.
+    # A grid line is read by its grammar (CSS Grid 2 §8.3-8.4), a counter-set
+    # value is accepted (CSS Lists 3 §4.2), and a space before the unit is
+    # refused on every path (CSS Syntax 3 §4.3.3). Editor spec "Planned
+    # interaction parity": a valid value is written as typed, an invalid one
+    # refused with a reason, source unchanged.
     for (property, value) in [("grid-row", "( 1 ) / ( 3 )"),
         ("grid-row", "1 / -1 / 2"), ("grid-row", "0 / 3"),
         ("grid-area", "1 / 2 / 3 / 4 / 5"), ("grid-area", "span 0"),

@@ -5,10 +5,10 @@
 ## access to Agent Harbor.
 ##
 ## Reprobuild owns producer resolution, source invalidation and the producer's
-## build (see the editor spec, "Workspace-local build and service lifecycle",
-## and reprobuild-pm/spec/Cross-Repo-Source-Consumption.md). This module only
-## declares the consumer edge; it never selects a producer entry point, guesses
-## an output path, hashes Harbor's sources or writes into the Harbor checkout.
+## build (see the editor spec, "Workspace-local build and service
+## lifecycle"). This module only declares the consumer edge; it never selects
+## a producer entry point, guesses an output path, hashes Harbor's sources or
+## writes into the Harbor checkout.
 import std/[algorithm, hashes, monotimes, os, osproc, strutils, strtabs, net, httpclient, tempfiles, json, times]
 when defined(posix): import std/posix
 import ./config

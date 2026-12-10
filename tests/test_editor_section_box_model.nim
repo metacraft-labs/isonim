@@ -6,9 +6,7 @@
 ## uniformly", and the clause under it that places the box model in Layout and
 ## says how its fields commit; "Numeric Inputs" and "Planned interaction
 ## parity" for the field contract; "Saving" for the act-time refusals, the
-## automatic write and undo across writes. isonim-pm issue
-## 2026-09-26-the-consumer-editor-spec-tests-the-inspector-that-was-demolished,
-## "The removed-controls cases are missing features, not stale tests".
+## automatic write and undo across writes.
 ##
 ## The writer cases use no mock writer: the editor example's production
 ## adapter (`demo_workspace.demoVectorEditAdapter`) writes the example's real
@@ -851,10 +849,8 @@ suite "shorthand sides follow the rule's declaration order":
   ## (https://www.w3.org/TR/css-cascade-4/#cascade-sort). Editor spec
   ## "Native project source capabilities": sides "respect declaration
   ## order"; "Visual box model": an all-sides field is `Mixed` when the sides
-  ## differ. isonim-pm issue 2026-10-23-a-shorthand-edit-is-shown-on-sides-a-
-  ## later-longhand-still-overrides. The writer is the example's own; each
-  ## case asserts the file it wrote, so the expected sides are read off the
-  ## real declaration order.
+  ## differ. The writer is the example's own; each case asserts the file it
+  ## wrote, so the expected sides are read off the real declaration order.
   test "a side declared after the shorthand keeps its value; undo, redo and recapture agree":
     createRoot proc(dispose: proc()) =
       let r = MockRenderer()
@@ -1165,9 +1161,8 @@ suite "shorthand sides follow the rule's declaration order":
       dispose()
 
   test "a shorthand set to a variable shows the variable on every side":
-    ## isonim-pm issue 2026-10-23-a-shorthand-set-to-a-variable-leaves-the-
-    ## box-model-sides-stale; "Visual box model": a field shows a function
-    ## as written, and the all-sides field the value the sides agree on.
+    ## Editor spec "Visual box model": a field shows a function as written,
+    ## and the all-sides field the value the sides agree on.
     createRoot proc(dispose: proc()) =
       let r = MockRenderer()
       let foundation = new(string)
@@ -1221,11 +1216,10 @@ suite "shorthand sides follow the rule's declaration order":
       dispose()
 
   test "a value edit keeps the declaration's !important in the file; undo and redo restore it exactly":
-    ## isonim-pm issue 2026-11-15-a-value-edit-writes-the-declaration-without-
-    ## its-important-while-the-preview-keeps-it. The preview keeps the
-    ## declaration's priority and adds none, so the written file does too
-    ## (editor spec "Visual box model": the preview shows the same values
-    ## before the write and after it, and through undo and redo).
+    ## The preview keeps the declaration's priority and adds none, so the
+    ## written file does too (editor spec "Visual box model": the preview
+    ## shows the same values before the write and after it, and through undo
+    ## and redo).
     createRoot proc(dispose: proc()) =
       let r = MockRenderer()
       let foundation = new(string)
@@ -2259,12 +2253,10 @@ template previewShows(vm: EditorVM; want: string;
     check request.rule.len > 0
 
 suite "a written agent proposal for a shorthand settles its sides as a commit does":
-  ## isonim-pm issue 2026-11-15-after-an-accepted-agent-proposal-replaces-a-
-  ## pending-edit-the-inspector-shows-a-value-the-file-does-not-hold, review
-  ## RV-1/RV-2. A proposal belongs to no history entry, but once written the
-  ## inspector's sides and the preview's followers are exactly what the same
-  ## edit committed through the inspector gives (the rule's declaration
-  ## order, above), and an undo of an edit it superseded shows that state.
+  ## A proposal belongs to no history entry, but once written the inspector's
+  ## sides and the preview's followers are exactly what the same edit
+  ## committed through the inspector gives (the rule's declaration order,
+  ## above), and an undo of an edit it superseded shows that state.
   test "after a written padding-top, a proposal for padding keeps the top":
     createRoot proc(dispose: proc()) =
       let foundation = new(string)
@@ -2355,14 +2347,12 @@ template previewAsks(vm: EditorVM; asked, want: string;
     check request.followers == sideFollowers
 
 suite "an undo or redo under a written proposal shows what the rule renders":
-  ## Review RV2-1/RV2-2 of isonim-pm issue 2026-11-15-after-an-accepted-agent-
-  ## proposal-replaces-a-pending-edit-the-inspector-shows-a-value-the-file-
-  ## does-not-hold. On a rule written over several lines the example writer
-  ## appends a side to the last declaration's line, and a proposal rewrites
-  ## only the shorthand's line, so the side edit's own undo still runs. When
-  ## that undo removes the side's declaration, the shorthand the proposal
-  ## wrote decides the side; the inspector and the preview show that, settled
-  ## by the rule's declaration order, whichever element was selected.
+  ## On a rule written over several lines the example writer appends a side to
+  ## the last declaration's line, and a proposal rewrites only the shorthand's
+  ## line, so the side edit's own undo still runs. When that undo removes the
+  ## side's declaration, the shorthand the proposal wrote decides the side;
+  ## the inspector and the preview show that, settled by the rule's
+  ## declaration order, whichever element was selected.
   const Lines = ".destination-card {\n  padding: 18px;\n  color: red;\n}"
   const TopAdded = ".destination-card {\n  padding: 18px;\n  color: red; padding-top: 24px; }"
   const Proposed = ".destination-card {\n  padding: 20px;\n  color: red; padding-top: 24px; }"
@@ -2458,14 +2448,12 @@ suite "an undo or redo under a written proposal shows what the rule renders":
       dispose()
 
 suite "an edit of a rule another declaration decides for the element":
-  # isonim-pm issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-
-  # nothing-when-another-rule-decides-the-property; editor spec "Saving": an
-  # edit changes the one declaration that owns the property for the selected
-  # element, and a refusal the editor can know at the act is made there. The
-  # element carries what the preview's cascade resolver measured when the
-  # selection was captured (`PropertyInfo.cascadeDecider`, `cascadeHomes`,
-  # `cascadeConditions`); the browser half is
-  # `tests/test_editor_shorthand_order_gui.mjs`.
+  # Editor spec "Saving": an edit changes the one declaration that owns the
+  # property for the selected element, and a refusal the editor can know at
+  # the act is made there. The element carries what the preview's cascade
+  # resolver measured when the selection was captured
+  # (`PropertyInfo.cascadeDecider`, `cascadeHomes`, `cascadeConditions`); the
+  # browser half is `tests/test_editor_shorthand_order_gui.mjs`.
   proc decided(decider: string; conditions = ""; homes: seq[string] = @[];
       matched = @[".destination-card", "#wl-card"]): ElementRef =
     result = boxElement()
@@ -2582,16 +2570,13 @@ suite "an edit of a rule another declaration decides for the element":
       dispose()
 
 suite "the preview resolver's whole answer decides which rule an edit may write":
-  # isonim-pm issues 2026-11-27-the-preview-cascade-resolver-misses-rules-
-  # that-set-a-property-through-a-logical-property-or-all and 2026-11-28-an-
-  # edit-is-admitted-at-a-scope-that-a-state-dependent-rule-overrides-at-
-  # rest; editor spec "Visual box model" (a side another rule decides "is
-  # not changed by the edit") and "Saving" (a scope the project cannot write
-  # for the property is shown disabled, with the reason). The resolver now
-  # states, longhand by longhand at rest, which declarations decide the
-  # property (`cascadeDeciders`, flow-relative properties, `all` and
-  # animations included) and every rule an edit would decide it in
-  # (`cascadeHomes`, `cascadeStated`); the browser half is
+  # Editor spec "Visual box model" (a side another rule decides "is not
+  # changed by the edit") and "Saving" (a scope the project cannot write for
+  # the property is shown disabled, with the reason). The resolver now states,
+  # longhand by longhand at rest, which declarations decide the property
+  # (`cascadeDeciders`, flow-relative properties, `all` and animations
+  # included) and every rule an edit would decide it in (`cascadeHomes`,
+  # `cascadeStated`); the browser half is
   # `tests/test_editor_shorthand_order_gui.mjs`. No mocks: the editor
   # example's real writer and view model.
   proc stated(deciders: seq[string]; homes: seq[string] = @[];
@@ -2728,14 +2713,10 @@ suite "the preview resolver's whole answer decides which rule an edit may write"
         check prop.cascadeDeciders == @[".destination-card"]
     check found == 2
 
-  # isonim-pm issues 2026-11-30-rules-named-alike-in-different-stylesheets-
-  # are-one-name-to-the-cascade-resolver, 2026-11-30-a-host-or-slotted-
-  # important-rule-decides-without-the-resolver-answering and 2026-11-30-all-
-  # revert-layer-is-named-as-the-deciding-declaration. The resolver tells
-  # rules apart by where they are, not by name: a decider whose name another
-  # rule carries, or a shadow tree's rule, is named with its place (`name @in
-  # place`), never the writer's rule name; a name some of whose rules an
-  # edit would decide in and some not is `cascadeUnsure`.
+  # The resolver tells rules apart by where they are, not by name: a decider
+  # whose name another rule carries, or a shadow tree's rule, is named with
+  # its place (`name @in place`), never the writer's rule name; a name some of
+  # whose rules an edit would decide in and some not is `cascadeUnsure`.
   test "a decider named like the writer's rule in another style sheet is not the writer's rule":
     # A later sheet's `.destination-card { padding-block: 3px }` decides, and
     # both rules of the name declare padding: the writer's `.destination-card`
@@ -2797,15 +2778,13 @@ suite "the preview resolver's whole answer decides which rule an edit may write"
     check found == 1
 
 suite "the writer says whether its rule declares the property (review F6)":
-  # isonim-pm issue 2026-11-30-rules-named-alike-in-different-stylesheets-
-  # are-one-name-to-the-cascade-resolver; resolver2 round-2 review F6. Two
-  # rules carry the writer's name: one the writer writes, and one elsewhere.
-  # The preview answers twice -- with the writer's rule taken to be the one
-  # of its name that declares the property (`cascadeHomes`), and over every
-  # rule of the name (`cascadeHomesAny`, ...). Which holds is the writer's
-  # statement (`editRuleDeclares`): the first where its rule declares the
-  # property, the second where it does not, and both, conservatively, where
-  # it does not say. No mocks: the example's writer and view model.
+  # Two rules carry the writer's name: one the writer writes, and one
+  # elsewhere. The preview answers twice -- with the writer's rule taken to be
+  # the one of its name that declares the property (`cascadeHomes`), and over
+  # every rule of the name (`cascadeHomesAny`, ...). Which holds is the
+  # writer's statement (`editRuleDeclares`): the first where its rule declares
+  # the property, the second where it does not, and both, conservatively,
+  # where it does not say. No mocks: the example's writer and view model.
   proc twinElement(): ElementRef =
     # The preview's answer for a later twin that sets padding and decides:
     # taken as the writer's, its rule is a home; over every rule of the
@@ -2926,12 +2905,8 @@ suite "the writer says whether its rule declares the property (review F6)":
     check found == 1
 
 suite "the example writer's own rule: written twice, and its nested blocks (resolver3)":
-  # isonim-pm issues 2026-12-01-a-write-the-writer-refuses-for-a-duplicated-
-  # top-level-rule-is-previewed-and-refused-only-at-save (review case S7) and
-  # 2026-12-02-a-nested-block-that-sets-the-property-leaves-the-cascade-
-  # resolver-without-an-answer-and-the-edit-is-admitted; editor spec
-  # "Saving": a refusal the editor can know at the act is made at the act,
-  # and a scope the project's writer refuses for the element is shown
+  # Editor spec "Saving": a refusal the editor can know at the act is made at
+  # the act, and a scope the project's writer refuses for the element is shown
   # disabled with the writer's reason; an edit changes the one declaration
   # that owns the property. No mocks: the example's writer and view model.
   proc sideEntry(property: string): WorkspaceEditableSchemaEntry =
@@ -3145,12 +3120,11 @@ suite "the example writer's own rule: written twice, and its nested blocks (reso
     check act in write.diagnostics[0].message
 
 suite "a canvas gesture is refused at the act where a row's commit would be":
-  # isonim-pm issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-
-  # staged-instead-of-refused-at-the-act; editor spec "Saving": a refusal the
-  # editor can know at the act is made at the act, so a refused change never
-  # reaches the preview, the history or the journal. The canvas stages
-  # through `applyDirectCanvasOperation`; the frame puts a refused release
-  # back and shows this reason (the canvas resize GUI's read-only cases).
+  # Editor spec "Saving": a refusal the editor can know at the act is made at
+  # the act, so a refused change never reaches the preview, the history or the
+  # journal. The canvas stages through `applyDirectCanvasOperation`; the frame
+  # puts a refused release back and shows this reason (the canvas resize GUI's
+  # read-only cases).
   const readOnly = "This project is view-only, so changes cannot be saved."
 
   proc staged(vm: EditorVM): (int, int) =
@@ -3330,14 +3304,14 @@ suite "a shorthand edit moves only the sides it decides":
     check bare.nativeShorthandOverridden("padding-top") == ""
 
 suite "text that is not a number, typed into a padding row or its box field":
-  # isonim-pm issue 2026-11-22 "a numeric row silently drops a typed var()
-  # value" and its 2026-11-25 related case (`2 px`). Editor spec "Planned
-  # interaction parity": every exposed editable property uses the same
-  # validation, source writeback, preview synchronization and undo history,
-  # and "a refused source edit restores the control and preview and
-  # explains the refusal"; "Visual box model": "A field is not a second
-  # editing path: it commits through the same pipeline as the property row
-  # of its property." Through the example's production writer.
+  # A typed var() value is written, not silently dropped, and `2 px` is
+  # refused. Editor spec "Planned interaction parity": every exposed editable
+  # property uses the same validation, source writeback, preview
+  # synchronization and undo history, and "a refused source edit restores the
+  # control and preview and explains the refusal"; "Visual box model": "A
+  # field is not a second editing path: it commits through the same pipeline
+  # as the property row of its property." Through the example's production
+  # writer.
   test "a var() is written and undone through the same pipeline; `2 px` is refused with the same reason":
     createRoot proc(dispose: proc()) =
       let r = MockRenderer()
@@ -3432,8 +3406,8 @@ suite "a numeric row shows a value that is not a number as written":
   # puts it back and after the row is rebuilt -- as a native project's row
   # and a box field show it (editor spec "Visual box model": "any other
   # unit, keyword or function as written"); a number typed over it is
-  # written, never dropped as "the value already in place" (isonim-pm issue
-  # 2026-11-22). Through the example's production writer.
+  # written, never dropped as "the value already in place". Through the
+  # example's production writer.
   proc input(panel: MockNode; property: string): MockNode =
     findByAttr(panel.numericRow(property), "data-property-row-input", "true")
   proc message(panel: MockNode; property: string): string =
@@ -3564,17 +3538,15 @@ suite "a numeric row shows a value that is not a number as written":
       dispose()
 
 suite "a source class declaration reaches the inspector as authored":
-  # isonim-pm issue 2026-11-24-an-authored-number-reaches-the-inspector-as-
-  # its-computed-value-in-the-shorthand-host. The preview's capture reads a
-  # declaration back as the browser serialises it (`padding-top: 1.50px` as
-  # `1.5px`, `width: 50.0%` as the used pixels); where the example's
-  # production writer reads the rule the preview measures as deciding the
-  # property (`WorkspaceEditAdapter.ruleDeclarations`), and the preview's
-  # stylesheet holds that same declaration there (`previewDeclared`), the
-  # inspector shows and keeps the declaration as authored (editor spec
-  # "Numeric Inputs": "A number typed without arithmetic is kept exactly as
-  # authored"; "Visual box model": "Typed and shown values keep their
-  # authored precision").
+  # The preview's capture reads a declaration back as the browser serialises
+  # it (`padding-top: 1.50px` as `1.5px`, `width: 50.0%` as the used pixels);
+  # where the example's production writer reads the rule the preview measures
+  # as deciding the property (`WorkspaceEditAdapter.ruleDeclarations`), and
+  # the preview's stylesheet holds that same declaration there
+  # (`previewDeclared`), the inspector shows and keeps the declaration as
+  # authored (editor spec "Numeric Inputs": "A number typed without arithmetic
+  # is kept exactly as authored"; "Visual box model": "Typed and shown values
+  # keep their authored precision").
   const NoDeclared = "-"
   proc measured(values: openArray[(string, string)];
       decider = BaseCard; matched = @[BaseCard, MediaCard];
