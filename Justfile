@@ -1774,6 +1774,8 @@ test-design-review-campaigns: isonim-review-build fake-acp-agent-build
 # ``bench-design-review``; ``just dev-pg-start`` must already be up.
 test-design-review-bench: bench-design-review-build
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src --hints:off \
+        tests/test_design_review_bench_child_env.nim
+    {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src --hints:off \
         tests/test_design_review_bench_thresholds_respected.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src --hints:off \
         tests/e2e_design_review_bench_runner.nim

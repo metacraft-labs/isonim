@@ -816,6 +816,7 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_cli_campaign",           {drNeedsReview, drNeedsFakeAcp}),
   dr("e2e_campaign_start_and_tick",               {drNeedsReview, drNeedsFakeAcp}),
   # Benchmark threshold suite — design_review_bench binary + PgFixture.
+  dr("test_design_review_bench_child_env",        {drNeedsBench}),
   dr("test_design_review_bench_thresholds_respected", {drNeedsBench}),
   dr("e2e_design_review_bench_runner",            {drNeedsBench}),
   dr("e2e_design_review_bench_regression",        {drNeedsBench}),
