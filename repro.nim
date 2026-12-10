@@ -702,9 +702,10 @@ type
   DrSpec = object
     stem:  string
     needs: set[DrNeed]
+    tsan:  bool   ## also build and run it under ThreadSanitizer (``<stem>_tsan``)
 
-proc dr(stem: string; needs: set[DrNeed] = {}): DrSpec =
-  DrSpec(stem: stem, needs: needs)
+proc dr(stem: string; needs: set[DrNeed] = {}; tsan = false): DrSpec =
+  DrSpec(stem: stem, needs: needs, tsan: tsan)
 
 const isonimDesignReviewSpecs: seq[DrSpec] = @[
   # Optional local-runtime selection and actual public Repro producer fixtures.
@@ -801,7 +802,9 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_streaming_sse",          {drNeedsReview, drNeedsFakeAcp}),
   dr("test_design_review_chat_priming",           {drNeedsReview, drNeedsFakeAcp}),
   dr("test_design_review_campaign_routes",        {drNeedsReview, drNeedsFakeAcp}),
-  dr("test_design_review_campaign_turn_ownership", {drNeedsFakeAcp}),
+  # Judged by its ThreadSanitizer edge: the worker/event-loop sharing it
+  # checks for corrupts a count only rarely, but TSan reports it every run.
+  dr("test_design_review_campaign_turn_ownership", {drNeedsFakeAcp}, tsan = true),
   # FUP-J — stale-assertion fix (RE-INCLUDED): the three ``inject_*``
   # subtests were CMP-M4-era and expected ``campaign inject`` after
   # ``start`` to SUCCEED (202 + an ``operator_injection`` note). CMP-M7's
@@ -1736,6 +1739,29 @@ package isonim:
         registerImplicitName = false)
       testExecuteActions.add(executeEdge)
       coveredLegs.add((legKey(jlNimC, source, "", []), executeEdge, true))
+      if s.tsan:
+        # The ``just test-design-review-campaign-turn-ownership-tsan`` build:
+        # ORC over the C allocator (which TSan intercepts), halting with
+        # exit 66 on the first report.
+        let tsanEdge = buildNimUnittest.build(
+          source = source,
+          binary = binary & "_tsan",
+          defines = isonimDefines & @["useMalloc"],
+          paths = isonimPaths,
+          mm = "orc",
+          extraPassC = @["-fsanitize=thread"],
+          extraPassL = @["-fsanitize=thread"],
+          actionId = "isonim.dr_build." & s.stem & "_tsan",
+          extraInputs = @["src", "db", "tests/helpers", "isonim.nimble"])
+        testBuildActions.add(tsanEdge.action)
+        let tsanExecute = tsanEdge.testBinary.run(
+          actionId = "isonim.dr_execute." & s.stem & "_tsan",
+          pool = designReviewPool,
+          poolUnits = 1'u32,
+          requiredBinaries = req,
+          extraEnv = [("TSAN_OPTIONS", "halt_on_error=1:exitcode=66")],
+          registerImplicitName = false)
+        testExecuteActions.add(tsanExecute)
 
     # --- JS-backend suite (set (A), FUP-E2) --------------------------------
     # Two edges per JS test: a ``nim.js`` BUILD edge (compile the JS back-end

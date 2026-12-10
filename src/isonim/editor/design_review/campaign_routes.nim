@@ -553,6 +553,10 @@ type
     stopReason*: string           ## stringified StopReason (or "error")
     isError*: bool                ## convenience: stopReason == "error"
     eventId*: string              ## the round_complete row's event_id
+    refused*: bool
+      ## No turn ran: another turn already holds the session (a repeated
+      ## ``campaign start`` reuses the campaign's session).  That turn
+      ## still owns the session's outcome and teardown.
 
 proc logCampaignPrompt(campaignId, sessionId, promptText: string;
                        source: string) =
@@ -596,6 +600,7 @@ proc streamPromptToSocket(reg: CampaignRegistry;
     result.alive = false
     result.stopReason = "error"
     result.isError = true
+    result.refused = admitted.admission == paBusy
     return result
   # Runs last: ends the admission only after the worker below is joined.
   defer: reg.agents.endPromptTurn(sessionId)
@@ -921,6 +926,12 @@ proc handleStart*(reg: CampaignRegistry; req: Request) {.async, gcsafe.} =
   let res = await streamPromptToSocket(reg, sessionId, campaignId,
     "round_complete", firstPrompt, extra, req.client)
   try: req.client.close() except CatchableError: discard
+  if res.refused:
+    # The turn that holds the session decides the campaign's status and
+    # tears the session down when it ends; this request ran nothing.
+    warn "campaign start refused: a turn is already running",
+      campaignId = campaignId, sessionId = sessionId
+    return
   await applyCampaignDocStatusAfterTurn(reg, campaignId, res)
   # CMP-M7 — the single-turn model ends the campaign here; tear down
   # the ACP transport so we don't leak one codex-acp child per turn.
@@ -1085,6 +1096,17 @@ proc sha256OfStringShellOut(s: string): string =
       "sha256OfStringShellOut: " & cmd & " returned empty output")
   words[0].toLowerAscii()
 
+proc queueOperatorInjection(reg: CampaignRegistry;
+                            sessionId, text: string): bool {.gcsafe.} =
+  ## Push ``text`` onto the session's ACP pending-input queue.  A turn may
+  ## be running on a worker: borrow the session, never copy it (see
+  ## ``borrowSessionState``).  False for an unknown session; raises when
+  ## the client refuses the injection.
+  reg.agents.borrowSessionState(sessionId,
+    proc(state: var AgentSessionState) {.gcsafe.} =
+      {.cast(gcsafe).}:
+        injectPrompt(state.client, sessionId, text))
+
 proc handleInject*(reg: CampaignRegistry; req: Request) {.async, gcsafe.} =
   ## CMP-M4 / CMP-M6 — POST /api/campaign/inject {campaignId, text}
   ##
@@ -1134,15 +1156,10 @@ proc handleInject*(reg: CampaignRegistry; req: Request) {.async, gcsafe.} =
       $(%* {"error": "no_active_session", "campaignId": campaignId}))
     return
 
-  # Push onto the ACP queue.  A turn may be running on a worker: borrow
-  # the session, never copy it (see ``borrowSessionState``).
+  # Push onto the ACP queue.
   var known = false
   try:
-    {.gcsafe.}:
-      known = reg.agents.borrowSessionState(sessionId,
-        proc(state: var AgentSessionState) {.gcsafe.} =
-          {.cast(gcsafe).}:
-            injectPrompt(state.client, sessionId, text))
+    known = queueOperatorInjection(reg, sessionId, text)
   except CatchableError as e:
     error "campaign inject: injectPrompt failed",
       campaignId = campaignId, reason = e.msg

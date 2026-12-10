@@ -1,7 +1,9 @@
 ## A campaign turn runs on a prompt worker thread (``streamPromptToSocket``)
 ## while the daemon's event loop keeps running: it pumps the turn's SSE
 ## frames, awaits timers, and serves the other campaign routes, including
-## ``POST /api/campaign/stop`` for the very session the worker is using.
+## ``POST /api/campaign/stop`` and ``POST /api/campaign/inject`` for the
+## very session the worker is using, and a repeated ``campaign start`` that
+## asks for a second turn on it.
 ##
 ## Under ``--mm:orc`` reference counts are not atomic.  The session's
 ## ``AgentClient`` is a graph of closures whose environments hold the ACP
@@ -20,10 +22,12 @@
 ## sockets, and call the production route code (included, so the private
 ## turn helper is reachable without a test hook).  No database is attached:
 ## the turn's audit-log writes fail with ``DbError``, which the routes
-## already handle.  A plain build runs them as a stress; the races they
-## exercise are reported deterministically by ThreadSanitizer
-## (``just test-design-review-campaign-turn-ownership-tsan``), which is how
-## this suite is meant to be judged.
+## already handle.  A plain build passes whether or not the worker shares
+## references with the event loop, so the suite runs only under
+## ThreadSanitizer (``just test-design-review-campaign-turn-ownership-tsan``,
+## which ``just test-design-review-campaigns`` runs, and the
+## ``isonim.dr_execute.test_design_review_campaign_turn_ownership_tsan``
+## edge of ``repro.nim``), where those races are reported deterministically.
 
 include ../src/isonim/editor/design_review/campaign_routes
 import std/[nativesockets, options, unittest]
@@ -94,7 +98,7 @@ proc runTurns(): Future[seq[StreamPromptResult]] {.async.} =
   reg.agents.shutdownAndRelease(sessionId)
 
 proc stopDuringTurn(): Future[tuple[turn: StreamPromptResult;
-                                    stopReply: string;
+                                    turnStream, stopReply: string;
                                     sessionLeft: bool]] {.async.} =
   let reg = newFixture()
   let campaignId = "cmp-stop"
@@ -107,6 +111,7 @@ proc stopDuringTurn(): Future[tuple[turn: StreamPromptResult;
   # Stop once the worker is demonstrably inside the turn.
   while not received[].contains("event: session/update") and not turn.finished:
     await sleepAsync(1)
+  doAssert not turn.finished, "the turn ended before it could be stopped"
   let (stopSock, stopPeer) = await loopbackPair()
   let stopReply = new string
   let stopReader = collect(stopPeer, stopReply)
@@ -118,8 +123,54 @@ proc stopDuringTurn(): Future[tuple[turn: StreamPromptResult;
   sse.close()
   await reader
   peer.close()
+  result.turnStream = received[]
   result.stopReply = stopReply[]
   result.sessionLeft = reg.agents.getState(sessionId).isSome
+
+proc injectDuringTurn(): Future[tuple[turn, second: StreamPromptResult;
+                                      secondStream: string;
+                                      injected, queued: int]] {.async.} =
+  ## The operator-injection path of ``POST /api/campaign/inject`` (past its
+  ## database lookup) and a second ``campaign start`` on the same session,
+  ## both while a turn runs on the worker.
+  let reg = newFixture()
+  let campaignId = "cmp-inject"
+  let sessionId = reg.openCampaignSession(campaignId)
+  let (sse, peer) = await loopbackPair()
+  let received = new string
+  let reader = collect(peer, received)
+  let turn = streamPromptToSocket(reg, sessionId, campaignId,
+    "round_complete", "long turn", nil, sse)
+  while not received[].contains("event: session/update") and not turn.finished:
+    await sleepAsync(1)
+  doAssert not turn.finished, "the turn ended before anything was injected"
+  let (secondSse, secondPeer) = await loopbackPair()
+  let secondReceived = new string
+  let secondReader = collect(secondPeer, secondReceived)
+  result.second = await streamPromptToSocket(reg, sessionId, campaignId,
+    "round_complete", "second turn", nil, secondSse)
+  secondSse.close()
+  await secondReader
+  secondPeer.close()
+  result.secondStream = secondReceived[]
+  while not turn.finished:
+    doAssert queueOperatorInjection(reg, sessionId,
+      "operator note " & $result.injected)
+    inc result.injected
+    await sleepAsync(1)
+  result.turn = await turn
+  sse.close()
+  await reader
+  peer.close()
+  var queued: seq[string]
+  doAssert reg.agents.borrowSessionState(sessionId,
+    proc(state: var AgentSessionState) {.gcsafe.} =
+      {.cast(gcsafe).}:
+        queued = takeQueuedInjections(state.client, sessionId))
+  result.queued = queued.len
+  for i, text in queued:
+    doAssert text == "operator note " & $i, "queue out of order at " & $i
+  reg.agents.shutdownAndRelease(sessionId)
 
 suite "campaign turn worker ownership":
   test "consecutive turns stream every update and end normally":
@@ -130,11 +181,31 @@ suite "campaign turn worker ownership":
       check res.stopReason == "end_turn"
 
   test "stop during a running turn ends the turn and releases the session":
-    for attempt in 1 .. 3:
+    for attempt in 1 .. 10:
       let outcome = waitFor stopDuringTurn()
-      # The stop route answers (its DB transition fails without a database,
-      # which it reports as 500) and the session is gone from the registry.
-      check outcome.stopReply.startsWith("HTTP/1.1 ")
+      # The stop route cancels the turn and terminates the transport right
+      # away, so the worker's turn fails on the closed transport instead of
+      # waiting for the agent's ``cancelled`` reply; the route then answers
+      # 500 because its status transition has no database here.
+      check outcome.stopReply.startsWith("HTTP/1.1 500 ")
+      check outcome.stopReply.contains("\"error\":\"db_error\"")
       check not outcome.sessionLeft
-      # The worker's turn ended rather than hanging on the closed transport.
-      check outcome.turn.stopReason in ["cancelled", "error", "end_turn"]
+      check outcome.turn.stopReason == "error"
+      check outcome.turn.isError
+      check outcome.turn.alive
+      check not outcome.turn.refused
+      check outcome.turnStream.contains("event: error")
+      check outcome.turnStream.contains("event: end")
+
+  test "injections and a second start during a running turn":
+    let outcome = waitFor injectDuringTurn()
+    # The second turn is refused without touching the session.
+    check outcome.second.refused
+    check outcome.second.stopReason == "error"
+    check outcome.secondStream.contains("\"reason\":\"turn_already_running\"")
+    check not outcome.secondStream.contains("event: session/update")
+    # The running turn is unaffected and every injection is queued, in order.
+    check outcome.turn.stopReason == "end_turn"
+    check not outcome.turn.refused
+    check outcome.injected > 0
+    check outcome.queued == outcome.injected

@@ -647,6 +647,74 @@ test "test_campaign_status_read_from_doc_after_turn":
     let node = parseJson(fBody)
     check node{"status_reason"}.getStr("") == "needs_human"
 
+type
+  BackgroundStart = object
+    baseUrl, body: string
+    status: int
+    raw: string
+
+proc runBackgroundStart(start: ptr BackgroundStart) {.thread.} =
+  {.cast(gcsafe).}:
+    let (status, raw) = rawPostStream(start.baseUrl, "/api/campaign/start",
+                                      start.body, timeoutMs = 60_000)
+    start.status = status
+    start.raw = raw
+
+test "test_second_start_during_a_running_turn_leaves_that_turn_alone":
+  ## A repeated ``campaign start`` while the campaign's turn is still
+  ## running reuses the campaign's session, which the running turn holds.
+  ## The second start is refused with ``turn_already_running`` and must
+  ## not act as if a turn of its own had ended: no ``failed`` transition
+  ## and no session teardown under the running turn.
+  const Chunks = 30
+  let f = startCampaignDaemon(@[
+    ("FAKE_ACP_REPLY", repeat("chunk ", Chunks)),
+    ("FAKE_ACP_STREAM_CHUNKS", $Chunks),
+    ("FAKE_ACP_STREAM_DELAY_MS", "100"),
+  ])
+  defer: f.shutdown()
+  let docPath = "/tmp/cmp-m6-fixture/campaigns/second-start.md"
+  writeDocFixture(docPath, TerminalCampaignDocConverged)
+  let body = startBody(docPath, "sha-second-start", FixtureBriefBody,
+                       TerminalCampaignDocConverged)
+  var first = BackgroundStart(baseUrl: f.baseUrl, body: body)
+  var firstThread: Thread[ptr BackgroundStart]
+  createThread(firstThread, runBackgroundStart, addr first)
+
+  # Wait until the agent is inside the first turn.
+  var agentPrompted = false
+  let deadline = epochTime() + 15.0
+  while not agentPrompted and epochTime() < deadline:
+    for entry in readContentLogEntries(f):
+      if entry{"source"}.getStr("") == "fake_acp": agentPrompted = true
+    if not agentPrompted: sleep(20)
+  check agentPrompted
+
+  let (secondStatus, secondRaw) = rawPostStream(f.baseUrl,
+    "/api/campaign/start", body)
+  check secondStatus == 200
+  check secondRaw.contains("\"reason\":\"turn_already_running\"")
+  check not secondRaw.contains("event: session/update")
+  # The first turn is still streaming (it lasts about three seconds), and
+  # the refused start changed nothing about the campaign.
+  let during = fetchCampaignByDoc(f, docPath)
+  check during.len == 1
+  check during[0][1] == "active"
+
+  joinThread(firstThread)
+  # The first turn kept its session to the end and decided the outcome.
+  check first.status == 200
+  check first.raw.count("event: session/update") == Chunks
+  check first.raw.contains("\"stopReason\":\"end_turn\"")
+  check waitForCampaignStatus(f, docPath, "converged")
+  let campaignId = fetchCampaignByDoc(f, docPath)[0][0]
+  var roundsCompleted = 0
+  for event in eventsForCampaign(f, campaignId):
+    if event.kind == "round_complete":
+      inc roundsCompleted
+      check parseJson(event.payload){"stopReason"}.getStr("") == "end_turn"
+  check roundsCompleted == 1
+
 test "test_campaign_status_stays_active_if_doc_unchanged_warns":
   ## When the agent ends its turn but the doc's ``status:`` is still
   ## ``pending`` (or any non-terminal value), the daemon transitions
