@@ -270,6 +270,14 @@ proc show*[R, N](
 
     let renderBranch = if newState: body else: fallback
     if not renderBranch.isNil:
+      # A branch whose render raises is disposed before the exception goes
+      # on. `finally` with a flag, not `except`: the cleanup runs for every
+      # exception (a Defect, and on JS one that is not a Nim exception) and
+      # none of them is caught, so each leaves as the same object. A bare
+      # `except:` would not do: Nim compiles one that catches a Defect into
+      # a report of an unhandled Defect and a process exit (on JS, a rethrow
+      # before the cleanup), and `except Exception` misses JS exceptions.
+      var rendered = false
       try:
         runWithOwner(branchOwner, proc() =
           createRoot proc(dispose: proc()) =
@@ -279,11 +287,11 @@ proc show*[R, N](
             else:
               currentNode = renderBranch()
         )
-      except:
-        if not disposeBranch.isNil:
+        rendered = true
+      finally:
+        if not rendered and not disposeBranch.isNil:
           disposeBranch()
           disposeBranch = nil
-        raise
       hasNode = true
       renderer.appendChild(parent, currentNode)
 

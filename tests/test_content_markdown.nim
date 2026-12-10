@@ -117,6 +117,32 @@ suite "isonim/content/markdown -- block and inline parsing":
     check blocks[0].cellSpans[0][1].len == 0
     check blocks[0].cellSpans[1][2] == @[InlineSpan(kind: ikText, text: "3")]
 
+  test "parseMarkdownBlocks recognises no table whose delimiter row has another cell count than the header":
+    # https://github.github.com/gfm/#tables-extension-, example 203: the
+    # header and delimiter rows must have the same number of cells, or the
+    # lines are not a table; they are one paragraph.
+    let src = "| abc | def |\n| --- |\n| bar |"
+    let blocks = parseMarkdownBlocks(src)
+    check blocks.len == 1
+    check blocks[0].kind == bkParagraph
+    check blocks[0].spans == @[InlineSpan(kind: ikText, text: "| abc | def | | --- | | bar |")]
+    # A longer delimiter row is no table either.
+    let longer = parseMarkdownBlocks("| a |\n| --- | --- |\n| 1 |")
+    check longer.len == 1
+    check longer[0].kind == bkParagraph
+    # Every delimiter cell is `:?-+:?`: an empty or other cell makes no table.
+    for delimiter in ["| --- | |", "| --- | :: |", "| --- | -:- |"]:
+      let other = parseMarkdownBlocks("| a | b |\n" & delimiter & "\n| 1 | 2 |")
+      check other.len == 1
+      check other[0].kind == bkParagraph
+    # A matching delimiter row still makes the table, after a paragraph too.
+    let matching = parseMarkdownBlocks("Intro\n| abc | def |\n| :-- | --: |\n| bar |")
+    check matching.len == 2
+    check matching[0].kind == bkParagraph
+    check matching[1].kind == bkTable
+    check matching[1].headers == @["abc", "def"]
+    check matching[1].rows == @[@["bar", ""]]
+
   test "parseMarkdownBlocks translates a standalone image line into a single-span paragraph with a normalized asset path":
     let blocks = parseMarkdownBlocks("![Diagram](./diagram.png)", "guide/page.md")
     check blocks.len == 1
@@ -174,6 +200,19 @@ suite "isonim/content/markdown -- block and inline parsing":
     check resolveRelativePath("guide", "./advanced.md") == "guide/advanced.md"
     check resolveRelativePath("guide", "../index.md") == "index.md"
     check resolveRelativePath("", "getting-started.md") == "getting-started.md"
+
+  test "resolveRelativePath keeps the '..' segments that climb above the content root":
+    # Clamping them would turn "guide/../../index.md" into the root
+    # "index.md", a page that exists, and hide the broken link.
+    check resolveRelativePath("guide", "../../index.md") == "../index.md"
+    check resolveRelativePath("", "../logo.svg") == "../logo.svg"
+    check resolveRelativePath("guide/sub", "../../../a/../b.md") == "../b.md"
+    check resolveRelativePath("guide", "../..") == ".."
+    check escapesContentRoot(resolveRelativePath("guide", "../../index.md"))
+    check escapesContentRoot("..")
+    check not escapesContentRoot(resolveRelativePath("guide", "../index.md"))
+    check not escapesContentRoot("..x/page.md")
+    check not escapesContentRoot("index.md")
 
   test "normalizeRelativeLink resolves a same-directory '.md' link against the current page's own path":
     check normalizeRelativeLink("./advanced.md", "guide/getting-started.md") ==
@@ -436,6 +475,29 @@ suite "isonim/content/markdown -- the path-derived route convention":
     let resolver = proc(p: string): string = "/r/" & p
     check normalizeRelativeLink("./intro.md#x", "guide/page.md", resolver) ==
       ("/r/guide/intro.md#x", true)
+
+  test "normalizeRelativeLink leaves a link that climbs above the content root unresolved":
+    # "../../index.md" from guide/ would clamp to the root index page,
+    # which exists. The href keeps the escape instead, so it names no page
+    # and no file of the content root and a link check refuses it; the
+    # resolver is not asked to bind a path outside the content root.
+    type Resolver = proc(contentRelPath: string): string {.closure.}
+    var asked: seq[string]
+    let resolver: Resolver = proc(p: string): string =
+      asked.add p
+      "/r/" & p
+    template checkEscapes(link: string; expected: string) =
+      check normalizeRelativeLink(link, "guide/getting-started.md") == (expected, true)
+      check normalizeRelativeLink(link, "guide/getting-started.md", resolver) == (expected, true)
+    checkEscapes("../../index.md", "/../index.md")
+    checkEscapes("../../index.md#top", "/../index.md#top")
+    checkEscapes("../../shared/logo.svg", "/../shared/logo.svg")
+    check asked.len == 0
+    # A '..' that stays inside the content root still resolves.
+    check normalizeRelativeLink("../index.md", "guide/getting-started.md") == ("/", true)
+    check normalizeRelativeLink("../index.md", "guide/getting-started.md", resolver) ==
+      ("/r/index.md", true)
+    check asked == @["index.md"]
 
   test "parseMarkdownBlocks folds indented continuation lines into unordered and ordered list items":
     let raw = "- first line\n  second line\n- next item\n\n1. step one\n   continued step\n2. step two\n"

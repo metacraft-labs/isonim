@@ -5,7 +5,6 @@
 ## Created via withViewModel inside createRoot.
 
 import isonim/core/nondet as nondet
-from nim_everywhere/platform import HttpRequest, HttpResponse, HttpHeader, HttpMethod, hmPost
 import std/[algorithm, hashes, json, math, options, sequtils, strutils, tables]
 from std/unicode import runeLen, runeSubStr, Rune, toUTF8
 import isonim/core/[signals, computation, batch]
@@ -713,10 +712,8 @@ type
       ## them puts them back. Kept past such a reload, they are put back over
       ## a file that has moved on: an undo's 300px was replayed over the
       ## reload of a later canvas resize that wrote 270px, and the preview
-      ## kept 300px while the file said 270px (isonim-pm issue 2026-11-16-
-      ## the-preview-does-not-follow-a-write-that-repeats-content-written-
-      ## before-an-undo). Bumped before the reload is requested, so the
-      ## reloaded frame finds none.
+      ## kept 300px while the file said 270px. Bumped before the reload is
+      ## requested, so the reloaded frame finds none.
       ##
       ## Never on a write that requests no reload (the commits it carries
       ## already showed their values): `preview.current` still holds the
@@ -2106,6 +2103,16 @@ func cssPercentTakingProperty(propName: string): bool =
     "text-decoration-thickness", "text-underline-offset"] or
     propName.startsWith("scroll-padding")
 
+func borderPropertyTakesColour(propName: string): bool =
+  ## Of the border category and the `border-*` properties, those whose own
+  ## grammar takes a colour: the colour longhands, `border`, a side's or a
+  ## logical side's shorthand (CSS Backgrounds 3 §4.1, §4.4; CSS Logical 1)
+  ## and `outline` (CSS UI 4).
+  propName.endsWith("-color") or propName in ["border", "border-top",
+    "border-right", "border-bottom", "border-left", "border-block",
+    "border-inline", "border-block-start", "border-block-end",
+    "border-inline-start", "border-inline-end", "outline"]
+
 proc cssValueShapeDiagnostics(prop: PropertyInfo;
     normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
   ## The single-value rules: the value's kind, unit, range and keyword.
@@ -2134,6 +2141,14 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
   let isBorderWidth = propName == "border-width" or
     (propName.startsWith("border-") and propName.endsWith("-width"))
   let isLineWidth = isBorderWidth and propName != "border-image-width"
+  # The border category lists colours for its colour longhands and its
+  # shorthands; a border property whose own grammar takes none refuses one:
+  # a style is keywords (CSS Backgrounds 3 §4.2), border-spacing lengths and
+  # border-collapse a keyword (CSS Tables 3), border-image* an image,
+  # numbers or keywords (Backgrounds 3 §6), outline-offset a length (CSS UI 4).
+  let colourNotTaken = normalized.kind == cvkColor and
+    (propName.startsWith("border") or category == cpcBorder) and
+    not borderPropertyTakesColour(propName)
   # Text that first reads as a length but is no list of lengths (`2 px`,
   # `opacity 1s`) in a property that takes lengths: a kind sentence would
   # call it a length the property refuses; the reason that says what is
@@ -2145,7 +2160,7 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
       splitCssDimension(it).unit.toLowerAscii() in cssLengthUnits)
   if not spacingLength and ((isRadius and normalized.kind notin {cvkKeyword, cvkLength,
       cvkPercentage, cvkLengthPercentage, cvkTokenReference}) or
-      (isBorderWidth and normalized.kind == cvkColor) or
+      (isBorderWidth and normalized.kind == cvkColor) or colourNotTaken or
       (not isRadius and normalized.kind notin allowed and not (
       propName == "opacity" and normalized.kind == cvkOpacity))):
     # A math function reads as a length-or-percentage before its operands
@@ -5500,8 +5515,7 @@ func replacesJournaledPlan(plan, existing: SourceEditPlan): bool =
   ## file no sequence of separate writes produces (a removal and a later
   ## value become one in-place rewrite; a value is checked against one that
   ## was never written), and undoing either entry then has to restore
-  ## against text that never existed. isonim-pm issue 2026-10-23-undo-is-
-  ## refused-after-a-batched-write-to-a-single-line-rule.
+  ## against text that never existed.
   ##
   ## Replacing stays for plans of one entry (an entry that re-journals its own
   ## plan) and for plans no history entry owns.
@@ -5811,11 +5825,10 @@ func shorthandSidesAsWritten*(value: string): seq[string] =
   ## The four side values of a shorthand, each as written, in CSS clockwise
   ## order, or nothing when which side gets what cannot be read from the
   ## text. Beyond `shorthandSideValues` it takes a single value of any form
-  ## -- `var(--space)`, `calc(1rem + 2px)` -- as every side's (isonim-pm
-  ## issue 2026-10-23-a-shorthand-set-to-a-variable-leaves-the-box-model-
-  ## sides-stale), and a 2-4 value list whose values are functions other
-  ## than a substitution (`var()` and the like may stand for several
-  ## values, so their positions are not known). An elliptical radius (`/`)
+  ## -- `var(--space)`, `calc(1rem + 2px)` -- as every side's, and a 2-4
+  ## value list whose values are functions other than a substitution
+  ## (`var()` and the like may stand for several values, so their
+  ## positions are not known). An elliptical radius (`/`)
   ## is not read.
   let text = value.strip()
   if text.len == 0 or '/' in text:
@@ -5842,18 +5855,15 @@ func withShorthandSides(element: ElementRef; property,
   ## The side rows read the element's side properties, captured off the
   ## rendered DOM; the shorthand row read the edit. After Corner radius 12 the
   ## row said 12 and the preview showed 12px on every corner, while TL/TR/BR/
-  ## BL still said 0 -- before and after the write (isonim-pm issue
-  ## 2026-10-14-consumer-corner-radius-edit-is-previewed-then-refused-only-at-save).
+  ## BL still said 0 -- before and after the write.
   ##
   ## A side follows unless it is its own source declaration, which this edit
   ## did not change: a native catalog states which declaration decides each
   ## side (`sourceOwner`); without that, an authored side is taken to be its
   ## own. A side whose owner is the shorthand follows, authored value
   ## included, so the box model does not show the previous part until the
-  ## catalog is published again (isonim-pm issue 2026-11-04-a-shorthand-edit-
-  ## moves-a-side-another-rule-decides-when-units-differ, case 4). A value
-  ## that is a single variable or function applies to every side, as
-  ## written (`shorthandSidesAsWritten`).
+  ## catalog is published again. A value that is a single variable or
+  ## function applies to every side, as written (`shorthandSidesAsWritten`).
   result = element
   for (shorthand, sides) in shorthandSideProperties:
     if property != shorthand:
@@ -6307,9 +6317,8 @@ proc sourcePlanAdmissionRefusal(editor: EditorVM;
   ## the plan and the schema only, so it is already known when the user
   ## commits. Asked only at the write, the edit was previewed, journaled and
   ## put in history first, and then refused by a status-bar alert while the
-  ## preview kept showing it (isonim-pm issue
-  ## 2026-10-14-consumer-corner-radius-edit-is-previewed-then-refused-only-at-save).
-  ## Editor spec "Saving": an edit no rule owns is refused at the commit.
+  ## preview kept showing it. Editor spec "Saving": an edit no rule owns is
+  ## refused at the commit.
   ##
   ## No adapter means nothing to ask: such an edit is reported as staged but
   ## unwritable where it was made. The native asynchronous source project owns
@@ -7473,9 +7482,7 @@ proc followUnownedWrite(editor: EditorVM; patch: WorkspaceFilePatch) =
   ##
   ## Without it the inspector kept showing the pending edit the change had
   ## replaced, and undoing every edit returned the model to the value before
-  ## them while the file kept the change (isonim-pm issue 2026-11-15-after-
-  ## an-accepted-agent-proposal-replaces-a-pending-edit-the-inspector-shows-
-  ## a-value-the-file-does-not-hold).
+  ## them while the file kept the change.
   ##
   ## The change is settled exactly as a commit of it is: a simple
   ## shorthand's sides follow it only where its rule's declaration order
@@ -8319,10 +8326,9 @@ proc stagedWriteRefusal(editor: EditorVM): string =
   ## write of the journal goes through one (`requireWorkspaceAdapter`). An
   ## edit staged there was previewed, put in history and left pending, and
   ## since nothing could write it nothing was scheduled: it stayed dirty with
-  ## no report (isonim-pm issue 2026-11-04-a-native-inspector-edit-outside-
-  ## the-rows-that-cannot-be-written-stays-dirty-silently). Editor spec
-  ## "Saving": a refusal the editor can know at the act is made at the act,
-  ## so it is refused before the preview, the history or the journal move.
+  ## no report. Editor spec "Saving": a refusal the editor can know at the
+  ## act is made at the act, so it is refused before the preview, the
+  ## history or the journal move.
   ##
   ## A catalog-only composition (no native inspector, no adapter) is not
   ## refused: it keeps preview-only edits by design and claims no source
@@ -8864,9 +8870,7 @@ func sourceScopeOwner(schema: DesignSystemSchema; element: ElementRef;
   ## shared edit of an unrelated rule on every element with that property,
   ## and a property no identity, edge or component maps has no owner at this
   ## scope (editor spec "Inspector UI for Shared Properties": the shared path
-  ## names the owner of this property; isonim-pm issue 2026-09-26-the-
-  ## consumer-editor-spec-tests-the-inspector-that-was-demolished, "Fallback
-  ## owner").
+  ## names the owner of this property).
   for node in schema.nodes:
     if node.kind.sourceScopeKindForNode() == kind and
         node.identityOwnsProperty(element, prop):
@@ -10846,17 +10850,19 @@ func isTokenAliasValue(value: string): bool =
   value.startsWith("token(") or value.startsWith("$")
 
 func validCssLength(value: string): bool =
+  ## Whether ``value`` is a length a Foundations length token may hold. The
+  ## amount must be a finite number, as the inspector's length check
+  ## requires (`tryParseFloatValue`): `1e999px` overflows to infinity, and
+  ## `infpx` or `nanpx` name no number at all, so each is refused rather
+  ## than written into the token.
   let normalized = value.strip().toLowerAscii()
   if normalized == "0":
     return true
   for suffix in ["px", "rem", "em", "%", "vh", "vw"]:
     if normalized.endsWith(suffix):
-      let number = normalized[0 ..< normalized.len - suffix.len]
-      try:
-        discard parseFloat(number)
-        return true
-      except ValueError:
-        return false
+      var amount = 0.0
+      return tryParseFloatValue(normalized[0 ..< normalized.len - suffix.len],
+        amount)
   false
 
 func tokenMatchesSearch(token: FoundationTokenEntry; query: string): bool =
@@ -11969,20 +11975,31 @@ proc stageComponentVariantJournal(editor: EditorVM;
       sourceEdit: staged)
   editor.variants.redoStack.val = @[]
 
-proc componentWriterRefusal(editor: EditorVM;
+proc componentCommitRefusal(editor: EditorVM;
     variant: ComponentVariantDefinition;
     plan: SourceEditPlan): seq[ComponentVariantDiagnostic] =
-  ## What the project's writer states against ``plan``, the plan of a
-  ## component-variant edit (`writerEditRefusal`), as the diagnostic the edit
-  ## is refused with, or none.
+  ## Why ``plan``, the plan of a component-variant commit (a field, property
+  ## or state value, or a story created for a state), is refused at the act,
+  ## as the diagnostic the commit is refused with, or none.
+  ##
+  ## It asks what the inspector's commit asks (`sourcePlanCommitRefusal`)
+  ## that applies to a component plan: the schema admission
+  ## (`sourcePlanAdmissionRefusal`), then the writer's own statement
+  ## (`writerEditRefusal`). A component plan is never a removal and carries
+  ## no selected element, so the removal and cascade questions do not apply.
   ##
   ## Asked when the edit is committed, before the variant, the journal or the
-  ## history move, as the Foundations page and the inspector's rows ask it. A
-  ## value the writer states it cannot write (a line break in a writer's
-  ## single-line `key=value` entry, say) is then refused at the act with the
-  ## writer's reason, instead of being shown and staged and refused only by
-  ## the write afterwards.
-  let refusal = editor.writerEditRefusal(plan)
+  ## history move, as the Foundations page and the inspector's rows ask it.
+  ## A plan no schema entry represents, or a value the writer states it
+  ## cannot write (a line break in a writer's single-line `key=value` entry,
+  ## say), is then refused at the act with its reason, instead of being shown
+  ## and staged and refused only by the write afterwards (editor spec
+  ## "Saving": a refusal the editor can know at the act is made at the act).
+  ## The admission comes first: the writer's statement is made only about a
+  ## plan the schema resolves.
+  var refusal = editor.sourcePlanAdmissionRefusal(plan)
+  if refusal.len == 0:
+    refusal = editor.writerEditRefusal(plan)
   if refusal.len > 0:
     result.add ComponentVariantDiagnostic(kind: cvdMissingVariantSchema,
       message: refusal & " Nothing was changed.",
@@ -12078,9 +12095,9 @@ proc editComponentVariantField*(editor: EditorVM; component, variantKey, fieldNa
   var plan = variant.sourcePlan(field, newValue)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
-  # And what the project's writer states against writing it
-  # (`componentWriterRefusal`), before anything moves.
-  let refused = editor.componentWriterRefusal(variant, plan)
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
   if refused.len > 0:
     editor.variants.diagnostics.val = refused
     return ComponentVariantEditResult(status: pesRejected,
@@ -12149,9 +12166,9 @@ proc editComponentProperty*(editor: EditorVM; component, variantKey,
   var plan = variant.sourcePlan(prop, newValue, mode)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
-  # And what the project's writer states against writing it
-  # (`componentWriterRefusal`), before anything moves.
-  let refused = editor.componentWriterRefusal(variant, plan)
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
   if refused.len > 0:
     editor.variants.diagnostics.val = refused
     return ComponentVariantEditResult(status: pesRejected,
@@ -12216,9 +12233,9 @@ proc editComponentStateControl*(editor: EditorVM; component, variantKey,
   var plan = variant.sourcePlan(state, newValue, mode)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
-  # And what the project's writer states against writing it
-  # (`componentWriterRefusal`), before anything moves.
-  let refused = editor.componentWriterRefusal(variant, plan)
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
   if refused.len > 0:
     editor.variants.diagnostics.val = refused
     return ComponentVariantEditResult(status: pesRejected,
@@ -12311,6 +12328,14 @@ proc createStoryForComponentState*(editor: EditorVM; component, variantKey,
       variantKey & ":" & stateKey & ":story")
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
+  # Creating the story stages a source edit, so it is a commit like the
+  # value edits above: refused at the act, before the variant, the journal,
+  # the history or the scheduled write move (`componentCommitRefusal`).
+  let refused = editor.componentCommitRefusal(variant, plan)
+  if refused.len > 0:
+    editor.variants.diagnostics.val = refused
+    return ComponentVariantEditResult(status: pesRejected,
+      diagnostics: refused, affectedStory: variant.story)
   let selectedBefore = editor.variants.selectedVariant.val
   var updated = editor.variants.variants.val
   for i, control in updated[variantIndex].stateControls:
@@ -12870,9 +12895,8 @@ proc withRuleOrderedSides(editor: EditorVM;
   ## its rule declares the side: after `padding: 20px; padding-top: 24px;`
   ## the top is 24px, after `padding-top: 24px; padding: 20px;` it is 20px,
   ## and a side edited in place before the shorthand still renders the
-  ## shorthand's value (isonim-pm issue 2026-10-23-a-shorthand-edit-is-
-  ## shown-on-sides-a-later-longhand-still-overrides). Which one it is is a
-  ## fact of the file the write will produce, so it is read from that file:
+  ## shorthand's value. Which one it is is a fact of the file the write will
+  ## produce, so it is read from that file:
   ## the journal this commit leaves is drafted in memory, exactly as the
   ## write will apply it (`draftWorkspacePlan`; nothing is written), and the
   ## writer reports the rule's declarations before and after
@@ -13339,9 +13363,7 @@ proc settleHistoryCommand(editor: EditorVM; redo: bool;
   ## that side to the shorthand the change wrote, not to the value the
   ## snapshot remembers: on `padding: 20px;` after undoing a written
   ## `padding-top: 24px`, the top renders 20px, not the 18px it was before
-  ## either edit (isonim-pm issue 2026-11-15-after-an-accepted-agent-
-  ## proposal-replaces-a-pending-edit-the-inspector-shows-a-value-the-file-
-  ## does-not-hold, review RV2-1/RV2-2).
+  ## either edit.
   ##
   ## So the sides are settled from the file the command leaves, by the same
   ## step a commit uses (`settleRuleSides`): the journal before and after
@@ -13442,8 +13464,7 @@ proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnost
   ##
   ## It used to simulate only pending restorations, and then only the step's
   ## own plan. The command succeeded and the write refused the transaction:
-  ## history and preview had moved, the plans stayed pending (isonim-pm issue
-  ## 2026-10-13-unsafe-undo-with-a-pending-same-file-edit-is-refused-only-at-save).
+  ## history and preview had moved, the plans stayed pending.
   ##
   ## A command that only withdraws plans adds nothing the write could refuse,
   ## so it is never refused here, even while another pending edit cannot be
@@ -15111,8 +15132,7 @@ proc proposalJournalRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): strin
   ## act is made at the act, so a refused change never reaches the journal).
   ## Asked only at the write, the plans were journaled first, the write
   ## failed, and they stayed pending, failing every later write of the
-  ## user's own edits until Revert (isonim-pm issue 2026-12-02-an-accepted-
-  ## proposal-without-an-owner-key-is-left-pending-and-blocks-later-writes).
+  ## user's own edits until Revert.
   ##
   ## * each plan has an explicit ownership scope and a stable owner key
   ##   (`sourceJournalOwnershipDiagnostics`), in the journal's own words;
@@ -18371,40 +18391,12 @@ proc commitBrowserVectorSvg*(editor: EditorVM;
     exportedSvg: string): VectorOperationResult {.discardable.} =
   ## Commit the vector canvas's SVG export of the open symbol.
   ##
-  ## A native-inspector composition takes the export as the open symbol's
-  ## content directly, without the journal, but only when its writer can
-  ## write a vector edit at all. When it cannot (`stagedWriteRefusal`), the
-  ## export goes to `commitVectorSourceSnapshot`, which refuses it at the act
-  ## with the writer's reason, as a structured vector edit is refused, so the
-  ## document, the symbol list and the canvas are left as they were.
-  if editor.workspacePermissions.val.writeSource and
-      editor.hasAsyncSourceProject and editor.stagedWriteRefusal().len == 0:
-    let normalized = exportedSvg.optimizeVectorSvg
-    if normalized.len > 0 and "<svg" in normalized:
-      # The document first, then the list, as every commit does
-      # (`vectorSymbolContentIsDocument`): the canvas shows this edit
-      # already and is not loaded again from the list.
-      var doc = editor.vectorEditor.document.val
-      if doc.symbols.len > 0:
-        doc.symbols[0].svgContent = normalized
-      editor.vectorEditor.document.val = doc
-      let selected = editor.vectorEditor.selectedSymbol.val
-      var syms = editor.vectorEditor.symbols.val
-      if selected >= 0 and selected < syms.len:
-        syms[selected].svgContent = normalized
-        editor.vectorEditor.symbols.val = syms
-        when defined(js):
-          # Tell the editor host's live vector sync, through the nondet fetch
-          # seam; a failed request changes nothing here.
-          nondet.fetch(HttpRequest(httpMethod: hmPost,
-              url: "/api/editor/vector-symbol",
-              headers: @[HttpHeader(name: "Content-Type", value: "application/json")],
-              body: $(%*{"name": syms[selected].name, "svgContent": normalized}))).onComplete(
-            proc(response: HttpResponse) = discard,
-            proc(message: string) = discard)
-      editor.vectorEditor.diagnostics.val = @[]
-      return VectorOperationResult(ok: true, operation: vokExportSvg,
-        document: doc, diagnostics: @[])
+  ## Every composition commits it as a vector source edit
+  ## (`commitVectorSourceSnapshot`), a native-inspector one included: the
+  ## edit is refused at the act when the writer cannot write it or the
+  ## symbol's file cannot keep its content, and otherwise is one entry on
+  ## the undo timeline (ending redo), journalled and written through the
+  ## project's writer (editor spec "Saving").
   editor.commitVectorSourceSnapshot(vokExportSvg, exportedSvg,
     requireExpectedOldValue = false)
 

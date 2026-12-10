@@ -18,11 +18,10 @@ import 'runquota.just'
 setup:
     git -C "{{justfile_directory()}}" submodule update --init --recursive
 
-# Native ORC build of the compact choice strip's tests under AddressSanitizer
-# (isonim-pm issue 2026-10-22-a-compact-choice-callback-can-free-its-own-
-# environment): a choice that rebuilds the strip's options must not free the
-# running callback -- the strip's own chips (`test_choice_row_activation`) and
-# a mounted property row's scope chips and Detach over repeated rounds
+# Native ORC build of the compact choice strip's tests under AddressSanitizer:
+# a choice that rebuilds the strip's options must not free the running
+# callback -- the strip's own chips (`test_choice_row_activation`) and a
+# mounted property row's scope chips and Detach over repeated rounds
 # (`test_editor_shared_scope_ownership`). `-d:useMalloc` lets ASan see every
 # allocation; the runtime is linked statically so it comes first even when
 # the shell preloads a library. Leaks are checked too (`tests/asan/lsan.supp`
@@ -249,6 +248,9 @@ test-c: build-tailwind
     {{rq}} nim c -r --mm:orc tests/test_traceparent_meta.nim
     python3 tests/test_traceparent_mutations.py
     python3 tests/test_tailwind_loader.py
+    # Siblings come from ../nim-faststreams and ../nim-stew or the build fails
+    # naming them; the nimble store never stands in (tests/config.nims).
+    python3 tests/test_sibling_paths_refuse_nimble_store.py
     {{rq}} nim c -r tests/test_nimcache_is_worktree_local.nim
     {{rq}} nim c -r tests/test_credential_comparison_is_constant_time.nim
     {{rq}} nim c -r tests/test_signals.nim
@@ -540,6 +542,7 @@ test-c: build-tailwind
     # targets; the DTCG suite reads token files, so it is C-only.
     {{rq}} nim c -r tests/test_content_markdown.nim
     {{rq}} nim c -r tests/test_content_frontmatter.nim
+    {{rq}} nim c -r tests/test_content_frontmatter_plain_flow_items.nim
     {{rq}} nim c -r tests/test_content_anchors.nim
     {{rq}} nim c -r tests/test_content_highlight.nim
     {{rq}} nim c -r tests/test_content_directives.nim
@@ -668,6 +671,10 @@ test-js: build-tailwind
     {{rq}} nim js -r tests/test_loop_accessors.nim
     {{rq}} nim js --out:build/test_branded_task_app.js tests/test_branded_task_app.nim
     python3 tools/run_nim_js_test.py build/test_branded_task_app.js
+    # The Storybook task demo: the entry point `build-storybook-components`
+    # compiles, imported for JS, and its task manager mounted under Node.
+    {{rq}} nim js -d:nodejs --out:build/test_storybook_components.js tests/test_storybook_components.nim
+    python3 tools/run_nim_js_test.py build/test_storybook_components.js
     {{rq}} nim js -r --out:build/test_keyed_effect_lifetime.js tests/test_keyed_effect_lifetime.nim
     # Keyed lists (see test-c), and emptying one in the browser renderer.
     {{rq}} nim js -d:nodejs --out:build/test_map_keyed.js tests/test_map_keyed.nim
@@ -817,6 +824,7 @@ test-js: build-tailwind
     # isonim/content (see test-c).
     {{rq}} nim js -r tests/test_content_markdown.nim
     {{rq}} nim js -r tests/test_content_frontmatter.nim
+    {{rq}} nim js -r tests/test_content_frontmatter_plain_flow_items.nim
     {{rq}} nim js -r tests/test_content_anchors.nim
     {{rq}} nim js -r tests/test_content_highlight.nim
     {{rq}} nim js -r tests/test_content_directives.nim
@@ -833,6 +841,10 @@ test-js: build-tailwind
     # hot module reload runtime (component, parametric component).
     {{rq}} nim js -d:nodejs --out:build/tests/test_custom_elements.js tests/test_custom_elements.nim
     python3 tools/run_nim_js_test.py build/tests/test_custom_elements.js
+    # The custom-elements shim, imported by a module of its own over the
+    # server-rendering shim, as a consumer's tests would.
+    {{rq}} nim js -d:nodejs --out:build/tests/test_custom_elements_shim.js tests/test_custom_elements_shim.nim
+    python3 tools/run_nim_js_test.py build/tests/test_custom_elements_shim.js
     {{rq}} nim js -d:nodejs --out:build/tests/test_hmr.js tests/test_hmr.nim
     python3 tools/run_nim_js_test.py build/tests/test_hmr.js
     {{rq}} nim js -d:nodejs --out:build/tests/test_hmr_component.js tests/test_hmr_component.nim
@@ -904,6 +916,10 @@ test-dsl: build-tailwind
     {{rq}} nim js -r tests/test_hydration_dsl_markup.nim
     # Static vocabulary checks. C only: shells out to `nim check`.
     {{rq}} nim c -r tests/test_dsl_vocabulary.nim
+    # The user guide's "Control flow" section: it says `if`/`for`/`case` are
+    # built once, and its examples compile inside a proc and update as it
+    # describes. C only: shells out to `nim c -r` for the guide's examples.
+    {{rq}} nim c -r tests/test_dsl_guide_control_flow.nim
     # Backend element hook (a renderer's typed `noteElement` overload), alone
     # and alongside the editor's scene-graph recording, which must both run.
     {{rq}} nim c -r tests/test_dsl_element_hook.nim
@@ -924,6 +940,11 @@ test-dsl: build-tailwind
 # Real compiler regression gate, isolated from any generated checkout map.
 test-tailwind-loader:
     python3 tests/test_tailwind_loader.py
+
+# A test build takes faststreams and stew from the sibling checkouts or fails
+# naming the missing one; it never compiles against the nimble store.
+test-sibling-paths:
+    python3 tests/test_sibling_paths_refuse_nimble_store.py
 
 # Pinned compiler, immutable sources and a real denied-link control in Nix.
 # Explicit packaging gate; not part of the host-portable default test suite.
@@ -1184,6 +1205,7 @@ test-design-review-chat: isonim-review-build fake-acp-agent-build
     python3 tests/test_editor_process_observer.py
     python3 tests/test_editor_harbor_scenario.py
     {{rq}} nim js -r --path:src tests/test_browser_agent_lifecycle.nim
+    {{rq}} nim js -r --path:src tests/test_browser_agent_turn_ends_during_creation.nim
     {{rq}} nim c -r --path:. --path:src \
         --path:vendor/db_connector/src --path:vendor/chronicles \
         --path:vendor/serialization --path:vendor/json_serialization \
@@ -2185,7 +2207,7 @@ bench-all: bench-build demo-build build-web-components
 # No test executable is built or run here. Browser checking needs the same real
 # generated Tailwind source input as the shipping browser build. The
 # doc-comment check of the reactive core runs first (`check-design-notes`).
-lint: build-tailwind check-design-notes
+lint: lint-pm-names build-tailwind check-design-notes
     {{rq}} nim check --styleCheck:usages --styleCheck:error --path:src --path:../nim-everywhere/src src/isonim/renderers/native.nim
     {{rq}} nim check --backend:js --styleCheck:usages --styleCheck:error --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src src/isonim/editor/browser.nim
     {{rq}} nim check --styleCheck:usages --styleCheck:error --path:src --path:vendor/db_connector/src --path:vendor/chronicles --path:vendor/serialization --path:vendor/json_serialization --path:../isonim-render-serve/src --path:../nim-everywhere/src --path:../nim-faststreams --path:../nim-stew --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -d:nimOldCaseObjects -d:chronicles_sinks=textlines[stderr] -d:chronicles_runtime_filtering=on -d:chronicles_log_level=TRACE tools/isonim_review/main.nim
@@ -2562,21 +2584,28 @@ test-editor-canvas-resize-gui: _require-dev-chromium node-deps
     {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_canvas_resize_gui.mjs
 
 # A canvas handle drag starts from the element's value at rest and a context
-# command sends the element's own value at rest (isonim-pm issue
-# 2026-11-28-context-menu-payload-and-canvas-drag-start-values-read-live-style):
-# a hover, focus or fragment-target rule, or a transition the pointer leaving
-# the element set going, gives neither. The editor example's real writer.
+# command sends the element's own value at rest: a hover, focus or
+# fragment-target rule, or a transition the pointer leaving the element set
+# going, gives neither. The editor example's real writer.
 test-editor-canvas-at-rest-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_canvas_at_rest_gui.mjs
 
+# The selection's captured width and height are its size at rest: a rule
+# that applies only while a descendant or a sibling is hovered, or the
+# transition it sets going, does not change them. The editor example's real
+# writer.
+test-editor-capture-size-at-rest-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_capture_size_at_rest_gui.mjs
+
 # A read of the preview at rest that cannot put the page back is reported in
 # the status bar in plain words with Reload preview, later reads of that page
 # are refused with the reason until it is reloaded, and a scroll position
-# alone that cannot be put back keeps the selection (isonim-pm issue
-# 2026-11-28-a-capture-that-cannot-restore-the-page-reports-it-only-on-the-
-# preview-console). The editor example's real writer.
+# alone that cannot be put back keeps the selection. The editor example's real
+# writer.
 test-editor-capture-fault-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
@@ -2592,9 +2621,8 @@ test-editor-capture-fault-notice:
     python3 tools/run_nim_js_test.py build/test_editor_capture_fault_notice.js
 
 # The preview shows what the last write put in the file after a canvas resize
-# that follows an undo or a redo (isonim-pm issue 2026-11-16-the-preview-does-
-# not-follow-a-write-that-repeats-content-written-before-an-undo; editor spec
-# "Visual box model"). Same host as the canvas resize cases.
+# that follows an undo or a redo (editor spec "Visual box model"). Same host as
+# the canvas resize cases.
 test-editor-preview-follows-write-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
@@ -2631,8 +2659,7 @@ test-editor-tooltip-gui: _require-dev-chromium node-deps
 
 # A written Reset (or any removal) stays removed when the preview is rebuilt
 # without a write, View then Edit, in a document preview and a mounted one
-# (isonim-pm issue 2026-11-18-after-a-reset-the-preview-shows-the-removed-
-# declaration-again-on-view-then-edit; editor spec "Visual box model").
+# (editor spec "Visual box model").
 test-editor-reset-rebuild-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand build/editor-reset-mount
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
@@ -2962,6 +2989,14 @@ test-editor-workspace-adapters-gui: node-deps editor-build
 check-design-notes:
     {{rq}} nim r --hints:off tools/check_design_notes.nim
     {{rq}} nim r --hints:off tools/check_design_notes.nim --self-test
+
+# No tracked file names a project-management repository (a name ending in
+# `-pm`, any case): this repository is public, so a comment or test states the
+# requirement it guards in the code's own terms. The self-test also checks
+# this checkout.
+lint-pm-names:
+    python3 tools/test_lint_pm_names.py
+    python3 tools/lint_pm_names.py
 
 # Include additional site src/ roots with tools/lint_nondet.py directly.
 lint-nondet:

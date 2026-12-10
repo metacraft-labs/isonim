@@ -482,6 +482,7 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   # Shared content parsers, renderers and token loader.
   spec("test_content_markdown"),
   spec("test_content_frontmatter"),
+  spec("test_content_frontmatter_plain_flow_items"),
   spec("test_content_anchors"),
   spec("test_content_highlight"),
   spec("test_content_directives"),
@@ -634,6 +635,7 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_editor_specialized_editors",
   "test_editor_agent_harbor",
   "test_browser_agent_lifecycle",
+  "test_browser_agent_turn_ends_during_creation",
   # Reactive core (dual-backend; also in the native corpus above).
   "test_signals", "test_effects", "test_clock", "test_context", "test_rxcore",
   "test_reentrant_disposal",
@@ -659,6 +661,7 @@ const isonimJsTestSpecs: seq[string] = @[
   # Pure shared content suites run on both backends.
   "test_content_markdown",
   "test_content_frontmatter",
+  "test_content_frontmatter_plain_flow_items",
   "test_content_anchors",
   "test_content_highlight",
   "test_content_directives",
@@ -673,7 +676,7 @@ const isonimJsTestSpecs: seq[string] = @[
   # Per-item captures and activation are contracts on both backends.
   "test_choice_row_activation", "test_loop_accessors",
   # JS-back-end-only (``{.error.}`` head unless ``defined(js)``).
-  "test_custom_elements",
+  "test_custom_elements", "test_custom_elements_shim",
   "test_editor_section_stroke", "test_editor_section_effects",
 ]
 

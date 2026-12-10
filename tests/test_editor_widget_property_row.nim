@@ -1297,11 +1297,10 @@ suite "property_row shared source impact before scope commit":
 
 suite "a typed value is checked against its property's CSS grammar":
   test "a value valid under CSS is accepted however it is shaped; its invalid neighbours are refused":
-    # isonim-pm issue 2026-11-20 "The editor refuses valid CSS values it
-    # mistakes for lengths, and some CSS-wide keywords". Editor spec
-    # "Planned interaction parity": a value valid for its property is
-    # written; invalid values are rejected without changing source. Each
-    # class pairs the values CSS accepts with neighbours it does not.
+    # Editor spec "Planned interaction parity": a value valid for its
+    # property is written; invalid values are rejected without changing
+    # source. Each class pairs the values CSS accepts with neighbours it does
+    # not.
     proc reasons(property, value: string): seq[string] =
       for d in validateCssPropertyValue(PropertyInfo(name: property,
           directStyleAllowed: true),
@@ -1628,13 +1627,12 @@ suite "a typed value is checked against its property's CSS grammar":
       accepts("font-family", v)
 
   test "one declaration value, non-negative ranges, every length unit, whole CSS-wide keywords, and the transform, font and transition grammars":
-    # isonim-pm issues 2026-11-20 "A value containing var() skips
-    # validation", "The editor accepts negative values for properties that
-    # have none", "Valid CSS length units such as cm, pt and ex are refused",
-    # and 2026-11-21 "A CSS-wide keyword is accepted as one part of a list or
-    # shorthand value", "Transform, font and transition properties accept
-    # almost any single token". Editor spec "Planned interaction parity": a
-    # value valid for its property is written; invalid values are rejected
+    # A value containing var() is still validated, a negative value is
+    # refused where its property has none, every CSS length unit (cm, pt, ex
+    # among them) is accepted, a CSS-wide keyword is only a whole value, never
+    # one part of a list or shorthand, and transform, font and transition
+    # values follow their grammars. Editor spec "Planned interaction parity":
+    # a value valid for its property is written; invalid values are rejected
     # without changing source.
     proc reasons(property, value: string): seq[string] =
       for d in validateCssPropertyValue(PropertyInfo(name: property,
@@ -1811,13 +1809,11 @@ suite "a typed value is checked against its property's CSS grammar":
       refuses(p, v)
 
   test "a var() reference is read as CSS reads it, and written as typed or as its token":
-    # isonim-pm issue 2026-11-21 "var() references written in upper case,
-    # with spaces or after a comment are refused". CSS Syntax 3 matches a
-    # function name ASCII case-insensitively and allows whitespace and
-    # comments inside its parentheses; a declaration holding a well-formed
-    # var() is valid at parse time whatever stands beside it (CSS Variables
-    # 1 §3.1). Editor spec "Planned interaction parity": a valid value is
-    # written, an invalid one is rejected without changing source.
+    # CSS Syntax 3 matches a function name ASCII case-insensitively and allows
+    # whitespace and comments inside its parentheses; a declaration holding a
+    # well-formed var() is valid at parse time whatever stands beside it (CSS
+    # Variables 1 §3.1). Editor spec "Planned interaction parity": a valid value
+    # is written, an invalid one is rejected without changing source.
     proc reasons(property, value: string): seq[string] =
       for d in validateCssPropertyValue(PropertyInfo(name: property,
           directStyleAllowed: true),
@@ -1897,10 +1893,9 @@ suite "a typed value is checked against its property's CSS grammar":
     # A name with a hex escape (CSS Syntax 3 §4.3.7): the whitespace ending
     # the escape belongs to the name.
     accepts("width", "var(--\\31 a)")
-    # A `var()` reference is written as typed, never in the `token(name)`
-    # form no CSS reader understands (isonim-pm issue 2026-11-22-var-values-
-    # are-written-in-a-token-form-...): the fallback and every other
-    # reference stay. Its token identity is still the custom property.
+    # A `var()` reference is written as typed, never in the `token(name)` form
+    # no CSS reader understands: the fallback and every other reference stay.
+    # Its token identity is still the custom property.
     for (p, v) in [("width", "var(--a)"), ("width", "var(--a )"),
         ("aspect-ratio", "var(--x)"), ("overflow", "var(--x)"),
         ("width", "var(--\\31 a)"), ("width", "var(--a) var(--b)"),
@@ -1963,11 +1958,9 @@ suite "a typed value is checked against its property's CSS grammar":
       refuses(p, v)
 
   test "a quoted family name and a multi-part value are written as typed":
-    # isonim-pm issues 2026-11-22 "font-family write-back adds a space after
-    # commas inside quoted names" and 2026-11-23 "a flex value is written as
-    # the result of arithmetic on its parts". Editor spec "Planned
-    # interaction parity": a value is written, or refused with a reason; it
-    # is never changed. Typed arithmetic applies to a single numeric value.
+    # Editor spec "Planned interaction parity": a value is written, or
+    # refused with a reason; it is never changed. Typed arithmetic applies to
+    # a single numeric value.
     proc reasons(property, value: string): seq[string] =
       for d in validateCssPropertyValue(PropertyInfo(name: property,
           directStyleAllowed: true),
@@ -2076,13 +2069,11 @@ suite "a typed value is checked against its property's CSS grammar":
       dispose()
 
   test "typed arithmetic gives the numeric row's result on the text path":
-    # isonim-pm issues 2026-11-24 "the text path's arithmetic evaluator
-    # differs from the numeric field's" and "a signed number typed without
-    # arithmetic is rewritten on commit". Editor spec "Numeric Inputs" (the
-    # arithmetic precision rules; "A number typed without arithmetic is kept
-    # exactly as authored") and "Planned interaction parity" ("Typed
-    # arithmetic, units and arrow adjustments obey the same property
-    # constraints"): one evaluator, whichever path commits the text.
+    # Editor spec "Numeric Inputs" (the arithmetic precision rules; "A number
+    # typed without arithmetic is kept exactly as authored") and "Planned
+    # interaction parity" ("Typed arithmetic, units and arrow adjustments obey
+    # the same property constraints"): one evaluator, whichever path commits the
+    # text.
     let units = @[pxUnit, PropertyUnitOption(label: "rem", code: "rem"),
       PropertyUnitOption(label: "turn", code: "turn")]
     proc rowCommit(typed: string): string =
@@ -2158,6 +2149,24 @@ suite "a typed value is checked against its property's CSS grammar":
         PropertyEditRequest(property: "width", newValue: v, kind: pekCss),
         parseCssPropertyValue("width", v)).len > 0
 
+  test "flex-basis takes a zero in any number spelling as a zero length":
+    # Editor spec "Planned interaction parity": a value valid for the
+    # property is accepted. A zero length may drop its unit, and `-0`, `+0`,
+    # `0.0` and `0e0` are the `<number>` zero as much as `0` is (CSS Values 4
+    # §6.1, CSS Syntax 3 §4.3.12), so each is a flex-basis of zero.
+    proc reasons(p, v: string): seq[PropertyEditDiagnostic] =
+      validateCssPropertyValue(PropertyInfo(name: p, directStyleAllowed: true),
+        PropertyEditRequest(property: p, newValue: v, kind: pekCss),
+        parseCssPropertyValue(p, v))
+    for v in ["0", "-0", "+0", "0.0", "-0.0", "+.0", "0e0", "-0e5"]:
+      checkpoint "flex-basis: " & v
+      check normalizePrimitiveInputValue("flex-basis", v) == v
+      check reasons("flex-basis", v).len == 0
+    # Only a zero may drop its unit, and the basis stays non-negative.
+    for v in ["1", "-1", "0.5", "1e-9", "-1px", "0.", "0x0"]:
+      checkpoint "flex-basis: " & v
+      check reasons("flex-basis", v).len > 0
+
 suite "a numeric row writes what was typed":
   # The DOM is the mock renderer's (the suite's own harness, mkRoot); the
   # row's commit logic, the evaluator and the property validator are real.
@@ -2226,9 +2235,8 @@ suite "a numeric row writes what was typed":
     res
 
   test "a number typed without arithmetic is written exactly as typed":
-    # isonim-pm issue 2026-11-24 "the numeric row rewrites a number typed
-    # without arithmetic". Editor spec "Numeric Inputs": "A number typed
-    # without arithmetic is kept exactly as authored."
+    # Editor spec "Numeric Inputs": "A number typed without arithmetic is
+    # kept exactly as authored."
     for wired in [false, true]:
       for (typed, written, field) in [("+2", "+2px", "+2"), ("+2px", "+2px", "+2"),
           ("1.50px", "1.50px", "1.50"), ("1e-2px", "1e-2px", "1e-2"),
@@ -2290,10 +2298,8 @@ suite "a numeric row writes what was typed":
       dispose()
 
   test "a spaced power or a parenthesised group is one value on the text path, as in the row":
-    # isonim-pm issue 2026-11-24 "the text path splits spaced powers and
-    # parentheses into several values". Editor spec "Planned interaction
-    # parity": a typed expression gives the same result whichever path
-    # commits it.
+    # Editor spec "Planned interaction parity": a typed expression gives the
+    # same result whichever path commits it.
     for (typed, expected) in [("2 ^ 2px", "4px"), ("2^ 2px", "4px"),
         ("2 ^2px", "4px"), ("( 1+2 )px", "3px"), ("(1+2 )px", "3px"),
         ("( 1+2)px", "3px"), ("( 1 + 2 ) * 2px", "6px"), ("2 * ( 3 )px", "6px"),
@@ -2321,10 +2327,9 @@ suite "a numeric row writes what was typed":
       check normalizePrimitiveInputValue(p, v) == v
 
   test "a numeric row admits every unit its property accepts":
-    # isonim-pm issue 2026-11-24 "the numeric row refuses valid CSS units the
-    # property accepts". Editor spec "Planned interaction parity": the same
-    # validation on every path. The chip shows a typed unit it does not
-    # offer, and keeps cycling through its own units only.
+    # Editor spec "Planned interaction parity": the same validation on every
+    # path. The chip shows a typed unit it does not offer, and keeps cycling
+    # through its own units only.
     for (p, typed, written, chip) in [("width", "12dvh", "12dvh", "dvh"),
         ("width", "1cm", "1cm", "cm"), ("width", "12pt", "12pt", "pt"),
         ("width", "2Q", "2Q", "q"), ("width", "5cqw", "5cqw", "cqw"),
@@ -2437,14 +2442,12 @@ suite "a numeric row writes what was typed":
     check accepted("z-index", typeInto("z-index", number, @["+3"]).commits[0])
 
   test "a grid placement takes one to four <grid-line>s and nothing else":
-    # isonim-pm issue 2026-11-24 "the grid-line validator accepts text that
-    # is not a grid line". CSS Grid 2 §8.3: `<grid-line> = auto |
-    # <custom-ident> | [ <integer> && <custom-ident>? ] | [ span && [
-    # <integer [1,∞]> || <custom-ident> ] ]`, the integer never zero and the
-    # name never `span` or `auto`; §8.4: grid-row and grid-column take one
-    # or two separated by `/`, grid-area one to four, the -start and -end
-    # longhands one. Editor spec "Planned interaction parity": invalid values
-    # are rejected without changing source.
+    # CSS Grid 2 §8.3: `<grid-line> = auto | <custom-ident> | [ <integer> &&
+    # <custom-ident>? ] | [ span && [ <integer [1,∞]> || <custom-ident> ] ]`,
+    # the integer never zero and the name never `span` or `auto`; §8.4: grid-row
+    # and grid-column take one or two separated by `/`, grid-area one to four,
+    # the -start and -end longhands one. Editor spec "Planned interaction
+    # parity": invalid values are rejected without changing source.
     for (p, v) in [("grid-row-start", "auto"), ("grid-row-start", "a"),
         ("grid-row-start", "-1"), ("grid-row-start", "+1"),
         ("grid-row-start", "2 a"), ("grid-row-start", "a 2"),
@@ -2507,12 +2510,11 @@ suite "a numeric row writes what was typed":
       check not accepted(p, v)
 
   test "counter-set takes counter names and integers, as counter-reset does":
-    # isonim-pm issue 2026-11-24 "counter-set values are refused". CSS Lists
-    # 3 §4.1-4.3: counter-reset, counter-set and counter-increment take
-    # `none` or `[ <counter-name> <integer>? ]+`, a counter name being a
+    # CSS Lists 3 §4.1-4.3: counter-reset, counter-set and counter-increment
+    # take `none` or `[ <counter-name> <integer>? ]+`, a counter name being a
     # `<custom-ident>` other than `none`; only counter-reset also takes
-    # `reversed(<counter-name>)`. The integer is the 5a35eb0 `<integer>`: a
-    # sign and digits, or a math function that resolves to a number.
+    # `reversed(<counter-name>)`. The integer is the 5a35eb0 `<integer>`: a sign
+    # and digits, or a math function that resolves to a number.
     for p in ["counter-set", "counter-reset", "counter-increment"]:
       for v in ["none", "NONE", "c", "c 1", "c -1", "c 0", "c +5", "c 1 d",
           "c d", "c 1 d 2", "c calc(1 + 1)", "c min(1, 2)", "c var(--n)",
@@ -2563,15 +2565,13 @@ suite "a numeric row writes what was typed":
     check not accepted("counter-reset", "reversed(none)")
 
   test "a number and its unit separated by a space are refused on every path":
-    # isonim-pm issue 2026-11-24 "the numeric row accepts a space before the
-    # unit that the text path refuses". CSS Syntax 3 §4.3.3: a dimension is
-    # a number immediately followed by its unit, so `2 px` is a number and an
-    # identifier, two values. The text path reads it so; the numeric row and
-    # the box-model and compound fields (``parseNumericInput``) refuse it the
-    # same way, writing nothing (editor spec "Planned interaction parity":
-    # the same validation on every path, invalid values rejected without
-    # changing source). A unit attached to the expression's last operand is
-    # kept, spaced arithmetic and all.
+    # CSS Syntax 3 §4.3.3: a dimension is a number immediately followed by its
+    # unit, so `2 px` is a number and an identifier, two values. The text path
+    # reads it so; the numeric row and the box-model and compound fields
+    # (``parseNumericInput``) refuse it the same way, writing nothing (editor
+    # spec "Planned interaction parity": the same validation on every path,
+    # invalid values rejected without changing source). A unit attached to the
+    # expression's last operand is kept, spaced arithmetic and all.
     for typed in ["2 px", "2  px", "2\tpx", "(1+2) px", "( 1+2 ) px",
         "1 + 2 px", "2 ^ 2 px", "-2 px", "2 %", "10 / 3 rem", "2 PX",
         "2 dvh", "0 px", "-(2 + 3) px", "1e2 px"]:
@@ -2582,8 +2582,7 @@ suite "a numeric row writes what was typed":
         check got.commits.len == 0
         check got.field == "10"
         # A row wired to its property hands the text to the property's
-        # commit, which refuses it with its reason; it is not dropped
-        # (isonim-pm issue 2026-11-22, related case of 2026-11-25).
+        # commit, which refuses it with its reason; it is not dropped.
         if wired:
           check got.refused == @[typed.strip()]
           check got.message.len > 0
@@ -2599,13 +2598,11 @@ suite "a numeric row writes what was typed":
       check parseNumericInput(typed).value.isSome
 
   test "text that is not a number is written as the text path writes it, or refused with its reason":
-    # isonim-pm issue 2026-11-22 "a numeric row silently drops a typed var()
-    # value" and its 2026-11-25 related case (`2 px`). Editor spec "Planned
-    # interaction parity": every exposed property uses the same validation,
-    # source writeback, preview synchronization and undo history, and "a
-    # refused source edit restores the control and preview and explains the
-    # refusal". A numeric row's text that is not a number with a unit it
-    # admits goes to the row's own commit as typed: written when the
+    # Editor spec "Planned interaction parity": every exposed property uses the
+    # same validation, source writeback, preview synchronization and undo
+    # history, and "a refused source edit restores the control and preview and
+    # explains the refusal". A numeric row's text that is not a number with a
+    # unit it admits goes to the row's own commit as typed: written when the
     # property's validation accepts it, refused with the reason when not.
     for typed in ["var(--a)", "VAR(--a)", "var(--a, 200px)", "var(--a) 1px",
         "var(--a, var(--b, 3px))", "calc(var(--a) + 1px)", "calc(100% - 8px)",
@@ -2834,6 +2831,41 @@ suite "a numeric row writes what was typed":
     # A property that takes no lengths still says so.
     check reasons("opacity", "calc(1px + 2px)")[0] ==
       "`opacity` does not take a length or percentage (calc(1px + 2px))."
+
+  test "a border property takes a colour only where its own grammar does":
+    # Editor spec "Inspector Sections" (the Stroke section exposes
+    # border-style) and "Planned interaction parity" (invalid values are
+    # rejected without changing source). A border style is keywords (CSS
+    # Backgrounds 3 §4.2), border-spacing lengths and border-collapse a
+    # keyword (CSS Tables 3), outline-offset a length (CSS UI 4): none of
+    # them takes a colour, although `border` and the colour longhands beside
+    # them do.
+    proc reasons(property, value: string): seq[string] =
+      let text = normalizePrimitiveInputValue(property, value)
+      for d in validateCssPropertyValue(PropertyInfo(name: property,
+          directStyleAllowed: true), PropertyEditRequest(property: property,
+          newValue: text, kind: pekCss), parseCssPropertyValue(property, text)):
+        result.add d.message
+    for property in ["border-style", "border-top-style", "border-right-style",
+        "border-bottom-style", "border-left-style", "border-spacing",
+        "border-collapse", "outline-offset"]:
+      for value in ["#fff", "#336699", "rgb(1 2 3)", "hsl(10 20% 30%)"]:
+        checkpoint property & ": " & value
+        check reasons(property, value) ==
+          @["`" & property & "` does not take a colour (" & value & ")."]
+        # What the inspector row is built from: a refused value is invalid.
+        check not primitiveControlModel(PropertyInfo(name: property,
+          directStyleAllowed: true), value).valid
+    # The properties whose grammar does take a colour still accept one.
+    for property in ["border", "border-color", "border-top-color",
+        "border-left-color", "border-top", "border-bottom", "outline",
+        "outline-color"]:
+      checkpoint property
+      check reasons(property, "#fff").len == 0
+    # And the border styles still take their keywords.
+    check reasons("border-style", "solid").len == 0
+    check reasons("border-style", "dashed solid").len == 0
+    check reasons("border-top-style", "dotted").len == 0
 
   test "a read-only row keeps saying why after an empty field or the value in place":
     # numvar review R6. Q1 clears an earlier refusal's reason on a commit
@@ -3105,11 +3137,10 @@ suite "a numeric row writes what was typed":
 
 suite "a row holding a unitless zero":
   test "a bare nonzero number takes the property's unit; a unitless property keeps it bare":
-    # isonim-pm issue 2026-11-27-a-unitless-zero-cannot-be-stepped. Editor spec
-    # "Numeric Inputs": the arrow keys step by 1 and a scrub moves the value;
-    # "Visual box model": a bare number is pixels. A chip that holds no unit
-    # (seeded by `padding-top: 0`) must not write the bare `1` the property
-    # refuses.
+    # Editor spec "Numeric Inputs": the arrow keys step by 1 and a scrub moves
+    # the value; "Visual box model": a bare number is pixels. A chip that holds
+    # no unit (seeded by `padding-top: 0`) must not write the bare `1` the
+    # property refuses.
     let noUnit = PropertyUnitOption(label: "", code: "")
     for (property, step, gesture, written) in [
         ("padding-top", 1.0, "step", "1px"), ("padding-top", -0.1, "step", "-0.1px"),

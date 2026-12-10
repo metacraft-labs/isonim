@@ -3,10 +3,9 @@
  * any other, the editor's undo and redo put back the file's exact bytes and
  * the canvas with them, and in a workspace read-only for source changes it
  * is refused at the act and the canvas goes back, with the reason shown
- * (isonim-pm issue 2026-11-18-moving-an-existing-vector-shape-with-the-
- * pointer-is-never-written-to-the-source; editor spec "Vector Tools":
- * Select moves, resizes and rotates objects; "Saving": a vector edit is a
- * commit, undo/redo of it are commits, one timeline).
+ * (editor spec "Vector Tools": Select moves, resizes and rotates objects;
+ * "Saving": a vector edit is a commit, undo/redo of it are commits, one
+ * timeline).
  *
  * Cases. Writable: (1) a pointer move of the loaded `card` shape is one
  * source change, written with the card at its new place; Cmd+Z writes back

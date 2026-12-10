@@ -145,10 +145,9 @@ class InspectorSourceTransactionTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), human)
         self.assertEqual(self.catalog.read_bytes(), self.original_catalog)
 
-    # isonim-pm issue 2026-11-15-edit-target-at-width-ignores-important-and-
-    # never-targets-a-rule-in-layer, round 2: the worker writes with the
-    # preview's answers for the stylesheet's conditions, describes each
-    # declaration for every combination of them, and says why it refuses.
+    # The worker writes with the preview's answers for the stylesheet's
+    # conditions, describes each declaration for every combination of them,
+    # and says why it refuses.
     def conditional(self, block):
         self.source.write_bytes(self.original.replace(b"#secondary-action {", block + b"\n#secondary-action {", 1))
         build = subprocess.run(["python3", str(REPO / "tools/build_source_catalog.py"), str(self.project)],
@@ -711,16 +710,14 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
         return self.project / ".isonim/source-project.json"
 
     def test_an_important_declaration_is_shown_without_its_priority_and_keeps_it_when_written(self):
-        # isonim-pm issue 2026-11-15-a-value-edit-writes-the-declaration-without-
-        # its-important-while-the-preview-keeps-it, review residual R1. A
-        # declared editableStyles entry is the project's explicit capability
+        # A declared editableStyles entry is the project's explicit capability
         # for that declaration (editor spec "Native project source
-        # capabilities": declarations with `!important` require an
-        # appropriate source capability), so it stays editable: its field
-        # shows the value without the priority, as the field takes a value
-        # (a typed `!important` is refused), and the write keeps the
-        # declaration's priority as written ("Saving": an edit changes the
-        # one declaration that owns the property).
+        # capabilities": declarations with `!important` require an appropriate
+        # source capability), so it stays editable: its field shows the value
+        # without the priority, as the field takes a value (a typed `!important`
+        # is refused), and the write keeps the declaration's priority as written
+        # ("Saving": an edit changes the one declaration that owns the
+        # property).
         declared = self.original.replace(b"#secondary-action { width:160px; height:52px; padding:12px;",
                                          b"#secondary-action { width:160px; height:52px; padding:12px ! IMPORTANT;")
         self.assertNotEqual(declared, self.original)
@@ -759,15 +756,14 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
         self.assertTrue(restored["ok"], restored)
         self.assertEqual(self.source.read_bytes(), edited)
 
-    # isonim-pm issue 2026-12-01-native-writes-and-agent-proposals-do-not-
-    # check-a-priority-changed-since-staging; editor spec "Saving": a change
-    # someone else made after an edit was staged is refused by the write. The
-    # field shows a value without its `!important`, so the worker reports the
-    # priority of the declaration each write matched (`sourceEdit.priority`),
-    # the editor records it, and an undo or redo of that edit sends it back
-    # (`expectedPriority`): a priority that appeared or disappeared since is
-    # refused, nothing written. A commit sends none: it names the source hash
-    # of the mapping it was made against, and any change since is refused.
+    # Editor spec "Saving": a change someone else made after an edit was
+    # staged is refused by the write. The field shows a value without its
+    # `!important`, so the worker reports the priority of the declaration each
+    # write matched (`sourceEdit.priority`), the editor records it, and an
+    # undo or redo of that edit sends it back (`expectedPriority`): a priority
+    # that appeared or disappeared since is refused, nothing written. A commit
+    # sends none: it names the source hash of the mapping it was made against,
+    # and any change since is refused.
     def priority_undo(self, value, expected_priority, restore=None, expected=0):
         # An undo of a value edit exactly as the editor sends one: the value
         # before, the declaration text the edit replaced, and the current
@@ -815,9 +811,8 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
         self.assertTrue(self.priority_undo("120px", "normal", restore="120px")["ok"])
         self.assertEqual(self.source.read_bytes(), self.original)
 
-    # isonim-pm issue 2026-12-02-a-native-undo-overwrites-a-value-another-
-    # author-wrote-after-the-edit: an undo expects the value its edit wrote
-    # and a redo the value it replaced (source_browser, checked headless in
+    # An undo expects the value its edit wrote and a redo the value it
+    # replaced (source_browser, checked headless in
     # tests/test_editor_native_history_requests.nim); a value another author
     # wrote since -- which a refreshed mapping shows, so the source hash is
     # current -- is then refused, with nothing written.
@@ -1209,9 +1204,7 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
                 self.assertEqual(self.catalog.read_bytes(), catalog_before)
         # The shared rule's only bound declaration: after Reset the binding
         # keeps offering it with no value (nothing left to remove), so it can
-        # be set again (isonim-pm issue 2026-10-16-compiled-bindings-cannot-
-        # be-re-set-after-reset-removes-their-last-declaration), and undo
-        # still restores exactly that line.
+        # be set again, and undo still restores exactly that line.
         request = {"command": "inspector-edit", "commandId": "native-shared", "expectedRevision": 0,
                    "schemaKey": shared["key"], "target": "reused", "storyId": shared["storyId"],
                    "property": "width", "value": "", "expectedValue": "110px",
@@ -1231,15 +1224,13 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
 class NativeReSetAndSelectorListTests(InspectorSourceTransactionTests):
     """Re-set after Reset for compiled bindings, and selector-list rules.
 
-    isonim-pm issues 2026-10-16-compiled-bindings-cannot-be-re-set-after-
-    reset-removes-their-last-declaration and 2026-10-16-selector-list-rules-
-    are-admitted-for-edit-and-removal. Editor spec "Universal Patterns": Reset
-    is "written and undoable like any edit", and after it the property can be
-    set again (a typed value is inserted into the rule it was removed from);
-    "Saving": an edit changes exactly the one owning declaration, so a
-    declaration in a rule shared by a selector list is refused with that
-    reason. The same real worker, files and project compiler as above; no
-    mock. Inherits fixture and helpers only (inherited cases filtered below)."""
+    Editor spec "Universal Patterns": Reset is "written and undoable like any
+    edit", and after it the property can be set again (a typed value is
+    inserted into the rule it was removed from); "Saving": an edit changes
+    exactly the one owning declaration, so a declaration in a rule shared by
+    a selector list is refused with that reason. The same real worker, files
+    and project compiler as above; no mock. Inherits fixture and helpers only
+    (inherited cases filtered below)."""
 
     file_hash = NativeDeclarationRemovalTests.file_hash
     undo_removal = NativeDeclarationRemovalTests.undo_removal
@@ -1337,17 +1328,14 @@ class NativeReSetAndSelectorListTests(InspectorSourceTransactionTests):
         self.assertEqual([row["values"] for row in rows], [{"height": "40px"}])
 
     def test_a_rule_the_project_does_not_opt_in_that_decides_a_property_withholds_the_class_row(self):
-        # isonim-pm issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-
-        # nothing-when-another-rule-decides-the-property. A rule in the page's
-        # own stylesheet that the project does not opt in -- here a more
-        # specific one -- decides the reused button's width. An edit of the
-        # opted-in `#reused-card` rule would change nothing that button
-        # renders, so the catalog does not offer it there, and a request for
-        # it is refused with nothing written (editor spec "Native project
-        # source capabilities": a possible override prevents the producer
-        # from presenting an earlier shared rule as the origin; "Saving").
-        # The page's other elements, which the rule does not match, are still
-        # offered.
+        # A rule in the page's own stylesheet that the project does not opt in
+        # -- here a more specific one -- decides the reused button's width. An
+        # edit of the opted-in `#reused-card` rule would change nothing that
+        # button renders, so the catalog does not offer it there, and a request
+        # for it is refused with nothing written (editor spec "Native project
+        # source capabilities": a possible override prevents the producer from
+        # presenting an earlier shared rule as the origin; "Saving"). The page's
+        # other elements, which the rule does not match, are still offered.
         source, _ = self.compile_provider(["width"], [])
         shared = self.one(self.metadata(), lambda row: row["elementId"] == "reused" and row["storyId"] == "Card / default ready", "the reused binding")
         self.assertEqual(shared["values"], {"width": "110px"})
@@ -1455,11 +1443,10 @@ class NativeReSetAndSelectorListTests(InspectorSourceTransactionTests):
         self.assertFalse(any("offer" in row and "receipt" not in row for row in store), store)
 
     def test_a_compiled_binding_is_not_offered_where_the_page_does_not_load_its_stylesheet(self):
-        # isonim-pm issue 2026-10-17-compiled-bindings-match-elements-in-
-        # stories-that-do-not-load-their-stylesheet; editor spec "Saving": an
-        # edit changes the one declaration that owns the element's property.
-        # Both stories' first button carries .chip, but only the Card story's
-        # page loads cardStyles; the Alternate page loads alternateStyles.
+        # Editor spec "Saving": an edit changes the one declaration that owns
+        # the element's property. Both stories' first button carries .chip,
+        # but only the Card story's page loads cardStyles; the Alternate page
+        # loads alternateStyles.
         target = b'button(id = target, `data-isonim-element-id` = target): text "Continue"'
         chip_target = b'button(id = target, `data-isonim-element-id` = target, class = "chip"): text "Continue"'
         source, catalog = self.compile_provider(["opacity"], [
@@ -1532,11 +1519,10 @@ class NativeReSetAndSelectorListTests(InspectorSourceTransactionTests):
         self.assertEqual(self.source.read_bytes(), source)
 
     def test_a_re_offered_shorthand_presents_its_sides_each_set_and_undone_exactly(self):
-        # isonim-pm issue 2026-10-17-re-offered-shorthand-after-reset-has-no-
-        # per-side-rows; editor spec "Universal Patterns": after Reset the
-        # property can be set again, written and undone exactly like any
-        # edit, and a re-settable shorthand presents its sides as an authored
-        # one does. A side typed there is its own declaration in the rule.
+        # Editor spec "Universal Patterns": after Reset the property can be
+        # set again, written and undone exactly like any edit, and a
+        # re-settable shorthand presents its sides as an authored one does. A
+        # side typed there is its own declaration in the rule.
         source, _ = self.compile_provider(["padding", "border-radius"], [])
         authored = self.one(self.metadata(), lambda row: row["elementId"] == "secondary-action", "the secondary binding")
         self.assertEqual(authored["values"]["padding"], "12px")

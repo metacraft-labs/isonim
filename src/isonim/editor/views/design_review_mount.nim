@@ -675,20 +675,6 @@ proc galleryTilesAnswer(client: EditorHttpClient;
             e.finish())
     fetchListHistory(client, briefId, 50, 0, onHistory))
 
-proc fetchGalleryTiles*(st: DesignReviewState) =
-  ## One round of the tile fetch for the active brief, outside the open
-  ## gallery (which asks through ``startGalleryFetchOnOpen``): writes
-  ## the tiles once every run has answered, whatever the brief is by
-  ## then.  No-ops gracefully when there is no brief or the daemon URL
-  ## was not resolved (the gallery stays empty + the "No captures yet"
-  ## placeholder is shown).
-  let bid = st.briefId.val
-  if bid.len == 0 or st.httpClient == nil:
-    return
-  let capturedState = st
-  discard galleryTilesAnswer(st.httpClient, bid).subscribe(
-    proc(tiles: seq[GalleryTile]) = capturedState.galleryVm.tiles.val = tiles)
-
 # ---------------------------------------------------------------------------
 # Layout persistence.  REV-M8 built the whole stack — migration 004, the
 # ``design_review.save_gallery_layout`` / ``list_layouts`` SQL routines,

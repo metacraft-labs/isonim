@@ -2,15 +2,13 @@
 ## the person in the editor's status bar, in plain words, with the action that
 ## puts it back; and no message names an internal enum.
 ##
-## isonim-pm issues
-## 2026-11-28-a-capture-that-cannot-restore-the-page-reports-it-only-on-the-
-## preview-console (with its 2026-11-29 related case) and
-## 2026-11-25-a-source-conflict-message-names-the-internal-scope-enum. Editor
-## spec "Planned interaction parity" (:363-366): a refused edit "explains the
-## refusal"; "Saving": a refusal is an alert in the status bar carrying the
-## full text in `title`; "Layers": elements are named as the Layers panel
-## names its rows (the bridge supplies those names; see
-## `tests/test_editor_capture_fault_gui.mjs` for the browser half, which
+## A capture that cannot restore the page is reported in the editor, not only
+## on the preview's console, and a source-conflict message does not name the
+## internal scope enum. Editor spec "Planned interaction parity" (:363-366):
+## a refused edit "explains the refusal"; "Saving": a refusal is an alert in
+## the status bar carrying the full text in `title`; "Layers": elements are
+## named as the Layers panel names its rows (the bridge supplies those names;
+## see `tests/test_editor_capture_fault_gui.mjs` for the browser half, which
 ## checks them against the panel).
 ##
 ## Mocks, and why each is here:

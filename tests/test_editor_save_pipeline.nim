@@ -1,23 +1,18 @@
 ## Every commit path schedules the automatic write, and a write keeps the
 ## component-property, foundation-token and vector undo history.
 ##
-## isonim-pm issues 2026-10-14-only-inspector-row-commits-schedule-automatic-
-## saving and 2026-10-14-a-successful-save-clears-component-foundation-and-
-## vector-undo-history; editor spec "Saving" and "Universal Patterns". A
-## catalog-only composition with no edit adapter schedules no write
-## (2026-10-11-catalog-only-inline-edits-miss-the-winning-preview-declaration,
-## spec "Native project source capabilities"); that case uses no adapter at
+## Editor spec "Saving" and "Universal Patterns". A catalog-only composition
+## with no edit adapter schedules no write (spec "Native project source
+## capabilities"); that case uses no adapter at
 ## all, and its browser half is `tests/test_editor_inline_preview_gui.mjs`.
 ##
 ## Edits written together to a rule that holds every declaration on one line
-## undo one by one (isonim-pm issue 2026-10-23-undo-is-refused-after-a-
-## batched-write-to-a-single-line-rule), in the orders the issue names, with
-## Resets, and in 400 seeded random batches compared byte for byte with
-## writing each edit separately. Those suites use no mock writer: the editor
-## example's production adapter (`demo_workspace.demoVectorEditAdapter`)
-## writes the example's real foundation source held in memory, exactly as
-## `main.nim` mounts it. The browser half is
-## `tests/test_editor_undo_batch_gui.mjs`.
+## undo one by one, in fixed orders, with Resets, and in 400 seeded random
+## batches compared byte for byte with writing each edit separately. Those
+## suites use no mock writer: the editor example's production adapter
+## (`demo_workspace.demoVectorEditAdapter`) writes the example's real
+## foundation source held in memory, exactly as `main.nim` mounts it. The
+## browser half is `tests/test_editor_undo_batch_gui.mjs`.
 ##
 ## Mock justification: the workspace adapter below keeps the project files in
 ## memory instead of on disk. IsoNim cannot depend on the consumer that owns
@@ -66,6 +61,11 @@
 ## without it a writer's refusal of a component-variant edit is
 ## unreachable. The statement reads only the plan and the schema entry it is
 ## asked about; the writing and everything else are the production code.
+##
+## The create-story command case marks the in-memory writer as durable
+## source control and gives it a compile and a preview reload that succeed,
+## because the command is offered only to such a host. The case's commit is
+## refused before either would run, so neither is reached.
 
 import std/[options, random, strutils, tables, unittest]
 
@@ -75,6 +75,7 @@ import isonim/editor/viewmodels
 import isonim/editor/workspace
 import isonim/editor/demo_workspace
 import isonim/editor/views/widgets/property_commit
+from isonim/editor/control import nil
 
 const ComponentFile = "components.schema"
 const TokenFile = "tokens.schema"
@@ -421,9 +422,8 @@ suite "A write keeps component, foundation and vector history":
 
   test "undoing an unwritten edit leaves the one before it staged and scheduled":
     ## Two choices inside the debounce: each keeps its own plan, in history
-    ## order (isonim-pm issue 2026-10-23-undo-is-refused-after-a-batched-
-    ## write-to-a-single-line-rule). Undoing the second before anything is
-    ## written withdraws only its plan; the first stays staged and is written.
+    ## order. Undoing the second before anything is written withdraws only its
+    ## plan; the first stays staged and is written.
     createRoot proc(dispose: proc()) =
       let project = MemoryProject()
       let vm = newEditor(project)
@@ -775,11 +775,10 @@ template walkBatchedEdits(batch: seq[(string, string)];
     dispose()
 
 suite "Edits written together undo one by one on a one-line rule":
-  ## isonim-pm issue 2026-10-23-undo-is-refused-after-a-batched-write-to-a-
-  ## single-line-rule; editor spec "Saving": undoing an edit already written
-  ## stages an edit that restores exactly the lines that write replaced, and
-  ## edits made within one debounce window undo one by one, as they do when
-  ## each is written separately.
+  ## Editor spec "Saving": undoing an edit already written stages an edit that
+  ## restores exactly the lines that write replaced, and edits made within one
+  ## debounce window undo one by one, as they do when each is written
+  ## separately.
   const orders = [
     @[("overflow", "hidden"), ("flex-wrap", "wrap"), ("overflow", "scroll")],
     @[("flex-wrap", "wrap"), ("overflow", "hidden"), ("overflow", "scroll")],
@@ -958,9 +957,7 @@ suite "Randomized batches undo and redo like separate writes":
 # --- Changes no history entry owns ----------------------------------------
 
 suite "The inspector, the preview and the file agree around an accepted proposal":
-  ## isonim-pm issue 2026-11-15-after-an-accepted-agent-proposal-replaces-a-
-  ## pending-edit-the-inspector-shows-a-value-the-file-does-not-hold; editor
-  ## spec "Saving": edits, their undo and redo keep the inspector, the
+  ## Editor spec "Saving": edits, their undo and redo keep the inspector, the
   ## preview and the source in agreement. An accepted agent proposal belongs
   ## to no history entry; it replaces a pending edit to the same declaration,
   ## which is then superseded, and undoing a later edit to that declaration
@@ -1174,17 +1171,16 @@ suite "The inspector, the preview and the file agree around an accepted proposal
       dispose()
 
 suite "A write tells the preview its source has caught up":
-  ## isonim-pm issue 2026-11-16-the-preview-does-not-follow-a-write-that-
-  ## repeats-content-written-before-an-undo; editor spec "Visual box model"
-  ## (the preview shows the same values before the write and after it, and
-  ## through undo and redo) and "Saving". The preview keeps the values an
-  ## inspector commit, an undo or a redo showed, for a frame rebuilt from a
-  ## document that predates them. It may forget them only when that document
-  ## is recomputed from a source that carries them, or the next reload puts
-  ## an older edit back over the file -- and must NOT forget them on a write
-  ## that requests no reload, because `preview.current` still holds the
-  ## document from before that write and a rebuild of the frame (View, then
-  ## Edit) needs them (review of round 1, V1).
+  ## Editor spec "Visual box model" (the preview shows the same values before
+  ## the write and after it, and through undo and redo) and "Saving". The
+  ## preview keeps the values an inspector commit, an undo or a redo showed,
+  ## for a frame rebuilt from a document that predates them. It may forget
+  ## them only when that document is recomputed from a source that carries
+  ## them, or the next reload puts an older edit back over the file -- and
+  ## must NOT forget them on a write that requests no reload, because
+  ## `preview.current` still holds the document from before that write and a
+  ## rebuild of the frame (View, then Edit) needs them (review of round 1,
+  ## V1).
   ##
   ## `EditorVM.previewSourceCaughtUp` is that moment: bumped by a successful
   ## write together with, and before, the reload it requests, and by a native
@@ -1347,16 +1343,15 @@ suite "A write tells the preview its source has caught up":
       dispose()
 
 suite "A written removal keeps its preview record":
-  ## isonim-pm issue 2026-11-18-after-a-reset-the-preview-shows-the-removed-
-  ## declaration-again-on-view-then-edit; editor spec "Visual box model" and
-  ## "Saving" (Reset is a commit like any other). A Reset (an empty commit)
-  ## and an undo that takes a declaration back out show the removal in the
-  ## preview, so their write requests no reload and the preview's document
-  ## still predates it: the preview must keep the removal's record (now
-  ## recorded as the removal from the rule it was made in, in the browser;
-  ## `tests/test_editor_reset_rebuild_gui.mjs`). These cases pin the VM half
-  ## of that design: such a write neither reloads nor tells the preview to
-  ## forget (`previewSourceCaughtUp`), exactly like a commit of a value.
+  ## Editor spec "Visual box model" and "Saving" (Reset is a commit like any
+  ## other). A Reset (an empty commit) and an undo that takes a declaration
+  ## back out show the removal in the preview, so their write requests no
+  ## reload and the preview's document still predates it: the preview must
+  ## keep the removal's record (now recorded as the removal from the rule it
+  ## was made in, in the browser; `tests/test_editor_reset_rebuild_gui.mjs`).
+  ## These cases pin the VM half of that design: such a write neither reloads
+  ## nor tells the preview to forget (`previewSourceCaughtUp`), exactly like a
+  ## commit of a value.
 
   test "a written Reset requests no reload and keeps the records":
     createRoot proc(dispose: proc()) =
@@ -2021,18 +2016,17 @@ suite "Revert and Discard put back an unwritten undo once a later edit ended red
       dispose()
 
 suite "An accepted proposal asks the questions its commit would":
-  ## isonim-pm issue 2026-11-19-an-accepted-agent-proposal-can-write-a-token-
-  ## removal-the-preview-does-not-record; editor spec "Saving": "a commit"
-  ## means every path that stages a source edit, and a refusal the editor
-  ## can know at the act is made at the act. Accepting a proposal asks what
-  ## an inspector commit or Reset of the same edit asks before anything
-  ## moves -- writable workspace, schema admission (a removal only where the
-  ## entry states its writer can remove the declaration), the writer's own
-  ## statement, and for a removal that the write finds the one declaration --
-  ## and refuses with that reason on the proposal, staging nothing. Plans are
-  ## made on a scratch editor whose token entries are removable (as an
-  ## agent's proposal carries them, owned by no history entry); the editor
-  ## under test uses the example's production writer and schema.
+  ## Editor spec "Saving": "a commit" means every path that stages a source
+  ## edit, and a refusal the editor can know at the act is made at the act.
+  ## Accepting a proposal asks what an inspector commit or Reset of the same
+  ## edit asks before anything moves -- writable workspace, schema admission
+  ## (a removal only where the entry states its writer can remove the
+  ## declaration), the writer's own statement, and for a removal that the
+  ## write finds the one declaration -- and refuses with that reason on the
+  ## proposal, staging nothing. Plans are made on a scratch editor whose token
+  ## entries are removable (as an agent's proposal carries them, owned by no
+  ## history entry); the editor under test uses the example's production
+  ## writer and schema.
 
   proc scratchPlan(property, value: string; scope: SourceScopeChoiceKind):
       SourceEditPlan =
@@ -2208,7 +2202,8 @@ suite "An accepted proposal asks the questions its commit would":
     check patched.diagnostics.len == 1
     check patched.diagnostics[0].message.contains("does not state that its declaration can be removed")
 
-  # Follow-up (isonim-pm proposal follow-up, review PE1, PE2, P3).
+  # Accepting and reverting a proposal: the preview reload, what a Revert puts
+  # back, and an accept or a Revert made out of turn.
 
   test "a proposal accepted while a shown inspector edit is pending reloads the preview":
     # PE1: the inspector edit showed its value, so the joined write would
@@ -2322,13 +2317,12 @@ suite "An accepted proposal asks the questions its commit would":
       check foundation[] == DemoFoundationInitialSource
       dispose()
 
-  # isonim-pm issue 2026-11-23-accepting-an-agent-proposal-writes-its-css-
-  # values-without-validation; editor spec "Planned interaction parity":
-  # every exposed editable property uses the same validation, and invalid or
-  # non-finite values are rejected without changing source. A proposal's
-  # value is judged as a typed value of the same row is, before anything
-  # moves; the acceptance is one commit, so an invalid value refuses it
-  # whole, naming the property, and deselecting that edit accepts the rest.
+  # Editor spec "Planned interaction parity": every exposed editable property
+  # uses the same validation, and invalid or non-finite values are rejected
+  # without changing source. A proposal's value is judged as a typed value of
+  # the same row is, before anything moves; the acceptance is one commit, so
+  # an invalid value refuses it whole, naming the property, and deselecting
+  # that edit accepts the rest.
 
   proc typedReason(vm: EditorVM; property, value: string): string =
     ## Why the inspector's row refuses ``value`` typed into it, or "".
@@ -2501,6 +2495,39 @@ suite "An accepted proposal asks the questions its commit would":
           check vm.refusalOf(id) == "The proposed value of the space.card " &
             "token, `" & value & "`, is refused: " &
             typed.diagnostics[0].message
+        dispose()
+
+  test "a non-finite Foundations length is refused by the page and by a proposal, nothing written":
+    # Editor spec "Planned interaction parity": every exposed editable
+    # property uses the same validation, and invalid or non-finite values
+    # are rejected without changing source. `1e999` overflows to infinity;
+    # the inspector's padding row refuses it, and so must a spacing token,
+    # whether typed on the Foundations page or proposed by an agent.
+    for value in ["1e999px", "-1e999px", "1e999rem", "1E999%", "infpx",
+        "nanpx"]:
+      checkpoint value
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = wanderlustVm(foundation)
+        check vm.typedReason("padding", value).len > 0
+        let pendingBefore = vm.inspector.pendingSourceEdits.val.len
+        let typed = vm.editFoundationToken("space.card", value)
+        check typed.status == pesRejected
+        check typed.diagnostics.len > 0
+        if typed.diagnostics.len > 0:
+          check typed.diagnostics[0].message ==
+            "Spacing tokens must use a CSS length or token alias."
+        check vm.inspector.pendingSourceEdits.val.len == pendingBefore
+        check foundation[] == DemoFoundationInitialSource
+        let id = vm.propose(scratchTokenPlan("space.card", "20px").withValue(value))
+        let accepted = vm.acceptAgentProposedEdit(id)
+        check not accepted.ok
+        if typed.diagnostics.len > 0:
+          check vm.refusalOf(id) == "The proposed value of the space.card " &
+            "token, `" & value & "`, is refused: " &
+            typed.diagnostics[0].message
+        check foundation[] == DemoFoundationInitialSource
         dispose()
 
   test "a proposal value is judged with the row's own property record where the inspector shows it":
@@ -2716,11 +2743,10 @@ suite "An accepted proposal asks the questions its commit would":
       check foundation[] == before
       dispose()
 
-  # isonim-pm issue 2026-12-02-an-accepted-proposal-without-an-owner-key-is-
-  # left-pending-and-blocks-later-writes; editor spec "Saving": what the
-  # write refuses the whole journal for is a fact of the plan (or of the
-  # composition), so acceptance refuses it, in the journal's own words, and
-  # nothing is journaled to block the user's later writes.
+  # Editor spec "Saving": what the write refuses the whole journal for is a
+  # fact of the plan (or of the composition), so acceptance refuses it, in the
+  # journal's own words, and nothing is journaled to block the user's later
+  # writes.
 
   test "a proposal with no owner key is refused at acceptance, and the next edit is written":
     createRoot proc(dispose: proc()) =
@@ -2772,10 +2798,10 @@ suite "An accepted proposal asks the questions its commit would":
         "Pending source edit must use an explicit ownership scope.")
       dispose()
 
-  # isonim-pm issue 2026-12-02-a-proposal-the-workspace-review-rejects-is-
-  # left-pending-and-blocks-later-writes: the write runs the project's review
-  # over the drafted patches; acceptance drafts them, so it asks the review
-  # too (see the header for the hook).
+  # A proposal the workspace review rejects is refused at acceptance, not left
+  # pending to block later writes: the write runs the project's review over
+  # the drafted patches; acceptance drafts them, so it asks the review too
+  # (see the header for the hook).
 
   proc rejectsPadding20(vm: EditorVM; also = "") =
     vm.workspaceEditAdapter.review = proc(patches: seq[WorkspaceFilePatch]):
@@ -2870,13 +2896,11 @@ suite "An accepted proposal asks the questions its commit would":
       check vm.refusalOf(id) == ""
       dispose()
 
-  # isonim-pm issue 2026-12-01-native-writes-and-agent-proposals-do-not-check-
-  # a-priority-changed-since-staging; editor spec "Saving": a change someone
-  # else made to the source after an edit was staged is refused by the write.
-  # A proposal is staged when it arrives: each plan records the priority of
-  # the declaration it targets then, as an inspector commit records it, and
-  # the write refuses a priority that appeared or disappeared before the
-  # proposal was accepted.
+  # Editor spec "Saving": a change someone else made to the source after an
+  # edit was staged is refused by the write. A proposal is staged when it
+  # arrives: each plan records the priority of the declaration it targets
+  # then, as an inspector commit records it, and the write refuses a priority
+  # that appeared or disappeared before the proposal was accepted.
 
   proc stagedOnly(plan: SourceEditPlan): SourceEditPlan =
     ## ``plan`` as an agent sends it: stating no priority.
@@ -3097,10 +3121,9 @@ suite "An accepted proposal asks the questions its commit would":
       dispose()
 
 suite "A native-inspector composition refuses at the act what it cannot write":
-  ## isonim-pm issue 2026-11-04-a-native-inspector-edit-outside-the-rows-that-
-  ## cannot-be-written-stays-dirty-silently; editor spec "Saving": a refusal
-  ## the editor can know at the act is made at the act, so a refused change
-  ## never reaches the preview, the history or the journal first.
+  ## Editor spec "Saving": a refusal the editor can know at the act is made at
+  ## the act, so a refused change never reaches the preview, the history or
+  ## the journal first.
   ##
   ## A native-inspector composition writes only through its native worker,
   ## from the inspector's property fields; it has no workspace edit adapter,
@@ -3297,6 +3320,83 @@ suite "A native-inspector composition refuses at the act what it cannot write":
       check vm.inspector.pendingSourceEdits.val.len == 1
       dispose()
 
+suite "A native inspector with an edit adapter commits a browser vector snapshot like any vector edit":
+  ## Editor spec "Saving": an edit the editor accepts is one change on the
+  ## one timeline, undone by Undo, journalled and written through the
+  ## project's writer, and a refusal known at the act is made at the act.
+  ## A browser snapshot of the vector canvas (`commitBrowserVectorSvg`) in a
+  ## native-inspector composition that also has a workspace edit adapter --
+  ## so the writer does not refuse it -- is committed through the same path
+  ## as every other vector source edit: it gets an undo entry, ends redo,
+  ## is journalled and schedules the automatic write, and content the
+  ## symbol's file cannot keep is refused at the act.
+  ##
+  ## Stand-in, as in the suite above: the composition is reached by setting
+  ## what `source_browser.attachSourceProject(..., inspectorEditing = true)`
+  ## sets (`hasAsyncSourceProject`), here keeping the edit adapter.
+  proc nativeEditorWithAdapter(project: MemoryProject): EditorVM =
+    result = newEditor(project)
+    check not result.workspaceEditAdapter.isNil
+    result.hasAsyncSourceProject = true
+    result.sourceAdapterReady.val = true
+
+  const Snapshot =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><path d=\"M4 4h24v24H4z\" fill=\"#22C55E\" /></svg>"
+
+  test "the snapshot is one undoable, journalled edit that ends redo":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = nativeEditorWithAdapter(project)
+      vm.openVector(project)
+      let original = vm.vectorEditor.symbols.val[0].svgContent
+      # An edit undone, so a redo is available for the snapshot to end.
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkFill, value: "#EF4444")).ok
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.commandAvailable(eckRedo)
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      let undoDepth = vm.vectorEditor.undoStack.val.len
+      let generation = vm.autoSaveGeneration.val
+
+      let committed = vm.commitBrowserVectorSvg(Snapshot)
+      check committed.ok
+      check vm.vectorEditor.symbols.val[0].svgContent.contains("#22C55E")
+      check vm.vectorEditor.undoStack.val.len == undoDepth + 1
+      check vm.vectorEditor.redoStack.val.len == 0
+      check not vm.commandAvailable(eckRedo)
+      let pending = vm.inspector.pendingSourceEdits.val
+      check pending.len == 1
+      if pending.len == 1:
+        check pending[0].schemaKey == "symbols.safe.svg"
+        check pending[0].oldValue == original
+        check pending[0].newValue.contains("#22C55E")
+      check vm.autoSaveGeneration.val == generation + 1
+      check vm.workspaceEditStage.val == wesDirty
+
+      # Undo takes the snapshot back: the content and the journal both.
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.vectorEditor.symbols.val[0].svgContent == original
+      check vm.vectorEditor.document.val.symbols[0].svgContent == original
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      dispose()
+
+  test "content the symbol's file cannot keep is refused at the act":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = nativeEditorWithAdapter(project)
+      vm.openVector(project)
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      let refused = vm.commitBrowserVectorSvg(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><defs><mask id=\"m\"><rect width=\"32\" height=\"32\" fill=\"#fff\" /></mask></defs><rect id=\"box\" x=\"4\" y=\"4\" width=\"12\" height=\"12\" mask=\"url(#m)\" /></svg>")
+      check not refused.ok
+      check refused.diagnostics.len > 0
+      check vm.vectorEditor.symbols.val[0].svgContent == content
+      check vm.vectorEditor.document.val.symbols[0].svgContent == content
+      check vm.vectorEditor.undoStack.val.len == 0
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.autoSaveGeneration.val == 0
+      dispose()
+
 suite "A component-variant edit the project's writer refuses is refused at the act":
   ## A project's writer may state, without a write, why it cannot write an
   ## edit (`WorkspaceEditAdapter.editRefusal`), and the editor asks it when
@@ -3444,14 +3544,190 @@ suite "A component-variant edit the project's writer refuses is refused at the a
         .replace("badge.loading=false", "badge.loading=true")
       dispose()
 
+suite "Every component-variant commit asks the schema and the writer at the act":
+  ## Every path that stages a source edit is a commit (editor spec
+  ## "Saving"), creating a story for a component state included, and a
+  ## refusal the editor can know at the act is made at the act: an edit no
+  ## project schema entry represents, and an edit the project's writer
+  ## states it cannot write (`WorkspaceEditAdapter.editRefusal`), are refused
+  ## when they are committed, with the reason, and nothing is previewed,
+  ## journaled, put in history, scheduled or written. The writer's statement
+  ## is the stand-in the header describes; the variant whose source file no
+  ## schema entry owns is a component declared in a file the project's
+  ## writer does not own, which the in-memory writer's schema (one entry for
+  ## `components.schema`) cannot represent. The positive controls make the
+  ## same commits where the schema represents them and the writer accepts.
+  const UnownedFile = "unowned.schema"
+  const Unrepresentable =
+    "No project schema or source map entry can safely represent this edit." &
+    " Nothing was changed."
+
+  type StatingWriter = ref object
+    refuses: string
+      ## The one value the writer states it cannot write; "" refuses none.
+    asked: seq[SourceEditPlan]
+      ## Each plan the editor asked it about, in order.
+
+  func statement(file, property: string): string =
+    ## What the writer states against the value it refuses.
+    file & " cannot hold this " & property & " value."
+
+  proc unownedVariant(): ComponentVariantDefinition =
+    ## The badge, declared in a file no schema entry owns, with a
+    ## sample-data field.
+    result = badgeVariant()
+    result.variantKey = "unowned"
+    for prop in result.properties.mitems: prop.sourceFile = UnownedFile
+    for state in result.stateControls.mitems: state.sourceFile = UnownedFile
+    result.fields = @[ComponentVariantField(name: "sampleLabel",
+      kind: cvfkSampleData, value: "Weekly report",
+      sourceFile: UnownedFile, sourceLine: 5,
+      schemaKey: "badge.sampleLabel")]
+
+  proc statingEditor(project: MemoryProject; writer: StatingWriter): EditorVM =
+    ## The pipeline's editor and writer, with the writer's statement, the
+    ## badge and the badge declared in a file no schema entry owns.
+    result = newEditor(project)
+    result.variants.variants.val = @[badgeVariant(), unownedVariant()]
+    result.workspaceEditAdapter.editRefusal = proc(plan: SourceEditPlan;
+        schema: WorkspaceEditableSchemaEntry): string =
+      writer.asked.add plan
+      if writer.refuses.len > 0 and plan.newValue == writer.refuses:
+        statement(schema.file, plan.property)
+      else:
+        ""
+
+  template nothingMoved(vm: EditorVM; project: MemoryProject;
+      variantsBefore: seq[ComponentVariantDefinition]) =
+    ## Nothing previewed (the variants the preview renders are as they were),
+    ## journaled, put in history, scheduled or written.
+    check vm.variants.variants.val == variantsBefore
+    check vm.inspector.sourcePreviews.val.len == 0
+    check vm.chat.accumulatedEdits.val.len == 0
+    check vm.inspector.pendingSourceEdits.val.len == 0
+    check vm.variants.undoStack.val.len == 0
+    check vm.autoSaveGeneration.val == 0
+    check vm.workspaceEditStage.val != wesDirty
+    check project.writes == 0
+    check project.files[ComponentFile] == ComponentOriginal
+
+  template refusedWith(vm: EditorVM; commit: ComponentVariantEditResult;
+      reason, planProperty, planFile: string) =
+    ## Refused where the commit was made, with ``reason``. ``commit`` is
+    ## made once (a template substitutes its argument at every use).
+    let edited = commit
+    check edited.status == pesRejected
+    check edited.diagnostics.len == 1
+    if edited.diagnostics.len == 1:
+      check edited.diagnostics[0].message == reason
+      check edited.diagnostics[0].field == planProperty
+      check edited.diagnostics[0].file == planFile
+    check vm.variants.diagnostics.val == edited.diagnostics
+
+  test "a story for a state the writer refuses is refused, nothing staged":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      # The story the command creates is named "<variant> <state>".
+      let writer = StatingWriter(refuses: "default loading")
+      let vm = statingEditor(project, writer)
+      let before = vm.variants.variants.val
+      let created = vm.createStoryForComponentState("StatusBadge", "default",
+        "loading")
+      vm.refusedWith(created,
+        statement(ComponentFile, "story.loading") & " Nothing was changed.",
+        "story.loading", ComponentFile)
+      check writer.asked.len == 1
+      if writer.asked.len == 1:
+        check writer.asked[0].property == "story.loading"
+      check vm.variants.variants.val[0].stateControls[0].story == badgeStory
+      vm.nothingMoved(project, before)
+      dispose()
+
+  test "the create-story command reports the writer's reason, nothing staged":
+    # The editor command writes at once; a commit refused at the act is
+    # reported with its reason, not as an unknown component or state.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let writer = StatingWriter(refuses: "default loading")
+      let vm = statingEditor(project, writer)
+      var permissions = vm.workspacePermissions.val
+      permissions.createStory = true
+      vm.workspacePermissions.val = permissions
+      vm.workspaceEditAdapter.durableSourceControl = true
+      vm.workspaceEditAdapter.compile = proc(stories: seq[StoryRef]):
+          WorkspaceOperationResult = WorkspaceOperationResult(ok: true)
+      vm.workspaceEditAdapter.reloadPreview = proc(stories: seq[StoryRef];
+          force: bool): WorkspaceOperationResult =
+        WorkspaceOperationResult(ok: true)
+      let before = vm.variants.variants.val
+      let ran = control.runEditorCommand(vm, EditorCommandRequest(
+        kind: eckCreateStory, component: "StatusBadge", variantKey: "default",
+        stateKey: "loading"))
+      check ran.status == ecsFailed
+      check ran.diagnostic.strip() ==
+        statement(ComponentFile, "story.loading") & " Nothing was changed."
+      vm.nothingMoved(project, before)
+      dispose()
+
+  test "a component commit no schema entry represents is refused, nothing staged":
+    # Each of the four commits, of the badge declared in a file the
+    # project's schema does not own. The writer is not asked: it states
+    # nothing about a plan the schema cannot resolve.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let writer = StatingWriter()
+      let vm = statingEditor(project, writer)
+      let before = vm.variants.variants.val
+      vm.refusedWith(vm.editComponentVariantField("StatusBadge", "unowned",
+        "sampleLabel", "Monthly report"), Unrepresentable, "sampleLabel",
+        UnownedFile)
+      vm.nothingMoved(project, before)
+      vm.refusedWith(vm.editComponentProperty("StatusBadge", "unowned",
+        "tone", "success"), Unrepresentable, "tone", UnownedFile)
+      vm.nothingMoved(project, before)
+      vm.refusedWith(vm.editComponentStateControl("StatusBadge", "unowned",
+        "loading", "true"), Unrepresentable, "state.loading", UnownedFile)
+      vm.nothingMoved(project, before)
+      vm.refusedWith(vm.createStoryForComponentState("StatusBadge",
+        "unowned", "loading"), Unrepresentable, "story.loading", UnownedFile)
+      vm.nothingMoved(project, before)
+      check writer.asked.len == 0
+      dispose()
+
+  test "the same commits are staged where the schema and the writer accept them":
+    # The positive control: the badge the schema owns, and a writer that
+    # states nothing against any of it.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let writer = StatingWriter()
+      let vm = statingEditor(project, writer)
+      check vm.editComponentProperty("StatusBadge", "default", "tone",
+        "success").status == pesAccepted
+      check vm.editComponentStateControl("StatusBadge", "default", "loading",
+        "true").status == pesAccepted
+      let created = vm.createStoryForComponentState("StatusBadge", "default",
+        "loading")
+      check created.status == pesAccepted
+      var asked: seq[string]
+      for plan in writer.asked:
+        asked.add plan.property & "=" & plan.newValue
+      check asked == @["tone=success", "state.loading=true",
+        "story.loading=default loading"]
+      check vm.variants.diagnostics.val.len == 0
+      check vm.variants.variants.val[0].stateControls[0].story.name ==
+        "default loading"
+      check vm.inspector.pendingSourceEdits.val.len == 3
+      check vm.variants.undoStack.val.len == 3
+      check vm.autoSaveGeneration.val == 3
+      dispose()
+
 suite "A foundation token edit writes only the token's own declaration":
-  # isonim-pm issue 2026-11-23-a-foundation-token-edit-rewrites-every-token-
-  # that-shares-its-old-value; editor spec "Native project source
-  # capabilities" (editing a token changes its owner declaration and keeps
-  # the use-site `var()` binding) and "Saving" (an edit changes exactly the
-  # one owning declaration). The example's production writer and save, over
-  # its real foundation source, in which `--wl-type-body-size` and
-  # `--wl-space-card` are both `16px`. No mock writer.
+  # Editor spec "Native project source capabilities" (editing a token changes
+  # its owner declaration and keeps the use-site `var()` binding) and "Saving"
+  # (an edit changes exactly the one owning declaration). The example's
+  # production writer and save, over its real foundation source, in which
+  # `--wl-type-body-size` and `--wl-space-card` are both `16px`. No mock
+  # writer.
 
   func tokenText(source, name: string): string =
     ## The text after `name:` up to its `;`, as written.
@@ -3700,9 +3976,7 @@ suite "A foundation token edit writes only the token's own declaration":
       dispose()
 
   test "a row whose declaration is the token's var() is read past a block nested in its rule (resolver3)":
-    # isonim-pm issue 2026-12-02-a-nested-block-that-sets-the-property-
-    # leaves-the-cascade-resolver-without-an-answer-and-the-edit-is-admitted:
-    # a nested block's `padding` is another rule's, not the element's own
+    # A nested block's `padding` is another rule's, not the element's own
     # declaration, so the token still sets this element's padding.
     createRoot proc(dispose: proc()) =
       let foundation = new(string)
@@ -4022,13 +4296,11 @@ suite "A foundation token edit writes only the token's own declaration":
         dispose()
 
   test "a token-scope edit where a rule of the writer's name decides, told apart by place":
-    # isonim-pm issue 2026-11-30-rules-named-alike-in-different-stylesheets-
-    # are-one-name-to-the-cascade-resolver; resolver2 review F1/F2. The
-    # resolver names a deciding rule with its place (`name @in place`) only
-    # where another rule of its name declares the property too: then which
-    # of them carries the token's var() cannot be told, and the token edit is
-    # refused saying so (never "ahead of" a rule of the writer's own name).
-    # Named plainly, the deciding rule is the writer's, also where the
+    # The resolver names a deciding rule with its place (`name @in place`)
+    # only where another rule of its name declares the property too: then
+    # which of them carries the token's var() cannot be told, and the token
+    # edit is refused saying so (never "ahead of" a rule of the writer's own
+    # name). Named plainly, the deciding rule is the writer's, also where the
     # capture matches its name twice (a later twin that sets only `color`),
     # and the token edit is admitted.
     for (deciders, matched, admitted) in [
@@ -4476,9 +4748,8 @@ suite "A foundation token edit writes only the token's own declaration":
       expectedOldValue: "16px"), foundation[], other)
     check not refused.ok
 
-  # isonim-pm issue 2026-11-23-a-direct-foundation-token-undo-after-a-
-  # written-dependent-edit-is-left-pending; editor spec "Saving": a refusal
-  # the editor can know at the act is made at the act.
+  # Editor spec "Saving": a refusal the editor can know at the act is made at
+  # the act.
   test "a direct Foundations undo a written row edit of the token depends on is refused at the act":
     for separateSaves in [false, true]:
       createRoot proc(dispose: proc()) =
@@ -4557,11 +4828,9 @@ suite "A foundation token edit writes only the token's own declaration":
         check vm.inspector.pendingSourceEdits.val.len == 0
         dispose()
 
-  # isonim-pm issue 2026-12-01-the-editor-undo-reports-success-when-the-
-  # foundations-undo-it-delegates-to-refuses; editor spec "Saving": an undo
-  # or redo whose write would be refused is refused at the keystroke, with
-  # the reason in the status bar, and nothing moves; one that is not refused
-  # moves.
+  # Editor spec "Saving": an undo or redo whose write would be refused is
+  # refused at the keystroke, with the reason in the status bar, and nothing
+  # moves; one that is not refused moves.
   proc foundationsSaid(vm: EditorVM): string =
     for d in vm.foundations.diagnostics.val: result.add d.message
 
@@ -4674,10 +4943,10 @@ suite "A foundation token edit writes only the token's own declaration":
       check vm.inspector.pendingSourceEdits.val == journalBefore
       dispose()
 
-  # isonim-pm issue 2026-11-23-a-multi-line-token-value-is-refused-at-save-
-  # as-source-changed: a value's layout in the source is not a source
-  # change (editor spec "Planned interaction parity and popup containment":
-  # an edit is written, or refused with a reason that explains it).
+  # A value's layout in the source (a token value written over several lines)
+  # is not a source change (editor spec "Planned interaction parity and popup
+  # containment": an edit is written, or refused with a reason that explains
+  # it).
   proc shadowCase(declared, shown, newValue: string): tuple[ok: bool;
       file, message: string; status: PropertyEditStatus] =
     ## The shadow token declared as ``declared`` while the editor shows
@@ -4888,8 +5157,7 @@ suite "A foundation token edit writes only the token's own declaration":
       dispose()
 
   test "the editor's Undo takes back two written Foundations edits of one token, in one save":
-    # Isonim-pm issue 2026-11-23-a-direct-foundation-token-undo-after-a-
-    # written-dependent-edit-is-left-pending, the timeline half: the second
+    # Undoing written Foundations edits of one token in turn: the second
     # edit's pending undo is that edit being taken back, not a later edit
     # in effect, so the first edit's undo is not refused (at 4686c79 it
     # reported success and did nothing).

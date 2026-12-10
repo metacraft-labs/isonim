@@ -3010,8 +3010,7 @@ test.describe("IsoNim packaged editor example", () => {
     // So does pointer cancellation of the resize handle's drag. The card is
     // content-box, 24px of padding a side and `max-width: 420px`: its width
     // is 420px and its border box 468px. The handle starts from the width,
-    // so a drag 30px inwards shrinks the box by exactly 30px (isonim-pm issue
-    // 2026-10-23-the-canvas-resize-handle-sets-width-from-the-border-box).
+    // so a drag 30px inwards shrinks the box by exactly 30px.
     expect(await used("box-sizing")).toBe("content-box");
     const width = await used("width");
     expect(width).toBe("420px");
@@ -3649,5 +3648,94 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(
       viewportStrip.locator('[data-compact-choice-overflow="true"]'),
     ).toBeVisible();
+  });
+
+  // The storyboard's chrome row, with its flow controls (zoom, Fit and
+  // playback) in it, across window widths with the default sidebars. Every
+  // control meets WCAG 2.2 SC 2.5.8 Target Size (Minimum),
+  // https://www.w3.org/TR/WCAG22/#target-size-minimum, at every width: a
+  // control under 24 px either way passes only through the spacing
+  // exception, its 24 px circle crossing no other control's box and no other
+  // undersized control's circle (circles that only touch pass). And from a
+  // 1280 px window up the row holds every control without scrolling.
+  test("storyboard_chrome_row_meets_target_size_and_fits_from_1280", async ({
+    page,
+  }) => {
+    test.setTimeout(240_000);
+    const bar = page.locator('[data-preview-chrome-bar="true"]').first();
+    await expect(
+      bar.locator('[data-flow-controls-shown="true"]'),
+    ).toBeVisible();
+    await expect(bar.getByRole("button", { name: "Play flow" })).toBeVisible();
+    const sample = () =>
+      page.evaluate(async () => {
+        await document.fonts.ready;
+        await new Promise((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(resolve)),
+        );
+        const bar = document.querySelector(
+          '[data-preview-chrome-bar="true"]',
+        ) as HTMLElement;
+        if (!bar.getClientRects().length) return null;
+        const rows = Array.from(
+          bar.querySelectorAll<HTMLElement>('button,[role="button"]'),
+        )
+          .filter(
+            (el) =>
+              el.getClientRects().length &&
+              !el.closest('[role="dialog"],[role="listbox"]'),
+          )
+          .map((el) => {
+            const b = el.getBoundingClientRect();
+            return {
+              label:
+                el.getAttribute("aria-label") ||
+                el.title ||
+                el.textContent!.trim(),
+              b,
+              x: b.left + b.width / 2,
+              y: b.top + b.height / 2,
+              under: b.width < 23.99 || b.height < 23.99,
+            };
+          });
+        const toBox = (x: number, y: number, b: DOMRect) =>
+          Math.hypot(
+            Math.max(b.left - x, 0, x - b.right),
+            Math.max(b.top - y, 0, y - b.bottom),
+          );
+        const violations: string[] = [];
+        for (const u of rows.filter((row) => row.under))
+          for (const t of rows) {
+            if (t === u) continue;
+            if (toBox(u.x, u.y, t.b) < 11.99)
+              violations.push(`${u.label} circle crosses ${t.label}`);
+            else if (t.under && Math.hypot(u.x - t.x, u.y - t.y) < 23.99)
+              violations.push(`${u.label} and ${t.label} circles`);
+          }
+        return {
+          controls: rows.length,
+          violations,
+          column: bar.clientWidth,
+          needs: bar.scrollWidth,
+        };
+      });
+    const undersized: string[] = [];
+    const scrolls: string[] = [];
+    let sampled = 0;
+    for (let width = 640; width <= 2400; width += 8) {
+      await page.setViewportSize({ width, height: 900 });
+      const at = await sample();
+      if (!at) continue; // no chrome row laid out at this width
+      sampled++;
+      if (at.violations.length)
+        undersized.push(`${width}: ${at.violations.join("; ")}`);
+      if (width >= 1280 && at.needs > at.column)
+        scrolls.push(`${width}: row needs ${at.needs} in ${at.column}`);
+    }
+    expect(sampled, "windows with the chrome row shown").toBeGreaterThan(150);
+    expect
+      .soft(undersized, "flow and chrome controls under the 24 px target")
+      .toEqual([]);
+    expect(scrolls, "the row scrolls from a 1280 px window up").toEqual([]);
   });
 });

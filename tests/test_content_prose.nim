@@ -241,6 +241,14 @@ suite "long-form prose":
     let alone = parseMarkdownBlocks("Table: no table here\n\nText.", tableCaptions = true)
     check alone.len == 2
     check alone[0].kind == bkParagraph
+    # Nor does one above lines that start no table: a delimiter row with
+    # fewer cells than the header makes them a paragraph (GFM example 203).
+    let noTable = parseMarkdownBlocks("Table: Cap\n\n| a | b |\n| --- |\n| 1 | 2 |",
+      tableCaptions = true)
+    check noTable.len == 2
+    check noTable[0].kind == bkParagraph
+    check headingLabel(noTable[0].spans) == "Table: Cap"
+    check noTable[1].kind == bkParagraph
     # Prose that merely starts with ": " keeps its text when no table is
     # next to it, including when a table follows after other blocks.
     let colon = parseMarkdownBlocks(": just prose\n\n## Heading\n\n" & table, tableCaptions = true)
