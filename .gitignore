@@ -57,6 +57,7 @@ tests/test_file_routes
 tests/test_route_spec
 tests/test_route_policy
 tests/test_route_dispatch
+tests/test_json_decode
 tests/test_content_markdown
 tests/test_content_frontmatter
 tests/test_content_anchors
