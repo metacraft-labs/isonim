@@ -2123,6 +2123,76 @@ test.describe("IsoNim packaged editor example", () => {
       `<rect x="0" y="0" width="100%" height="100%" fill="${vectorCanvas.shown}"></rect>`,
     );
     await expectStableVisualSnapshot(page, "m43-vector-editor.png");
+
+    // A symbol whose content is a whole `<svg>` (the example's Summit) opens
+    // on its artboard instead: 380 x 380, painted with the theme's card
+    // surface, and that ground is editor chrome, so the symbol's export
+    // leaves it out (browser_vector_adapter.nim). It is opened the way the
+    // editor spec's "Opening the vector editor" gives: the sidebar row's
+    // "Edit". The capture is taken in the Light theme.
+    await page.goto("/");
+    await expect(page.getByText("IsoNim Editor")).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await page
+      .locator('[data-vector-edit-target="Vector Symbols/Summit"]')
+      .click();
+    const artboardHost = page.locator('[data-vector-adapter="fabric"]').first();
+    await expect(artboardHost).toHaveAttribute(
+      "data-vector-symbol-name",
+      "Summit",
+    );
+    // The symbol is drawn once fabric has imported it.
+    await expect(async () => assertVectorCanvasHasPixels(page)).toPass();
+    const artboard = await artboardHost.evaluate((node) => {
+      const editor = (node as any).__isonimVectorEditor;
+      // The theme's card surface as the browser computes it where the
+      // canvas sits, and the colour the canvas is painted with, resolved
+      // the same way, so a hex and an rgb() spelling compare equal.
+      const resolve = (value: string) => {
+        const probe = document.createElement("div");
+        probe.style.backgroundColor = value;
+        node.appendChild(probe);
+        const color = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return color;
+      };
+      const cardSurface = getComputedStyle(node)
+        .getPropertyValue("--isonim-bg-card")
+        .trim();
+      return {
+        symbolIsWholeSvg: String(editor.initialSvg ?? "").includes("<svg"),
+        width: editor.canvas.width,
+        height: editor.canvas.height,
+        cardSurface,
+        cardSurfaceColor: resolve(cardSurface),
+        backgroundColor: resolve(String(editor.canvas.backgroundColor)),
+        shown: (node as HTMLElement).dataset.vectorCanvasBackground,
+        exported: editor.rawSvg() as string,
+      };
+    });
+    expect(
+      artboard.symbolIsWholeSvg,
+      "the artboard capture's symbol is a whole <svg>",
+    ).toBe(true);
+    expect(
+      { width: artboard.width, height: artboard.height },
+      "a whole-<svg> symbol is drawn on the 380 x 380 artboard",
+    ).toEqual({ width: 380, height: 380 });
+    expect(
+      artboard.cardSurface,
+      "the Light theme defines a card surface where the canvas sits",
+    ).not.toBe("");
+    expect(
+      artboard.backgroundColor,
+      "the artboard is painted with the Light theme's card surface",
+    ).toBe(artboard.cardSurfaceColor);
+    expect(artboard.shown).toBe(artboard.cardSurface);
+    // fabric writes a canvas background as a full-size rect first thing.
+    expect(
+      artboard.exported,
+      "the artboard's ground is left out of the symbol's export",
+    ).not.toMatch(/<rect[^>]*width="100%"[^>]*height="100%"/);
+    await expectStableVisualSnapshot(page, "m43-vector-artboard.png");
   });
 
   // Editor spec "Universal Patterns": "Raw CSS toggle — switch to raw CSS
