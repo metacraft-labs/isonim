@@ -642,3 +642,23 @@ suite "Review additions":
       vm.dispose()
     vm.count.val = 1
     check codes() == expected(dcViewModelWriteAfterDispose)
+
+  test "a ViewModel is released with its owner whether diagnostics are in or not":
+    # `withViewModel` registers the release on the root one way when the
+    # diagnostics are compiled in and another way when they are not; in
+    # both builds disposing the owner releases the ViewModel and cancels
+    # the streams it tracks, and nothing is recorded.
+    clearDiagnostics()
+    var cancels = 0
+    let producer = StreamSubscription()
+    producer.onCancel(proc() = inc cancels)
+    var vm: CounterVM
+    createRoot proc(dispose: proc()) =
+      vm = withViewModel(proc(d: proc()): CounterVM =
+        CounterVM(count: createSignal(0)))
+      vm.track(producer)
+      dispose()
+    check vm.isDisposed
+    check cancels == 1
+    check producer.isCancelled
+    check codes().len == 0
