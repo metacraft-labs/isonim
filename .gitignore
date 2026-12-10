@@ -90,6 +90,7 @@ tests/test_dsl_helper_calls
 tests/test_nondet_seams
 tests/test_renderer_element_nav
 tests/test_mock_dom
+tests/test_mock_frames
 examples/streaming_stress/mock_db
 examples/streaming_stress/db_client
 examples/streaming_stress/server
