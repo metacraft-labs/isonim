@@ -3527,6 +3527,33 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check readFile(alphaFile) == alpha0
       dispose()
 
+  test "vector_svg_normalisation_keeps_the_meaning_of_values_and_text":
+    # Every vector commit writes its SVG through ``optimizeVectorSvg``. A
+    # line break inside a value separates two tokens, so it is written as a
+    # space: deleting it would join them into another number.
+    check optimizeVectorSvg("<path transform=\"translate(8\n8)\"/>") ==
+      "<path transform=\"translate(8 8)\"/>"
+    check optimizeVectorSvg("<path d=\"M0 0 10\n20 L5 5\"/>") ==
+      "<path d=\"M0 0 10 20 L5 5\"/>"
+    check optimizeVectorSvg("<polygon points='1,2\r\n3,4'/>") ==
+      "<polygon points='1,2 3,4'/>"
+    check optimizeVectorSvg("<path\n  d=\"M0 0\tL1 1\"\n  />") ==
+      "<path d=\"M0 0 L1 1\" />"
+    # The whitespace between elements goes; a text and a comment are kept
+    # as written, line breaks and runs of spaces included.
+    let indented = "<svg viewBox=\"0 0 8 8\">\n  <title>Two\n  lines</title>\n" &
+      "  <!-- a  \"note\" > here -->\n    <g>\n      <rect width=\"8\" " &
+      "height=\"8\" />\n    </g>\n</svg>\n"
+    let expected = "<svg viewBox=\"0 0 8 8\"><title>Two\n  lines</title>" &
+      "<!-- a  \"note\" > here --><g><rect width=\"8\" height=\"8\" />" &
+      "</g></svg>"
+    check optimizeVectorSvg(indented) == expected
+    # Normalising again changes nothing.
+    check optimizeVectorSvg(expected) == expected
+    let spaced = "<text>a    b</text>"
+    check optimizeVectorSvg(spaced) == spaced
+    check optimizeVectorSvg(optimizeVectorSvg(spaced)) == spaced
+
   test "vector_editor_structured_operations_keep_the_definitions_of_the_content":
     # Editor spec "Symbols": shapes inside <defs> or <symbol> are
     # definitions, not objects, and an operation keeps the definitions the
