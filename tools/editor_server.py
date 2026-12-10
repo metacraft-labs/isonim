@@ -619,28 +619,6 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                     return found
         return None
 
-    def save_vector_symbol(self) -> tuple[bool, dict]:
-        if not self.source_root:
-            return False, {"ok": False, "diagnostic": "No source project root configured"}
-        try:
-            length = int(self.headers.get("Content-Length", "0") or "0")
-            if length < 1 or length > 262144:
-                return False, {"ok": False, "diagnostic": "Invalid vector payload size"}
-            body = json.loads(self.rfile.read(length).decode("utf-8"))
-            name = str(body.get("name") or "").strip()
-            svg = str(body.get("svgContent") or "").strip()
-            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
-                return False, {"ok": False, "diagnostic": "Invalid vector symbol name"}
-            if "<svg" not in svg.lower() or "</svg>" not in svg.lower() or "<script" in svg.lower():
-                return False, {"ok": False, "diagnostic": "Invalid SVG payload"}
-            out_dir = self.source_root / ".isonim" / "vector-symbols"
-            out_dir.mkdir(parents=True, exist_ok=True)
-            out_path = out_dir / f"{name}.svg"
-            out_path.write_text(svg + "\n", encoding="utf-8")
-            return True, {"ok": True, "name": name, "path": str(out_path.relative_to(self.source_root))}
-        except (OSError, ValueError, KeyError) as error:
-            return False, {"ok": False, "diagnostic": str(error)}
-
     def materialize_live_site(self) -> tuple[bool, dict]:
         domain = "app.isonim.app"
         if not self.source_root:
@@ -960,16 +938,6 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             ok, payload = self.materialize_live_site()
             data = json.dumps(payload).encode()
             self.send_response(200 if ok else 500)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
-            return
-        if self.path == "/api/editor/vector-symbol":
-            ok, payload = self.save_vector_symbol()
-            data = json.dumps(payload).encode()
-            self.send_response(200 if ok else 400)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")

@@ -5,7 +5,6 @@
 ## Created via withViewModel inside createRoot.
 
 import isonim/core/nondet as nondet
-from nim_everywhere/platform import HttpRequest, HttpResponse, HttpHeader, HttpMethod, hmPost
 import std/[algorithm, hashes, json, math, options, sequtils, strutils, tables]
 from std/unicode import runeLen, runeSubStr, Rune, toUTF8
 import isonim/core/[signals, computation, batch]
@@ -18176,40 +18175,12 @@ proc commitBrowserVectorSvg*(editor: EditorVM;
     exportedSvg: string): VectorOperationResult {.discardable.} =
   ## Commit the vector canvas's SVG export of the open symbol.
   ##
-  ## A native-inspector composition takes the export as the open symbol's
-  ## content directly, without the journal, but only when its writer can
-  ## write a vector edit at all. When it cannot (`stagedWriteRefusal`), the
-  ## export goes to `commitVectorSourceSnapshot`, which refuses it at the act
-  ## with the writer's reason, as a structured vector edit is refused, so the
-  ## document, the symbol list and the canvas are left as they were.
-  if editor.workspacePermissions.val.writeSource and
-      editor.hasAsyncSourceProject and editor.stagedWriteRefusal().len == 0:
-    let normalized = exportedSvg.optimizeVectorSvg
-    if normalized.len > 0 and "<svg" in normalized:
-      # The document first, then the list, as every commit does
-      # (`vectorSymbolContentIsDocument`): the canvas shows this edit
-      # already and is not loaded again from the list.
-      var doc = editor.vectorEditor.document.val
-      if doc.symbols.len > 0:
-        doc.symbols[0].svgContent = normalized
-      editor.vectorEditor.document.val = doc
-      let selected = editor.vectorEditor.selectedSymbol.val
-      var syms = editor.vectorEditor.symbols.val
-      if selected >= 0 and selected < syms.len:
-        syms[selected].svgContent = normalized
-        editor.vectorEditor.symbols.val = syms
-        when defined(js):
-          # Tell the editor host's live vector sync, through the nondet fetch
-          # seam; a failed request changes nothing here.
-          nondet.fetch(HttpRequest(httpMethod: hmPost,
-              url: "/api/editor/vector-symbol",
-              headers: @[HttpHeader(name: "Content-Type", value: "application/json")],
-              body: $(%*{"name": syms[selected].name, "svgContent": normalized}))).onComplete(
-            proc(response: HttpResponse) = discard,
-            proc(message: string) = discard)
-      editor.vectorEditor.diagnostics.val = @[]
-      return VectorOperationResult(ok: true, operation: vokExportSvg,
-        document: doc, diagnostics: @[])
+  ## Every composition commits it as a vector source edit
+  ## (`commitVectorSourceSnapshot`), a native-inspector one included: the
+  ## edit is refused at the act when the writer cannot write it or the
+  ## symbol's file cannot keep its content, and otherwise is one entry on
+  ## the undo timeline (ending redo), journalled and written through the
+  ## project's writer (editor spec "Saving").
   editor.commitVectorSourceSnapshot(vokExportSvg, exportedSvg,
     requireExpectedOldValue = false)
 
