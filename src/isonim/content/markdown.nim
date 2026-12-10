@@ -934,12 +934,25 @@ proc listItemText(line: string): string =
 proc isTableRow(line: string): bool =
   line.startsWith("|")
 
-proc isTableSeparatorRow(line: string): bool =
-  let s = line.strip()
-  if not s.startsWith("|"): return false
-  for ch in s:
-    if ch notin {'|', '-', ':', ' '}: return false
-  true
+proc tableDelimiterCells(line: string): int =
+  ## The number of cells of `line` as a GFM table delimiter row
+  ## (https://github.github.com/gfm/#tables-extension-), or -1 when it is
+  ## none: after the outer pipes are dropped, every cell between pipes is
+  ## `:?-+:?`, with spaces around it allowed.
+  var s = line.strip()
+  if not s.startsWith("|"): return -1
+  s = s[1 .. ^1]
+  if s.endsWith("|"): s = s[0 ..< ^1]
+  for cell in s.split('|'):
+    let c = cell.strip(chars = {' ', '\t'})
+    var first = 0
+    var last = c.len - 1
+    if first <= last and c[first] == ':': inc first
+    if first <= last and c[last] == ':': dec last
+    if first > last: return -1
+    for k in first .. last:
+      if c[k] != '-': return -1
+    inc result
 
 proc splitTableRow(line: string; math = false): seq[string] =
   ## The cells of a GFM table row, as the table extension splits them
@@ -997,6 +1010,15 @@ proc fitTableRow(cells: seq[string]; columns: int): seq[string] =
   ## left without a header and no header without a cell.
   result = cells
   result.setLen(columns)
+
+proc startsTable(lines: seq[string]; i: int; math: bool): bool =
+  ## Whether `lines[i]` is the header row of a GFM table: a row followed by
+  ## a delimiter row with as many cells. The header and delimiter rows must
+  ## match in their number of cells, or the lines are no table
+  ## (https://github.github.com/gfm/#tables-extension-, example 203).
+  let header = lines[i].strip()
+  isTableRow(header) and i + 1 < lines.len and
+    tableDelimiterCells(lines[i + 1]) == splitTableRow(header, math).len
 
 proc headingMarkerLevel(line: string): int =
   ## Returns the heading level (1-6) if `line` is `#`..`######` followed
@@ -1813,7 +1835,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
       inc i
       continue
 
-    if isTableRow(stripped) and i + 1 < lines.len and isTableSeparatorRow(lines[i + 1]):
+    if startsTable(lines, i, ctx.renderers.math != nil):
       let headers = splitTableRow(stripped, ctx.renderers.math != nil)
       i += 2
       var rows: seq[seq[string]] = @[]
@@ -1884,7 +1906,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
       let (text, after) = captionParagraph(lines, i)
       var next = after
       while next < lines.len and lines[next].strip().len == 0: inc next
-      if next + 1 < lines.len and isTableRow(lines[next].strip()) and isTableSeparatorRow(lines[next + 1]):
+      if next < lines.len and startsTable(lines, next, ctx.renderers.math != nil):
         pendingCaption = parseInlineSpans(text, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine)
         i = next
         continue
@@ -1893,7 +1915,11 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
     inc i
     while i < lines.len:
       let nextStripped = lines[i].strip()
-      if nextStripped.len == 0 or startsAnotherBlock(nextStripped) or (ctx.renderers.math != nil and nextStripped.startsWith("$$")): break
+      if nextStripped.len == 0 or (ctx.renderers.math != nil and nextStripped.startsWith("$$")): break
+      # A row that starts no table (no delimiter row of its cell count
+      # follows) is paragraph text, as GFM renders example 203.
+      if startsAnotherBlock(nextStripped) and
+          (not isTableRow(nextStripped) or startsTable(lines, i, ctx.renderers.math != nil)): break
       paraLines.add lines[i]
       inc i
     result.add Block(kind: bkParagraph, spans: parseInlineSpans(paraLines.join("\n").strip(), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine))
