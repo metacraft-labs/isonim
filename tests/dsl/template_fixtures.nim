@@ -51,3 +51,11 @@ proc withFragment(r: MockRenderer): MockNode =
         li: text "b"
         fragment:
           li: text "c"
+
+proc twoNodes(r: MockRenderer): MockNode =
+  ui(r):
+    p(class = "x"): text "hi"
+
+proc oneNode(r: MockRenderer): MockNode =
+  ui(r):
+    tdiv(class = "solo")
