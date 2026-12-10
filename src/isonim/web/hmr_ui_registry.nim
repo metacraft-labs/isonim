@@ -133,10 +133,12 @@ proc hmrRegisterFactory*(loc, hash: string; factoryJs: JsObject) =
   ## blocks keep their DOM across a reload — the changes propagate
   ## through the slot signals only.
   ##
-  ## Every call advances the generation. A load registers each location
-  ## once, so a new load begins when no load is open (at the start and
-  ## after each prune), and at a location the current load has already
-  ## registered: that is the next bundle loading.
+  ## Every call advances the generation. A new load begins when no load
+  ## is open (at the start and after each prune), and at a location the
+  ## open load has already registered, since a load registers each
+  ## location once. Without a prune in between, a reload is therefore
+  ## seen only from the first location it shares with the load before
+  ## it, and what it registers before that counts as that earlier load's.
   ensureUiRegistry()
   let reg = globalUiRegistry
   inc reg.currentGen
