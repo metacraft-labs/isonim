@@ -945,3 +945,134 @@ suite "DSL — control flow inside an element":
       check n == 21
       check root.tagsAndTexts == @["p:shown"]
       dispose()
+
+suite "DSL — tag aliases and attribute routing":
+  test "each t-prefixed alias creates the element it names":
+    # Nim keywords and system names cannot be called as tags, so the DSL
+    # spells them with a `t` prefix and creates the unprefixed element.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let root = ui(r):
+        tdiv:
+          tspan: text "1"
+          tdl:
+            tdt: text "2"
+            tdd: text "3"
+          taside: text "4"
+          tobject: text "5"
+          tvar: text "6"
+          ttype: text "7"
+          ttemplate: text "8"
+          tblock: text "9"
+          tmethod: text "10"
+          texport: text "11"
+          timport: text "12"
+          taddr: text "13"
+          tfor: text "14"
+      check root.tag == "div"
+      var tags: seq[string]
+      for child in root.children:
+        tags.add child.tag
+      check tags == @["span", "dl", "aside", "object", "var", "type",
+        "template", "block", "method", "export", "import", "addr", "for"]
+      check root.children[1].children.len == 2
+      check root.children[1].children[0].tag == "dt"
+      check root.children[1].children[1].tag == "dd"
+      dispose()
+
+  test "an event attribute listens to its lowercased event name":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      var clicks = 0
+      let root = ui(r):
+        button(onClick = proc() = inc clicks):
+          text "go"
+      check "click" in root.eventListeners
+      check "Click" notin root.eventListeners
+      root.fireEvent("click")
+      check clicks == 1
+      dispose()
+
+  test "listed CSS properties are styles, underscores spelled as hyphens":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let root = ui(r):
+        tdiv(pointer_events = "none", letter_spacing = "1px",
+             touch_action = "none", z_index = "2", title = "kept"):
+          text "x"
+      check root.styles["pointer-events"] == "none"
+      check root.styles["letter-spacing"] == "1px"
+      check root.styles["touch-action"] == "none"
+      check root.styles["z-index"] == "2"
+      check root.attributes["title"] == "kept"
+      for name in ["pointer_events", "pointer-events", "letter_spacing",
+                   "letter-spacing", "touch_action", "z_index"]:
+        check name notin root.attributes
+      dispose()
+
+  test "hydrate and needsId are server key requests, not client attributes":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let flag = createSignal(true)
+      let root = ui(r):
+        tdiv(needsId = true, class = "a"):
+          span(hydrate = true): text "x"
+          p(needsId = flag.val): text $flag.val
+      check root.attributes["class"] == "a"
+      for node in [root, root.children[0], root.children[1]]:
+        check "needsId" notin node.attributes
+        check "hydrate" notin node.attributes
+      dispose()
+
+suite "DSL — list rows after reconciliation":
+  test "a kept row reads its new index and a removed row is released":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let items = createSignal(@["a", "b", "c"])
+      let parent = r.createElement("ul")
+      var released: seq[string]
+      forEachKeyed(r, parent,
+        proc(): seq[string] = items.val,
+        proc(item: proc(): string, index: proc(): int): MockNode =
+          let name = item()
+          onCleanup(proc() = released.add name)
+          let node = r.createElement("li")
+          createRenderEffect do:
+            r.setTextContent(node, item() & $index())
+          node
+      )
+      check parent.children.len == 3
+      check parent.children[2].textContent == "c2"
+      items.val = @["c", "b", "a"]
+      check parent.children[0].textContent == "c0"
+      check parent.children[1].textContent == "b1"
+      check parent.children[2].textContent == "a2"
+      check released.len == 0
+      items.val = @["c", "a"]
+      check released == @["b"]
+      check parent.children.len == 2
+      check parent.children[1].textContent == "a1"
+      dispose()
+
+  test "an index list that shrinks removes its trailing nodes and keeps the rest":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let items = createSignal(@[10, 20, 30])
+      let parent = r.createElement("div")
+      indexEach(r, parent,
+        proc(): seq[int] = items.val,
+        proc(item: proc(): int, index: int): MockNode =
+          let node = r.createElement("span")
+          createRenderEffect do:
+            r.setTextContent(node, $index & ":" & $item())
+          node
+      )
+      let first = parent.children[0]
+      items.val = @[11]
+      check parent.children.len == 1
+      check parent.children[0] == first
+      check parent.children[0].textContent == "0:11"
+      items.val = @[12, 22]
+      check parent.children.len == 2
+      check parent.children[1].textContent == "1:22"
+      dispose()

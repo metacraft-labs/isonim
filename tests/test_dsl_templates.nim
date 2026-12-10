@@ -139,3 +139,10 @@ suite "static subtree templates":
       check lastTemplate.nodes.len == 7
       check dump(templated) == dump(template_plain.withFragment(r))
       dispose()
+
+suite "static subtree template data":
+  test "a node's static styles read as one declaration list":
+    check TemplateNode(styles: @[("width", "120px"), ("opacity", "0.5")]).styleText ==
+      "width: 120px; opacity: 0.5"
+    check TemplateNode(styles: @[("color", "red")]).styleText == "color: red"
+    check TemplateNode().styleText == ""
