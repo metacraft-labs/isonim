@@ -714,8 +714,7 @@ proc createAction*[A](run: proc(arg: A): PlatformFuture[void];
                                       outcome: Outcome[void]) = nil;
                       guess: Optimistic[A]):
     OptimisticAction[A, void] {.error: voidResultError.}
-  ## Refused at the call, as for the plain action (see `createAction` of
-  ## `isonim/services/actions`): an action's result cannot be `void`.
+  ## Exists only to refuse a void result; see `createAction`.
 
 proc call*[A; R: not void](action: OptimisticAction[A, R]; arg: A):
     PlatformFuture[Outcome[R]] =
