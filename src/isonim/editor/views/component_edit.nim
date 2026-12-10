@@ -3337,33 +3337,70 @@ __ISONIM_SCENE_GRAPH_WALK__
     window.__isonimSelectedElement = null;
     parent.dispatchEvent(new CustomEvent('isonim-preview-selection-cleared'));
   }
+  // The editor theme's value of one of its colour properties (`--isonim-*`),
+  // read where the editor shows this frame. The frame's own document has
+  // none of them: Light and Dark set them per `data-theme` in the editor's
+  // document (`injectEditorStyles`), and the frame element inherits them
+  // from the editor shell. `fallback` (the default theme's colour) is used
+  // when the frame has no editor around it to ask.
+  function editorThemeColor(name, fallback) {
+    try {
+      const frame = window.frameElement;
+      const view = frame && frame.ownerDocument && frame.ownerDocument.defaultView;
+      if (view) {
+        const value = view.getComputedStyle(frame).getPropertyValue(name).trim();
+        if (value) return value;
+      }
+    } catch (e) {}
+    return fallback;
+  }
+  // The comment popover is the editor's own control, opened over the page
+  // the editor shows, so it wears the editor's theme, read each time it
+  // opens: the popover surface and its border, the primary and secondary
+  // text, an input's ground, a quiet button on the theme's surface and the
+  // accent button.
   function showCommentPopup(el) {
     const existing = document.getElementById('isonim-editor-comment-popup');
     if (existing) existing.remove();
     const rect = el.getBoundingClientRect();
+    const theme = {
+      surface: editorThemeColor('--isonim-bg-popup', '#282828'),
+      border: editorThemeColor('--isonim-border-popup', '#3A3A3A'),
+      shadow: editorThemeColor('--isonim-shadow-popover', '0 16px 40px rgba(0,0,0,.3)'),
+      text: editorThemeColor('--isonim-text-primary', '#F3F3F3'),
+      label: editorThemeColor('--isonim-text-secondary', '#B4B4B4'),
+      input: editorThemeColor('--isonim-bg-input', '#242424'),
+      quiet: editorThemeColor('--isonim-bg-hover', '#333333'),
+      accent: editorThemeColor('--isonim-accent-button', '#ECC930'),
+      onAccent: editorThemeColor('--isonim-accent-on-button', '#1B1B1B')
+    };
     const popup = document.createElement('div');
     popup.id = 'isonim-editor-comment-popup';
     popup.style.cssText =
       'position:fixed;z-index:2147483647;left:' + Math.max(8, Math.min(rect.left, window.innerWidth - 300)) +
       'px;top:' + Math.min(window.innerHeight - 150, rect.bottom + 10) +
-      'px;width:280px;padding:8px;border:1px solid #3A3A3A;border-radius:6px;background:#282828;box-shadow:0 16px 40px rgba(0,0,0,.3);font:12px/1.4 system-ui,sans-serif;color:#F3F3F3';
+      'px;width:280px;padding:8px;border:1px solid ' + theme.border + ';border-radius:6px;background:' + theme.surface +
+      ';box-shadow:' + theme.shadow + ';font:12px/1.4 system-ui,sans-serif;color:' + theme.text;
     const label = document.createElement('div');
     label.textContent = 'Comment on ' + stableSelector(el);
-    label.style.cssText = 'font-weight:700;margin-bottom:6px;color:#B4B4B4';
+    label.style.cssText = 'font-weight:700;margin-bottom:6px;color:' + theme.label;
     const input = document.createElement('textarea');
     input.setAttribute('aria-label', 'Comment on selected element');
     input.placeholder = 'Leave a note for the AI assistant...';
-    input.style.cssText = 'box-sizing:border-box;width:100%;height:68px;resize:vertical;border:1px solid #3A3A3A;border-radius:5px;background:#242424;color:#F3F3F3;padding:6px;outline:none';
+    input.style.cssText = 'box-sizing:border-box;width:100%;height:68px;resize:vertical;border:1px solid ' + theme.border +
+      ';border-radius:5px;background:' + theme.input + ';color:' + theme.text + ';padding:6px;outline:none';
     const actions = document.createElement('div');
     actions.style.cssText = 'display:flex;justify-content:flex-end;gap:6px;margin-top:7px';
     const dismiss = document.createElement('button');
     dismiss.type = 'button';
     dismiss.textContent = 'Dismiss';
-    dismiss.style.cssText = 'border:1px solid #3A3A3A;border-radius:4px;background:#333333;color:#B4B4B4;padding:4px 7px';
+    dismiss.style.cssText = 'border:1px solid ' + theme.border + ';border-radius:4px;background:' + theme.quiet +
+      ';color:' + theme.label + ';padding:4px 7px';
     const add = document.createElement('button');
     add.type = 'button';
     add.textContent = 'Add';
-    add.style.cssText = 'border:1px solid #ECC930;border-radius:4px;background:#ECC930;color:#1B1B1B;padding:4px 9px;font-weight:700';
+    add.style.cssText = 'border:1px solid ' + theme.accent + ';border-radius:4px;background:' + theme.accent +
+      ';color:' + theme.onAccent + ';padding:4px 9px;font-weight:700';
     dismiss.addEventListener('click', function () { popup.remove(); });
     add.addEventListener('click', function () {
       const text = input.value.trim();
@@ -7058,8 +7095,8 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
     r.setStyle(projectFrame, "min-height", "320px")
     r.setStyle(projectFrame, "overflow", "hidden")
 
-  # Undo and redo change what the file should say; this is what makes the
-  # preview follow.
+  # Undo and redo change what the file should say, and Revert and Discard
+  # withdraw what was not written; this is what makes the preview follow.
   #
   # The ViewModels cannot touch a DOM, so `undoCssPropertyEdit` publishes a
   # request and this applies it -- through `applyPreviewStyle`, the same path a
@@ -7079,19 +7116,28 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
       lastHoldRelease = release
       {.emit: "window.dispatchEvent(new CustomEvent('isonim-preview-release-held'));".}
     var lastPreviewRequest = 0
+    # One value of a request, then the shorthand sides the restored rule
+    # decides, as its source renders them (`PreviewValueRequest.followers`).
+    # Whether the preview shows all of it.
+    let showPreviewValue = proc(value: PreviewValueRequest): bool =
+      result = applyPreviewStyle(value.elementId, value.domPath,
+                        value.property, value.value, value.sourceScope,
+                        value.condition, value.rule)
+      for (side, sideValue) in value.followers:
+        if not applyPreviewStyle(value.elementId, value.domPath, side,
+            sideValue, value.sourceScope, value.condition, value.rule):
+          result = false
     createRenderEffect proc() =
       let request = vm.inspector.previewValueRequest.val
       if request.generation == 0 or request.generation == lastPreviewRequest:
         return
       lastPreviewRequest = request.generation
-      var shown = applyPreviewStyle(request.elementId, request.domPath,
-                        request.property, request.value, request.sourceScope,
-                        request.condition, request.rule)
-      # The shorthand sides the restored rule decides, as its source renders
-      # them (`PreviewValueRequest.followers`).
-      for (side, sideValue) in request.followers:
-        if not applyPreviewStyle(request.elementId, request.domPath, side,
-            sideValue, request.sourceScope, request.condition, request.rule):
+      var shown = showPreviewValue(request)
+      # The further values of one Revert or Discard, in order
+      # (`PreviewValueRequest.andThen`), each applied whatever the one before
+      # it answered.
+      for value in request.andThen:
+        if not showPreviewValue(value):
           shown = false
       # The write that follows must not reload the preview out from under it,
       # for the same reason a commit's must not -- unless the preview could

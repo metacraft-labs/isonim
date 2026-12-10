@@ -101,8 +101,8 @@ type
 const
   vieWidth         = "320px"
   vieZIndex        = "1200"
-  vieBg            = "var(--isonim-bg-toolbar, #FCFBF8)"
-  vieBorder        = "1px solid var(--isonim-border, #E5E0D7)"
+  vieBg            = "var(--isonim-bg-popup, #FCFBF8)"
+  vieBorder        = "1px solid var(--isonim-border-popup, #E5E0D7)"
   vieRadius        = "8px"
   vieShadow        = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"
   viePadding       = "12px"

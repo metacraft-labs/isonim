@@ -6,7 +6,10 @@ import isonim/editor/views/view_lifecycle
 ## pages are accessed via the sidebar. This follows the Figma/Overflow
 ## pattern: canvas shows spatial relationships, sidebar shows details.
 
-import std/[math, strutils]
+# `tables` closes the binding of `getOrDefault` in `headerRight`, which reads
+# a renderer's table of inline styles off the browser; left open, it bound
+# wherever the view was instantiated.
+import std/[math, strutils, tables]
 import isonim/core/[signals, computation, owner]
 from isonim/core/batch import untrack
 import isonim/core/nondet as nondet
@@ -574,7 +577,7 @@ proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
       for ci, _ in flow.cards:
         let thumb = ui(r):
           tdiv(flex = "1", height = "18px", border_radius = "3px",
-                background_color = (if ci == 0: accent & "38" else: bgSurface),
+                background_color = (if ci == 0: "var(--isonim-accent-soft, #FFF8D4)" else: bgSurface),
                 border = "1px solid " & (if ci == 0: accent else: border))
         r.appendChild(rowEl, thumb)
       r.appendChild(minimapNodes, rowEl)

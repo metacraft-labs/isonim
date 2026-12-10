@@ -1,6 +1,6 @@
 ## Shared palette for the editor's sidebar and assistant surfaces.
-## Backed by CSS custom properties so Warm Light Editorial (default) and
-## Studio Dark switch seamlessly in real time.
+## Backed by CSS custom properties so the editor's themes (Gold Dark, the
+## default, and Warm Light) switch seamlessly in real time.
 const
   bgSurface* = "var(--isonim-bg-surface, #F2EFE9)"
   bgSidebar* = "var(--isonim-bg-sidebar, #FAF8F4)"

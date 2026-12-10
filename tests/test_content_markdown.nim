@@ -104,6 +104,19 @@ suite "isonim/content/markdown -- block and inline parsing":
     check blocks[0].rows[0] == @["foo", "bar"]
     check blocks[0].rows[1] == @["baz", "qux"]
 
+  test "parseMarkdownBlocks fits every table row to the header's cell count":
+    # https://github.github.com/gfm/#tables-extension-, example 204: empty
+    # cells pad a short row and a long row's excess cells are ignored, in the
+    # cell text and the parsed cells alike.
+    let blocks = parseMarkdownBlocks("| a | b | c |\n| :- | :-: | -: |\n| 1 |\n| 1 | 2 | 3 | 4 | 5 |\n| 1 | 2 | 3 |")
+    check blocks.len == 1
+    check blocks[0].kind == bkTable
+    check blocks[0].rows == @[@["1", "", ""], @["1", "2", "3"], @["1", "2", "3"]]
+    check blocks[0].cellSpans.len == 3
+    for row in blocks[0].cellSpans: check row.len == 3
+    check blocks[0].cellSpans[0][1].len == 0
+    check blocks[0].cellSpans[1][2] == @[InlineSpan(kind: ikText, text: "3")]
+
   test "parseMarkdownBlocks translates a standalone image line into a single-span paragraph with a normalized asset path":
     let blocks = parseMarkdownBlocks("![Diagram](./diagram.png)", "guide/page.md")
     check blocks.len == 1

@@ -20,8 +20,12 @@ const
   textSecondary = "var(--isonim-text-secondary, #4A4742)"
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "var(--isonim-text-dim, #8D887E)"
+  # Ownership conflicts: the theme's warning colour.
   warn = "var(--isonim-warn, #995C00)"
   border = "var(--isonim-border, #E5E0D7)"
+  # The Ownership row's ground: the theme's surface colour, under the row's
+  # theme-coloured text and border.
+  ownershipBg* = "var(--isonim-bg-surface, #F2EFE9)"
 
 proc propertyScopeLabel(schema: DesignSystemSchema; element: ElementRef;
     prop: PropertyInfo): string =
@@ -143,7 +147,7 @@ proc mountSectionSource*[R, E](r: R; parent: E; vm: EditorVM) =
       tdiv(`data-source-row` = "ownership",
             display = "flex", flex_direction = "column", gap = "4px",
             border = "1px solid " & border, border_radius = "4px",
-            padding = "6px 8px", background_color = "var(--isonim-bg-surface, #F2EFE9)",
+            padding = "6px 8px", background_color = ownershipBg,
             font_size = "11px"):
         span(`data-inspector-text` = "name",
               color = "var(--isonim-text-muted, #6B675F)", font_size = "11px"):

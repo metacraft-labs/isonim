@@ -83,7 +83,7 @@
         comment in isonim-examples/editor/index.html. */
       [data-spec-pane-tiptap-host="true"] .ProseMirror ::selection,
       [data-spec-pane-tiptap-host="true"] .ProseMirror::selection {
-        background: color-mix(in srgb, var(--isonim-accent-hot, #775403) 30%, transparent);
+        background: var(--isonim-spec-selection, rgba(119, 84, 3, 0.3));
         color: inherit;
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror > * + * {
@@ -139,18 +139,18 @@
         font-style: italic;
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror a {
-        color: var(--isonim-accent-hot, #775403);
+        color: var(--isonim-spec-link, #775403);
         text-decoration: underline;
         text-underline-offset: 2px;
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror a:hover {
-        color: var(--isonim-accent-pill-ink, #563900);
+        color: var(--isonim-spec-link-hover, #563900);
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror code {
         font-family:
           ui-monospace, SFMono-Regular, "Menlo", "Consolas", monospace;
         font-size: 0.88em;
-        background: var(--isonim-bg-surface, #F2EFE9);
+        background: var(--isonim-bg-code, #F2EFE9);
         color: var(--isonim-text-primary, #1D1C1A);
         padding: 1px 6px;
         border-radius: 4px;
@@ -161,7 +161,7 @@
           ui-monospace, SFMono-Regular, "Menlo", "Consolas", monospace;
         font-size: 12.5px;
         line-height: 1.55;
-        background: var(--isonim-bg-input, #FFFFFF);
+        background: var(--isonim-bg-code-block, #FFFFFF);
         color: var(--isonim-text-body, #2B2926);
         padding: 12px 14px;
         border-radius: 6px;
@@ -179,10 +179,10 @@
       [data-spec-pane-tiptap-host="true"] .ProseMirror blockquote {
         margin-top: 12px;
         padding: 4px 14px;
-        border-left: 3px solid var(--isonim-border-strong, #D5CFC5);
+        border-left: 3px solid var(--isonim-spec-quote-border, #D5CFC5);
         color: var(--isonim-text-secondary, #4A4742);
         font-style: italic;
-        background: var(--isonim-bg-surface, #F2EFE9);
+        background: var(--isonim-spec-quote-bg, #F2EFE9);
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror blockquote p {
         color: var(--isonim-text-secondary, #4A4742);
@@ -220,7 +220,7 @@
         text-align: left;
       }
       [data-spec-pane-tiptap-host="true"] .ProseMirror th {
-        background: var(--isonim-bg-surface, #F2EFE9);
+        background: var(--isonim-bg-code, #F2EFE9);
         font-weight: 600;
       }
       /* Wave B: align the CHRM-M4 formatting toolbar with the prose
@@ -443,12 +443,15 @@
       /* Text field states, for every text field in the editor:
           - Active (clicked into, being typed in): the border turns to the
             primary text color at 50 %. No ring.
-          - Focus (reached with the keyboard): a 2px accent ring.
+          - Focus (reached with the keyboard, or moved there by the agent's
+            focus command): a 2px accent ring.
         A text field matches :focus-visible on a click too, so the mode
         comes from <html data-input-mode="mouse|keyboard">, set by the
-        script at the end of <body>. The search boxes and the Inspector's
-        value pills draw their border on a wrapper, so those get the state
-        on the wrapper. !important because fields set borders inline. */
+        script at the end of <body>, and set to "keyboard" by the agent's
+        focus command (control_browser.nim). The search boxes and the
+        Inspector's value pills draw their border on a wrapper, so those
+        get the state on the wrapper. !important because fields set
+        borders inline. */
       :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:is([data-sidebar-search-field], [data-property-row-pill]) *),
       [data-sidebar-search-field],
       [data-property-row-pill] {
@@ -609,7 +612,9 @@
       // clicked field shows its Active border; Tab, or a shortcut pressed
       // outside a text field, makes it "keyboard", so the field it reaches
       // shows the focus ring. Typing inside a field changes nothing,
-      // or a clicked field would turn blue at the first letter.
+      // or a clicked field would turn blue at the first letter. When the
+      // agent moves focus, control_browser.nim sets "keyboard" too: the
+      // user did not put focus there, so the field shows the ring.
       (function () {
         var root = document.documentElement;
         function isTextField(el) {
@@ -644,8 +649,12 @@
         if (globalThis.__isonimTooltips) return;
         globalThis.__isonimTooltips = true;
         var DELAY = 200, GAP = 8, EDGE = 8, CUT_DEPTH = 3;
-        // Areas that draw their own hovers: the terminal.
-        var OWN_TOOLTIPS = '.xterm';
+        // Areas that draw their own hovers: the terminal, and embedded
+        // documents. The pointer on a frame is in the frame's own document,
+        // which shows its own tooltips; the frame's `title` names it for
+        // assistive technology and is not a tooltip, so it stays on the
+        // frame and nothing is shown for it.
+        var OWN_TOOLTIPS = '.xterm, iframe, frame, embed, object';
         var box = null, current = null, timer = 0, quiet = null;
         // Watches only the held elements, and only while one is shown.
         var watch = new MutationObserver(function (records) {

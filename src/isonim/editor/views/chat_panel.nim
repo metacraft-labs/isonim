@@ -843,7 +843,7 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       height = "34px",
       border_radius = "8px",
       background_color = accent,
-      color = textPrimary,
+      color = "var(--isonim-accent-on, #FFFFFF)",
       cursor = "pointer"):
       r.newCtIconHost(ctExtArrowsUp)
   r.setAttribute(sendBtn, "role", "button")

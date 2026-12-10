@@ -189,31 +189,40 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   overlay.style.zIndex = '3';
   host.appendChild(overlay);
 
-  // A symbol's artboard backdrop is editor chrome, not part of the symbol
-  // (`rawSvg` drops it from the export), so it takes the theme's canvas
-  // colour. fabric paints it into the <canvas>, where `var()` does not
-  // resolve, so the variable is read off the editor root here. The demo
-  // canvas keeps its own colour: `toSVG` exports it.
-  const artboardBackdrop = () => {
+  // A symbol's artboard is editor chrome: its background is left out of
+  // the symbol's export (`rawSvg`), so it takes the editor theme's card
+  // surface, read from the theme's custom property where the host sits
+  // (Light and Dark set `--isonim-*` per `data-theme`, `injectEditorStyles`).
+  // A fabric canvas takes a colour, not a `var()`, so the property's
+  // computed value is read when the canvas is created, when a symbol is
+  // loaded, and again whenever a `data-theme` changes. The fallback is the
+  // Dark theme's sidebar colour the artboard used before, for a host with
+  // no theme above it.
+  //
+  // The demo canvas (a symbol whose content is not a whole `<svg>`) keeps
+  // its fixed dark ground: that canvas is exported with its background, so
+  // its colour is part of what the symbol's file receives, and its sample
+  // shapes and title are drawn for a dark ground.
+  const artboardFallback = '#15161F';
+  const demoCanvasBackground = '#111827';
+  const artboardBackground = () => {
     try {
-      const themed = (host.isConnected && host) ||
-        document.querySelector('[data-isonim-editor]') || document.documentElement;
-      const value = getComputedStyle(themed).getPropertyValue('--isonim-bg-canvas').trim();
+      const value = getComputedStyle(host).getPropertyValue('--isonim-bg-card').trim();
       if (value) return value;
     } catch (e) {}
-    return '#E9E5DC';
+    return artboardFallback;
   };
-
   const canvas = new fabricLib.Canvas(canvasEl, {
     selection: true,
     preserveObjectStacking: true,
-    backgroundColor: hasInitialSvg ? artboardBackdrop() : '#111827',
+    backgroundColor: hasInitialSvg ? artboardBackground() : demoCanvasBackground,
     // Edit Blue (edit_palette.nim) for the drag marquee.
     selectionColor: 'rgba(69,153,255,0.14)',
     selectionBorderColor: '#4599FF',
     selectionLineWidth: 1
   });
   canvas.isDrawingMode = false;
+  host.dataset.vectorCanvasBackground = canvas.backgroundColor;
   // Edit Blue for every object's selection frame and corner handles.
   canvas.on('object:added', function (e) {
     const o = e && e.target;
@@ -223,6 +232,27 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   });
 
   let artboardBounds = null;
+  // Paint the artboard again from the theme, when it shows one.
+  const repaintArtboard = () => {
+    if (!artboardBounds) return;
+    const next = artboardBackground();
+    if (canvas.backgroundColor === next) return;
+    canvas.backgroundColor = next;
+    host.dataset.vectorCanvasBackground = next;
+    canvas.requestRenderAll();
+  };
+  // A host not yet in the document has no theme to read; once the mount
+  // has placed it, the artboard is painted from the theme it sits in.
+  globalThis.__isonimDeferView(host, repaintArtboard, 0);
+  if (typeof MutationObserver === 'function') {
+    // The theme is switched by setting `data-theme` on the document root and
+    // on the editor shell's root; either change can move the property's
+    // value at the host.
+    const themeObserver = new MutationObserver(repaintArtboard);
+    themeObserver.observe(document.documentElement,
+      { attributes: true, attributeFilter: ['data-theme'], subtree: true });
+    globalThis.__isonimViewCleanup(host, () => themeObserver.disconnect());
+  }
   // The demo canvas a symbol whose content is not a whole `<svg>` is drawn
   // on: a title naming the symbol and a few sample shapes, beside the
   // symbol's own path (the editable path) and its imported content. Drawn
@@ -1172,7 +1202,8 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         overlay.style.height = `${size}px`;
         overlay.style.display = 'block';
         sizeHost(size, size);
-        canvas.backgroundColor = artboardBackdrop();
+        canvas.backgroundColor = artboardBackground();
+        host.dataset.vectorCanvasBackground = canvas.backgroundColor;
         artboardBounds = { x: 46, y: 46, size: 288 };
         this.clearEditablePath();
         // As the mount does: the cleared artboard is accepted at once, so
@@ -1188,7 +1219,8 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         overlay.style.height = '420px';
         overlay.style.display = 'block';
         sizeHost(720, 420);
-        canvas.backgroundColor = '#111827';
+        canvas.backgroundColor = demoCanvasBackground;
+        host.dataset.vectorCanvasBackground = canvas.backgroundColor;
         artboardBounds = null;
         // As the mount draws such a symbol: the previous symbol's editable
         // path and its history go, the demo canvas is drawn again, the new
@@ -1202,6 +1234,71 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         this.syncSelection();
       }
     },
+    // Fabric's SVG parser does not read the `color` property and hands a
+    // `currentColor` paint to the 2D canvas as it is, which draws it black
+    // on the object caches fabric renders into, whatever `color` says. SVG
+    // draws it in the element's `color`: its own, else the one it
+    // inherits, else the initial black (CSS Color 4,
+    // https://www.w3.org/TR/css-color-4/#currentcolor-color; a `color` of
+    // `currentColor` is `inherit`). So before fabric reads the markup, each
+    // shape whose fill or stroke is `currentColor` -- its own or inherited,
+    // a `style` declaration winning over the attribute -- is given that
+    // colour on itself; the inspector reports the same colour. Markup
+    // without `currentColor`, or that does not parse, is returned as it is.
+    resolveCurrentColor(svgText) {
+      if (!/currentcolor/i.test(svgText || '')) return svgText;
+      let doc;
+      try {
+        doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+      } catch (error) {
+        return svgText;
+      }
+      if (!doc || !doc.documentElement || doc.querySelector('parsererror')) return svgText;
+      const declarations = (el) => (el.getAttribute('style') || '').split(';');
+      const declared = (decl, prop) => {
+        const colon = decl.indexOf(':');
+        return colon > 0 && decl.slice(0, colon).trim().toLowerCase() === prop;
+      };
+      const own = (el, prop) => {
+        let value = '';
+        for (const decl of declarations(el)) {
+          if (declared(decl, prop)) {
+            value = decl.slice(decl.indexOf(':') + 1).replace(/!\s*important\s*$/i, '').trim();
+          }
+        }
+        if (!value) value = (el.getAttribute(prop) || '').trim();
+        return value.toLowerCase() === 'inherit' ? '' : value;
+      };
+      const setOwn = (el, prop, value) => {
+        const kept = declarations(el).filter(decl => !declared(decl, prop));
+        if (kept.length !== declarations(el).length) {
+          el.setAttribute('style', kept.join(';'));
+        }
+        el.setAttribute(prop, value);
+      };
+      const shapes = new Set(['rect', 'path', 'circle', 'ellipse', 'line', 'polygon', 'polyline']);
+      let changed = false;
+      const walk = (el, inherited) => {
+        const values = { ...inherited };
+        for (const prop of ['fill', 'stroke', 'color']) {
+          const value = own(el, prop);
+          if (value && !(prop === 'color' && value.toLowerCase() === 'currentcolor')) {
+            values[prop] = value;
+          }
+        }
+        if (shapes.has(el.localName)) {
+          for (const prop of ['fill', 'stroke']) {
+            if ((values[prop] || '').toLowerCase() === 'currentcolor') {
+              setOwn(el, prop, values.color || '#000000');
+              changed = true;
+            }
+          }
+        }
+        for (const child of Array.from(el.children || [])) walk(child, values);
+      };
+      walk(doc.documentElement, {});
+      return changed ? new XMLSerializer().serializeToString(doc) : svgText;
+    },
     importSvg(svgText, options = {}) {
       const wrapped = svgText && svgText.includes('<svg')
         ? svgText
@@ -1210,7 +1307,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         host.dataset.vectorImportBacked = 'false';
         return false;
       }
-      fabricLib.loadSVGFromString(wrapped).then(({ objects, options: svgOpts }) => {
+      fabricLib.loadSVGFromString(this.resolveCurrentColor(wrapped)).then(({ objects, options: svgOpts }) => {
         if (host.__isonimViewDisposed) return;
         const imported = (objects || []).filter(Boolean);
         if (options.centerArtboard && artboardBounds && imported.length > 0) {

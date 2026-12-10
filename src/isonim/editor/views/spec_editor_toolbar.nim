@@ -224,7 +224,8 @@ const
   tbTextOn     = "var(--isonim-accent-on, #FFFFFF)"
   tbTextStrong = "var(--isonim-text-primary, #1D1C1A)"
   tbSeparator  = "var(--isonim-border, #E5E0D7)"
-  tbPopupBg    = "var(--isonim-bg-toolbar, #FCFBF8)"
+  tbPopupBg    = "var(--isonim-bg-popup, #FCFBF8)"
+  tbPopupBorder = "var(--isonim-border-popup, #E5E0D7)"
   tbPopupShadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"
 
 # --------------------------------------------------------------------------- #
@@ -452,7 +453,7 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
       min_width = "120px",
       padding = "4px",
       background_color = tbPopupBg,
-      border = "1px solid " & tbBorder,
+      border = "1px solid " & tbPopupBorder,
       border_radius = "6px",
       box_shadow = tbPopupShadow,
       z_index = "40",
@@ -556,7 +557,7 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
       gap = "6px",
       padding = "8px 10px",
       background_color = tbPopupBg,
-      border = "1px solid " & tbBorder,
+      border = "1px solid " & tbPopupBorder,
       border_radius = "6px",
       box_shadow = tbPopupShadow,
       z_index = "40"):

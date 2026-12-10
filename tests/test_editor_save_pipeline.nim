@@ -1572,6 +1572,278 @@ suite "An undone value the preview cannot show reloads the preview":
       check vm.livePreviewReloadGeneration.val == reloads
       dispose()
 
+  test "an undo that withdraws the last pending edit leaves no flag for the next write":
+    # With nothing left to write, a value the preview showed no longer
+    # describes any write. Left set, it told the next write that sets
+    # neither flag -- a foundation token edit's, which nothing shows before
+    # its write's reload -- that the preview was current, and that write
+    # skipped the reload.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.selectBadge()
+      vm.editGap("8px")
+      # As the row's commit records a value the preview showed.
+      vm.previewShowsPendingEdits.val = true
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      vm.notePreviewValueApplied(shown = true)
+      check not vm.previewShowsPendingEdits.val
+      check not vm.previewMissesPendingEdits.val
+      let reloads = vm.livePreviewReloadGeneration.val
+      check vm.editFoundationToken("space.card", "24px").status == pesAccepted
+      vm.save()
+      check project.files[TokenFile] == "space.card=24px\n"
+      check vm.livePreviewReloadGeneration.val == reloads + 1
+      dispose()
+
+suite "Revert and Discard show the file in the preview":
+  ## Revert and Discard throw away the work that is not written: every
+  ## pending edit, and an undo that was staged but not written. Afterwards
+  ## the model and the preview show what the file holds, as after undoing
+  ## each pending edit -- an undo that withdraws a pending edit shows the
+  ## value the file holds, through the preview's declaration path, or by
+  ## reloading the preview when that path cannot show it.
+  ##
+  ## The preview had already been shown each withdrawn edit, and keeps that
+  ## value for a frame rebuilt later. Nothing took it back: the preview kept
+  ## showing the withdrawn edit, and a rebuilt frame (View, then Edit) showed
+  ## a withdrawn CSS value again. Now the inspector asks the preview to show
+  ## the value each withdrawn edit leaves, in one request
+  ## (`PreviewValueRequest.andThen`), the latest edit's first.
+  ##
+  ## A headless VM runs no preview view, so these cases answer the request
+  ## themselves (`EditorVM.notePreviewValueApplied`) as the browser's frame
+  ## does: a CSS declaration is shown, an inline text edit's `text` is not.
+  ## The browser half is `tests/test_editor_revert_discard_preview_gui.mjs`.
+
+  test "a pending CSS edit is withdrawn and its value is shown in place":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.selectBadge()
+      vm.editGap("8px")
+      # As the row's commit records a value the preview showed.
+      vm.previewShowsPendingEdits.val = true
+      let generation = vm.inspector.previewValueRequest.val.generation
+      let reloads = vm.livePreviewReloadGeneration.val
+      let saves = vm.autoSaveGeneration.val
+      check vm.runEditorCommand(eckDiscard).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.gap == "4px"
+      let request = vm.inspector.previewValueRequest.val
+      check request.generation == generation + 1
+      check request.elementId == "badge"
+      check request.property == "gap"
+      check request.value == "4px"
+      check request.andThen.len == 0
+      # The declaration path shows it: no reload, nothing written, and no
+      # flag left for the next write.
+      vm.notePreviewValueApplied(shown = true)
+      check vm.livePreviewReloadGeneration.val == reloads
+      check vm.autoSaveGeneration.val == saves
+      check not vm.previewShowsPendingEdits.val
+      check not vm.previewMissesPendingEdits.val
+      check project.files[ComponentFile] == ComponentOriginal
+      check project.writes == 0
+      # The next write that sets no flag of its own still reloads the
+      # preview, which alone shows a foundation token edit.
+      check vm.editFoundationToken("space.card", "24px").status == pesAccepted
+      vm.save()
+      check vm.livePreviewReloadGeneration.val == reloads + 1
+      dispose()
+
+  test "a CSS edit left pending by a failed write is withdrawn the same way":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.selectBadge()
+      vm.workspaceEditAdapter.writeFile = proc(file,
+          content: string): WorkspaceOperationResult =
+        WorkspaceOperationResult(ok: false, message: "Could not write " &
+          file & ": the disk is full.")
+      vm.editGap("8px")
+      vm.previewShowsPendingEdits.val = true
+      check vm.runEditorCommand(eckSave).status == ecsFailed
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      check vm.saveIndicator().state == sisFailed
+      let reloads = vm.livePreviewReloadGeneration.val
+      check vm.runEditorCommand(eckRevert).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.saveIndicator().state == sisClean
+      check vm.gap == "4px"
+      check vm.inspector.previewValueRequest.val.property == "gap"
+      check vm.inspector.previewValueRequest.val.value == "4px"
+      vm.notePreviewValueApplied(shown = true)
+      check vm.livePreviewReloadGeneration.val == reloads
+      check project.files[ComponentFile] == ComponentOriginal
+      dispose()
+
+  test "a pending inline text edit is withdrawn and the preview reloaded":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = titleEditor(project)
+      check vm.applyDirectCanvasInlineText("Faro by sea").ok
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      let reloads = vm.livePreviewReloadGeneration.val
+      let saves = vm.autoSaveGeneration.val
+      check vm.runEditorCommand(eckRevert).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      let request = vm.inspector.previewValueRequest.val
+      check request.elementId == "title"
+      check request.property == "text"
+      check request.value == "Lisbon by tram"
+      # `text` is no declaration, so the preview is rebuilt from the file
+      # the edit never reached -- at once, since no write is coming.
+      vm.notePreviewValueApplied(shown = false)
+      check vm.livePreviewReloadGeneration.val == reloads + 1
+      check vm.autoSaveGeneration.val == saves
+      check not vm.previewShowsPendingEdits.val
+      check not vm.previewMissesPendingEdits.val
+      check project.files[TitleFile] == TitleOriginal
+      check project.writes == 0
+      dispose()
+
+  test "a project that only stages edits has the preview's held values released instead":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = titleEditor(project)
+      vm.workspaceEditAdapter.stagingOnly = true
+      check vm.applyDirectCanvasInlineText("Faro by sea").ok
+      let reloads = vm.livePreviewReloadGeneration.val
+      let releases = vm.previewHoldRelease.val
+      check vm.runEditorCommand(eckDiscard).status == ecsSucceeded
+      check vm.inspector.previewValueRequest.val.property == "text"
+      vm.notePreviewValueApplied(shown = false)
+      check vm.livePreviewReloadGeneration.val == reloads
+      check vm.previewHoldRelease.val == releases + 1
+      dispose()
+
+  test "every withdrawn edit is in one request, the latest first":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = titleEditor(project)
+      check vm.applyDirectCanvasInlineText("Faro by sea").ok
+      vm.selectBadge()
+      vm.editGap("8px")
+      vm.editGap("12px")
+      check vm.inspector.undoStack.val.len == 3
+      let generation = vm.inspector.previewValueRequest.val.generation
+      let reloads = vm.livePreviewReloadGeneration.val
+      check vm.runEditorCommand(eckDiscard).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.inspector.undoStack.val.len == 0
+      let request = vm.inspector.previewValueRequest.val
+      check request.generation == generation + 1
+      # The 12px edit found 8px, the 8px edit 4px, and the text edit the
+      # title the file holds: undone one by one, the preview ends on the
+      # file.
+      check (request.elementId, request.property, request.value) ==
+        ("badge", "gap", "8px")
+      check request.andThen.len == 2
+      if request.andThen.len == 2:
+        check (request.andThen[0].elementId, request.andThen[0].property,
+          request.andThen[0].value) == ("badge", "gap", "4px")
+        check (request.andThen[1].elementId, request.andThen[1].property,
+          request.andThen[1].value) == ("title", "text", "Lisbon by tram")
+      # One of them cannot be shown in place, so the preview is reloaded,
+      # once.
+      vm.notePreviewValueApplied(shown = false)
+      check vm.livePreviewReloadGeneration.val == reloads + 1
+      check project.files[ComponentFile] == ComponentOriginal
+      check project.files[TitleFile] == TitleOriginal
+      dispose()
+
+  test "an undo that was not written is put back, in the model and the preview":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.selectBadge()
+      vm.editGap("8px")
+      vm.save()
+      check project.files[ComponentFile].contains("badge.gap=8px")
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      check vm.gap == "4px"
+      let reloads = vm.livePreviewReloadGeneration.val
+      check vm.runEditorCommand(eckDiscard).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      # The file still holds the edit, so the model does, and so does the
+      # history: it is undoable again, not lost.
+      check vm.gap == "8px"
+      check vm.inspector.undoStack.val.len == 1
+      check vm.inspector.redoStack.val.len == 0
+      let request = vm.inspector.previewValueRequest.val
+      check (request.property, request.value) == ("gap", "8px")
+      check request.andThen.len == 0
+      vm.notePreviewValueApplied(shown = true)
+      check vm.livePreviewReloadGeneration.val == reloads
+      check project.files[ComponentFile].contains("badge.gap=8px")
+      # Undone again, by a write that restores the lines its write replaced.
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      vm.save()
+      check project.files[ComponentFile] == ComponentOriginal
+      check vm.gap == "4px"
+      dispose()
+
+  test "two undos that were not written are put back in the order of their edits":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.selectBadge()
+      vm.editGap("8px")
+      vm.save()
+      vm.editGap("12px")
+      vm.save()
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 2
+      check vm.gap == "4px"
+      check vm.runEditorCommand(eckRevert).status == ecsSucceeded
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.gap == "12px"
+      check vm.inspector.undoStack.val.len == 2
+      # The 8px edit first, then the 12px one, as redoing them would: the
+      # preview ends on the file's 12px.
+      let request = vm.inspector.previewValueRequest.val
+      check (request.property, request.value) == ("gap", "8px")
+      check request.andThen.len == 1
+      if request.andThen.len == 1:
+        check (request.andThen[0].property, request.andThen[0].value) ==
+          ("gap", "12px")
+      check project.files[ComponentFile].contains("badge.gap=12px")
+      # Both are still undone one at a time, each by its own write.
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      vm.save()
+      check project.files[ComponentFile].contains("badge.gap=8px")
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      vm.save()
+      check project.files[ComponentFile] == ComponentOriginal
+      dispose()
+
+  test "control: written work is kept, and nothing is asked of the preview":
+    # Discard is available here only because the foundation token history
+    # holds a written edit; nothing is pending anywhere.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = newEditor(project)
+      vm.selectBadge()
+      vm.editGap("8px")
+      vm.save()
+      check vm.editFoundationToken("space.card", "24px").status == pesAccepted
+      vm.save()
+      let generation = vm.inspector.previewValueRequest.val.generation
+      let reloads = vm.livePreviewReloadGeneration.val
+      check vm.runEditorCommand(eckDiscard).status == ecsSucceeded
+      check vm.inspector.previewValueRequest.val.generation == generation
+      check vm.livePreviewReloadGeneration.val == reloads
+      check vm.gap == "8px"
+      check vm.token == "24px"
+      check vm.inspector.undoStack.val.len == 1
+      check project.files[ComponentFile].contains("badge.gap=8px")
+      check project.files[TokenFile] == "space.card=24px\n"
+      dispose()
+
 suite "An accepted proposal asks the questions its commit would":
   ## isonim-pm issue 2026-11-19-an-accepted-agent-proposal-can-write-a-token-
   ## removal-the-preview-does-not-record; editor spec "Saving": "a commit"

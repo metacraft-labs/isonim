@@ -12,6 +12,7 @@ import isonim/dsl/ui
 import isonim/editor/viewmodels
 import isonim/editor/types
 import isonim/editor/views/ct_icons
+import isonim/editor/vector_readout
 
 when defined(js):
   import isonim/editor/browser_vector_adapter
@@ -30,122 +31,12 @@ const
   accent = "var(--isonim-accent, #775403)"
   accentOn = "var(--isonim-accent-on, #FFFFFF)"
   accentPillBg = "var(--isonim-accent-pill-bg, #FCEEB0)"
-
-proc extractSvgAttrValue(tag, attrName: string): string =
-  let needle1 = attrName & "=\""
-  let pos1 = tag.find(needle1)
-  if pos1 >= 0:
-    let startIdx = pos1 + needle1.len
-    let endIdx = tag.find('"', startIdx)
-    if endIdx > startIdx: return tag[startIdx ..< endIdx]
-  let needle2 = attrName & "='"
-  let pos2 = tag.find(needle2)
-  if pos2 >= 0:
-    let startIdx = pos2 + needle2.len
-    let endIdx = tag.find('\'', startIdx)
-    if endIdx > startIdx: return tag[startIdx ..< endIdx]
-  ""
-
-proc extractSvgLayers(svg: string): seq[string] =
-  if "<svg" notin svg.toLowerAscii:
-    return @["Circle", "Rectangle", "Line"]
-  var pos = 0
-  var pathIdx = 0
-  var rectIdx = 0
-  var lineIdx = 0
-  var circleIdx = 0
-  while pos < svg.len:
-    let lt = svg.find('<', pos)
-    if lt < 0: break
-    let gt = svg.find('>', lt + 1)
-    if gt < 0: break
-    let rawTag = svg[lt + 1 ..< gt].strip()
-    pos = gt + 1
-    if rawTag.len == 0 or rawTag[0] in {'/', '!', '?'}: continue
-    let spaceIdx = rawTag.find({' ', '\t', '\n', '\r', '/'})
-    let tagName = (if spaceIdx >= 0: rawTag[0 ..< spaceIdx] else: rawTag).toLowerAscii
-    if tagName notin ["rect", "path", "circle", "ellipse", "line", "polygon", "polyline"]:
-      continue
-    let dn = extractSvgAttrValue(rawTag, "data-name")
-    let explicitName = if dn.len > 0: dn else: extractSvgAttrValue(rawTag, "id")
-    if explicitName.len > 0:
-      result.add explicitName
-    else:
-      case tagName
-      of "rect":
-        inc rectIdx
-        result.add (if rectIdx == 1: "Artboard Frame" else: "Rectangle " & $rectIdx)
-      of "path":
-        inc pathIdx
-        result.add "Path " & $pathIdx
-      of "circle", "ellipse":
-        inc circleIdx
-        result.add (if circleIdx == 1: "Circle" else: "Circle " & $circleIdx)
-      of "line":
-        inc lineIdx
-        result.add (if lineIdx == 1: "Line" else: "Line " & $lineIdx)
-      else:
-        result.add tagName.capitalizeAscii
-    if result.len >= 8: break
-  if result.len == 0:
-    result = @["Circle", "Rectangle", "Line"]
-
-proc normalizeCssColorToHex(raw: string): string =
-  let c = raw.strip()
-  if c.len == 0: return ""
-  let lc = c.toLowerAscii
-  if lc in ["none", "transparent", "currentcolor"]: return ""
-  if c.startsWith("#"): return c.toUpperAscii
-  if lc.startsWith("rgb(") and lc.endsWith(")"):
-    let inner = c[4 .. ^2]
-    let parts = inner.split(',')
-    if parts.len >= 3:
-      try:
-        let rv = clamp(parseInt(parts[0].strip()), 0, 255)
-        let gv = clamp(parseInt(parts[1].strip()), 0, 255)
-        let bv = clamp(parseInt(parts[2].strip()), 0, 255)
-        return "#" & toHex(rv, 2) & toHex(gv, 2) & toHex(bv, 2)
-      except ValueError:
-        discard
-  c
-
-proc extractStyleProp(tag, propName: string): string =
-  let styleAttr = extractSvgAttrValue(tag, "style")
-  if styleAttr.len == 0: return ""
-  for decl in styleAttr.split(';'):
-    let colon = decl.find(':')
-    if colon > 0:
-      let k = decl[0 ..< colon].strip().toLowerAscii
-      if k == propName.toLowerAscii:
-        return decl[colon + 1 .. ^1].strip()
-  ""
-
-proc extractSvgPrimaryColor(svg, attrName, fallback: string): string =
-  var pos = 0
-  var candidates: seq[string] = @[]
-  while pos < svg.len:
-    let lt = svg.find('<', pos)
-    if lt < 0: break
-    let gt = svg.find('>', lt + 1)
-    if gt < 0: break
-    let rawTag = svg[lt + 1 ..< gt].strip()
-    pos = gt + 1
-    if rawTag.len == 0 or rawTag[0] in {'/', '!', '?'}: continue
-    let spaceIdx = rawTag.find({' ', '\t', '\n', '\r', '/'})
-    let tagName = (if spaceIdx >= 0: rawTag[0 ..< spaceIdx] else: rawTag).toLowerAscii
-    if tagName notin ["rect", "path", "circle", "ellipse", "line", "polygon", "polyline"]:
-      continue
-    var rawCol = extractSvgAttrValue(rawTag, attrName)
-    if rawCol.len == 0:
-      rawCol = extractStyleProp(rawTag, attrName)
-    let hexCol = normalizeCssColorToHex(rawCol)
-    if hexCol.len > 0:
-      candidates.add hexCol
-  if candidates.len >= 2 and attrName == "fill":
-    return candidates[1] # Prefer foreground artwork fill over background frame fill
-  if candidates.len > 0:
-    return candidates[0]
-  fallback
+  noStrokeDetail = "\xE2\x80\x94"
+    ## An em dash: what the stroke's width, cap and join rows show when no
+    ## stroke is drawn.
+  noStrokeReason = "No stroke is drawn, so it has no width, cap or join."
+  noLayersNote = "No layers. This symbol draws no shapes; draw one with " &
+    "a shape tool to add a layer."
 
 proc extractSvgViewBoxSize(svg: string): tuple[w, h: string] =
   let lt = svg.find("<svg")
@@ -153,11 +44,11 @@ proc extractSvgViewBoxSize(svg: string): tuple[w, h: string] =
     let gt = svg.find('>', lt)
     if gt > lt:
       let svgTag = svg[lt ..< gt]
-      let wAttr = extractSvgAttrValue(svgTag, "width").replace("px", "").strip()
-      let hAttr = extractSvgAttrValue(svgTag, "height").replace("px", "").strip()
+      let wAttr = svgAttrValue(svgTag, "width").replace("px", "").strip()
+      let hAttr = svgAttrValue(svgTag, "height").replace("px", "").strip()
       if wAttr.len > 0 and hAttr.len > 0 and "%" notin wAttr and "%" notin hAttr:
         return (wAttr, hAttr)
-      let vb = extractSvgAttrValue(svgTag, "viewBox")
+      let vb = svgAttrValue(svgTag, "viewBox")
       if vb.len > 0:
         let parts = vb.splitWhitespace()
         if parts.len == 4:
@@ -634,7 +525,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         svgStr = symbols[selected].svgContent
       let (vbW, vbH) = extractSvgViewBoxSize(svgStr)
       r.setTextContent(captMetaEl, symName & " · " & vbW & " × " & vbH & " px · SVG Symbol")
-      let parsedLayers = extractSvgLayers(svgStr)
+      let parsedLayers = svgLayerNames(svgStr)
       let hasSemantic = "data-name=" in svgStr or "id=" in svgStr
       let symChanged = symName != cachedSymName
       if symChanged:
@@ -660,6 +551,16 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       untrack proc() =
         createDetachedRoot proc(dispose: proc()) =
           layersDispose = dispose
+          # A symbol that draws no shapes has no layers; the panel says so,
+          # and how one is added, rather than listing rows for objects that
+          # do not exist.
+          if layerNames.len == 0:
+            let emptyNote = ui(r):
+              tdiv(`data-vector-layers-empty` = "true",
+                    padding = "6px 12px", font_size = "11px",
+                    color = textMuted, line_height = "1.5"):
+                text noLayersNote
+            r.appendChild(captLayersHost, emptyNote)
           for i, lName in layerNames:
             let idx = i
             let isSel = activeLayerSig.val == idx
@@ -769,6 +670,12 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
   var propFillLabel: E
   var propStrokeSwatch: E
   var propStrokeLabel: E
+  var propStrokeWidthRow: E
+  var propStrokeWidthVal: E
+  var propStrokeCapRow: E
+  var propStrokeCapVal: E
+  var propStrokeJoinRow: E
+  var propStrokeJoinVal: E
   var propA11yTitle: E
   var propA11yDesc: E
   let propsPanel = ui(r):
@@ -848,22 +755,44 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         tdiv(display = "flex", align_items = "center", gap = "8px"):
           tdiv(ref = propStrokeSwatch, width = "24px", height = "24px",
                 border_radius = "4px",
-                background_color = accent,
+                background_color = "transparent",
                 border = "1px solid " & border)
           span(ref = propStrokeLabel, font_size = "11px", color = textPrimary,
                 font_family = "monospace"):
-            text accent
-        for prop in [("Width", "2.4"), ("Cap", "Round"), ("Join", "Round")]:
-          let pLabel = prop[0]
-          let pVal = prop[1]
-          tdiv(display = "flex", align_items = "center", gap = "6px"):
-            span(font_size = "10px", color = textMuted, width = "36px"):
-              text pLabel
-            tdiv(flex = "1", height = "24px", background_color = bgSurface,
-                  border = "1px solid " & border, border_radius = "3px",
-                  display = "flex", align_items = "center", padding = "0 6px"):
-              span(font_size = "10px", color = textPrimary):
-                text pVal
+            text "No stroke"
+        # The width, cap and join the stroke is drawn with; filled in by
+        # the effect below, which shows them as not applying when no
+        # stroke is drawn.
+        tdiv(ref = propStrokeWidthRow, display = "flex",
+              align_items = "center", gap = "6px"):
+          span(font_size = "10px", color = textMuted, width = "36px"):
+            text "Width"
+          tdiv(flex = "1", height = "24px", background_color = bgSurface,
+                border = "1px solid " & border, border_radius = "3px",
+                display = "flex", align_items = "center", padding = "0 6px"):
+            span(ref = propStrokeWidthVal, font_size = "10px",
+                  color = textMuted):
+              text noStrokeDetail
+        tdiv(ref = propStrokeCapRow, display = "flex",
+              align_items = "center", gap = "6px"):
+          span(font_size = "10px", color = textMuted, width = "36px"):
+            text "Cap"
+          tdiv(flex = "1", height = "24px", background_color = bgSurface,
+                border = "1px solid " & border, border_radius = "3px",
+                display = "flex", align_items = "center", padding = "0 6px"):
+            span(ref = propStrokeCapVal, font_size = "10px",
+                  color = textMuted):
+              text noStrokeDetail
+        tdiv(ref = propStrokeJoinRow, display = "flex",
+              align_items = "center", gap = "6px"):
+          span(font_size = "10px", color = textMuted, width = "36px"):
+            text "Join"
+          tdiv(flex = "1", height = "24px", background_color = bgSurface,
+                border = "1px solid " & border, border_radius = "3px",
+                display = "flex", align_items = "center", padding = "0 6px"):
+            span(ref = propStrokeJoinVal, font_size = "10px",
+                  color = textMuted):
+              text noStrokeDetail
 
       # Accessibility section
       tdiv(padding = "12px", display = "flex", flex_direction = "column",
@@ -901,6 +830,13 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
     let captFillLbl = propFillLabel
     let captStrokeSw = propStrokeSwatch
     let captStrokeLbl = propStrokeLabel
+    let captStrokeDetails = [
+      (row: propStrokeWidthRow, val: propStrokeWidthVal,
+        attr: "data-vector-inspector-stroke-width"),
+      (row: propStrokeCapRow, val: propStrokeCapVal,
+        attr: "data-vector-inspector-stroke-linecap"),
+      (row: propStrokeJoinRow, val: propStrokeJoinVal,
+        attr: "data-vector-inspector-stroke-linejoin")]
     let captTitle = propA11yTitle
     let captDesc = propA11yDesc
     createRenderEffect proc() =
@@ -914,18 +850,64 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       let (vbW, vbH) = extractSvgViewBoxSize(svgStr)
       r.setTextContent(captW, vbW)
       r.setTextContent(captH, vbH)
-      let fillCol = extractSvgPrimaryColor(svgStr, "fill", "")
-      if fillCol.len > 0:
-        r.setStyle(captFillSw, "background-color", fillCol)
-        r.setTextContent(captFillLbl, fillCol)
+      # The fill the canvas draws (`svgReportedPaint`): a shape without one
+      # is drawn black, the SVG initial value, so that is reported, marked
+      # as the default; only an explicit `none` (or no filled shape at all,
+      # a line's fill never being drawn) is "No fill". A `style`
+      # declaration wins over the attribute, `currentColor` is the shape's
+      # `color`, and a named colour is shown as hex, as the swatch draws it.
+      let fill = svgReportedPaint(svgStr, sspFill, initial = svgInitialFill)
+      r.setAttribute(captFillLbl, "data-vector-inspector-fill", fill.color)
+      r.setAttribute(captFillLbl, "data-vector-inspector-fill-default",
+        $fill.implicit)
+      if fill.color.len > 0:
+        r.setStyle(captFillSw, "background-color", fill.color)
+        r.setTextContent(captFillLbl,
+          if fill.implicit: fill.color & " (default)" else: fill.color)
         r.setStyle(captFillLbl, "color", textPrimary)
       else:
         r.setStyle(captFillSw, "background-color", "transparent")
         r.setTextContent(captFillLbl, "No fill")
         r.setStyle(captFillLbl, "color", textMuted)
-      let strokeCol = extractSvgPrimaryColor(svgStr, "stroke", accent)
-      r.setStyle(captStrokeSw, "background-color", strokeCol)
-      r.setTextContent(captStrokeLbl, strokeCol)
+      # The stroke the canvas draws. SVG's initial stroke is `none`
+      # (https://www.w3.org/TR/SVG2/painting.html#StrokeProperty), so a
+      # shape that neither specifies nor inherits one is drawn without a
+      # stroke and the row says so, as it does for an explicit `none`
+      # (editor spec "Loading a symbol": a shape's paint is the paint it
+      # renders with).
+      let strokeReadout = svgReportedStroke(svgStr)
+      let stroke = strokeReadout.paint
+      r.setAttribute(captStrokeLbl, "data-vector-inspector-stroke", stroke.color)
+      if stroke.color.len > 0:
+        r.setStyle(captStrokeSw, "background-color", stroke.color)
+        r.setTextContent(captStrokeLbl, stroke.color)
+        r.setStyle(captStrokeLbl, "color", textPrimary)
+      else:
+        r.setStyle(captStrokeSw, "background-color", "transparent")
+        r.setTextContent(captStrokeLbl, "No stroke")
+        r.setStyle(captStrokeLbl, "color", textMuted)
+      # The width, cap and join of that stroke: the shape's own, inherited,
+      # else SVG's initial `1`, `butt` and `miter`, marked as the default
+      # as the fill is. With no stroke drawn they do not apply: each row is
+      # shown disabled, with the reason, and its value dimmed.
+      let strokeApplies = stroke.color.len > 0
+      for i, detail in [strokeReadout.width, strokeReadout.linecap,
+          strokeReadout.linejoin]:
+        let target = captStrokeDetails[i]
+        r.setAttribute(target.val, target.attr, detail.value)
+        r.setAttribute(target.val, "data-vector-inspector-stroke-default",
+          $detail.implicit)
+        if strokeApplies:
+          r.setTextContent(target.val,
+            if detail.implicit: detail.value & " (default)" else: detail.value)
+          r.setStyle(target.val, "color", textPrimary)
+          r.setAttribute(target.row, "aria-disabled", "false")
+          r.setAttribute(target.row, "title", "")
+        else:
+          r.setTextContent(target.val, noStrokeDetail)
+          r.setStyle(target.val, "color", textMuted)
+          r.setAttribute(target.row, "aria-disabled", "true")
+          r.setAttribute(target.row, "title", noStrokeReason)
       r.setTextContent(captTitle, symName)
       r.setTextContent(captDesc, symName & " brand mark")
 

@@ -19,7 +19,11 @@
 ##
 ## ARIA contract:
 ##   * segmented variant uses ``role="group"`` on the parent and
-##     ``aria-pressed`` on each pill.
+##     ``aria-pressed`` on each pill. A pill is a ``role="button"`` element,
+##     so it reads the key itself: Enter and Space choose it, as they press
+##     a native button, and every other key (Tab and the modifiers among
+##     them) leaves it alone
+##     (https://www.w3.org/WAI/ARIA/apg/patterns/button/).
 ##   * chevron variant uses ``aria-haspopup="listbox"`` on the trigger
 ##     and ``role="listbox"`` with ``role="option"`` children in the
 ##     popup.
@@ -39,6 +43,7 @@
 import std/sets
 
 import isonim/editor/views/widgets/anchored_popover
+import isonim/editor/views/choice_row  # bindChoiceKeyboard
 import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
@@ -263,7 +268,7 @@ const
   cgTextOn        = "var(--isonim-accent-on, #FFFFFF)"
   cgTextQuietOn   = "var(--isonim-accent-hot, #775403)"  ## quiet active label
   cgTextPrim      = "var(--isonim-text-primary, #1D1C1A)"
-  cgTextDisabled  = "var(--isonim-text-dim, #8D887E)"
+  cgTextDisabled  = "var(--isonim-text-disabled, #66625A)"
 
   # Pill geometry — every property below is 1:1 with the filterBar.
   # 2026-05-28: tightened across the board so all four chrome-bar
@@ -299,8 +304,8 @@ const
   cgPillIconSize     = "18px"
 
   # Popup chrome (chevron variant).
-  cgPopupBg     = "var(--isonim-bg-toolbar, #FCFBF8)"
-  cgPopupBorder = "var(--isonim-border, #E5E0D7)"
+  cgPopupBg     = "var(--isonim-bg-popup, #FCFBF8)"
+  cgPopupBorder = "var(--isonim-border-popup, #E5E0D7)"
   cgPopupShadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"
 
 # --------------------------------------------------------------------------- #
@@ -490,7 +495,9 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
       let pill = pills[idx]
       let handler = proc() = selectIndex(idx)
       r.addEventListener(pill, "click", handler)
-      r.addEventListener(pill, "keydown", handler)
+      # Enter and Space only: Tab and the modifier keys reach the pill too,
+      # and must not choose it. A disabled pill is refused in selectIndex.
+      bindChoiceKeyboard(r, pill, true, handler)
 
   # Reactive visual binding — drives ``aria-pressed`` plus an
   # inline-style string so we avoid ``setStyle`` calls outside this

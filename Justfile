@@ -479,6 +479,7 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_ssr.nim
     {{rq}} nim c -r tests/test_escape_writers.nim
     {{rq}} nim c -r tests/test_streaming.nim
+    {{rq}} nim c -r tests/test_ssr_streaming_deprecations.nim
     {{rq}} nim c -r tests/test_dsl_ssr.nim
     {{rq}} nim c -r tests/test_dsl_helper_calls.nim
     {{rq}} nim c -r tests/test_round_trip.nim
@@ -593,6 +594,8 @@ test-c: build-tailwind
     {{rq}} nim c -r --out:build/tests/test_editor_preview_fullscreen tests/test_editor_preview_fullscreen.nim
     {{rq}} nim c -r --out:build/tests/test_editor_preview_renderer_fell_back tests/test_editor_preview_renderer_fell_back.nim
     {{rq}} nim c -r --out:build/tests/test_editor_preview_zoom tests/test_editor_preview_zoom.nim
+    {{rq}} nim c -r --out:build/tests/test_editor_promo_features tests/test_editor_promo_features.nim
+    {{rq}} nim c -r --out:build/tests/test_editor_property_labels tests/test_editor_property_labels.nim
     {{rq}} nim c -r --out:build/tests/test_editor_section_collapse_vm tests/test_editor_section_collapse_vm.nim
     {{rq}} nim c -r --out:build/tests/test_editor_section_export tests/test_editor_section_export.nim
     {{rq}} nim c -r --out:build/tests/test_editor_spec_comment_vm tests/test_editor_spec_comment_vm.nim
@@ -645,6 +648,9 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_editor_workspace_refresh.js
     {{rq}} nim js -r --out:build/test_editor_control.js tests/test_editor_control.nim
     {{rq}} nim js -r tests/test_choice_row_activation.nim
+    {{rq}} nim js -r tests/test_editor_view_builders_bind_at_definition.nim
+    {{rq}} nim js -r tests/test_editor_vm_view_builders_bind_at_definition.nim
+    {{rq}} nim js -r tests/test_ui_block_effects_bind_at_definition.nim
     {{rq}} nim js -r tests/test_loop_accessors.nim
     {{rq}} nim js --out:build/test_branded_task_app.js tests/test_branded_task_app.nim
     python3 tools/run_nim_js_test.py build/test_branded_task_app.js
@@ -919,6 +925,7 @@ test-ssr:
     {{rq}} nim c -r tests/test_escape_writers.nim
     {{rq}} nim c -r --out:build/test_ssr_serializer_safety tests/test_ssr_serializer_safety.nim
     {{rq}} nim c -r tests/test_streaming.nim
+    {{rq}} nim c -r tests/test_ssr_streaming_deprecations.nim
     {{rq}} nim c -r --out:build/tests/test_loading_boundary_ssr tests/test_loading_boundary_ssr.nim
     {{rq}} nim c -r tests/test_dsl_ssr.nim
     {{rq}} nim c -r tests/test_round_trip.nim
@@ -1493,6 +1500,10 @@ test-design-review-gallery: _require-dev-chromium node-deps isonim-review-build
     # state that renders nothing, and keep ESC bound.
     {{rq}} nim c -r --path:src --path:. --path:../nim-everywhere/src --hints:off \
         tests/test_design_review_gallery_full_screen.nim
+    # The overlay paints only the editor theme's colour tokens, so it
+    # follows the Light and Dark themes.
+    {{rq}} nim c -r --path:src --path:. --path:../nim-everywhere/src --hints:off \
+        tests/test_design_review_gallery_theme_tokens.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src \
         --path:../nim-everywhere/src --hints:off \
         tests/test_design_review_api_list_history.nim
@@ -1547,6 +1558,13 @@ test-design-review-gallery-production: _require-dev-chromium node-deps isonim-re
     {{rq}} nim c -r --path:src --path:. --path:../nim-everywhere/src \
         --path:../isonim-render-serve/src --hints:off \
         tests/test_design_review_brief_has_history_signal.nim
+    # Daemon answers that arrive for a brief the user has moved on from
+    # change nothing (history button, tiles, saved layout), and a saved
+    # layout does not replace an arrangement not saved yet.
+    {{rq}} nim js -d:nodejs --path:src --path:. --path:../nim-everywhere/src --hints:off \
+        --out:build/test_design_review_late_answers.js \
+        tests/test_design_review_late_answers.nim
+    python3 tools/run_nim_js_test.py build/test_design_review_late_answers.js
     {{rq}} node --test tests/e2e_design_review_history_button_in_real_editor.mjs
 
 # Build and serve the editor on loopback. Another address (`just editor-serve
@@ -1606,6 +1624,7 @@ test-editor: node-deps test-design-review-local-harbor test-design-review-harbor
     {{rq}} node --test tests/test_editor_visual_review_brief.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} node --test tests/test_scene_graph_walk_cost.mjs
     {{rq}} nim c -r tests/test_editor_viewmodels.nim
+    {{rq}} nim c -r tests/test_editor_vector_readout.nim
     {{rq}} nim c -r --path:../nim-acp/src tests/test_editor_agent_context.nim
     {{rq}} nim c -r tests/test_editor_agent_harbor.nim
     {{rq}} nim c -r tests/test_editor_user_project.nim
@@ -1615,6 +1634,9 @@ test-editor: node-deps test-design-review-local-harbor test-design-review-harbor
     {{rq}} nim c -r tests/test_editor_loop_handlers.nim
     {{rq}} nim c -r tests/test_loop_accessors.nim
     {{rq}} nim c -r tests/test_choice_row_activation.nim
+    {{rq}} nim c -r tests/test_editor_view_builders_bind_at_definition.nim
+    {{rq}} nim c -r tests/test_editor_vm_view_builders_bind_at_definition.nim
+    {{rq}} nim c -r tests/test_ui_block_effects_bind_at_definition.nim
     {{rq}} nim c -r tests/test_editor_task_views.nim
     {{rq}} nim c -r tests/test_editor_interactivity.nim
     {{rq}} nim c -r tests/test_editor_responsive.nim
@@ -2179,6 +2201,8 @@ test-editor-source: node-deps isonim-review-build source-editor-build
     {{rq}} nim c -r tests/test_editor_workspace_refresh.nim
     {{rq}} nim js -d:nodejs --out:build/test_editor_workspace_refresh.js tests/test_editor_workspace_refresh.nim
     python3 tools/run_nim_js_test.py build/test_editor_workspace_refresh.js
+    {{rq}} nim js -d:nodejs --out:build/test_editor_source_write_lane.js tests/test_editor_source_write_lane.nim
+    python3 tools/run_nim_js_test.py build/test_editor_source_write_lane.js
     python3 tests/test_editor_source_project.py
     python3 tests/test_editor_native_acp_shutdown.py
     {{rq}} node tests/test_editor_source_gui.mjs
@@ -2378,6 +2402,15 @@ test-editor-c2-headless:
 # Genuine temporary source, authenticated native transactions/compiler/preview.
 test-editor-c2-source: _require-dev-chromium node-deps isonim-review-build editor-inspector-build
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_fill_readonly_gui.mjs
+    # Source-backed Inspector, native-field and persistence acceptance on
+    # the same bundle. They run before the longer source suite below, so
+    # a stop in that suite does not leave them unrun.
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_source_breakpoint_gui.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_source_overridden_gui.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_source_scheme_gui.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_native_field_gui.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_native_dirty_gui.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/verify_ux_inspector_persistence.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_source_gui.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_source_lease_stall_gui.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_native_reset_gui.mjs
@@ -2545,6 +2578,25 @@ test-editor-inline-text-undo-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     {{rq}} timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inline_text_undo_gui.mjs
+
+# Revert and Discard put what the file holds back in the preview, and a
+# rebuild of the frame (View, then Edit) keeps it: a padding or inline text
+# edit left pending by a failed write or within the automatic write's delay,
+# a pending edit over a written one, and an undo not yet written; Discard
+# with nothing pending is refused. Same host as the inline text undo cases.
+test-editor-revert-discard-preview-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 900s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_revert_discard_preview_gui.mjs
+
+# The editor's tooltip shows a control's title in place of the browser's,
+# and leaves an embedded document alone: the editable preview keeps its
+# title, and nothing is shown for it, while the pointer is in it. Same host
+# as the canvas resize cases, served with the editor's own index.html.
+test-editor-tooltip-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 300s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_tooltip_gui.mjs
 
 # A written Reset (or any removal) stays removed when the preview is rebuilt
 # without a write, View then Edit, in a document preview and a mounted one
@@ -2763,12 +2815,21 @@ test-editor-preview-mount-gui: _require-dev-chromium node-deps editor-preview-mo
     {{rq}} timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_page_preview_mount_gui.mjs
 
 # Requested-document ownership on real reactive roots; strict Node execution.
+# The late-load test drives a stand-in frame's load events in Node.
 test-editor-preview-mount: build-tailwind
     #!/usr/bin/env bash
     set -euo pipefail
     {{rq}} nim c -r --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/test_editor_preview_mount tests/test_editor_preview_mount.nim
+    # The same under AddressSanitizer (flags as test-asan-compact-choice): a
+    # pending mount that runs from its own slot must keep what it captured
+    # until it returns. ORC checks leaks too; ARC does not, since it has no
+    # cycle collector (see the close-pending lines in test-c).
+    {{rq}} nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src --out:build/tests/test_editor_preview_mount_asan_orc tests/test_editor_preview_mount.nim && ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 LSAN_OPTIONS=suppressions=tests/asan/lsan.supp {{rq}} build/tests/test_editor_preview_mount_asan_orc
+    {{rq}} nim c --hints:off --mm:arc -d:useMalloc --debugger:native --passC:-fsanitize=address --passC:-fno-omit-frame-pointer --passL:-fsanitize=address --passL:-static-libasan --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src --out:build/tests/test_editor_preview_mount_asan_arc tests/test_editor_preview_mount.nim && ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 {{rq}} build/tests/test_editor_preview_mount_asan_arc
     {{rq}} nim js -d:nodejs --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/test_editor_preview_mount.js tests/test_editor_preview_mount.nim
     python3 tools/run_nim_js_test.py build/test_editor_preview_mount.js
+    {{rq}} nim js -d:nodejs --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/test_editor_preview_mount_late_load.js tests/test_editor_preview_mount_late_load.nim
+    python3 tools/run_nim_js_test.py build/test_editor_preview_mount_late_load.js
 
 # Full committed inspector closure; every prerequisite owning entry remains.
 test-editor-inspector: test-editor-shell-current test-editor-inspector-native-source test-editor-c2 test-editor-c3 test-editor-c4a test-editor-flex-metadata test-editor-source-labels test-editor-source-labels-gui test-editor-chat-lifetime-headless test-editor-chat-lifetime-gui test-editor-renderer-boundaries test-editor-renderer-boundaries-gui test-editor-preview-mount test-editor-preview-mount-gui test-editor-source-metadata

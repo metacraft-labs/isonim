@@ -242,39 +242,43 @@ suite "Editor promo-polish features":
       check vm.viewport.val.slug == "desktop"
       dispose()
 
-  test "editor defaults to Warm Light theme and Settings picker switches light/dark cleanly":
+  test "editor defaults to the Gold Dark theme and Settings picker switches gold/light cleanly":
     createRoot proc(dispose: proc()) =
       let ws = newEditorWorkspace("Sunroom Bakehouse", @[], id = "sunroom-bakehouse")
       let vm = createEditorVM(ws)
-      check vm.editorTheme.val == "light"
+      check vm.editorTheme.val == "gold"
       let r = MockRenderer()
       let shell = renderEditorShell[MockRenderer, MockNode](r, vm)
-      check shell.attributes.getOrDefault("data-theme") == "light"
+      check shell.attributes.getOrDefault("data-theme") == "gold"
 
       let settingsBtn = findByAttr(shell, "data-editor-settings-button", "true")
       let settingsPop = findByAttr(shell, "data-editor-settings-popover", "true")
+      let goldOpt = findByAttr(shell, "data-theme-option", "gold")
       let lightOpt = findByAttr(shell, "data-theme-option", "light")
-      let darkOpt = findByAttr(shell, "data-theme-option", "dark")
       check settingsBtn != nil
       check settingsPop != nil
+      check goldOpt != nil
       check lightOpt != nil
-      check darkOpt != nil
+      # Studio Dark is not offered in Settings; its colours stay in browser.nim.
+      check findByAttr(shell, "data-theme-option", "dark") == nil
+      check goldOpt.textContent.contains("Gold Dark")
+      check lightOpt.textContent.contains("Warm Light")
       check settingsPop.styles.getOrDefault("display") == "none"
-      check lightOpt.attributes.getOrDefault("aria-pressed") == "true"
-      check darkOpt.attributes.getOrDefault("aria-pressed") == "false"
-
-      # Open Settings popover and switch to Studio Dark
-      settingsBtn.fireEvent("click")
-      check settingsPop.styles.getOrDefault("display") == "flex"
-      darkOpt.fireEvent("click")
-      check vm.editorTheme.val == "dark"
-      check shell.attributes.getOrDefault("data-theme") == "dark"
-      check darkOpt.attributes.getOrDefault("aria-pressed") == "true"
+      check goldOpt.attributes.getOrDefault("aria-pressed") == "true"
       check lightOpt.attributes.getOrDefault("aria-pressed") == "false"
 
-      # Switch back to Warm Light
+      # Open Settings popover and switch to Warm Light
+      settingsBtn.fireEvent("click")
+      check settingsPop.styles.getOrDefault("display") == "flex"
       lightOpt.fireEvent("click")
       check vm.editorTheme.val == "light"
       check shell.attributes.getOrDefault("data-theme") == "light"
       check lightOpt.attributes.getOrDefault("aria-pressed") == "true"
+      check goldOpt.attributes.getOrDefault("aria-pressed") == "false"
+
+      # Switch back to Gold Dark
+      goldOpt.fireEvent("click")
+      check vm.editorTheme.val == "gold"
+      check shell.attributes.getOrDefault("data-theme") == "gold"
+      check goldOpt.attributes.getOrDefault("aria-pressed") == "true"
       dispose()

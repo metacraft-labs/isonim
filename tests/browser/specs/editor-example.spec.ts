@@ -220,6 +220,48 @@ async function expectPagePreviewShows(page: Page, texts: string[]) {
   }
 }
 
+// Put the story tree's `label` section header at the top of the tree's
+// scroller (or the scroller at its end, when the tree is too short for
+// that), and wait until it stays there across two frames. Where the tree
+// comes to rest after opening a story is not the same on every run: the
+// click scrolls its target into view, and the rows that load afterwards
+// move the offset by different amounts (measured: the Components captures
+// showed the tree at two different offsets in consecutive runs, while each
+// passed against the baseline). A capture is evidence only when it shows
+// the same state every time, so the offset is set, not waited for.
+async function settleSidebarAtSection(page: Page, label: string) {
+  const header = page
+    .locator(`[data-quicknav-section]:has([aria-label="Open ${label} section"])`)
+    .first();
+  await expect
+    .poll(
+      async () =>
+        header.evaluate(async (node) => {
+          let scroller = node.parentElement;
+          while (scroller && scroller.scrollHeight <= scroller.clientHeight + 1)
+            scroller = scroller.parentElement;
+          if (!scroller) return true;
+          const offset = () =>
+            node.getBoundingClientRect().top -
+            scroller!.getBoundingClientRect().top;
+          scroller.scrollTop += offset();
+          const placed = scroller.scrollTop;
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          );
+          const atEnd =
+            scroller.scrollTop >=
+            scroller.scrollHeight - scroller.clientHeight - 1;
+          return (
+            scroller.scrollTop === placed &&
+            (Math.abs(offset()) <= 1 || atEnd)
+          );
+        }),
+      { message: `the story tree rests at its ${label} section` },
+    )
+    .toBe(true);
+}
+
 async function openDestinationComponentDetail(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: "Open Components section" }).click();
@@ -273,6 +315,80 @@ async function resizeRightPanel(page: Page, width: number) {
   await page.mouse.down();
   await page.mouse.move(box!.x + box!.width / 2 + before!.width - width, box!.y + 40);
   await page.mouse.up();
+}
+
+// Scroll every scrollable element under `root` to its top, and wait until
+// each stays there across animation frames. A capture of a scrolled list is
+// evidence only when the list is at the same offset on every run: after the
+// shared-edit review and its undo, the inspector's list was left at an
+// offset that differed by about 2% of the capture's pixels between runs.
+async function settleScrollAtTop(root: Locator) {
+  await expect
+    .poll(
+      async () =>
+        root.evaluate(async (node) => {
+          const scrollers = [node, ...Array.from(node.querySelectorAll("*"))]
+            .filter((el) => el.scrollHeight > el.clientHeight + 1);
+          for (const el of scrollers) el.scrollTop = 0;
+          // Two frames: a smooth scroll or a scrollIntoView still running
+          // would move one of them off the top again in that time.
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          );
+          return scrollers.every((el) => el.scrollTop === 0);
+        }),
+      { message: "the inspector's lists settle at their top" },
+    )
+    .toBe(true);
+}
+
+// Scroll `target` to `block` within its scrolling ancestors, and wait until
+// it stays there across two animation frames. Where a list rests after the
+// controls above it open is not the same on every run, so a capture of a
+// row in it sets the row's place instead of taking whatever offset the last
+// click left (as settleScrollAtTop does for a list's top).
+async function settleInView(
+  target: Locator,
+  block: "start" | "center",
+  message: string,
+) {
+  await expect
+    .poll(
+      async () =>
+        target.evaluate(async (node, block) => {
+          node.scrollIntoView({ block, inline: "nearest", behavior: "instant" });
+          const placed = node.getBoundingClientRect().top;
+          await new Promise((done) =>
+            requestAnimationFrame(() => requestAnimationFrame(done)),
+          );
+          return node.getBoundingClientRect().top === placed;
+        }, block),
+      { message },
+    )
+    .toBe(true);
+}
+
+// The theme colour `property` resolves to where `frameSelector` sits in the
+// editor, as the browser computes it (rgb), for comparing with a computed
+// colour inside the frame.
+async function editorThemeColorAt(
+  page: Page,
+  frameSelector: string,
+  cssProperty: "background-color" | "color",
+  variable: string,
+) {
+  return page.evaluate(
+    ({ frameSelector, cssProperty, variable }) => {
+      const frame = document.querySelector(frameSelector)!;
+      const probe = document.createElement("div");
+      probe.style.setProperty(cssProperty, `var(${variable})`);
+      frame.parentElement!.appendChild(probe);
+      const value = getComputedStyle(probe).getPropertyValue(cssProperty);
+      probe.remove();
+      return value;
+    },
+    { frameSelector, cssProperty, variable },
+  );
 }
 
 async function sourcePropertyInput(page: Page, property: string) {
@@ -394,6 +510,17 @@ async function markPreviewSelected(page: Page) {
 
 test.describe("IsoNim packaged editor example", () => {
   test.beforeEach(async ({ page }) => {
+    // The suite's captures are taken in the Light theme. The editor opens in
+    // Gold Dark by default, so Light is stored as the choice before the first
+    // load (`isonim-editor-theme-gold-default` marks the one-time move to the
+    // Gold Dark default as done). A theme a test picks later is left alone.
+    await page.addInitScript(() => {
+      if (window.top !== window) return;
+      localStorage.setItem("isonim-editor-theme-gold-default", "1");
+      if (!localStorage.getItem("isonim-editor-theme")) {
+        localStorage.setItem("isonim-editor-theme", "light");
+      }
+    });
     await page.goto("/");
     await expect(page.getByText("IsoNim Editor")).toBeVisible();
   });
@@ -448,8 +575,20 @@ test.describe("IsoNim packaged editor example", () => {
     await pen.click();
     await expect(pen).toHaveAttribute("aria-pressed", "true");
 
+    // The Layers panel lists the shapes the open symbol draws. The example
+    // opens on Compass, whose content is one bare path, so its one row is
+    // "Path 1", and no row stands for an object the symbol does not draw.
+    await expect(page.getByText("Compass · 64 × 64 px · SVG Symbol")).toBeVisible();
+    const layerRows = page.locator('[aria-label^="Select vector layer "]');
+    await expect(layerRows).toHaveCount(1);
+    for (const absent of ["Circle", "Rectangle", "Line"]) {
+      await expect(
+        page.getByRole("button", { name: `Select vector layer ${absent}`, exact: true }),
+      ).toHaveCount(0);
+    }
     const layer = page.getByRole("button", {
-      name: "Select vector layer Rectangle",
+      name: "Select vector layer Path 1",
+      exact: true,
     });
     await layer.click();
     await expect(layer).toHaveAttribute("aria-selected", "true");
@@ -1618,6 +1757,10 @@ test.describe("IsoNim packaged editor example", () => {
   test("e2e_editor_visual_baselines_cover_all_primary_modes", async ({
     page,
   }) => {
+    // Sixteen screenshot comparisons in one test: measured at 24-31 s on a
+    // host at load average 12 and 42-72 s at load ~40, against the config's
+    // 30 s timeout. test.slow() triples that budget and changes no assertion.
+    test.slow();
     await page.setViewportSize(desktop);
     await page.goto("/");
     await expect(page.locator('[data-figma-canvas="true"]')).toBeVisible();
@@ -1642,10 +1785,28 @@ test.describe("IsoNim packaged editor example", () => {
     const historyGlyphBox = await mobileHistory.locator("svg").boundingBox();
     expect(historyHitBox).not.toBeNull();
     expect(historyGlyphBox).not.toBeNull();
-    expect(historyHitBox!.width).toBeGreaterThanOrEqual(44);
-    expect(historyHitBox!.height).toBeGreaterThanOrEqual(44);
-    expect(historyGlyphBox!.width).toBe(18);
-    expect(historyGlyphBox!.height).toBe(18);
+    // boundingBox() takes width and height as differences of float32 quad
+    // corners. These are read while the sidebar still runs its 180 ms
+    // isonim-panel-reveal slide (translateY 4px -> 0, browser.nim), so the
+    // corners sit at fractional offsets and the 44 px box measures 43.9999994
+    // or 44.0000008 by turns (the glyph 17.999999 or 18.000001). Layout is in
+    // 1/64 px units, so a target that is really smaller is at least 0.0156 px
+    // short: well outside this 0.005 px tolerance (toBeCloseTo(18, 2) is the
+    // same 0.005 px).
+    const subpixel = 0.005;
+    expect(historyHitBox!.width).toBeGreaterThanOrEqual(44 - subpixel);
+    expect(historyHitBox!.height).toBeGreaterThanOrEqual(44 - subpixel);
+    expect(historyGlyphBox!.width).toBeCloseTo(18, 2);
+    expect(historyGlyphBox!.height).toBeCloseTo(18, 2);
+    // At this width the preview is hidden, so the Layers panel settles on its
+    // empty state. It first shows a row of the page as loaded, and two equal
+    // screenshots of that row would satisfy toHaveScreenshot as well: wait
+    // for the state the baseline records.
+    const mobileLayers = page.locator('[data-scene-graph-rows="true"]');
+    await expect(
+      mobileLayers.locator('[data-scene-graph-empty="true"]'),
+    ).toContainText("Nothing to show");
+    await expect(mobileLayers.locator("[data-scene-graph-row]")).toHaveCount(0);
     await expectStableVisualSnapshot(page, "m43-shell-mobile-width.png");
 
     await page.setViewportSize(desktop);
@@ -1659,7 +1820,62 @@ test.describe("IsoNim packaged editor example", () => {
       page.locator('[data-component-props-list] [data-property-row-css-property="padding"]').getByRole("group", { name: "Choose source scope for padding", exact: true }),
     ).toBeVisible();
     await expect(page.locator('[data-scene-graph="true"]')).toBeVisible();
+    // The compact-inspector baseline is the inspector opened at its source
+    // property rows: the padding row, with its variable binding shown and its
+    // source scope chooser closed (the scope-selector capture below opens
+    // it), beside the Layers panel with the selected element. Opening the
+    // Source section leaves the inspector wherever its reveal scrolled it,
+    // which showed the Fill section instead, so the row is placed in view.
+    const compactPaddingRow = page.locator(
+      '[data-component-props-list] [data-property-row-css-property="padding"]',
+    );
+    await settleInView(
+      compactPaddingRow,
+      "center",
+      "the padding row rests in the middle of the inspector",
+    );
+    // The row's bind and more controls show only while it is hovered or
+    // focused. The pointer rests on the padding row, so the capture shows
+    // its controls, and not the hover of whichever row the last click left
+    // under the pointer.
+    await compactPaddingRow.hover();
+    const compactBind = compactPaddingRow.getByRole("button", {
+      name: "Bind padding to variable",
+      exact: true,
+    });
+    await expect(compactBind).toBeInViewport({ ratio: 1 });
+    await expect
+      .poll(() => compactBind.evaluate((n) => getComputedStyle(n).opacity), {
+        message: "the padding row's bind control is shown",
+      })
+      .toBe("1");
+    const compactScopeGroup = compactPaddingRow.getByRole("group", {
+      name: "Choose source scope for padding",
+      exact: true,
+    });
+    await expect(compactScopeGroup).toBeInViewport({ ratio: 1 });
+    await expect(
+      compactScopeGroup.locator("[data-compact-choice-popup]"),
+    ).toBeHidden();
+    await expect(
+      page.locator('[data-scene-graph-row][data-selected="true"]').first(),
+    ).toBeInViewport({ ratio: 1 });
+    await settleSidebarAtSection(page, "Components");
     await expectStableVisualSnapshot(page, "m55-compact-inspector.png");
+    // The M43 capture of the edit inspector's token, style and layers
+    // surface is the inspector at its top: the style sections, whose rows
+    // carry their token and class scope chips, beside the Layers panel. The
+    // compact-inspector capture above shows the same inspector at its source
+    // property rows (the padding row); each baseline is an image of its own
+    // state, which the release gate checks for every baseline the feature
+    // matrix names.
+    await settleScrollAtTop(page.locator(".editor-inspector"));
+    await expect(
+      page
+        .locator('[data-inspector-section-list="true"]')
+        .getByText("Layout", { exact: true })
+        .first(),
+    ).toBeInViewport();
     await expectStableVisualSnapshot(
       page,
       "m43-edit-inspector-token-style-layers.png",
@@ -1676,8 +1892,24 @@ test.describe("IsoNim packaged editor example", () => {
         exact: true,
       }),
     ).toBeVisible();
+    // The scope selector baseline shows the chooser open (M55: "Padding source
+    // scope chooser is open"). Closed, the page is the compact inspector
+    // baseline pixel for pixel, and the release gate requires every M55
+    // baseline to be an image of its own.
+    await paddingScopeGroup
+      .locator('summary[aria-label="More Choose source scope for padding"]')
+      .click();
+    const scopePopup = paddingScopeGroup.locator("[data-compact-choice-popup]");
+    await expect(
+      scopePopup.getByRole("button", {
+        name: "Apply shared class scope for padding",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await settleSidebarAtSection(page, "Components");
     await expectStableVisualSnapshot(page, "m55-scope-selector.png");
     await page.keyboard.press("Escape");
+    await expect(scopePopup).toBeHidden();
 
     const impact = page.locator('[data-design-system-impact="true"]');
     await expect(impact).toHaveAttribute(
@@ -1693,6 +1925,20 @@ test.describe("IsoNim packaged editor example", () => {
       (await impact.getAttribute("data-shared-design-commit-preview-count")) ??
         "0",
     );
+    // The panel is taller than the inspector's list, so only part of it is
+    // ever in view. Left to the screenshot's own scroll-into-view, it was
+    // centred in the list and its first row was cut by the list's top edge,
+    // under the search field. Its top is placed at the list's top instead,
+    // where the panel fills the list and the screenshot does not scroll it
+    // again, and its first row is whole.
+    await settleInView(
+      impact,
+      "start",
+      "the impact panel rests at the top of the inspector",
+    );
+    await expect(impact.locator(":scope > div").first()).toBeInViewport({
+      ratio: 1,
+    });
     await expectStableElementSnapshot(page, impact, "m55-impact-panel.png");
 
     const paddingInput = await sourcePropertyInput(page, "padding");
@@ -1730,9 +1976,41 @@ test.describe("IsoNim packaged editor example", () => {
     );
     await expect(sharedReview).toContainText("live preview: selected element");
     await expect(sharedReview).toContainText("Regeneration: required");
+    // The capture records the staged edit's review: the padding commit
+    // preview, the last row of the impact panel. The whole panel is taller
+    // than the inspector's list, so a capture of it either lets the
+    // screenshot centre it (blank space above the list, and the inspector's
+    // header and search field over its rows) or, aligned by its top as the
+    // impact panel capture above is, shows the same rows as that capture and
+    // leaves this review out of view. The review row itself is captured
+    // instead: placed at the list's top (or as near as the list scrolls), it
+    // is whole in view, so nothing of the inspector covers it.
+    const sharedReviewRow = sharedReview.locator(
+      '[data-shared-design-commit-preview="padding"]',
+    );
+    await expect(sharedReviewRow).toContainText("+ padding: 24px");
+    await settleInView(
+      sharedReviewRow,
+      "start",
+      "the shared edit review rests in the inspector's list",
+    );
+    await expect(sharedReviewRow).toBeInViewport({ ratio: 1 });
+    // In view is not enough: the inspector's header and search field sit
+    // above the list, and a row under them is in the viewport too. The
+    // row's first and last lines are what the pointer reaches there.
+    expect(
+      await sharedReviewRow.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        return [box.top + 2, box.bottom - 2].map((y) =>
+          node.contains(document.elementFromPoint(x, y)),
+        );
+      }),
+      "nothing of the inspector covers the shared edit review",
+    ).toEqual([true, true]);
     await expectStableElementSnapshot(
       page,
-      sharedReview,
+      sharedReviewRow,
       "m55-shared-edit-review.png",
     );
     await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
@@ -1742,6 +2020,8 @@ test.describe("IsoNim packaged editor example", () => {
       "data-right-panel-width",
       "280",
     );
+    await settleScrollAtTop(page.locator(".editor-inspector"));
+    await settleSidebarAtSection(page, "Components");
     await expectStableVisualSnapshot(page, "m43-narrow-right-panel.png");
 
     await openDestinationComponentEdit(page);
@@ -1755,6 +2035,34 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(
       editFrame.getByLabel("Comment on selected element"),
     ).toBeVisible();
+    // The popover is the editor's control over the page it shows, so it
+    // wears the editor's theme: its surface and text are the theme's popup
+    // surface and primary text where the frame sits in the editor.
+    const previewFrame = 'iframe[title="Editable component preview"]';
+    const popover = editFrame.locator("#isonim-editor-comment-popup");
+    expect(
+      await popover.evaluate((n) => getComputedStyle(n).backgroundColor),
+      "the comment popover's surface is the theme's popup surface",
+    ).toBe(
+      await editorThemeColorAt(
+        page,
+        previewFrame,
+        "background-color",
+        "--isonim-bg-popup",
+      ),
+    );
+    expect(
+      await popover.evaluate((n) => getComputedStyle(n).color),
+      "the comment popover's text is the theme's primary text",
+    ).toBe(
+      await editorThemeColorAt(
+        page,
+        previewFrame,
+        "color",
+        "--isonim-text-primary",
+      ),
+    );
+    await settleSidebarAtSection(page, "Components");
     await expectStableVisualSnapshot(page, "m43-comment-mode-popover.png");
 
     await page.goto("/");
@@ -1766,7 +2074,24 @@ test.describe("IsoNim packaged editor example", () => {
     await expectStableVisualSnapshot(page, "m43-ai-mode-proposals.png");
 
     await openDestinationComponentDetail(page);
+    await settleSidebarAtSection(page, "Components");
+    // The story was opened by a click in the tree, so the pointer rests over
+    // whichever row the settled tree puts under it, and would capture that
+    // row's hover. Rest it on the status bar's empty middle instead.
+    await page.mouse.move(desktop.width / 2, desktop.height - 12);
     await expectStableVisualSnapshot(page, "m55-component-api-editor.png");
+    // The variant matrix sits below the component's properties: the M43
+    // capture brings its top to the top of the preview, so it records the
+    // matrix's cells, not the API editor above them (the M55 capture just
+    // taken). The matrix is taller than the viewport, so it is aligned by
+    // its top rather than centred.
+    const variantMatrix = page.locator('[data-component-variant-matrix="true"]');
+    await variantMatrix.evaluate((node) =>
+      node.scrollIntoView({ block: "start", behavior: "instant" }),
+    );
+    await expect(
+      variantMatrix.locator("[data-component-variant-matrix-cell]").first(),
+    ).toBeInViewport();
     await expectStableVisualSnapshot(page, "m43-component-variant-matrix.png");
 
     await page.goto("/?view=foundations#foundations");
@@ -1784,7 +2109,113 @@ test.describe("IsoNim packaged editor example", () => {
     await page.goto("/?view=vector#vector-editor");
     await expect(page.locator('[data-vector-adapter="fabric"]')).toBeVisible();
     await assertVectorCanvasHasPixels(page);
+    // The dark ground in this capture is not the symbol's artboard, which
+    // follows the theme's card surface: the example's symbols hold a bare
+    // `<path>`, not a whole `<svg>`, so the vector editor draws them on its
+    // demo canvas (720 x 420, with sample shapes). That canvas is exported
+    // with its background, so its fixed dark ground is part of the symbol's
+    // file and does not follow the theme (browser_vector_adapter.nim). The
+    // checks below pin that reading, so a dark canvas in the Light theme is
+    // not taken for an unthemed artboard, and a change that shows the
+    // artboard here instead fails them and needs a new baseline.
+    const vectorCanvas = await page
+      .locator('[data-vector-adapter="fabric"]')
+      .first()
+      .evaluate((node) => {
+        const editor = (node as any).__isonimVectorEditor;
+        return {
+          symbolIsWholeSvg: String(editor.initialSvg ?? "").includes("<svg"),
+          width: editor.canvas.width,
+          height: editor.canvas.height,
+          shown: (node as HTMLElement).dataset.vectorCanvasBackground,
+          exported: editor.rawSvg() as string,
+        };
+      });
+    expect(
+      vectorCanvas.symbolIsWholeSvg,
+      "the vector capture's symbol is not a whole <svg>, so it opens on the demo canvas",
+    ).toBe(false);
+    expect(
+      { width: vectorCanvas.width, height: vectorCanvas.height },
+      "the vector capture shows the demo canvas, not the 380 x 380 artboard",
+    ).toEqual({ width: 720, height: 420 });
+    expect(
+      vectorCanvas.exported,
+      "the demo canvas's dark ground is the background its export carries",
+    ).toContain(
+      `<rect x="0" y="0" width="100%" height="100%" fill="${vectorCanvas.shown}"></rect>`,
+    );
     await expectStableVisualSnapshot(page, "m43-vector-editor.png");
+
+    // A symbol whose content is a whole `<svg>` (the example's Summit) opens
+    // on its artboard instead: 380 x 380, painted with the theme's card
+    // surface, and that ground is editor chrome, so the symbol's export
+    // leaves it out (browser_vector_adapter.nim). It is opened the way the
+    // editor spec's "Opening the vector editor" gives: the sidebar row's
+    // "Edit". The capture is taken in the Light theme.
+    await page.goto("/");
+    await expect(page.getByText("IsoNim Editor")).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await page
+      .locator('[data-vector-edit-target="Vector Symbols/Summit"]')
+      .click();
+    const artboardHost = page.locator('[data-vector-adapter="fabric"]').first();
+    await expect(artboardHost).toHaveAttribute(
+      "data-vector-symbol-name",
+      "Summit",
+    );
+    // The symbol is drawn once fabric has imported it.
+    await expect(async () => assertVectorCanvasHasPixels(page)).toPass();
+    const artboard = await artboardHost.evaluate((node) => {
+      const editor = (node as any).__isonimVectorEditor;
+      // The theme's card surface as the browser computes it where the
+      // canvas sits, and the colour the canvas is painted with, resolved
+      // the same way, so a hex and an rgb() spelling compare equal.
+      const resolve = (value: string) => {
+        const probe = document.createElement("div");
+        probe.style.backgroundColor = value;
+        node.appendChild(probe);
+        const color = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return color;
+      };
+      const cardSurface = getComputedStyle(node)
+        .getPropertyValue("--isonim-bg-card")
+        .trim();
+      return {
+        symbolIsWholeSvg: String(editor.initialSvg ?? "").includes("<svg"),
+        width: editor.canvas.width,
+        height: editor.canvas.height,
+        cardSurface,
+        cardSurfaceColor: resolve(cardSurface),
+        backgroundColor: resolve(String(editor.canvas.backgroundColor)),
+        shown: (node as HTMLElement).dataset.vectorCanvasBackground,
+        exported: editor.rawSvg() as string,
+      };
+    });
+    expect(
+      artboard.symbolIsWholeSvg,
+      "the artboard capture's symbol is a whole <svg>",
+    ).toBe(true);
+    expect(
+      { width: artboard.width, height: artboard.height },
+      "a whole-<svg> symbol is drawn on the 380 x 380 artboard",
+    ).toEqual({ width: 380, height: 380 });
+    expect(
+      artboard.cardSurface,
+      "the Light theme defines a card surface where the canvas sits",
+    ).not.toBe("");
+    expect(
+      artboard.backgroundColor,
+      "the artboard is painted with the Light theme's card surface",
+    ).toBe(artboard.cardSurfaceColor);
+    expect(artboard.shown).toBe(artboard.cardSurface);
+    // fabric writes a canvas background as a full-size rect first thing.
+    expect(
+      artboard.exported,
+      "the artboard's ground is left out of the symbol's export",
+    ).not.toMatch(/<rect[^>]*width="100%"[^>]*height="100%"/);
+    await expectStableVisualSnapshot(page, "m43-vector-artboard.png");
   });
 
   // Editor spec "Universal Patterns": "Raw CSS toggle — switch to raw CSS

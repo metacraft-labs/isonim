@@ -30,14 +30,32 @@ proc demoVectorSymbols(): seq[VectorSymbol] =
     VectorSymbol(
       name: "Pin", category: "Icons",
       svgContent: "<path d=\"M12 22s7-6.1 7-13a7 7 0 10-14 0c0 6.9 7 13 7 13z\" />",
-      tags: @["map", "place"], width: 24, height: 24)
+      tags: @["map", "place"], width: 24, height: 24),
+    # A symbol whose content is a whole `<svg>` document, as a symbol file
+    # holds it: the vector editor opens such a symbol on its themed artboard,
+    # where a bare `<path>` above opens on the demo canvas.
+    VectorSymbol(
+      name: "Summit", category: "Icons",
+      svgContent: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 20l7-12 4 6 3-4 6 10z\" /></svg>",
+      tags: @["outdoors", "mountain"], width: 24, height: 24)
   ]
+
+proc demoVectorSymbolGroup(symbols: seq[VectorSymbol]): StoryGroup =
+  ## The sidebar rows of the example's vector symbols. Each row carries the
+  ## "Edit" action that opens its symbol in the vector editor (editor spec
+  ## "Opening the vector editor").
+  result = StoryGroup(name: "Vector Symbols", kind: skVectorSymbol,
+    expanded: true, description: "Reusable SVG icons")
+  for symbol in symbols:
+    result.items.add StoryItem(name: symbol.name, kind: skVectorSymbol,
+      group: "Vector Symbols")
 
 proc mountDemoEditor*(inPageChat = true): EditorVM {.discardable.} =
   ## Mount the Wanderlust example. With ``inPageChat`` the example's fake
   ## in-page adapter answers the chat; without it no workspace adapter is
   ## supplied and the browser installs the daemon-backed transport.
   let groups = wanderlust.buildWanderlustStoryboard()
+  let vectorSymbols = demoVectorSymbols()
   var editor: EditorVM
   let vectorSource = new(string)
   let foundationSource = new(string)
@@ -46,10 +64,10 @@ proc mountDemoEditor*(inPageChat = true): EditorVM {.discardable.} =
   exposeDemoSource(DemoFoundationSource, foundationSource[])
   var workspace = newEditorWorkspace(
     title = "Wanderlust",
-    storyGroups = groups,
+    storyGroups = groups & @[demoVectorSymbolGroup(vectorSymbols)],
     canvasItems = wanderlust.wanderlustCanvasItems(groups),
     flowSteps = wanderlust.wanderlustFlowSteps(groups),
-    vectorSymbols = demoVectorSymbols(),
+    vectorSymbols = vectorSymbols,
     foundationTokens = demoFoundationTokens(),
     designSystemSchema = demoDesignSystemSchema(),
     initialVectorSymbol = some(0),

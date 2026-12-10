@@ -988,7 +988,8 @@
         "status": "passing",
         "assertions": [
           "M43 vector-editor baseline proves the Fabric canvas, layers, controls, and chrome render nonblank and unclipped.",
-          "M47 browser gates assert Paper.js-backed path anchors/handles, stable hit targets at zoom, pointer drag, keyboard nudge, undo/redo, nonblank canvas pixels, and screenshot content."
+          "M47 browser gates assert Paper.js-backed path anchors/handles, stable hit targets at zoom, pointer drag, keyboard nudge, undo/redo, nonblank canvas pixels, and screenshot content.",
+          "M43 vector-artboard baseline shows a whole-<svg> symbol, opened from its sidebar row, on the 380 x 380 artboard in the Light theme: the artboard wears the theme's card surface, and its ground is left out of the symbol's export."
         ],
         "evidence": [
           "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes",
@@ -996,7 +997,8 @@
           "tests/browser/specs/editor-example.spec.ts:e2e_vector_path_browser_handle_polish"
         ],
         "snapshotFiles": [
-          "tests/browser/specs/editor-example.spec.ts-snapshots/m43-vector-editor-editor-example-linux.png"
+          "tests/browser/specs/editor-example.spec.ts-snapshots/m43-vector-editor-editor-example-linux.png",
+          "tests/browser/specs/editor-example.spec.ts-snapshots/m43-vector-artboard-editor-example-linux.png"
         ],
         "futureMilestone": "",
         "notes": "M47 adds path-specific browser handle and screenshot-content gates while retaining explicit diagnostics for unsupported SVG features that are not preserved by the selected adapters."
@@ -1929,9 +1931,9 @@
         "status": "passing",
         "snapshotFile": "tests/browser/specs/editor-example.spec.ts-snapshots/m55-compact-inspector-editor-example-linux.png",
         "assertions": [
-          "Token manager is visible",
-          "Style class cascade token manager is visible",
-          "Element tree selected state is visible"
+          "Component properties padding row is in view and hovered, showing its Bind padding to variable control",
+          "Padding source scope chooser is in view and closed",
+          "Layers panel shows the selected element row"
         ],
         "evidence": [
           "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes"
@@ -1942,7 +1944,7 @@
         "status": "passing",
         "snapshotFile": "tests/browser/specs/editor-example.spec.ts-snapshots/m55-scope-selector-editor-example-linux.png",
         "assertions": [
-          "Space edit controls are selected",
+          "Component properties section shows the padding row",
           "Padding source scope chooser is open",
           "Shared class source scope option is visible"
         ],
@@ -1957,7 +1959,8 @@
         "assertions": [
           "Shared design-system editors include padding | Spacing",
           "Shared design editor count is nonzero",
-          "Impact panel includes DestinationCard before the 24px edit is staged"
+          "Impact panel includes DestinationCard before the 24px edit is staged",
+          "Impact panel's first row is whole at the top of the inspector list"
         ],
         "evidence": [
           "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes"
@@ -1996,7 +1999,8 @@
         "assertions": [
           "Unsaved source edit is visible",
           "Shared commit preview count increases after staging",
-          "Padding commit preview shows + padding: 24px and affected DestinationCard"
+          "Padding commit preview shows + padding: 24px and affected DestinationCard",
+          "Padding commit preview is whole in the inspector list, uncovered by its header"
         ],
         "evidence": [
           "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes"

@@ -232,8 +232,11 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
     tdiv(ref = rootNode, `data-color-popover` = "true", role = "dialog",
          `aria-label` = "Edit color", display = "none", width = "280px",
          padding = "12px", gap = "10px", flex_direction = "column",
-         background_color = "var(--isonim-bg-toolbar, #FCFBF8)", color = "var(--isonim-text-primary, #1D1C1A)",
-         border = "1px solid var(--isonim-border, #E5E0D7)", border_radius = "8px", z_index = "1300"):
+         background_color = "var(--isonim-bg-popup, #FCFBF8)",
+         color = "var(--isonim-text-primary, #1D1C1A)",
+         border = "1px solid var(--isonim-border-popup, #E5E0D7)",
+         box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
+         border_radius = "8px", z_index = "1300"):
       span(font_size = "12px", font_weight = "600"):
         text "Color"
       tdiv(ref = previewNode, `data-color-popover-preview` = "true",
@@ -268,6 +271,7 @@ proc mountColorPopover*[R, E](r: R; parent, invoker: E;
       tdiv(display = "flex", gap = "8px", justify_content = "flex-end"):
         tdiv(ref = cancelNode, role = "button", tabindex = "0",
              `data-color-popover-cancel` = "true", padding = "6px 12px",
+             color = "var(--isonim-text-primary, #1D1C1A)",
              border = "1px solid var(--isonim-border, #E5E0D7)", border_radius = "4px", cursor = "pointer"):
           text "Cancel"
         tdiv(ref = applyNode, role = "button", tabindex = "0",

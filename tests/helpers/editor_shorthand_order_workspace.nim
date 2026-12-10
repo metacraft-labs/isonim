@@ -39,6 +39,16 @@
 ## naming both, so that each row's "Edit" opens its symbol in the vector
 ## view (the canvas-edits GUI's switch from an `<svg>` symbol to a
 ## bare-path one). Unset, the sidebar and the symbols are as before.
+## `window.__isonimShorthandVectorSymbolFill` set as well gives the Compass
+## symbol's path that `fill` attribute (`none`, or a colour), in its file and
+## in its content (the canvas-edits GUI's inspector fill cases). Unset, the
+## path has no `fill`, as before. `window.__isonimShorthandVectorSymbolStroke`
+## does the same for its `stroke` (the inspector stroke cases).
+## `window.__isonimShorthandVectorSymbolMarkup` set as well replaces the
+## Compass symbol's path with that markup, in its file and in its content:
+## any shapes and groups, or a comment alone for a symbol that draws
+## nothing (the canvas-edits GUI's inspector readout cases). Unset, the
+## symbol is the one path, as before.
 ##
 ## Further properties of the card rule are mapped when
 ## `window.__isonimShorthandMapped` names them (comma-separated): the canvas
@@ -118,13 +128,30 @@ proc extraCss(): string =
   {.emit: [css, " = (typeof window !== 'undefined' && window.__isonimShorthandExtraCss) || '';"].}
   $css
 
+proc compassSymbolPath(): string =
+  ## The Compass symbol's path, with the `fill` and `stroke` attributes
+  ## `window.__isonimShorthandVectorSymbolFill` and
+  ## `window.__isonimShorthandVectorSymbolStroke` name, if any; or the
+  ## markup `window.__isonimShorthandVectorSymbolMarkup` gives instead.
+  let markup = pageString("__isonimShorthandVectorSymbolMarkup")
+  if markup.len > 0:
+    return markup
+  result = "<path d=\"M12 2l4 14-4-2-4 2 4-14z\""
+  for (attr, key) in [("fill", "__isonimShorthandVectorSymbolFill"),
+      ("stroke", "__isonimShorthandVectorSymbolStroke")]:
+    let value = pageString(key)
+    if value.len > 0:
+      result.add " " & attr & "=\"" & value & "\""
+  result.add " />"
+
 proc main() =
   let groups = wanderlust.buildWanderlustStoryboard()
   let vectorSource = new(string)
   let foundationSource = new(string)
   vectorSource[] =
     if pageString("__isonimShorthandVectorSymbols").len > 0:
-      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M12 2l4 14-4-2-4 2 4-14z\" /></svg>"
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">" &
+        compassSymbolPath() & "</svg>"
     else: "<svg/>"
   let rule = startingRule()
   foundationSource[] =
@@ -298,7 +325,7 @@ proc main() =
       @[VectorSymbol(name: "Compass", category: "Icons",
         svgContent:
           if pageString("__isonimShorthandVectorSymbolSvg").len > 0: vectorSource[]
-          else: "<path d=\"M12 2l4 14-4-2-4 2 4-14z\" />",
+          else: compassSymbolPath(),
         tags: @["travel", "navigation"], width: 24, height: 24)] &
         (if pinSymbol:
           @[VectorSymbol(name: "Pin", category: "Icons",

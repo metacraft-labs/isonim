@@ -808,33 +808,50 @@ try {
     [second, b],
   ]) {
     let releaseInitial = null,
-      beforeInitial;
+      releaseProposal = null;
+    // Filling the composer and clicking Send move real focus, which moves the
+    // tab's revision. The tab publishes its revision with its next poll, and
+    // the agent's CLI stamps its proposal with the revision the service last
+    // saw. Hold the agent at the queue barrier until the tab has published
+    // and settled; a proposal made before then carries the old revision, and
+    // the tab correctly fails it with revision_conflict instead of asking for
+    // approval.
     const gatePath = path.join(artifacts, "queue-gate-" + scope.instance);
-    if (page === second) writeFileSync(gatePath, "hold");
+    writeFileSync(gatePath, "hold");
     const input = page.locator('[data-editor-control-focus="composer"]');
     await input.fill("verify scoped control environment");
     await page
       .getByRole("button", { name: "Send agent prompt", exact: true })
       .click();
-    if (page === second) {
-      const waitingPath = path.join(artifacts, "waiting-" + scope.instance);
-      for (
-        let attempt = 0;
-        attempt < 100 && !existsSync(waitingPath);
-        attempt++
-      )
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      assert(
-        existsSync(waitingPath),
-        "Real provider must reach scripted queue barrier",
+    const waitingPath = path.join(artifacts, "waiting-" + scope.instance);
+    for (let attempt = 0; attempt < 100 && !existsSync(waitingPath); attempt++)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    assert(
+      existsSync(waitingPath),
+      "Real provider must reach scripted queue barrier",
+    );
+    // The agent is waiting inside the prompt, so the tab has already bound its
+    // conversation. A published state showing that binding was taken after
+    // the human input above; settle from there.
+    const bound = (state) =>
+      state.conversations.some(
+        (conversation) => conversation.active && conversation.backendSessionId,
       );
-      beforeInitial = await settled(scope);
-      releaseInitial = await holdInitialDelivery(page);
-      unlinkSync(gatePath);
-    }
+    assert(
+      bound(await eventually(() => cli(scope, ["state"]), bound)),
+      "Tab must publish the conversation it sent the prompt from",
+    );
+    const beforeInitial = await settled(scope);
+    if (page === second) releaseInitial = await holdInitialDelivery(page);
+    // The first tab's polls are held while the agent proposes, as a slow tab
+    // would leave them: the proposal must still carry the tab's settled
+    // revision and reach approval once the tab polls again.
+    else releaseProposal = await holdInitialDelivery(page);
+    unlinkSync(gatePath);
     const probePath = path.join(artifacts, "probe-" + scope.instance + ".json");
     for (let attempt = 0; attempt < 100 && !existsSync(probePath); attempt++)
       await new Promise((resolve) => setTimeout(resolve, 100));
+    if (releaseProposal) await releaseProposal();
     assert(existsSync(probePath), "Actual provider must execute scoped CLI");
     const probeResult = await readCompleteJson(probePath);
     assert.equal(probeResult.cliStatus, 0);

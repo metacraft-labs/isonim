@@ -22,7 +22,10 @@
  * viewport cuts one, and nothing is drawn over it -- and clicking one does
  * not scroll the canvas away. (8) A symbol whose content is a whole
  * `<svg>` (as a sidebar SVG symbol row's "Edit" opens it, on its artboard):
- * the editable path's nodes are shown on the overlay, each at the point
+ * the artboard wears the editor theme's card surface and follows a theme
+ * switch, without its ground entering the export (editor spec "Built with
+ * IsoNim (Dogfooding)": theme tokens); the editable path's nodes are shown
+ * on the overlay, each at the point
  * where the canvas draws the symbol's path, and a node drag moves the
  * symbol's own shape, keeping its fill and adding no shape: one source
  * change, written, one path-history entry, which the path undo takes back
@@ -49,7 +52,43 @@
  * its file holds it, and the editor's undo of the Compass nudge shows the
  * Compass symbol as it was before the nudge -- none of the Pin symbol's
  * content -- and the next edit writes exactly what the same edit wrote on
- * the Compass symbol as opened (the same spec section).
+ * the Compass symbol as opened (the same spec section). (13) The
+ * inspector's Fill row reports the fill the canvas draws: a path with no
+ * `fill` is drawn black, the SVG initial value, and the row shows that
+ * colour marked as the default; `fill="none"` shows "No fill"; an explicit
+ * colour shows that colour. Recolouring the selected path from the
+ * toolbar is one written edit after which the row shows the new colour,
+ * for each of the three paths (SVG 2 "Painting": the `fill` property,
+ * https://www.w3.org/TR/SVG2/painting.html#FillProperty). (14) The Stroke
+ * row likewise: a path with no `stroke` is drawn without one, SVG's
+ * initial stroke being `none`, and the row shows "No stroke", as it does
+ * for `stroke="none"`; an explicit colour shows that colour. The toolbar's
+ * Stroke action on each is one written edit after which the row shows the
+ * new colour (https://www.w3.org/TR/SVG2/painting.html#StrokeProperty;
+ * editor spec "Loading a symbol": a shape's paint is the paint it renders
+ * with, else SVG's initial paint, a black fill and no stroke).
+ * (15) The Fill and Stroke rows report the paint drawn, as SVG resolves
+ * it, and the canvas draws that paint: a `<line>` never draws a fill, so
+ * one inheriting a fill reads "No fill"; a `style` declaration wins over
+ * the presentation attribute (CSS beats presentation attributes,
+ * https://www.w3.org/TR/SVG2/styling.html#PresentationAttributes);
+ * `currentColor` is the shape's `color`, its own, inherited or the
+ * initial black (https://www.w3.org/TR/css-color-4/#currentcolor-color);
+ * a named colour is shown as hex, as an explicit hex is
+ * (https://www.w3.org/TR/css-color-4/#named-colors). Each sample checks
+ * the row's text, its swatch and the pixel the canvas draws at the shape.
+ * (16) The Stroke section's Width, Cap and Join rows report the stroke's
+ * `stroke-width`, `stroke-linecap` and `stroke-linejoin` -- the shape's
+ * own, inherited, else SVG's initial `1`, `butt` and `miter`, marked as
+ * the default -- which are what the canvas strokes the shape with
+ * (https://www.w3.org/TR/SVG2/painting.html#StrokeProperties). With no
+ * stroke drawn they do not apply: each row is shown disabled, with the
+ * reason, and reads as a dash.
+ * (17) The Layers panel lists the symbol's shapes, one row each: a
+ * symbol that draws none shows no rows, only a note that it has no layers
+ * and how one is added, while Fill and Stroke say nothing is drawn; a
+ * symbol whose content is a bare `<path>` lists that path (editor spec
+ * "Symbols": a symbol's drawn shapes are its objects).
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -70,8 +109,8 @@ const pub=mkdtempSync(path.join(process.env.ISONIM_POPUP_ARTIFACTS||tmpdir(),'ve
 copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
-let readOnly='',svgSymbol='',pinSymbol='';
-const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';window.__isonimShorthandVectorPinSymbol='+JSON.stringify(pinSymbol)+';</script><script src="editor.js"></script>');
+let readOnly='',svgSymbol='',pinSymbol='',symbolFill='',symbolStroke='',symbolMarkup='';
+const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';window.__isonimShorthandVectorPinSymbol='+JSON.stringify(pinSymbol)+';window.__isonimShorthandVectorSymbolFill='+JSON.stringify(symbolFill)+';window.__isonimShorthandVectorSymbolStroke='+JSON.stringify(symbolStroke)+';window.__isonimShorthandVectorSymbolMarkup='+JSON.stringify(symbolMarkup)+';</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html'};
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page());return;}
@@ -114,13 +153,14 @@ try {
     await assertPoll(()=>host().getAttribute('data-vector-source-pending'),'0',what+': the canvas marks the source saved');
     return sources();
   }
-  async function openVector(ro){
+  async function openVector(ro,{empty=false}={}){
     readOnly=ro?'1':'';
     await p.goto(origin+'/?view=vector');
     await host().waitFor();
     // The loaded symbol's objects are imported asynchronously; the accepted
-    // canvas is taken once they are.
-    await assertPoll(async()=>(await host().getAttribute('data-vector-accepted-count'))===(await host().getAttribute('data-vector-object-count'))&&(await count())>0,true,'the symbol is loaded');
+    // canvas is taken once they are. A symbol that draws nothing (`empty`)
+    // has no objects to wait for.
+    await assertPoll(async()=>(await host().getAttribute('data-vector-accepted-count'))===(await host().getAttribute('data-vector-object-count'))&&(empty||(await count())>0),true,'the symbol is loaded');
     await p.waitForTimeout(500);
     assert.match(await sources()||'',/<svg/,'the vector file\'s starting content is published');
     await p.evaluate(()=>{window.__vectorEvents=0;document.addEventListener('isonim-vector-source-change',()=>{window.__vectorEvents++;},true);});
@@ -367,6 +407,24 @@ try {
         paths:e.canvas.getObjects().filter(o=>o instanceof fabric.Path).length,
         bound:!!e.editablePathObject&&e.canvas.getObjects().includes(e.editablePathObject),
         fill:e.editablePathObject?String(e.editablePathObject.fill):null};});
+    // The artboard is editor chrome, so it takes the theme's card surface
+    // and follows a theme switch; its background stays out of the export.
+    const ground=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');
+      return {canvas:String(h.__isonimVectorEditor.canvas.backgroundColor),theme:getComputedStyle(h).getPropertyValue('--isonim-bg-card').trim(),
+        exported:h.__isonimVectorEditor.rawSvg()};});
+    const setTheme=(t)=>p.evaluate((t)=>{document.documentElement.setAttribute('data-theme',t);
+      for(const e of document.querySelectorAll('[data-isonim-editor]'))e.setAttribute('data-theme',t);},t);
+    {
+      const light=await ground();
+      assert.ok(light.theme.length>0,'the host sits in a theme');
+      assert.equal(light.canvas,light.theme,'the artboard wears the theme\'s card surface');
+      await setTheme('dark');
+      await assertPoll(async()=>{const g=await ground();return g.canvas===g.theme&&g.canvas!==light.canvas;},true,'the artboard follows a switch to Dark');
+      await setTheme('light');
+      await assertPoll(async()=>(await ground()).canvas,light.canvas,'and back to Light');
+      // fabric writes a canvas background as a full-size rect first thing.
+      assert.ok(!/<rect[^>]*width="100%"[^>]*height="100%"/.test(light.exported),'the artboard\'s ground is not exported with the symbol');
+    }
     const s0=await sources();const before=await shown();const objects=await count();
     assert.equal(before.display!=='none',true,'the path-node overlay is shown on the artboard');
     assert.equal(before.visible,'true','the overlay draws the path\'s nodes');
@@ -401,7 +459,7 @@ try {
     await assertPoll(node0,[190,70],'the toolbar path undo takes the drag back');
     await written(s1,'the path undo');
     svgSymbol='';
-    cases.push('an <svg> symbol on its artboard shows its path\'s nodes where they are drawn, and a node drag is one edit of its own shape');
+    cases.push('an <svg> symbol on its artboard, in the theme\'s colours, shows its path\'s nodes where they are drawn, and a node drag is one edit of its own shape');
   }
 
   // 9. From an `<svg>` symbol on its artboard to a bare-path symbol: the
@@ -681,6 +739,184 @@ try {
     assert.equal(await events(),n+1,'undo and opening a symbol record no canvas edit of their own');
     svgSymbol='';pinSymbol='';
     cases.push('an edit of a symbol opened after another symbol\'s edit is that symbol\'s, each symbol opened again shows its own edit, and an undo of it shows the symbol as it was before the edit');
+  }
+
+  // 13. The inspector's Fill row reports what the canvas draws, for a path
+  // with no `fill` (drawn in the initial black), `fill="none"` (no fill) and
+  // an explicit colour, and a toolbar recolour of each is shown there.
+  {
+    const fillRow=()=>p.evaluate(()=>{const l=document.querySelector('[data-vector-inspector-fill]');const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');
+      const sw=l.previousElementSibling;const o=h.__isonimVectorEditor.editablePathObject;
+      return {text:l.textContent,color:l.getAttribute('data-vector-inspector-fill'),implicit:l.getAttribute('data-vector-inspector-fill-default'),
+        swatch:getComputedStyle(sw).backgroundColor,drawn:o?String(o.fill):null};});
+    const black='rgb(0, 0, 0)';
+    for(const [fill,drawn,expected] of [
+      ['','rgb(0,0,0)',{text:'#000000 (default)',color:'#000000',implicit:'true',swatch:black}],
+      ['none','',{text:'No fill',color:'',implicit:'false',swatch:'rgba(0, 0, 0, 0)'}],
+      ['#2563EB','#2563EB',{text:'#2563EB',color:'#2563EB',implicit:'false',swatch:'rgb(37, 99, 235)'}]]){
+      const what='a path with '+(fill?'fill="'+fill+'"':'no fill');
+      svgSymbol='1';symbolFill=fill;
+      await openVector(false);
+      const row=await fillRow();
+      assert.equal(row.drawn,drawn,what+': the canvas draws the path with this fill');
+      assert.deepEqual({text:row.text,color:row.color,implicit:row.implicit,swatch:row.swatch},expected,what+': the inspector reports the fill drawn');
+      // Recolour the path from the toolbar: select it on the canvas (the
+      // centre of the Compass arrow's box, which the arrow covers), then
+      // "Recolor Fill".
+      const centre=await p.evaluate(()=>{const o=document.querySelector('[data-vector-adapter="fabric"][role="application"]').__isonimVectorEditor.editablePathObject;const c=o.getCenterPoint();return [c.x,c.y];});
+      await click(...centre);
+      const s0=await sources();
+      await p.locator('[data-vector-action="set-fill"]').first().click();
+      const s1=await written(s0,what+': the recolour');
+      assert.equal(await events(),1,what+': the recolour is one source change');
+      assert.match(s1,/#D97A2B|rgb\(217,\s*122,\s*43\)/i,what+': the written symbol has the new fill');
+      await assertPoll(async()=>{const r=await fillRow();return {text:r.text,implicit:r.implicit,drawn:r.drawn};},{text:'#D97A2B',implicit:'false',drawn:'#D97A2B'},what+': the inspector shows the new fill');
+    }
+    svgSymbol='';symbolFill='';
+    cases.push('the inspector\'s Fill row reports the fill drawn -- the default black for a path without one, "No fill" for fill="none", an explicit colour as given -- and a recolour of each');
+  }
+
+  // 14. The inspector's Stroke row reports what the canvas draws, for a
+  // path with no `stroke` (drawn without one), `stroke="none"` and an
+  // explicit colour, and a toolbar stroke recolour of each is shown there.
+  {
+    const strokeRow=()=>p.evaluate(()=>{const l=document.querySelector('[data-vector-inspector-stroke]');const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');
+      const sw=l.previousElementSibling;const o=h.__isonimVectorEditor.editablePathObject;
+      return {text:l.textContent,color:l.getAttribute('data-vector-inspector-stroke'),
+        swatch:getComputedStyle(sw).backgroundColor,drawn:o?(o.stroke==null?null:String(o.stroke)):'(no path)'};});
+    for(const [stroke,drawn,expected] of [
+      ['',null,{text:'No stroke',color:'',swatch:'rgba(0, 0, 0, 0)'}],
+      ['none','',{text:'No stroke',color:'',swatch:'rgba(0, 0, 0, 0)'}],
+      ['#7C3AED','#7C3AED',{text:'#7C3AED',color:'#7C3AED',swatch:'rgb(124, 58, 237)'}]]){
+      const what='a path with '+(stroke?'stroke="'+stroke+'"':'no stroke');
+      svgSymbol='1';symbolStroke=stroke;
+      await openVector(false);
+      const row=await strokeRow();
+      assert.equal(row.drawn,drawn,what+': the canvas draws the path with this stroke');
+      assert.deepEqual({text:row.text,color:row.color,swatch:row.swatch},expected,what+': the inspector reports the stroke drawn');
+      const centre=await p.evaluate(()=>{const o=document.querySelector('[data-vector-adapter="fabric"][role="application"]').__isonimVectorEditor.editablePathObject;const c=o.getCenterPoint();return [c.x,c.y];});
+      await click(...centre);
+      const s0=await sources();
+      await p.locator('[data-vector-action="set-stroke"]').first().click();
+      const s1=await written(s0,what+': the stroke recolour');
+      assert.equal(await events(),1,what+': the stroke recolour is one source change');
+      assert.match(s1,/#22C55E|rgb\(34,\s*197,\s*94\)/i,what+': the written symbol has the new stroke');
+      await assertPoll(async()=>{const r=await strokeRow();return {text:r.text,drawn:r.drawn};},{text:'#22C55E',drawn:'#22C55E'},what+': the inspector shows the new stroke');
+    }
+    svgSymbol='';symbolStroke='';
+    cases.push('the inspector\'s Stroke row reports the stroke drawn -- "No stroke" for a path without one and for stroke="none", an explicit colour as given -- and a stroke recolour of each');
+  }
+
+  // 15. The Fill and Stroke rows report the paint drawn for a line inside
+  // a filled group, a style declaration over an attribute, currentColor
+  // and named colours, and the canvas draws the same paint. Every sample
+  // is checked before the case fails, so a failure names each one wrong.
+  {
+    // The rows, their swatches, and the colour the canvas draws at the
+    // centre of the symbol's first shape, read from the lower canvas
+    // (fabric 7 objects have a centre origin).
+    const readout=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');const c=h.__isonimVectorEditor.canvas;
+      const fl=document.querySelector('[data-vector-inspector-fill]'),sl=document.querySelector('[data-vector-inspector-stroke]');
+      const lower=h.querySelector('canvas.lower-canvas');const dpr=lower.width/lower.clientWidth;const vt=c.viewportTransform;
+      const o=c.getObjects().find(o=>/^symbol-layer-/.test(o.name||''));let drawn=null;
+      if(o){const cp=o.getCenterPoint();const d=lower.getContext('2d').getImageData(Math.round((cp.x*vt[0]+vt[4])*dpr),Math.round((cp.y*vt[3]+vt[5])*dpr),1,1).data;
+        drawn='#'+[d[0],d[1],d[2]].map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase();}
+      return {fill:fl.textContent,fillSwatch:getComputedStyle(fl.previousElementSibling).backgroundColor,
+        stroke:sl.textContent,strokeSwatch:getComputedStyle(sl.previousElementSibling).backgroundColor,drawn};});
+    const none='rgba(0, 0, 0, 0)';
+    const square='d="M2 2h20v20H2z"';
+    const samples=[
+      // A line encloses no area: the fill it inherits is never drawn; its
+      // stroke is, and the canvas draws the line in it.
+      ['a line in a filled group','<g fill="#DC2626"><line x1="2" y1="2" x2="22" y2="22" stroke="#2563EB" stroke-width="3"/></g>',
+        {fill:'No fill',fillSwatch:none,stroke:'#2563EB',strokeSwatch:'rgb(37, 99, 235)',drawn:'#2563EB'}],
+      ['a style fill over the fill attribute','<path '+square+' fill="#16A34A" style="fill:#2563EB"/>',
+        {fill:'#2563EB',fillSwatch:'rgb(37, 99, 235)',stroke:'No stroke',strokeSwatch:none,drawn:'#2563EB'}],
+      ['a style stroke over the stroke attribute','<path '+square+' fill="none" stroke="#16A34A" stroke-width="4" style="stroke:#7C3AED"/>',
+        {fill:'No fill',fillSwatch:none,stroke:'#7C3AED',strokeSwatch:'rgb(124, 58, 237)',drawn:null}],
+      ['currentColor with an inherited color','<g color="#DC2626"><path '+square+' fill="currentColor"/></g>',
+        {fill:'#DC2626',fillSwatch:'rgb(220, 38, 38)',stroke:'No stroke',strokeSwatch:none,drawn:'#DC2626'}],
+      ['currentColor with the shape\'s own color','<g color="#DC2626"><path '+square+' color="#16A34A" fill="currentColor"/></g>',
+        {fill:'#16A34A',fillSwatch:'rgb(22, 163, 74)',stroke:'No stroke',strokeSwatch:none,drawn:'#16A34A'}],
+      ['currentColor with no color','<path '+square+' fill="currentColor"/>',
+        {fill:'#000000',fillSwatch:'rgb(0, 0, 0)',stroke:'No stroke',strokeSwatch:none,drawn:'#000000'}],
+      ['a named fill and stroke','<path '+square+' fill="rebeccapurple" stroke="orange"/>',
+        {fill:'#663399',fillSwatch:'rgb(102, 51, 153)',stroke:'#FFA500',strokeSwatch:'rgb(255, 165, 0)',drawn:'#663399'}]];
+    const wrong=[];
+    for(const [what,markup,expected] of samples){
+      svgSymbol='1';symbolMarkup=markup;
+      await openVector(false);
+      const row=await readout();
+      // The stroke-only sample has no fill to sample at the centre.
+      if(expected.drawn===null)row.drawn=null;
+      try{assert.deepEqual(row,expected);}catch{wrong.push({what,row,expected});}
+    }
+    svgSymbol='';symbolMarkup='';
+    assert.deepEqual(wrong,[],'the Fill and Stroke rows report the paint the canvas draws');
+    cases.push('the Fill and Stroke rows report the paint drawn: no fill for a line, a style declaration over the attribute, currentColor as the shape\'s color, named colours as hex');
+  }
+
+  // 16. The Stroke section's Width, Cap and Join rows report the width,
+  // cap and join the canvas strokes the shape with, and do not apply when
+  // no stroke is drawn. Every sample is checked before the case fails.
+  {
+    const details=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');const c=h.__isonimVectorEditor.canvas;
+      const row=(attr)=>{const v=document.querySelector('['+attr+']');if(!v)return null;const r=v.parentElement.parentElement;
+        return {text:v.textContent,disabled:r.getAttribute('aria-disabled'),title:r.getAttribute('title')||''};};
+      const o=c.getObjects().find(o=>/^symbol-layer-/.test(o.name||''));
+      return {width:row('data-vector-inspector-stroke-width'),cap:row('data-vector-inspector-stroke-linecap'),join:row('data-vector-inspector-stroke-linejoin'),
+        drawn:o&&o.stroke?{width:String(o.strokeWidth),cap:o.strokeLineCap,join:o.strokeLineJoin}:null};});
+    const square='d="M2 2h20v20H2z" fill="none"';
+    const on=(text)=>({text,disabled:'false',title:''});
+    const off={text:'\u2014',disabled:'true',title:'No stroke is drawn, so it has no width, cap or join.'};
+    const samples=[
+      ['its own width, cap and join','<path '+square+' stroke="#7C3AED" stroke-width="3" stroke-linecap="round" stroke-linejoin="bevel"/>',
+        {width:on('3'),cap:on('Round'),join:on('Bevel'),drawn:{width:'3',cap:'round',join:'bevel'}}],
+      ['inherited from its group, a style declaration among them','<g stroke="#7C3AED" stroke-width="2.5" stroke-linecap="square" style="stroke-linejoin:round"><path '+square+'/></g>',
+        {width:on('2.5'),cap:on('Square'),join:on('Round'),drawn:{width:'2.5',cap:'square',join:'round'}}],
+      ['SVG\'s initial values','<path '+square+' stroke="#7C3AED"/>',
+        {width:on('1 (default)'),cap:on('Butt (default)'),join:on('Miter (default)'),drawn:{width:'1',cap:'butt',join:'miter'}}],
+      ['no stroke drawn','<path d="M2 2h20v20H2z" stroke-width="4" stroke-linecap="round"/>',
+        {width:off,cap:off,join:off,drawn:null}]];
+    const wrong=[];
+    for(const [what,markup,expected] of samples){
+      svgSymbol='1';symbolMarkup=markup;
+      await openVector(false);
+      const got=await details();
+      try{assert.deepEqual(got,expected);}catch{wrong.push({what,got,expected});}
+    }
+    svgSymbol='';symbolMarkup='';
+    assert.deepEqual(wrong,[],'the Width, Cap and Join rows report the stroke the canvas draws');
+    cases.push('the Width, Cap and Join rows report the stroke drawn -- own, inherited or SVG\'s initial values -- and do not apply without a stroke');
+  }
+
+  // 17. The Layers panel lists the symbol's shapes: none for a symbol that
+  // draws nothing, which shows the empty note instead, and the path of a
+  // bare-path symbol. Every sample is checked before the case fails.
+  {
+    const panel=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');
+      const note=document.querySelector('[data-vector-layers-empty="true"]');
+      return {rows:Array.from(document.querySelectorAll('[aria-label^="Select vector layer "]')).map(n=>n.getAttribute('aria-label').slice('Select vector layer '.length)),
+        note:note&&note.getClientRects().length>0?note.textContent:null,
+        fill:document.querySelector('[data-vector-inspector-fill]').textContent,
+        stroke:document.querySelector('[data-vector-inspector-stroke]').textContent,
+        symbolObjects:h.__isonimVectorEditor.canvas.getObjects().filter(o=>/^(symbol-layer|imported)-/.test(o.name||'')).length};});
+    const emptyNote='No layers. This symbol draws no shapes; draw one with a shape tool to add a layer.';
+    const samples=[
+      ['a symbol that draws no shapes','1','<!-- nothing drawn -->',true,
+        {rows:[],note:emptyNote,fill:'No fill',stroke:'No stroke',symbolObjects:0}],
+      ['a symbol whose content is a bare path','','',false,
+        {rows:['Path 1'],note:null,fill:'#000000 (default)',stroke:'No stroke',symbolObjects:1}]];
+    const wrong=[];
+    for(const [what,whole,markup,empty,expected] of samples){
+      svgSymbol=whole;symbolMarkup=markup;
+      await openVector(false,{empty});
+      const got=await panel();
+      try{assert.deepEqual(got,expected);}catch{wrong.push({what,got,expected});}
+    }
+    svgSymbol='';symbolMarkup='';
+    assert.deepEqual(wrong,[],'the Layers panel lists the symbol\'s shapes, and says when there are none');
+    cases.push('the Layers panel lists the symbol\'s shapes: an empty note and no rows for a symbol that draws none, the path of a bare-path symbol');
   }
 
   assert.deepEqual(errors,[]);

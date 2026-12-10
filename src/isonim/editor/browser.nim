@@ -33,6 +33,168 @@ var
   applyingRoute = false
   lastSyncedRoute = ""
 
+const chromeCompactionSteps = """
+    @container preview-chrome (max-width: ${tight}px) {
+      ${bar} { gap: 3px !important; --preview-chrome-gap: 3px; padding-left: 4px !important; padding-right: 4px !important; }
+      ${bar} [data-preview-toolbar-spacer] { min-width: 0 !important; }
+      ${bar} [data-choice-group-has-icon="true"] {
+        min-width: 22px !important; width: 22px !important;
+        box-sizing: border-box; padding: 2px !important;
+      }
+      ${bar} [data-preview-viewport-strip-host] [data-choice-group-pill] {
+        min-width: 0 !important; padding: 2px 5px !important;
+      }
+      ${bar} [data-preview-zoom-cluster] { gap: 3px !important; }
+      ${bar} [data-preview-zoom-trough] { gap: 2px !important; padding: 1px 2px !important; }
+      ${bar} [data-preview-zoom-trough] button { padding: 2px 4px !important; min-width: 20px !important; }
+      /* More specific than the button rule above, so the readout keeps its
+         36 px and the row does not change width with the percentage. */
+      ${bar} [data-preview-zoom-trough] [data-preview-zoom-level] { min-width: 36px !important; padding: 2px 4px !important; }
+      ${bar} [data-preview-publish-button="true"] { padding: 0 7px !important; gap: 4px !important; }
+    }
+    @container preview-chrome (max-width: ${tighter}px) {
+      ${bar} { gap: 2px !important; --preview-chrome-gap: 2px; padding-left: 2px !important; padding-right: 2px !important; }
+      ${bar} > [role="button"],
+      ${bar} [data-editor-settings-button="true"],
+      ${bar} [data-chrome-history-trough] > [role="button"] {
+        width: 22px !important; min-width: 22px !important;
+      }
+      ${bar} [data-chrome-history-trough] { padding: 1px !important; }
+      ${bar} [data-toolbar-cluster="viewport"] { gap: 2px !important; }
+      ${bar} [data-preview-viewport-strip-host] [data-choice-group] { gap: 1px !important; }
+      ${bar} [data-preview-viewport-strip-host] [data-choice-group-pill] { padding: 2px 4px !important; }
+      /* The overflow chevron keeps its 24 px: next to the 22 px Full screen
+         button, a narrower one would bring their centres within 24 px. */
+      ${bar} [data-preview-viewport-overflow] { padding: 2px 4px !important; }
+      ${bar} [data-preview-zoom-cluster] { gap: 2px !important; }
+      ${bar} [data-preview-zoom-trough] { padding: 1px !important; }
+      ${bar} [data-preview-zoom-trough] button { padding: 2px 3px !important; }
+      ${bar} [data-preview-publish-label] { display: none !important; }
+      ${bar} [data-preview-publish-button="true"] { width: 22px !important; padding: 0 !important; gap: 0 !important; }
+    }
+    @container preview-chrome (max-width: ${compact}px) {
+      ${bar} [data-preview-viewport-strip-host] { display: none !important; }
+      ${bar} [data-preview-viewport-current] { display: inline !important; }
+      ${bar} [data-preview-viewport-overflow] { gap: 4px; }
+      ${bar} [data-preview-viewport-pinned-option="true"] { display: flex !important; }
+    }
+"""
+
+func chromeCompaction(bar: string; tight, tighter, compact: int): string =
+  ## The chrome row's compaction steps for the row that ``bar`` selects, each
+  ## applied while the centre column is that many px wide or narrower:
+  ##
+  ## * ``tight``: spacing and icon chips compress (22 px chips, 3 px gaps,
+  ##   narrower zoom troughs).
+  ## * ``tighter``: they compress further; the sidebar toggles, Full screen,
+  ##   Settings and the history pill take the chips' 22 px, and the Publish
+  ##   button folds to its status dot (its name stays in its ``aria-label``
+  ##   and ``title``).
+  ## * ``compact``: the viewport strip becomes its compact selector, whose
+  ##   dropdown lists every size.
+  ##
+  ## No step takes a control below the 24 px target of WCAG 2.2 success
+  ## criterion 2.5.8, https://www.w3.org/TR/WCAG22/#target-size-minimum. A
+  ## control narrower or shorter than 24 px meets it through the criterion's
+  ## spacing exception: its centre stays at least 24 px from the centre of
+  ## any other such control and 12 px from any other control's box (the
+  ## 22 px chips 2 px apart, for one). Below the width the row needs at the
+  ## compact step it scrolls (``chromeOverflowCss``).
+  ##
+  ## Each threshold has to be at least the width the row needs at the step
+  ## before it, or the row overflows (and scrolls) between the two.
+  chromeCompactionSteps % ["bar", bar, "tight", $tight,
+    "tighter", $tighter, "compact", $compact]
+
+const chromeCompactionCss =
+  # The thresholds follow the widths the row needs at each step, measured in
+  # Chromium with the editor's fonts; a row with more controls needs its own
+  # thresholds, or it overflows between them.
+  #
+  # Every view's row: the backend, history, viewport and mode clusters, the
+  # sidebar toggles, Publish and Settings. With the web backend's four
+  # pinned sizes the row needs about 1060 px roomy, 700 px tight and 610 px
+  # tighter (about 1090, 726 and 636 px with the Android and iOS backends'
+  # strip). The compact step stays where the full strip was first given up
+  # (640 px); in that step the row needs about 460 px (470 px with the
+  # terminal backend's longer size names).
+  chromeCompaction("[data-preview-chrome-bar]",
+    tight = 1100, tighter = 730, compact = 640) &
+  # The page preview adds the zoom cluster and the Full screen button (about
+  # 145 px tight), so its row compacts sooner: it needs about 1265 px roomy,
+  # 850 px tight and 750 px tighter, and about 600 px with the compact
+  # selector (610 px with the terminal backend). The other views' steps still
+  # apply here, as their thresholds are lower.
+  chromeCompaction(
+    "[data-preview-chrome-bar]:has([data-preview-zoom-shown=\"true\"])",
+    tight = 1300, tighter = 855, compact = 755) &
+  # The Android and iOS backends pin Phone, Tablet, Phone SM and Phone XL,
+  # a strip about 26 px wider than the web backend's: their page preview
+  # row needs about 1290 px roomy, 875 px tight and 775 px tighter, and
+  # about 590 px with the compact selector.
+  chromeCompaction(
+    "[data-preview-chrome-bar]:has([data-preview-zoom-shown=\"true\"])" &
+      ":has([data-preview-viewport-strip-host] [data-preview-viewport=\"phone-xl\"])",
+    tight = 1300, tighter = 880, compact = 780)
+
+const chromeOverflowCss = """
+    /* Where even the compact step does not fit, the chrome row scrolls
+       sideways. Every control stays reachable: by scrolling the row, and by
+       Tab, as focusing a control scrolls it into view (12 px in from the
+       edge, the row's scroll-padding). A side that has controls out of view
+       shows a 12 px shadow along that edge, so the row reads as scrollable;
+       it tints the edge without hiding the control under it. The shadows are
+       the row's own first and last boxes, held at its edges by sticky
+       positioning; their negative margins cancel their width and the row's
+       gap (``--preview-chrome-gap``), so they add nothing to its width and
+       take no pointer events. A scroll-driven animation shows each one while
+       there is more row on its side: with nothing to scroll the animation is
+       inactive and both stay hidden. Where scroll-driven animations are not
+       supported there is no shadow, and the row's scrollbar remains. */
+    [data-preview-chrome-bar] {
+      --preview-chrome-edge-shadow: color-mix(in srgb, var(--isonim-text-primary) 22%, transparent);
+      scroll-padding-inline: 12px;
+    }
+    [data-preview-chrome-bar]::before,
+    [data-preview-chrome-bar]::after {
+      content: "";
+      position: sticky;
+      z-index: 1;
+      flex: 0 0 12px;
+      align-self: stretch;
+      pointer-events: none;
+      opacity: 0;
+    }
+    [data-preview-chrome-bar]::before {
+      left: 0;
+      margin-right: calc(-12px - var(--preview-chrome-gap, 12px));
+      background: linear-gradient(to right, var(--preview-chrome-edge-shadow), transparent);
+    }
+    [data-preview-chrome-bar]::after {
+      right: 0;
+      margin-left: calc(-12px - var(--preview-chrome-gap, 12px));
+      background: linear-gradient(to left, var(--preview-chrome-edge-shadow), transparent);
+    }
+    @keyframes preview-chrome-more-before {
+      from { opacity: 0; }
+      2%, to { opacity: 1; }
+    }
+    @keyframes preview-chrome-more-after {
+      from, 98% { opacity: 1; }
+      to { opacity: 0; }
+    }
+    @supports (animation-timeline: scroll()) {
+      [data-preview-chrome-bar]::before {
+        animation: preview-chrome-more-before linear both;
+        animation-timeline: scroll(nearest inline);
+      }
+      [data-preview-chrome-bar]::after {
+        animation: preview-chrome-more-after linear both;
+        animation-timeline: scroll(nearest inline);
+      }
+    }
+"""
+
 proc injectEditorStyles*() =
   ## Inject base responsive styles and Gold Dark (default) / Warm Light Editorial
   ## theme custom properties required by the editor shell. Studio Dark's block
@@ -52,20 +214,27 @@ proc injectEditorStyles*() =
       --isonim-bg-surface: #F2EFE9;
       --isonim-bg-input: #FFFFFF;
       --isonim-bg-card: #FCFBF8;
+      --isonim-bg-popup: #FCFBF8;
+      --isonim-bg-elevated: #EAE6DD;
       --isonim-bg-preview: #F2EFE9;
       --isonim-bg-canvas: #E9E5DC;
       --isonim-bg-activity: #F4F1EA;
       --isonim-bg-hover: #EAE6DD;
+      --isonim-bg-code: #F2EFE9;
+      --isonim-bg-code-block: #FFFFFF;
       --isonim-preview-dots: rgba(29, 28, 26, 0.11);
       /* Borders sit 30% further from the panel (#FCFBF8) than the
          first values (#E5E0D7 / #D5CFC5 / #ECE8E1). */
       --isonim-border: #DED8CD;
       --isonim-border-strong: #C9C2B6;
       --isonim-border-faint: #E7E2DA;
+      --isonim-border-popup: #DED8CD;
+      --isonim-border-elevated: #DED8CD;
       --isonim-text-primary: #1D1C1A;
       --isonim-text-secondary: #4A4742;
       --isonim-text-muted: #646058;
       --isonim-text-dim: #66625A;
+      --isonim-text-disabled: #66625A;
       --isonim-text-body: #2B2926;
       /* Gold accent, the same family as Gold Dark, one or two steps
          darker so it reads on paper: gold 800 = selected fill (white text)
@@ -81,8 +250,15 @@ proc injectEditorStyles*() =
       --isonim-accent-button: #ECC930;
       --isonim-accent-button-hover: #C29904;
       --isonim-accent-on-button: #1D1C1A;
+      --isonim-accent-gradient: linear-gradient(135deg, #ECC930, #ECC930);
       --isonim-border-focus: #775403;
       --isonim-edit-ink: #0061D6;
+      --isonim-spec-link: #775403;
+      --isonim-spec-link-hover: #563900;
+      --isonim-spec-quote-border: #C9C2B6;
+      --isonim-spec-quote-bg: #F2EFE9;
+      --isonim-spec-selection: rgba(119, 84, 3, 0.3);
+      --isonim-scrim: rgba(247, 245, 240, 0.86);
       --isonim-ok: #1F7738;
       --isonim-warn: #995C00;
       --isonim-error: #BE302A;
@@ -101,18 +277,25 @@ proc injectEditorStyles*() =
       --isonim-bg-surface: #1A1B26;
       --isonim-bg-input: #0F172A;
       --isonim-bg-card: #171926;
+      --isonim-bg-popup: #151D2E;
+      --isonim-bg-elevated: #262838;
       --isonim-bg-preview: #1F2030;
       --isonim-bg-canvas: #262838;
       --isonim-bg-activity: #151F31;
       --isonim-bg-hover: #1F212C;
+      --isonim-bg-code: #1D1D28;
+      --isonim-bg-code-block: #14141C;
       --isonim-preview-dots: #1A2236;
       --isonim-border: #2A2C3A;
       --isonim-border-strong: #363849;
       --isonim-border-faint: #1F212C;
+      --isonim-border-popup: #334155;
+      --isonim-border-elevated: #2A2C3A;
       --isonim-text-primary: #F1F3F9;
       --isonim-text-secondary: #B4B8C8;
       --isonim-text-muted: #989DB2;
       --isonim-text-dim: #8D92A8;
+      --isonim-text-disabled: #737894;
       --isonim-text-body: #D6DDF0;
       --isonim-accent: #5B58D6;
       --isonim-accent-soft: #262552;
@@ -121,6 +304,18 @@ proc injectEditorStyles*() =
       --isonim-accent-pill-bg: rgba(124, 122, 237, 0.22);
       --isonim-accent-pill-ink: #D8DFFF;
       --isonim-accent-border: rgba(124, 122, 237, 0.42);
+      --isonim-accent-button: #5B58D6;
+      --isonim-accent-button-hover: #7C7AED;
+      --isonim-accent-on-button: #FFFFFF;
+      --isonim-accent-gradient: linear-gradient(135deg, #7C7AED, #A5A4F3);
+      --isonim-border-focus: #C4C6FF;
+      --isonim-edit-ink: #8ABFFF;
+      --isonim-spec-link: #8E8EE6;
+      --isonim-spec-link-hover: #A8A8F0;
+      --isonim-spec-quote-border: #4B4B6A;
+      --isonim-spec-quote-bg: rgba(255, 255, 255, 0.02);
+      --isonim-spec-selection: rgba(124, 124, 218, 0.32);
+      --isonim-scrim: rgba(11, 18, 32, 0.72);
       --isonim-ok: #34D399;
       --isonim-warn: #F59E0B;
       --isonim-error: #FCA5A5;
@@ -144,14 +339,20 @@ proc injectEditorStyles*() =
       --isonim-bg-surface: #262626;
       --isonim-bg-input: #242424;
       --isonim-bg-card: #262626;
+      --isonim-bg-popup: #282828;
+      --isonim-bg-elevated: #333333;
       --isonim-bg-preview: #1B1B1B;
       --isonim-bg-canvas: #262626;
       --isonim-bg-activity: #161616;
       --isonim-bg-hover: #333333;
+      --isonim-bg-code: #262626;
+      --isonim-bg-code-block: #242424;
       --isonim-preview-dots: #333333;
       --isonim-border: #3A3A3A;
       --isonim-border-strong: #565656;
       --isonim-border-faint: #282828;
+      --isonim-border-popup: #3A3A3A;
+      --isonim-border-elevated: #3A3A3A;
       /* Text-field outline: a quiet edge at rest (halfway between the
          panel #282828 and #707070), the full #707070 (3:1) on hover. */
       --isonim-border-field: #4C4C4C;
@@ -164,6 +365,7 @@ proc injectEditorStyles*() =
       --isonim-text-secondary: #B4B4B4;
       --isonim-text-muted: #919191;
       --isonim-text-dim: #8E8E8E;
+      --isonim-text-disabled: #8E8E8E;
       --isonim-text-body: #F3F3F3;
       --isonim-accent: #9B7300;
       --isonim-accent-soft: #333333;
@@ -175,8 +377,15 @@ proc injectEditorStyles*() =
       --isonim-accent-button: #ECC930;
       --isonim-accent-button-hover: #C29904;
       --isonim-accent-on-button: #1B1B1B;
+      --isonim-accent-gradient: linear-gradient(135deg, #ECC930, #ECC930);
       --isonim-border-focus: #C29904;
       --isonim-edit-ink: #8ABFFF;
+      --isonim-spec-link: #C29904;
+      --isonim-spec-link-hover: #C29904;
+      --isonim-spec-quote-border: #565656;
+      --isonim-spec-quote-bg: #262626;
+      --isonim-spec-selection: rgba(194, 153, 4, 0.3);
+      --isonim-scrim: rgba(22, 22, 22, 0.86);
       --isonim-ok: #4ADE80;
       --isonim-warn: #FDBA74;
       --isonim-error: #FCA5A5;
@@ -448,26 +657,12 @@ proc injectEditorStyles*() =
       display: none !important;
     }
     /* Adapt to the preview column, including a resizable chat/inspector.
-       The full chip strip remains unchanged when there is room. */
+       The full chip strip remains unchanged when there is room. The
+       compaction steps are ``chromeCompactionCss``, above, and what the row
+       does where they are not enough, ``chromeOverflowCss``. */
     [data-preview-center-column] { container-type: inline-size; container-name: preview-chrome; }
     [data-preview-viewport-pinned-option="true"] { display: none !important; }
-    @container preview-chrome (max-width: 1000px) {
-      [data-preview-chrome-bar] { gap: 4px !important; padding-left: 4px !important; padding-right: 4px !important; }
-      [data-preview-toolbar-spacer] { min-width: 0 !important; }
-      [data-preview-chrome-bar] [data-choice-group-has-icon="true"] {
-        min-width: 24px !important; width: 24px !important;
-        box-sizing: border-box; padding: 2px !important;
-      }
-      [data-preview-viewport-strip-host] [data-choice-group-pill] {
-        min-width: 0 !important; padding: 2px 6px !important;
-      }
-    }
-    @container preview-chrome (max-width: 640px) {
-      [data-preview-viewport-strip-host] { display: none !important; }
-      [data-preview-viewport-current] { display: inline !important; }
-      [data-preview-viewport-overflow] { gap: 4px; }
-      [data-preview-viewport-pinned-option="true"] { display: flex !important; }
-    }
+""" & chromeCompactionCss & chromeOverflowCss & """
     /* The storyboard's flow controls (``renderFlowControls``) add a group
        of ~230 px to the chrome row. While it is shown, the row compacts
        sooner -- spacing and icon chips from 1500 px of column, the
@@ -476,7 +671,7 @@ proc injectEditorStyles*() =
        row at the default sidebars from a 1280 px window up (editor spec
        "Preview-pane chrome layout"). Other views are unaffected. */
     @container preview-chrome (max-width: 1500px) {
-      [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) { gap: 4px !important; padding-left: 4px !important; padding-right: 4px !important; }
+      [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) { gap: 4px !important; --preview-chrome-gap: 4px; padding-left: 4px !important; padding-right: 4px !important; }
       [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) [data-preview-toolbar-spacer] { min-width: 0 !important; }
       [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) [data-choice-group-has-icon="true"] {
         min-width: 24px !important; width: 24px !important;
@@ -556,7 +751,8 @@ proc injectEditorStyles*() =
     .editor-input::placeholder { color: var(--isonim-text-muted); }
     /* A text field's Active (light border) and Focus (accent ring) states,
        including the search boxes' enclosing fields, live in index.html
-       ("Text field states"): the ring only when the keyboard moved focus. */
+       ("Text field states"): the ring only when the keyboard, or the
+       agent's focus command, moved focus. */
 
     /* ---- Phase H — Property row visual polish (2026-05-28) ---- */
 

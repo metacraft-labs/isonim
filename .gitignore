@@ -72,6 +72,7 @@ benchmarks/results/
 node_modules
 test_data_loading
 tests/test_editor_viewmodels
+tests/test_editor_vector_readout
 tests/test_editor_user_project
 tests/test_editor_shell_views
 tests/test_editor_task_views
@@ -330,3 +331,4 @@ tests/test_action
 tests/test_fan_out
 tests/test_dsl_stylesheet_classes
 tests/test_just_recipes_run_every_suite
+tests/test_ssr_streaming_deprecations

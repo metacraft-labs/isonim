@@ -482,7 +482,7 @@ proc renderCreateStateStoryButton[R, E](r: R; vm: EditorVM;
           padding = "3px 6px",
           border_radius = "4px",
           background_color = accent,
-          color = textPrimary,
+          color = "var(--isonim-accent-on, #FFFFFF)",
           font_size = "10px",
           cursor = "pointer"):
       text "Create story"

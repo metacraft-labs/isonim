@@ -539,32 +539,41 @@ proc closeDetail*(vm: GalleryVM) =
 # --------------------------------------------------------------------------- #
 
 const
+  # The gallery's palette is the editor theme's colour tokens, the CSS
+  # custom properties ``injectEditorStyles`` (``browser.nim``) sets per
+  # ``data-theme``, so the overlay follows the editor's theme the way its
+  # drawer close chip (``design_review_mount.nim``) does. Each ``var()``
+  # falls back to the Warm Light value.
   gBg          = "var(--isonim-bg-base, #F7F5F0)"
   gPanelBg     = "var(--isonim-bg-card, #FCFBF8)"
   gBorder      = "var(--isonim-border-strong, #D5CFC5)"
   gBorderSoft  = "var(--isonim-border, #E5E0D7)"
   # CHRM-M6 Wave B — match the CHRM-M2 ChoiceGroup ``cgvTransparent``
-  # variant: idle pills carry a 1 px ``#2D2D3A`` border on a
-  # transparent fill; selected pills carry the editor accent fill
-  # ``#3B82F6`` with white text; the lavender ``#7C7AED`` is reserved
-  # for the GALLERY cluster label so the chip family doesn't compete
-  # with the label visually.
+  # variant: idle pills carry a 1 px border on a transparent fill;
+  # selected pills carry the editor accent fill with the accent's
+  # on-colour text; the label tone ``gAccent`` is kept for the GALLERY
+  # cluster label so the chip family doesn't compete with the label
+  # visually.
   gChipBorder  = "var(--isonim-border, #E5E0D7)"
   gChipAccent  = "var(--isonim-accent, #775403)"
-  gChipOn      = "var(--isonim-accent-on, #FFFFFF)"
+  gOnAccent    = "var(--isonim-accent-on, #FFFFFF)"
   gAccent      = "var(--isonim-accent-hot, #775403)"
+  # Real action buttons: the theme's button fill with its own text colour.
   gButtonBg    = "var(--isonim-accent-button, #ECC930)"
   gButtonInk   = "var(--isonim-accent-on-button, #1D1C1A)"
-  gAccentMuted = "var(--isonim-border-strong, #D5CFC5)"
   gTextPrim    = "var(--isonim-text-primary, #1D1C1A)"
-  # CHRM-M6 Wave B — promote tile metadata text to the brief's
-  # ``#E5E7EB`` for score readability against the ``#111827`` tile.
+  # CHRM-M6 Wave B — tile metadata text (the score) in the theme's primary
+  # text for readability against the tile.
   gTextScore   = "var(--isonim-text-primary, #1D1C1A)"
   gTextMuted   = "var(--isonim-text-secondary, #4A4742)"
   gTextDim     = "var(--isonim-text-muted, #646058)"
+  gTextOff     = "var(--isonim-text-dim, #66625A)"
   gStatusOk    = "var(--isonim-ok, #1F7738)"
   gStatusErr   = "var(--isonim-error, #BE302A)"
   gStatusPend  = "var(--isonim-warn, #995C00)"
+  # The compare columns' letterbox behind an image: the preview ground.
+  gImageBg     = "var(--isonim-bg-preview, #F2EFE9)"
+  gScrollbar   = "var(--isonim-scrollbar, rgba(29, 28, 26, 0.18))"
 
 proc statusColor(status: string): string =
   case status.toLowerAscii
@@ -691,8 +700,8 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
               min_width = "0"):
           # CHRM-M6 Wave B — mode chips share the CHRM-M2 ChoiceGroup
           # ``cgvTransparent`` family. Idle pill = transparent fill +
-          # 1 px ``#2D2D3A`` border. Selected pill = accent fill
-          # ``#3B82F6`` + white text. The selected/idle visual swap is
+          # 1 px ``gChipBorder`` border. Selected pill = accent fill
+          # ``gChipAccent`` + ``gOnAccent`` text. The selected/idle visual swap is
           # driven by a reactive style effect below (the no-setStyle
           # invariant on this file rules out ``r.setStyle``; we drive
           # the chip's inline ``style`` attribute via ``setAttribute``
@@ -1085,9 +1094,8 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
           loading = "lazy",
           `data-design-review-gallery-thumb` = "true")
         # CHRM-M6 Wave B — tile metadata row.  Status dot (6 px per
-        # brief), status text muted (#A0A2B0 11 px), score
-        # right-aligned in the brief's ``#E5E7EB`` weight 600 so it
-        # reads against the ``#111827`` tile.  ``margin-left: auto``
+        # brief), status text muted (11 px), score right-aligned in
+        # ``gTextScore`` weight 600 so it reads against the tile.  ``margin-left: auto``
         # on the score span pushes it to the right edge of the row;
         # the dot + status text cluster stays on the left.
         tdiv(display = "flex", flex_direction = "row",
@@ -1263,7 +1271,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
     # CHRM-M6 Wave A — mirror multi-select state onto the tile so
     # Wave B can style the selected outline off the data attribute.
     # CHRM-M6 Wave C — paint the selected outline per the grid brief:
-    # 2 px solid ``#3B82F6`` outline + 1 px inset ``#0B1220``
+    # 2 px solid ``gChipAccent`` outline + 1 px inset ``gBg``
     # ``box-shadow`` so the outline visibly separates from the tile
     # body. ``outline-offset: -1px`` keeps the outline flush against
     # the tile edge; the inset shadow draws a 1 px ring inside that
@@ -1292,8 +1300,11 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
                          " transition: background-color 120ms ease-out," &
                          " border-color 120ms ease-out;")
     # CHRM-M6 Wave C — tile hover affordance per the grid+full-tab
-    # brief: background steps from ``#111827`` to ``#162033``, border
-    # from ``#1F2937`` to ``#334155``, 120 ms ease-out transition.
+    # brief: background steps from the tile's ``gPanelBg`` to the
+    # theme's hover ground, border from ``gBorderSoft`` to ``gBorder``,
+    # 120 ms ease-out transition. The emitted script cannot take the
+    # Nim constants (a Nim string is not a JS string), so it spells
+    # the same ``var()`` values out.
     # The transition is already on the element (set by the selected/
     # idle render effect above). On mouseleave we restore the DSL
     # defaults; mouseenter/leave never write outline or box-shadow so
@@ -1336,7 +1347,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
           padding = "20px",
           text_align = "center"):
           span(font_size = "16px", font_weight = "600",
-                color = gTextPrim,
+                color = gTextScore,
                 `data-design-review-gallery-empty-heading` = "true"):
             text "No captures yet"
           span(font_size = "13px", font_weight = "400",
@@ -1385,7 +1396,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
       return
     # CHRM-M6 Wave B — back button restyled to the chip family per
     # the grid+full-tab brief: pill (22 px tall via 4px/12px padding +
-    # 11 px font), transparent background, 1 px border ``#334155``.
+    # 11 px font), transparent background, 1 px border ``gBorder``.
     # Wrapping it in a left-aligned flex row keeps the chip
     # left-anchored even when the parent has ``align-items: stretch``.
     var backRow: E
@@ -1490,7 +1501,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
               padding = "4px 10px", font_size = "11px",
               font_weight = "600", color = gTextPrim,
               background_color = "transparent",
-              border = "1px solid " & gAccentMuted,
+              border = "1px solid " & gChipBorder,
               border_radius = "4px",
               cursor = "pointer"):
           text "Exit compare"
@@ -1543,7 +1554,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
             min_height = "0",
             align_items = "center",
             justify_content = "center",
-            background_color = "var(--isonim-bg-preview, #F2EFE9)",
+            background_color = gImageBg,
             `data-design-review-gallery-compare-image-host` = "true"):
             img(
               src = tile.pngUrl,
@@ -1592,7 +1603,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
           `data-design-review-gallery-compare-divider` = "true",
           width = "1px",
           align_self = "stretch",
-          background_color = "var(--isonim-border, #E5E0D7)",
+          background_color = gBorderSoft,
           cursor = "col-resize")
       r.appendChild(columnsHost, divider)
       let rightCol = renderColumn(captures[1], 1)
@@ -1920,8 +1931,8 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
     r.setAttribute(modeChipCompare, "aria-selected",
                    if mode == gmCompare: "true" else: "false")
     # CHRM-M6 Wave B — chip selected/idle visual swap.  The selected
-    # chip carries the accent fill ``#3B82F6`` with white text; idle
-    # chips keep their transparent fill + ``#2D2D3A`` border from the
+    # chip carries the accent fill ``gChipAccent`` with ``gOnAccent``
+    # text; idle chips keep their transparent fill + ``gChipBorder`` from the
     # DSL declaration.  We rewrite the inline ``style`` attribute via
     # ``setAttribute`` so the no-setStyle invariant holds.
     #
@@ -1941,7 +1952,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
     proc chipStyle(selected: bool): string =
       if selected:
         "background-color: " & gChipAccent &
-          "; color: " & gChipOn & "; border-color: " & gChipAccent &
+          "; color: " & gOnAccent & "; border-color: " & gChipAccent &
           "; cursor: pointer; " & chipLayoutCss
       else:
         "background-color: transparent; color: " & gTextPrim &
@@ -1973,7 +1984,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
     # Three states:
     #   - selected (in compare mode): accent fill + white text
     #   - enabled-idle (≥2 selected): transparent + primary text +
-    #     border ``#2D2D3A`` (the cgvTransparent family)
+    #     border ``gChipBorder`` (the cgvTransparent family)
     #   - disabled (<2 selected, not in compare): transparent + muted
     #     text + ``not-allowed`` cursor (per the brief)
     # CHRM-M7 polish — keep the same ``chipLayoutCss`` suffix as the
@@ -1988,14 +1999,14 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
     r.setAttribute(modeChipCompare, "style",
                    if selected:
                      "background-color: " & gChipAccent &
-                       "; color: " & gChipOn & "; border-color: " & gChipAccent &
+                       "; color: " & gOnAccent & "; border-color: " & gChipAccent &
                        "; cursor: pointer; " & chipLayoutCssCompare
                    elif enabled:
                      "background-color: transparent; color: " & gTextPrim &
                        "; border-color: " & gChipBorder &
                        "; cursor: pointer; " & chipLayoutCssCompare
                    else:
-                     "background-color: transparent; color: var(--isonim-text-dim, #66625A)" &
+                     "background-color: transparent; color: " & gTextOff &
                        "; border-color: " & gChipBorder &
                        "; cursor: not-allowed; " & chipLayoutCssCompare)
   # CHRM-M6 Wave A — mirror the comma-joined selected capture ids onto
@@ -2165,7 +2176,7 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
                        " flex-wrap: nowrap; overflow-x: auto;" &
                        " overflow-y: hidden;" &
                        " scrollbar-width: thin;" &
-                       " scrollbar-color: var(--isonim-scrollbar, rgba(29, 28, 26, 0.18)) transparent;" &
+                       " scrollbar-color: " & gScrollbar & " transparent;" &
                        " -webkit-overflow-scrolling: touch;" &
                        " padding: 2px 2px;")
         # Hide the inline status label — the status footer below the
@@ -2190,9 +2201,10 @@ proc mountGalleryOverlay*[R, E](r: R; parent: E; vm: GalleryVM;
   # carry ``tabindex="0"`` from their DSL declaration (renderTile
   # above). The ``:focus-visible`` pseudo-class fires for keyboard
   # focus but suppresses on mouse click, so the ring is unobtrusive
-  # during pointer interaction. We use ``#60A5FA`` (softer accent)
-  # so the focus ring is distinct from the selected-state outline
-  # (``#3B82F6``). The style block is injected once per gallery
+  # during pointer interaction. We use the theme's ``accent-hot``
+  # tone so the focus ring is distinct from the selected-state outline
+  # (``gChipAccent``); the script spells the ``var()`` values out
+  # because it cannot take the Nim constants. The style block is injected once per gallery
   # mount; the unique id guard prevents duplicate rules when the
   # overlay is re-mounted across mode flips. ``setStyle`` violations
   # don't apply here — we inject a stylesheet, not write inline.

@@ -2384,7 +2384,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
            display = "none", width = "100%", min_width = "0",
            box_sizing = "border-box",
            padding = "4px 6px", border_radius = "4px",
-           background_color = "var(--isonim-bg-surface, #F2EFE9)", font_size = "10px",
+           background_color = "var(--isonim-bg-surface, #F2EFE9)",
+           color = "var(--isonim-text-secondary, #4A4742)", font_size = "10px",
            line_height = "1.4", overflow_wrap = "anywhere"):
         span(ref = impactText, white_space = "pre-line"): text ""
     r.appendChild(root, impact)

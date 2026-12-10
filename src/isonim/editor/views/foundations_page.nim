@@ -21,6 +21,7 @@ const
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "var(--isonim-text-dim, #8D887E)"
   accent = "var(--isonim-accent, #775403)"
+  accentOn = "var(--isonim-accent-on, #FFFFFF)"
   danger = "var(--isonim-error, #BE302A)"
 
 proc categoryButtonHandler[R, E](r: R; node: E; vm: EditorVM;
@@ -31,7 +32,7 @@ proc categoryButtonHandler[R, E](r: R; node: E; vm: EditorVM;
     discard vm.setFoundationCategory(captured)
     r.setAttribute(capturedNode, "aria-pressed", "true")
     r.setStyle(capturedNode, "background-color", accent)
-    r.setStyle(capturedNode, "color", textPrimary)
+    r.setStyle(capturedNode, "color", accentOn)
     when isDomViewHost(E):
       let current = capturedNode
       {.emit: ["""
@@ -277,7 +278,7 @@ proc renderFoundationsPage*[R, E](r: R; vm: EditorVM): E =
     r.addEventListener(button, "keydown", chooseCategory)
     let active = vm.foundations.selectedCategory.val == capturedKind
     r.setStyle(button, "background-color", if active: accent else: bgSurface)
-    r.setStyle(button, "color", if active: textPrimary else: textSecondary)
+    r.setStyle(button, "color", if active: accentOn else: textSecondary)
     r.setAttribute(button, "aria-pressed", if active: "true" else: "false")
     r.appendChild(categories, row)
 
@@ -351,7 +352,7 @@ proc renderFoundationsPage*[R, E](r: R; vm: EditorVM): E =
         tdiv(ref = applyButton, role = "button", tabindex = "0",
               `aria-label` = "Apply foundation token value",
               padding = "8px 10px", border_radius = "6px",
-              background_color = accent, color = textPrimary,
+              background_color = accent, color = accentOn,
               text_align = "center", cursor = "pointer",
               font_size = "12px", font_weight = "700"):
           text "Apply"

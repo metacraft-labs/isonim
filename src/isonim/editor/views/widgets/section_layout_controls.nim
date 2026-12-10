@@ -88,6 +88,7 @@ const
 
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
   textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDisabled = "var(--isonim-text-disabled, #66625A)"
   border = "var(--isonim-border, #E5E0D7)"
   accent = "var(--isonim-accent, #775403)"
   danger = "var(--isonim-error, #BE302A)"
@@ -193,9 +194,9 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
       if reason.len > 0: reason
       else: "Wrap children onto new lines (flex-wrap: wrap)")
     r.setStyle(wrapButton, "background-color",
-      if pressed: "var(--isonim-bg-hover, #EAE6DD)" else: "transparent")
+      if pressed: "var(--isonim-bg-elevated, #EAE6DD)" else: "transparent")
     r.setStyle(wrapButton, "color",
-      if pressed: textPrimary elif reason.len > 0: "var(--isonim-text-dim, #66625A)" else: textMuted)
+      if pressed: textPrimary elif reason.len > 0: textDisabled else: textMuted)
   createRenderEffect proc() =
     let reason = tracksReason()
     r.setAttribute(tracksButton, "aria-disabled",
@@ -204,7 +205,7 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
       if reason.len > 0: reason
       else: "Edit the grid's column and row tracks (grid-template-columns, grid-template-rows)")
     r.setStyle(tracksButton, "color",
-      if reason.len > 0: "var(--isonim-text-dim, #66625A)" else: textMuted)
+      if reason.len > 0: textDisabled else: textMuted)
 
   r.addEventListener(wrapButton, "click", proc() =
     if not alive or pending: return

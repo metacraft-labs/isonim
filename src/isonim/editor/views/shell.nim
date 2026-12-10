@@ -682,10 +682,15 @@ proc statusPanelButton[R, E](r: R; vm: EditorVM; panel: EditorPanel;
   ## an 18x18 host inside the button chrome to match the sidebar tab
   ## bar's icon size).
   var iconHost: E
+  # Only the colours fade (``bindStatusPanelButton``). The chrome bar's
+  # compaction rules narrow the button with the preview column, and a
+  # transition on the width would leave the row wider than its final
+  # layout while the column changes.
   result = ui(r):
     tdiv(width = "26px", height = "26px", border_radius = "4px",
           display = "flex", align_items = "center", justify_content = "center",
-          cursor = "pointer", transition = "all 0.12s",
+          cursor = "pointer",
+          transition = "background-color 0.12s, color 0.12s",
           flex_shrink = "0"):
       tdiv(ref = iconHost,
             `aria-hidden` = "true",
@@ -697,7 +702,9 @@ proc statusPanelButton[R, E](r: R; vm: EditorVM; panel: EditorPanel;
   r.setInnerHtml(iconHost, glyph)
   r.makeButton(result, label)
   r.addEventListener(result, "click", proc() = vm.togglePanel(panel))
-  r.addEventListener(result, "keydown", proc() = vm.togglePanel(panel))
+  # Enter and Space only (editor spec, "Preview-pane chrome layout"): Tab and
+  # the modifier keys reach the toggle too, and must not hide the sidebar.
+  r.bindChoiceKeyboard(result, true, proc() = vm.togglePanel(panel))
   r.bindStatusPanelButton(result, vm, panel)
 
 type
@@ -4653,6 +4660,11 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
     let shown = vm.activeView.val == evPagePreview and
       vm.surfaceSig.val == sPreview
     r.setStyle(group, "display", if shown: "inline-flex" else: "none")
+    # Lets the chrome row compact sooner while the cluster (and the Full
+    # screen button shown with it) takes its room: browser.nim's
+    # ``data-preview-zoom-shown`` container rules.
+    r.setAttribute(group, "data-preview-zoom-shown",
+      if shown: "true" else: "false")
     # PSZ-M2: in full screen the cluster floats in the corner and is see-through
     # until the pointer is in the reveal zone or focus is inside it. Keyboard
     # focus still reaches it while it is transparent (pointer-events do not
@@ -4738,6 +4750,44 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
   # noise to a chrome bar that was already crowded; the cluster pills
   # themselves carry enough segmentation. The proc and ``appendChild``
   # calls were dropped together so no dead code remains.
+
+  # Where the column is too narrow for the row, the row scrolls (browser.nim's
+  # ``chromeOverflowCss``). A control that takes focus from the keyboard (Tab)
+  # or from script ends up wholly in view and clear of the edge shadows.
+  # Chromium itself scrolls a focused control into view when any part of it
+  # is hidden (centring it, as far as the row scrolls), but leaves one that is
+  # wholly in view where it is, even under an edge shadow; this brings that
+  # one 12 px in from the edge (the row's scroll-padding).
+  # Not when a pointer press focuses the control, which is then under the
+  # pointer: scrolling the row would move it away before the press completes,
+  # and the click would land on whatever is there instead. A touch tap
+  # focuses its control after its ``pointerup`` (the compatibility mouse
+  # events follow the touch), so a press lasts until its ``click``, or its
+  # ``pointerup`` for a mouse, whose presses with other buttons end in no
+  # click.
+  # The popups the row anchors (dialogs, the size list) are placed on the
+  # page, not in the row, and are left alone.
+  when isDomViewHost(E):
+    var pressed = false
+    var focusRevealAlive = true
+    r.addEventListener(toolbar, "pointerdown", proc() = pressed = true)
+    r.addEventListener(toolbar, "pointerup", proc(ev: Event) =
+      var mouse = false
+      {.emit: [mouse, " = ", ev, ".pointerType === 'mouse';"].}
+      if mouse: pressed = false)
+    r.addEventListener(toolbar, "click", proc() = pressed = false)
+    r.addEventListener(toolbar, "pointercancel", proc() = pressed = false)
+    r.addEventListener(toolbar, "focusin", proc(ev: Event) =
+      if not focusRevealAlive: return
+      if pressed:
+        pressed = false
+        return
+      let target = cast[Element](ev.target)
+      {.emit: ["if (", target, " && !", target,
+        ".closest('[role=\"dialog\"], [role=\"listbox\"]')) ", target,
+        ".scrollIntoView({block: 'nearest', inline: 'nearest'});"].})
+    onCleanup proc() =
+      focusRevealAlive = false
 
   let capturedVm = vm
 
@@ -5129,8 +5179,8 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
          margin_top = "4px",
          min_width = "160px",
          padding = "4px",
-         background_color = bgToolbar,
-         border = "1px solid " & border,
+         background_color = "var(--isonim-bg-popup, #FCFBF8)",
+         border = "1px solid var(--isonim-border-popup, #E5E0D7)",
          border_radius = "6px",
          box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
          z_index = "40",
@@ -5568,6 +5618,9 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
         button(ref = publishBtn,
                `type` = "button",
                `aria-label` = "Publish live site",
+               # Names the button while a narrow chrome bar folds it to its
+               # status dot (browser.nim's ``data-preview-publish-label``).
+               title = "Publish live site",
                `aria-expanded` = "false",
                `aria-haspopup` = "dialog",
                `data-preview-publish-button` = "true",
@@ -5583,7 +5636,8 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
                white_space = "nowrap", cursor = "pointer"):
           span(width = "6px", height = "6px", border_radius = "999px",
                background_color = "var(--isonim-ok, #1F7738)", flex_shrink = "0")
-          text "Publish"
+          span(`data-preview-publish-label` = "true"):
+            text "Publish"
         tdiv(ref = publishPopover,
              `role` = "dialog",
              `aria-label` = "Published site status",
@@ -5761,11 +5815,11 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
              `aria-label` = "Editor settings",
              `data-editor-settings-popover` = "true",
              position = "fixed", left = "0", top = "48px",
-             width = "256px", padding = "14px",
-             background_color = bgToolbar,
-             border = "1px solid " & border,
+             width = "288px", padding = "14px",
+             background_color = "var(--isonim-bg-popup, #FCFBF8)",
+             border = "1px solid var(--isonim-border-popup, #E5E0D7)",
              border_radius = "10px",
-             box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
+             box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
              z_index = "46",
              display = "none", flex_direction = "column", gap = "10px"):
           tdiv(display = "flex", align_items = "center",
@@ -5868,7 +5922,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
           let b = previewBoxOf(cast[JsObject](sBtnRef))
           var innerWidth = 0.0
           {.emit: [innerWidth, " = window.innerWidth;"].}
-          let popLeft = max(12.0, min(b.x + b.width - 256.0, innerWidth - 268.0))
+          let popLeft = max(12.0, min(b.x + b.width - 288.0, innerWidth - 300.0))
           let popTop = b.y + b.height + 6.0
           r.setStyle(sPopRef, "left", $popLeft & "px")
           r.setStyle(sPopRef, "top", $popTop & "px")
@@ -6744,7 +6798,7 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
          flex_direction = "column",
          gap = "8px", padding = "32px",
          text_align = "center",
-         background_color = "color-mix(in srgb, var(--isonim-bg-base, #F7F5F0) 86%, transparent)",
+         background_color = "var(--isonim-scrim, rgba(247, 245, 240, 0.86))",
          z_index = "20",
          pointer_events = "auto")
   var overlayHeadingEl: E

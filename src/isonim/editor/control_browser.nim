@@ -204,6 +204,12 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
         if (node.tagName === 'IFRAME') node.tabIndex = 0;
         node.focus({preventScroll:true});
         """, applied, """ = document.activeElement === node;
+        // The agent moved focus, not the user's pointer, so the target shows
+        // the keyboard focus ring of index.html's text field states, not the
+        // Active border of a field the user clicked into: the user did not
+        // put focus there and needs to see where it went. The user's next
+        // pointer press sets the mode back to "mouse".
+        if (""", applied, """) document.documentElement.setAttribute('data-input-mode', 'keyboard');
       })();
     """].}
     applied

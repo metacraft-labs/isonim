@@ -58,6 +58,14 @@ import ./private/input_privacy_policy
 # asks for its hydration key, and a consumer that never hydrates should not
 # have to know the module exists.
 import ../ssr/markers
+# Bound for the same reason: the client arm wraps every dynamic attribute,
+# style and text in `createRenderEffect`, and emits it bound to this import.
+# A `ui` block in a generic builder expands only when the builder is
+# instantiated (the macro name is overloaded, so the generic pass cannot
+# expand it early), and an identifier it left unbound would then be looked up
+# in the INSTANTIATING module, which need not have imported the core at all.
+# Only the client arm uses it; the SSR and streaming arms emit no effects.
+import ../core/computation
 
 proc recordDirective(value: bool): string =
   ## A typed privacy directive: false is explicit, never HTML presence.
@@ -461,10 +469,14 @@ proc emitEditableAssign(stmts, rendererSym, elSym, node: NimNode;
   ## framework's own reactive path, not through a second mechanism maintained
   ## beside it.
   ##
-  ## `editableValue` is emitted UNBOUND, like `createRenderEffect` beside it,
-  ## so it resolves where the ui block is written rather than where this macro
-  ## is defined. That is what keeps the reactive core out of the DSL's own
-  ## dependencies; see `editor/editable_cells.nim`.
+  ## `editableValue`, `createRenderEffect` and `val` are all emitted BOUND
+  ## (`bindSym`), so they resolve here, where this macro is defined, and not
+  ## in whichever module instantiates a generic builder holding the block.
+  ## `createRenderEffect` comes from this module's own import of the core;
+  ## `editableValue` and `val` are visible only in an editor build, through
+  ## `scene_graph`, which then re-exports `editor/editable_cells` (and with it
+  ## the core's signals). A production build never compiles this branch, so
+  ## it needs neither.
   when editRegimeEnabled:
     if not node.isFrameworkBlock():
       let cellSym = genName("cell")
@@ -732,7 +744,7 @@ proc emitProcCheck(stmts, rendererSym: NimNode; tagIdent: string;
 const paintOnlyProperties = ["background-color", "opacity", "border-color", "outline-color"]
 
 proc tplEffect(body: NimNode): NimNode {.compileTime.} =
-  newCall(ident"createRenderEffect", newProc(params = [newEmptyNode()], body = newStmtList(body)))
+  newCall(bindSym"createRenderEffect", newProc(params = [newEmptyNode()], body = newStmtList(body)))
 
 proc byStyleSource(rendererSym, sheetBranch, expandBranch: NimNode): NimNode {.compileTime.} =
   ## `sheetBranch` for a renderer that declares `classesStyledByStylesheet`
@@ -975,7 +987,7 @@ proc processNode(rendererSym: NimNode; node: NimNode;
             typedOr(rendererCopy, "setNodeText", "setTextContent", txtCopy, arg)
           )
         )
-        stmts.add(newCall(ident"createRenderEffect", effectBody))
+        stmts.add(newCall(bindSym"createRenderEffect", effectBody))
         return txtSym
 
     if name == "raw":
@@ -1177,7 +1189,7 @@ proc processElement(rendererSym: NimNode; node: NimNode;
                 params = [newEmptyNode()],
                 body = newStmtList(write)
               )
-              stmts.add(newCall(ident"createRenderEffect", effectBody))
+              stmts.add(newCall(bindSym"createRenderEffect", effectBody))
           elif not isDynamic(attrVal):
             # Static attribute
             emitEditableAssign(stmts, rendererSym, elSym, node, "setAttribute",
@@ -1191,7 +1203,7 @@ proc processElement(rendererSym: NimNode; node: NimNode;
                         elSym, newStrLitNode(attrName), attrVal)
               )
             )
-            stmts.add(newCall(ident"createRenderEffect", effectBody))
+            stmts.add(newCall(bindSym"createRenderEffect", effectBody))
 
       of nnkStmtList:
         # Child block

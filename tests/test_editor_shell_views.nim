@@ -731,8 +731,17 @@ suite "Editor Shell Views (M2)":
       vm.vectorEditor.symbols.val = @[
         VectorSymbol(name: "Circle", category: "Icons",
             svgContent: "<svg></svg>"),
+        # The Layers panel lists the shapes a symbol draws, so this symbol
+        # draws two: selecting its "Rectangle" layer is exercised on a real
+        # shape, and the second shape is the default active layer (the
+        # panel's rule for a symbol with two or more named shapes), so the
+        # selection is seen to move.
         VectorSymbol(name: "Rectangle", category: "Icons",
-            svgContent: "<svg></svg>"),
+            svgContent: "<svg viewBox=\"0 0 24 24\">" &
+              "<rect data-name=\"Rectangle\" x=\"4\" y=\"4\" " &
+              "width=\"16\" height=\"16\"/>" &
+              "<circle data-name=\"Dot\" cx=\"12\" cy=\"12\" r=\"2\"/>" &
+              "</svg>"),
         VectorSymbol(name: "Line", category: "Icons", svgContent: "<svg></svg>")
       ]
 
@@ -813,11 +822,33 @@ suite "Editor Shell Views (M2)":
       check vectorToolbar != nil
       check vectorToolbar.attributes["data-vector-pending-source-edits"] == "0"
 
-      let layer = findByAttr(vector, "aria-label", "Select vector layer Rectangle")
-      check layer != nil
-      layer.fireEvent("keydown")
+      # A symbol that draws no shapes has no layers: the panel lists no rows
+      # and says so, rather than listing rows for objects that do not exist.
+      discard vm.selectVectorSymbol(0)
+      check vm.vectorEditor.selectedSymbol.val == 0
+      check findByAttr(vector, "data-vector-layers-empty", "true") != nil
+      check findByAttr(vector, "aria-label",
+        "Select vector layer Rectangle") == nil
+      check findByAttr(vector, "aria-label", "Select vector layer Circle") == nil
+      check findByAttr(vector, "aria-label", "Select vector layer Line") == nil
+
+      # A symbol that draws shapes lists one row per shape, named by its
+      # ``data-name``, and no empty note.
+      discard vm.selectVectorSymbol(1)
       check vm.vectorEditor.selectedSymbol.val == 1
-      check layer.attributes["aria-selected"] == "true"
+      check findByAttr(vector, "data-vector-layers-empty", "true") == nil
+      let layer = findByAttr(vector, "aria-label", "Select vector layer Rectangle")
+      let dot = findByAttr(vector, "aria-label", "Select vector layer Dot")
+      check layer != nil
+      check dot != nil
+      if layer != nil and dot != nil:
+        check layer.attributes["aria-selected"] == "false"
+        check dot.attributes["aria-selected"] == "true"
+        layer.fireEvent("keydown")
+        check layer.attributes["aria-selected"] == "true"
+        check dot.attributes["aria-selected"] == "false"
+        # Selecting a layer of the open symbol keeps that symbol open.
+        check vm.vectorEditor.selectedSymbol.val == 1
 
       # Phase A demolition (2026-05-28): the inspector's 12 sub-tabs
       # ("Show Fill inspector section" / …) are gone. The sidebar
@@ -1215,7 +1246,17 @@ suite "Editor Shell Views (M2)":
       viewChip.fireEvent("click")
       check vm.commandState(eckInspect).status == ecsSucceeded
       check vm.editMode.val == emView
-      editChip2.fireEvent("keydown")
+      # The chip reads the key (editor spec, "Preview-pane chrome layout"):
+      # Tab, and a modifier key pressed alone, leave the mode where it is;
+      # Enter chooses the chip.
+      for key in ["Tab", "Shift"]:
+        let passed = MockEvent(`type`: "keydown", key: key)
+        editChip2.fireEventWith("keydown", passed)
+        check not passed.defaultPrevented
+        check vm.editMode.val == emView
+      let enter = MockEvent(`type`: "keydown", key: "Enter")
+      editChip2.fireEventWith("keydown", enter)
+      check enter.defaultPrevented
       check vm.commandState(eckEdit).status == ecsSucceeded
       check vm.editMode.val == emEdit
 
@@ -2151,7 +2192,8 @@ suite "Per-item shell effects":
           let status = if j <= i: "loading" else: "idle"
           check findByAttr(tabs[j], "data-ai-assistant-tab-status", status) != nil
           check entries[j].children[0].styles["background-color"] ==
-            (if j <= i: "#F59E0B" else: "#A0A2B0")
+            (if j <= i: "var(--isonim-warn, #995C00)"
+             else: "var(--isonim-text-muted, #646058)")
       dispose()
 
   test "canonical chrome preserves host metadata across viewport rebuilds":

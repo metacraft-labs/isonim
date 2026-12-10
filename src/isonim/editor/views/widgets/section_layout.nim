@@ -331,11 +331,11 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
       r.setAttribute(modeButtons[i], "data-layout-mode-active",
         if isActive: "true" else: "false")
       r.setStyle(modeButtons[i], "background-color",
-        if isActive: "var(--isonim-bg-hover, #EAE6DD)" else: "transparent")
+        if isActive: "var(--isonim-bg-elevated, #EAE6DD)" else: "transparent")
       r.setStyle(modeButtons[i], "color",
         if isActive: textPrimary else: textMuted)
       r.setStyle(modeButtons[i], "box-shadow",
-        if isActive: "0 0 0 1px var(--isonim-border, #E5E0D7)" else: "none")
+        if isActive: "0 0 0 1px var(--isonim-border-elevated, #E5E0D7)" else: "none")
 
   # ----- W / H + constraint ---------------------------------------- #
   # W above H, 4px apart -- stacked full width, like X / Y in Position.

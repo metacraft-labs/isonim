@@ -40,7 +40,7 @@ when defined(js):
 const
   advTextPrimary* = "var(--isonim-text-primary, #1D1C1A)"
   advTextMuted* = "var(--isonim-text-muted, #6B675F)"
-  advTextDisabled* = "var(--isonim-text-dim, #66625A)"
+  advTextDisabled* = "var(--isonim-text-disabled, #66625A)"
   advBorder* = "var(--isonim-border, #E5E0D7)"
   advAccent* = "var(--isonim-accent, #775403)"
   advDanger* = "var(--isonim-error, #BE302A)"

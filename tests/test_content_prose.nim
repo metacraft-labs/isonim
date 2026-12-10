@@ -143,7 +143,9 @@ suite "long-form prose":
       "| escaped | a \\| b, `\\|` |\n| split | `a|b` |\n| ~~gone~~ | x \\\\|")
     let table = doc.blocks[0]
     check table.rows[2] == @["escaped", "a | b, `|`"]
-    check table.rows[3] == @["split", "`a", "b`"]
+    # The unescaped pipe in the backticks makes a third cell, which the
+    # two-column table ignores (GFM example 204).
+    check table.rows[3] == @["split", "`a"]
     check table.rows[4] == @["~~gone~~", "x \\\\"]
     check table.headerSpans.len == 2
     check table.cellSpans.len == table.rows.len
@@ -153,7 +155,7 @@ suite "long-form prose":
     check "<td>link</td><td><a href=\"https://example.org/y\">a link</a> and " &
       "<a href=\"https://example.org/x\">https://example.org/x</a></td>" in html
     check "<td>escaped</td><td>a | b, <code>|</code></td>" in html
-    check "<td>split</td><td>`a</td><td>b`</td>" in html
+    check "<tr><td>split</td><td>`a</td></tr>" in html
     check "<td><del>gone</del></td><td>x \\</td>" in html
     # Links in cells are seen by the reference traversal consumers use to
     # check them.
@@ -161,6 +163,40 @@ suite "long-form prose":
     visitInlineSpans(doc.blocks, proc(span: InlineSpan) =
       if span.kind == ikLink: hrefs.add span.href)
     check hrefs == @["https://example.org/y", "https://example.org/x"]
+
+  test "every table row has the header's cell count, as GFM specifies":
+    # https://github.github.com/gfm/#tables-extension-, example 204: the
+    # header row sets the number of columns; a row with fewer cells is padded
+    # with empty cells and the excess cells of a longer row are ignored. The
+    # cells are counted after the row is split, so an escaped pipe stays in
+    # its cell and an unescaped one inside backticks still ends one.
+    let region = "<div class=\"table-scroll\" role=\"region\" tabindex=\"0\" aria-label=\"Table\">"
+    check renderProseHtml(parseMarkdownDoc("| A | B | C |\n| - | - | - |\n| 1 |")) ==
+      region & "<table><thead><tr><th>A</th><th>B</th><th>C</th></tr></thead><tbody>" &
+      "<tr><td>1</td><td></td><td></td></tr></tbody></table></div>"
+    check renderProseHtml(parseMarkdownDoc("| A |\n| - |\n| 1 | 2 | 3 |")) ==
+      region & "<table><thead><tr><th>A</th></tr></thead><tbody>" &
+      "<tr><td>1</td></tr></tbody></table></div>"
+    let doc = parseMarkdownDoc("| L | C | R |\n| :-- | :-: | --: |\n" &
+      "| a \\| b | `c\\|d` |\n| `e|f` | g | h | `i|j` |\n| \\| | | |")
+    let table = doc.blocks[0]
+    check table.rows == @[@["a | b", "`c|d`", ""], @["`e", "f`", "g"], @["|", "", ""]]
+    check table.cellSpans.len == 3
+    for row in table.cellSpans: check row.len == 3
+    check renderProseHtml(doc) ==
+      region & "<table><thead><tr><th>L</th><th>C</th><th>R</th></tr></thead><tbody>" &
+      "<tr><td>a | b</td><td><code>c|d</code></td><td></td></tr>" &
+      "<tr><td>`e</td><td>f`</td><td>g</td></tr>" &
+      "<tr><td>|</td><td></td><td></td></tr></tbody></table></div>"
+    # A caption and its region name are unaffected by the fitting.
+    let captioned = parseMarkdownBlocks("| A | B |\n| - | - |\n| 1 | 2 | 3 |\n\nTable: Fitted",
+      tableCaptions = true)
+    check captioned[0].rows == @[@["1", "2"]]
+    check renderProseHtml(captioned) ==
+      "<div class=\"table-scroll\" role=\"region\" tabindex=\"0\" aria-labelledby=\"table_caption-1\">" &
+      "<table><caption id=\"table_caption-1\">Fitted</caption>" &
+      "<thead><tr><th>A</th><th>B</th></tr></thead><tbody>" &
+      "<tr><td>1</td><td>2</td></tr></tbody></table></div>"
 
   test "nested tables and code blocks get the same scroll boxes":
     # Quotes and footnotes render their bodies through the same renderer.
