@@ -194,6 +194,12 @@ check-siblings:
 build-tailwind: node-modules
     {{rq}} node tools/tailwind-extract.mjs
 
+# The flake's shared inputs (nixpkgs, flake-parts, git-hooks) follow
+# devops-modules and its outputs are flake-parts: a check of flake.lock and
+# flake.nix that needs neither nix nor the network.
+test-flake-inputs:
+    python3 tests/test_flake_inputs.py
+
 # The hermetic static-site builder (`lib.<system>.buildStaticSite`,
 # nix/static-site.nix) on its fixture: build it in the Nix sandbox, then
 # `--rebuild`, which fails unless the second build is byte-identical. Needs
