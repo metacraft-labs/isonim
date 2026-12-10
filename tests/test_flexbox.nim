@@ -409,3 +409,189 @@ suite "Yoga Flexbox - FlexNode setters":
     check root.getLayout().width == 300
     check root.getLayout().height == 200
     root.free()
+
+# ---------------------------------------------------------------------------
+# LayoutEngine: tree edits, CSS-like styles and computed frames.
+# ---------------------------------------------------------------------------
+
+proc engineWith(handles: openArray[int64]): LayoutEngine =
+  result = newLayoutEngine()
+  for h in handles: discard result.registerNode(h)
+
+proc ys(engine: LayoutEngine; handles: openArray[int64]): seq[float] =
+  for h in handles: result.add engine.getLayout(h).y
+
+proc xs(engine: LayoutEngine; handles: openArray[int64]): seq[float] =
+  for h in handles: result.add engine.getLayout(h).x
+
+proc column(engine: LayoutEngine; root: int64; kids: openArray[int64];
+            w = 300.0; h = 200.0; kidW = 100.0; kidH = 50.0) =
+  engine.setLayoutStyle(root, "width", $w)
+  engine.setLayoutStyle(root, "height", $h)
+  for k in kids:
+    engine.setLayoutStyle(k, "width", $kidW)
+    engine.setLayoutStyle(k, "height", $kidH)
+    engine.addChild(root, k)
+
+proc row(engine: LayoutEngine; root: int64; kids: openArray[int64];
+         w = 300.0; h = 100.0; kidW = 50.0; kidH = 50.0) =
+  engine.column(root, kids, w, h, kidW, kidH)
+  engine.setLayoutStyle(root, "flex-direction", "row")
+
+suite "LayoutEngine - tree":
+  test "registerNode returns the node's index":
+    let engine = newLayoutEngine()
+    check engine.registerNode(10) == 0
+    check engine.registerNode(20) == 1
+    check engine.registerNode(30) == 2
+    engine.freeAll()
+
+  test "addChild and the tree edits ignore handles that are not registered":
+    let engine = engineWith([1'i64, 2])
+    engine.column(1, [2'i64])
+    engine.addChild(1, 99)
+    engine.addChild(99, 2)
+    engine.removeChild(1, 99)
+    engine.removeChild(99, 2)
+    engine.insertChildBefore(99, 2, 2)
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(2).y == 0
+    check engine.nodes[0].children == @[1]
+    engine.freeAll()
+
+  test "parentIndex follows addChild and is -1 for the root":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.addChild(1, 2)
+    engine.addChild(2, 3)
+    check engine.parentIndex(0) == -1
+    check engine.parentIndex(1) == 0
+    check engine.parentIndex(2) == 1
+    engine.freeAll()
+
+  test "removeChild takes the child out of the flow and the tree":
+    let engine = engineWith([1'i64, 2, 3, 4])
+    engine.column(1, [2'i64, 3, 4])
+    engine.removeChild(1, 3)
+    engine.calculateLayout(300, 200)
+    check engine.ys([2'i64, 4]) == @[0.0, 50.0]
+    check engine.nodes[0].children == @[1, 3]
+    check engine.parentIndex(2) == -1
+    engine.freeAll()
+
+  test "removeChild of the first child keeps the others in order":
+    let engine = engineWith([1'i64, 2, 3, 4])
+    engine.column(1, [2'i64, 3, 4])
+    engine.removeChild(1, 2)
+    engine.calculateLayout(300, 200)
+    check engine.ys([3'i64, 4]) == @[0.0, 50.0]
+    check engine.nodes[0].children == @[2, 3]
+    engine.freeAll()
+
+  test "insertChildBefore places the child before the reference":
+    let engine = engineWith([1'i64, 2, 3, 4, 5])
+    engine.column(1, [2'i64, 3])
+    engine.setLayoutStyle(4, "height", "50")
+    engine.setLayoutStyle(5, "height", "50")
+    engine.insertChildBefore(1, 4, 3)   # 2, 4, 3
+    engine.insertChildBefore(1, 5, 3)   # 2, 4, 5, 3
+    engine.calculateLayout(300, 200)
+    check engine.ys([2'i64, 4, 5, 3]) == @[0.0, 50.0, 100.0, 150.0]
+    check engine.nodes[0].children == @[1, 3, 4, 2]
+    check engine.parentIndex(4) == 0
+    engine.freeAll()
+
+  test "insertChildBefore before the first child puts it first":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.column(1, [2'i64])
+    engine.setLayoutStyle(3, "height", "50")
+    engine.insertChildBefore(1, 3, 2)
+    engine.calculateLayout(300, 200)
+    check engine.ys([3'i64, 2]) == @[0.0, 50.0]
+    engine.freeAll()
+
+  test "insertChildBefore appends when the reference is not a child":
+    let engine = engineWith([1'i64, 2, 3, 4, 5])
+    engine.column(1, [2'i64, 3])
+    engine.setLayoutStyle(4, "height", "50")
+    engine.setLayoutStyle(5, "height", "50")
+    engine.insertChildBefore(1, 4, 5)    # registered, but not a child of 1
+    engine.insertChildBefore(1, 5, 999)  # not registered at all
+    engine.calculateLayout(300, 200)
+    check engine.ys([2'i64, 3, 4, 5]) == @[0.0, 50.0, 100.0, 150.0]
+    check engine.nodes[0].children == @[1, 2, 3, 4]
+    engine.freeAll()
+
+  test "freeAll forgets every node, and the engine can be used again":
+    let engine = engineWith([1'i64, 2])
+    engine.column(1, [2'i64])
+    engine.calculateLayout(300, 200)
+    engine.freeAll()
+    check engine.nodes.len == 0
+    check engine.allLayouts().len == 0
+    discard engine.registerNode(7)
+    discard engine.registerNode(8)
+    engine.column(7, [8'i64], w = 120, h = 80, kidW = 30, kidH = 20)
+    engine.setLayoutStyle(1, "width", "999")   # a forgotten handle: no effect
+    engine.calculateLayout(400, 400)
+    check engine.getLayout(7).width == 120
+    check engine.getLayout(8).width == 30
+    check engine.getLayout(1) == LayoutResult()
+    engine.freeAll()
+
+suite "LayoutEngine - results":
+  test "calculateLayout on an empty engine does nothing":
+    let engine = newLayoutEngine()
+    engine.calculateLayout(300, 200)
+    check engine.allLayouts().len == 0
+
+  test "the root fills the available size when it has none of its own":
+    let engine = engineWith([1'i64])
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(1).width == 300
+    check engine.getLayout(1).height == 200
+    engine.freeAll()
+
+  test "getLayout of an unknown handle is all zero":
+    let engine = engineWith([1'i64])
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(42) == LayoutResult()
+    engine.freeAll()
+
+  test "allLayouts lists every view with its handle and frame":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.column(1, [2'i64, 3], kidW = 100, kidH = 40)
+    engine.calculateLayout(300, 200)
+    let all = engine.allLayouts()
+    check all.len == 3
+    check all[0].handle == 1
+    check all[0].layout == LayoutResult(x: 0, y: 0, width: 300, height: 200)
+    check all[1].handle == 2
+    check all[1].layout == LayoutResult(x: 0, y: 0, width: 100, height: 40)
+    check all[2].handle == 3
+    check all[2].layout == LayoutResult(x: 0, y: 40, width: 100, height: 40)
+    engine.freeAll()
+
+  test "allLayoutsFlipped measures y up from the bottom of the parent":
+    # A 300x200 root in an 844-high window, a 100x40 child 10 from the root's
+    # top, and a 20x10 grandchild 5 from the child's top.
+    let engine = engineWith([1'i64, 2, 3])
+    engine.setLayoutStyle(1, "width", "300")
+    engine.setLayoutStyle(1, "height", "200")
+    engine.setLayoutStyle(1, "padding-top", "10")
+    engine.setLayoutStyle(2, "width", "100")
+    engine.setLayoutStyle(2, "height", "40")
+    engine.setLayoutStyle(2, "padding-top", "5")
+    engine.setLayoutStyle(3, "width", "20")
+    engine.setLayoutStyle(3, "height", "10")
+    engine.addChild(1, 2)
+    engine.addChild(2, 3)
+    engine.calculateLayout(300, 844)
+    let flipped = engine.allLayoutsFlipped(844)
+    check flipped.len == 3
+    check flipped[0].handle == 1
+    check flipped[0].layout == LayoutResult(x: 0, y: 644, width: 300, height: 200)
+    check flipped[1].handle == 2
+    check flipped[1].layout == LayoutResult(x: 0, y: 150, width: 100, height: 40)
+    check flipped[2].handle == 3
+    check flipped[2].layout == LayoutResult(x: 0, y: 25, width: 20, height: 10)
+    engine.freeAll()
