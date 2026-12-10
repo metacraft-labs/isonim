@@ -220,3 +220,87 @@ suite "ViewModel dispose":
     ctx.step(50)
     check vm.text.value == "a"
     check vm.answer.value == ""
+
+suite "ViewModel async work: the edges of track and own":
+  test "a stream a cancel hook starts during dispose is cancelled at once":
+    # The cancel of one tracked stream starts another (a producer that
+    # restarts itself on cancel, say). The ViewModel is already disposed
+    # by then, so the new stream must not outlive it.
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = RecordingService(chunks: @["a", "b"], intervalMs: 10)
+    let vm = newReplyVM(svc)
+    var restarted = 0
+    let restarting = newServiceStream[string](proc(e: StreamEmitter[string]) =
+      e.onCancel(proc() =
+        inc restarted
+        vm.startReply()))
+    vm.track(restarting.subscribe(proc(chunk: string) = discard))
+    vm.dispose()
+    check restarted == 1
+    check svc.cancels == 1
+    check svc.armedTimers == 0
+    ctx.step(50)
+    check vm.text.value == ""
+
+  test "track returns the subscription, which the caller can cancel early":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = RecordingService(chunks: @["a", "b", "c"], intervalMs: 10)
+    let vm = newReplyVM(svc)
+    let sub = svc.reply().subscribe(proc(chunk: string) =
+      vm.text.val = vm.text.val & chunk)
+    let returned = vm.track(sub)
+    check returned == sub
+    ctx.step(10)
+    returned.cancel()
+    check svc.cancels == 1
+    check svc.armedTimers == 0
+    ctx.step(50)
+    check vm.text.value == "a"
+    vm.dispose()
+    check svc.cancels == 1
+    # On a disposed ViewModel too, the subscription comes back (cancelled).
+    let late = svc.reply().subscribe(proc(chunk: string) = discard)
+    check vm.track(late) == late
+    check late.isCancelled
+
+  test "tracking nil is a no-op":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = RecordingService(chunks: @["a", "b"], intervalMs: 10)
+    let vm = newReplyVM(svc)
+    var none: StreamSubscription
+    check vm.track(none).isNil
+    vm.startReply()
+    ctx.step(10)
+    check vm.text.value == "a"
+    vm.dispose()
+    check svc.cancels == 1
+    check svc.armedTimers == 0
+    check vm.track(none).isNil
+
+  test "dispose clears disposeProc and disposes the root once":
+    var cleanups = 0
+    let vm = withViewModel proc(dispose: proc()): ReplyVM =
+      onCleanup proc() = inc cleanups
+      ReplyVM(text: createSignal(""), answer: createSignal(""))
+    check vm.disposeProc != nil
+    check not vm.isDisposed
+    vm.dispose()
+    check vm.disposeProc == nil
+    check vm.isDisposed
+    check cleanups == 1
+    vm.dispose()
+    check cleanups == 1
+
+  test "an AsyncState left unset reads idle":
+    type LoadVM = ref object of ViewModel
+      state: AsyncState
+    let vm = LoadVM()
+    check vm.state == asIdle
+    var state: AsyncState
+    check state == asIdle
