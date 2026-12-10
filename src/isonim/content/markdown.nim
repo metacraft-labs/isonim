@@ -1428,6 +1428,32 @@ proc captionParagraph(lines: seq[string]; start: int): tuple[text: string, next:
     result.text.add "\n" & stripped
     inc result.next
 
+proc isTabsOpener(strippedLine: string): bool =
+  strippedLine.startsWith(":::") and strippedLine[3 .. ^1].strip().toLowerAscii() == "tabs"
+
+proc nestedBlockEnd(lines: seq[string]; start: int): int =
+  ## Inside a `:::tabs` body: when `lines[start]` opens a block whose body
+  ## may hold a bare `:::` or an `@tab` line of its own -- a nested
+  ## `:::tabs`, or a directive that reads up to a closing `:::` (content
+  ## directives, `:::figure`, registered directives, admonitions) -- the
+  ## index of the line after that block, closer included, so the tabs
+  ## neither close nor start a panel inside it. `start` when the line
+  ## opens no such block (`:::video` is a single line) or its closer is
+  ## missing, so an unclosed block ends with the panel instead of
+  ## swallowing the tabs' own closer.
+  result = start
+  let stripped = lines[start].strip()
+  if isTabsOpener(stripped):
+    var j = start + 1
+    while j < lines.len:
+      if lines[j].strip() == ":::": return j + 1
+      let next = nestedBlockEnd(lines, j)
+      j = (if next > j: next else: j + 1)
+  elif stripped.startsWith(":::") and stripped != ":::" and directiveName(stripped) != "video":
+    var j = start + 1
+    while j < lines.len and lines[j].strip() != ":::": inc j
+    if j < lines.len: result = j + 1
+
 proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
                            resolveContentPath: proc(contentRelPath: string): string {.closure.} = nil;
                            resolveSymbol: proc(sym: string): string {.closure.} = nil;
@@ -1591,7 +1617,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
         i = captionLine + 1
         continue
 
-    if stripped.startsWith(":::") and stripped[3 .. ^1].strip().toLowerAscii() == "tabs":
+    if isTabsOpener(stripped):
       inc i
       var tabs: seq[TabPanel] = @[]
       var title = ""
@@ -1613,6 +1639,13 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
           panelLine = firstLine + i + 1
           haveTab = true
         else:
+          # A nested block keeps its own `:::` closer and `@tab` lines: the
+          # panel parses it as the top level would.
+          let blockEnd = nestedBlockEnd(lines, i)
+          if blockEnd > i:
+            panelLines.add lines[i ..< blockEnd]
+            i = blockEnd
+            continue
           panelLines.add rawLine
         inc i
       flushTab()
