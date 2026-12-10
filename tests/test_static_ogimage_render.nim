@@ -189,3 +189,19 @@ suite "hermetic templates":
       check false
     except OgImageError as cause:
       check "resvg exited with status 4" in cause.msg
+
+suite "template boundaries":
+  test "a wider template renders short and is refused":
+    try:
+      discard renderOgImage("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 2400 630\"/>", config)
+      check false
+    except OgImageError as cause:
+      check "it rendered at 1200x315" in cause.msg
+
+  test "quoted fragment url()s and data: URLs in any letter case are in-document":
+    let png = "DATA:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    for extra in ["<rect width=\"1\" height=\"1\" style=\"fill: url('#g')\"/>",
+                  "<rect width=\"1\" height=\"1\" style='fill: url(\"#g\")'/>",
+                  "<image href=\"" & png & "\" width=\"10\" height=\"10\"/>"]:
+      checkOgSvg(card("x", extra))
+      check readImageInfo(renderOgImage(card("x", extra), config)).width == 1200
