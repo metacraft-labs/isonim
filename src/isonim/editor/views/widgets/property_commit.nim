@@ -88,8 +88,8 @@ proc inspectorProperty*(vm: EditorVM; property: string): Option[PropertyInfo] =
   ## it. The sections address properties by CSS name (the same string
   ## they already pass to ``inspectorBindingThunk``), so the lookup is
   ## by name rather than by index.
-  let element = vm.inspector.selectedElement.val
-  for prop in element.properties:
+  # Not copied: the rows ask this several times per row on every change.
+  for prop in vm.inspector.selectedElement.inPlace.properties:
     if prop.name == property:
       return some(prop)
   none(PropertyInfo)
@@ -634,6 +634,11 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
   let message = createSignal("")
   let rejected = createSignal(0)
 
+  proc selectedPreviewRefusal(property: string): string =
+    # The selected element's id and path, read in place (`inPlace`).
+    localPreviewRefusal(vm.inspector.selectedElement.inPlace.id,
+      vm.inspector.selectedElement.inPlace.domPath, property)
+
   proc currentChoices(found: Option[PropertyInfo]): seq[SourceScopeChoice] =
     if found.isNone: return @[]
     result = vm.sourceScopeChoices(found.get)
@@ -641,8 +646,7 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
       discard vm.viewport.val
       discard vm.previewRenderedWidth.val
       discard vm.preview.sourceGeneration.val
-      let el = vm.inspector.selectedElement.val
-      let reason = localPreviewRefusal(el.id, el.domPath, capturedProperty)
+      let reason = selectedPreviewRefusal(capturedProperty)
       if reason.len > 0:
         for choice in result.mitems:
           if choice.kind == sskLocalInstance:
@@ -702,7 +706,7 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
     result = @[]
     # Every chip refers to the same selection/story. Signal reads return
     # value snapshots on JS; do not copy the complete element per option.
-    let targetId = vm.inspector.selectedElement.val.id
+    let targetId = vm.inspector.selectedElement.inPlace.id
     let story = vm.selectedStory.val
     let storyLabel = story.group & " / " & story.name
     for i in orderedScopeIndexes(choices, selectedIndex):
@@ -765,8 +769,7 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
       discard vm.previewRenderedWidth.val
       discard vm.preview.sourceGeneration.val
       if effectiveScope() == sskLocalInstance:
-        let el = vm.inspector.selectedElement.val
-        return localPreviewRefusal(el.id, el.domPath, capturedProperty)
+        return selectedPreviewRefusal(capturedProperty)
       return ""
     if not ready: return "Loading editable properties."
     let property = vm.inspectorProperty(capturedProperty)
