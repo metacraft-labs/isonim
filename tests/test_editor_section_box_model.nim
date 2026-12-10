@@ -3989,3 +3989,44 @@ suite "a source class declaration reaches the inspector as authored":
       check vm.value("padding") == "6.0px"
       check vm.authored("padding") == "6.0px"
       dispose()
+
+suite "an authored value holding an escaped semicolon is read back whole":
+  # `var(--a\;b)` is one value: an escaped `;` is part of a custom
+  # property's name (CSS Syntax 3 §4.3.7), not the end of the declaration.
+  # Editor spec "Visual box model": a field shows "any other unit, keyword or
+  # function as written", and the preview shows the same values. Through
+  # the example's production writer.
+  test "a var() whose name escapes `;` is shown whole by the row, the box field and the model":
+    for (property, label) in [("padding-top", "Padding top"),
+        ("margin-bottom", "Margin bottom"), ("padding-left", "Padding left")]:
+      checkpoint property
+      createRoot proc(dispose: proc()) =
+        const value = r"var(--a\;b)"
+        let r = MockRenderer()
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = boxVm(foundation)
+        let panel = renderInspectorPanel[MockRenderer, MockNode](r, vm)
+        proc row(): MockNode =
+          findByAttr(findByAttr(panel, "data-property-row-css-property",
+            property), "data-property-row-input", "true")
+        proc model(): string =
+          for prop in vm.inspector.selectedElement.val.properties:
+            if prop.name == property: return prop.value
+        need(row())
+        let input = row()
+        r.setInputValue(input, value)
+        input.fireEvent("change")
+        if row() == input: input.fireEvent("blur")
+        check vm.inspector.pendingSourceEdits.val.len == 1
+        check model() == value
+        check r.inputOf(row()) == value
+        check r.inputOf(panel.field(label)) == value
+        vm.write()
+        check foundation[] == withCardRule(
+          "padding: 18px; " & property & ": " & value & ";")
+        # After the write, as after the reload it causes.
+        check model() == value
+        check r.inputOf(row()) == value
+        check r.inputOf(panel.field(label)) == value
+        dispose()
