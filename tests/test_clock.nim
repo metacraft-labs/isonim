@@ -74,6 +74,14 @@ suite "withTestClock":
       check currentClock == tc
     check currentClock == prevClock
 
+  test "restores the global clock when the body raises":
+    let tc = newTestClock()
+    let prevClock = currentClock
+    expect ValueError:
+      withTestClock(tc):
+        raise newException(ValueError, "body failed")
+    check currentClock == prevClock
+
 suite "Scheduler":
   test "requestCallback schedules and flushTasks executes":
     # Both clocks use the actual scheduler queue, not a fake scheduler.

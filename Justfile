@@ -490,6 +490,10 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_frame_renderer.nim
     {{rq}} nim c -r tests/test_native_renderer.nim
     {{rq}} nim c -r tests/test_renderer_element_nav.nim
+    # The test renderers' own rules: MockRenderer's likeness to the DOM, and
+    # FrameRenderer's frame ends and placement step.
+    {{rq}} nim c -r tests/test_mock_dom.nim
+    {{rq}} nim c -r tests/test_mock_frames.nim
     # NH-M1: the shared reactive-root scaffold (`renderNative`).
     {{rq}} nim c -r tests/test_render_native_reactive.nim
     {{rq}} nim c -r tests/test_nginx_module.nim
@@ -664,6 +668,8 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_keyed_clear_web.js
     {{rq}} nim js -r tests/test_signals.nim
     {{rq}} nim js -r --out:build/test_frame_renderer.js tests/test_frame_renderer.nim
+    {{rq}} nim js -r --out:build/test_mock_dom.js tests/test_mock_dom.nim
+    {{rq}} nim js -r --out:build/test_mock_frames.js tests/test_mock_frames.nim
     {{rq}} nim js -r tests/test_effects.nim
     {{rq}} nim js -r tests/test_glitch_free.nim
     {{rq}} nim js -d:nodejs --out:build/test_deferred_flush.js tests/test_deferred_flush.nim
