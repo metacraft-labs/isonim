@@ -1953,9 +1953,41 @@ test.describe("IsoNim packaged editor example", () => {
     );
     await expect(sharedReview).toContainText("live preview: selected element");
     await expect(sharedReview).toContainText("Regeneration: required");
+    // The capture records the staged edit's review: the padding commit
+    // preview, the last row of the impact panel. The whole panel is taller
+    // than the inspector's list, so a capture of it either lets the
+    // screenshot centre it (blank space above the list, and the inspector's
+    // header and search field over its rows) or, aligned by its top as the
+    // impact panel capture above is, shows the same rows as that capture and
+    // leaves this review out of view. The review row itself is captured
+    // instead: placed at the list's top (or as near as the list scrolls), it
+    // is whole in view, so nothing of the inspector covers it.
+    const sharedReviewRow = sharedReview.locator(
+      '[data-shared-design-commit-preview="padding"]',
+    );
+    await expect(sharedReviewRow).toContainText("+ padding: 24px");
+    await settleInView(
+      sharedReviewRow,
+      "start",
+      "the shared edit review rests in the inspector's list",
+    );
+    await expect(sharedReviewRow).toBeInViewport({ ratio: 1 });
+    // In view is not enough: the inspector's header and search field sit
+    // above the list, and a row under them is in the viewport too. The
+    // row's first and last lines are what the pointer reaches there.
+    expect(
+      await sharedReviewRow.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        return [box.top + 2, box.bottom - 2].map((y) =>
+          node.contains(document.elementFromPoint(x, y)),
+        );
+      }),
+      "nothing of the inspector covers the shared edit review",
+    ).toEqual([true, true]);
     await expectStableElementSnapshot(
       page,
-      sharedReview,
+      sharedReviewRow,
       "m55-shared-edit-review.png",
     );
     await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");

@@ -1997,7 +1997,8 @@
         "assertions": [
           "Unsaved source edit is visible",
           "Shared commit preview count increases after staging",
-          "Padding commit preview shows + padding: 24px and affected DestinationCard"
+          "Padding commit preview shows + padding: 24px and affected DestinationCard",
+          "Padding commit preview is whole in the inspector list, uncovered by its header"
         ],
         "evidence": [
           "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes"
