@@ -2084,6 +2084,45 @@ proc seedTwoWorkspacesWithNoFlows(): seq[StoryGroup] =
 proc quickNavIconForKind(strip: MockNode; kind: StoryKind): MockNode =
   findByAttr(strip, "data-category-kind", $kind)
 
+when defined(js):
+  # A minimal host document for the JS build, which runs under Node with
+  # no ``document``: ``querySelector`` returns an element whose
+  # ``scrollIntoView`` records the selector and the requested block.
+  proc installQuickNavDocumentStandIn() =
+    {.emit: """
+      globalThis.__quickNavPriorDocument = globalThis.document;
+      globalThis.__quickNavScrolls = [];
+      globalThis.document = {
+        querySelector: function (selector) {
+          return {
+            scrollIntoView: function (opts) {
+              globalThis.__quickNavScrolls.push(
+                selector + ' ' + String(opts && opts.block));
+            }
+          };
+        }
+      };
+    """.}
+
+  proc removeQuickNavDocumentStandIn() =
+    {.emit: """
+      if (globalThis.__quickNavPriorDocument === undefined) {
+        delete globalThis.document;
+      } else {
+        globalThis.document = globalThis.__quickNavPriorDocument;
+      }
+      delete globalThis.__quickNavPriorDocument;
+      delete globalThis.__quickNavScrolls;
+    """.}
+
+  proc quickNavScrollRequests(): seq[string] =
+    var count = 0
+    {.emit: "`count` = globalThis.__quickNavScrolls.length;".}
+    for i in 0 ..< count:
+      var request: cstring
+      {.emit: "`request` = globalThis.__quickNavScrolls[`i`];".}
+      result.add $request
+
 suite "M-EVP-9 sidebar quick nav":
 
   test "quick-nav strip is present in the sidebar, exactly one":
@@ -2297,6 +2336,35 @@ suite "M-EVP-9 sidebar quick nav":
       check vm.sidebar.activeCategory.val.isSome
       check vm.sidebar.activeCategory.val.get == skFoundation
       dispose()
+
+  when defined(js):
+    test "with a host document, a click scrolls its section into view":
+      ## The JS build runs under Node, where no ``document`` exists, so
+      ## the click cases above take the no-document path. This case
+      ## gives the page a minimal document and checks the click still
+      ## asks it to scroll the matching section, and that an empty
+      ## category's icon asks for nothing.
+      installQuickNavDocumentStandIn()
+      try:
+        createRoot do (dispose: proc()):
+          let r = MockRenderer()
+          let vm = createEditorVM()
+          vm.sidebar.groups.val = seedTwoWorkspacesWithNoFlows()
+          let sidebar = renderSidebar[MockRenderer, MockNode](r, vm)
+          let strip = findByAttr(sidebar, "data-sidebar-quicknav", "true")
+          check strip != nil
+
+          quickNavIconForKind(strip, skComponent).fireEvent("click")
+          check vm.sidebar.activeCategory.val == some(skComponent)
+          check quickNavScrollRequests() ==
+            @["[data-quicknav-section=\"components\"] start"]
+
+          quickNavIconForKind(strip, skFlow).fireEvent("click")
+          check vm.sidebar.activeCategory.val == some(skComponent)
+          check quickNavScrollRequests().len == 1
+          dispose()
+      finally:
+        removeQuickNavDocumentStandIn()
 
   test "regression: M-EVP-3 / M-EVP-4 / M-EVP-7 invariants still hold":
     ## Spot-check that the previous-milestone invariants survive the
