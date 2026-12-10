@@ -479,6 +479,7 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_ssr.nim
     {{rq}} nim c -r tests/test_escape_writers.nim
     {{rq}} nim c -r tests/test_streaming.nim
+    {{rq}} nim c -r tests/test_ssr_streaming_deprecations.nim
     {{rq}} nim c -r tests/test_dsl_ssr.nim
     {{rq}} nim c -r tests/test_dsl_helper_calls.nim
     {{rq}} nim c -r tests/test_round_trip.nim
@@ -489,6 +490,10 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_frame_renderer.nim
     {{rq}} nim c -r tests/test_native_renderer.nim
     {{rq}} nim c -r tests/test_renderer_element_nav.nim
+    # The test renderers' own rules: MockRenderer's likeness to the DOM, and
+    # FrameRenderer's frame ends and placement step.
+    {{rq}} nim c -r tests/test_mock_dom.nim
+    {{rq}} nim c -r tests/test_mock_frames.nim
     # NH-M1: the shared reactive-root scaffold (`renderNative`).
     {{rq}} nim c -r tests/test_render_native_reactive.nim
     {{rq}} nim c -r tests/test_nginx_module.nim
@@ -663,6 +668,8 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_keyed_clear_web.js
     {{rq}} nim js -r tests/test_signals.nim
     {{rq}} nim js -r --out:build/test_frame_renderer.js tests/test_frame_renderer.nim
+    {{rq}} nim js -r --out:build/test_mock_dom.js tests/test_mock_dom.nim
+    {{rq}} nim js -r --out:build/test_mock_frames.js tests/test_mock_frames.nim
     {{rq}} nim js -r tests/test_effects.nim
     {{rq}} nim js -r tests/test_glitch_free.nim
     {{rq}} nim js -d:nodejs --out:build/test_deferred_flush.js tests/test_deferred_flush.nim
@@ -821,6 +828,14 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/tests/test_hmr_component.js
     {{rq}} nim js -d:nodejs --out:build/tests/test_hmr_component_parametric.js tests/test_hmr_component_parametric.nim
     python3 tools/run_nim_js_test.py build/tests/test_hmr_component_parametric.js
+    # The same three with -d:isonimHmr: their active-path suites (the registry,
+    # its memos, re-registration and pruning) compile only under the flag.
+    {{rq}} nim js -d:nodejs -d:isonimHmr --out:build/tests/test_hmr_on.js tests/test_hmr.nim
+    python3 tools/run_nim_js_test.py build/tests/test_hmr_on.js
+    {{rq}} nim js -d:nodejs -d:isonimHmr --out:build/tests/test_hmr_component_on.js tests/test_hmr_component.nim
+    python3 tools/run_nim_js_test.py build/tests/test_hmr_component_on.js
+    {{rq}} nim js -d:nodejs -d:isonimHmr --out:build/tests/test_hmr_component_parametric_on.js tests/test_hmr_component_parametric.nim
+    python3 tools/run_nim_js_test.py build/tests/test_hmr_component_parametric_on.js
 
 # Run only signal tests
 test-signals:
@@ -924,6 +939,7 @@ test-ssr:
     {{rq}} nim c -r tests/test_escape_writers.nim
     {{rq}} nim c -r --out:build/test_ssr_serializer_safety tests/test_ssr_serializer_safety.nim
     {{rq}} nim c -r tests/test_streaming.nim
+    {{rq}} nim c -r tests/test_ssr_streaming_deprecations.nim
     {{rq}} nim c -r --out:build/tests/test_loading_boundary_ssr tests/test_loading_boundary_ssr.nim
     {{rq}} nim c -r tests/test_dsl_ssr.nim
     {{rq}} nim c -r tests/test_round_trip.nim
@@ -1097,8 +1113,11 @@ test-daemon-ready-handshake:
     {{rq}} nim c -r --threads:on --out:build/bin/test-daemon-ready-handshake tests/test_daemon_ready_handshake.nim
 
 # Actual CLI and cold producer responsiveness, singleflight and teardown.
+# The suite declares its fixture Harbor in a disposable Repro workspace; the
+# second file runs a case of it from inside a workspace declaring another one.
 test-design-review-harbor-preparation: isonim-review-build
     python3 tests/test_design_review_harbor_preparation.py
+    python3 tests/test_design_review_harbor_preparation_workspace.py
 
 # Real Repro producer/consumer build, source mutation, and failure boundaries.
 test-design-review-harbor-build:

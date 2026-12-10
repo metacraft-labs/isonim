@@ -136,3 +136,21 @@ suite "isonim/content/highlight -- the language registry":
     reg.registerLanguage("nim", LangSpec(keywords: toHashSet(["foo"])))
     check reg.tokenize("nim", "proc foo") == @[Token(kind: tkPlain, text: "proc "),
                                               Token(kind: tkKeyword, text: "foo")]
+
+suite "isonim/content/highlight -- token boundaries":
+  proc pairs(language, code: string): seq[(TokenKind, string)] =
+    for t in tokenize(language, code): result.add (t.kind, t.text)
+
+  test "a number keeps a signed exponent":
+    check pairs("nim", "1e-3") == @[(tkNumber, "1e-3")]
+    check pairs("nim", "1.5e+3") == @[(tkNumber, "1.5e+3")]
+
+  test "an escaped quote does not end a string":
+    check pairs("nim", "\"a\\\"b\" x") == @[(tkString, "\"a\\\"b\""), (tkPlain, " x")]
+
+  test "an identifier with an underscore is not split at a keyword":
+    check pairs("nim", "if_x") == @[(tkPlain, "if_x")]
+
+  test "a block comment token includes its closing delimiter":
+    check pairs("typescript", "/* c */ let") ==
+      @[(tkComment, "/* c */"), (tkPlain, " "), (tkKeyword, "let")]
