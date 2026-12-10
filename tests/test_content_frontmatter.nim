@@ -42,6 +42,12 @@ suite "isonim/content/frontmatter -- splitFrontMatter":
     check bodyRaw == "---\ntitle: Oops\n\n# Body without a closing marker"
     check bodyLine == 1
 
+  test "splitFrontMatter accepts '---' fences with trailing blanks":
+    let (frontRaw, bodyRaw, bodyLine) = splitFrontMatter("---  \ntitle: X\n---\nbody")
+    check frontRaw == "title: X"
+    check bodyRaw == "body"
+    check bodyLine == 4
+
 suite "isonim/content/frontmatter -- scalars":
   test "plain scalars are the rest of the line, trimmed, less a ' #' comment":
     let fm = parseFrontMatterBlock("title: Hello world  \nslug: hello # the URL\nurl: http://a.b/#frag")
@@ -71,6 +77,10 @@ suite "isonim/content/frontmatter -- scalars":
   test "comment lines and blank lines are skipped":
     let fm = parseFrontMatterBlock("# a comment\n\n   # an indented comment\ntitle: T\n")
     check fm.keys == @["title"]
+
+  test "the documented '\\/' escape is a slash, and a tab before '#' starts a comment":
+    check parseFrontMatterBlock("a: \"a\\/b\"").getStr("a") == "a/b"
+    check parseFrontMatterBlock("slug: hello\t# the URL").getStr("slug") == "hello"
 
 suite "isonim/content/frontmatter -- lists and one-level maps":
   test "a flow list, with quoted items that contain commas":
@@ -213,3 +223,12 @@ suite "isonim/content/frontmatter -- outside the subset: errors name the file li
 
   test "well-formed front matter raises nothing (control for the cases above)":
     check errLine("---\na:\n  b: c\nl:\n  - x\nf: [1, 2]\nm: {k: v}\nq: \"\\u00e9\"\n---\nbody") == -1
+
+  test "every UTF-16 surrogate escape is refused, and the code point after them is not":
+    check errLine("---\na: \"\\uDBFF\"\n---\n") == 2
+    check errLine("---\na: \"\\uDFFF\"\n---\n") == 2
+    check errLine("---\na: \"\\uE000\"\n---\n") == -1
+
+  test "an empty item in a flow list":
+    check errLine("---\nt: [a, , b]\n---\n") == 2
+    check errLine("---\nx: y\nt: [a,]\n---\n") == 3
