@@ -16963,7 +16963,84 @@ func renderVectorDefs(doc: VectorDocument; carried = "";
   "<defs>" & defs & "</defs>"
 
 func optimizeVectorSvg*(svg: string): string =
-  svg.replace("\n", "").replace("  ", " ").replace("> <", "><").strip()
+  ## ``svg`` with the whitespace that means nothing taken out, and nothing
+  ## else changed, so every value and every text means what it meant:
+  ##
+  ## - a text that is whitespace alone, between two elements (indentation
+  ##   and line breaks), is dropped;
+  ## - inside a tag, a run of whitespace between the name and the
+  ##   attributes is one space;
+  ## - inside an attribute value, a line break or tab is a space, as XML
+  ##   reads it there anyway: path data, a transform list or a list of
+  ##   points takes it as a separator, so the tokens it separated stay
+  ##   apart (``translate(8\n8)`` is ``translate(8 8)``, never
+  ##   ``translate(88)``);
+  ## - any other text, comments, CDATA sections and processing
+  ##   instructions are kept as written.
+  ##
+  ## Normalising its own result again changes nothing.
+  const blank = {' ', '\t', '\n', '\r'}
+  result = newStringOfCap(svg.len)
+  var i = 0
+  while i < svg.len:
+    if svg[i] != '<':
+      # A text: up to the next tag.
+      var stop = svg.find('<', i)
+      if stop < 0:
+        stop = svg.len
+      var onlyBlank = true
+      for j in i ..< stop:
+        if svg[j] notin blank:
+          onlyBlank = false
+          break
+      if not onlyBlank:
+        result.add svg[i ..< stop]
+      i = stop
+      continue
+    # Markup whose contents may hold quotes or ``>``: kept as written.
+    var closing = ""
+    if svg.continuesWith("<!--", i):
+      closing = "-->"
+    elif svg.continuesWith("<![CDATA[", i):
+      closing = "]]>"
+    elif svg.continuesWith("<?", i):
+      closing = "?>"
+    if closing.len > 0:
+      let stop = svg.find(closing, i + 2)
+      let last = if stop < 0: svg.len else: stop + closing.len
+      result.add svg[i ..< last]
+      i = last
+      continue
+    # A tag: its whitespace collapsed outside the attribute values, and a
+    # line break or tab inside a value written as a space.
+    var quote = '\0'
+    while i < svg.len:
+      let c = svg[i]
+      if quote != '\0':
+        if c == quote:
+          quote = '\0'
+          result.add c
+        elif c == '\r' and i + 1 < svg.len and svg[i + 1] == '\n':
+          # A CRLF is one line break, as XML reads it.
+          result.add ' '
+          inc i
+        elif c in blank:
+          result.add ' '
+        else:
+          result.add c
+        inc i
+      elif c in blank:
+        while i < svg.len and svg[i] in blank:
+          inc i
+        result.add ' '
+      else:
+        if c == '"' or c == '\'':
+          quote = c
+        result.add c
+        inc i
+        if c == '>':
+          break
+  result = result.strip()
 
 type
   VectorSvgAttributes = seq[tuple[name, value: string]]
