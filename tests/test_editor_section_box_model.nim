@@ -1023,9 +1023,8 @@ suite "shorthand sides follow the rule's declaration order":
       dispose()
 
   test "a side an @media rule decides keeps its value when the base rule is not in pixels":
-    ## Issue 2026-11-04-a-shorthand-edit-moves-a-side-another-rule-decides-
-    ## when-units-differ, case 1: `1rem` against a captured 30px top cannot be
-    ## compared; the capture's measurement of which rule decides the side can.
+    ## Case 1: `1rem` against a captured 30px top cannot be compared; the
+    ## capture's measurement of which rule decides the side can.
     createRoot proc(dispose: proc()) =
       let r = MockRenderer()
       let foundation = new(string)
