@@ -115,7 +115,7 @@ import isonim/core/[signals, computation, owner, batch, graph]
 import ./async_value
 import ./deferred
 
-export OutcomeKind, Outcome
+export OutcomeKind, Outcome, async_value.`==`
 
 type
   WhenBusy* {.pure.} = enum

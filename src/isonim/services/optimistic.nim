@@ -165,7 +165,7 @@ import ./async_value
 # actions whose runs guess; nothing else in IsoNim instantiates it.
 import ./actions {.all.}
 
-export OutcomeKind, Outcome
+export OutcomeKind, Outcome, async_value.`==`
 
 type
   Edit*[T] = proc(base: T): T

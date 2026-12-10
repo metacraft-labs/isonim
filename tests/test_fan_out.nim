@@ -366,6 +366,22 @@ proc asAnAsyncValue(s: Scenario) {.async.} =
            "only the new question's chunks: " & $av.val.mapIt(describe(it)))
   av.dispose()
 
+proc chunkEquality(s: Scenario) {.async.} =
+  ## Two chunks are equal when their index and their outcome are.
+  proc answered(index: int; value: string): FanOutChunk[string] =
+    FanOutChunk[string](index: index, outcome: Outcome[string](
+      kind: OutcomeKind.answered, value: value))
+  proc failed(index: int; message: string): FanOutChunk[string] =
+    FanOutChunk[string](index: index, outcome: Outcome[string](
+      kind: OutcomeKind.failed, error: message))
+  s.expect(answered(0, "a") == answered(0, "a"), "same index, same answer")
+  s.expect(failed(1, "offline") == failed(1, "offline"),
+           "same index, same message")
+  s.expect(answered(0, "a") != answered(1, "a"), "the index differs")
+  s.expect(answered(0, "a") != answered(0, "b"), "the answer differs")
+  s.expect(failed(0, "offline") != failed(0, "timeout"), "the message differs")
+  s.expect(answered(0, "") != failed(0, ""), "the kind differs")
+
 # --------------------------------------------------------------------------
 
 when defined(js):
@@ -392,6 +408,8 @@ proc main() {.async.} =
     proc(s: Scenario): Future[void] = limitBoundsConcurrency(s))
   await run("as an async value's service, a new question cancels the old one",
     proc(s: Scenario): Future[void] = asAnAsyncValue(s))
+  await run("chunks are equal when their index and their outcome are",
+    proc(s: Scenario): Future[void] = chunkEquality(s))
   when defined(js):
     if ok:
       {.emit: "process.exitCode = 0;".}

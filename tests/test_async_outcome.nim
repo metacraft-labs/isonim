@@ -671,6 +671,11 @@ suite "async value: Outcome equality":
     ctx.step(10)
     check av.ready
     check av.val == answer
-    av.mutate(answer)                 # an equal local write changes nothing
-    check av.val == answer
+    # The value's answer signal notifies on every write (it compares
+    # nothing), so an async value needs Outcome's == to compile, not to
+    # suppress a write; the signal test above checks the suppression.
+    let edited = @[Outcome[int](kind: OutcomeKind.answered, value: 8)]
+    av.mutate(edited)
+    check av.val == edited
+    check av.val != answer
     av.dispose()
