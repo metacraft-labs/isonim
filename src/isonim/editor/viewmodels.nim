@@ -268,6 +268,15 @@ type
     conflicts*: Signal[seq[CSSSourceConflict]]
     undoStack*: Signal[seq[CSSPropertyEditTransaction]]
     redoStack*: Signal[seq[CSSPropertyEditTransaction]]
+    unwrittenUndos*: seq[CSSPropertyEditTransaction]
+      ## Entries undone after their write, while the plan of that undo is
+      ## still pending, as they were when undone. A new edit ends redo
+      ## (`pruneCutOffRedo` and each history's own commit) and takes them off
+      ## the redo stack, but does not write the undo: Revert and Discard
+      ## still drop its plan, and the file keeps the edit, so they put the
+      ## entry back from here (`unwrittenUndosToPutBack`). An entry whose
+      ## undo is no longer pending (written, or withdrawn by a redo) is
+      ## ignored and dropped the next time one is added.
     lastHistoryId*: int
       ## Last ``SourceEditPlan.historyId`` handed to a history entry. One
       ## counter for the inspector, component-property, foundation and vector
@@ -342,6 +351,8 @@ type
     diagnostics*: Signal[seq[VectorDiagnostic]]
     undoStack*: Signal[seq[VectorEditTransaction]]
     redoStack*: Signal[seq[VectorEditTransaction]]
+    unwrittenUndos*: seq[VectorEditTransaction]
+      ## As `InspectorVM.unwrittenUndos`, for this history.
     historySteps*: Signal[int]
       ## Counts the undo and redo steps of the vector history, written once
       ## a step is complete (its document and both stacks are current), so a
@@ -382,6 +393,8 @@ type
     diagnostics*: Signal[seq[FoundationEditDiagnostic]]
     undoStack*: Signal[seq[FoundationEditHistoryEntry]]
     redoStack*: Signal[seq[FoundationEditHistoryEntry]]
+    unwrittenUndos*: seq[FoundationEditHistoryEntry]
+      ## As `InspectorVM.unwrittenUndos`, for this history.
     availableCategories*: Memo[seq[FoundationTokenKind]]
     filteredTokens*: Memo[seq[FoundationTokenEntry]]
     selectedToken*: Memo[FoundationTokenEntry]
@@ -395,6 +408,8 @@ type
     selectedVariant*: Signal[int]
     undoStack*: Signal[seq[ComponentVariantEditHistoryEntry]]
     redoStack*: Signal[seq[ComponentVariantEditHistoryEntry]]
+    unwrittenUndos*: seq[ComponentVariantEditHistoryEntry]
+      ## As `InspectorVM.unwrittenUndos`, for this history.
     variantMatrix*: Memo[seq[ComponentVariantMatrixCell]]
     hasDiagnostics*: Memo[bool]
 
@@ -4296,27 +4311,82 @@ proc scheduleStagedWrite(editor: EditorVM) =
 func historyEntryOnDisk[T](entry: T): bool =
   entry.lastWrite.recorded and entry.lastWriteApplied
 
-func splitUnsavedHistory[T](undo, redo: seq[T]): tuple[kept, unsaved,
+func undoStillPending[T](entry: T; pending: seq[SourceEditPlan]): bool =
+  ## Whether ``entry`` was undone after its write and that undo is staged but
+  ## not written: the journal holds the plan that restores exactly the lines
+  ## its write replaced (`restorePlan`). A restoring plan is never replaced
+  ## by a later edit (`replacesJournaledPlan`), so it stays pending until it
+  ## is written, a redo withdraws it, or Revert drops it. A redo of the entry
+  ## after its undo was written restores the undo's own write, a different
+  ## receipt, so it is not taken for the undo.
+  let id = entry.sourceEdit.historyId
+  id > 0 and entry.historyEntryOnDisk and pending.anyIt(
+    it.historyId == id and it.restoreWrite.recorded and
+      it.restoreWrite.sequence == entry.lastWrite.sequence)
+
+proc noteUnwrittenUndo[T](unwritten: var seq[T]; entry: T;
+    pending: seq[SourceEditPlan]) =
+  ## Remember ``entry``, just undone, while its undo is pending (see
+  ## `InspectorVM.unwrittenUndos`), and forget the entries whose undo no
+  ## longer is.
+  var kept: seq[T] = @[]
+  for remembered in unwritten:
+    if remembered.sourceEdit.historyId != entry.sourceEdit.historyId and
+        remembered.undoStillPending(pending):
+      kept.add remembered
+  if entry.undoStillPending(pending):
+    kept.add entry
+  unwritten = kept
+
+func unwrittenUndosToPutBack[T](redo, unwritten: seq[T];
+    pending: seq[SourceEditPlan]): seq[T] =
+  ## The entries whose undo Revert/Discard drops unwritten, so that the file
+  ## keeps their edit and the model must show it again, in the order the
+  ## edits were made (most recently undone first: undo walks back from the
+  ## latest edit), so that putting them back in this order redoes them as
+  ## they were made.
+  ##
+  ## Those on top of the redo stack whose write is on disk, and those a later
+  ## edit took off the redo stack (it ended redo) while their undo is still
+  ## pending (``unwritten``, from `noteUnwrittenUndo`). ``pending`` is the
+  ## journal before Revert empties it.
+  var r = redo.high
+  while r >= 0 and redo[r].historyEntryOnDisk:
+    result.add redo[r]
+    dec r
+  var added = false
+  for entry in unwritten:
+    let id = entry.sourceEdit.historyId
+    if result.anyIt(it.sourceEdit.historyId == id) or
+        not entry.undoStillPending(pending):
+      continue
+    result.add entry
+    added = true
+  if added:
+    result.sort(proc(a, b: T): int =
+      cmp(a.sourceEdit.historyId, b.sourceEdit.historyId))
+
+func splitUnsavedHistory[T](undo, redo: seq[T]; unwritten: seq[T] = @[];
+    pending: seq[SourceEditPlan] = @[]): tuple[kept, unsaved,
     reapply: seq[T]] =
   ## What Revert/Discard throws away from a component-property, foundation or
   ## vector history now that it survives writes.
   ##
   ## ``unsaved``: undo-stack entries above the last one whose write is on
-  ## disk, top first; their model changes are reverted. ``reapply``: redo-stack
-  ## entries whose undo never reached disk, most recently undone first; the
-  ## discarded undo is reversed so the model again matches the file. Everything
-  ## else on the redo stack stops being redoable, which is what discarding it
-  ## means. Same rule as `discardCssPropertyEdits`: written work is kept.
+  ## disk, top first; their model changes are reverted. ``reapply``: the
+  ## entries whose undo never reached disk (`unwrittenUndosToPutBack`), in
+  ## the order they were made; the discarded undo is reversed so the model
+  ## again matches the file. Everything else on the redo stack stops being
+  ## redoable, which is what discarding it means. Same rule as
+  ## `discardCssPropertyEdits`: written work is kept. Without ``unwritten``
+  ## and ``pending`` (the `isDirty` memos) only the redo stack is read.
   var top = undo.len
   while top > 0 and not undo[top - 1].historyEntryOnDisk:
     dec top
   result.kept = undo[0 ..< top]
   for i in countdown(undo.high, top):
     result.unsaved.add undo[i]
-  var r = redo.high
-  while r >= 0 and redo[r].historyEntryOnDisk:
-    result.reapply.add redo[r]
-    dec r
+  result.reapply = unwrittenUndosToPutBack(redo, unwritten, pending)
 
 type
   EditorHistoryKind* = enum
@@ -4787,9 +4857,15 @@ proc runEditorCommand*(editor: EditorVM;
     # The inspector's half also asks the preview to show what the file holds
     # again, as undoing each withdrawn edit would: its edits are the ones the
     # preview shows before they are written.
+    #
+    # An undo staged but not written is found from the journal as it was
+    # before Revert, since a later edit may have taken its entry off the
+    # redo stack (`unwrittenUndosToPutBack`).
+    let pending = editor.inspector.pendingSourceEdits.val
     editor.inspector.discardCssPropertyEdits()
     let foundationSplit = splitUnsavedHistory(editor.foundations.undoStack.val,
-      editor.foundations.redoStack.val)
+      editor.foundations.redoStack.val, editor.foundations.unwrittenUndos,
+      pending)
     if foundationSplit.unsaved.len > 0 or foundationSplit.reapply.len > 0:
       var updatedTokens = editor.foundations.tokens.val
       var selectedKey = ""
@@ -4808,7 +4884,7 @@ proc runEditorCommand*(editor: EditorVM;
       editor.foundations.tokens.val = updatedTokens
       editor.foundations.selectedTokenKey.val = selectedKey
     let variantSplit = splitUnsavedHistory(editor.variants.undoStack.val,
-      editor.variants.redoStack.val)
+      editor.variants.redoStack.val, editor.variants.unwrittenUndos, pending)
     if variantSplit.unsaved.len > 0 or variantSplit.reapply.len > 0:
       var updatedVariants = editor.variants.variants.val
       var selected = editor.variants.selectedVariant.val
@@ -4829,7 +4905,8 @@ proc runEditorCommand*(editor: EditorVM;
       editor.variants.variants.val = updatedVariants
       editor.variants.selectedVariant.val = selected
     let vectorSplit = splitUnsavedHistory(editor.vectorEditor.undoStack.val,
-      editor.vectorEditor.redoStack.val)
+      editor.vectorEditor.redoStack.val, editor.vectorEditor.unwrittenUndos,
+      pending)
     # Each reverted or reapplied edit leaves its own symbol's document (the
     # last one per symbol wins, as for the tokens and variants above); the
     # open document follows only an edit of the open symbol.
@@ -4839,14 +4916,17 @@ proc runEditorCommand*(editor: EditorVM;
       editor.followVectorSymbolDocument(history.afterDocument)
     editor.foundations.undoStack.val = foundationSplit.kept & foundationSplit.reapply
     editor.foundations.redoStack.val = @[]
+    editor.foundations.unwrittenUndos = @[]
     editor.foundations.impacts.val = @[]
     editor.foundations.diagnostics.val = @[]
     editor.variants.undoStack.val = variantSplit.kept & variantSplit.reapply
     editor.variants.redoStack.val = @[]
+    editor.variants.unwrittenUndos = @[]
     editor.variants.diagnostics.val = @[]
     editor.variants.stateDiagnostics.val = @[]
     editor.vectorEditor.undoStack.val = vectorSplit.kept & vectorSplit.reapply
     editor.vectorEditor.redoStack.val = @[]
+    editor.vectorEditor.unwrittenUndos = @[]
     editor.inspector.conflicts.val = @[]
     editor.inspector.editDiagnostics.val = @[]
     editor.chat.accumulatedEdits.val = @[]
@@ -7132,6 +7212,8 @@ proc undoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.} =
     inspector.historyNotice.val = "Undone: this " & txn.sourceEdit.property &
       " edit had been replaced by an accepted agent proposal before it was " &
       "saved, so the file keeps the proposal."
+  inspector.unwrittenUndos.noteUnwrittenUndo(inspector.redoStack.val[^1],
+    inspector.pendingSourceEdits.val)
   true
 
 proc redoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.} =
@@ -7292,11 +7374,12 @@ proc discardCssPropertyEdits*(inspector: InspectorVM) =
     changed = true
   # The undos never written, most recently undone first: undo walks back from
   # the latest edit, so that is the earliest of them, and putting them back
-  # in this order redoes them in the order they were made.
-  let redo = inspector.redoStack.val
-  var r = redo.high
-  while r >= 0 and redo[r].historyEntryOnDisk:
-    var txn = redo[r]
+  # in this order redoes them in the order they were made. A later edit
+  # ends redo without writing the undo, so the entries it took off the redo
+  # stack are among them (`unwrittenUndosToPutBack`).
+  for undone in unwrittenUndosToPutBack(inspector.redoStack.val,
+      inspector.unwrittenUndos, inspector.pendingSourceEdits.val):
+    var txn = undone
     # Its write is on disk: a later Revert keeps it.
     txn.saved = true
     shown.add previewValueFor(txn.afterElement, txn.sourceEdit.property,
@@ -7306,11 +7389,11 @@ proc discardCssPropertyEdits*(inspector: InspectorVM) =
     inspector.selectedElement.val = txn.afterElement
     kept.add txn
     changed = true
-    dec r
   if changed:
     inspector.undoStack.val = kept
   inspector.clearSourceEditJournal()
   inspector.redoStack.val = @[]
+  inspector.unwrittenUndos = @[]
   # Last, with nothing left pending, so the preview view's answer finds no
   # write to come (`EditorVM.notePreviewValueApplied`).
   inspector.requestPreviewValues(shown)
@@ -11043,6 +11126,8 @@ proc undoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
     result = prev
     result.add entry
   editor.applySourceHistoryStep(step, entry.sourceEdit, replaceExisting = true)
+  editor.foundations.unwrittenUndos.noteUnwrittenUndo(entry,
+    editor.inspector.pendingSourceEdits.val)
   editor.journalSupersededHistoryBelow(editor.foundations.undoStack.val,
     entry.sourceEdit)
   true
@@ -12234,6 +12319,8 @@ proc undoComponentVariantEdit*(editor: EditorVM): bool {.discardable.} =
     result = prev
     result.add entry
   editor.applySourceHistoryStep(step, entry.sourceEdit, replaceExisting = true)
+  editor.variants.unwrittenUndos.noteUnwrittenUndo(entry,
+    editor.inspector.pendingSourceEdits.val)
   editor.journalSupersededHistoryBelow(editor.variants.undoStack.val,
     entry.sourceEdit)
   true
@@ -18802,6 +18889,8 @@ proc undoVectorEdit*(editor: EditorVM): bool {.discardable.} =
   # it only when that symbol is the open one.
   editor.followVectorSymbolDocument(tx.beforeDocument)
   editor.applySourceHistoryStep(step, tx.sourceEdit, replaceExisting = false)
+  editor.vectorEditor.unwrittenUndos.noteUnwrittenUndo(tx,
+    editor.inspector.pendingSourceEdits.val)
   editor.vectorEditor.historyStepSymbol = tx.beforeDocument.source.symbolKey
   editor.vectorEditor.historySteps.val = editor.vectorEditor.historySteps.val + 1
   true
