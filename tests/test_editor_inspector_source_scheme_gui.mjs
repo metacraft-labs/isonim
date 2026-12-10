@@ -1,7 +1,5 @@
 /** A native inspector edit is written into the rule the preview's own
- * cascade uses, for conditions only the preview can answer (isonim-pm issue
- * 2026-11-15-edit-target-at-width-ignores-important-and-never-targets-a-rule-
- * in-layer, round 2).
+ * cascade uses, for conditions only the preview can answer.
  *
  * The fixture's `#action` declares `width:120px` and a later
  * `@media (prefers-color-scheme: dark)` block declares `width:60px`.

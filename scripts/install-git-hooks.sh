@@ -55,8 +55,7 @@ for stage in "${stages[@]}"; do
 	hook="$hooks_dir/$stage"
 	# A hook this installer must not overwrite is reported and left, and the
 	# stage is skipped: the dev-shell handoff never fails the shell, and
-	# `repro hooks ensure --vcs` reconciles what is left
-	# (reprobuild-pm spec/CLI/hooks.md, "Dev-shell handoff").
+	# `repro hooks ensure --vcs` reconciles what is left.
 	if [[ -L $hook ]]; then
 		echo "git-hooks: $hook is a symlink; leaving it and not installing the $stage" \
 			"check. Run 'repro hooks ensure --vcs' to reconcile." >&2

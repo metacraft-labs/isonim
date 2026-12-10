@@ -1,12 +1,10 @@
 /** An accepted agent proposal asks the act-time questions a commit asks, and a
  * written token removal survives View then Edit (Chromium).
  *
- * isonim-pm issue 2026-11-19-an-accepted-agent-proposal-can-write-a-token-
- * removal-the-preview-does-not-record; editor spec "Saving" ("a commit" means
- * every path that stages a source edit; a refusal the editor can know at the
- * act is made at the act; Reset is enabled only where the write would
- * succeed) and "Visual box model" (the preview shows the same values before
- * the write and after it).
+ * Editor spec "Saving" ("a commit" means every path that stages a source edit;
+ * a refusal the editor can know at the act is made at the act; Reset is enabled
+ * only where the write would succeed) and "Visual box model" (the preview shows
+ * the same values before the write and after it).
  *
  * Nothing in the tree proposes a token removal or declares a token entry
  * removable, so the shorthand-order host has two test-only knobs, inert when
@@ -31,10 +29,7 @@
  *   5. the same Reset, View and Edit BEFORE the write (the page's clock is
  *      Playwright's fake clock, paused so the rebuild falls inside the 900 ms
  *      auto-save debounce), then the write.
- * And (isonim-pm issues 2026-11-23-accepting-an-agent-proposal-writes-its-
- * css-values-without-validation and 2026-12-01-native-writes-and-agent-
- * proposals-do-not-check-a-priority-changed-since-staging; editor spec
- * "Planned interaction parity" and "Saving"):
+ * And (editor spec "Planned interaction parity" and "Saving"):
  *   - a proposal whose value its row would refuse is refused at acceptance
  *     with the row's reason, on the card; nothing staged or written;
  *   - a proposal staged against a normal declaration that another author

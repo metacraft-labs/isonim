@@ -1,11 +1,9 @@
 /** A vector canvas edit the editor refuses at the act is taken off the
  * canvas, back to the canvas the editor last accepted, once -- with no
  * further source change -- and its reason is shown under the canvas
- * (isonim-pm issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-
- * staged-instead-of-refused-at-the-act, vector editor; review V1/V2 of
- * ro-canvas round 2; editor spec "Saving": a refusal the editor can know at
- * the act is made at the act, so a refused change never reaches the
- * preview, the history or the journal).
+ * (editor spec "Saving": a refusal the editor can know at the act is made at
+ * the act, so a refused change never reaches the preview, the history or the
+ * journal).
  *
  * Cases: (1) a workspace read-only for source changes: one drawing with the
  * Rectangle tool is refused -- the shape count returns to the count before

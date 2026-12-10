@@ -306,11 +306,10 @@ try {
  await page.locator('[data-preview-chrome-bar="true"]').click({position:{x:1,y:1}});await page.keyboard.press('ControlOrMeta+z');await waitApplied(wholeOpacity.state.undoCount);assert.equal(source(),wholeOpacity.source);assert.deepEqual(JSON.parse(readFileSync(project+'/.isonim/catalog.json','utf8')),JSON.parse(wholeOpacity.catalog));
  await page.reload();await page.waitForFunction(()=>!!window.__popupAcceptance);await page.locator('[data-toolbar-cluster="mode"] [aria-label="Switch to edit mode"]').click();await page.locator('[data-scene-graph-row="action"]').click();if(await appearance.getAttribute('aria-expanded')==='false')await appearance.click();assert.equal(await opacityInput.inputValue(),'7');assert.equal(source(),wholeOpacity.source);
  record('Exact reverse opacity projection displays7 without float noise and preserves ratio/source/history through no-op edits changed8percent undo and reload');
- // isonim-pm issue 2026-12-02-a-native-undo-overwrites-a-value-another-
- // author-wrote-after-the-edit (editor spec "Saving"): a native undo expects
- // the value its edit wrote. Another author's value, which a catalog refresh
- // shows (so the source hash is current), is refused with nothing written;
- // once it is gone again, the undo is written.
+ // Editor spec "Saving": a native undo expects the value its edit wrote.
+ // Another author's value, which a catalog refresh shows (so the source hash is
+ // current), is refused with nothing written; once it is gone again, the undo
+ // is written.
  {
   await page.locator('[data-scene-graph-row="action"]').click();
   const history=(await snapshot()).undoCount,beforeEdit=source();
