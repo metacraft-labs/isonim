@@ -19,8 +19,9 @@
 ## stand-ins, because Node has no DOM. (1) `helpers/ssr_dom_shim`: elements,
 ## text, attributes and the server's markup parsed into a tree. (2)
 ## `helpers/custom_elements_shim`: the `HTMLElement` base class, the
-## `customElements` registry, `attachShadow`, and the connection a browser
-## makes when an element enters the document (the shim's `create`).
+## `customElements` registry, `attachShadow`, and a `create` that connects
+## an instance as soon as it is made (a shim simplification: a browser
+## connects an element when it is inserted into the document).
 ## `registerCustomElement` and the element class it defines are the real ones.
 
 when not defined(js):
@@ -59,6 +60,8 @@ suite "custom-elements shim, imported by another module":
       cstring"Hello, World"
 
   test "document.createElement of a registered tag gives a connected instance":
+    # The shim connects the instance on creation, a simplification: a
+    # browser runs `connectedCallback` only when the element is inserted.
     let el = document.createElement("shim-greet")
     check isHtmlElement(el)
     check getShadowTextContent(el) == cstring"Hello, World"
