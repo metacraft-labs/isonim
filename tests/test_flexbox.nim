@@ -595,3 +595,320 @@ suite "LayoutEngine - results":
     check flipped[2].handle == 3
     check flipped[2].layout == LayoutResult(x: 0, y: 25, width: 20, height: 10)
     engine.freeAll()
+
+suite "LayoutEngine - style values":
+  test "a style for an unknown handle is ignored":
+    let engine = engineWith([1'i64])
+    engine.setLayoutStyle(42, "width", "100")
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(1).width == 300
+    engine.freeAll()
+
+  test "px and dp units and surrounding spaces are accepted":
+    let engine = engineWith([1'i64, 2, 3, 4, 5])
+    engine.setLayoutStyle(1, "align-items", "flex-start")
+    for h in [2'i64, 3, 4, 5]: engine.addChild(1, h)
+    engine.setLayoutStyle(2, "width", "100px")
+    engine.setLayoutStyle(3, "width", "110dp")
+    engine.setLayoutStyle(4, "width", " 120 ")
+    engine.setLayoutStyle(5, "width", "+130")
+    engine.calculateLayout(300, 400)
+    check engine.getLayout(2).width == 100
+    check engine.getLayout(3).width == 110
+    check engine.getLayout(4).width == 120
+    check engine.getLayout(5).width == 130
+    engine.freeAll()
+
+  test "a fraction with a leading dot is a number":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.row(1, [2'i64, 3], w = 300, kidW = 0)
+    engine.setLayoutStyle(2, "flex-grow", ".5")
+    engine.setLayoutStyle(3, "flex-grow", "1")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 100
+    check engine.getLayout(3).width == 200
+    engine.freeAll()
+
+  test "a value that is not a number leaves the earlier one in place":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.row(1, [2'i64, 3], w = 100, h = 20, kidW = 0)
+    engine.setLayoutStyle(2, "flex-grow", "1")
+    engine.setLayoutStyle(2, "flex-shrink", "1")
+    engine.setLayoutStyle(2, "min-width", "80")
+    engine.setLayoutStyle(3, "width", "60")
+    for bad in ["", "  ", "8em", "auto", "inf", "nan"]:
+      engine.setLayoutStyle(2, "min-width", bad)
+    engine.setLayoutStyle(3, "width", "inf")
+    engine.calculateLayout(100, 20)
+    check engine.getLayout(2).width == 80
+    check engine.getLayout(3).width == 60
+    engine.freeAll()
+
+  test "min-height: 0 removes an earlier minimum":
+    let engine = engineWith([1'i64, 2])
+    engine.setLayoutStyle(1, "height", "100")
+    engine.addChild(1, 2)
+    engine.setLayoutStyle(2, "height", "10")
+    engine.setLayoutStyle(2, "min-height", "40")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).height == 40
+    engine.setLayoutStyle(2, "min-height", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).height == 10
+    engine.freeAll()
+
+  test "max-width and max-height cap the size":
+    let engine = engineWith([1'i64, 2])
+    engine.setLayoutStyle(1, "align-items", "flex-start")
+    engine.addChild(1, 2)
+    engine.setLayoutStyle(2, "width", "200")
+    engine.setLayoutStyle(2, "height", "90")
+    engine.setLayoutStyle(2, "max-width", "120")
+    engine.setLayoutStyle(2, "max-height", "30")
+    engine.calculateLayout(300, 300)
+    check engine.getLayout(2).width == 120
+    check engine.getLayout(2).height == 30
+    engine.freeAll()
+
+  test "padding pads every edge, and padding: 0 removes it":
+    let engine = engineWith([1'i64, 2])
+    engine.column(1, [2'i64])
+    engine.setLayoutStyle(1, "padding", "20")
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(2).x == 20
+    check engine.getLayout(2).y == 20
+    engine.setLayoutStyle(1, "padding", "0")
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(2).x == 0
+    check engine.getLayout(2).y == 0
+    engine.freeAll()
+
+  test "each padding side pads its own edge":
+    # Each child is centred in its own 100x100 box, so the offset reads which
+    # side got the padding.
+    for (prop, x, y) in [("padding-left", 30.0, 20.0), ("padding-right", 10.0, 20.0),
+                         ("padding-top", 20.0, 30.0), ("padding-bottom", 20.0, 10.0)]:
+      let engine = engineWith([1'i64, 2])
+      engine.column(1, [2'i64], w = 100, h = 100, kidW = 60, kidH = 60)
+      engine.setLayoutStyle(1, "align-items", "center")
+      engine.setLayoutStyle(1, "justify-content", "center")
+      engine.setLayoutStyle(1, prop, "20")
+      engine.calculateLayout(100, 100)
+      checkpoint prop
+      check engine.getLayout(2).x == x
+      check engine.getLayout(2).y == y
+      engine.freeAll()
+
+  test "margin offsets every edge":
+    let engine = engineWith([1'i64, 2])
+    engine.column(1, [2'i64])
+    engine.setLayoutStyle(2, "margin", "8")
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(2).x == 8
+    check engine.getLayout(2).y == 8
+    engine.freeAll()
+
+  test "each margin side pushes from its own edge":
+    for (prop, x, y) in [("margin-left", 30.0, 20.0), ("margin-right", 10.0, 20.0),
+                         ("margin-top", 20.0, 30.0), ("margin-bottom", 20.0, 10.0)]:
+      let engine = engineWith([1'i64, 2])
+      engine.column(1, [2'i64], w = 100, h = 100, kidW = 60, kidH = 60)
+      engine.setLayoutStyle(1, "align-items", "center")
+      engine.setLayoutStyle(1, "justify-content", "center")
+      engine.setLayoutStyle(2, prop, "20")
+      engine.calculateLayout(100, 100)
+      checkpoint prop
+      check engine.getLayout(2).x == x
+      check engine.getLayout(2).y == y
+      engine.freeAll()
+
+  test "gap separates the items of a row":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.row(1, [2'i64, 3])
+    engine.setLayoutStyle(1, "gap", "10")
+    engine.calculateLayout(300, 100)
+    check engine.xs([2'i64, 3]) == @[0.0, 60.0]
+    engine.freeAll()
+
+  test "flex-direction values":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.column(1, [2'i64, 3], w = 300, h = 200, kidW = 100, kidH = 50)
+    engine.setLayoutStyle(1, "flex-direction", "row-reverse")
+    engine.calculateLayout(300, 200)
+    check engine.xs([2'i64, 3]) == @[200.0, 100.0]
+    engine.setLayoutStyle(1, "flex-direction", "column-reverse")
+    engine.calculateLayout(300, 200)
+    check engine.ys([2'i64, 3]) == @[150.0, 100.0]
+    engine.setLayoutStyle(1, "flex-direction", "row")
+    engine.setLayoutStyle(1, "flex-direction", "column")
+    engine.calculateLayout(300, 200)
+    check engine.ys([2'i64, 3]) == @[0.0, 50.0]
+    check engine.xs([2'i64, 3]) == @[0.0, 0.0]
+    engine.freeAll()
+
+  test "flex: 1 grows from a zero basis":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.row(1, [2'i64], kidW = 100)
+    engine.addChild(1, 3)
+    engine.setLayoutStyle(2, "flex", "1")
+    engine.setLayoutStyle(3, "flex", "1")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 150
+    check engine.getLayout(3).width == 150
+    engine.freeAll()
+
+  test "flex-grow: 0 stops an item from growing":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.row(1, [2'i64, 3], kidW = 0)
+    engine.setLayoutStyle(2, "flex-grow", "1")
+    engine.setLayoutStyle(3, "flex-grow", "1")
+    engine.setLayoutStyle(3, "flex-grow", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 300
+    check engine.getLayout(3).width == 0
+    engine.freeAll()
+
+  test "flex-shrink shrinks overflowing items":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.row(1, [2'i64, 3], kidW = 200)
+    engine.setLayoutStyle(2, "flex-shrink", "1")
+    engine.setLayoutStyle(3, "flex-shrink", "1")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 150
+    check engine.getLayout(3).width == 150
+    engine.freeAll()
+
+  test "align-items values":
+    let engine = engineWith([1'i64, 2])
+    engine.setLayoutStyle(1, "width", "300")
+    engine.setLayoutStyle(1, "height", "200")
+    engine.addChild(1, 2)
+    engine.setLayoutStyle(2, "height", "50")
+    engine.setLayoutStyle(2, "min-width", "100")
+    template xw(): untyped =
+      engine.calculateLayout(300, 200)
+      (engine.getLayout(2).x, engine.getLayout(2).width)
+    check xw() == (0.0, 300.0)          # stretch is the default
+    engine.setLayoutStyle(1, "align-items", "center")
+    check xw() == (100.0, 100.0)
+    engine.setLayoutStyle(1, "align-items", "end")
+    check xw() == (200.0, 100.0)
+    engine.setLayoutStyle(1, "align-items", "start")
+    check xw() == (0.0, 100.0)
+    engine.setLayoutStyle(1, "align-items", "flex-end")
+    check xw() == (200.0, 100.0)
+    engine.setLayoutStyle(1, "align-items", "flex-start")
+    check xw() == (0.0, 100.0)
+    engine.setLayoutStyle(1, "align-items", "stretch")
+    check xw() == (0.0, 300.0)
+    engine.setLayoutStyle(1, "align-items", "bogus")   # ignored
+    check xw() == (0.0, 300.0)
+    engine.freeAll()
+
+  test "align-items: baseline lines up the bottoms of boxes without text":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.row(1, [2'i64, 3], w = 300, h = 100)
+    engine.setLayoutStyle(3, "height", "20")
+    engine.setLayoutStyle(1, "align-items", "baseline")
+    engine.calculateLayout(300, 100)
+    check engine.ys([2'i64, 3]) == @[0.0, 30.0]
+    engine.freeAll()
+
+  test "align-self values":
+    let engine = engineWith([1'i64, 2])
+    engine.setLayoutStyle(1, "width", "300")
+    engine.setLayoutStyle(1, "height", "200")
+    engine.setLayoutStyle(1, "align-items", "center")
+    engine.addChild(1, 2)
+    engine.setLayoutStyle(2, "height", "50")
+    engine.setLayoutStyle(2, "min-width", "100")
+    template xw(): untyped =
+      engine.calculateLayout(300, 200)
+      (engine.getLayout(2).x, engine.getLayout(2).width)
+    check xw() == (100.0, 100.0)        # the parent's center
+    engine.setLayoutStyle(2, "align-self", "end")
+    check xw() == (200.0, 100.0)
+    engine.setLayoutStyle(2, "align-self", "flex-start")
+    check xw() == (0.0, 100.0)
+    engine.setLayoutStyle(2, "align-self", "stretch")
+    check xw() == (0.0, 300.0)
+    engine.setLayoutStyle(2, "align-self", "auto")
+    check xw() == (100.0, 100.0)        # back to the parent's center
+    engine.setLayoutStyle(1, "align-items", "flex-start")
+    engine.setLayoutStyle(2, "align-self", "center")
+    check xw() == (100.0, 100.0)
+    engine.setLayoutStyle(2, "align-self", "flex-end")
+    check xw() == (200.0, 100.0)
+    engine.freeAll()
+
+  test "justify-content values":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.row(1, [2'i64, 3], w = 300, kidW = 50)
+    template at(): untyped =
+      engine.calculateLayout(300, 100)
+      engine.xs([2'i64, 3])
+    check at() == @[0.0, 50.0]
+    engine.setLayoutStyle(1, "justify-content", "center")
+    check at() == @[100.0, 150.0]
+    engine.setLayoutStyle(1, "justify-content", "start")
+    check at() == @[0.0, 50.0]
+    engine.setLayoutStyle(1, "justify-content", "end")
+    check at() == @[200.0, 250.0]
+    engine.setLayoutStyle(1, "justify-content", "flex-start")
+    check at() == @[0.0, 50.0]
+    engine.setLayoutStyle(1, "justify-content", "flex-end")
+    check at() == @[200.0, 250.0]
+    engine.setLayoutStyle(1, "justify-content", "space-between")
+    check at() == @[0.0, 250.0]
+    engine.setLayoutStyle(1, "justify-content", "space-around")
+    check at() == @[50.0, 200.0]        # 200 free: 50 on each side of each item
+    engine.setLayoutStyle(1, "justify-content", "bogus")   # ignored
+    check at() == @[50.0, 200.0]
+    engine.freeAll()
+
+  test "justify-content: space-evenly spaces items and ends equally":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.row(1, [2'i64, 3], w = 330, kidW = 60)
+    engine.setLayoutStyle(1, "justify-content", "space-evenly")
+    engine.calculateLayout(330, 100)
+    check engine.xs([2'i64, 3]) == @[70.0, 200.0]   # 210 free: three gaps of 70
+    engine.freeAll()
+
+  test "flex-wrap values":
+    let engine = engineWith([1'i64, 2, 3, 4])
+    engine.row(1, [2'i64, 3, 4], w = 300, h = 200, kidW = 120)
+    template pos(): untyped =
+      engine.calculateLayout(300, 200)
+      (engine.getLayout(2).y, engine.getLayout(4).x, engine.getLayout(4).y)
+    check pos() == (0.0, 240.0, 0.0)    # no wrap by default
+    engine.setLayoutStyle(1, "flex-wrap", "wrap")
+    check pos() == (0.0, 0.0, 50.0)
+    engine.setLayoutStyle(1, "flex-wrap", "wrap-reverse")
+    check pos() == (150.0, 0.0, 100.0)
+    engine.setLayoutStyle(1, "flex-wrap", "bogus")   # ignored
+    check pos() == (150.0, 0.0, 100.0)
+    engine.setLayoutStyle(1, "flex-wrap", "nowrap")
+    check pos() == (0.0, 240.0, 0.0)
+    engine.freeAll()
+
+  test "display: none hides a view and display: flex shows it again":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.column(1, [2'i64, 3])
+    engine.setLayoutStyle(2, "display", "none")
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(3).y == 0
+    engine.setLayoutStyle(2, "display", "flex")
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(3).y == 50
+    engine.freeAll()
+
+  test "position: absolute takes a view out of the flow; relative puts it back":
+    let engine = engineWith([1'i64, 2, 3])
+    engine.column(1, [2'i64, 3])
+    engine.setLayoutStyle(2, "position", "absolute")
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(3).y == 0
+    engine.setLayoutStyle(2, "position", "relative")
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(3).y == 50
+    engine.freeAll()
