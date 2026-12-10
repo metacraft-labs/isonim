@@ -945,3 +945,51 @@ suite "DSL — control flow inside an element":
       check n == 21
       check root.tagsAndTexts == @["p:shown"]
       dispose()
+
+suite "DSL — tag names, event names and style routing":
+  test "a keyword-safe alias creates the HTML tag it stands for":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let root = ui(renderer):
+        tdiv:
+          tspan: text "a"
+          taside: text "b"
+          ttemplate: text "c"
+      check root.tag == "div"
+      check root.children.len == 3
+      check root.children[0].tag == "span"
+      check root.children[1].tag == "aside"
+      check root.children[2].tag == "template"
+      dispose()
+
+  test "an on* attribute listens to the lowercased event":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      var clicks = 0
+      let root = ui(renderer):
+        button(onClick = proc() = inc clicks):
+          text "go"
+      check "click" in root.eventListeners
+      check "Click" notin root.eventListeners
+      root.fireEvent("click")
+      check clicks == 1
+      dispose()
+
+  test "style properties become styles, named with dashes for underscores":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let root = ui(renderer):
+        tdiv(pointer_events = "none", min_width = "10px",
+             background_color = "red", title = "t"):
+          text "x"
+      check root.styles.getOrDefault("pointer-events") == "none"
+      check root.styles.getOrDefault("min-width") == "10px"
+      check root.styles.getOrDefault("background-color") == "red"
+      check "pointer-events" notin root.attributes
+      check "pointer_events" notin root.attributes
+      check "min-width" notin root.attributes
+      check "background_color" notin root.attributes
+      # Not a style property: an attribute.
+      check root.attributes.getOrDefault("title") == "t"
+      check "title" notin root.styles
+      dispose()
