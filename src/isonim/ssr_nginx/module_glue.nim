@@ -44,7 +44,7 @@ proc handleSsrRequest*(conf: IsoNimLocConf; reqInfo: RequestInfo;
   ## 1. Validates configuration
   ## 2. Calls renderToString with the app
   ## 3. Optionally appends hydration script
-  ## 4. Refuses a response larger than `maxBufferSize` (500)
+  ## 4. Refuses a response larger than `maxBufferSize` (500; 0 = unlimited)
   ## 5. Returns the complete response
   if not conf.isValid():
     return HandlerResult(
@@ -87,8 +87,8 @@ proc handleStreamingSsrRequest*(conf: IsoNimLocConf; reqInfo: RequestInfo;
   ## Streaming SSR handler. Renders the app and calls onChunk for each
   ## piece of output. This simulates what the real nginx handler would
   ## do: write each chunk to an ngx_buf_t and flush via output_filter.
-  ## A response larger than `maxBufferSize` is refused (500) before any
-  ## chunk is sent.
+  ## A response larger than `maxBufferSize` (0 = unlimited) is refused
+  ## (500) before any chunk is sent.
   if not conf.isValid():
     return HandlerResult(
       statusCode: NGX_HTTP_INTERNAL_SERVER_ERROR.int,
