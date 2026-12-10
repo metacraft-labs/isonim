@@ -21,15 +21,12 @@
 ## part anew, and shows the content once the value answers on the client.
 ## Outside a hydratable render the boundary emits no keys.
 ##
-## *And the streaming placeholder.* `ssrSuspense` in `isonim/ssr/streaming`
-## is a different tool: an out-of-order streaming slot whose fallback is
-## sent with the page's shell and replaced, in the browser, by markup the
-## server sends later (`resolveBoundary`), with no reactive value behind it
-## and no hydration of what it inserts. `ssrLoading` does not stream: it
-## renders what is known when the page is rendered, and the client takes it
-## from there. In a streamed page, `streamLoading` (`isonim/ssr/streaming`)
-## is the loading boundary that sends its content after the shell, keyed as
-## here, so that it hydrates.
+## *And streaming.* `ssrLoading` does not stream: it renders what is known
+## when the page is rendered, and the client takes it from there. In a
+## streamed page, `streamLoading` (`isonim/ssr/streaming`) is the loading
+## boundary that sends its fallback with the shell and its content in a later
+## chunk, keyed as here, so that it hydrates. (The hand-filled streaming slot
+## of that module, `ssrSuspense`, is deprecated in its favour.)
 ##
 ## Imported on its own, so a page that does not use a loading boundary does
 ## not carry it. Not yet a stable API.
