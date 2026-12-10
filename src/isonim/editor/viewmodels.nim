@@ -16964,7 +16964,78 @@ func renderVectorDefs(doc: VectorDocument; carried = "";
   "<defs>" & defs & "</defs>"
 
 func optimizeVectorSvg*(svg: string): string =
-  svg.replace("\n", "").replace("  ", " ").replace("> <", "><").strip()
+  ## ``svg`` with the whitespace that says nothing removed, so the content a
+  ## vector commit writes does not depend on how its source was laid out.
+  ##
+  ## Only whitespace XML itself ignores is rewritten: a text between two
+  ## pieces of markup that is nothing but whitespace is dropped, and inside
+  ## a tag each run of whitespace between its name and attributes becomes
+  ## one space. Inside an attribute value a tab or line break becomes a
+  ## space (a CR LF pair one space), which is how XML reads it
+  ## (https://www.w3.org/TR/xml/#AVNormalize and
+  ## https://www.w3.org/TR/xml/#sec-line-ends); the line break may be the
+  ## only separator between two numbers of path data, a point list or a
+  ## transform list, so it is never deleted. Runs of spaces inside a value
+  ## are kept. Every other text, comment, CDATA section and processing
+  ## instruction is written as it is. Normalising the result again leaves it
+  ## as it is.
+  const whitespace = {' ', '\t', '\n', '\r'}
+  var i = 0
+  while i < svg.len:
+    if svg[i] != '<':
+      # A text, up to the next markup: kept as written unless it is only
+      # whitespace, which lays out the elements around it.
+      var stop = svg.find('<', i)
+      if stop < 0:
+        stop = svg.len
+      for j in i ..< stop:
+        if svg[j] notin whitespace:
+          result.add svg[i ..< stop]
+          break
+      i = stop
+    elif svg.continuesWith("<!--", i) or svg.continuesWith("<![CDATA[", i) or
+        svg.continuesWith("<?", i):
+      # A comment, a CDATA section or a processing instruction, verbatim:
+      # what looks like markup or a quote inside it is neither, so an
+      # apostrophe in an instruction does not open a value that would run
+      # on into the content after it.
+      let (opener, terminator) =
+        if svg[i + 1] == '?': ("<?", "?>")
+        elif svg[i + 2] == '-': ("<!--", "-->")
+        else: ("<![CDATA[", "]]>")
+      let stop = svg.find(terminator, i + opener.len)
+      let next = if stop < 0: svg.len else: stop + terminator.len
+      result.add svg[i ..< next]
+      i = next
+    else:
+      # A tag, up to its ``>`` outside quoted attribute values.
+      var quote = '\0'
+      while i < svg.len:
+        let c = svg[i]
+        if quote != '\0':
+          if c == quote:
+            quote = '\0'
+            result.add c
+          elif c == '\r':
+            result.add ' '
+            if i + 1 < svg.len and svg[i + 1] == '\n':
+              inc i
+          elif c in {'\t', '\n'}:
+            result.add ' '
+          else:
+            result.add c
+          inc i
+        elif c in whitespace:
+          while i < svg.len and svg[i] in whitespace:
+            inc i
+          result.add ' '
+        else:
+          result.add c
+          inc i
+          if c in {'"', '\''}:
+            quote = c
+          elif c == '>':
+            break
 
 type
   VectorSvgAttributes = seq[tuple[name, value: string]]
