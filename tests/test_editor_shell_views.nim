@@ -23,6 +23,7 @@ import isonim/editor/types
 import isonim/editor/views/shell
 import isonim/editor/views/chat_panel
 import isonim/editor/views/component_edit
+import isonim/editor/views/design_review_mount
 import isonim/editor/views/component_detail
 import isonim/editor/views/foundations_page
 import isonim/editor/views/page_preview
@@ -2269,3 +2270,46 @@ suite "Per-item shell effects":
         chip.fireEvent("mouseleave")
         check chip.styles["color"] == chips[1-i].styles["color"]
       dispose()
+
+suite "Editor shell disposal":
+  ## Each test above mounts a whole editor. If a disposed editor stays
+  ## reachable, the JS run of this file runs out of Node's default heap.
+
+  test "disposing the shell releases its design-review state":
+    let vm = createEditorVM()
+    var mounted: DesignReviewState
+    createRoot do (dispose: proc()):
+      discard renderEditorShell[MockRenderer, MockNode](MockRenderer(), vm)
+      mounted = ensureDesignReviewState(vm)
+      dispose()
+    require mounted != nil
+    # The disposed shell's state stops following the editor...
+    vm.selectedStory.val = StoryRef(group: "Task App / Pages", name: "Inbox",
+                                    kind: skPage, index: 0)
+    check mounted.briefId.val.len == 0
+    # ...and is no longer cached for it: a new holder gets a fresh state.
+    createRoot do (dispose: proc()):
+      let fresh = ensureDesignReviewState(vm)
+      check fresh != mounted
+      check fresh.briefId.val.len > 0
+      dispose()
+
+  test "design-review state stays shared while any holder lives":
+    let vm = createEditorVM()
+    var first, second: DesignReviewState
+    var disposeFirst, disposeSecond: proc()
+    createRoot do (dispose: proc()):
+      disposeFirst = dispose
+      first = ensureDesignReviewState(vm)
+    createRoot do (dispose: proc()):
+      disposeSecond = dispose
+      second = ensureDesignReviewState(vm)
+    check first == second
+    disposeFirst()
+    vm.selectedStory.val = StoryRef(group: "Task App / Pages", name: "Inbox",
+                                    kind: skPage, index: 0)
+    check second.briefId.val.len > 0
+    createRoot do (dispose: proc()):
+      check ensureDesignReviewState(vm) == second
+      dispose()
+    disposeSecond()
