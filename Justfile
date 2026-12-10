@@ -404,6 +404,9 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_action.nim
     {{rq}} nim c -r --mm:arc --out:build/tests/test_action_arc tests/test_action.nim
     {{rq}} nim c -r --mm:refc --out:build/tests/test_action_refc tests/test_action.nim
+    # An action whose result is void is refused at the caller's line, with
+    # the rule and the remedy. C only: shells out to `nim check`.
+    {{rq}} nim c -r tests/test_actions_void_result.nim
     # One answer built from many service calls: each outcome a chunk in
     # settle order with its item's index, failures as chunks, one finish,
     # cancel, empty input, and the concurrency limit.
@@ -522,8 +525,15 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/routing/t_csrf_binding_runtime.nim
     {{rq}} nim c -r tests/test_form_actions.nim
     {{rq}} nim c -r tests/test_rpc_dispatch.nim
+    {{rq}} nim c -r tests/test_server_context.nim
+    {{rq}} nim c -r tests/test_server_request_response.nim
     {{rq}} nim c -r tests/test_static_dist_dev_server.nim
     {{rq}} nim c -r tests/test_file_routes.nim
+    # The manifest's helpers, policy tests, dispatch and the clients' decoder.
+    {{rq}} nim c -r tests/test_route_spec.nim
+    {{rq}} nim c -r tests/test_route_policy.nim
+    {{rq}} nim c -r tests/test_route_dispatch.nim
+    {{rq}} nim c -r tests/test_json_decode.nim
     # isonim/content and isonim/theming/dtcg: the content libraries static
     # sites, blogs and HTML email share (Markdown, front matter, anchors,
     # highlighting, directives, DTCG tokens). Pure, so they run on both
@@ -793,6 +803,7 @@ test-js: build-tailwind
     {{rq}} nim js -r tests/test_accessibility.nim
     {{rq}} nim js -r tests/test_router.nim
     {{rq}} nim js -r tests/test_navigator.nim
+    {{rq}} nim js -r tests/test_json_decode.nim
     # An application's own navigator does not compile the router in.
     {{rq}} nim js -d:release --out:build/navigator_only.js tests/fixtures/navigator_only.nim
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" build/navigator_only.js
@@ -931,6 +942,8 @@ test-server:
     {{rq}} nim c -r tests/test_form_actions.nim
     {{rq}} nim js -r tests/test_form_actions.nim
     {{rq}} nim c -r tests/test_rpc_dispatch.nim
+    {{rq}} nim c -r tests/test_server_context.nim
+    {{rq}} nim c -r tests/test_server_request_response.nim
     {{rq}} nim c -r tests/test_static_dist_dev_server.nim
 
 # Run SSR and round-trip tests
@@ -1793,6 +1806,8 @@ test-design-review-campaigns: isonim-review-build fake-acp-agent-build
 # ``bench-design-review``; ``just dev-pg-start`` must already be up.
 test-design-review-bench: bench-design-review-build
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src --hints:off \
+        tests/test_design_review_bench_child_env.nim
+    {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src --hints:off \
         tests/test_design_review_bench_thresholds_respected.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src --hints:off \
         tests/e2e_design_review_bench_runner.nim
@@ -2598,8 +2613,8 @@ test-editor-inline-text-undo-gui: _require-dev-chromium node-deps
 # Revert and Discard put what the file holds back in the preview, and a
 # rebuild of the frame (View, then Edit) keeps it: a padding or inline text
 # edit left pending by a failed write or within the automatic write's delay,
-# a pending edit over a written one, and an undo not yet written; Discard
-# with nothing pending is refused. Same host as the inline text undo cases.
+# a pending edit over a written one, and an undo not yet written, also once a
+# later edit has ended redo; Discard with nothing pending is refused. Same host as the inline text undo cases.
 test-editor-revert-discard-preview-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim

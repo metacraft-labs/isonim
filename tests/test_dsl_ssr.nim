@@ -20,6 +20,30 @@ import isonim/ssr/stream
 import isonim/testing/mock_dom
 import isonim/ssr/renderer
 import fixtures/ssr_key_order
+import isonim/dsl/[isomorphic, iso_view]
+
+# `uiIsomorphic` and `{.isoView.}` declare procs, so their fixtures live at
+# the top level. Each opens with a doc comment: documentation for the
+# generated procs, never a DSL node.
+uiIsomorphic greetingSection:
+  ## The greeting: one root.
+  tdiv(class = "greet"):
+    h1: text "Hi"
+
+uiIsomorphic pairSection:
+  ## Two roots, wrapped as any multi-root block is.
+  p: text "a"
+  p: text "b"
+
+proc cardView(r: IsoRenderer; title: string): IsoNode {.isoView.} =
+  ## A card: one root.
+  tdiv(class = "card"):
+    h2: text title
+
+proc pairView(r: IsoRenderer): IsoNode {.isoView.} =
+  ## Two roots.
+  p: text "a"
+  p: text "b"
 
 suite "ui (SSR string mode)":
   test "static_elements":
@@ -362,6 +386,55 @@ suite "SSR natural control flow":
           p: text "shown"
 
     check "<div></div>" == html
+
+  test "ui_case_else_branch":
+    ## A value no `of` branch names renders the `else` branch, in string
+    ## mode and in stream mode alike
+    proc render(status: string): string =
+      ui:
+        tdiv:
+          case status
+          of "ok":
+            p: text "OK"
+          else:
+            text "other: " & status
+    check render("ok") == "<div><p>OK</p></div>"
+    check render("zzz") == "<div>other: zzz</div>"
+    proc write(status: string): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          case status
+          of "ok":
+            p: text "OK"
+          else:
+            text "other: " & status
+      output.getOutput()
+    check write("ok") == "<div><p>OK</p></div>"
+    check write("zzz") == "<div>other: zzz</div>"
+
+  test "stream_mode_escapes_dynamic_text_and_forces_requested_keys":
+    ## uiWrite escapes a dynamic text value as the string mode does, and
+    ## `hydrate = true` asks for a key outside a hydratable render there too
+    let name = "<b>Tom & Jerry</b>"
+    let output = newStringOutputStream()
+    uiWrite(output):
+      p: text name
+    check output.getOutput() == "<p>&lt;b&gt;Tom &amp; Jerry&lt;/b&gt;</p>"
+    let html = ui:
+      p: text name
+    check html == "<p>&lt;b&gt;Tom &amp; Jerry&lt;/b&gt;</p>"
+    resetHydrationCounter()
+    let keyed = newStringOutputStream()
+    uiWrite(keyed):
+      tdiv(hydrate = true):
+        text "hydrated"
+    check "data-hk=" in keyed.getOutput()
+    let plain = newStringOutputStream()
+    uiWrite(plain):
+      tdiv:
+        text "plain"
+    check "data-hk=" notin plain.getOutput()
 
   test "ui_for_loop":
     ## Natural for loop in SSR mode renders list items
@@ -1363,3 +1436,33 @@ suite "markup inside a while, a try or a block: one error on every backend":
     let (output, exitCode) = nimCheck(path)
     checkpoint output
     check exitCode == 0
+
+suite "uiIsomorphic and isoView: one source, both arms":
+  test "uiIsomorphic: the string proc renders the section, docs excluded":
+    check greetingSection() == "<div class=\"greet\"><h1>Hi</h1></div>"
+    check pairSection() == "<div><p>a</p><p>b</p></div>"
+
+  test "uiIsomorphic: the mount proc appends the same tree to the parent":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let host = r.createElement("main")
+      greetingSectionMount(r, host)
+      check host.children.len == 1
+      let root = host.children[0]
+      check root.tag == "div"
+      check root.attributes["class"] == "greet"
+      check root.children.len == 1
+      check root.children[0].tag == "h1"
+      check root.children[0].textContent == "Hi"
+      pairSectionMount(r, host)
+      check host.children.len == 2
+      check host.children[1].tag == "div"
+      check host.children[1].children.len == 2
+      check host.children[1].textContent == "ab"
+      dispose()
+
+  test "isoView: the server arm renders the body, docs excluded":
+    check cardView(isoServer, "T") == "<div class=\"card\"><h2>T</h2></div>"
+    check cardView(isoServer, "<b>") ==
+      "<div class=\"card\"><h2>&lt;b&gt;</h2></div>"
+    check pairView(isoServer) == "<div><p>a</p><p>b</p></div>"

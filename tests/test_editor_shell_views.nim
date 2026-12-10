@@ -23,6 +23,7 @@ import isonim/editor/types
 import isonim/editor/views/shell
 import isonim/editor/views/chat_panel
 import isonim/editor/views/component_edit
+import isonim/editor/views/design_review_mount
 import isonim/editor/views/component_detail
 import isonim/editor/views/foundations_page
 import isonim/editor/views/page_preview
@@ -1499,6 +1500,72 @@ suite "Editor Shell Views (M2)":
 
       dispose()
 
+  test "platform property names backends in plain words, stores stable ids":
+    ## Editor spec: the editor shows no internal identifiers. The platform
+    ## property's value, options and their aria-labels read the backends'
+    ## display names (Web, TUI, ...), never the `PreviewBackend` enum names
+    ## (pbWeb, pbTui, ...); the stored value stays the stable identifier.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let story = StoryRef(group: "StatusBadge", name: "Neutral",
+        kind: skComponent, index: 0)
+      let vm = createEditorVM()
+      vm.sidebar.groups.val = @[
+        StoryGroup(name: "Components", kind: skComponent, expanded: true,
+          items: @[StoryItem(name: story.name, kind: story.kind,
+            group: story.group)])
+      ]
+      vm.preview.hook = proc(story: StoryRef;
+          platform: Platform): ProjectPreview =
+        ProjectPreview(status: ppsRendered, story: story,
+          title: story.group & " / " & story.name,
+          documentHtml: "<main>" & story.name & "</main>")
+      discard vm.selectStory(story)
+      let detail = renderComponentDetail[MockRenderer, MockNode](r, vm)
+      let platform = findByAttr(detail, "data-component-property-control",
+        "platform")
+      check platform != nil
+      if platform == nil:
+        dispose()
+        return
+
+      var leaks: seq[string] = @[]
+      proc collectLeaks(node: MockNode) =
+        var shown: seq[string] = @[]
+        if node.kind == mnkText:
+          shown.add node.text
+        for name, value in node.attributes:
+          shown.add name & "=" & value
+        for text in shown:
+          for backend in PreviewBackend:
+            if text.contains($backend):
+              leaks.add text
+        for child in node.children:
+          collectLeaks(child)
+      collectLeaks(platform)
+      check leaks.len == 0
+      if leaks.len > 0: echo "internal backend names shown: ", leaks
+
+      for name in ["Web", "TUI", "GPUI", "Freya", "Cocoa", "Android", "iOS"]:
+        check findByAttr(platform, "aria-label",
+          "Apply component property platform option " & name) != nil
+      check platform.textContent.contains("Web")
+
+      let tui = findByAttr(platform, "aria-label",
+        "Apply component property platform option TUI")
+      check tui != nil
+      if tui != nil:
+        tui.fireEvent("click")
+        var stored = ""
+        for variant in vm.variants.variants.val:
+          if variant.story == story:
+            for prop in variant.properties:
+              if prop.name == "platform":
+                stored = prop.value
+        check stored == $pbTui
+
+      dispose()
+
   test "editor_dom_mount_has_empty_agent_state":
     createRoot do (dispose: proc()):
       let r = MockRenderer()
@@ -2269,3 +2336,46 @@ suite "Per-item shell effects":
         chip.fireEvent("mouseleave")
         check chip.styles["color"] == chips[1-i].styles["color"]
       dispose()
+
+suite "Editor shell disposal":
+  ## Each test above mounts a whole editor. If a disposed editor stays
+  ## reachable, the JS run of this file runs out of Node's default heap.
+
+  test "disposing the shell releases its design-review state":
+    let vm = createEditorVM()
+    var mounted: DesignReviewState
+    createRoot do (dispose: proc()):
+      discard renderEditorShell[MockRenderer, MockNode](MockRenderer(), vm)
+      mounted = ensureDesignReviewState(vm)
+      dispose()
+    require mounted != nil
+    # The disposed shell's state stops following the editor...
+    vm.selectedStory.val = StoryRef(group: "Task App / Pages", name: "Inbox",
+                                    kind: skPage, index: 0)
+    check mounted.briefId.val.len == 0
+    # ...and is no longer cached for it: a new holder gets a fresh state.
+    createRoot do (dispose: proc()):
+      let fresh = ensureDesignReviewState(vm)
+      check fresh != mounted
+      check fresh.briefId.val.len > 0
+      dispose()
+
+  test "design-review state stays shared while any holder lives":
+    let vm = createEditorVM()
+    var first, second: DesignReviewState
+    var disposeFirst, disposeSecond: proc()
+    createRoot do (dispose: proc()):
+      disposeFirst = dispose
+      first = ensureDesignReviewState(vm)
+    createRoot do (dispose: proc()):
+      disposeSecond = dispose
+      second = ensureDesignReviewState(vm)
+    check first == second
+    disposeFirst()
+    vm.selectedStory.val = StoryRef(group: "Task App / Pages", name: "Inbox",
+                                    kind: skPage, index: 0)
+    check second.briefId.val.len > 0
+    createRoot do (dispose: proc()):
+      check ensureDesignReviewState(vm) == second
+      dispose()
+    disposeSecond()

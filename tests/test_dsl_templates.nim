@@ -140,9 +140,24 @@ suite "static subtree templates":
       check dump(templated) == dump(template_plain.withFragment(r))
       dispose()
 
-suite "static subtree template data":
-  test "a node's static styles read as one declaration list":
-    check TemplateNode(styles: @[("width", "120px"), ("opacity", "0.5")]).styleText ==
-      "width: 120px; opacity: 0.5"
+  test "a template node's style text joins every declaration":
+    # The form a renderer that sets the whole style at once (`cssText`)
+    # writes: `prop: value` pairs, `; ` between them, none trailing.
+    check TemplateNode(styles: @[]).styleText == ""
     check TemplateNode(styles: @[("color", "red")]).styleText == "color: red"
-    check TemplateNode().styleText == ""
+    check TemplateNode(styles: @[("color", "red"), ("padding", "4px"),
+      ("margin", "0")]).styleText == "color: red; padding: 4px; margin: 0"
+
+  test "an element with one child is a template; a lone element is not":
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      templateCalls = 0
+      let two = twoNodes(r)
+      check templateCalls == 1
+      check lastTemplate.nodes.len == 2
+      check dump(two) == dump(template_plain.twoNodes(r))
+      templateCalls = 0
+      let one = oneNode(r)
+      check templateCalls == 0
+      check dump(one) == dump(template_plain.oneNode(r))
+      dispose()

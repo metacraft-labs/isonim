@@ -20,6 +20,22 @@ suite "Signal Creation and Basic Operations":
     s.update(proc(x: int): int = x * 2)
     check s.val == 20
 
+  test "update notifies the readers, and an equal result does not":
+    # `update` writes the result, so it is a write like `val=`: the readers
+    # run again, unless the result equals the current value.
+    let s = createSignal(1)
+    var seen: seq[int]
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      createEffect proc() = seen.add s.val
+    check seen == @[1]
+    s.update(proc(x: int): int = x + 1)
+    check seen == @[1, 2]
+    s.update(proc(x: int): int = x)
+    check seen == @[1, 2]
+    dispose()
+
   test "default equality skips notification for same value":
     let s = createSignal(7)
     let initialObserverCount = s.observers.len
@@ -285,6 +301,29 @@ suite "Owner exceptional cleanup drains every resource":
     disposeRoot()
     check childCalls == 1 and nestedCalls == 1
     check siblingCalls == 1 and parentCalls == 1
+
+  test "of two failing children, the error of the first one cleaned survives":
+    # Each child is cleaned, whichever fails; the first failure, in the order
+    # the children were cleaned, is the one disposal raises.
+    let errA = newException(ValueError, "child a")
+    let errB = newException(IOError, "child b")
+    var order: seq[string]
+    var disposeRoot: proc()
+    createRoot proc(dispose: proc()) =
+      disposeRoot = dispose
+      createEffect proc() =
+        onCleanup proc() =
+          order.add "a"
+          raise errA
+      createEffect proc() =
+        onCleanup proc() =
+          order.add "b"
+          raise errB
+    var caught: ref Exception
+    try: disposeRoot()
+    except Exception: caught = getCurrentException()
+    check order.len == 2
+    check caught == (if order[0] == "a": errA else: errB)
 
   test "defect cleanup also drains later callbacks before propagating":
     let failure = newException(AssertionDefect, "declared cleanup defect")

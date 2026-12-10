@@ -47,6 +47,14 @@ suite "keyed structural identities":
       withStableKey("failure"):
         raise newException(ValueError, "intentional")
     check stableKeyPath == ""
+  test "a key's escape character is escaped, so keys stay distinct":
+    # `%` escapes `#`, so a literal `%23` in a key must not read as one.
+    var seen: seq[string]
+    for key in ["a#b", "a%23b", "a%b"]:
+      withStableKey(key):
+        seen.add runtimeIid("root")
+    check seen == @["root#a%23b", "root#a%2523b", "root#a%25b"]
+
   test "nested instance scopes restore after exceptions":
     let before = runtimeIid("aaaaaaaaaaaa")
     withStableInstance("bbbbbbbbbbbb"):
@@ -84,18 +92,6 @@ suite "stable id runtime scopes":
         check "data-iid" in root.children[i].attributes
       check "data-iid" notin root.children[4].attributes
       dispose()
-
-  test "a key holding the escape or the separator cannot alias another":
-    withStableKey("50%"):
-      check runtimeIid("root") == "root#50%25"
-    var spelled, escaped: string
-    withStableKey("a#b"):
-      spelled = runtimeIid("root")
-    withStableKey("a%23b"):
-      escaped = runtimeIid("root")
-    check spelled == "root#a%23b"
-    check escaped == "root#a%2523b"
-    check spelled != escaped
 
   test "a captured scope is restored whole after the body":
     var scope: StableIdScope

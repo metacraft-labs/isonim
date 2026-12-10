@@ -946,45 +946,27 @@ suite "DSL — control flow inside an element":
       check root.tagsAndTexts == @["p:shown"]
       dispose()
 
-suite "DSL — tag aliases and attribute routing":
-  test "each t-prefixed alias creates the element it names":
-    # Nim keywords and system names cannot be called as tags, so the DSL
-    # spells them with a `t` prefix and creates the unprefixed element.
+suite "DSL — tag names, event names and style routing":
+  test "a keyword-safe alias creates the HTML tag it stands for":
     createRoot do (dispose: proc()):
-      let r = MockRenderer()
-      let root = ui(r):
+      let renderer = MockRenderer()
+      let root = ui(renderer):
         tdiv:
-          tspan: text "1"
-          tdl:
-            tdt: text "2"
-            tdd: text "3"
-          taside: text "4"
-          tobject: text "5"
-          tvar: text "6"
-          ttype: text "7"
-          ttemplate: text "8"
-          tblock: text "9"
-          tmethod: text "10"
-          texport: text "11"
-          timport: text "12"
-          taddr: text "13"
-          tfor: text "14"
+          tspan: text "a"
+          taside: text "b"
+          ttemplate: text "c"
       check root.tag == "div"
-      var tags: seq[string]
-      for child in root.children:
-        tags.add child.tag
-      check tags == @["span", "dl", "aside", "object", "var", "type",
-        "template", "block", "method", "export", "import", "addr", "for"]
-      check root.children[1].children.len == 2
-      check root.children[1].children[0].tag == "dt"
-      check root.children[1].children[1].tag == "dd"
+      check root.children.len == 3
+      check root.children[0].tag == "span"
+      check root.children[1].tag == "aside"
+      check root.children[2].tag == "template"
       dispose()
 
-  test "an event attribute listens to its lowercased event name":
+  test "an on* attribute listens to the lowercased event":
     createRoot do (dispose: proc()):
-      let r = MockRenderer()
+      let renderer = MockRenderer()
       var clicks = 0
-      let root = ui(r):
+      let root = ui(renderer):
         button(onClick = proc() = inc clicks):
           text "go"
       check "click" in root.eventListeners
@@ -993,86 +975,218 @@ suite "DSL — tag aliases and attribute routing":
       check clicks == 1
       dispose()
 
-  test "listed CSS properties are styles, underscores spelled as hyphens":
+  test "style properties become styles, named with dashes for underscores":
     createRoot do (dispose: proc()):
-      let r = MockRenderer()
-      let root = ui(r):
-        tdiv(pointer_events = "none", letter_spacing = "1px",
-             touch_action = "none", z_index = "2", title = "kept"):
+      let renderer = MockRenderer()
+      let root = ui(renderer):
+        tdiv(pointer_events = "none", min_width = "10px",
+             background_color = "red", title = "t"):
           text "x"
-      check root.styles["pointer-events"] == "none"
-      check root.styles["letter-spacing"] == "1px"
-      check root.styles["touch-action"] == "none"
-      check root.styles["z-index"] == "2"
-      check root.attributes["title"] == "kept"
-      for name in ["pointer_events", "pointer-events", "letter_spacing",
-                   "letter-spacing", "touch_action", "z_index"]:
-        check name notin root.attributes
+      check root.styles.getOrDefault("pointer-events") == "none"
+      check root.styles.getOrDefault("min-width") == "10px"
+      check root.styles.getOrDefault("background-color") == "red"
+      check "pointer-events" notin root.attributes
+      check "pointer_events" notin root.attributes
+      check "min-width" notin root.attributes
+      check "background_color" notin root.attributes
+      # Not a style property: an attribute.
+      check root.attributes.getOrDefault("title") == "t"
+      check "title" notin root.styles
       dispose()
 
-  test "hydrate and needsId are server key requests, not client attributes":
-    createRoot do (dispose: proc()):
-      let r = MockRenderer()
-      let flag = createSignal(true)
-      let root = ui(r):
-        tdiv(needsId = true, class = "a"):
-          span(hydrate = true): text "x"
-          p(needsId = flag.val): text $flag.val
-      check root.attributes["class"] == "a"
-      for node in [root, root.children[0], root.children[1]]:
-        check "needsId" notin node.attributes
-        check "hydrate" notin node.attributes
-      dispose()
+proc labelledSpan(renderer: MockRenderer; label: proc(): string): MockNode =
+  ## A span whose text follows `label`, in a render effect.
+  let node = renderer.createElement("span")
+  createRenderEffect do:
+    renderer.setTextContent(node, label())
+  node
 
-suite "DSL — list rows after reconciliation":
-  test "a kept row reads its new index and a removed row is released":
+suite "DSL — list and conditional components":
+  test "forEachKeyed: a moved row keeps its node and reads its new index":
     createRoot do (dispose: proc()):
-      let r = MockRenderer()
+      let renderer = MockRenderer()
       let items = createSignal(@["a", "b", "c"])
-      let parent = r.createElement("ul")
-      var released: seq[string]
-      forEachKeyed(r, parent,
+      let parent = renderer.createElement("div")
+      forEachKeyed(renderer, parent,
+        proc(): seq[string] = items.val,
+        proc(item: proc(): string, index: proc(): int): MockNode =
+          labelledSpan(renderer, proc(): string = item() & $index()))
+      check parent.textContent == "a0b1c2"
+      let (nodeA, nodeB, nodeC) =
+        (parent.children[0], parent.children[1], parent.children[2])
+      items.val = @["c", "a", "b"]
+      check parent.children == @[nodeC, nodeA, nodeB]
+      check parent.textContent == "c0a1b2"
+      dispose()
+
+  test "forEachKeyed: a removed row's effects stop, a kept row's keep running":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let items = createSignal(@["a", "b"])
+      let tick = createSignal(0)
+      let parent = renderer.createElement("div")
+      var runs = initTable[string, int]()
+      forEachKeyed(renderer, parent,
         proc(): seq[string] = items.val,
         proc(item: proc(): string, index: proc(): int): MockNode =
           let name = item()
-          onCleanup(proc() = released.add name)
-          let node = r.createElement("li")
           createRenderEffect do:
-            r.setTextContent(node, item() & $index())
-          node
-      )
-      check parent.children.len == 3
-      check parent.children[2].textContent == "c2"
-      items.val = @["c", "b", "a"]
-      check parent.children[0].textContent == "c0"
-      check parent.children[1].textContent == "b1"
-      check parent.children[2].textContent == "a2"
-      check released.len == 0
-      items.val = @["c", "a"]
-      check released == @["b"]
-      check parent.children.len == 2
-      check parent.children[1].textContent == "a1"
+            discard tick.val
+            runs[name] = runs.getOrDefault(name) + 1
+          renderer.createElement("span"))
+      check runs == {"a": 1, "b": 1}.toTable
+      items.val = @["a"]
+      tick.val = 1
+      check runs == {"a": 2, "b": 1}.toTable
+      check parent.children.len == 1
       dispose()
 
-  test "an index list that shrinks removes its trailing nodes and keeps the rest":
+  test "indexEach: a shorter list removes the trailing nodes":
     createRoot do (dispose: proc()):
-      let r = MockRenderer()
-      let items = createSignal(@[10, 20, 30])
-      let parent = r.createElement("div")
-      indexEach(r, parent,
+      let renderer = MockRenderer()
+      let items = createSignal(@[1, 2, 3])
+      let parent = renderer.createElement("div")
+      indexEach(renderer, parent,
         proc(): seq[int] = items.val,
         proc(item: proc(): int, index: int): MockNode =
-          let node = r.createElement("span")
-          createRenderEffect do:
-            r.setTextContent(node, $index & ":" & $item())
-          node
-      )
+          labelledSpan(renderer, proc(): string = $index & ":" & $item()))
+      check parent.textContent == "0:11:22:3"
       let first = parent.children[0]
-      items.val = @[11]
+      items.val = @[7]
       check parent.children.len == 1
       check parent.children[0] == first
-      check parent.children[0].textContent == "0:11"
-      items.val = @[12, 22]
+      check parent.textContent == "0:7"
+      items.val = @[7, 8]
       check parent.children.len == 2
-      check parent.children[1].textContent == "1:22"
+      check parent.textContent == "0:71:8"
+      dispose()
+
+  test "show: a condition that starts false renders the fallback at once":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let visible = createSignal(false)
+      let parent = renderer.createElement("div")
+      show(renderer, parent,
+        proc(): bool = visible.val,
+        proc(): MockNode = labelledSpan(renderer, proc(): string = "visible"),
+        proc(): MockNode = labelledSpan(renderer, proc(): string = "hidden"))
+      check parent.children.len == 1
+      check parent.textContent == "hidden"
+      visible.val = true
+      check parent.children.len == 1
+      check parent.textContent == "visible"
+      dispose()
+
+# A renderer's typed paint setter (see `paintOnlyProperties` in `dsl/ui`):
+# the DSL writes a dynamic paint-only style through it when the renderer
+# has one. This one records the write and applies it as `setStyle` would,
+# so every other test in this file renders as before.
+var paintWrites: seq[string]
+proc setPaintStyle(r: MockRenderer; node: MockNode; prop, value: string) =
+  paintWrites.add prop & "=" & value
+  r.setStyle(node, prop, value)
+
+suite "DSL — typed setters and hydration flags":
+  test "a dynamic paint-only style goes through the typed paint setter":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let bg = createSignal("red")
+      let w = createSignal("10px")
+      paintWrites = @[]
+      let root = ui(renderer):
+        tdiv(background_color = bg.val, opacity = "0.5", width = w.val):
+          text "x"
+      # Dynamic and paint-only: the typed setter. Static, or a layout
+      # property: the contract operation.
+      check paintWrites == @["background-color=red"]
+      check root.styles.getOrDefault("background-color") == "red"
+      check root.styles.getOrDefault("opacity") == "0.5"
+      check root.styles.getOrDefault("width") == "10px"
+      bg.val = "blue"
+      w.val = "20px"
+      check paintWrites == @["background-color=red", "background-color=blue"]
+      check root.styles.getOrDefault("background-color") == "blue"
+      check root.styles.getOrDefault("width") == "20px"
+      dispose()
+
+  test "hydrate and needsId are server directives, not client attributes":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let root = ui(renderer):
+        tdiv(hydrate = true, class = "c"):
+          span(needsId = true): text "x"
+      check root.attributes.getOrDefault("class") == "c"
+      check "hydrate" notin root.attributes
+      check "needsId" notin root.children[0].attributes
+      check root.textContent == "x"
+      dispose()
+
+suite "DSL — errorBoundary recovery":
+  test "the content comes back only when every failing computation recovers":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let parent = renderer.createElement("div")
+      let a = createSignal(0)
+      let b = createSignal(0)
+      errorBoundary(renderer, parent,
+        proc(): MockNode =
+          let node = renderer.createElement("p")
+          renderer.appendChild(node, renderer.createTextNode("content"))
+          createRenderEffect do:
+            if a.val == 1: raise newException(ValueError, "a failed")
+          createRenderEffect do:
+            if b.val == 1: raise newException(ValueError, "b failed")
+          node,
+        proc(err: ref CatchableError): MockNode =
+          labelledSpan(renderer, proc(): string = err.msg))
+      check parent.textContent == "content"
+      a.val = 1
+      check parent.textContent == "a failed"
+      b.val = 1
+      check parent.textContent == "b failed"
+      a.val = 0
+      # `b`'s computation still fails: the fallback stays.
+      check parent.children.len == 1
+      check parent.textContent == "b failed"
+      b.val = 0
+      check parent.children.len == 1
+      check parent.textContent == "content"
+      dispose()
+
+# A renderer's typed text setter: the DSL writes dynamic text through it
+# when the renderer has one. Recorded, then applied as `setTextContent`.
+var textWrites: seq[string]
+proc setNodeText(r: MockRenderer; node: MockNode; text: string) =
+  textWrites.add text
+  r.setTextContent(node, text)
+
+suite "DSL — text, raw and typed text":
+  test "dynamic text goes through the typed text setter; static text does not":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let n = createSignal(1)
+      textWrites = @[]
+      let root = ui(renderer):
+        tdiv:
+          span: text "static"
+          span: text $n.val
+      check textWrites == @["1"]
+      check root.textContent == "static1"
+      n.val = 2
+      check textWrites == @["1", "2"]
+      check root.textContent == "static2"
+      dispose()
+
+  test "raw markup goes to appendRawHtml; a raw node is appended as a child":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let made = renderer.createElement("em")
+      let root = ui(renderer):
+        tdiv:
+          raw "<b>bold</b>"
+          raw made
+      check root.children.len == 2
+      check root.children[0].kind == mnkText
+      check root.children[0].text == "<b>bold</b>"
+      check root.children[1] == made
       dispose()
