@@ -174,5 +174,23 @@ suite "content extension scanner":
     check "`$literal$`" in output
     check output.count("<math ") == 1
 
+  test "a '$$' line with text after the formula stays a paragraph":
+    let doc = parse("$$x$$ and more")
+    check seen == @[("x", true, 1)]
+    let html = renderProseHtml(doc)
+    check html.startsWith("<p>")
+    check html.endsWith(" and more</p>")
+  test "a '$$' line ends the paragraph above it":
+    let doc = parse("intro\n$$x$$")
+    check seen == @[("x", true, 2)]
+    check renderProseHtml(doc).startsWith("<p>intro</p>")
+    check renderProseHtml(doc).count("<p>") == 1
+  test "a caption below a table reports its own source line":
+    seen = @[]
+    discard parseMarkdownDocWithHooks(@[ParseHooks(renderers: recording)],
+      "| A |\n| - |\n| 1 |\n\nTable: $x$", sourceRelPath = "page.md",
+      firstLine = 3, tableCaptions = true)
+    check seen == @[("x", false, 7)]
+
 static:
   doAssert not compiles(ContentFragment(markup: "<script/>"))
