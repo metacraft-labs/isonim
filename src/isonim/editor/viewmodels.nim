@@ -2106,6 +2106,16 @@ func cssPercentTakingProperty(propName: string): bool =
     "text-decoration-thickness", "text-underline-offset"] or
     propName.startsWith("scroll-padding")
 
+func borderPropertyTakesColour(propName: string): bool =
+  ## Of the border category and the `border-*` properties, those whose own
+  ## grammar takes a colour: the colour longhands, `border`, a side's or a
+  ## logical side's shorthand (CSS Backgrounds 3 §4.1, §4.4; CSS Logical 1)
+  ## and `outline` (CSS UI 4).
+  propName.endsWith("-color") or propName in ["border", "border-top",
+    "border-right", "border-bottom", "border-left", "border-block",
+    "border-inline", "border-block-start", "border-block-end",
+    "border-inline-start", "border-inline-end", "outline"]
+
 proc cssValueShapeDiagnostics(prop: PropertyInfo;
     normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
   ## The single-value rules: the value's kind, unit, range and keyword.
@@ -2134,6 +2144,14 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
   let isBorderWidth = propName == "border-width" or
     (propName.startsWith("border-") and propName.endsWith("-width"))
   let isLineWidth = isBorderWidth and propName != "border-image-width"
+  # The border category lists colours for its colour longhands and its
+  # shorthands; a border property whose own grammar takes none refuses one:
+  # a style is keywords (CSS Backgrounds 3 §4.2), border-spacing lengths and
+  # border-collapse a keyword (CSS Tables 3), border-image* an image,
+  # numbers or keywords (Backgrounds 3 §6), outline-offset a length (CSS UI 4).
+  let colourNotTaken = normalized.kind == cvkColor and
+    (propName.startsWith("border") or category == cpcBorder) and
+    not borderPropertyTakesColour(propName)
   # Text that first reads as a length but is no list of lengths (`2 px`,
   # `opacity 1s`) in a property that takes lengths: a kind sentence would
   # call it a length the property refuses; the reason that says what is
@@ -2145,7 +2163,7 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
       splitCssDimension(it).unit.toLowerAscii() in cssLengthUnits)
   if not spacingLength and ((isRadius and normalized.kind notin {cvkKeyword, cvkLength,
       cvkPercentage, cvkLengthPercentage, cvkTokenReference}) or
-      (isBorderWidth and normalized.kind == cvkColor) or
+      (isBorderWidth and normalized.kind == cvkColor) or colourNotTaken or
       (not isRadius and normalized.kind notin allowed and not (
       propName == "opacity" and normalized.kind == cvkOpacity))):
     # A math function reads as a length-or-percentage before its operands

@@ -2835,6 +2835,41 @@ suite "a numeric row writes what was typed":
     check reasons("opacity", "calc(1px + 2px)")[0] ==
       "`opacity` does not take a length or percentage (calc(1px + 2px))."
 
+  test "a border property takes a colour only where its own grammar does":
+    # Editor spec "Inspector Sections" (the Stroke section exposes
+    # border-style) and "Planned interaction parity" (invalid values are
+    # rejected without changing source). A border style is keywords (CSS
+    # Backgrounds 3 §4.2), border-spacing lengths and border-collapse a
+    # keyword (CSS Tables 3), outline-offset a length (CSS UI 4): none of
+    # them takes a colour, although `border` and the colour longhands beside
+    # them do.
+    proc reasons(property, value: string): seq[string] =
+      let text = normalizePrimitiveInputValue(property, value)
+      for d in validateCssPropertyValue(PropertyInfo(name: property,
+          directStyleAllowed: true), PropertyEditRequest(property: property,
+          newValue: text, kind: pekCss), parseCssPropertyValue(property, text)):
+        result.add d.message
+    for property in ["border-style", "border-top-style", "border-right-style",
+        "border-bottom-style", "border-left-style", "border-spacing",
+        "border-collapse", "outline-offset"]:
+      for value in ["#fff", "#336699", "rgb(1 2 3)", "hsl(10 20% 30%)"]:
+        checkpoint property & ": " & value
+        check reasons(property, value) ==
+          @["`" & property & "` does not take a colour (" & value & ")."]
+        # What the inspector row is built from: a refused value is invalid.
+        check not primitiveControlModel(PropertyInfo(name: property,
+          directStyleAllowed: true), value).valid
+    # The properties whose grammar does take a colour still accept one.
+    for property in ["border", "border-color", "border-top-color",
+        "border-left-color", "border-top", "border-bottom", "outline",
+        "outline-color"]:
+      checkpoint property
+      check reasons(property, "#fff").len == 0
+    # And the border styles still take their keywords.
+    check reasons("border-style", "solid").len == 0
+    check reasons("border-style", "dashed solid").len == 0
+    check reasons("border-top-style", "dotted").len == 0
+
   test "a read-only row keeps saying why after an empty field or the value in place":
     # numvar review R6. Q1 clears an earlier refusal's reason on a commit
     # that writes nothing; a read-only row's reason is not a refusal of the
