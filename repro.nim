@@ -463,6 +463,7 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_ssr"),
   spec("test_ssr_routing"),
   spec("test_streaming"),
+  spec("test_ssr_streaming_deprecations"),
   spec("test_streaming_stress"),
   spec("test_round_trip"),
   spec("test_benchmark"),
