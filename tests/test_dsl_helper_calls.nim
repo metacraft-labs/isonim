@@ -31,6 +31,12 @@ proc plainChild(r: MockRenderer; label: string): MockNode =
 
 proc nothing(r: MockRenderer) = discard
 
+proc genericParent[R, N](r: R): N =
+  ui(r):
+    tdiv(class = "parent"):
+      genericChild[R, N](r, "generic")
+      plainChild(r, "plain")
+
 proc plainParent(r: MockRenderer): MockNode =
   ui(r):
     tdiv(class = "parent"):
