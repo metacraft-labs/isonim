@@ -38,6 +38,19 @@ The DSL wraps a dynamic expression like this in a `createRenderEffect`
 automatically, so the `<span>`'s class and text content update whenever
 `active` or `count` change -- no manual re-render call needed.
 
+An attribute whose value is a constant -- a literal, a `const` such as a
+design token, or an expression that folds at compile time -- is set once
+while the element is built, with no effect, so tokens cost no more than
+literals:
+
+```nim
+const ColorSurface = "#fafafa"
+const Border = "1px solid " & "#d0d0d0"
+
+ui(r):
+  tdiv(background_color = ColorSurface, border = Border)
+```
+
 ## Control flow
 
 `if`, `for`, and `case` all work directly inside a `ui(...)` block and
@@ -54,10 +67,25 @@ ui(r):
 ```
 
 :::note
-A bare proc call as a loop body (instead of a literal DSL element) is _not_
-rewired automatically -- build the child element yourself and append it with
-`r.appendChild` outside the `ui(...)` block instead.
+A call that returns a node (a helper or component call) is placed where it
+appears, in a loop body too. A call that returns nothing, such as
+`made.add n`, is not a child and does not compile there: write it in a
+`block:` (`block: made.add n`), which runs as plain Nim, or before the
+`ui(...)` block.
 :::
+
+`closureScope:` inside a block is Nim's own `closureScope`: its children are
+rendered where it stands, and a handler made inside it captures that loop
+iteration's variables:
+
+```nim
+ui(r):
+  ul:
+    for i in 0 ..< 3:
+      closureScope:
+        let n = i
+        li(onclick = proc() = picked.val = n): text $n
+```
 
 ## Components
 
@@ -89,6 +117,32 @@ proc renderCard*[R, N](r: R; title, body: string): N =
 Any page (or another component) can call `renderCard(r, ...)` like any
 other proc, which is what makes a component tree composable across an
 entire site without a plugin system.
+
+### Nodes built elsewhere, and children for them
+
+A component's node is placed as itself, and so is a node built before the
+block, written with `place`. Either can be followed by a child block, whose
+children are appended to that node (after the ones it already has):
+
+```nim
+let header = renderHeader(r)
+
+ui(r):
+  tdiv(class = "page"):
+    place header                  # an already-built node, as itself
+    appShell(r, title = "Tasks"): # children appended to appShell's node
+      for task in tasks:
+        taskRow(r, task)
+```
+
+A call followed by a block is a component call when its name is not an HTML
+tag and it has a positional argument (`appShell(r):`); otherwise it is an
+element. A component without positional arguments, one named like an HTML
+tag, or one called through a qualified or generic name takes its children
+through `place` (`place views.appShell(r):`). `raw <node>` also places a
+node as itself, but `raw` is meant for pre-rendered markup. Adding children
+to a node is client-only: on the server a component returns markup as a
+string, so a child block after it does not compile there.
 
 Once you're comfortable with the DSL, [SSR basics](./ssr-basics.md) covers
 how the exact same block renders to a string on the server, and

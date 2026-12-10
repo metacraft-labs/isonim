@@ -161,6 +161,12 @@ proc prepareStableIds*(body: NimNode; isElementCall: proc(name: string; node: Ni
           scopePositions[scope] = position(child)
           callScopes[position(child)] = scope
           inc ordinal
+          # `closureScope:` renders its children where it stands, like a
+          # branch; the child block after a component call or `place` is
+          # this block's DSL, appended to the node the call builds.
+          if child.len > 1 and child[^1].kind == nnkStmtList and
+              not child[0].eqIdent("text") and not child[0].eqIdent("raw"):
+            walk(child[^1], path & "/call:" & $(ordinal - 1) & "/children")
           continue # The expression's implementation owns its own DSL blocks.
         if element:
           var segment = resolveTagName(child[0].strVal) & ":" & $ordinal

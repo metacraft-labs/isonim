@@ -535,13 +535,135 @@ proc isHtmlElement(tag: string): bool {.compileTime.} =
     if tag == el: return true
   return false
 
+# ---------------------------------------------------------------------------
+# Nodes built elsewhere, children added to them, and `closureScope:`
+# ---------------------------------------------------------------------------
+#
+# A child that is not an element is a node built elsewhere, placed where it
+# stands as itself (it is not copied, wrapped or re-parsed):
+#
+# - a helper or component call, `renderRow(r, item)`: its value;
+# - `place <node>`: any node expression, such as a `let` holding a node that
+#   was built before the block (`place header`). This is the documented form
+#   for an already-built node; `raw <node>` places a node as itself too, but
+#   `raw` is for pre-rendered markup;
+#
+# and either may be followed by a child block, whose children are appended to
+# that node (after the children it already has), before it is placed:
+#
+#   ui(r):
+#     appShell(r, title = "Tasks"):   # a component call: positional arguments
+#       taskList(r, tasks)            # appended to the node `appShell` returns
+#     place container:                # an already-built node
+#       span: text "added"
+#
+# A call followed by a child block is a component call when its name is not a
+# known HTML tag and it has at least one positional argument that is not
+# markup (`appShell(r):`, `groupLeaf(r, group.id):`); otherwise it is an
+# element, as before (`view(flex = "1"):`, `myTag:`). A component without
+# positional arguments, one named like an HTML tag, or one called through a
+# qualified or generic name takes its child block through `place`
+# (`place appShell():`, `place views.appShell(r):`).
+#
+# Only the client arm can add children to a node: the server arms build
+# markup as a string, so a child block after a component call or `place` is a
+# compile error there. `place <markup>` without a block places the markup.
+#
+# `closureScope:` is Nim's `closureScope`, not an element: its children are
+# rendered where it stands, inside a `closureScope`, so a handler created in a
+# loop body captures that iteration's variables.
+#
+# A call statement that returns nothing (`optionNodes.add n`) is not a child,
+# and a compile error says so rather than dropping it: write it in a `block:`
+# (`block: optionNodes.add n`), which every backend runs as plain Nim, or
+# before the `ui` block.
+
+proc isClosureScopeNode(node: NimNode): bool {.compileTime.} =
+  ## `closureScope:` followed by a block.
+  node.kind in {nnkCall, nnkCommand} and node.len == 2 and
+    node[1].kind == nnkStmtList and callHeadName(node) == "closureScope"
+
+proc closureScopeBody(node: NimNode): NimNode {.compileTime.} = node[1]
+
+proc isPlaceNode(node: NimNode): bool {.compileTime.} =
+  ## `place <node>` or `place <node>:` followed by a block.
+  if node.kind notin {nnkCall, nnkCommand} or callHeadName(node) != "place":
+    return false
+  let positional = node.len == 2 or (node.len == 3 and node[2].kind == nnkStmtList)
+  positional and node[1].kind notin {nnkStmtList, nnkExprEqExpr, nnkExprColonExpr}
+
+proc placedChildren(node: NimNode): NimNode {.compileTime.} =
+  ## The child block of `place <node>:`, or nil.
+  if node.len == 3: node[2] else: nil
+
+const markupArgumentKinds = {nnkExprEqExpr, nnkExprColonExpr, nnkStmtList,
+                             nnkCall, nnkCommand}
+  ## What an element's arguments are: attributes, child blocks, inline children.
+
+proc isComponentWithChildren(name: string; node: NimNode): bool {.compileTime.} =
+  ## A component call followed by a child block (see above): a named call,
+  ## not a known HTML tag, with a positional argument that is not markup.
+  if node.kind notin {nnkCall, nnkCommand} or node.len < 3 or
+      node[^1].kind != nnkStmtList or name.len == 0:
+    return false
+  if name in ["text", "raw", "fragment", "place", "closureScope", "ui",
+              "uiWrite", "isomorphicUi"] or isHtmlElement(resolveTagName(name)):
+    return false
+  for i in 1 ..< node.len - 1:
+    if node[i].kind notin markupArgumentKinds:
+      return true
+  false
+
+proc callWithoutChildren(node: NimNode): NimNode {.compileTime.} =
+  ## `appShell(r, x)` for `appShell(r, x): <children>`.
+  result = newNimNode(nnkCall, node)
+  for i in 0 ..< node.len - 1:
+    result.add node[i]
+
+proc componentHost(node: NimNode): tuple[expr, children: NimNode] {.compileTime.} =
+  ## The node a component call or `place` builds, and the child block added
+  ## to it (nil for none).
+  if isPlaceNode(node):
+    (scopedInstanceExpr(node, node[1]), placedChildren(node))
+  else:
+    (scopedInstanceExpr(node, callWithoutChildren(node)), node[^1])
+
+proc hasChildBlock(node: NimNode): bool {.compileTime.} =
+  ## A component call or `place` followed by a child block.
+  (isPlaceNode(node) and placedChildren(node) != nil) or
+    isComponentWithChildren(callHeadName(node), node)
+
+proc serverChildBlock(node: NimNode) {.compileTime.} =
+  ## A child block after a component call or `place` in a server arm.
+  error("ui: a child block after a component call or `place` adds children " &
+    "to the node it builds, which only the client renderer can do: the " &
+    "server backends write markup as a string. Render the children inside " &
+    "the component, or pass them to it.", node)
+
+proc voidIsNotAChild(value, place: NimNode; site: NimNode): NimNode {.compileTime.} =
+  ## `place` (the statement placing `value`), unless `value` returns nothing:
+  ## then a compile error naming the statement form.
+  let msg = "ui: `" & site.repr & "` returns nothing, so it is not a child " &
+    "node. A statement that only does work (`seq.add n`) is written in a " &
+    "`block:` inside a `ui` block (`block: " & site.repr & "`), or before it."
+  nnkWhenStmt.newTree(
+    nnkElifBranch.newTree(
+      infix(newCall(ident"typeof", value.copyNimTree), "is", ident"void"),
+      newStmtList(errorPragmaAt(msg, site))),
+    nnkElse.newTree(newStmtList(place)))
+
 proc isElementCall(name: string; node: NimNode): bool {.compileTime.} =
   ## Distinguish DSL element calls from plain Nim helper/component calls.
   ##
   ## Element syntax is explicit when the call uses attributes or a child block.
   ## Known HTML tags are also elements, including inline-child forms like
   ## `button(span: text "x")`. Unknown plain calls such as
-  ## `renderAddButton(renderer)` are treated as node-returning Nim expressions.
+  ## `renderAddButton(renderer)` are treated as node-returning Nim expressions,
+  ## and so are the forms above: `closureScope:`, `place` and a component call
+  ## followed by a child block.
+  if isClosureScopeNode(node) or isPlaceNode(node) or
+      isComponentWithChildren(name, node):
+    return false
   let htmlTag = resolveTagName(name)
   if isHtmlElement(htmlTag):
     return true
@@ -900,6 +1022,11 @@ proc processChildren(rendererSym, parentSym: NimNode; body: NimNode;
       # `fragment:` appends its children to this parent for the same reason.
       if isFragmentNode(child):
         processChildren(rendererSym, parentSym, fragmentBody(child), stmts)
+      elif isClosureScopeNode(child):
+        # Rendered where it stands, inside Nim's own `closureScope`.
+        let scoped = newStmtList()
+        processChildren(rendererSym, parentSym, closureScopeBody(child), scoped)
+        stmts.add(newCall(ident"closureScope", scoped))
       elif isDoctypeNode(child):
         clientDoctype(child)
       elif child.kind in {nnkCall, nnkCommand} and child.len == 2 and
@@ -907,6 +1034,8 @@ proc processChildren(rendererSym, parentSym: NimNode; body: NimNode;
         let value = scopedInstanceExpr(child, child[1])
         # Raw component results are nodes on the client and markup on the
         # server. Type selection erases itself for existing raw HTML callers.
+        # A node is appended as itself, not copied or re-parsed; `place` is
+        # the form that says so (see "Nodes built elsewhere").
         let appendHtml = newCall(newDotExpr(rendererSym, ident"appendRawHtml"), parentSym, value)
         let appendNode = newCall(newDotExpr(rendererSym, ident"appendChild"), parentSym, value)
         stmts.add(newNimNode(nnkWhenStmt).add(
@@ -915,8 +1044,16 @@ proc processChildren(rendererSym, parentSym: NimNode; body: NimNode;
       else:
         let childNode = processNode(rendererSym, child, stmts)
         if childNode != nil:
-          stmts.add(newCall(newDotExpr(rendererSym, ident"appendChild"),
-                            parentSym, childNode))
+          let append = newCall(newDotExpr(rendererSym, ident"appendChild"),
+                               parentSym, childNode)
+          let name = callHeadName(child)
+          if name != "raw" and (name.len == 0 or not isElementCall(name, child)) and
+              not hasChildBlock(child):
+            # A node built elsewhere: a call returning nothing is reported
+            # as such (see "Nodes built elsewhere").
+            stmts.add(voidIsNotAChild(childNode, append, child))
+          else:
+            stmts.add(append)
     of nnkIdent:
       # Bare identifier — check if it's a known HTML void element (e.g. `br`, `hr`)
       let tagName = resolveTagName(child.strVal)
@@ -1019,6 +1156,29 @@ proc processNode(rendererSym: NimNode; node: NimNode;
 
     if name == "raw":
       return scopedInstanceExpr(node, node[1])
+    if isClosureScopeNode(node):
+      error("ui: `closureScope:` renders its children where it stands, so it " &
+        "cannot be the root of a `ui` block, which evaluates to one node. " &
+        "Put it inside an element.", node)
+    if isPlaceNode(node) or isComponentWithChildren(name, node):
+      # A node built elsewhere, with the children of its block appended to
+      # it (see "Nodes built elsewhere").
+      let (host, children) = componentHost(node)
+      if children == nil:
+        return host
+      let hostSym = genName("host")
+      stmts.add(newLetStmt(hostSym, host))
+      # The children's parent is not an element this block spells, so the
+      # vocabulary's nesting rule has no parent to check them against.
+      # Moved out element by element: the VM's seq assignment of a
+      # compile-time global may share storage rather than copy it.
+      var outerParents: seq[string]
+      while vocabParentStack.len > 0:
+        outerParents.insert(vocabParentStack.pop(), 0)
+      processChildren(rendererSym, hostSym, children, stmts)
+      for tag in outerParents:
+        vocabParentStack.add tag
+      return hostSym
     if name.len == 0 or not isElementCall(name, node):
       # A helper / component call: its value is the child node. A head that
       # is not a name (`renderRow[R, N](r, item)`, `views.renderRow(r)`) is
@@ -1531,6 +1691,25 @@ macro ui*(renderer: untyped; body: untyped): untyped =
   ##       span: text $count.val
   ##       button(onclick = handler):
   ##         text "Click me"
+  ##
+  ## An attribute value that folds at compile time (a literal, a `const`, a
+  ## constant expression) is set once; any other value is set in a render
+  ## effect (see "Constant attribute values").
+  ##
+  ## Nodes built elsewhere are placed as themselves (see "Nodes built
+  ## elsewhere"):
+  ##
+  ##   tdiv:
+  ##     renderRow(r, item)      # a helper or component call: its node
+  ##     place header            # an already-built node
+  ##     raw header              # the same for a node; `raw` is for markup
+  ##     appShell(r, "Tasks"):   # a component call with a child block:
+  ##       span: text "x"        #   appended to the node it returns
+  ##     place header:           # any node expression, with a child block
+  ##       span: text "y"
+  ##     closureScope:           # Nim's closureScope around its children
+  ##       li(onclick = proc() = use(i)): text $i
+  ##     block: made.add n       # a statement that only does work
 
   let registrations = prepareStableIds(body, isElementCall, attrNameStr)
   result = buildClientTree(renderer, body)
@@ -1681,8 +1860,18 @@ proc ssrNodeInto(node, stmts, acc, res: NimNode): bool {.compileTime.} =
     if name == "raw":
       ssrAdd(acc, res, scopedInstanceExpr(node, node[1]))
       return true
-    if name.len == 0 or not isElementCall(name, node):
-      ssrAdd(acc, res, scopedInstanceExpr(node, node))
+    # `closureScope:`: its children, inside Nim's own `closureScope`.
+    if isClosureScopeNode(node):
+      acc.add(newCall(ident"closureScope", ssrBranchBody(closureScopeBody(node), res)))
+      return true
+    if hasChildBlock(node):
+      serverChildBlock(node)
+    if isPlaceNode(node) or name.len == 0 or not isElementCall(name, node):
+      # Markup built elsewhere (see "Nodes built elsewhere").
+      let value = if isPlaceNode(node): scopedInstanceExpr(node, node[1])
+                  else: scopedInstanceExpr(node, node)
+      acc.add(voidIsNotAChild(value,
+        newCall(newDotExpr(res, ident"add"), value.copyNimTree), node))
       return true
 
     # Handle element nodes
@@ -2017,6 +2206,7 @@ type
     sokIf           ## if/elif/else control flow
     sokFor          ## for loop
     sokCase         ## case statement
+    sokClosureScope ## `closureScope:` around its children
 
   StreamOp* = ref object
     case kind*: StreamOpKind
@@ -2024,6 +2214,9 @@ type
       text*: string
     of sokEscapedHtml, sokEscapedAttr, sokRaw:
       expr*: NimNode
+      site*: NimNode
+        ## for a `sokRaw` placing markup built elsewhere: the authored call,
+        ## so a call that returns nothing is reported at it; nil otherwise
     of sokHydrationKey:
       forceKey*: bool  ## `hydrate = true`: a key even outside a hydratable render
     of sokInlineHandler:
@@ -2045,6 +2238,8 @@ type
       caseExpr*: NimNode
       caseOfBranches*: seq[tuple[values: seq[NimNode]; body: seq[StreamOp]]]
       caseElse*: seq[StreamOp] ## empty if no else branch
+    of sokClosureScope:
+      scopeBody*: seq[StreamOp]
 
 # ---------------------------------------------------------------------------
 # Phase 1: Collect DSL → seq[StreamOp]
@@ -2151,8 +2346,20 @@ proc collectNode(node: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
     if name == "raw":
       ops.add(StreamOp(kind: sokRaw, expr: scopedInstanceExpr(node, node[1])))
       return
-    if name.len == 0 or not isElementCall(name, node):
-      ops.add(StreamOp(kind: sokRaw, expr: scopedInstanceExpr(node, node)))
+    # `closureScope:`: its children, inside Nim's own `closureScope`.
+    if isClosureScopeNode(node):
+      var scoped: seq[StreamOp]
+      collectChildren(closureScopeBody(node), scoped)
+      ops.add(StreamOp(kind: sokClosureScope, scopeBody: scoped))
+      return
+    if hasChildBlock(node):
+      serverChildBlock(node)
+    if isPlaceNode(node) or name.len == 0 or not isElementCall(name, node):
+      # Markup built elsewhere (see "Nodes built elsewhere"); a call that
+      # returns nothing is reported when the write is emitted.
+      let value = if isPlaceNode(node): scopedInstanceExpr(node, node[1])
+                  else: scopedInstanceExpr(node, node)
+      ops.add(StreamOp(kind: sokRaw, expr: value, site: node))
       return
 
     let htmlTag = resolveTagName(name)
@@ -2317,6 +2524,8 @@ proc coalesce(ops: seq[StreamOp]): seq[StreamOp] {.compileTime.} =
           caseExpr: op.caseExpr,
           caseOfBranches: newBranches,
           caseElse: coalesce(op.caseElse)))
+      of sokClosureScope:
+        result.add(StreamOp(kind: sokClosureScope, scopeBody: coalesce(op.scopeBody)))
       else:
         result.add(op)
 
@@ -2339,7 +2548,11 @@ proc emit(ops: seq[StreamOp]; streamSym: NimNode;
     of sokEscapedAttr:
       stmts.add(newCall(ident"writeEscapedAttr", streamSym, op.expr))
     of sokRaw:
-      stmts.add(newCall(newDotExpr(streamSym, ident"write"), op.expr))
+      let write = newCall(newDotExpr(streamSym, ident"write"), op.expr)
+      if op.site != nil:
+        stmts.add(voidIsNotAChild(op.expr, write, op.site))
+      else:
+        stmts.add(write)
     of sokHydrationKey:
       stmts.add(newCall(newDotExpr(streamSym, ident"write"),
         newCall(bindSym"ssrHydrationKey", newLit(op.forceKey))))
@@ -2388,6 +2601,12 @@ proc emit(ops: seq[StreamOp]; streamSym: NimNode;
         emit(op.caseElse, streamSym, elseStmts)
         caseNode.add(newNimNode(nnkElse).add(elseStmts))
       stmts.add(caseNode)
+    of sokClosureScope:
+      let scoped = newStmtList()
+      emit(op.scopeBody, streamSym, scoped)
+      if scoped.len == 0:
+        scoped.add(nnkDiscardStmt.newTree(newEmptyNode()))
+      stmts.add(newCall(ident"closureScope", scoped))
 
 # ---------------------------------------------------------------------------
 # Pipeline entry point

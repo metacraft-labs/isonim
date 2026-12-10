@@ -70,3 +70,121 @@ suite "ui helper calls":
           plainChild(r, "x")
     check not compiles(voidChild())
     check compiles(nodeChild())
+
+# ---------------------------------------------------------------------------
+# Nodes built elsewhere, with children; `closureScope:`; statements
+# ---------------------------------------------------------------------------
+
+proc appShell(r: MockRenderer; title: string): MockNode =
+  ## A container another module builds: it already has a header.
+  ui(r):
+    tdiv(class = "shell"):
+      h1: text title
+
+proc emptyShell(r: MockRenderer): MockNode =
+  ui(r):
+    tdiv(class = "empty-shell")
+
+proc taskRow(r: MockRenderer; label: string): MockNode =
+  ui(r):
+    span(class = "row"):
+      text label
+
+proc tags(node: MockNode): seq[string] =
+  for c in node.children:
+    result.add c.tag & "." & c.attributes.getOrDefault("class")
+
+suite "ui nodes built elsewhere":
+
+  test "a component call takes a child block appended to its node":
+    let r = MockRenderer()
+    let rows = @["a", "b"]
+    let root = ui(r):
+      tdiv(class = "page"):
+        appShell(r, "Tasks"):
+          for label in rows:
+            taskRow(r, label)
+          p(class = "footer"): text "end"
+        appShell r, "Again":
+          span(class = "command-form")
+    check tags(root) == @["div.shell", "div.shell"]
+    let shell = root.children[0]
+    check tags(shell) == @["h1.", "span.row", "span.row", "p.footer"]
+    check shell.textContent == "Tasksabend"
+    check tags(root.children[1]) == @["h1.", "span.command-form"]
+
+  test "a component call with a child block can be the root of a block":
+    let r = MockRenderer()
+    let root = ui(r):
+      appShell(r, "Root"):
+        span(class = "child")
+    check root.attributes["class"] == "shell"
+    check tags(root) == @["h1.", "span.child"]
+
+  test "place puts an already-built node in as itself":
+    let r = MockRenderer()
+    let prebuilt = taskRow(r, "built before")
+    let viaRaw = taskRow(r, "raw")
+    let root = ui(r):
+      tdiv(class = "page"):
+        place prebuilt
+        raw viaRaw
+    check root.children.len == 2
+    check root.children[0] == prebuilt
+    check root.children[1] == viaRaw
+    check root.textContent == "built beforeraw"
+
+  test "place takes a child block too, for any node expression":
+    let r = MockRenderer()
+    let container = taskRow(r, "head")
+    let root = ui(r):
+      tdiv(class = "page"):
+        place container:
+          span(class = "added")
+        place emptyShell(r):
+          span(class = "inside")
+    check root.children[0] == container
+    check tags(container) == @[".", "span.added"]  # its text node, then the child
+    check container.textContent == "head"
+    check tags(root.children[1]) == @["span.inside"]
+
+  test "an element call with attributes or no positional argument stays an element":
+    let r = MockRenderer()
+    let root = ui(r):
+      tdiv(class = "page"):
+        section(class = "s"):
+          span(class = "x")
+    check tags(root) == @["section.s"]
+
+  test "closureScope renders its children where it stands, per iteration":
+    let r = MockRenderer()
+    var clicked: seq[int]
+    let root = ui(r):
+      ul(class = "list"):
+        for i in 0 ..< 3:
+          closureScope:
+            let n = i * 10
+            li(class = "item", onclick = proc() = clicked.add n):
+              text $n
+    check tags(root) == @["li.item", "li.item", "li.item"]
+    check root.textContent == "01020"
+    for child in root.children:
+      child.fireEvent("click")
+    check clicked == @[0, 10, 20]
+
+  test "a statement that does work is written in a block, not as a child":
+    let r = MockRenderer()
+    var made: seq[MockNode]
+    let root = ui(r):
+      tdiv(class = "page"):
+        for label in ["x", "y"]:
+          let n = taskRow(r, label)
+          block: made.add n
+          place n
+    check made.len == 2
+    check root.children == made
+    template statementAsChild(): untyped =
+      ui(r):
+        tdiv:
+          made.add taskRow(r, "z")
+    check not compiles(statementAsChild())

@@ -1332,3 +1332,79 @@ suite "markup inside a while, a try or a block: one error on every backend":
     let (output, exitCode) = nimCheck(path)
     checkpoint output
     check exitCode == 0
+
+# ---------------------------------------------------------------------------
+# `closureScope:`, `place`, statements and child blocks on the server
+# ---------------------------------------------------------------------------
+
+proc ssrRow(label: string): string =
+  ui:
+    span(class = "row"): text label
+
+proc ssrNothing() = discard
+
+suite "server backends: closureScope, place and statements":
+
+  test "closureScope renders its children where it stands":
+    let html = ui:
+      ul:
+        for i in 0 ..< 2:
+          closureScope:
+            let n = i * 10
+            li: text $n
+    check html == "<ul><li>0</li><li>10</li></ul>"
+    let output = newStringOutputStream()
+    uiWrite(output):
+      ul:
+        for i in 0 ..< 2:
+          closureScope:
+            let n = i * 10
+            li: text $n
+    check output.getOutput() == html
+
+  test "place writes markup built elsewhere where it stands":
+    let row = ssrRow("a")
+    let html = ui:
+      tdiv:
+        place row
+        ssrRow("b")
+    check html == "<div><span class=\"row\">a</span><span class=\"row\">b</span></div>"
+    let output = newStringOutputStream()
+    uiWrite(output):
+      tdiv:
+        place row
+        ssrRow("b")
+    check output.getOutput() == html
+
+  test "a statement is written in a block; as a child it does not compile":
+    var seen: seq[string]
+    let html = ui:
+      tdiv:
+        for label in ["x", "y"]:
+          block: seen.add label
+          text label
+    check html == "<div>xy</div>"
+    check seen == @["x", "y"]
+    check not compiles(block:
+      discard ui:
+        tdiv:
+          ssrNothing())
+    check not compiles(block:
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          ssrNothing())
+
+  test "a child block after a component call or place does not compile":
+    check not compiles(block:
+      discard ui:
+        tdiv:
+          ssrRow("a"):
+            span: text "child")
+    let row = ssrRow("a")
+    check not compiles(block:
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          place row:
+            span: text "child")
