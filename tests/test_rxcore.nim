@@ -322,3 +322,63 @@ suite "rxcore createComponent":
       check r == "hi!"
       check calls == 1
       check seenOwner == caller
+
+suite "rxcore hydration keys":
+  setup:
+    sharedConfig.context = nil
+  teardown:
+    sharedConfig.context = nil
+
+  test "outside hydration: not hydrating, and the key is empty":
+    check not isHydrating()
+    check getHydrationKey() == cstring""
+    check getHydrationKey() == cstring""
+
+  test "inside a context: hydrating":
+    sharedConfig.context = HydrationContext(id: "", count: 0)
+    check isHydrating()
+
+  test "keys are the context id followed by a 1-based count":
+    let ctx = HydrationContext(id: "", count: 0)
+    sharedConfig.context = ctx
+    check getHydrationKey() == cstring"1"
+    check getHydrationKey() == cstring"2"
+    check ctx.count == 2
+    sharedConfig.context = HydrationContext(id: "b0-", count: 0)
+    check getHydrationKey() == cstring"b0-1"
+    check getHydrationKey() == cstring"b0-2"
+
+  test "the count continues from where the context is":
+    let ctx = HydrationContext(id: "p", count: 9)
+    sharedConfig.context = ctx
+    check getHydrationKey() == cstring"p10"
+    check ctx.count == 10
+
+when defined(js):
+  import std/jsffi
+
+  suite "rxcore HydrationRegistry":
+    test "a new registry is empty":
+      let r = newHydrationRegistry()
+      check not r.has("1")
+      check r.get("1").isUndefined
+
+    test "set, get, has, replace and delete by key":
+      let r = newHydrationRegistry()
+      let a = newJsObject()
+      let b = newJsObject()
+      let c = newJsObject()
+      r.set("1", a)
+      r.set("2", b)
+      check r.has("1")
+      check r.has("2")
+      check not r.has("3")
+      check r.get("1") == a
+      check r.get("2") == b
+      r.set("1", c)
+      check r.get("1") == c
+      r.delete("1")
+      check not r.has("1")
+      check r.get("1").isUndefined
+      check r.has("2")
+      check r.get("2") == b
