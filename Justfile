@@ -2603,8 +2603,8 @@ test-editor-inline-text-undo-gui: _require-dev-chromium node-deps
 # Revert and Discard put what the file holds back in the preview, and a
 # rebuild of the frame (View, then Edit) keeps it: a padding or inline text
 # edit left pending by a failed write or within the automatic write's delay,
-# a pending edit over a written one, and an undo not yet written; Discard
-# with nothing pending is refused. Same host as the inline text undo cases.
+# a pending edit over a written one, and an undo not yet written, also once a
+# later edit has ended redo; Discard with nothing pending is refused. Same host as the inline text undo cases.
 test-editor-revert-discard-preview-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
