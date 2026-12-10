@@ -2,11 +2,9 @@
 ## default, and when its Reset is available, once a project declares an
 ## honest shared owner for a property captured off the preview.
 ##
-## isonim-pm issue 2026-09-26-the-consumer-editor-spec-tests-the-inspector-
-## that-was-demolished, section "The two shared-class cases after
-## metacraft-web declared the Topbar owner": metacraft-web owns the Topbar's
-## padding edges in its `.bo-topbar` rule (which declares no padding) and had
-## to withhold that owner, because offering it
+## The consumer metacraft-web owns the Topbar's padding edges in its
+## `.bo-topbar` rule (which declares no padding) and had to withhold that
+## owner, because offering it
 ##
 ## 1. pre-selected the shared rule for every captured padding edit
 ##    (`defaultScopeIndex` accepted the capture's synthesized schema key),
@@ -548,8 +546,8 @@ suite "Detach gives the element an inline override of the shared value":
     ## Each choice re-renders the strip and re-commits the row's value at
     ## the chosen scope. (An intermediate version of this change, which
     ## also rewrote the property's origin on a shared edit, made this
-    ## sequence read freed memory under ORC; see isonim-pm issue
-    ## 2026-10-22-a-compact-choice-callback-can-free-its-own-environment.)
+    ## sequence read freed memory under ORC: a compact choice's callback
+    ## freed its own environment.)
     createRoot proc(dispose: proc()) =
       let project = ClassRuleProject()
       let vm = newEditor(project,
@@ -582,9 +580,9 @@ suite "Detach gives the element an inline override of the shared value":
       dispose()
 
   test "a scope chip or Detach chosen after the scope options re-ran keeps its callback alive":
-    ## isonim-pm issue 2026-10-22-a-compact-choice-callback-can-free-its-own-
-    ## environment. When the row's scope options are recomputed with the
-    ## same chips (`refresh` here; a shared edit that changes the property
+    ## A compact choice's callback must not free its own environment. When
+    ## the row's scope options are recomputed with the same chips
+    ## (`refresh` here; a shared edit that changes the property
     ## but not the chip set does the same), the strip keeps its chips and
     ## only takes the new options, whose wrapped callbacks the strip's
     ## latest options -- and Detach's action -- alone hold. Choosing one then

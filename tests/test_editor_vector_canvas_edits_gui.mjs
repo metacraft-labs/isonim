@@ -1,8 +1,7 @@
 /** Vector canvas edits besides drawing with a shape tool and the Select
- * tool's transforms (isonim-pm vector follow-ups of the pointer-move fix;
- * editor spec "Vector Tools": "Pencil | Freehand drawing, auto-smoothed",
- * "Text | Text on canvas"; "Saving": every vector edit is a commit, one
- * timeline for undo and redo).
+ * tool's transforms (editor spec "Vector Tools": "Pencil | Freehand drawing,
+ * auto-smoothed", "Text | Text on canvas"; "Saving": every vector edit is a
+ * commit, one timeline for undo and redo).
  *
  * Cases. (1) Pencil, writable: a pointer stroke adds one smoothed path,
  * one source change, written; the editor's undo and redo write the exact
