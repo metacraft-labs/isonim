@@ -1,7 +1,8 @@
 ## Edge cases of the async value primitive (`isonim/services/async_value`):
 ## a service that answers or fails while it is being subscribed to, input
 ## changes inside a batch, a refresh while a new question is in flight, an
-## input that raises, a call that changes the question it was asked, a View
+## input that raises (and an answer that arrives while it does), a call
+## that changes the question it was asked, a View
 ## that disposes the value when it sees an answer, a value created inside
 ## a batch, a completion that ends its own question and writes another
 ## value, a completion that asks a new question or disposes the value, and
@@ -166,6 +167,39 @@ suite "async value edge cases":
     check raised
     q.val = "b"
     check av.pending
+    ctx.step(10)
+    check av.ready
+    check av.val == answerFor("b", 1)
+    check svc.asks == @["a", "b"]
+    disposeAll()
+
+  test "an answer that arrives while the input raises is taken":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let q = createSignal("a")
+    var errors: seq[string]
+    var av: AsyncValue[string]
+    var disposeAll: proc()
+    createRoot proc(d: proc()) =
+      disposeAll = d
+      onError proc(e: ref CatchableError) =
+        errors.add e.msg
+      av = createAsync(proc(): string =
+        if q.val == "x": raise newException(ValueError, "bad input")
+        q.val, svc.fetchOf)
+    ctx.step(5)
+    q.val = "x"
+    check errors.len > 0
+    # The raising input asked nothing new, so the call for "a" is still the
+    # value's: its answer, arriving now, is shown once the input recovers.
+    # (On JS the recording future answered at the first step, before the
+    # input raised; the order this case is about is checked on C.)
+    ctx.step(5)
+    q.val = "b"
+    check av.pending
+    check av.val == answerFor("a", 1)
     ctx.step(10)
     check av.ready
     check av.val == answerFor("b", 1)
