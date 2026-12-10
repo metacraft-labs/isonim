@@ -1000,3 +1000,144 @@ suite "Hydration - SSR Format Compatibility":
 
     sharedConfig.context = nil
     check not isHydrating()
+
+# ---------------------------------------------------------------------------
+# Replaying the events the bootstrap recorded, and `hydrate`'s own contract
+# ---------------------------------------------------------------------------
+
+import isonim/web/web_renderer
+
+proc recordedEvent(kind: cstring; bubbles: bool; target: Node): JsObject {.importjs:
+  """(function(k, b, t) {
+    var ev = new Event(k, {bubbles: b, cancelable: true});
+    if (t) Object.defineProperty(ev, 'target', {value: t});
+    return ev; })(#, #, #)""".}
+proc queue(entries: varargs[JsObject]): JsObject {.importjs: "[...#]".}
+proc entry(el: Node; ev: JsObject; snapshot: JsObject): JsObject {.importjs: "[#, #, #]".}
+proc snapshotOf(json: cstring): JsObject {.importjs: "JSON.parse(#)".}
+
+proc startHydration() =
+  ## What the server's hydration script leaves for `hydrate`.
+  sharedConfig.context = nil
+  sharedConfig.registry = nil
+  sharedConfig.done = false
+  {.emit: "globalThis._$HY = {events: [], completed: new WeakSet(), r: {}, fe: function() {}};".}
+
+proc hyField(name: cstring): JsObject {.importjs: "globalThis._$$HY[#]".}
+
+suite "Hydration - replayed events":
+  setup:
+    sharedConfig.context = nil
+    sharedConfig.registry = nil
+    sharedConfig.done = false
+
+  test "a replay restores the value and checked state the user left":
+    let input = document.createElement("input")
+    var seen: seq[string]
+    input.Node.addEventListener(cstring"input", proc(ev: Event) =
+      var value: cstring
+      var checked: bool
+      {.emit: [value, " = String(", input, ".value); ",
+               checked, " = !!", input, ".checked;"].}
+      seen.add $value & "/" & $checked)
+    sharedConfig.events = queue(entry(input.Node,
+      recordedEvent("input", true, nil),
+      snapshotOf("""{"value": "typed", "checked": true}""")))
+    runHydrationEvents()
+    check seen == @["typed/true"]
+
+  test "a replay reaches the element the event was dispatched on":
+    let outer = document.createElement("div")
+    let inner = document.createElement("button")
+    outer.Node.appendChild(inner.Node)
+    var log: seq[string]
+    outer.Node.addEventListener(cstring"click", proc(ev: Event) = log.add "outer")
+    inner.Node.addEventListener(cstring"click", proc(ev: Event) = log.add "inner")
+    sharedConfig.events = queue(entry(outer.Node,
+      recordedEvent("click", true, inner.Node), snapshotOf("{}")))
+    runHydrationEvents()
+    check log == @["inner"]
+
+  test "a replay is a new event of the same type and bubbling, carrying the original":
+    let button = document.createElement("button")
+    let original = recordedEvent("click", true, button.Node)
+    var replayOfOriginal, bubbles, isNew: bool
+    button.Node.addEventListener(cstring"click", proc(ev: Event) =
+      {.emit: [replayOfOriginal, " = (", ev, ".isonimReplayOf === ", original, "); ",
+               bubbles, " = ", ev, ".bubbles; ",
+               isNew, " = (", ev, " !== ", original, ");"].})
+    sharedConfig.events = queue(entry(button.Node, original, snapshotOf("{}")))
+    runHydrationEvents()
+    check replayOfOriginal
+    check bubbles
+    check isNew
+
+suite "Hydration - hydrate":
+  setup:
+    sharedConfig.context = nil
+    sharedConfig.registry = nil
+    sharedConfig.done = false
+
+  test "hydrate replays the recorded events and stops the recording":
+    let container = makeSSRContainer(cstring"""<button data-hk="1">go</button>""")
+    let serverButton = container.Node.firstChild
+    startHydration()
+    var clicks = 0
+    serverButton.addEventListener(cstring"click", proc(ev: Event) = inc clicks)
+    {.emit: ["globalThis._$HY.events.push([", serverButton, ", new Event('click'), {}]);"].}
+    let r = WebRenderer()
+    hydrate(proc(): Node = Node(r.createElement("button")), container)
+    check clicks == 1
+    check hyField("events").isNull
+
+  test "a mismatch is published on _$HY.mismatches":
+    let container = makeSSRContainer(cstring"""<p data-hk="1">x</p>""")
+    startHydration()
+    let r = WebRenderer()
+    hydrate(proc(): Node = Node(r.createElement("div")), container)
+    check hydrationMismatches() == 1
+    check hyField("mismatches").to(int) == 1
+    check hyField("done").to(bool)
+
+  test "with _$HY already done, hydrate renders anew instead of adopting":
+    let container = makeSSRContainer(cstring"""<p data-hk="1">x</p>""")
+    let serverP = container.Node.firstChild
+    startHydration()
+    {.emit: "globalThis._$HY.done = true;".}
+    let r = WebRenderer()
+    var made: Node
+    hydrate(proc(): Node =
+      made = Node(r.createElement("p"))
+      made, container)
+    check made != serverP
+    check made.parentNode == container.Node
+
+  test "without _$HY, hydrate is render and ends with its owner":
+    let container = makeContainer()
+    {.emit: "delete globalThis._$HY;".}
+    let r = WebRenderer()
+    createRoot proc(dispose: proc()) =
+      hydrate(proc(): Node = Node(r.createElement("p")), container)
+      check not container.Node.firstChild.isNodeNil
+      dispose()
+    check container.Node.firstChild.isNodeNil
+
+  test "a hydrated root ends with the owner hydrate ran under":
+    let container = makeSSRContainer(cstring"""<p data-hk="1">0</p>""")
+    startHydration()
+    let count = createSignal(0)
+    var runs = 0
+    let r = WebRenderer()
+    createRoot proc(dispose: proc()) =
+      hydrate(proc(): Node =
+        let p = r.createElement("p")
+        createRenderEffect proc() =
+          inc runs
+          r.setTextContent(p, $count.val)
+        Node(p), container)
+      check runs == 1
+      count.val = 1
+      check runs == 2
+      dispose()
+    count.val = 2
+    check runs == 2
