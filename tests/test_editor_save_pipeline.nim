@@ -66,6 +66,11 @@
 ## without it a writer's refusal of a component-variant edit is
 ## unreachable. The statement reads only the plan and the schema entry it is
 ## asked about; the writing and everything else are the production code.
+##
+## The create-story command case marks the in-memory writer as durable
+## source control and gives it a compile and a preview reload that succeed,
+## because the command is offered only to such a host. The case's commit is
+## refused before either would run, so neither is reached.
 
 import std/[options, random, strutils, tables, unittest]
 
@@ -75,6 +80,7 @@ import isonim/editor/viewmodels
 import isonim/editor/workspace
 import isonim/editor/demo_workspace
 import isonim/editor/views/widgets/property_commit
+from isonim/editor/control import nil
 
 const ComponentFile = "components.schema"
 const TokenFile = "tokens.schema"
@@ -3442,6 +3448,183 @@ suite "A component-variant edit the project's writer refuses is refused at the a
           "badge.sampleLabel=Weekly\nreport")
         .replace("badge.label=Customers", "badge.label=All\ncustomers")
         .replace("badge.loading=false", "badge.loading=true")
+      dispose()
+
+suite "Every component-variant commit asks the schema and the writer at the act":
+  ## Every path that stages a source edit is a commit (editor spec
+  ## "Saving"), creating a story for a component state included, and a
+  ## refusal the editor can know at the act is made at the act: an edit no
+  ## project schema entry represents, and an edit the project's writer
+  ## states it cannot write (`WorkspaceEditAdapter.editRefusal`), are refused
+  ## when they are committed, with the reason, and nothing is previewed,
+  ## journaled, put in history, scheduled or written. The writer's statement
+  ## is the stand-in the header describes; the variant whose source file no
+  ## schema entry owns is a component declared in a file the project's
+  ## writer does not own, which the in-memory writer's schema (one entry for
+  ## `components.schema`) cannot represent. The positive controls make the
+  ## same commits where the schema represents them and the writer accepts.
+  const UnownedFile = "unowned.schema"
+  const Unrepresentable =
+    "No project schema or source map entry can safely represent this edit." &
+    " Nothing was changed."
+
+  type StatingWriter = ref object
+    refuses: string
+      ## The one value the writer states it cannot write; "" refuses none.
+    asked: seq[SourceEditPlan]
+      ## Each plan the editor asked it about, in order.
+
+  func statement(file, property: string): string =
+    ## What the writer states against the value it refuses.
+    file & " cannot hold this " & property & " value."
+
+  proc unownedVariant(): ComponentVariantDefinition =
+    ## The badge, declared in a file no schema entry owns, with a
+    ## sample-data field.
+    result = badgeVariant()
+    result.variantKey = "unowned"
+    for prop in result.properties.mitems: prop.sourceFile = UnownedFile
+    for state in result.stateControls.mitems: state.sourceFile = UnownedFile
+    result.fields = @[ComponentVariantField(name: "sampleLabel",
+      kind: cvfkSampleData, value: "Weekly report",
+      sourceFile: UnownedFile, sourceLine: 5,
+      schemaKey: "badge.sampleLabel")]
+
+  proc statingEditor(project: MemoryProject; writer: StatingWriter): EditorVM =
+    ## The pipeline's editor and writer, with the writer's statement, the
+    ## badge and the badge declared in a file no schema entry owns.
+    result = newEditor(project)
+    result.variants.variants.val = @[badgeVariant(), unownedVariant()]
+    result.workspaceEditAdapter.editRefusal = proc(plan: SourceEditPlan;
+        schema: WorkspaceEditableSchemaEntry): string =
+      writer.asked.add plan
+      if writer.refuses.len > 0 and plan.newValue == writer.refuses:
+        statement(schema.file, plan.property)
+      else:
+        ""
+
+  template nothingMoved(vm: EditorVM; project: MemoryProject;
+      variantsBefore: seq[ComponentVariantDefinition]) =
+    ## Nothing previewed (the variants the preview renders are as they were),
+    ## journaled, put in history, scheduled or written.
+    check vm.variants.variants.val == variantsBefore
+    check vm.inspector.sourcePreviews.val.len == 0
+    check vm.chat.accumulatedEdits.val.len == 0
+    check vm.inspector.pendingSourceEdits.val.len == 0
+    check vm.variants.undoStack.val.len == 0
+    check vm.autoSaveGeneration.val == 0
+    check vm.workspaceEditStage.val != wesDirty
+    check project.writes == 0
+    check project.files[ComponentFile] == ComponentOriginal
+
+  template refusedWith(vm: EditorVM; commit: ComponentVariantEditResult;
+      reason, planProperty, planFile: string) =
+    ## Refused where the commit was made, with ``reason``. ``commit`` is
+    ## made once (a template substitutes its argument at every use).
+    let edited = commit
+    check edited.status == pesRejected
+    check edited.diagnostics.len == 1
+    if edited.diagnostics.len == 1:
+      check edited.diagnostics[0].message == reason
+      check edited.diagnostics[0].field == planProperty
+      check edited.diagnostics[0].file == planFile
+    check vm.variants.diagnostics.val == edited.diagnostics
+
+  test "a story for a state the writer refuses is refused, nothing staged":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      # The story the command creates is named "<variant> <state>".
+      let writer = StatingWriter(refuses: "default loading")
+      let vm = statingEditor(project, writer)
+      let before = vm.variants.variants.val
+      let created = vm.createStoryForComponentState("StatusBadge", "default",
+        "loading")
+      vm.refusedWith(created,
+        statement(ComponentFile, "story.loading") & " Nothing was changed.",
+        "story.loading", ComponentFile)
+      check writer.asked.len == 1
+      if writer.asked.len == 1:
+        check writer.asked[0].property == "story.loading"
+      check vm.variants.variants.val[0].stateControls[0].story == badgeStory
+      vm.nothingMoved(project, before)
+      dispose()
+
+  test "the create-story command reports the writer's reason, nothing staged":
+    # The editor command writes at once; a commit refused at the act is
+    # reported with its reason, not as an unknown component or state.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let writer = StatingWriter(refuses: "default loading")
+      let vm = statingEditor(project, writer)
+      var permissions = vm.workspacePermissions.val
+      permissions.createStory = true
+      vm.workspacePermissions.val = permissions
+      vm.workspaceEditAdapter.durableSourceControl = true
+      vm.workspaceEditAdapter.compile = proc(stories: seq[StoryRef]):
+          WorkspaceOperationResult = WorkspaceOperationResult(ok: true)
+      vm.workspaceEditAdapter.reloadPreview = proc(stories: seq[StoryRef];
+          force: bool): WorkspaceOperationResult =
+        WorkspaceOperationResult(ok: true)
+      let before = vm.variants.variants.val
+      let ran = control.runEditorCommand(vm, EditorCommandRequest(
+        kind: eckCreateStory, component: "StatusBadge", variantKey: "default",
+        stateKey: "loading"))
+      check ran.status == ecsFailed
+      check ran.diagnostic.strip() ==
+        statement(ComponentFile, "story.loading") & " Nothing was changed."
+      vm.nothingMoved(project, before)
+      dispose()
+
+  test "a component commit no schema entry represents is refused, nothing staged":
+    # Each of the four commits, of the badge declared in a file the
+    # project's schema does not own. The writer is not asked: it states
+    # nothing about a plan the schema cannot resolve.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let writer = StatingWriter()
+      let vm = statingEditor(project, writer)
+      let before = vm.variants.variants.val
+      vm.refusedWith(vm.editComponentVariantField("StatusBadge", "unowned",
+        "sampleLabel", "Monthly report"), Unrepresentable, "sampleLabel",
+        UnownedFile)
+      vm.nothingMoved(project, before)
+      vm.refusedWith(vm.editComponentProperty("StatusBadge", "unowned",
+        "tone", "success"), Unrepresentable, "tone", UnownedFile)
+      vm.nothingMoved(project, before)
+      vm.refusedWith(vm.editComponentStateControl("StatusBadge", "unowned",
+        "loading", "true"), Unrepresentable, "state.loading", UnownedFile)
+      vm.nothingMoved(project, before)
+      vm.refusedWith(vm.createStoryForComponentState("StatusBadge",
+        "unowned", "loading"), Unrepresentable, "story.loading", UnownedFile)
+      vm.nothingMoved(project, before)
+      check writer.asked.len == 0
+      dispose()
+
+  test "the same commits are staged where the schema and the writer accept them":
+    # The positive control: the badge the schema owns, and a writer that
+    # states nothing against any of it.
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let writer = StatingWriter()
+      let vm = statingEditor(project, writer)
+      check vm.editComponentProperty("StatusBadge", "default", "tone",
+        "success").status == pesAccepted
+      check vm.editComponentStateControl("StatusBadge", "default", "loading",
+        "true").status == pesAccepted
+      let created = vm.createStoryForComponentState("StatusBadge", "default",
+        "loading")
+      check created.status == pesAccepted
+      var asked: seq[string]
+      for plan in writer.asked:
+        asked.add plan.property & "=" & plan.newValue
+      check asked == @["tone=success", "state.loading=true",
+        "story.loading=default loading"]
+      check vm.variants.diagnostics.val.len == 0
+      check vm.variants.variants.val[0].stateControls[0].story.name ==
+        "default loading"
+      check vm.inspector.pendingSourceEdits.val.len == 3
+      check vm.variants.undoStack.val.len == 3
+      check vm.autoSaveGeneration.val == 3
       dispose()
 
 suite "A foundation token edit writes only the token's own declaration":

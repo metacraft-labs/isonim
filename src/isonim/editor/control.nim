@@ -265,8 +265,14 @@ proc runEditorCommand*(vm: EditorVM; request: EditorCommandRequest): EditorComma
     let plans = vm.inspector.pendingSourceEdits.val
     let staged = vm.createStoryForComponentState(request.component, request.variantKey, request.stateKey)
     if staged.status != pesAccepted:
+      # The reason the commit was refused for (an unknown state, a plan no
+      # schema entry represents, the writer's statement), not a fixed text
+      # that names only the first of them.
       result.status = ecsFailed
-      result.diagnostic = "Unknown component/state fixture."
+      for diagnostic in staged.diagnostics:
+        result.diagnostic.add diagnostic.message & "\n"
+      if result.diagnostic.len == 0:
+        result.diagnostic = "Unknown component/state fixture."
       return
     var applied: WorkspaceEditResult
     try:
