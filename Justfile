@@ -653,6 +653,10 @@ test-js: build-tailwind
     {{rq}} nim js -r tests/test_loop_accessors.nim
     {{rq}} nim js --out:build/test_branded_task_app.js tests/test_branded_task_app.nim
     python3 tools/run_nim_js_test.py build/test_branded_task_app.js
+    # The Storybook task demo: the entry point `build-storybook-components`
+    # compiles, imported for JS, and its task manager mounted under Node.
+    {{rq}} nim js -d:nodejs --out:build/test_storybook_components.js tests/test_storybook_components.nim
+    python3 tools/run_nim_js_test.py build/test_storybook_components.js
     {{rq}} nim js -r --out:build/test_keyed_effect_lifetime.js tests/test_keyed_effect_lifetime.nim
     # Keyed lists (see test-c), and emptying one in the browser renderer.
     {{rq}} nim js -d:nodejs --out:build/test_map_keyed.js tests/test_map_keyed.nim

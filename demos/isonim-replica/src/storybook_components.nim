@@ -168,12 +168,13 @@ proc mountTaskManager*(container: Element, initialTasks: seq[cstring] = @[]): Di
     emptyMsg.className = "empty"
     emptyMsg.textContent = "No tasks"
 
-    # Reactive list rendering
+    # Reactive list rendering. The effect must be void: each branch discards
+    # appendChild's Node, or the if/else would make the body return it.
     createRenderEffect do:
       let tasks = store.filteredTasks.val
       section.innerHTML = ""
       if tasks.len == 0:
-        section.appendChild(emptyMsg.Node.cloneNode(true))
+        discard section.appendChild(emptyMsg.Node.cloneNode(true))
       else:
         let ul = document.createElement("ul")
         ul.className = "task-list"
@@ -209,7 +210,7 @@ proc mountTaskManager*(container: Element, initialTasks: seq[cstring] = @[]): Di
         for t in tasks:
           appendTask(t)
 
-        section.appendChild(ul.Node)
+        discard section.appendChild(ul.Node)
 
     # ---- Footer ----
     let footerContainer = document.createElement("div")
