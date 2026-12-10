@@ -460,3 +460,81 @@ suite "isonim/content/markdown -- the path-derived route convention":
     check blocks[1].kind == bkExcerptBreak
     check blocks[2].kind == bkParagraph
     check spansText(blocks[2].spans) == "Second paragraph."
+
+suite "isonim/content/markdown -- syntax boundaries":
+  # Inputs one character away from a construct: each must stay what
+  # CommonMark (https://spec.commonmark.org/0.31.2/) or its GFM extensions
+  # say it is, or the construct must still be recognized.
+  proc kinds(spans: seq[InlineSpan]): seq[InlineKind] =
+    for span in spans: result.add span.kind
+
+  test "a link to any URI scheme is passed through, not rooted as a site asset":
+    let spans = parseInlineSpans("[call](tel:123) and [get](ftp://x/y)", "guide/page.md")
+    check kinds(spans) == @[ikLink, ikText, ikLink]
+    check spans[0].href == "tel:123"
+    check spans[2].href == "ftp://x/y"
+    check not spans[0].isRelative and not spans[2].isRelative
+
+  test "an angle-bracket link destination cannot contain '<'":
+    check parseInlineSpans("[x](<a<b>)") == @[InlineSpan(kind: ikText, text: "[x](<a<b>)")]
+    check kinds(parseInlineSpans("[x](<a b>)")) == @[ikLink]
+
+  test "an angle autolink needs a scheme of at least two characters":
+    let spans = parseInlineSpans("<a:b> <ab:c>")
+    check kinds(spans) == @[ikText, ikLink]
+    check spans[0].text == "<a:b> "
+    check spans[1].href == "ab:c"
+
+  test "a bare www. autolink needs a dot after the www. part":
+    let spans = parseInlineSpans("see www.example now and www.example.com ok")
+    check kinds(spans) == @[ikText, ikLink, ikText]
+    check spans[0].text == "see www.example now and "
+    check spans[1].href == "http://www.example.com"
+
+  test "'~~' followed by white space does not open a strikethrough":
+    let spans = parseInlineSpans("~~ a~~ and ~~b~~")
+    check kinds(spans) == @[ikText, ikStrike]
+    check spans[0].text == "~~ a~~ and "
+    check spansText(spans[1].children) == "b"
+
+  test "a number with a dot and no space after it is a paragraph, not a list":
+    let blocks = parseMarkdownBlocks("3.14 is pi")
+    check blocks.len == 1
+    check blocks[0].kind == bkParagraph
+    check spansText(blocks[0].spans) == "3.14 is pi"
+
+  test "seven '#' are a paragraph: headings stop at level six":
+    let blocks = parseMarkdownBlocks("####### x")
+    check blocks.len == 1
+    check blocks[0].kind == bkParagraph
+
+  test "a closing fence longer than the opening one closes the code block":
+    let blocks = parseMarkdownBlocks("```\nx\n````\n\nafter")
+    check blocks.len == 2
+    check blocks[0].kind == bkCodeFence
+    check blocks[0].code == "x"
+    check blocks[1].kind == bkParagraph
+    check spansText(blocks[1].spans) == "after"
+
+  test "a task marker needs a space after it":
+    let blocks = parseMarkdownBlocks("- [x]done\n- [x] done")
+    check blocks.len == 1
+    check blocks[0].tasks == @[tsNone, tsChecked]
+    check spansText(blocks[0].items[0]) == "[x]done"
+    check spansText(blocks[0].items[1]) == "done"
+
+  test "only a single-asterisk line under an image is its caption":
+    let italic = parseMarkdownBlocks("![a](a.png)\n*It*")
+    check italic.len == 1
+    check italic[0].kind == bkFigure
+    check spansText(italic[0].caption) == "It"
+    let bold = parseMarkdownBlocks("![a](a.png)\n**Bold**")
+    check bold.len == 1
+    check bold[0].kind == bkParagraph
+
+  test "visitInlineSpans reaches the links in a table caption":
+    let blocks = parseMarkdownBlocks("| A |\n| - |\n| 1 |\n\nTable: [x](a.md)", tableCaptions = true)
+    var hrefs: seq[string]
+    visitInlineSpans(blocks, proc(span: InlineSpan) =
+      if span.kind == ikLink: hrefs.add span.href)
+    check hrefs == @["/a"]
