@@ -32,7 +32,7 @@ var
   applyingRoute = false
   lastSyncedRoute = ""
 
-const chromeCompactionSteps = """
+const chromeTightStep = """
     @container preview-chrome (max-width: ${tight}px) {
       ${bar} { gap: 3px !important; --preview-chrome-gap: 3px; padding-left: 4px !important; padding-right: 4px !important; }
       ${bar} [data-preview-toolbar-spacer] { min-width: 0 !important; }
@@ -51,6 +51,9 @@ const chromeCompactionSteps = """
       ${bar} [data-preview-zoom-trough] [data-preview-zoom-level] { min-width: 36px !important; padding: 2px 4px !important; }
       ${bar} [data-preview-publish-button="true"] { padding: 0 7px !important; gap: 4px !important; }
     }
+"""
+
+const chromeTighterStep = """
     @container preview-chrome (max-width: ${tighter}px) {
       ${bar} { gap: 2px !important; --preview-chrome-gap: 2px; padding-left: 2px !important; padding-right: 2px !important; }
       ${bar} > [role="button"],
@@ -71,6 +74,9 @@ const chromeCompactionSteps = """
       ${bar} [data-preview-publish-label] { display: none !important; }
       ${bar} [data-preview-publish-button="true"] { width: 22px !important; padding: 0 !important; gap: 0 !important; }
     }
+"""
+
+const chromeCompactStep = """
     @container preview-chrome (max-width: ${compact}px) {
       ${bar} [data-preview-viewport-strip-host] { display: none !important; }
       ${bar} [data-preview-viewport-current] { display: inline !important; }
@@ -102,8 +108,8 @@ func chromeCompaction(bar: string; tight, tighter, compact: int): string =
   ##
   ## Each threshold has to be at least the width the row needs at the step
   ## before it, or the row overflows (and scrolls) between the two.
-  chromeCompactionSteps % ["bar", bar, "tight", $tight,
-    "tighter", $tighter, "compact", $compact]
+  (chromeTightStep & chromeTighterStep & chromeCompactStep) % ["bar", bar,
+    "tight", $tight, "tighter", $tighter, "compact", $compact]
 
 const chromeCompactionCss =
   # The thresholds follow the widths the row needs at each step, measured in
@@ -135,6 +141,20 @@ const chromeCompactionCss =
     "[data-preview-chrome-bar]:has([data-preview-zoom-shown=\"true\"])" &
       ":has([data-preview-viewport-strip-host] [data-preview-viewport=\"phone-xl\"])",
     tight = 1300, tighter = 880, compact = 780)
+
+const storyboardChromeTighterCss =
+  # The storyboard's row, while its flow controls are in it, compacts in its
+  # own steps (the container rules in ``injectEditorStyles``): spacing and
+  # icon chips from 1500 px of column, and the compact selector, with the
+  # flow buttons at 22 px and 2 px apart, from 1000 px. There the row needs
+  # about 775 px, more than the other views' second step leaves it, so it
+  # takes that step (the rules of ``chromeTighterStep``, for its own bar, so
+  # they win over its earlier, more specific rules) from 800 px. At that
+  # step it needs about 680 px, which a 1280 px window's 700 px column holds.
+  # Placed after the storyboard's own rules, which it overrides.
+  chromeTighterStep % ["bar",
+    "[data-preview-chrome-bar]:has([data-flow-controls-shown=\"true\"])",
+    "tighter", "800"]
 
 const chromeOverflowCss = """
     /* Where even the compact step does not fit, the chrome row scrolls
@@ -389,9 +409,13 @@ proc injectEditorStyles*() =
        of ~230 px to the chrome row. While it is shown, the row compacts
        sooner -- spacing and icon chips from 1500 px of column, the
        viewport strip to its compact selector and the flow group's own
-       spacing from 1000 px -- so every control stays visible in the 44 px
-       row at the default sidebars from a 1280 px window up (editor spec
-       "Preview-pane chrome layout"). Other views are unaffected. */
+       spacing from 1000 px, and the second step from 800 px
+       (``storyboardChromeTighterCss``) -- so every control stays visible
+       in the 44 px row at the default sidebars from a 1280 px window up
+       (editor spec "Preview-pane chrome layout"). The flow buttons narrow
+       to 22 px but stay 2 px apart, so each meets the WCAG 2.2 target size
+       through its spacing exception (``chromeCompaction``). Other views
+       are unaffected. */
     @container preview-chrome (max-width: 1500px) {
       [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) { gap: 4px !important; --preview-chrome-gap: 4px; padding-left: 4px !important; padding-right: 4px !important; }
       [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) [data-preview-toolbar-spacer] { min-width: 0 !important; }
@@ -408,10 +432,11 @@ proc injectEditorStyles*() =
       [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) [data-preview-viewport-current] { display: inline !important; }
       [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) [data-preview-viewport-overflow] { gap: 4px; }
       [data-preview-chrome-bar]:has([data-flow-controls-shown="true"]) [data-preview-viewport-pinned-option="true"] { display: flex !important; }
-      [data-flow-controls-shown="true"], [data-flow-controls-shown="true"] [data-flow-playback] { gap: 0 !important; }
+      [data-flow-controls-shown="true"], [data-flow-controls-shown="true"] [data-flow-playback] { gap: 2px !important; }
       [data-flow-controls-shown="true"] button { min-width: 22px !important; padding: 1px !important; }
       [data-flow-controls-shown="true"] [data-storyboard-zoom-level] { min-width: 30px !important; }
     }
+""" & storyboardChromeTighterCss & """
     /* Per-row "More" disclosure: hidden by default, revealed on row hover. */
     [data-inspector-control] > details > summary {
       display: none;
