@@ -17,13 +17,12 @@
 ## returns, so this test does not leave the cluster poisoned for
 ## subsequent tests in the same Nim run.
 
-import std/[json, os, osproc, streams, strtabs, strutils, unittest]
+import std/[json, os, osproc, strutils, unittest]
 
 import db_connector/db_postgres
-import helpers/design_review_pg_fixture
+import helpers/[design_review_bench_env, design_review_pg_fixture]
 
 const RepoRootHere = currentSourcePath().parentDir().parentDir()
-const BenchBin = RepoRootHere / "build" / "bin" / "design_review_bench"
 const SlowFixture = """
 CREATE OR REPLACE FUNCTION design_review.list_history(
   p_brief_id TEXT,
@@ -80,24 +79,8 @@ proc seedFixtures(f: PgFixture) =
         "seeder failed: " & sqlFile & "\n" & res.output)
 
 proc runBench(f: PgFixture; iterations: int): tuple[code: int; output: string] =
-  if not fileExists(BenchBin):
-    raise newException(IOError,
-      "design_review_bench not built at " & BenchBin)
-  var env = newStringTable()
-  env["ISONIM_REVIEW_PGPORT"] = $f.port
-  env["ISONIM_REVIEW_PGHOST"] = "127.0.0.1"
-  env["ISONIM_REVIEW_PGDB"]   = "isonim_design_review"
-  env["ISONIM_REVIEW_PGUSER"] = "design_review_app"
-  env["ISONIM_REVIEW_PGSEEDUSER"] = "design_review_migrator"
-  env["PATH"] = getEnv("PATH")
-  env["HOME"] = getEnv("HOME")
-  let cmd = BenchBin & " --iterations:" & $iterations &
-            " --routine:list_history --no-fixtures"
-  let p = startProcess("/bin/sh", args = @["-c", cmd], env = env,
-      options = {poUsePath, poStdErrToStdOut})
-  defer: p.close()
-  result.output = p.outputStream.readAll()
-  result.code = p.waitForExit()
+  runBenchChild(f.port, ["--iterations:" & $iterations,
+    "--routine:list_history", "--no-fixtures"])
 
 suite "REV-M9 bench regression":
   test "e2e_synthetic_regression_fails_ci":
