@@ -208,15 +208,22 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
   r.appendChild(parent, alignmentRow)
 
   # ----- X / Y / rotation property rows ---------------------------- #
-  # X and Y read together -- a position is a pair.
-  discard r.mountPropertyRowPair(parent,
+  # X above Y, 4px apart -- stacked full width rather than side by side.
+  var xyStack: typeof(parent)
+  let xyStackRow = ui(r):
+    tdiv(ref = xyStack, `data-position-xy-stack` = "true",
+          display = "flex", flex_direction = "column",
+          gap = "4px", width = "100%")
+  r.appendChild(parent, xyStackRow)
+  discard r.mountPropertyRow(xyStack,
     propertyRowNumeric(
     name = "X", value = xValue, unit = xUnit,
     units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("left"),
     onBindRequest = vm.inspectorBindRequestHandler("left"),
     onDetachRequest = vm.inspectorDetachRequestHandler("left"),
-    wiring = vm.inspectorRowWiring("left")),
+    wiring = vm.inspectorRowWiring("left")))
+  discard r.mountPropertyRow(xyStack,
     propertyRowNumeric(
     name = "Y", value = yValue, unit = yUnit,
     units = @[pxUnit],

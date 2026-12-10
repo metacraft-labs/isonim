@@ -338,14 +338,21 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
         if isActive: "0 0 0 1px var(--isonim-border, #E5E0D7)" else: "none")
 
   # ----- W / H + constraint ---------------------------------------- #
-  # A width without its height is half a question.
-  discard r.mountPropertyRowPair(parent,
+  # W above H, 4px apart -- stacked full width, like X / Y in Position.
+  var whStack: E
+  let whStackRow = ui(r):
+    tdiv(ref = whStack, `data-layout-wh-stack` = "true",
+          display = "flex", flex_direction = "column",
+          gap = "4px", width = "100%")
+  r.appendChild(parent, whStackRow)
+  discard r.mountPropertyRow(whStack,
     propertyRowNumeric(
     name = "W", value = width, unit = widthUnit, units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("width"),
     onBindRequest = vm.inspectorBindRequestHandler("width"),
     onDetachRequest = vm.inspectorDetachRequestHandler("width"),
-    wiring = vm.inspectorRowWiring("width")),
+    wiring = vm.inspectorRowWiring("width")))
+  discard r.mountPropertyRow(whStack,
     propertyRowNumeric(
     name = "H", value = height, unit = heightUnit, units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("height"),

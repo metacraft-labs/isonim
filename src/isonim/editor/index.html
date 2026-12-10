@@ -490,6 +490,108 @@
       [data-property-row-slot="scope"] [data-compact-choice-row]:has(> [data-compact-choice-strip]:empty) {
         display: none !important; /* the row sets display: grid inline */
       }
+      /* ---- Inspector spacing ------------------------------------------
+         One rule for the right sidebar: fields that belong together sit
+         4px apart, unrelated groups 8px apart. The spacing comes from the
+         containers (gap), not from padding on each row, so it adds up the
+         same everywhere. Rows and blocks set their padding inline, hence
+         !important. */
+      .editor-inspector [data-property-row-line] {
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+      }
+      /* A note under a field ("Can't edit here...") sits 4px below it. */
+      .editor-inspector [data-property-row-message] {
+        padding-top: 4px !important;
+        padding-bottom: 0 !important;
+      }
+      /* Any container that holds fields spaces them 4px apart. */
+      .editor-inspector [data-inspector-section-rows],
+      .editor-inspector :has(> [data-property-row], > [data-exposed-css-property]) {
+        gap: 4px !important;
+      }
+      /* A new group starts 8px below the previous one (4px gap + 4px).
+         Groups: every block that is not a field (button bars, X/Y, W/H,
+         Padding, disclosures), the first field after such a block, and
+         the named splits inside long lists of fields. */
+      .editor-inspector [data-inspector-section-rows] > :not([data-property-row], [data-exposed-css-property], [data-advanced-controls-host], [data-layout-constraint], [data-stroke-dash-host]),
+      .editor-inspector [data-inspector-section-rows] > :not([data-property-row], [data-exposed-css-property], [data-advanced-controls-host], [data-layout-constraint], [data-stroke-dash-host]) + :is([data-property-row], [data-exposed-css-property], [data-stroke-dash-host]),
+      .editor-inspector [data-inspector-section-rows] > :is([data-exposed-css-property="padding"], [data-exposed-css-property="outline-offset"], [data-exposed-css-property="filter"], [data-exposed-css-property="transition-property"], [data-property-row="text-alignment"]) {
+        margin-top: 4px !important;
+      }
+      .editor-inspector [data-inspector-section-rows] > :first-child {
+        margin-top: 0 !important;
+      }
+      /* Blocks that carried their own top/bottom padding now use the gap. */
+      .editor-inspector :is([data-position-alignment-row], [data-position-flip-row], [data-layout-constraint], [data-layout-controls-host], [data-box-model-host], [data-advanced-controls-host], [data-fill-section-body]) {
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+      }
+      .editor-inspector :is([data-layout-mode-row], [data-layout-mode-extras]) {
+        margin-top: 0 !important;
+        margin-bottom: 0 !important;
+      }
+      .editor-inspector [data-layout-padding-label] {
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+      }
+      .editor-inspector [data-layout-mode-message]:empty {
+        display: none !important;
+      }
+      /* display / flex-direction scope rows: note 4px under its row, 8px to
+         the next row. */
+      .editor-inspector [data-layout-source-impact-property] {
+        margin-top: 4px !important;
+        margin-bottom: 8px !important;
+      }
+      .editor-inspector [data-layout-source-impact-property]:last-child {
+        margin-bottom: 0 !important;
+      }
+      /* Scope chips (Loc / Cls) take their own height, not a 24-28px row
+         with the chip centred in it; under a field they sit 4px below it. */
+      .editor-inspector :is([data-compact-choice-row], [data-compact-choice-strip]) {
+        min-height: 0 !important;
+      }
+      .editor-inspector [data-property-row-slot="scope"] [data-compact-choice-row] {
+        margin-top: 4px !important;
+      }
+      .editor-inspector [data-fill-section-body] > :has(> [data-fill-source-scope]) {
+        margin-top: 0 !important;
+      }
+      /* A checkbox row (Per-corner) is as tall as its checkbox. */
+      .editor-inspector [data-property-row-kind="boolean"],
+      .editor-inspector [data-property-row-kind="boolean"] :is([data-property-row-line], [data-property-row-slot], [data-property-row-slot="value"] > div) {
+        min-height: 0 !important;
+        height: auto !important;
+      }
+      /* A hidden first block (empty-state note) does not push the first
+         field down. */
+      .editor-inspector [data-inspector-section-rows] > :first-child[style*="display: none"] + * {
+        margin-top: 0 !important;
+      }
+      .editor-inspector [data-effects-section-body] {
+        padding-top: 0 !important;
+        padding-bottom: 0 !important;
+      }
+      /* The raw CSS field closes each section, 8px below the last group. */
+      .editor-inspector [data-section-raw-css] {
+        padding-top: 0 !important;
+        margin-top: 8px !important;
+      }
+      /* ---- Inspector fields: no border line ------------------------------
+         Every input field in the right sidebar is drawn by its fill alone,
+         at rest and on hover, in every theme. Typing into a field (Active)
+         and reaching it with the keyboard (Focus) still show their state.
+         The variables switch off Gold Dark's field outline; the rule below
+         covers the borders fields set inline and the pill's hover line. */
+      .editor-inspector {
+        --isonim-border-field: transparent;
+        --isonim-border-field-hover: transparent;
+      }
+      html .editor-inspector :is([data-property-row-field], [data-property-row-pill], [data-compact-choice-field="true"], [data-sidebar-search-field], input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:focus):not(:focus-within),
+      html .editor-inspector [data-property-row]:is(:hover, :focus-within) :is([data-property-row-field], [data-property-row-pill], [data-compact-choice-field="true"], input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="hidden"], [type="button"], [type="submit"]), textarea, select):not(:focus):not(:focus-within) {
+        border-color: transparent !important;
+      }
     </style>
   </head>
   <body>
