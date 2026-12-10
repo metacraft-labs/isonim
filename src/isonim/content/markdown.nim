@@ -418,9 +418,15 @@ proc contentRoutePath*(section, slug: string): string =
 proc resolveRelativePath*(baseDir, target: string): string =
   ## Resolves a `./`/`../`-relative `target` against `baseDir` (both
   ## forward-slash-joined content-relative paths) into a clean,
-  ## content-root-relative path with no `.`/`..` segments left. Pure
-  ## segment-stack join -- same on every target.
+  ## content-root-relative path with no `.` segments and no inner `..`
+  ## segments left. A `..` that climbs above the content root is kept, as a
+  ## leading `..` segment of the result ("guide" + "../../index.md" ->
+  ## "../index.md"), never dropped: dropping it would name a different
+  ## file, often one that exists, and hide the broken link.
+  ## `escapesContentRoot` tells such a result apart. Pure segment-stack
+  ## join -- same on every target.
   var segments: seq[string] = @[]
+  var above = 0 ## `..` segments that climbed above the content root
   if baseDir.len > 0:
     for seg in baseDir.split('/'):
       if seg.len > 0: segments.add seg
@@ -429,9 +435,17 @@ proc resolveRelativePath*(baseDir, target: string): string =
       continue
     elif seg == "..":
       if segments.len > 0: segments.setLen(segments.len - 1)
+      else: inc above
     else:
       segments.add seg
-  segments.join("/")
+  for _ in 0 ..< above: result.add "../"
+  result.add segments.join("/")
+  if above > 0 and segments.len == 0: result.setLen(result.len - 1)
+
+proc escapesContentRoot*(resolvedPath: string): bool =
+  ## Whether `resolvedPath`, a result of `resolveRelativePath`, climbs above
+  ## the content root: it names nothing inside the content root.
+  resolvedPath == ".." or resolvedPath.startsWith("../")
 
 proc isExternalOrAbsoluteLink(href: string): bool =
   let colon = href.find(':')
@@ -465,7 +479,11 @@ proc normalizeRelativeLink*(href: string; sourceRelPath: string;
   ## convention: `contentRoutePath(contentPathSection(p),
   ## contentPathSlug(p))`, i.e. "guide/intro.md" -> "/guide/intro". Any
   ## other relative target is treated as a static asset reference and
-  ## resolved to a site-rooted path.
+  ## resolved to a site-rooted path. A target whose `..` segments climb
+  ## above the content root (`escapesContentRoot`) is neither: its href is
+  ## the escaping path made site-rooted ("../../index.md" from
+  ## "guide/page.md" -> "/../index.md"), which names no page and no file,
+  ## and `resolveContentPath` is not called for it.
   if isExternalOrAbsoluteLink(href):
     return (href, false)
   let baseDir = block:
@@ -475,6 +493,12 @@ proc normalizeRelativeLink*(href: string; sourceRelPath: string;
   let target = if hashIdx >= 0: href[0 ..< hashIdx] else: href
   let fragment = if hashIdx >= 0: href[hashIdx .. ^1] else: ""
   let resolved = resolveRelativePath(baseDir, target)
+  if escapesContentRoot(resolved):
+    # A target above the content root names no page and no file of it.
+    # The href keeps the escape ("/../index.md"), so a check of links
+    # against the content root's pages and files refuses it, and the
+    # resolver is not asked to bind a path outside the content root.
+    return ("/" & resolved & fragment, true)
   if resolved.endsWith(".md"):
     let routePath =
       if resolveContentPath != nil:
