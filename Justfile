@@ -2902,6 +2902,12 @@ test-stable-ids: manifest-check
 test-stable-id-mutants: build-tailwind
     {{rq}} node tools/test_iid_mutants.mjs
 
+# Manual mutation pass over src/isonim/dsl, not a gate: applies one mutant at
+# a time (the list is in the tool) and runs the DSL suites against it, about
+# 30 minutes in all. `just test-dsl-mutants SP01 UI02` runs only those.
+test-dsl-mutants *ids: build-tailwind
+    python3 tools/dsl_mutants.py {{ids}}
+
 # Platform boundaries include real layout and networking under Chromium.
 test-nondet: test-scripted-rpc-body test-http-response test-http-response-mutants test-replay-ssr-guard
     python3 tests/test_core_layering.py
