@@ -5,7 +5,7 @@
 ## Node JS against the example's real foundation source
 ## (`tests/test_editor_reset_removal.nim`).
 
-import std/strutils
+import std/[strutils, tables]
 
 import isonim/editor/types
 import isonim/editor/css_patch
@@ -957,6 +957,33 @@ proc demoVectorEditAdapter*(vectorSource, foundationSource: ref string): Workspa
       file: DemoFoundationSource, path: "classes.long-tail-card." & property,
       story: StoryRef(group: "DestinationCard", name: "Default", kind: skComponent, index: 0),
       property: property, removable: true, breakpointOverrides: true)
+  # The foundation file's class rules, read once per selector for the text
+  # the adapter holds, and again once that text is another. The editor asks
+  # the writer (`editRefusal`, `editRule`, `editRuleDeclares`) about every
+  # scope of every inspector row each time the selected element changes, and
+  # each answer read the whole file again: about a thousand reads per commit
+  # or undo on the example's card.
+  var parsedSource = ""
+  var parsedRules = initTable[string, seq[DemoRule]]()
+  var parsedDeclarations = initTable[string, WorkspaceRuleDeclarations]()
+  proc readSource() =
+    if parsedSource != foundationSource[]:
+      parsedSource = foundationSource[]
+      parsedRules.clear()
+      parsedDeclarations.clear()
+  proc foundationRules(selector: string): seq[DemoRule] =
+    readSource()
+    if selector notin parsedRules:
+      parsedRules[selector] = parsedSource.demoRules(selector)
+    parsedRules[selector]
+  proc foundationRuleDeclarations(
+      schema: WorkspaceEditableSchemaEntry): WorkspaceRuleDeclarations =
+    let selector = demoRuleSelector(schema)
+    if selector.len == 0: return
+    readSource()
+    if selector notin parsedDeclarations:
+      parsedDeclarations[selector] = demoRuleDeclarations(parsedSource, schema)
+    parsedDeclarations[selector]
   result.readFile = proc(file: string): WorkspaceReadResult =
     if file == DemoFoundationSource:
       exposeDemoSource(file, foundationSource[])
@@ -1043,7 +1070,7 @@ proc demoVectorEditAdapter*(vectorSource, foundationSource: ref string): Workspa
         foundationSource[].demoRowOwner(plan, adapter.schema))
     let selector = demoRuleSelector(schema)
     if selector.len == 0 or schema.file != DemoFoundationSource: return
-    let rules = foundationSource[].demoRules(selector)
+    let rules = foundationRules(selector)
     if rules.len == 1 and ',' in rules[0].selector:
       return demoRuleRefusal(rules, schema.file, selector, plan.property)
     # A value written into the class rule, or a Reset of its declaration,
@@ -1077,7 +1104,7 @@ proc demoVectorEditAdapter*(vectorSource, foundationSource: ref string): Workspa
         return
       let owner = foundationSource[].demoRowOwner(plan, adapter.schema)
       return if owner.found: owner.rule else: ""
-    demoRuleDeclarations(foundationSource[], schema).rule
+    foundationRuleDeclarations(schema).rule
   # Whether that rule declares the edited property already (`editRuleDeclares`),
   # from the same source the adapter holds: a token's row owner carries the
   # property in its `var()`; a class rule says from its declarations.
@@ -1091,7 +1118,7 @@ proc demoVectorEditAdapter*(vectorSource, foundationSource: ref string): Workspa
         return wrdUnknown
       let owner = foundationSource[].demoRowOwner(plan, adapter.schema)
       return if owner.found: wrdDeclares else: wrdUnknown
-    let rule = demoRuleDeclarations(foundationSource[], schema)
+    let rule = foundationRuleDeclarations(schema)
     # A nested block may set the property for the element too: whether the
     # rule "declares" it cannot be said from its own declarations.
     if not rule.ok or rule.rule.len == 0 or rule.nested: return wrdUnknown

@@ -59,10 +59,32 @@ type PreviewMountHook* = proc(story: StoryRef; host: PreviewMountHost) {.closure
   ## parses, rewrites or re-serialises the project's markup.
 
 import isonim/editor/style_provenance_decode
+from isonim/core/graph import trackRead
 
 export types
 export streaming_preview
 export style_provenance_decode
+
+template inPlace*[T](s: Signal[T]): untyped =
+  ## The value of ``s``, read as `val` reads it -- tracked inside a
+  ## computation -- but not copied: for a read-only use within the
+  ## expression, such as a field read, a loop over a field or a non-`var`
+  ## argument.
+  ##
+  ## On the JS backend `val` returns a deep copy, and an `ElementRef` is a
+  ## whole subtree with its matched rules. The inspector's rows ask the
+  ## selected element for one property, its id or its rules several times
+  ## per row each time it changes (`property_commit.inspectorRowWiring`), so
+  ## every commit and every undo of an inspector value copied it hundreds
+  ## of times: on the example's card, about 0.7 s of the 2 s such a step
+  ## held the main thread.
+  ##
+  ## Keep nothing it returns past the expression: a later write of ``s``
+  ## replaces the value, which the kept one no longer follows. Use `val` to
+  ## keep a snapshot.
+  let signalRead = s
+  trackRead(signalRead)
+  signalRead.value
 
 # ===========================================================================
 # All ViewModel types (single type block for forward references)
@@ -6378,11 +6400,10 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   if not resolved.ok: return
   let rule = adapter.editRule(plan, resolved.entry)
   if rule.len == 0: return
-  let element = editor.inspector.selectedElement.val
   # More than one matching rule carries the writer's name (the same selector
   # in two style sheets): only a stated answer, which tells such rules
   # apart (`cascadeUnsure`), can say whether the edit changes what renders.
-  let matched = element.matchedRules.count(rule)
+  let matched = editor.inspector.selectedElement.inPlace.matchedRules.count(rule)
   if matched == 0: return
   # A token-scope edit of a row writes the token, not ``rule``: ``rule`` is
   # the element's rule whose `var()` carries the token (`editRule`), and it
@@ -6392,7 +6413,7 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   # is what the user sees the edit against.
   let tokenScope = plan.sourceScope in {sskComponentToken, sskSemanticToken,
     sskGlobalPrimitiveToken}
-  for prop in element.properties:
+  for prop in editor.inspector.selectedElement.inPlace.properties:
     if prop.name != plan.property: continue
     if matched != 1 and not prop.cascadeStated: return
     let decider = prop.cascadeDecider
@@ -8944,8 +8965,8 @@ func sharedScopePlan(prop: PropertyInfo; request: PropertyEditRequest;
 
 proc sourceScopeChoices*(editor: EditorVM; prop: PropertyInfo): seq[
     SourceScopeChoice] =
-  result = sourceScopeChoices(editor.designSystemSchema.val,
-    editor.inspector.selectedElement.val, prop)
+  result = sourceScopeChoices(editor.designSystemSchema.inPlace,
+    editor.inspector.selectedElement.inPlace, prop)
   # Native source editing owns CSS constants, not winning inline declarations.
   # Keep their disclosure metadata while projecting the adapter's refusal.
   if editor.hasAsyncSourceProject and prop.origin == poSetStyle:
@@ -9004,8 +9025,8 @@ proc sourceScopeImpacts*(schema: DesignSystemSchema; element: ElementRef;
 
 proc sourceScopeImpacts*(editor: EditorVM; prop: PropertyInfo): seq[
     SourceScopeImpact] =
-  sourceScopeImpacts(editor.designSystemSchema.val,
-    editor.inspector.selectedElement.val, prop)
+  sourceScopeImpacts(editor.designSystemSchema.inPlace,
+    editor.inspector.selectedElement.inPlace, prop)
 
 func sharedDesignCategory*(prop: PropertyInfo;
     sourceScope = sskLocalInstance): SharedDesignEditorCategory =
@@ -15709,7 +15730,7 @@ proc inspectorBindingFor*(vm: EditorVM;
   ## the sections render exactly as before (the inert ``◇``).
   if propertyName.len == 0:
     return none(VariableBinding)
-  let elementId = vm.inspector.selectedElement.val.fallbackElementId()
+  let elementId = vm.inspector.selectedElement.inPlace.fallbackElementId()
   if elementId.len == 0:
     return none(VariableBinding)
   vm.propertyBindingFor(PropertyBindingKey(
