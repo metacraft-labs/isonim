@@ -21,3 +21,17 @@ suite "typed record directive":
     check page.count("data-isonim-record=\"false\"") == 1
     check not page.contains("data-isonim-style-bindings")
     check not page.contains(" record=")
+
+  test "the stamped attribute cannot be authored directly":
+    template authored(): untyped =
+      ui:
+        tdiv(`data-isonim-record` = "true")
+    template authoredUpper(): untyped =
+      ui:
+        tdiv(`DATA-ISONIM-RECORD` = "true")
+    template typed(): untyped =
+      ui:
+        tdiv(record = true)
+    check not compiles(authored())
+    check not compiles(authoredUpper())
+    check compiles(typed())

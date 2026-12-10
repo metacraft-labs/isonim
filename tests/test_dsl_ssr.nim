@@ -131,6 +131,36 @@ suite "ui (SSR string mode)":
 
     check "data-hk=" in html
 
+  test "every void element is written self-closed, without a closing tag":
+    let html = ui:
+      tdiv:
+        area()
+        base()
+        br()
+        col()
+        embed()
+        hr()
+        img()
+        input()
+        link()
+        meta()
+        source()
+        track()
+        wbr()
+    for tag in ["area", "base", "br", "col", "embed", "hr", "img", "input",
+                "link", "meta", "source", "track", "wbr"]:
+      checkpoint tag
+      check ("<" & tag & " />") in html
+      check ("</" & tag & ">") notin html
+
+  test "needsId asks for a key and is not written as an attribute":
+    resetHydrationCounter()
+    let html = ui:
+      tdiv(needsId = true):
+        text "keyed"
+    check "data-hk=" in html
+    check "needsId" notin html
+
   test "mixed_static_and_dynamic":
     ## Mix of static and dynamic content in one tree
     createRoot do (dispose: proc()):
@@ -1305,6 +1335,7 @@ suite "markup inside a while, a try or a block: one error on every backend":
   test "each fixture fails with one error naming its construct":
     ## `tests/dsl/control_flow/compile_fail/<backend>_<construct>.nim`, for
     ## the string, stream and client backends and `while`, `try`, `block`.
+    ## `string_while_raw.nim`: a `raw` child is markup too.
     var count = 0
     for path in walkFiles(testsDir / "dsl" / "control_flow" / "compile_fail" /
         "*.nim"):
@@ -1324,7 +1355,7 @@ suite "markup inside a while, a try or a block: one error on every backend":
           check want in errors[0]
       check "undeclared routine" notin output
       inc count
-    check count == 9
+    check count == 10
 
   test "positive control: the same shapes without markup pass nim check":
     let path = testsDir / "dsl" / "control_flow" / "compile_ok" /
