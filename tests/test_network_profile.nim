@@ -52,6 +52,64 @@ suite "network profiles":
     expect ValueError:
       discard networkPreset("carrier-pigeon")
 
+  test "transfer time rounds up to a whole millisecond":
+    let p = NetworkProfile(name: "t", downKbps: 3)
+    check p.transferMs(1) == 3      # 8 bits at 3 bits/ms: 2.67 ms
+    check p.transferMs(3) == 8      # 24 bits: exactly 8 ms
+
+  test "looking a preset up says whether it exists":
+    var found = false
+    check networkPreset("slow-3g", found).name == "slow-3g"
+    check found
+    let fallback = networkPreset("carrier-pigeon", found)
+    check not found
+    check fallback.name == InstantNetwork.name
+    check fallback.latencyMs == 0 and fallback.downKbps == 0
+
+  test "jitter spreads a response's delay over 0 .. jitterMs":
+    let sim = newNetworkSimulator(NetworkProfile(name: "j", label: "J",
+      latencyMs: 100, jitterMs: 20), seed = 5)
+    var delays: seq[int]
+    for _ in 0 ..< 200:
+      delays.add sim.responseDelayMs(0)
+    check min(delays) >= 100
+    check max(delays) <= 120
+    check min(delays) < max(delays)
+
+  test "the failure rate is the share of requests that are lost":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let sim = newNetworkSimulator(NetworkProfile(name: "lossy",
+      label: "Lossy", latencyMs: 10, failureRate: 0.1), seed = 3)
+    var subscribed = 0
+    let source = newServiceStream[string](proc(e: StreamEmitter[string]) =
+      inc subscribed)
+    for _ in 0 ..< 1000:
+      discard sim.simulateStream("s", source, textBytes)(StreamSink[string]())
+    # About one in ten is lost and never reaches the source.
+    check subscribed in 850 .. 950
+
+  test "a wrapped stream's latency includes the jitter":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let sim = newNetworkSimulator(NetworkProfile(name: "j", label: "J",
+      latencyMs: 100, jitterMs: 50), seed = 9)
+    var arrivals: seq[int64]
+    let start = monotonicNowMs()
+    let source = newServiceStream[string](proc(e: StreamEmitter[string]) =
+      e.emit("x"))
+    for _ in 0 ..< 10:
+      var sink: StreamSink[string]
+      sink.onChunk = proc(c: string) = arrivals.add monotonicNowMs() - start
+      discard sim.simulateStream("s", source, textBytes)(sink)
+    ctx.step(200)
+    check arrivals.len == 10
+    check min(arrivals) >= 100
+    check max(arrivals) <= 150
+    check max(arrivals) > 100
+
   test "a wrapped stream waits the latency, then each chunk's transfer":
     let ctx = newFakeAsyncContext()
     ctx.install()
@@ -225,6 +283,40 @@ suite "network profiles":
       r.resolve(5)
       check r.future.failed
       check r.future.readError.msg == "no"
+
+    test "an error from the operation arrives after one latency":
+      let ctx = newFakeAsyncContext()
+      ctx.install()
+      defer: ctx.uninstall()
+      let sim = newNetworkSimulator(NetworkProfile(name: "t", label: "T",
+        latencyMs: 100, downKbps: 8))
+      var error = ""
+      sim.simulate[:string]("load",
+        proc(): PlatformFuture[string] = newFailedFuture[string]("nope"),
+        textBytes).onComplete(proc(v: string) = discard,
+                              proc(m: string) = error = m)
+      ctx.settle()
+      ctx.step(99)
+      check error == ""
+      ctx.step(1)
+      check error == "nope"
+
+    test "a lost request fails after one latency, not before":
+      let ctx = newFakeAsyncContext()
+      ctx.install()
+      defer: ctx.uninstall()
+      let sim = newNetworkSimulator(NetworkProfile(name: "down",
+        label: "Down", latencyMs: 30, failureRate: 1.0))
+      var error = ""
+      sim.simulate[:int]("op", proc(): PlatformFuture[int] =
+          newCompletedFuture(1),
+        proc(v: int): int = 4).onComplete(
+        proc(v: int) = discard, proc(m: string) = error = m)
+      ctx.settle()
+      ctx.step(29)
+      check error == ""
+      ctx.step(1)
+      check "op" in error
 
     test "jitter is deterministic under a seed":
       let a = newNetworkSimulator(FourGNetwork, seed = 7)
