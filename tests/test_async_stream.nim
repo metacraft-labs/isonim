@@ -26,7 +26,7 @@
 import std/[options, strutils, tables, unittest]
 
 import nim_everywhere
-import isonim/core/[signals, owner, computation]
+import isonim/core/[signals, owner, computation, batch]
 import isonim/services/async_value
 import isonim/viewmodel
 
@@ -354,4 +354,88 @@ suite "async value over a stream: known answers, local writes and completion":
     when not defined(js):
       # On C a page takes its latency, so the old load was mid-way.
       check svc.asks == @["L1/1", "L1/2", "L2/1", "L2/2", "L2/3"]
+    av.dispose()
+
+  test "a chunk of a replaced stream inside a batch cancels it at the producer":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    var emitters: Table[string, StreamEmitter[string]]
+    var cancelled: seq[string]
+    let q = createSignal("a")
+    let av = createAsyncStream(proc(): string = q.val,
+      proc(question: string): ServiceStream[string] =
+        newServiceStream[string](proc(e: StreamEmitter[string]) =
+          emitters[question] = e
+          e.onCancel(proc() = cancelled.add question)))
+    emitters["a"].emit("a1")
+    check av.val == @["a1"]
+    batch proc() =
+      q.val = "b"
+      # The old producer delivers before the batch ends: the chunk is
+      # dropped and the old stream is cancelled at the producer.
+      emitters["a"].emit("a2")
+    check cancelled == @["a"]
+    check av.pending
+    check av.val == @["a1"]
+    emitters["b"].emit("b1")
+    check av.val == @["b1"]
+    av.dispose()
+
+  test "a fold that raises while the stream subscribes stops the stream":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    var producerCancels = 0
+    let q = createSignal("a")
+    let av = createAsyncStream(proc(): string = q.val,
+      proc(question: string): ServiceStream[string] =
+        newServiceStream[string](proc(e: StreamEmitter[string]) =
+          e.onCancel(proc() = inc producerCancels)
+          e.emit("bad")),
+      proc(question: string): seq[string] = newSeq[string](),
+      proc(acc: var seq[string]; chunk: string) =
+        if chunk == "bad": raise newException(ValueError, "cannot fold " & chunk)
+        acc.add chunk)
+    check av.status == AsyncStatus.failed
+    check av.error == "cannot fold bad"
+    check producerCancels == 1
+    av.dispose()
+
+  test "a write before the first chunk is what later chunks fold into":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    var emitter: StreamEmitter[string]
+    let q = createSignal("a")
+    let av = createAsyncStream(proc(): string = q.val,
+      proc(question: string): ServiceStream[string] =
+        newServiceStream[string](proc(e: StreamEmitter[string]) =
+          emitter = e))
+    check av.loading
+    av.mutate(@["local"])
+    check av.ready
+    check av.local
+    check not av.done                 # the stream is still delivering
+    emitter.emit("c1")
+    check av.val == @["local", "c1"]
+    emitter.finish()
+    check av.done
+    check av.val == @["local", "c1"]
+    av.dispose()
+
+  test "a service that returns no stream fails the question":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    var settled: seq[string]
+    let q = createSignal("a")
+    let av = createAsyncStream(proc(): string = q.val,
+      proc(question: string): ServiceStream[string] = nil,
+      onSettled = proc(question: string; o: Outcome[seq[string]]) =
+        if o.kind == OutcomeKind.failed: settled.add question & ": " & o.error)
+    check av.status == AsyncStatus.failed
+    check av.error == "the service returned no stream"
+    check settled == @["a: the service returned no stream"]
+    check not av.inFlight
     av.dispose()

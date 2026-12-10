@@ -145,3 +145,24 @@ suite "async value placeholders and readiness marks":
     check marks.firstAt("reply") == 10
     check not marks.has("reply")
     av.dispose()
+
+  test "while idle the value is the default, not the placeholder":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService(latencyMs = 20)
+    let q = createSignal(none(string))
+    let av = createAsync(proc(): Option[string] = q.val,
+      proc(question: Option[string]): PlatformFuture[string] =
+        svc.fetch(question.get),
+      placeholder = some("(loading...)"))
+    check av.status == AsyncStatus.idle
+    check av.val == ""
+    check not av.provisional
+    check av.withVal(proc(v: string): string = v) == ""
+    q.val = some("a")
+    check av.loading
+    check av.val == "(loading...)"
+    check av.provisional
+    check av.withVal(proc(v: string): string = v) == "(loading...)"
+    av.dispose()

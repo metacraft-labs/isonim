@@ -722,3 +722,36 @@ suite "async value: inFlight and done":
     check av.done
     check svc.asks == @["a"]
     av.dispose()
+
+  test "inFlight is false while idle, even with a call left running":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService(latencyMs = 20)
+    let q = createSignal(some("a"))
+    let av = createAsync(proc(): Option[string] = q.val,
+      proc(question: Option[string]): PlatformFuture[string] =
+        svc.fetch(question.get))
+    check av.loading
+    check av.inFlight
+    q.val = none(string)              # the call for "a" is still running
+    check av.status == AsyncStatus.idle
+    check not av.inFlight
+    ctx.step(20)
+    check av.status == AsyncStatus.idle
+    check not av.inFlight
+    av.dispose()
+
+  test "marks without an element record nothing":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService(latencyMs = 10)
+    let marks = newReadinessMarks()
+    marks.beginLoad()
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val, svc.fetchOf, marks = marks)
+    ctx.step(10)
+    check av.ready
+    check marks.marks.value.len == 0
+    av.dispose()
