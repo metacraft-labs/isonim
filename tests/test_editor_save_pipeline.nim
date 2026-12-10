@@ -3303,6 +3303,83 @@ suite "A native-inspector composition refuses at the act what it cannot write":
       check vm.inspector.pendingSourceEdits.val.len == 1
       dispose()
 
+suite "A native inspector with an edit adapter commits a browser vector snapshot like any vector edit":
+  ## Editor spec "Saving": an edit the editor accepts is one change on the
+  ## one timeline, undone by Undo, journalled and written through the
+  ## project's writer, and a refusal known at the act is made at the act.
+  ## A browser snapshot of the vector canvas (`commitBrowserVectorSvg`) in a
+  ## native-inspector composition that also has a workspace edit adapter --
+  ## so the writer does not refuse it -- is committed through the same path
+  ## as every other vector source edit: it gets an undo entry, ends redo,
+  ## is journalled and schedules the automatic write, and content the
+  ## symbol's file cannot keep is refused at the act.
+  ##
+  ## Stand-in, as in the suite above: the composition is reached by setting
+  ## what `source_browser.attachSourceProject(..., inspectorEditing = true)`
+  ## sets (`hasAsyncSourceProject`), here keeping the edit adapter.
+  proc nativeEditorWithAdapter(project: MemoryProject): EditorVM =
+    result = newEditor(project)
+    check not result.workspaceEditAdapter.isNil
+    result.hasAsyncSourceProject = true
+    result.sourceAdapterReady.val = true
+
+  const Snapshot =
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><path d=\"M4 4h24v24H4z\" fill=\"#22C55E\" /></svg>"
+
+  test "the snapshot is one undoable, journalled edit that ends redo":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = nativeEditorWithAdapter(project)
+      vm.openVector(project)
+      let original = vm.vectorEditor.symbols.val[0].svgContent
+      # An edit undone, so a redo is available for the snapshot to end.
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkFill, value: "#EF4444")).ok
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.commandAvailable(eckRedo)
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      let undoDepth = vm.vectorEditor.undoStack.val.len
+      let generation = vm.autoSaveGeneration.val
+
+      let committed = vm.commitBrowserVectorSvg(Snapshot)
+      check committed.ok
+      check vm.vectorEditor.symbols.val[0].svgContent.contains("#22C55E")
+      check vm.vectorEditor.undoStack.val.len == undoDepth + 1
+      check vm.vectorEditor.redoStack.val.len == 0
+      check not vm.commandAvailable(eckRedo)
+      let pending = vm.inspector.pendingSourceEdits.val
+      check pending.len == 1
+      if pending.len == 1:
+        check pending[0].schemaKey == "symbols.safe.svg"
+        check pending[0].oldValue == original
+        check pending[0].newValue.contains("#22C55E")
+      check vm.autoSaveGeneration.val == generation + 1
+      check vm.workspaceEditStage.val == wesDirty
+
+      # Undo takes the snapshot back: the content and the journal both.
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      check vm.vectorEditor.symbols.val[0].svgContent == original
+      check vm.vectorEditor.document.val.symbols[0].svgContent == original
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      dispose()
+
+  test "content the symbol's file cannot keep is refused at the act":
+    createRoot proc(dispose: proc()) =
+      let project = MemoryProject()
+      let vm = nativeEditorWithAdapter(project)
+      vm.openVector(project)
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      let refused = vm.commitBrowserVectorSvg(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><defs><mask id=\"m\"><rect width=\"32\" height=\"32\" fill=\"#fff\" /></mask></defs><rect id=\"box\" x=\"4\" y=\"4\" width=\"12\" height=\"12\" mask=\"url(#m)\" /></svg>")
+      check not refused.ok
+      check refused.diagnostics.len > 0
+      check vm.vectorEditor.symbols.val[0].svgContent == content
+      check vm.vectorEditor.document.val.symbols[0].svgContent == content
+      check vm.vectorEditor.undoStack.val.len == 0
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.autoSaveGeneration.val == 0
+      dispose()
+
 suite "A component-variant edit the project's writer refuses is refused at the act":
   ## A project's writer may state, without a write, why it cannot write an
   ## edit (`WorkspaceEditAdapter.editRefusal`), and the editor asks it when
