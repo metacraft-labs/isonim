@@ -366,6 +366,87 @@ proc asAnAsyncValue(s: Scenario) {.async.} =
            "only the new question's chunks: " & $av.val.mapIt(describe(it)))
   av.dispose()
 
+proc chunkEquality(s: Scenario) {.async.} =
+  # An async value compares the chunks it holds with `==`: equal only with
+  # the same index and the same outcome.
+  let a = FanOutChunk[string](index: 0, outcome: Outcome[string](
+    kind: OutcomeKind.answered, value: "x"))
+  let sameA = FanOutChunk[string](index: 0, outcome: Outcome[string](
+    kind: OutcomeKind.answered, value: "x"))
+  let otherIndex = FanOutChunk[string](index: 1, outcome: Outcome[string](
+    kind: OutcomeKind.answered, value: "x"))
+  let otherValue = FanOutChunk[string](index: 0, outcome: Outcome[string](
+    kind: OutcomeKind.answered, value: "y"))
+  let failed = FanOutChunk[string](index: 0, outcome: Outcome[string](
+    kind: OutcomeKind.failed, error: "boom"))
+  let sameFailed = FanOutChunk[string](index: 0, outcome: Outcome[string](
+    kind: OutcomeKind.failed, error: "boom"))
+  let otherMessage = FanOutChunk[string](index: 0, outcome: Outcome[string](
+    kind: OutcomeKind.failed, error: "bang"))
+  s.expect(a == sameA, "same index and answer are equal")
+  s.expect(not (a == otherIndex), "another index is another chunk")
+  s.expect(not (a == otherValue), "another answer is another chunk")
+  s.expect(not (a == failed), "another kind is another chunk")
+  s.expect(failed == sameFailed, "same index and message are equal")
+  s.expect(not (failed == otherMessage), "another message is another chunk")
+
+proc noFutureIsAFailedChunk(s: Scenario) {.async.} =
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let c = newCalls({"a": 10})
+  let fetch = c.fetchOf
+  let log = Log()
+  discard fanOut(@["a", "none"], proc(item: string): PlatformFuture[string] =
+    if item == "none": nil else: fetch(item))(sinkFor(log))
+  s.expect(log.chunks == @["1:failed:the service returned no future"],
+           "a call that returns no future is a failed chunk: " & $log.chunks)
+  await ctx.stepAsync(10)
+  s.expect(log.chunks == @["1:failed:the service returned no future",
+                           "0:answered:answer:a"],
+           "the other still answers: " & $log.chunks)
+  s.expect(log.chunksAtDone == @[2] and log.errors.len == 0,
+           "finished once, not failed: " & $log.chunksAtDone & " " &
+           $log.errors)
+
+proc cancelledWhileCalling(s: Scenario) {.async.} =
+  # A call that reaches back into the subscriber and cancels the stream:
+  # the call was made and is no longer wanted, so the service is asked to
+  # stop it.
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let c = newCalls({"a": 10, "b": 10})
+  let fetch = c.fetchOf
+  let log = Log()
+  var sub: StreamSubscription
+  sub = fanOut(@["a", "b"], proc(item: string): PlatformFuture[string] =
+    result = fetch(item)
+    if item == "b": sub.cancel(),
+    limit = 1, cancel = c.cancelOf)(sinkFor(log))
+  await ctx.stepAsync(10)
+  s.expect(c.started == @["a", "b"], "b started after a: " & $c.started)
+  s.expect(c.cancels == @["b"], "b, cancelled while called, is asked to " &
+           "stop: " & $c.cancels)
+  await ctx.stepAsync(20)
+  s.expect(log.chunks == @["0:answered:answer:a"], "nothing after the " &
+           "cancel: " & $log.chunks)
+  s.expect(log.done == 0, "a cancelled stream does not finish")
+
+proc manyFailAtOnce(s: Scenario) {.async.} =
+  # Calls that fail while they are made settle inside the loop that starts
+  # them; a long list of them is worked through, not recursed into.
+  const count = 50_000
+  var items = newSeq[int](count)
+  for i in 0 ..< count: items[i] = i
+  var chunks, done = 0
+  var sink: StreamSink[FanOutChunk[int]]
+  sink.onChunk = proc(chunk: FanOutChunk[int]) = inc chunks
+  sink.onDone = proc() = inc done
+  discard fanOut(items, proc(item: int): PlatformFuture[int] = nil)(sink)
+  s.expect(chunks == count, "one chunk per item: " & $chunks)
+  s.expect(done == 1, "finished once: " & $done)
+
 # --------------------------------------------------------------------------
 
 when defined(js):
@@ -392,6 +473,14 @@ proc main() {.async.} =
     proc(s: Scenario): Future[void] = limitBoundsConcurrency(s))
   await run("as an async value's service, a new question cancels the old one",
     proc(s: Scenario): Future[void] = asAnAsyncValue(s))
+  await run("chunks are equal with the same index and outcome",
+    proc(s: Scenario): Future[void] = chunkEquality(s))
+  await run("a call that returns no future is a failed chunk",
+    proc(s: Scenario): Future[void] = noFutureIsAFailedChunk(s))
+  await run("a call cancelled while it is made is asked to stop",
+    proc(s: Scenario): Future[void] = cancelledWhileCalling(s))
+  await run("many calls that fail at once each yield a chunk",
+    proc(s: Scenario): Future[void] = manyFailAtOnce(s))
   when defined(js):
     if ok:
       {.emit: "process.exitCode = 0;".}
