@@ -29,6 +29,7 @@
 ## Responsive images: https://html.spec.whatwg.org/multipage/images.html.
 
 import std/strutils
+from std/unicode import Rune, toUTF8
 import ../ssr/escape
 
 type
@@ -414,7 +415,14 @@ proc srcsetValue*(variants: openArray[ImageVariant]): string =
 
 proc decodeReferences(value: string): string =
   ## Character references in an attribute value: the named ones the IsoNim
-  ## escaper writes and numeric ones; anything else stays as written.
+  ## escaper writes, and numeric ones naming a character (not 0, a surrogate
+  ## or past U+10FFFF) in UTF-8, 0x80-0x9F read as Windows-1252 as HTML does
+  ## (https://html.spec.whatwg.org/multipage/parsing.html#numeric-character-reference-end-state);
+  ## anything else stays as written.
+  const windows1252 = [0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020,
+    0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F, 0x90,
+    0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122,
+    0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178]
   var i = 0
   while i < value.len:
     if value[i] == '&':
@@ -431,8 +439,9 @@ proc decodeReferences(value: string): string =
         else:
           if name.len > 1 and name[0] == '#':
             try:
-              let code = if name[1] in {'x', 'X'}: parseHexInt(name[2 .. ^1]) else: parseInt(name[1 .. ^1])
-              if code in 1 .. 127: decoded = $chr(code)
+              var code = if name[1] in {'x', 'X'}: parseHexInt(name[2 .. ^1]) else: parseInt(name[1 .. ^1])
+              if code in 0x80 .. 0x9F: code = windows1252[code - 0x80]
+              if code in 1 .. 0x10FFFF and code notin 0xD800 .. 0xDFFF: decoded = toUTF8(Rune(code))
             except ValueError: discard
         if decoded.len > 0:
           result.add decoded

@@ -268,6 +268,17 @@ suite "img markup edge cases":
     let tags = imgTags("<textarea><img src=no.png></textarea><img src=yes.png alt=y>")
     check tags.len == 1 and tags[0].attr("src") == "yes.png"
 
+  test "a non-ASCII numeric reference is decoded, so the rewritten text reads the same":
+    # alt="caf&#233;" reads "café". Left undecoded, the reference was
+    # escaped again on the way out: alt="caf&amp;#233;" reads "caf&#233;".
+    let info = ImageInfo(format: ifPng, width: 10, height: 5)
+    let page = rewriteImgTags("<p><img src=a alt=\"caf&#233;\"></p>",
+      proc(tag: ImgTag; index: int): string = responsiveImageHtml(tag, info, [], false))
+    check page == "<p><img src=\"a\" alt=\"café\" width=\"10\" height=\"5\"></p>"
+    # Hexadecimal and beyond the Basic Multilingual Plane, and 0x80-0x9F,
+    # which HTML reads as Windows-1252 (&#150; is an en dash).
+    check imgTags("<img src=a alt=\"&#x1F600;&#X263A;&#150;\">")[0].attr("alt") == "😀☺–"
+
   test "the first main element counts up to its own end tag":
     let html = "<main>a<main>b</main>c</main>"
     let range = mainContentRange(html)
