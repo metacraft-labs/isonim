@@ -714,6 +714,10 @@ type
       ## re-seed ALL of them, so a rebuild landing while someone was midway
       ## through a palette would silently revert their work -- the same
       ## failure as a default that re-asserts itself, one layer down.
+    takenBackPreviewGeneration: int
+      ## The generation of the preview request that showed the values of
+      ## edits a write refused and took back (`takeBackRefusedEdits`), whose
+      ## answer schedules no write (`notePreviewValueApplied`); 0 for none.
     autoSaveGeneration*: Signal[int]
       ## Bumped every time a commit stages an edit. The browser layer watches
       ## this and debounces the actual write; the VM does not own a timer, so
@@ -13612,7 +13616,18 @@ proc notePreviewValueApplied*(editor: EditorVM; shown: bool) =
   ## was shown, the first told the next write that sets neither -- a
   ## foundation token edit's -- that the preview already showed its value,
   ## and that write skipped the reload that shows it.
-  editor.noteCommitForAutoSave()
+  let generation = editor.inspector.previewValueRequest.val.generation
+  if generation > 0 and generation == editor.takenBackPreviewGeneration:
+    # The values of edits a write refused and took back
+    # (`takeBackRefusedEdits`): that request staged no write, so its answer
+    # schedules none, and it says nothing about whether the preview shows
+    # the edits still pending. A value it could not show is shown by the
+    # reload of the next write, or now when nothing is left to write.
+    if editor.inspector.pendingSourceEdits.val.len > 0:
+      if not shown: editor.previewMissesPendingEdits.val = true
+      return
+  else:
+    editor.noteCommitForAutoSave()
   if editor.inspector.pendingSourceEdits.val.len > 0:
     if shown: editor.previewShowsPendingEdits.val = true
     else: editor.previewMissesPendingEdits.val = true
@@ -13720,6 +13735,10 @@ proc takeBackRefusedEdits(editor: EditorVM; refused: seq[SourceEditPlan]) =
       editor.inspector.undoStack.val = undo
       editor.inspector.redoStack.val = redo
       editor.inspector.requestPreviewValues(shown)
+      # Its answer (`notePreviewValueApplied`) schedules nothing: this
+      # request staged no write.
+      editor.takenBackPreviewGeneration =
+        editor.inspector.previewValueRequest.val.generation
     block foundationHistory:
       var undo = editor.foundations.undoStack.val
       var redo = editor.foundations.redoStack.val
@@ -13740,6 +13759,17 @@ proc takeBackRefusedEdits(editor: EditorVM; refused: seq[SourceEditPlan]) =
       editor.foundations.tokens.val = tokens
       editor.foundations.undoStack.val = undo
       editor.foundations.redoStack.val = redo
+      # A withdrawn token edit is no longer the user's value, so a refresh
+      # from source may show what the file holds -- unless another of its
+      # edits is still pending.
+      var edited: seq[string] = @[]
+      for key in editor.locallyEditedTokens.val:
+        let withdrawn = taken.withdrawn.anyIt(it.key.sameTokenKey(key))
+        let stillPending = undo.anyIt(it.key.sameTokenKey(key) and
+          editor.inspector.pendingHistoryPlan(it.sourceEdit.historyId))
+        if not withdrawn or stillPending: edited.add key
+      if edited.len != editor.locallyEditedTokens.val.len:
+        editor.locallyEditedTokens.val = edited
     block variantHistory:
       var undo = editor.variants.undoStack.val
       var redo = editor.variants.redoStack.val
@@ -13853,7 +13883,6 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
   var drafts: seq[WorkspaceFileDraft] = @[]
   var fullReload = false
   var refusedPlans: seq[SourceEditPlan] = @[]
-  var refusedOtherwise = false
 
   for basePlan in pending:
     # Stamp the width the preview is showing, so a responsive stylesheet can
@@ -13870,8 +13899,6 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
       diagnostics.add drafted.diagnostics
       if drafted.diagnostics.refusedAtWrite:
         refusedPlans.add basePlan
-      else:
-        refusedOtherwise = true
       continue
     let patch = drafted.patch
     patches.add patch
@@ -13884,16 +13911,14 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
   if diagnostics.len > 0:
     # A plan refused because the file changed under it is reported and taken
     # back (`takeBackRefusedEdits`); nothing is written, as with any refusal,
-    # since the write is one transaction. When it was the only refusal, the
-    # other pending edits are written by the next automatic write, as they
-    # would have been had the refused edit never been made.
+    # since the write is one transaction. The other pending edits stay
+    # pending and no automatic write is scheduled for them: its success
+    # would clear the refusal from the status bar a debounce later, before
+    # it could be read, and the refusal is what explains why the edit came
+    # back. The user's next edit or explicit save writes them.
     if refusedPlans.len > 0:
       editor.takeBackRefusedEdits(refusedPlans)
-    result = editor.failWorkspaceEdit(diagnostics, patches)
-    if refusedPlans.len > 0 and not refusedOtherwise and
-        editor.inspector.pendingSourceEdits.val.len > 0:
-      editor.scheduleStagedWrite()
-    return
+    return editor.failWorkspaceEdit(diagnostics, patches)
 
   if adapter.review != nil:
     editor.workspaceEditStage.val = wesReviewing

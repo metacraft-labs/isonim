@@ -4926,6 +4926,26 @@ suite "An edit the write refuses is taken back and holds back no later edit":
       check vm.tokenValue("shadow.card") == "0 12px 28px #0F172A"
       check vm.foundations.undoStack.val.len == 0
       check vm.foundations.redoStack.val.len == 0
+      # No longer the user's value, so a refresh from source shows the file.
+      check "shadow.card" notin vm.locallyEditedTokens.val
+      var fromFile = demoFoundationTokens()
+      for t in fromFile.mitems:
+        if t.key == "shadow.card": t.value = "0 12px 30px #0F172A"
+      let vector = new(string)
+      vector[] = "<svg/>"
+      vm.loadProjectData(newEditorWorkspace(
+        title = "Wanderlust batched write",
+        storyGroups = @[StoryGroup(name: "DestinationCard", kind: skComponent,
+          expanded: true, items: @[StoryItem(name: "Default",
+            kind: skComponent, group: "DestinationCard")])],
+        initialStory = some(StoryRef(group: "DestinationCard",
+          name: "Default", kind: skComponent, index: 0)),
+        foundationTokens = fromFile,
+        designSystemSchema = demoDesignSystemSchema(),
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = demoVectorEditAdapter(vector, foundation)))
+      check vm.tokenValue("shadow.card") == "0 12px 30px #0F172A"
       # An edit of an unrelated token is written.
       check vm.editFoundationToken("radius.card", "16px").status == pesAccepted
       let saved = vm.applyWorkspaceFileEdits()
@@ -4971,7 +4991,7 @@ suite "An edit the write refuses is taken back and holds back no later edit":
       check vm.rowValue("flex-wrap") == "wrap"
       dispose()
 
-  test "a refused edit written together with an unrelated one: the refused one is taken back, the other is written next":
+  test "a refused edit written together with an unrelated one: the refused one is taken back, the other waits for the next edit or save":
     createRoot proc(dispose: proc()) =
       let foundation = new(string)
       foundation[] = DemoFoundationInitialSource
@@ -4982,6 +5002,7 @@ suite "An edit the write refuses is taken back and holds back no later edit":
       foundation[] = changed
       # Inside the same debounce window, before the write.
       check vm.editFoundationToken("radius.card", "16px").status == pesAccepted
+      let scheduled = vm.autoSaveGeneration.val
       let refused = vm.applyWorkspaceFileEdits()
       check not refused.ok
       check foundation[] == changed
@@ -4989,10 +5010,51 @@ suite "An edit the write refuses is taken back and holds back no later edit":
       check vm.tokenValue("radius.card") == "16px"
       check vm.inspector.pendingSourceEdits.val.len == 1
       check vm.foundations.undoStack.val.len == 1
+      check "shadow.card" notin vm.locallyEditedTokens.val
+      check "radius.card" in vm.locallyEditedTokens.val
+      # The waiting edit is not written automatically: that write's success
+      # would clear the refusal from the status bar before it is read.
+      check vm.autoSaveGeneration.val == scheduled
+      check vm.saveIndicator().state == sisFailed
+      check vm.saveIndicator().pending == 1
+      # The next edit schedules the write, which carries both.
+      check vm.editFoundationToken("motion.fast", "150ms").status == pesAccepted
+      check vm.autoSaveGeneration.val > scheduled
       let saved = vm.applyWorkspaceFileEdits()
       check saved.ok
       check foundation[] == changed.replace("--wl-radius-card: 14px;",
-        "--wl-radius-card: 16px;")
+        "--wl-radius-card: 16px;").replace("--wl-motion-fast: 120ms;",
+        "--wl-motion-fast: 150ms;")
+      dispose()
+
+  test "the preview's answer to a taken-back inspector edit schedules no write for the edits still waiting":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      check vm.commitInspectorValue("overflow", "hidden", sskSharedClass).ok
+      let changed = DemoFoundationInitialSource.replace(" overflow: visible;",
+        " overflow: clip;")
+      foundation[] = changed
+      check vm.commitInspectorValue("flex-wrap", "wrap", sskSharedClass).ok
+      let scheduled = vm.autoSaveGeneration.val
+      check not vm.applyWorkspaceFileEdits().ok
+      check vm.rowValue("overflow") == "visible"
+      check vm.inspector.previewValueRequest.val.value == "visible"
+      # The preview view applies the request and answers.
+      vm.notePreviewValueApplied(true)
+      check vm.autoSaveGeneration.val == scheduled
+      check vm.saveIndicator().state == sisFailed
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      # An explicit save writes the edit still waiting.
+      vm.save()
+      check foundation[] == changed.replace(" flex-wrap: nowrap;",
+        " flex-wrap: wrap;")
+      # An undo's answer still schedules its write, as before.
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      let beforeAnswer = vm.autoSaveGeneration.val
+      vm.notePreviewValueApplied(true)
+      check vm.autoSaveGeneration.val > beforeAnswer
       dispose()
 
   test "an undo whose restoration the write refuses is taken back; the edit stays undoable":
