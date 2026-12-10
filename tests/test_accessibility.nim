@@ -540,6 +540,48 @@ suite "Accessibility - ARIA Attributes":
     renderer.ariaExpanded(section, true)
     check section.attributes["aria-expanded"] == "true"
 
+  test "each accessibility helper writes only its own attribute":
+    ## A helper sets exactly one attribute on a fresh node, so helpers
+    ## can be combined without one clobbering another's attribute.
+    let renderer = MockRenderer()
+
+    proc single(node: MockNode): (string, string) =
+      check node.attributes.len == 1
+      for name, value in node.attributes:
+        result = (name, value)
+
+    var node = renderer.createElement("div")
+    renderer.ariaLabel(node, "Close dialog")
+    check single(node) == ("aria-label", "Close dialog")
+
+    node = renderer.createElement("div")
+    renderer.ariaChecked(node, false)
+    check single(node) == ("aria-checked", "false")
+
+    node = renderer.createElement("div")
+    renderer.ariaHidden(node, false)
+    check single(node) == ("aria-hidden", "false")
+
+    node = renderer.createElement("div")
+    renderer.ariaExpanded(node, true)
+    check single(node) == ("aria-expanded", "true")
+
+    node = renderer.createElement("div")
+    renderer.ariaLive(node, "polite")
+    check single(node) == ("aria-live", "polite")
+
+    node = renderer.createElement("input")
+    renderer.ariaDescribedby(node, "field-help")
+    check single(node) == ("aria-describedby", "field-help")
+
+    node = renderer.createElement("input")
+    renderer.ariaLabelledby(node, "field-label")
+    check single(node) == ("aria-labelledby", "field-label")
+
+    node = renderer.createElement("div")
+    renderer.role(node, "dialog")
+    check single(node) == ("role", "dialog")
+
 # ============================================================================
 # Suite 2: Semantic HTML Structure (MockRenderer, C+JS)
 # ============================================================================
