@@ -14,6 +14,14 @@ The handoff control pauses only its owned daemon with SIGSTOP and modifies the
 actual private result file before admission; no metadata/process API is replaced.
 Control snapshots here are explicit protocol fixtures for authority/registry
 continuity; mounted editor catalog behavior is covered in the GUI suite.
+
+The fixture producer is this suite's own Harbor, so the suite declares it: a
+disposable Repro workspace declares the producer as its ``agent-harbor`` and
+holds a copy of the CLI in its ``isonim`` checkout. Inside a workspace the
+declared role is authoritative and the CLI refuses an explicit Harbor path that
+differs from it, so a CLI run from a checkout whose enclosing workspace declares
+the real Harbor would refuse the fixture. The copy resolves the fixture as
+declared whatever workspace, if any, encloses the checkout under test.
 """
 import concurrent.futures
 import http.client
@@ -28,6 +36,8 @@ import tempfile
 import threading
 import time
 import unittest
+
+from helpers.repro_workspace_fixture import create_workspace, install_cli
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = Path(os.environ.get('ISONIM_TEST_CLI', str(ROOT / 'build/bin/isonim')))
@@ -69,6 +79,11 @@ class Preparation(unittest.TestCase):
         # prerequisite stable across serial cases. Every case removes the built
         # executable and resets the producer action barrier independently.
         cls.temp = tempfile.TemporaryDirectory(prefix='isonim-runtime-readiness-')
+        # The producer is declared, not merely passed by path: the CLI runs
+        # from the disposable workspace's isonim checkout, where the explicit
+        # ISONIM_AGENT_HARBOR_SIBLING names the declared agent-harbor checkout.
+        cls.workspace = create_workspace(Path(cls.temp.name), ['isonim', 'agent-harbor'])
+        cls.cli = install_cli(cls.workspace, CLI)
 
     @classmethod
     def tearDownClass(cls):
@@ -76,8 +91,7 @@ class Preparation(unittest.TestCase):
 
     def setUp(self):
         self.root = Path(self.temp.name)
-        self.repo = self.root / 'agent-harbor'
-        self.repo.mkdir(exist_ok=True)
+        self.repo = self.workspace / 'agent-harbor'
         for path in ['release','fail','starts','producer-port','runtime-port','runtime-pid','runtime-state','build/bin/ah']:
             (self.repo/path).unlink(missing_ok=True)
         (self.repo / 'Cargo.toml').write_text('# discovery marker\n')
@@ -168,7 +182,7 @@ server.serve_forever()
                 (self.repo/path).unlink(missing_ok=True)
 
     def start(self, environ=None):
-        process = subprocess.Popen([str(CLI), 'serve', '--agent-routes-only', '--config', str(self.config)],
+        process = subprocess.Popen([str(self.cli), 'serve', '--agent-routes-only', '--config', str(self.config)],
                                    env=environ or self.environ, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.PIPE, text=True)
         self.daemons.append(process)
