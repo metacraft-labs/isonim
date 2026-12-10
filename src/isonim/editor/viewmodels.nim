@@ -1841,11 +1841,11 @@ func familyListParts(text: string): seq[string] =
     inc i
   result.add text[start ..< text.len]
 
-func holdsVarReference(text: string): bool =
-  ## Whether ``text`` holds a real `var()` reference: one outside a string
-  ## and outside a comment (CSS Syntax 3 §4.3.2: a comment is not part of
-  ## the value, so `#FFF /* var(--x) */` holds none).
-  hasVarReference(stripCssComments(text).text)
+func holdsSubstitutionReference(text: string): bool =
+  ## Whether ``text`` holds a real `var()`, `env()` or `attr()` reference:
+  ## one outside a string and outside a comment (CSS Syntax 3 §4.3.2: a
+  ## comment is not part of the value, so `#FFF /* var(--x) */` holds none).
+  hasSubstitutionReference(stripCssComments(text).text)
 
 proc parseCssPropertyValue*(property, raw: string;
     variant = crvBase): CSSPropertyValue =
@@ -1884,11 +1884,13 @@ proc parseCssPropertyValue*(property, raw: string;
     # `var(`, which `validFontFamilyList` admits) keeps its written form; a
     # `var()` spelled otherwise (`VAR(--f),serif`) is accepted only as valid
     # at parse time and is written exactly as typed (editor spec "Planned
-    # interaction parity": a value is written as it is or refused).
+    # interaction parity": a value is written as it is or refused), and so
+    # is a list holding only the other substitutions, `env()` and `attr()`
+    # (`attr(data-f raw-string),serif`).
     # Only the separating commas are spaced; a quoted name, an escaped
     # comma and a comment are written as typed (spec "Planned interaction
     # parity": a value is written or refused, never changed).
-    if not holdsVarReference(text) or "var(" in text:
+    if not holdsSubstitutionReference(text) or "var(" in text:
       result.canonical = familyListParts(text).mapIt(it.strip()).join(", ")
     return
   if prop == "z-index":
@@ -1942,8 +1944,11 @@ proc parseCssPropertyValue*(property, raw: string;
     # names, hex digits, units and keywords are ASCII case-insensitive). A
     # custom property name is not (CSS Variables 1 §2; editor spec "Token
     # names are case-sensitive"): `rgb(var(--Ink) 0 0)` folded would name
-    # `--ink`. A colour holding `var()` is therefore written as typed.
-    result.canonical = if holdsVarReference(text): text else: text.toLowerAscii()
+    # `--ink`. Nor is an `env()` name, a `<custom-ident>` (CSS Values 4 §4.2),
+    # or an `attr()` name outside HTML. A colour holding `var()`, `env()` or
+    # `attr()` is therefore written as typed.
+    result.canonical =
+      if holdsSubstitutionReference(text): text else: text.toLowerAscii()
     return
   if text.endsWith("%"):
     result.kind = cvkPercentage
@@ -2437,14 +2442,15 @@ func designTokenSpelling(raw: string): bool =
   ## Whether ``raw`` is in one of the design-schema token spellings
   ## (`token(key)`, `$key`), which are not CSS and are written in the
   ## `token(key)` form (`parseCssPropertyValue`). Such a value holding a
-  ## `var()` -- `$a var(--b)` -- would be written changed, so the parse-time
-  ## relaxation below does not admit it (editor spec "Planned interaction
-  ## parity": a value is written as it is or refused, never changed). A
-  ## value starting with `var(--` is written as typed and is not one.
+  ## `var()` -- `$a var(--b)` -- or an `env()` or `attr()` would be written
+  ## changed, so the parse-time relaxation below does not admit it (editor
+  ## spec "Planned interaction parity": a value is written as it is or
+  ## refused, never changed). A value starting with `var(--` is written as
+  ## typed and is not one.
   tokenNameFromRaw(raw).len > 0 and not raw.strip().startsWith("var(--")
 
 proc validateCssValue(prop: PropertyInfo; request: PropertyEditRequest;
-    normalized: CSSPropertyValue; varRelaxed: bool): seq[PropertyEditDiagnostic]
+    normalized: CSSPropertyValue; substitutionRelaxed: bool): seq[PropertyEditDiagnostic]
 
 proc arithmeticReading(property, raw: string): tuple[count: int, value: string]
 
@@ -2511,10 +2517,11 @@ proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
           "(`100 - 50px`). " & result[0].message
 
 proc validateCssValue(prop: PropertyInfo; request: PropertyEditRequest;
-    normalized: CSSPropertyValue; varRelaxed: bool): seq[PropertyEditDiagnostic] =
+    normalized: CSSPropertyValue; substitutionRelaxed: bool): seq[PropertyEditDiagnostic] =
   if request.newValue.strip.len == 0:
     return @[]
-  # One declaration value, with every var() well formed (CSS Variables 1 §3;
+  # One declaration value, with every var(), env() and attr() well formed
+  # (CSS Variables 1 §3, CSS Environment Variables 1 §3, CSS Values 5 §8.7;
   # editor spec "Raw CSS toggle"). An open comment is reported by the
   # comment handling below.
   let structure = declarationValueProblem(normalized.raw)
@@ -2535,28 +2542,30 @@ proc validateCssValue(prop: PropertyInfo; request: PropertyEditRequest;
       bare.newValue = stripped
       return validateCssValue(prop, bare,
         parseCssPropertyValue(prop.name, stripped, normalized.variant),
-        varRelaxed)
+        substitutionRelaxed)
   # Checked once comments are gone: a comment ends the name before it.
-  if hasVarReference(normalized.raw):
-    let reference = varReferenceProblem(normalized.raw)
+  let hasSubstitution = hasSubstitutionReference(normalized.raw)
+  if hasSubstitution:
+    let reference = substitutionReferenceProblem(normalized.raw)
     if reference.len > 0:
       return @[cssDiagnostic(pedInvalidCssValue, prop, reference)]
-  # A value holding a well-formed var() is valid at parse time (CSS
-  # Variables 1 §3.1): whatever the text beside the reference, it is not
-  # judged by the property's grammar, even beside a CSS-wide keyword. The
-  # reference is matched as CSS reads it (CSS Syntax 3): the function name
-  # in any case, with whitespace or comments inside the parentheses, which
-  # `hasVarReference` and `varReferenceProblem` above already allow. A value
-  # in a design-schema token spelling (`designTokenSpelling`), which would
-  # be written changed, is judged as before, by the property's grammar,
-  # except beside a CSS-wide keyword. This is the one place that
-  # relaxation lives.
-  let hasVar = hasVarReference(normalized.raw)
+  # A value holding a well-formed substitution -- var() (CSS Variables 1
+  # §3.1), env() (CSS Environment Variables 1 §3) or attr() (CSS Values 5
+  # §8.7) -- is valid at parse time: whatever the text beside the
+  # reference, it is not judged by the property's grammar, even beside a
+  # CSS-wide keyword; the property's grammar applies only once the function
+  # is substituted. The reference is matched as CSS reads it (CSS Syntax 3):
+  # the function name in any case, with whitespace or comments inside the
+  # parentheses, which `hasSubstitutionReference` and
+  # `substitutionReferenceProblem` above already allow. A value in a
+  # design-schema token spelling (`designTokenSpelling`), which would be
+  # written changed, is judged as before, by the property's grammar, except
+  # beside a CSS-wide keyword. This is the one place that relaxation lives.
   let wideAmongParts = cssWideKeywordAmongParts(normalized.raw)
-  if wideAmongParts and not hasVar:
+  if wideAmongParts and not hasSubstitution:
     return @[cssDiagnostic(pedInvalidCssValue, prop,
       "A CSS-wide keyword (inherit, initial, unset, revert, revert-layer) must be the whole value.")]
-  let parseTimeValid = hasVar and (varRelaxed or wideAmongParts)
+  let parseTimeValid = hasSubstitution and (substitutionRelaxed or wideAmongParts)
   result = if parseTimeValid: @[] else: cssValueDiagnostics(prop, normalized)
   let propName = prop.name.normalizedCssName()
   if normalized.kind == cvkTokenReference and normalized.tokenName.len == 0:

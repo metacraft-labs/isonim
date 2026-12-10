@@ -1205,3 +1205,164 @@ suite "quoted family names and multi-part values are written as typed":
         vm.write()
         check foundation[] == source.replace(before, " " & property & ": " & value & ";")
         dispose()
+
+suite "env() and attr() references written as typed":
+  ## env() (CSS Environment Variables 1 §3) and attr() (CSS Values 5 §8.7)
+  ## are substitution functions, like var(): a declaration holding a
+  ## syntactically valid one is valid at parse time, whatever its property's
+  ## own grammar. Each value is typed through the inspector's own commit --
+  ## a row, and the section's raw CSS field -- and written by the example's
+  ## production writer; the file must hold exactly what was typed. A
+  ## malformed reference is refused, and nothing is written.
+  const extra = [("color", "black"), ("font-family", "serif"),
+    ("grid-row", "auto"), ("grid-area", "auto")]
+  proc extendedSource(): string =
+    var add = ""
+    for (p, v) in extra: add.add " " & p & ": " & v & ";"
+    const marker = " background-repeat: repeat; }\n"
+    check marker in DemoFoundationInitialSource
+    DemoFoundationInitialSource.replace(marker,
+      " background-repeat: repeat;" & add & " }\n")
+  proc extendedVm(foundation: ref string): EditorVM =
+    let vector = new(string)
+    vector[] = "<svg/>"
+    var adapter = demoVectorEditAdapter(vector, foundation)
+    let story = StoryRef(group: "DestinationCard", name: "Default",
+      kind: skComponent, index: 0)
+    for (p, _) in extra:
+      adapter.schema.add WorkspaceEditableSchemaEntry(
+        key: "classes.destination-card." & p, kind: wskSourceMap,
+        file: DemoFoundationSource, path: "classes.long-tail-card." & p,
+        story: story, property: p, removable: true, breakpointOverrides: true)
+    result = createEditorVM(newEditorWorkspace(
+      title = "Wanderlust substitution fixture",
+      storyGroups = @[StoryGroup(name: "DestinationCard", kind: skComponent,
+        expanded: true, items: @[StoryItem(name: "Default", kind: skComponent,
+          group: "DestinationCard")])],
+      initialStory = some(story),
+      foundationTokens = demoFoundationTokens(),
+      designSystemSchema = demoDesignSystemSchema(),
+      permissions = EditorWorkspacePermissions(readSource: true, writeSource: true),
+      editAdapter = adapter))
+    var element = demoInspectorElement()
+    for (p, v) in extra:
+      element.properties.add PropertyInfo(name: p, value: v,
+        origin: poTailwindClass, originDetail: "class:long-tail-card",
+        sourceFile: DemoFoundationSource, sourceLine: 10,
+        schemaKey: "classes.destination-card." & p,
+        sharedCount: 4, directStyleAllowed: true)
+    check result.selectInspectorElement(element)
+  proc commit(vm: EditorVM; property, value: string): PropertyCommitOutcome =
+    # A family the shared class cannot write yet is committed at the local
+    # instance, which the same writer writes.
+    result = vm.commitInspectorValue(property, value, sskSharedClass)
+    if not result.ok and "read-only until source-write tests exist" in result.message:
+      result = vm.commitInspectorValue(property, value, sskLocalInstance)
+
+  test "a row commit writes each value exactly, and undo restores the file":
+    for (property, value) in [("padding", "env(safe-area-inset-top)"),
+        ("padding", "env(safe-area-inset-top, 20px)"),
+        ("padding", "ENV( safe-area-inset-top ) 16px"),
+        ("padding", "calc(env(safe-area-inset-bottom) + 8px)"),
+        ("padding", "attr(data-gap px)"),
+        ("padding", "attr(data-gap type(<length>), 4px) 2px"),
+        ("letter-spacing", "attr(data-tracking type(<length>))"),
+        ("outline-offset", "Attr(data-offset px, 2px)"),
+        ("filter", "blur(env(--blur-radius, 2px))"),
+        ("transform", "translateY(env(keyboard-inset-height, 0px))"),
+        ("transition-duration", "attr(data-duration ms, 0s)")]:
+      checkpoint property & ": " & value
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = demoVm(foundation)
+        let before = " " & property & ": " & vm.value(property) & ";"
+        check before in DemoFoundationInitialSource
+        let committed = vm.commitInspectorValue(property, value, sskSharedClass)
+        check committed.ok
+        check committed.message == ""
+        check vm.value(property) == value
+        vm.write()
+        check foundation[] == DemoFoundationInitialSource.replace(before,
+          " " & property & ": " & value & ";")
+        check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+        vm.write()
+        check foundation[] == DemoFoundationInitialSource
+        dispose()
+
+  test "the raw CSS field writes each value exactly":
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = demoVm(foundation)
+      let panel = renderInspectorPanel[MockRenderer, MockNode](r, vm)
+      let layout = panel.field("Layout")
+      need(layout)
+      r.typeInto(layout, "padding: env(safe-area-inset-top);\n")
+      layout.press("Enter")
+      check panel.message("layout").styles.getOrDefault("display") == "none"
+      check vm.value("padding") == "env(safe-area-inset-top)"
+      let effects = panel.field("Effects")
+      need(effects)
+      r.typeInto(effects, "filter: blur(attr(data-blur px, 2px));\n" &
+        "transform: translateY(ENV(keyboard-inset-height, 0px));\n" &
+        "transition-duration: attr(data-duration ms);\n")
+      effects.press("Enter")
+      check panel.message("effects").styles.getOrDefault("display") == "none"
+      check vm.value("filter") == "blur(attr(data-blur px, 2px))"
+      check vm.value("transform") == "translateY(ENV(keyboard-inset-height, 0px))"
+      check vm.value("transition-duration") == "attr(data-duration ms)"
+      vm.write()
+      check foundation[] == DemoFoundationInitialSource.replace(
+        " padding: 18px;", " padding: env(safe-area-inset-top);").replace(
+        " filter: none;", " filter: blur(attr(data-blur px, 2px));").replace(
+        " transform: none;",
+        " transform: translateY(ENV(keyboard-inset-height, 0px));").replace(
+        " transition-duration: 0s;", " transition-duration: attr(data-duration ms);")
+      dispose()
+
+  test "a colour, a family list and a grid placement are written exactly":
+    # A colour holding a reference keeps its case (an attribute or
+    # environment variable name is not folded), a family list its commas,
+    # and a grid placement is no longer judged by the grid-line grammar.
+    for (property, value) in [("color", "rgb(attr(data-R type(<number>)) 0 0)"),
+        ("color", "attr(data-ink type(<color>), black)"),
+        ("font-family", "attr(data-Font raw-string),serif"),
+        ("grid-row", "env(--row-start, 1) / span 2"),
+        ("grid-row", "attr(data-row type(<integer>), 1)"),
+        ("grid-area", "attr(data-area type(<custom-ident>))")]:
+      checkpoint property & ": " & value
+      createRoot proc(dispose: proc()) =
+        let source = extendedSource()
+        let foundation = new(string)
+        foundation[] = source
+        let vm = extendedVm(foundation)
+        let before = " " & property & ": " & vm.value(property) & ";"
+        check before in source
+        let committed = vm.commit(property, value)
+        check committed.ok
+        check committed.message == ""
+        vm.write()
+        check foundation[] == source.replace(before, " " & property & ": " & value & ";")
+        check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+        vm.write()
+        check foundation[] == source
+        dispose()
+
+  test "a malformed reference is refused and nothing is written":
+    for value in ["env()", "env(1px)", "env(safe-area-inset-top 1px)",
+        "env(inherit)", "attr()", "attr(1px)", "attr(data-gap px px)",
+        "attr(data-gap type(<url>))", "attr(data-gap type(< length >))"]:
+      checkpoint value
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = demoVm(foundation)
+        let committed = vm.commitInspectorValue("padding", value, sskSharedClass)
+        check not committed.ok
+        check committed.message.len > 0
+        check vm.value("padding") == "18px"
+        check vm.inspector.pendingSourceEdits.val.len == 0
+        check foundation[] == DemoFoundationInitialSource
+        dispose()

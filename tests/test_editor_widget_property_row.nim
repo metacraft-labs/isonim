@@ -1962,6 +1962,124 @@ suite "a typed value is checked against its property's CSS grammar":
         ("margin", "var(-a) 1px")]:
       refuses(p, v)
 
+  test "env() and attr() references are valid at parse time and written as typed":
+    # env() (CSS Environment Variables 1 §3) and attr() (CSS Values 5 §8.7)
+    # are substitution functions, like var(): a declaration holding a
+    # syntactically valid one is valid at parse time, whatever stands beside
+    # it, and meets its property's grammar only once the function is
+    # substituted. So `padding: env(safe-area-inset-top)` and a value holding
+    # attr() are accepted on every property and written exactly as typed; a
+    # malformed reference is refused with a reason.
+    proc reasons(property, value: string): seq[string] =
+      for d in validateCssPropertyValue(PropertyInfo(name: property,
+          directStyleAllowed: true),
+          PropertyEditRequest(property: property, newValue: value, kind: pekCss),
+          parseCssPropertyValue(property, value)):
+        result.add d.message
+    # Accepted, and the value a source plan carries -- what the writer puts
+    # in the file -- is the typed text.
+    proc accepts(property, value: string) =
+      checkpoint "accepts " & property & ": " & value
+      check reasons(property, value).len == 0
+      check parseCssPropertyValue(property, value).canonical == value
+    proc refuses(property, value: string) =
+      checkpoint "refuses " & property & ": " & value
+      check reasons(property, value).len > 0
+    # `env( <custom-ident> <integer [0,∞]>* , <declaration-value>? )`: the
+    # function name in any case, whitespace or a comment inside the
+    # parentheses, indices, an escaped name, an empty or a nested fallback.
+    for v in ["env(safe-area-inset-top)", "ENV(safe-area-inset-top)",
+        "Env(safe-area-inset-top)", "env( safe-area-inset-top )",
+        "env(/**/safe-area-inset-top)", "env(safe-area-inset-top,)",
+        "env(safe-area-inset-top, )", "env(safe-area-inset-top, 20px)",
+        "env(safe-area-inset-top,20px)", "env(viewport-segment-width 0 0)",
+        "env(viewport-segment-width 1 0, 100vw)", "env(--my-inset)",
+        "env(\\73 afe-area-inset-top)", "env(safe-area-inset-top, var(--gap, 1px))",
+        "env(safe-area-inset-top, env(safe-area-inset-left, 0px))",
+        "env(safe-area-inset-top) 16px", "16px env(safe-area-inset-top) 8px",
+        "calc(env(safe-area-inset-top) + 8px)", "max(env(safe-area-inset-top), 12px)",
+        "env(titlebar-area-height, 0px) env(SAFE-AREA-INSET-RIGHT)"]:
+      accepts("padding", v)
+    # `attr( <attr-name> <attr-type>? , <declaration-value>? )`: a name,
+    # optionally in a namespace, then a type -- type() holding a syntax,
+    # raw-string, number, a unit (one the browser does not know falls back
+    # rather than failing) or % -- and an optional fallback.
+    for v in ["attr(data-gap)", "ATTR(data-gap)", "attr( data-gap )",
+        "attr(data-gap px)", "attr(data-gap PX, 4px)", "attr(data-gap %)",
+        "attr(data-gap raw-string)", "attr(data-gap number)",
+        "attr(data-gap furlongs, 1px)", "attr(data-gap type(<length>))",
+        "Attr(data-gap TYPE(<length>), 4px)", "attr(data-gap type(<length> | auto))",
+        "attr(data-gap type(<length>+))", "attr(data-gap type(<length-percentage>#))",
+        "attr(data-gap type(*))", "attr(data-gap type( <length> ))",
+        "attr(data-gap type(\"<length>\"))", "attr(data-gap type(<transform-list>))",
+        "attr(data-gap,)", "attr(data-gap, )",
+        "attr(data-gap px, attr(data-fallback px, 2px))", "attr(svg|data-gap px)",
+        "attr(|data-gap px)", "calc(attr(data-gap type(<number>)) * 1px)",
+        "attr(data-gap px) 4px", "attr(/**/data-gap px)", "attr(data\\:gap px)"]:
+      accepts("padding", v)
+    # On every property, whatever its own grammar: lengths, colours (a
+    # colour holding one keeps its case: names are case-sensitive), a family
+    # list (its commas as typed), numbers, keywords, grid placements, lists,
+    # and beside a CSS-wide keyword.
+    for (p, v) in [("width", "env(safe-area-inset-left)"),
+        ("margin", "env(safe-area-inset-top) auto"),
+        ("inset", "env(keyboard-inset-top, 0px) 0 0"),
+        ("border-radius", "attr(data-radius px, 4px)"),
+        ("gap", "attr(data-gap type(<length>))"),
+        ("font-size", "attr(data-size rem)"),
+        ("line-height", "attr(data-leading number, 1.5)"),
+        ("opacity", "attr(data-opacity number)"),
+        ("z-index", "attr(data-layer type(<integer>), 0)"),
+        ("color", "attr(data-ink type(<color>), black)"),
+        ("color", "rgb(attr(data-R type(<number>)) 0 0)"),
+        ("background-color", "#ABCDEF env(--Brand)"),
+        ("font-family", "attr(data-Font raw-string),serif"),
+        ("display", "attr(data-display type(block | flex))"),
+        ("overflow", "env(--overflow, hidden)"),
+        ("aspect-ratio", "attr(data-ratio type(<number>)) / 1"),
+        ("grid-row", "env(--row-start, 1) / span 2"),
+        ("grid-column", "attr(data-column type(<integer>))"),
+        ("grid-area", "attr(data-area type(<custom-ident>))"),
+        ("transform", "translateY(env(keyboard-inset-height, 0px))"),
+        ("transition", "opacity attr(data-duration ms, 0s)"),
+        ("box-shadow", "0 1px 2px attr(data-shadow type(<color>))"),
+        ("filter", "blur(attr(data-blur px))"),
+        ("content", "attr(title)"),
+        ("width", "inherit env(safe-area-inset-left)")]:
+      accepts(p, v)
+    # Malformed references and near-misses stay refused: a name that is not
+    # an identifier (or is a CSS-wide keyword or `default` for env()), an
+    # index that is not a non-negative integer, a second type, a syntax that
+    # is empty, spaced inside its brackets or before a multiplier, names an
+    # unknown or a <url> type, or space inside a namespaced attr() name.
+    for v in ["env()", "env( )", "env(1px)", "env(20px, 1px)", "env(,20px)",
+        "env(safe-area-inset-top 1px)", "env(safe-area-inset-top -1)",
+        "env(safe-area-inset-top 1.5)", "env(safe area)", "env(inherit)",
+        "env(Default)", "env(\"safe-area-inset-top\")", "env(safe-area-inset-top",
+        "env(safe-area-inset-top))", "env(safe-area-inset-top;)",
+        "env(safe-area-inset-top) !important", "envs(safe-area-inset-top)",
+        "env (safe-area-inset-top)", "attr()", "attr( )", "attr(1px)", "attr(,4px)",
+        "attr(\"data-gap\")", "attr(data-gap px px)", "attr(data-gap 1)",
+        "attr(data-gap inherit)", "attr(data-gap type())",
+        "attr(data-gap type(< length >))", "attr(data-gap type(<length> +))",
+        "attr(data-gap type(<lengths>))", "attr(data-gap type(<length>|))",
+        "attr(data-gap type(* | <length>))", "attr(data-gap type(<transform-list>+))",
+        "attr(data-gap type(<url>))", "attr(data-gap type(<length>) px)",
+        "attr(svg | data-gap)", "attr(svg|)", "attr(|)", "attr(*|data-gap)",
+        "attr(data-gap px;)", "attr(data-gap"]:
+      refuses("padding", v)
+    # The reason names the function and what it takes.
+    check reasons("padding", "env(1px)")[0].startsWith("env() must name")
+    check reasons("padding", "env(safe-area-inset-top 1px)")[0].startsWith("An env() name")
+    check reasons("padding", "attr(1px)")[0].startsWith("attr() must name")
+    check reasons("padding", "attr(data-gap px px)")[0].startsWith("An attr() name")
+    check reasons("padding", "attr(data-gap type(<url>))")[0] ==
+      "attr() cannot read an attribute as a <url>."
+    # A design-schema token spelling holding one would be written changed,
+    # so it is judged by the property's grammar, as with var().
+    for (p, v) in [("overflow", "token(a) env(b)"), ("aspect-ratio", "token(a, attr(b))")]:
+      refuses(p, v)
+
   test "a quoted family name and a multi-part value are written as typed":
     # isonim-pm issues 2026-11-22 "font-family write-back adds a space after
     # commas inside quoted names" and 2026-11-23 "a flex value is written as

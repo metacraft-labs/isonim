@@ -1985,8 +1985,10 @@ func validShadowValue*(raw: string): bool =
 
 # A property row's value is one declaration's value. A `var()` reference may
 # stand for any value (CSS Variables 1 §3.1: a property holding a well-formed
-# `var()` is valid at parse time), but the text around it is still a single
-# declaration value, and each reference is itself well formed.
+# `var()` is valid at parse time), and so may the other substitution
+# functions, `env()` (CSS Environment Variables 1 §3) and `attr()` (CSS
+# Values 5 §8.7), but the text around them is still a single declaration
+# value, and each reference is itself well formed.
 
 func cssNameCodePoint(ch: char): bool =
   ## A code point an identifier may continue with (CSS Syntax 3 §4.2).
@@ -2119,6 +2121,173 @@ func hasVarReference*(text: string): bool =
       return true
     at = lower.find("var(", at + 1)
   false
+
+func substitutionCalls(text, name: string): seq[int] =
+  ## The index just past the `(` of each call of the function ``name`` in
+  ## ``text``: its name matched ASCII case-insensitively (CSS Syntax 3
+  ## §4.3.4), outside a string, and not the end of a longer identifier
+  ## (`envs(`, `xattr(`).
+  let lower = text.toLowerAscii()
+  let structural = structuralChars(text)
+  let opening = name & "("
+  var at = lower.find(opening)
+  while at >= 0:
+    if structural[at] and (at == 0 or not cssNameCodePoint(text[at - 1])):
+      result.add at + opening.len
+    at = lower.find(opening, at + 1)
+
+func hasSubstitutionReference*(text: string): bool =
+  ## Whether ``text`` holds a call of a substitution function -- `var()`,
+  ## `env()` or `attr()` -- outside a string.
+  hasVarReference(text) or substitutionCalls(text, "env").len > 0 or
+    substitutionCalls(text, "attr").len > 0
+
+func skipCssSpace(text: string; at: int): int =
+  ## The index of the first non-whitespace byte at or after ``at``.
+  result = at
+  while result < text.len and text[result] in Whitespace: inc result
+
+func componentEnd(text: string; at: int): int =
+  ## The index just past the component value that starts at ``at``: up to
+  ## whitespace, `,` or an unopened `)`, a parenthesised group (a math
+  ## function) included.
+  result = at
+  var depth = 0
+  while result < text.len:
+    let ch = text[result]
+    if ch == '(': inc depth
+    elif ch == ')':
+      if depth == 0: break
+      dec depth
+    elif depth == 0 and (ch == ',' or ch in Whitespace): break
+    inc result
+
+func closingParen(text: string; open: int): int =
+  ## The index of the `)` that closes the `(` at ``open``, or -1. A paren in
+  ## a string or after a backslash is not one (``structuralChars``).
+  let structural = structuralChars(text)
+  var depth = 0
+  for i in open ..< text.len:
+    if not structural[i]: continue
+    if text[i] == '(': inc depth
+    elif text[i] == ')':
+      dec depth
+      if depth == 0: return i
+  -1
+
+func envReferenceProblem*(text: string): string =
+  ## Why an `env()` in ``text`` is malformed, or "" when every one is well
+  ## formed: `env( <custom-ident> <integer [0,∞]>* , <declaration-value>? )`
+  ## (CSS Environment Variables 1 §3). The name is any `<custom-ident>` --
+  ## not a CSS-wide keyword or `default` (CSS Values 4 §4.2) -- since an
+  ## unknown one substitutes the fallback; the indices are non-negative
+  ## integers. The fallback may be empty or hold further references, which
+  ## are checked in turn; the text around them is checked by
+  ## `declarationValueProblem`.
+  for start in substitutionCalls(text, "env"):
+    var j = skipCssSpace(text, start)
+    let nameEnd = cssNameEnd(text, j)
+    if not customIdentWord(text[j ..< nameEnd], newSeq[string]()):
+      return "env() must name an environment variable, such as env(safe-area-inset-top)."
+    j = skipCssSpace(text, nameEnd)
+    while j < text.len and text[j] notin {',', ')'}:
+      let indexEnd = componentEnd(text, j)
+      let index = text[j ..< indexEnd].toLowerAscii()
+      if not integerWord(index) or
+          (index.startsWith("-") and not index.allIt(it in {'-', '0'})):
+        return "An env() name may be followed only by non-negative integer " &
+          "indices, then `,` and a fallback value."
+      j = skipCssSpace(text, indexEnd)
+  ""
+
+const attrSyntaxTypeNames = ["angle", "color", "custom-ident", "image",
+  "integer", "length", "length-percentage", "number", "percentage",
+  "resolution", "string", "time", "transform-function"]
+  ## `<syntax-type-name>` (CSS Values 5 §3.3) without `url`, which the
+  ## `type()` of `attr()` may not name (CSS Values 5 §8.7).
+
+func attrSyntaxProblem(syntax: string; quoted = false): string =
+  ## Why ``syntax`` is not a `<syntax>` (CSS Values 5 §3.3) the `type()` of
+  ## `attr()` takes, or "" when it is one: `*`; or components separated by
+  ## `|`, each `<transform-list>`, or a type name in angle brackets or an
+  ## identifier, either followed at once by an optional `+` or `#`; or a
+  ## string holding one of those. Whitespace is allowed around a `|`, not
+  ## inside the angle brackets or before a multiplier.
+  const problem = "The type() of attr() takes a syntax such as " &
+    "type(<length>), type(<length> | auto) or type(*)."
+  let text = syntax.strip(chars = Whitespace)
+  if text == "*": return ""
+  if not quoted and text.len >= 2 and text[0] in {'"', '\''} and
+      text[^1] == text[0]:
+    return attrSyntaxProblem(text[1 ..< text.len - 1], quoted = true)
+  for part in text.split('|'):
+    let component = part.strip(chars = Whitespace)
+    if component == "<transform-list>": continue
+    var single = component
+    if single.len > 1 and single[^1] in {'+', '#'}:
+      single.setLen(single.len - 1)
+    if single == "<url>":
+      return "attr() cannot read an attribute as a <url>."
+    if single.startsWith("<"):
+      if not (single.len > 2 and single.endsWith(">") and
+          single[1 ..< single.len - 1] in attrSyntaxTypeNames):
+        return problem
+    elif not cssIdentifierName(single).ok:
+      return problem
+  ""
+
+func attrReferenceProblem*(text: string): string =
+  ## Why an `attr()` in ``text`` is malformed, or "" when every one is well
+  ## formed: `attr( <attr-name> <attr-type>? , <declaration-value>? )` (CSS
+  ## Values 5 §8.7). `<attr-name>` is an identifier, optionally after a
+  ## namespace prefix and `|`, with no whitespace between them;
+  ## `<attr-type>` is `type( <syntax> )`, `raw-string`, `number`, a unit --
+  ## any `<custom-ident>`, since an unknown unit substitutes the fallback --
+  ## or `%`. The fallback may be empty or hold further references, which are
+  ## checked in turn; the text around them is checked by
+  ## `declarationValueProblem`.
+  const nameProblem = "attr() must name an attribute, such as attr(data-size)."
+  const typeProblem = "An attr() name may be followed only by a type " &
+    "(type(), raw-string, number, a unit or %), then `,` and a fallback value."
+  for start in substitutionCalls(text, "attr"):
+    var j = skipCssSpace(text, start)
+    var nameEnd = cssNameEnd(text, j)
+    if nameEnd < text.len and text[nameEnd] == '|':
+      if nameEnd > j and not cssIdentifierName(text[j ..< nameEnd]).ok:
+        return nameProblem
+      j = nameEnd + 1
+      nameEnd = cssNameEnd(text, j)
+    if not cssIdentifierName(text[j ..< nameEnd]).ok:
+      return nameProblem
+    j = skipCssSpace(text, nameEnd)
+    if j < text.len and text[j] notin {',', ')'}:
+      if text[j] == '%':
+        inc j
+      else:
+        let wordEnd = cssNameEnd(text, j)
+        let word = text[j ..< wordEnd]
+        if wordEnd < text.len and text[wordEnd] == '(' and
+            keywordText(word) == "type":
+          let close = closingParen(text, wordEnd)
+          if close < 0: return typeProblem
+          let syntax = attrSyntaxProblem(text[wordEnd + 1 ..< close])
+          if syntax.len > 0: return syntax
+          j = close + 1
+        elif customIdentWord(word, newSeq[string]()):
+          j = wordEnd
+        else:
+          return typeProblem
+      j = skipCssSpace(text, j)
+      if j < text.len and text[j] notin {',', ')'}:
+        return typeProblem
+  ""
+
+func substitutionReferenceProblem*(text: string): string =
+  ## Why a `var()`, `env()` or `attr()` in ``text`` is malformed, or "" when
+  ## every one is well formed.
+  result = varReferenceProblem(text)
+  if result.len == 0: result = envReferenceProblem(text)
+  if result.len == 0: result = attrReferenceProblem(text)
 
 # The individual transform properties, `transform-origin`, and the `font`
 # and `transition` shorthands, each by its own grammar.
