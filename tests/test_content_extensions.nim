@@ -174,5 +174,39 @@ suite "content extension scanner":
     check "`$literal$`" in output
     check output.count("<math ") == 1
 
+  test "a '$$' line with text after the formula stays a paragraph":
+    let doc = parse("$$x$$ and more")
+    check seen == @[("x", true, 1)]
+    let html = renderProseHtml(doc)
+    check html.startsWith("<p>")
+    check html.endsWith(" and more</p>")
+  test "a '$$' line ends the paragraph above it":
+    let doc = parse("intro\n$$x$$")
+    check seen == @[("x", true, 2)]
+    check renderProseHtml(doc).startsWith("<p>intro</p>")
+    check renderProseHtml(doc).count("<p>") == 1
+  test "a caption below a table reports its own source line":
+    seen = @[]
+    discard parseMarkdownDocWithHooks(@[ParseHooks(renderers: recording)],
+      "| A |\n| - |\n| 1 |\n\nTable: $x$", sourceRelPath = "page.md",
+      firstLine = 3, tableCaptions = true)
+    check seen == @[("x", false, 7)]
+  test "math fragments: only display=block is display math, text stays escaped":
+    const ns = "xmlns=\"http://www.w3.org/1998/Math/MathML\""
+    check not isDisplayMath(mathFragment("<math display=\"inline\" " & ns & "><mi>x</mi></math>"))
+    check isDisplayMath(mathFragment("<math display=\"block\" " & ns & "><mi>x</mi></math>"))
+    # Attributes are written in one stable (sorted) order, whatever the
+    # order of the source, and text is escaped again on the way out.
+    check fragmentHtml(mathFragment("<math " & ns & " display=\"block\" dir=\"rtl\" " &
+      "mathcolor=\"red\" scriptlevel=\"1\"><mo>&lt;</mo><mtext>a &amp; b</mtext></math>")) ==
+      "<math dir=\"rtl\" display=\"block\" mathcolor=\"red\" scriptlevel=\"1\" " & ns &
+      "><mo>&lt;</mo><mtext>a &amp; b</mtext></math>"
+  test "a second root element is refused":
+    const ns = "xmlns=\"http://www.w3.org/1998/Math/MathML\""
+    expect ValueError: discard strictXml("<a/><b/>")
+    expect ValueError:
+      discard mathFragment("<math " & ns & "><mi>x</mi></math><math " & ns & "><mi>y</mi></math>")
+    check strictXml("<!-- c --> <a/> ") != nil
+
 static:
   doAssert not compiles(ContentFragment(markup: "<script/>"))

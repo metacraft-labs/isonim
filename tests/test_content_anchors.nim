@@ -64,3 +64,14 @@ suite "isonim/content/anchors -- stable slug and dedupe rules":
     check reg.nextId("Setup") == "setup"
     check reg.nextRawId("setup") == "setup-2"
     check reg.nextRawId("") == "sym"
+
+  test "slugifyHeadingText keeps every digit, zero included":
+    check slugifyHeadingText("Version 2.0") == "version-2-0"
+    check slugifyHeadingText("100 Days") == "100-days"
+
+  test "AnchorIdRegistry skips every suffix an authored heading already took":
+    var reg = newAnchorIdRegistry()
+    check reg.nextId("X") == "x"
+    check reg.nextId("X-2") == "x-2"
+    check reg.nextId("X-3") == "x-3"
+    check reg.nextId("X") == "x-4"
