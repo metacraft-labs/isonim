@@ -111,22 +111,22 @@ when defined(isonimHmr):
       except Defect:
         false
 
-    test "pruning drops a slot not registered since, and keeps the one just registered":
+    test "after a reload, pruning drops a slot the reload did not register":
       ensureUiRegistry()
-      registerForTest("test:prune-old", "h1", realCompA)
-      registerForTest("test:prune-new", "h1", realCompB)
+      # First load: two blocks. Reload: only the second is still in the source.
+      registerForTest("test:prune-gone", "h1", realCompA)
+      registerForTest("test:prune-kept", "h1", realCompB)
+      registerForTest("test:prune-kept", "h1", realCompB)
       pruneUnclaimed()
-      check not hasSlot("test:prune-old")
-      check hasSlot("test:prune-new")
+      check not hasSlot("test:prune-gone")
+      check hasSlot("test:prune-kept")
 
-    test "re-registering a slot claims it for the current generation":
+    test "after a reload, a slot the reload registered again is kept":
       ensureUiRegistry()
-      registerForTest("test:reclaim-a", "h1", realCompA)
-      registerForTest("test:reclaim-b", "h1", realCompB)
-      registerForTest("test:reclaim-a", "h1", realCompA)
+      registerForTest("test:reclaim", "h1", realCompA)
+      registerForTest("test:reclaim", "h1", realCompA)
       pruneUnclaimed()
-      check hasSlot("test:reclaim-a")
-      check not hasSlot("test:reclaim-b")
+      check hasSlot("test:reclaim")
 
 else:
   suite "HMR component pragma is a no-op without -d:isonimHmr":
