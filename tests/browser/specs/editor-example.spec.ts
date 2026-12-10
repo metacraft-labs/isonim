@@ -691,6 +691,106 @@ test.describe("IsoNim packaged editor example", () => {
     expect(matchText).toContain("Sarah Chen");
   });
 
+  test("e2e_preview_page_sees_its_own_prototypes_on_nodes_it_inserts", async ({
+    page,
+  }) => {
+    // The preview is the page as it renders, and reading it for the Layers
+    // panel must not change what the page's own code sees. Chromium gives a
+    // node its JS wrapper, and with it its prototypes, in the realm of the
+    // script that reaches it first. A node the page inserts with innerHTML
+    // has no wrapper yet, and the Layers reader's observer of the preview
+    // document reads it at the next microtask checkpoint, before any later
+    // page code. Read from the editor's realm, the node would carry the
+    // editor's prototypes: `instanceof HTMLElement` false in the page, and an
+    // `attachShadow` that returns a shadow root of the editor's realm.
+    const story = page.getByRole("button", {
+      name: "Select story Pages / Destination Detail",
+    });
+    await story.click();
+    await expect(story).toHaveAttribute("aria-current", "true");
+    await expectPagePreviewShows(page, ["Santorini", "Sarah Chen"]);
+    await expect
+      .poll(() => page.locator("[data-scene-graph-row]").count())
+      .toBeGreaterThan(0);
+    const frameElement = page
+      .locator('iframe[data-page-project-frame="true"]')
+      .first();
+    // The reader's observer of the document the frame shows now, and how many
+    // deliveries of records it has read; null while the reader observes
+    // another document or none. The first observer seen is kept, so a later
+    // call can tell whether the same observer watched throughout.
+    const readerObserver = () =>
+      frameElement.evaluate((frame) => {
+        const probe = window as unknown as {
+          __isonimSceneGraphReaderRuntime?: {
+            records: Map<
+              unknown,
+              {
+                closed: boolean;
+                doc: Document | null;
+                docObserver: MutationObserver | null;
+                docDeliveries?: number;
+              }
+            >;
+          };
+          __realmProbeObserver?: MutationObserver;
+        };
+        const doc = (frame as HTMLIFrameElement).contentDocument;
+        const runtime = probe.__isonimSceneGraphReaderRuntime;
+        if (!runtime || !doc) return null;
+        for (const record of runtime.records.values()) {
+          if (record.closed || record.doc !== doc || !record.docObserver)
+            continue;
+          probe.__realmProbeObserver ??= record.docObserver;
+          return {
+            same: probe.__realmProbeObserver === record.docObserver,
+            deliveries: record.docDeliveries ?? -1,
+          };
+        }
+        return null;
+      });
+    await expect
+      .poll(async () => (await readerObserver())?.same ?? false)
+      .toBe(true);
+    const preview = await (await frameElement.elementHandle())!.contentFrame();
+    expect(preview, "the page preview frame").not.toBeNull();
+
+    // Page code, one task each. The host is appended first, in a task of its
+    // own, so that the innerHTML below is the only record of its delivery and
+    // the observer reads the node it inserts.
+    await preview!.evaluate(() => {
+      const host = document.createElement("div");
+      host.id = "isonim-realm-probe-host";
+      document.body.appendChild(host);
+    });
+    const before = await readerObserver();
+    expect(before?.same, "the reader observes the preview document").toBe(true);
+    await preview!.evaluate(() => {
+      document.getElementById("isonim-realm-probe-host")!.innerHTML =
+        '<div id="isonim-realm-probe">Realm probe</div>';
+    });
+    const realm = await preview!.evaluate(() => {
+      const el = document.getElementById("isonim-realm-probe")!;
+      const shadow = el.attachShadow({ mode: "open" });
+      return {
+        htmlElement: el instanceof HTMLElement,
+        divPrototype: Object.getPrototypeOf(el) === HTMLDivElement.prototype,
+        shadowRoot: shadow instanceof ShadowRoot,
+      };
+    });
+    expect(realm, "the page's own prototypes on the node it inserted").toEqual({
+      htmlElement: true,
+      divPrototype: true,
+      shadowRoot: true,
+    });
+    // Positive control: the same observer watched this document throughout
+    // and read a delivery after the insertion, so the node above was read by
+    // the reader before the page looked at it.
+    const after = await readerObserver();
+    expect(after?.same, "the same observer watched throughout").toBe(true);
+    expect(after!.deliveries).toBeGreaterThan(before!.deliveries);
+  });
+
   test("e2e_agent_assisted_edit_flow", async ({ page }) => {
     await expect(page.getByText("Ask for design-system changes")).toBeVisible();
     await expect(page.getByText("Fake adapter streamed response", { exact: false })).toHaveCount(0);

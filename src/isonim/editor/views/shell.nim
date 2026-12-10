@@ -1314,9 +1314,13 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
         // `polls` counts the reader's timed polls (not the notification
         // walks). It is read-only state for tests and tooling that need to
         // know the reader has looked at the current frames, rather than
-        // waiting a guessed interval.
+        // waiting a guessed interval. `docDeliveries` counts the deliveries
+        // of records the preview document's observer has read, for the same
+        // readers: a test of what reading them does needs to know they were
+        // read.
         const record = {owners: new Set(), preferred: host, closed: false,
-          frame: null, doc: null, docObserver: null, roots: new Map(), polls: 0};
+          frame: null, doc: null, docObserver: null, roots: new Map(), polls: 0,
+          docDeliveries: 0};
         runtime.records.set(model, record);
         window.__isonimSceneGraphReaderInstalled = true;
         // The walk is a Nim const shared with the injected preview bridge.
@@ -1460,12 +1464,40 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
           if (record.doc === doc) return;
           if (record.docObserver) record.docObserver.disconnect();
           record.doc = doc; record.docObserver = null;
-          if (!doc || !doc.body || typeof MutationObserver === 'undefined') return;
+          // The page's nodes are read in the PAGE's realm, so page code sees
+          // them as it would in a browser tab. Chromium gives a node its JS
+          // wrapper, and with it its prototypes, in the realm of the script
+          // that reaches it first. A node the page inserts with innerHTML, or
+          // the parser adds, has no wrapper yet, and this observer reads it at
+          // the next microtask checkpoint, before any later page code. Read
+          // from the editor's realm, such a node kept the editor's prototypes
+          // in the page: `el instanceof HTMLElement` was false, and
+          // `el.attachShadow()` returned a shadow root of the editor's realm.
+          //
+          // So the observer is the preview's (`view.MutationObserver`), and so
+          // is its callback, which is what decides it: records arrive in the
+          // realm of the callback, and a node read from a record is wrapped in
+          // the record's realm, so an editor function as the callback read the
+          // nodes into the editor's realm whichever constructor made the
+          // observer. The callback is the preview's own
+          // `Function.prototype.call` bound to `readRecords` with the editor's
+          // `bind`: a bound function belongs to the realm of the function it
+          // binds, so this makes a preview function without evaluating code in
+          // the preview, and without calling a `bind` the page may have
+          // replaced. Called with (records, observer), it calls `readRecords`
+          // with the records as `this`.
+          const view = doc && doc.defaultView;
+          if (!doc || !doc.body || !view ||
+              typeof view.MutationObserver !== 'function') return;
           const walker = window.__isonimSceneGraphWalk(doc);
-          record.docObserver = new MutationObserver(function (mutations) {
+          const readRecords = function () {
             if (record.closed || record.doc !== doc) return;
-            if (mutations.some(mutation => relevantMutation(mutation, walker))) schedule();
-          });
+            record.docDeliveries++;
+            if (Array.prototype.some.call(this,
+                mutation => relevantMutation(mutation, walker))) schedule();
+          };
+          record.docObserver = new view.MutationObserver(
+            Function.prototype.bind.call(view.Function.prototype.call, readRecords));
           record.docObserver.observe(doc.body, {subtree: true, childList: true,
             characterData: true, attributes: true});
         }
