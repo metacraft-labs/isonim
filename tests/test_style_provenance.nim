@@ -443,3 +443,124 @@ suite "DSE the headless editor consumes provenance":
       check vm.inspector.editDiagnostics.val.len == 0
       check vm.inspectorBindingFor("padding").isNone
       dispose()
+
+suite "DSE the wire format and the binding producers":
+  # Direct checks of the encoder, the decoder and the producers the `ui`
+  # macro calls. The suites above exercise them through a compiled fixture,
+  # whose payloads hold no reserved character, no malformed record and no
+  # declaration the producers must refuse; these are those cases.
+
+  proc sameRecord(a, b: StyleBinding): bool =
+    a.property == b.property and a.value == b.value and a.kind == b.kind and
+      a.detail == b.detail and a.token == b.token and a.note == b.note
+
+  test "every field survives a round trip, reserved characters included":
+    # `\`, `|` and `;` are the format's own separators and escape; a value
+    # such as a `font-family` list or a data URI may hold any of them.
+    let original = @[
+      StyleBinding(property: "font-family", value: "a|b;c\\d",
+        kind: sbkInlineStyle, detail: "style-attr:font-family",
+        token: "", note: ""),
+      StyleBinding(property: "", value: "", kind: sbkUnresolved,
+        detail: "class:x|y", token: "t;u", note: "why\\not|;"),
+      StyleBinding(property: "padding", value: "var(--space)",
+        kind: sbkTokenRef, detail: "attr:padding", token: "space",
+        note: "")]
+    let decoded = decodeStyleBindings(encodeStyleBindings(original))
+    check decoded.len == original.len
+    for i in 0 ..< min(decoded.len, original.len):
+      checkpoint $i
+      check sameRecord(decoded[i], original[i])
+
+  test "a payload is one line, so a line-oriented transport carries it":
+    let wire = encodeStyleBindings(@[StyleBinding(property: "content",
+      value: "a\nb\rc", kind: sbkInlineStyle, detail: "style-attr:content")])
+    check '\n' notin wire
+    check '\r' notin wire
+    check decodeStyleBindings(wire)[0].value == "a b c"
+
+  test "the decoder keeps what a short or unknown record carries":
+    # The payload may come from an older or a newer build than the editor.
+    check decodeStyleBindings("").len == 0
+    check decodeStyleBindings(encodeStyleBindings(@[])).len == 0
+    let short = decodeStyleBindings("padding|12px|sty")
+    check short.len == 1
+    check short[0].property == "padding"
+    check short[0].value == "12px"
+    check short[0].kind == sbkStyleAttr
+    check short[0].detail == ""
+    # Fewer than three fields is not a record.
+    check decodeStyleBindings("padding|12px").len == 0
+    let unknown = decodeStyleBindings("padding|12px|zz|attr:padding")
+    check unknown.len == 1
+    check unknown[0].kind == sbkUnresolved
+    check unknown[0].detail == "attr:padding"
+
+  test "the SSR payload is escaped for a double-quoted attribute":
+    check htmlAttrEscape("a\"b<c>&d'e") == "a&quot;b&lt;c&gt;&amp;d'e"
+
+  test "a token reference is read past escapes, comments and padding":
+    # CSS Syntax 3 4.3.7: a backslash escapes the next character, so an
+    # escaped comma is part of the name, not the start of a fallback.
+    check tokenReferenceIn("var(--a\\,b, 1px)") == "a\\,b"
+    check tokenReferenceIn("var(--a/* note */)") == "a"
+    check tokenReferenceIn("var(--a/b)") == "a/b"
+    check tokenReferenceIn("token( semantic.a )") == "semantic.a"
+    check tokenReferenceIn("  var(--a)  ") == "a"
+    check tokenReferenceIn("  $a  ") == "a"
+    check tokenReferenceIn("12px") == ""
+
+  test "a class contributes a record per property, or one saying it cannot":
+    check classIndexLoaded()
+    let unknown = classBindings("zc-not-a-class")
+    check unknown.len == 1
+    check unknown[0].kind == sbkUnresolved
+    check unknown[0].detail == "class:zc-not-a-class"
+    check unknown[0].property == ""
+    check "not in the compile-time class index" in unknown[0].note
+    let known = classBindings("  p-4\tzc-not-a-class ")
+    check known.len == 2
+    check known[0].kind == sbkClassUtility
+    check known[0].detail == "class:p-4"
+    check known[0].property == "padding"
+    check known[1].kind == sbkUnresolved
+    check unresolvedBindings(known).len == 1
+    check unresolvedBindings(known)[0].detail == "class:zc-not-a-class"
+
+  test "a style attribute is a literal or a token by its value":
+    let literal = styleAttrBinding("padding", "12px")
+    check literal.kind == sbkStyleAttr
+    check literal.detail == "attr:padding"
+    check literal.property == "padding"
+    check literal.value == "12px"
+    check literal.token == ""
+    let token = styleAttrBinding("color", "$c")
+    check token.kind == sbkTokenRef
+    check token.token == "c"
+    check token.detail == "attr:color"
+
+  test "inline declarations are split, trimmed and checked for a property":
+    let decls = inlineStyleBindings(" color :  red ; ;padding: var(--s);")
+    check decls.len == 2
+    check decls[0].property == "color"
+    check decls[0].value == "red"
+    check decls[0].kind == sbkInlineStyle
+    check decls[0].detail == "style-attr:color"
+    check decls[1].kind == sbkTokenRef
+    check decls[1].token == "s"
+    check decls[1].detail == "style-attr:padding"
+    # No property before the colon, or no colon at all: reported, not dropped.
+    for bad in [": red", "red"]:
+      checkpoint bad
+      let refused = inlineStyleBindings(bad)
+      check refused.len == 1
+      check refused[0].kind == sbkUnresolved
+      check refused[0].detail == "style-attr:" & bad
+      check refused[0].property == ""
+
+  test "a computed styling attribute is recorded as unresolved":
+    let dynamic = dynamicBinding("attr:padding", "the `padding` attribute")
+    check dynamic.kind == sbkUnresolved
+    check dynamic.detail == "attr:padding"
+    check dynamic.note.startsWith("the `padding` attribute is computed at runtime")
+    check unresolvedBindings(@[dynamic, styleAttrBinding("padding", "12px")]).len == 1
