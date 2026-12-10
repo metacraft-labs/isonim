@@ -7,7 +7,10 @@
     # `lib.<system>.buildStaticSite`, uses the organisation's shared toolchain
     # rather than a nixpkgs of its own. tests/test_flake_inputs.py
     nixos-modules.url = "github:metacraft-labs/devops-modules";
-    nixpkgs.follows = "nixos-modules/nixpkgs";
+    # Its nixpkgs-unstable, the channel this flake has always tracked (and the
+    # one its git-hooks-nix follows): the dev shell's agent adapters follow
+    # unstable, and codex-acp does not build on its nixos-26.05 revision.
+    nixpkgs.follows = "nixos-modules/nixpkgs-unstable";
     flake-parts.follows = "nixos-modules/flake-parts";
     git-hooks.follows = "nixos-modules/git-hooks-nix";
     # Unused here (the outputs are flake-parts). It stays as a follows, pinning

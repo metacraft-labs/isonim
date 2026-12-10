@@ -7182,7 +7182,7 @@
         "nixos-modules": "nixos-modules_3",
         "nixpkgs": [
           "nixos-modules",
-          "nixpkgs"
+          "nixpkgs-unstable"
         ]
       }
     },

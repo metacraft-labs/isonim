@@ -12,9 +12,9 @@ Asserted on the committed `flake.lock`, which is what Nix evaluates, and on
 `flake.nix`:
 
 * `nixos-modules` is locked to github:metacraft-labs/devops-modules;
-* `nixpkgs`, `flake-parts` and `git-hooks` are `follows` into `nixos-modules`,
-  as is `flake-utils`, kept only as the name downstream flakes read through
-  `isonim.inputs`;
+* `nixpkgs` (its nixpkgs-unstable), `flake-parts` and `git-hooks` are
+  `follows` into `nixos-modules`, as is `flake-utils`, kept only as the name
+  downstream flakes read through `isonim.inputs`;
 * no root input locks nixpkgs, git-hooks.nix, flake-parts or flake-utils
   directly;
 * the outputs are built with `flake-parts.lib.mkFlake`, not flake-utils.
@@ -38,10 +38,11 @@ ROOT_INPUTS = NODES[LOCK["root"]]["inputs"]
 
 CENTRAL = "nixos-modules"
 # Inputs devops-modules provides, by the name this flake uses and the path it
-# follows. `flake-utils` is unused here; it stays a follows because
-# isonim-docs reads `isonim.inputs.flake-utils`.
+# follows. nixpkgs is devops-modules' nixpkgs-unstable, the channel this flake
+# tracks. `flake-utils` is unused here; it stays a follows because isonim-docs
+# reads `isonim.inputs.flake-utils`.
 FOLLOWED = {
-    "nixpkgs": [CENTRAL, "nixpkgs"],
+    "nixpkgs": [CENTRAL, "nixpkgs-unstable"],
     "flake-parts": [CENTRAL, "flake-parts"],
     "git-hooks": [CENTRAL, "git-hooks-nix"],
     "flake-utils": [CENTRAL, "flake-utils"],
