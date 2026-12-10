@@ -1190,6 +1190,7 @@ test-design-review-chat: isonim-review-build fake-acp-agent-build
     python3 tests/test_editor_process_observer.py
     python3 tests/test_editor_harbor_scenario.py
     {{rq}} nim js -r --path:src tests/test_browser_agent_lifecycle.nim
+    {{rq}} nim js -r --path:src tests/test_browser_agent_turn_ends_during_creation.nim
     {{rq}} nim c -r --path:. --path:src \
         --path:vendor/db_connector/src --path:vendor/chronicles \
         --path:vendor/serialization --path:vendor/json_serialization \
