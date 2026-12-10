@@ -206,3 +206,119 @@ suite "rxcore + MockRenderer integration":
       check textNode.text == "Count: 0"
       count.val = 42
       check textNode.text == "Count: 42"
+
+# The behaviour each wrapper promises in its doc comment, checked through
+# the public rxcore API only.
+
+suite "rxcore root":
+  test "dispose stops the root's effects and runs its cleanups":
+    let s = createSignal(0)
+    var runs = 0
+    var cleaned = 0
+    var disposeRoot: proc()
+    root proc(dispose: proc()) =
+      disposeRoot = dispose
+      onCleanup(proc() = inc cleaned)
+      effect proc() =
+        discard s.val
+        inc runs
+    check runs == 1
+    check cleaned == 0
+    disposeRoot()
+    check cleaned == 1
+    s.val = 1
+    check runs == 1
+
+  test "the root's effects outlive its body until dispose":
+    let s = createSignal(0)
+    var observed: seq[int]
+    var disposeRoot: proc()
+    root proc(dispose: proc()) =
+      disposeRoot = dispose
+      effect proc() =
+        observed.add s.val
+    s.val = 1
+    s.val = 2
+    check observed == @[0, 1, 2]
+    disposeRoot()
+    s.val = 3
+    check observed == @[0, 1, 2]
+
+  test "a root made under another root ends with it":
+    let s = createSignal(0)
+    var innerRuns = 0
+    var disposeOuter: proc()
+    root proc(dispose: proc()) =
+      disposeOuter = dispose
+      root proc(innerDispose: proc()) =
+        effect proc() =
+          discard s.val
+          inc innerRuns
+    check innerRuns == 1
+    disposeOuter()
+    s.val = 1
+    check innerRuns == 1
+
+suite "rxcore effect":
+  test "an effect belongs to the root it is made in":
+    let s = createSignal(0)
+    var runs = 0
+    var disposeRoot: proc()
+    root proc(dispose: proc()) =
+      disposeRoot = dispose
+      effect proc() =
+        discard s.val
+        inc runs
+    s.val = 1
+    check runs == 2
+    disposeRoot()
+    s.val = 2
+    check runs == 2
+
+suite "rxcore memo":
+  test "memo runs its function once per change, however often it is read":
+    root proc(dispose: proc()) =
+      let s = createSignal(1)
+      var computes = 0
+      let m = memo(proc(): int =
+        inc computes
+        s.val + 1)
+      check computes == 1
+      check m() == 2
+      check m() == 2
+      check m() == 2
+      check computes == 1
+      s.val = 5
+      check m() == 6
+      check m() == 6
+      check computes == 2
+
+suite "rxcore createComponent":
+  test "a component's body does not subscribe its caller":
+    root proc(dispose: proc()) =
+      let s = createSignal(0)
+      var outerRuns = 0
+      var rendered: seq[int]
+      effect proc() =
+        inc outerRuns
+        rendered.add createComponent(
+          proc(p: int): int = s.val + p, 100)
+      check outerRuns == 1
+      check rendered == @[100]
+      s.val = 1
+      check outerRuns == 1
+      check rendered == @[100]
+
+  test "the component runs once, with its props, under the caller's owner":
+    root proc(dispose: proc()) =
+      let caller = getOwner()
+      var calls = 0
+      var seenOwner: OwnerBase
+      let comp = proc(p: string): string =
+        inc calls
+        seenOwner = getOwner()
+        p & "!"
+      let r = createComponent(comp, "hi")
+      check r == "hi!"
+      check calls == 1
+      check seenOwner == caller
