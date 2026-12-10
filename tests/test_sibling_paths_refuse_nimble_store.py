@@ -18,12 +18,12 @@ packages, and compiles a probe that imports the package:
 * sibling present: the compile must succeed and the probe must run against the
   sibling's module, even though the store holds the same package.
 """
-from pathlib import Path
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / "tests/config.nims"
@@ -86,6 +86,7 @@ class SiblingPathsRefuseNimbleStore(unittest.TestCase):
             ["nim", "c", "-r", "--hints:off", f"--nimblePath:{store}",
              f"--nimcache:{root / 'cache'}", f"--out:{root / 'probe'}", str(probe)],
             cwd=root, env=env, text=True, capture_output=True, timeout=600,
+            check=False,
         )
 
     def test_missing_sibling_fails_and_names_it(self):
@@ -105,7 +106,7 @@ class SiblingPathsRefuseNimbleStore(unittest.TestCase):
                               f"the failure does not name ../{sibling}:\n{output}")
 
     def test_present_sibling_wins_over_the_store(self):
-        for package, (sibling, _, _) in CASES.items():
+        for package in CASES:
             with self.subTest(package=package), tempfile.TemporaryDirectory(
                 prefix="isonim-sibling-"
             ) as temporary:
