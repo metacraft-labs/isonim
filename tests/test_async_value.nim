@@ -4,13 +4,17 @@
 ## until its own arrives; an answer to a replaced question never shows, and
 ## its call is cancelled when the service can stop it; asking the same
 ## question again is quiet; an error shows as an error and a new question
-## recovers; the value ends with its owner. Also: an answer the ViewModel
+## recovers; the value ends with its owner; while nothing is asked the
+## placeholder is not shown; readiness marks need an element. Also: an
+## answer the ViewModel
 ## already has (`known`) shows in the propagation that asked, with no call;
-## a local write (`mutate`) shows as the answer until the next real one;
+## a local write (`mutate`) shows as the answer until the next real one,
+## and a stream's chunks extend one made before its first chunk;
 ## completion (`onDone`) runs in the batch that shows the answer; `local`
 ## tells a local write from the service's answer; `inFlight` and `done` in
-## every status (`done` is false while a new question is pending, and a
-## View never sees a question asked without `inFlight`).
+## every status (`done` is false while a new question is pending, a View
+## never sees a question asked without `inFlight`, and nothing is in flight
+## while nothing is asked).
 ##
 ## MOCK POLICY (workspace rule: every mock justified in the header). One
 ## recording service (`helpers/async_recording_service`): its futures are
@@ -276,6 +280,43 @@ suite "async value over a future":
     check av.val == ""
     ctx.step(10)
     check av.val == answerFor("a", 2)
+    av.dispose()
+
+  test "while nothing is asked the placeholder is not shown":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let q = createSignal(none(string))
+    let av = createAsync(proc(): Option[string] = q.val,
+      proc(question: Option[string]): PlatformFuture[string] =
+        svc.fetch(question.get),
+      placeholder = some("placeholder"))
+    check av.status == AsyncStatus.idle
+    check av.val == ""
+    check not av.provisional
+    q.val = some("a")
+    check av.val == "placeholder"
+    check av.provisional
+    ctx.step(10)
+    check av.val == answerFor("a", 1)
+    check not av.provisional
+    q.val = none(string)
+    check av.val == ""
+    check not av.provisional
+    av.dispose()
+
+  test "readiness marks need an element as well as the recorder":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let marks = newReadinessMarks()
+    marks.beginLoad()
+    let av = createAsync(proc(): string = "a", svc.fetchOf, marks = marks)
+    ctx.step(10)
+    check av.ready
+    check marks.marks.value.len == 0
     av.dispose()
 
   test "the value ends with the ViewModel that created it":
@@ -572,6 +613,24 @@ suite "async value: known answers, local writes and completion":
     check not av.local
     stop()
 
+  test "a local write before a stream's first chunk is what its chunks extend":
+    var e: StreamEmitter[string]
+    let av = createAsyncStream(proc(): string = "a",
+      proc(question: string): ServiceStream[string] =
+        newServiceStream[string](proc(em: StreamEmitter[string]) = e = em))
+    check av.loading
+    av.mutate(@["mine"])
+    check av.val == @["mine"]
+    check av.local
+    check not av.done                 # the stream is still delivering
+    e.emit("a.1")
+    check av.val == @["mine", "a.1"]
+    check not av.local
+    e.finish()
+    check av.done
+    check av.val == @["mine", "a.1"]
+    av.dispose()
+
   test "local stays false while nothing is asked":
     let ctx = newFakeAsyncContext()
     ctx.install()
@@ -666,6 +725,26 @@ suite "async value: inFlight and done":
     q.val = none(string)
     check not av.inFlight
     check not av.done
+    av.dispose()
+
+  test "inFlight is false while nothing is asked, with a call still running":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let q = createSignal(none(string))
+    let av = createAsync(proc(): Option[string] = q.val,
+      proc(question: Option[string]): PlatformFuture[string] =
+        svc.fetch(question.get))
+    check not av.inFlight
+    q.val = some("a")
+    check av.inFlight
+    q.val = none(string)              # the call for "a" runs on at the service
+    check av.status == AsyncStatus.idle
+    check not av.inFlight
+    ctx.step(10)
+    check not av.inFlight
+    check av.val == ""
     av.dispose()
 
   test "a View never sees a new question without inFlight, or done while pending":
