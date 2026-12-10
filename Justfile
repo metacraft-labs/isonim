@@ -2553,6 +2553,15 @@ test-editor-canvas-at-rest-gui: _require-dev-chromium node-deps
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_canvas_at_rest_gui.mjs
 
+# The selection's captured width and height are its size at rest: a rule
+# that applies only while a descendant or a sibling is hovered, or the
+# transition it sets going, does not change them. The editor example's real
+# writer.
+test-editor-capture-size-at-rest-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_capture_size_at_rest_gui.mjs
+
 # A read of the preview at rest that cannot put the page back is reported in
 # the status bar in plain words with Reload preview, later reads of that page
 # are refused with the reason until it is reloaded, and a scroll position
