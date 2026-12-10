@@ -404,6 +404,9 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_action.nim
     {{rq}} nim c -r --mm:arc --out:build/tests/test_action_arc tests/test_action.nim
     {{rq}} nim c -r --mm:refc --out:build/tests/test_action_refc tests/test_action.nim
+    # An action whose result is void is refused at the caller's line, with
+    # the rule and the remedy. C only: shells out to `nim check`.
+    {{rq}} nim c -r tests/test_actions_void_result.nim
     # One answer built from many service calls: each outcome a chunk in
     # settle order with its item's index, failures as chunks, one finish,
     # cancel, empty input, and the concurrency limit.
