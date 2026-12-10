@@ -15,10 +15,10 @@
 ## an async value's service call or the render of a conditional branch
 ## (`show`), while an ordinary error raised in the same places is routed (for
 ## the service call, to the value's own failed state). A branch whose render
-## raises either is disposed before the exception leaves `show`. The async cases use the real async value with a service call
-## written inline and the nim-everywhere fake clock (`FakeAsyncContext`,
-## stepped by the async tests' helper), so no real timer runs; nothing else
-## is replaced.
+## raises either is disposed before the exception leaves `show`. The async
+## cases use the real async value with a service call written inline and the
+## nim-everywhere fake clock (`FakeAsyncContext`, stepped by the async tests'
+## helper), so no real timer runs; nothing else is replaced.
 
 import std/[os, strutils, unittest]
 import nim_everywhere
