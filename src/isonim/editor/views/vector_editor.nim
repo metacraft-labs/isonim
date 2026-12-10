@@ -11,6 +11,7 @@ import isonim/core/[signals, computation, owner, batch]
 import isonim/dsl/ui
 import isonim/editor/viewmodels
 import isonim/editor/types
+import isonim/editor/vector_readout
 
 when defined(js):
   import isonim/editor/browser_vector_adapter
@@ -29,21 +30,6 @@ const
   accent = "var(--isonim-accent, #4F46E5)"
   accentSoft = "var(--isonim-accent-pill-bg, rgba(79, 70, 229, 0.11))"
   accentOn = "var(--isonim-accent-on, #FFFFFF)"
-
-proc extractSvgAttrValue(tag, attrName: string): string =
-  let needle1 = attrName & "=\""
-  let pos1 = tag.find(needle1)
-  if pos1 >= 0:
-    let startIdx = pos1 + needle1.len
-    let endIdx = tag.find('"', startIdx)
-    if endIdx > startIdx: return tag[startIdx ..< endIdx]
-  let needle2 = attrName & "='"
-  let pos2 = tag.find(needle2)
-  if pos2 >= 0:
-    let startIdx = pos2 + needle2.len
-    let endIdx = tag.find('\'', startIdx)
-    if endIdx > startIdx: return tag[startIdx ..< endIdx]
-  ""
 
 proc extractSvgLayers(svg: string): seq[string] =
   if "<svg" notin svg.toLowerAscii:
@@ -65,8 +51,8 @@ proc extractSvgLayers(svg: string): seq[string] =
     let tagName = (if spaceIdx >= 0: rawTag[0 ..< spaceIdx] else: rawTag).toLowerAscii
     if tagName notin ["rect", "path", "circle", "ellipse", "line", "polygon", "polyline"]:
       continue
-    let dn = extractSvgAttrValue(rawTag, "data-name")
-    let explicitName = if dn.len > 0: dn else: extractSvgAttrValue(rawTag, "id")
+    let dn = svgAttrValue(rawTag, "data-name")
+    let explicitName = if dn.len > 0: dn else: svgAttrValue(rawTag, "id")
     if explicitName.len > 0:
       result.add explicitName
     else:
@@ -89,123 +75,17 @@ proc extractSvgLayers(svg: string): seq[string] =
   if result.len == 0:
     result = @["Circle", "Rectangle", "Line"]
 
-proc normalizeCssColorToHex(raw: string): string =
-  let c = raw.strip()
-  if c.len == 0: return ""
-  let lc = c.toLowerAscii
-  if lc in ["none", "transparent", "currentcolor"]: return ""
-  if c.startsWith("#"): return c.toUpperAscii
-  if lc.startsWith("rgb(") and lc.endsWith(")"):
-    let inner = c[4 .. ^2]
-    let parts = inner.split(',')
-    if parts.len >= 3:
-      try:
-        let rv = clamp(parseInt(parts[0].strip()), 0, 255)
-        let gv = clamp(parseInt(parts[1].strip()), 0, 255)
-        let bv = clamp(parseInt(parts[2].strip()), 0, 255)
-        return "#" & toHex(rv, 2) & toHex(gv, 2) & toHex(bv, 2)
-      except ValueError:
-        discard
-  c
-
-proc extractStyleProp(tag, propName: string): string =
-  let styleAttr = extractSvgAttrValue(tag, "style")
-  if styleAttr.len == 0: return ""
-  for decl in styleAttr.split(';'):
-    let colon = decl.find(':')
-    if colon > 0:
-      let k = decl[0 ..< colon].strip().toLowerAscii
-      if k == propName.toLowerAscii:
-        return decl[colon + 1 .. ^1].strip()
-  ""
-
-type
-  SvgPaint = tuple
-    ## A paint the vector inspector reports: ``color`` is a hex colour, or
-    ## empty for no paint; ``implicit`` marks the SVG initial value, drawn
-    ## because neither the shape nor an ancestor specifies the property.
-    color: string
-    implicit: bool
-
-const svgInitialFill = "#000000"
-  ## The initial value of ``fill``: black
-  ## (https://www.w3.org/TR/SVG2/painting.html#FillProperty).
-
-const svgPaintContainers = ["svg", "g", "a", "symbol", "switch"]
-  ## Container elements whose paint properties their shapes inherit.
-
-proc svgSpecifiedPaint(tag, attrName: string): string =
-  ## The paint ``tag`` itself specifies for ``attrName`` (presentation
-  ## attribute, else its ``style``), or empty when it specifies none. The
-  ## ``inherit`` keyword is the same as leaving the property out.
-  result = extractSvgAttrValue(tag, attrName).strip()
-  if result.len == 0:
-    result = extractStyleProp(tag, attrName).strip()
-  if result.toLowerAscii == "inherit":
-    result = ""
-
-proc extractSvgPrimaryColor(svg, attrName, fallback: string;
-    initial = ""): SvgPaint =
-  ## The paint the inspector reports for ``attrName`` of the symbol's
-  ## artwork. A shape that does not specify the property inherits it from
-  ## its container elements, and a shape no ancestor gives it either is
-  ## drawn with the property's SVG initial value, ``initial`` (black for
-  ## ``fill``: https://www.w3.org/TR/SVG2/painting.html#FillProperty); a
-  ## ``<line>`` encloses no area, so its fill is never drawn. An explicit
-  ## ``none`` or ``transparent`` paints nothing and is not reported. With
-  ## nothing painted, ``fallback`` is returned.
-  var pos = 0
-  var candidates: seq[SvgPaint] = @[]
-  # The paint each open container specifies or inherits ("" for none).
-  var inherited: seq[string] = @[]
-  while pos < svg.len:
-    let lt = svg.find('<', pos)
-    if lt < 0: break
-    let gt = svg.find('>', lt + 1)
-    if gt < 0: break
-    let rawTag = svg[lt + 1 ..< gt].strip()
-    pos = gt + 1
-    if rawTag.len == 0 or rawTag[0] in {'!', '?'}: continue
-    if rawTag[0] == '/':
-      if rawTag[1 .. ^1].strip().toLowerAscii in svgPaintContainers and
-          inherited.len > 0:
-        inherited.setLen(inherited.len - 1)
-      continue
-    let spaceIdx = rawTag.find({' ', '\t', '\n', '\r', '/'})
-    let tagName = (if spaceIdx >= 0: rawTag[0 ..< spaceIdx] else: rawTag).toLowerAscii
-    var paint = svgSpecifiedPaint(rawTag, attrName)
-    if paint.len == 0 and inherited.len > 0:
-      paint = inherited[^1]
-    if tagName in svgPaintContainers:
-      if not rawTag.endsWith("/"):
-        inherited.add paint
-      continue
-    if tagName notin ["rect", "path", "circle", "ellipse", "line", "polygon", "polyline"]:
-      continue
-    if paint.len == 0:
-      if initial.len > 0 and not (attrName == "fill" and tagName == "line"):
-        candidates.add (color: initial, implicit: true)
-      continue
-    let hexCol = normalizeCssColorToHex(paint)
-    if hexCol.len > 0:
-      candidates.add (color: hexCol, implicit: false)
-  if candidates.len >= 2 and attrName == "fill":
-    return candidates[1] # Prefer foreground artwork fill over background frame fill
-  if candidates.len > 0:
-    return candidates[0]
-  (color: fallback, implicit: false)
-
 proc extractSvgViewBoxSize(svg: string): tuple[w, h: string] =
   let lt = svg.find("<svg")
   if lt >= 0:
     let gt = svg.find('>', lt)
     if gt > lt:
       let svgTag = svg[lt ..< gt]
-      let wAttr = extractSvgAttrValue(svgTag, "width").replace("px", "").strip()
-      let hAttr = extractSvgAttrValue(svgTag, "height").replace("px", "").strip()
+      let wAttr = svgAttrValue(svgTag, "width").replace("px", "").strip()
+      let hAttr = svgAttrValue(svgTag, "height").replace("px", "").strip()
       if wAttr.len > 0 and hAttr.len > 0 and "%" notin wAttr and "%" notin hAttr:
         return (wAttr, hAttr)
-      let vb = extractSvgAttrValue(svgTag, "viewBox")
+      let vb = svgAttrValue(svgTag, "viewBox")
       if vb.len > 0:
         let parts = vb.splitWhitespace()
         if parts.len == 4:
@@ -943,11 +823,13 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       let (vbW, vbH) = extractSvgViewBoxSize(svgStr)
       r.setTextContent(captW, vbW)
       r.setTextContent(captH, vbH)
-      # The fill the canvas draws: a shape without one is drawn black, the
-      # SVG initial value, so that is reported, marked as the default; only
-      # an explicit `none` (or no filled shape at all) is "No fill".
-      let fill = extractSvgPrimaryColor(svgStr, "fill", "",
-        initial = svgInitialFill)
+      # The fill the canvas draws (`svgReportedPaint`): a shape without one
+      # is drawn black, the SVG initial value, so that is reported, marked
+      # as the default; only an explicit `none` (or no filled shape at all,
+      # a line's fill never being drawn) is "No fill". A `style`
+      # declaration wins over the attribute, `currentColor` is the shape's
+      # `color`, and a named colour is shown as hex, as the swatch draws it.
+      let fill = svgReportedPaint(svgStr, sspFill, initial = svgInitialFill)
       r.setAttribute(captFillLbl, "data-vector-inspector-fill", fill.color)
       r.setAttribute(captFillLbl, "data-vector-inspector-fill-default",
         $fill.implicit)
@@ -966,7 +848,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       # stroke and the row says so, as it does for an explicit `none`
       # (editor spec "Loading a symbol": a shape's paint is the paint it
       # renders with).
-      let stroke = extractSvgPrimaryColor(svgStr, "stroke", "")
+      let stroke = svgReportedPaint(svgStr, sspStroke)
       r.setAttribute(captStrokeLbl, "data-vector-inspector-stroke", stroke.color)
       if stroke.color.len > 0:
         r.setStyle(captStrokeSw, "background-color", stroke.color)

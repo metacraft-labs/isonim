@@ -1621,6 +1621,7 @@ test-editor: node-deps test-design-review-local-harbor test-design-review-harbor
     {{rq}} node --test tests/test_editor_visual_review_brief.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} node --test tests/test_scene_graph_walk_cost.mjs
     {{rq}} nim c -r tests/test_editor_viewmodels.nim
+    {{rq}} nim c -r tests/test_editor_vector_readout.nim
     {{rq}} nim c -r --path:../nim-acp/src tests/test_editor_agent_context.nim
     {{rq}} nim c -r tests/test_editor_agent_harbor.nim
     {{rq}} nim c -r tests/test_editor_user_project.nim

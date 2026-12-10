@@ -67,6 +67,16 @@
  * new colour (https://www.w3.org/TR/SVG2/painting.html#StrokeProperty;
  * editor spec "Loading a symbol": a shape's paint is the paint it renders
  * with, else SVG's initial paint, a black fill and no stroke).
+ * (15) The Fill and Stroke rows report the paint drawn, as SVG resolves
+ * it, and the canvas draws that paint: a `<line>` never draws a fill, so
+ * one inheriting a fill reads "No fill"; a `style` declaration wins over
+ * the presentation attribute (CSS beats presentation attributes,
+ * https://www.w3.org/TR/SVG2/styling.html#PresentationAttributes);
+ * `currentColor` is the shape's `color`, its own, inherited or the
+ * initial black (https://www.w3.org/TR/css-color-4/#currentcolor-color);
+ * a named colour is shown as hex, as an explicit hex is
+ * (https://www.w3.org/TR/css-color-4/#named-colors). Each sample checks
+ * the row's text, its swatch and the pixel the canvas draws at the shape.
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -87,8 +97,8 @@ const pub=mkdtempSync(path.join(process.env.ISONIM_POPUP_ARTIFACTS||tmpdir(),'ve
 copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
-let readOnly='',svgSymbol='',pinSymbol='',symbolFill='',symbolStroke='';
-const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';window.__isonimShorthandVectorPinSymbol='+JSON.stringify(pinSymbol)+';window.__isonimShorthandVectorSymbolFill='+JSON.stringify(symbolFill)+';window.__isonimShorthandVectorSymbolStroke='+JSON.stringify(symbolStroke)+';</script><script src="editor.js"></script>');
+let readOnly='',svgSymbol='',pinSymbol='',symbolFill='',symbolStroke='',symbolMarkup='';
+const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';window.__isonimShorthandVectorPinSymbol='+JSON.stringify(pinSymbol)+';window.__isonimShorthandVectorSymbolFill='+JSON.stringify(symbolFill)+';window.__isonimShorthandVectorSymbolStroke='+JSON.stringify(symbolStroke)+';window.__isonimShorthandVectorSymbolMarkup='+JSON.stringify(symbolMarkup)+';</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html'};
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page());return;}
@@ -782,6 +792,55 @@ try {
     }
     svgSymbol='';symbolStroke='';
     cases.push('the inspector\'s Stroke row reports the stroke drawn -- "No stroke" for a path without one and for stroke="none", an explicit colour as given -- and a stroke recolour of each');
+  }
+
+  // 15. The Fill and Stroke rows report the paint drawn for a line inside
+  // a filled group, a style declaration over an attribute, currentColor
+  // and named colours, and the canvas draws the same paint. Every sample
+  // is checked before the case fails, so a failure names each one wrong.
+  {
+    // The rows, their swatches, and the colour the canvas draws at the
+    // centre of the symbol's first shape, read from the lower canvas
+    // (fabric 7 objects have a centre origin).
+    const readout=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');const c=h.__isonimVectorEditor.canvas;
+      const fl=document.querySelector('[data-vector-inspector-fill]'),sl=document.querySelector('[data-vector-inspector-stroke]');
+      const lower=h.querySelector('canvas.lower-canvas');const dpr=lower.width/lower.clientWidth;const vt=c.viewportTransform;
+      const o=c.getObjects().find(o=>/^symbol-layer-/.test(o.name||''));let drawn=null;
+      if(o){const cp=o.getCenterPoint();const d=lower.getContext('2d').getImageData(Math.round((cp.x*vt[0]+vt[4])*dpr),Math.round((cp.y*vt[3]+vt[5])*dpr),1,1).data;
+        drawn='#'+[d[0],d[1],d[2]].map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase();}
+      return {fill:fl.textContent,fillSwatch:getComputedStyle(fl.previousElementSibling).backgroundColor,
+        stroke:sl.textContent,strokeSwatch:getComputedStyle(sl.previousElementSibling).backgroundColor,drawn};});
+    const none='rgba(0, 0, 0, 0)';
+    const square='d="M2 2h20v20H2z"';
+    const samples=[
+      // A line encloses no area: the fill it inherits is never drawn; its
+      // stroke is, and the canvas draws the line in it.
+      ['a line in a filled group','<g fill="#DC2626"><line x1="2" y1="2" x2="22" y2="22" stroke="#2563EB" stroke-width="3"/></g>',
+        {fill:'No fill',fillSwatch:none,stroke:'#2563EB',strokeSwatch:'rgb(37, 99, 235)',drawn:'#2563EB'}],
+      ['a style fill over the fill attribute','<path '+square+' fill="#16A34A" style="fill:#2563EB"/>',
+        {fill:'#2563EB',fillSwatch:'rgb(37, 99, 235)',stroke:'No stroke',strokeSwatch:none,drawn:'#2563EB'}],
+      ['a style stroke over the stroke attribute','<path '+square+' fill="none" stroke="#16A34A" stroke-width="4" style="stroke:#7C3AED"/>',
+        {fill:'No fill',fillSwatch:none,stroke:'#7C3AED',strokeSwatch:'rgb(124, 58, 237)',drawn:null}],
+      ['currentColor with an inherited color','<g color="#DC2626"><path '+square+' fill="currentColor"/></g>',
+        {fill:'#DC2626',fillSwatch:'rgb(220, 38, 38)',stroke:'No stroke',strokeSwatch:none,drawn:'#DC2626'}],
+      ['currentColor with the shape\'s own color','<g color="#DC2626"><path '+square+' color="#16A34A" fill="currentColor"/></g>',
+        {fill:'#16A34A',fillSwatch:'rgb(22, 163, 74)',stroke:'No stroke',strokeSwatch:none,drawn:'#16A34A'}],
+      ['currentColor with no color','<path '+square+' fill="currentColor"/>',
+        {fill:'#000000',fillSwatch:'rgb(0, 0, 0)',stroke:'No stroke',strokeSwatch:none,drawn:'#000000'}],
+      ['a named fill and stroke','<path '+square+' fill="rebeccapurple" stroke="orange"/>',
+        {fill:'#663399',fillSwatch:'rgb(102, 51, 153)',stroke:'#FFA500',strokeSwatch:'rgb(255, 165, 0)',drawn:'#663399'}]];
+    const wrong=[];
+    for(const [what,markup,expected] of samples){
+      svgSymbol='1';symbolMarkup=markup;
+      await openVector(false);
+      const row=await readout();
+      // The stroke-only sample has no fill to sample at the centre.
+      if(expected.drawn===null)row.drawn=null;
+      try{assert.deepEqual(row,expected);}catch{wrong.push({what,row,expected});}
+    }
+    svgSymbol='';symbolMarkup='';
+    assert.deepEqual(wrong,[],'the Fill and Stroke rows report the paint the canvas draws');
+    cases.push('the Fill and Stroke rows report the paint drawn: no fill for a line, a style declaration over the attribute, currentColor as the shape\'s color, named colours as hex');
   }
 
   assert.deepEqual(errors,[]);

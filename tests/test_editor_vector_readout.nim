@@ -1,0 +1,100 @@
+## What the vector inspector reports about a symbol's artwork
+## (`isonim/editor/vector_readout`): the paint each shape is drawn with,
+## resolved as SVG resolves it (SVG 2 "Painting",
+## https://www.w3.org/TR/SVG2/painting.html). Pure text functions over the
+## symbol's markup; nothing is mocked. The GUI side, the inspector rows
+## beside the canvas, is `tests/test_editor_vector_canvas_edits_gui.mjs`.
+
+import std/[strutils, unittest]
+
+import isonim/editor/css_color_literal
+import isonim/editor/vector_readout
+
+proc svg(markup: string): string =
+  "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\">" &
+    markup & "</svg>"
+
+proc fill(markup: string): SvgPaint =
+  svgReportedPaint(svg(markup), sspFill, initial = svgInitialFill)
+
+proc stroke(markup: string): SvgPaint =
+  svgReportedPaint(svg(markup), sspStroke)
+
+suite "vector inspector paint readout":
+  test "a line's fill is never drawn, inherited or its own":
+    check fill("<g fill=\"red\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\"/></g>") ==
+      (color: "", implicit: false)
+    check fill("<line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\" fill=\"#00FF00\"/>") ==
+      (color: "", implicit: false)
+    check fill("<line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\"/>") ==
+      (color: "", implicit: false)
+    # A line's stroke is drawn, inherited like any other shape's.
+    check stroke("<g stroke=\"#112233\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\"/></g>") ==
+      (color: "#112233", implicit: false)
+    # Beside a line, a path inheriting the same fill reports it.
+    check fill("<g fill=\"red\"><line x1=\"0\" y1=\"0\" x2=\"9\" y2=\"9\"/>" &
+      "<path d=\"M0 0h9v9z\"/></g>") == (color: "#FF0000", implicit: false)
+
+  test "a style declaration wins over the presentation attribute":
+    check fill("<path d=\"M0 0h9v9z\" fill=\"#00FF00\" style=\"fill:#0000FF\"/>") ==
+      (color: "#0000FF", implicit: false)
+    check fill("<path d=\"M0 0h9v9z\" style=\"fill: #0000FF\" fill=\"#00FF00\"/>") ==
+      (color: "#0000FF", implicit: false)
+    check stroke("<path d=\"M0 0h9v9z\" stroke=\"red\" style=\"opacity:1; stroke: blue !important\"/>") ==
+      (color: "#0000FF", implicit: false)
+    # The last declaration wins, as in CSS.
+    check fill("<path d=\"M0 0h9v9z\" style=\"fill:red;fill:lime\"/>") ==
+      (color: "#00FF00", implicit: false)
+    # A style `none` wins over an attribute colour.
+    check fill("<path d=\"M0 0h9v9z\" fill=\"red\" style=\"fill:none\"/>") ==
+      (color: "", implicit: false)
+    # And a shape's own style wins over its group's.
+    check fill("<g style=\"fill:red\"><path d=\"M0 0h9v9z\" fill=\"lime\"/></g>") ==
+      (color: "#00FF00", implicit: false)
+
+  test "currentColor is the shape's color, own, inherited or black":
+    check fill("<path d=\"M0 0h9v9z\" fill=\"currentColor\"/>") ==
+      (color: "#000000", implicit: false)
+    check fill("<g color=\"#FF0000\"><path d=\"M0 0h9v9z\" fill=\"currentColor\"/></g>") ==
+      (color: "#FF0000", implicit: false)
+    check fill("<path d=\"M0 0h9v9z\" color=\"#00FF00\" fill=\"currentColor\"/>") ==
+      (color: "#00FF00", implicit: false)
+    check stroke("<path d=\"M0 0h9v9z\" style=\"color:navy\" stroke=\"currentcolor\"/>") ==
+      (color: "#000080", implicit: false)
+    # The keyword is inherited as a keyword: a shape's own colour applies
+    # to a fill of currentColor it inherits (CSS Color 4).
+    check fill("<g fill=\"currentColor\" color=\"red\"><path d=\"M0 0h9v9z\" color=\"blue\"/></g>") ==
+      (color: "#0000FF", implicit: false)
+    # `color: currentColor` is `color: inherit`.
+    check fill("<g color=\"red\"><path d=\"M0 0h9v9z\" color=\"currentColor\" fill=\"currentColor\"/></g>") ==
+      (color: "#FF0000", implicit: false)
+    # `stop-color` is not `color`.
+    check fill("<path d=\"M0 0h9v9z\" stop-color=\"red\" fill=\"currentColor\"/>") ==
+      (color: "#000000", implicit: false)
+
+  test "named colours are shown as hex, like an explicit hex":
+    check namedCssColorHex.len == 148
+    for (name, hex) in namedCssColorHex:
+      check svgPaintHex(name) == hex
+      check svgPaintHex(name.toUpperAscii) == hex
+      check fill("<path d=\"M0 0h9v9z\" fill=\"" & name & "\"/>") ==
+        (color: hex, implicit: false)
+    check svgPaintHex("#2563eb") == "#2563EB"
+    check svgPaintHex("#fff") == "#FFFFFF"
+    check svgPaintHex("rgb(217, 122, 43)") == "#D97A2B"
+    check svgPaintHex("rgba(0, 0, 0, 0.5)") == "#00000080"
+    check svgPaintHex("none") == ""
+    check svgPaintHex("transparent") == ""
+    check svgPaintHex("url(#g)") == "url(#g)"
+
+  test "the default fill and an explicit none, as before":
+    check fill("<path d=\"M0 0h9v9z\"/>") == (color: "#000000", implicit: true)
+    check fill("<path d=\"M0 0h9v9z\" fill=\"none\"/>") == (color: "", implicit: false)
+    check stroke("<path d=\"M0 0h9v9z\"/>") == (color: "", implicit: false)
+    check fill("") == (color: "", implicit: false)
+
+  test "an attribute is read by its whole name":
+    check svgAttrValue("svg stroke-width=\"2\" width=\"24\"", "width") == "24"
+    check svgAttrValue("svg stroke-width=\"2\"", "width") == ""
+    check svgAttrValue("path data-fill='x' fill='#123456'", "fill") == "#123456"
+    check svgAttrValue("path fill = \"red\"", "fill") == "red"

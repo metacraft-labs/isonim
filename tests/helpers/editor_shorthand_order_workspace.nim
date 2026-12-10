@@ -44,6 +44,11 @@
 ## in its content (the canvas-edits GUI's inspector fill cases). Unset, the
 ## path has no `fill`, as before. `window.__isonimShorthandVectorSymbolStroke`
 ## does the same for its `stroke` (the inspector stroke cases).
+## `window.__isonimShorthandVectorSymbolMarkup` set as well replaces the
+## Compass symbol's path with that markup, in its file and in its content:
+## any shapes and groups, or a comment alone for a symbol that draws
+## nothing (the canvas-edits GUI's inspector readout cases). Unset, the
+## symbol is the one path, as before.
 ##
 ## Further properties of the card rule are mapped when
 ## `window.__isonimShorthandMapped` names them (comma-separated): the canvas
@@ -126,7 +131,11 @@ proc extraCss(): string =
 proc compassSymbolPath(): string =
   ## The Compass symbol's path, with the `fill` and `stroke` attributes
   ## `window.__isonimShorthandVectorSymbolFill` and
-  ## `window.__isonimShorthandVectorSymbolStroke` name, if any.
+  ## `window.__isonimShorthandVectorSymbolStroke` name, if any; or the
+  ## markup `window.__isonimShorthandVectorSymbolMarkup` gives instead.
+  let markup = pageString("__isonimShorthandVectorSymbolMarkup")
+  if markup.len > 0:
+    return markup
   result = "<path d=\"M12 2l4 14-4-2-4 2 4-14z\""
   for (attr, key) in [("fill", "__isonimShorthandVectorSymbolFill"),
       ("stroke", "__isonimShorthandVectorSymbolStroke")]:

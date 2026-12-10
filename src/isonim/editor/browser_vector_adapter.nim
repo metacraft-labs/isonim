@@ -1222,6 +1222,71 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         this.syncSelection();
       }
     },
+    // Fabric's SVG parser does not read the `color` property and hands a
+    // `currentColor` paint to the 2D canvas as it is, which draws it black
+    // on the object caches fabric renders into, whatever `color` says. SVG
+    // draws it in the element's `color`: its own, else the one it
+    // inherits, else the initial black (CSS Color 4,
+    // https://www.w3.org/TR/css-color-4/#currentcolor-color; a `color` of
+    // `currentColor` is `inherit`). So before fabric reads the markup, each
+    // shape whose fill or stroke is `currentColor` -- its own or inherited,
+    // a `style` declaration winning over the attribute -- is given that
+    // colour on itself; the inspector reports the same colour. Markup
+    // without `currentColor`, or that does not parse, is returned as it is.
+    resolveCurrentColor(svgText) {
+      if (!/currentcolor/i.test(svgText || '')) return svgText;
+      let doc;
+      try {
+        doc = new DOMParser().parseFromString(svgText, 'image/svg+xml');
+      } catch (error) {
+        return svgText;
+      }
+      if (!doc || !doc.documentElement || doc.querySelector('parsererror')) return svgText;
+      const declarations = (el) => (el.getAttribute('style') || '').split(';');
+      const declared = (decl, prop) => {
+        const colon = decl.indexOf(':');
+        return colon > 0 && decl.slice(0, colon).trim().toLowerCase() === prop;
+      };
+      const own = (el, prop) => {
+        let value = '';
+        for (const decl of declarations(el)) {
+          if (declared(decl, prop)) {
+            value = decl.slice(decl.indexOf(':') + 1).replace(/!\s*important\s*$/i, '').trim();
+          }
+        }
+        if (!value) value = (el.getAttribute(prop) || '').trim();
+        return value.toLowerCase() === 'inherit' ? '' : value;
+      };
+      const setOwn = (el, prop, value) => {
+        const kept = declarations(el).filter(decl => !declared(decl, prop));
+        if (kept.length !== declarations(el).length) {
+          el.setAttribute('style', kept.join(';'));
+        }
+        el.setAttribute(prop, value);
+      };
+      const shapes = new Set(['rect', 'path', 'circle', 'ellipse', 'line', 'polygon', 'polyline']);
+      let changed = false;
+      const walk = (el, inherited) => {
+        const values = { ...inherited };
+        for (const prop of ['fill', 'stroke', 'color']) {
+          const value = own(el, prop);
+          if (value && !(prop === 'color' && value.toLowerCase() === 'currentcolor')) {
+            values[prop] = value;
+          }
+        }
+        if (shapes.has(el.localName)) {
+          for (const prop of ['fill', 'stroke']) {
+            if ((values[prop] || '').toLowerCase() === 'currentcolor') {
+              setOwn(el, prop, values.color || '#000000');
+              changed = true;
+            }
+          }
+        }
+        for (const child of Array.from(el.children || [])) walk(child, values);
+      };
+      walk(doc.documentElement, {});
+      return changed ? new XMLSerializer().serializeToString(doc) : svgText;
+    },
     importSvg(svgText, options = {}) {
       const wrapped = svgText && svgText.includes('<svg')
         ? svgText
@@ -1230,7 +1295,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         host.dataset.vectorImportBacked = 'false';
         return false;
       }
-      fabricLib.loadSVGFromString(wrapped).then(({ objects, options: svgOpts }) => {
+      fabricLib.loadSVGFromString(this.resolveCurrentColor(wrapped)).then(({ objects, options: svgOpts }) => {
         if (host.__isonimViewDisposed) return;
         const imported = (objects || []).filter(Boolean);
         if (options.centerArtboard && artboardBounds && imported.length > 0) {
