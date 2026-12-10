@@ -2705,12 +2705,20 @@ test.describe("IsoNim packaged editor example", () => {
     expect(await undoCount()).toBe(start + 1);
     expect(await source()).toBe(withOverride);
 
-    // In the Phone preview the override applies.
+    // In a preview inside the Mobile breakpoint the override applies. A
+    // component story is laid out at the preview column's width in every
+    // mode, whatever the viewport chip, so the preview enters the breakpoint
+    // when the column is 640px or narrower: the editor is narrowed until it
+    // is.
     const phone = page.locator('[data-toolbar-cluster="viewport"]')
       .getByRole("button", { name: "Preview viewport Phone", exact: true });
     await phone.click();
     await expect(phone).toHaveAttribute("aria-pressed", "true");
     await expect(toggle).toContainText("mobile");
+    await page.setViewportSize({ width: 1200, height: desktop.height });
+    const previewWidth = () => page.locator('iframe[data-component-project-frame="true"]')
+      .evaluate((node) => (node as HTMLIFrameElement).clientWidth);
+    await expect.poll(previewWidth).toBeLessThanOrEqual(640);
     await expect.poll(() => style("gap")).toBe("12px");
 
     // Undo takes it back, in the file and in the preview.
