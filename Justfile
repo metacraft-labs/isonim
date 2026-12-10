@@ -525,6 +525,8 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/routing/t_csrf_binding_runtime.nim
     {{rq}} nim c -r tests/test_form_actions.nim
     {{rq}} nim c -r tests/test_rpc_dispatch.nim
+    {{rq}} nim c -r tests/test_server_context.nim
+    {{rq}} nim c -r tests/test_server_request_response.nim
     {{rq}} nim c -r tests/test_static_dist_dev_server.nim
     {{rq}} nim c -r tests/test_file_routes.nim
     # The manifest's helpers, policy tests, dispatch and the clients' decoder.
@@ -940,6 +942,8 @@ test-server:
     {{rq}} nim c -r tests/test_form_actions.nim
     {{rq}} nim js -r tests/test_form_actions.nim
     {{rq}} nim c -r tests/test_rpc_dispatch.nim
+    {{rq}} nim c -r tests/test_server_context.nim
+    {{rq}} nim c -r tests/test_server_request_response.nim
     {{rq}} nim c -r tests/test_static_dist_dev_server.nim
 
 # Run SSR and round-trip tests
