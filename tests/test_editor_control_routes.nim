@@ -471,9 +471,8 @@ suite "browser-origin inspector source admission":
     check rpc(registry,"editor.inspector-source",viewport,browser["browserToken"].getStr())["error"]["message"].getStr() == "invalid_inspector_viewport"
 
   test "an undo's expected priority is admitted as important or normal only":
-    # isonim-pm issue 2026-12-01-native-writes-and-agent-proposals-do-not-
-    # check-a-priority-changed-since-staging: an undo or redo of a native
-    # edit sends the priority its write reported; the worker refuses a
+    # A priority changed since staging is checked: an undo or redo of a
+    # native edit sends the priority its write reported; the worker refuses a
     # change since. Anything else is refused at admission.
     let registry = newEditorControlRegistry("browser-bootstrap")
     let browser = register(registry)
@@ -527,10 +526,10 @@ suite "browser-origin inspector source admission":
       check rpc(registry,"editor.inspector-source",request,credential)["error"]["message"].getStr() == "invalid_inspector_source_field_type"
 
   test "the preview's condition answers are admitted only bounded and well formed":
-    # isonim-pm issue 2026-11-15-edit-target-at-width-ignores-important-and-
-    # never-targets-a-rule-in-layer (round 3, N1): an edit carries the
-    # preview's matchMedia / CSS.supports answers ({prelude: holds}); the
-    # native worker checks the same bounds again (`validEditConditions`).
+    # The edit target at a width honours the preview's conditions: an edit
+    # carries the preview's matchMedia / CSS.supports answers ({prelude:
+    # holds}); the native worker checks the same bounds again
+    # (`validEditConditions`).
     let registry = newEditorControlRegistry("browser-bootstrap")
     let browser = register(registry)
     let credential = browser["browserToken"].getStr()

@@ -1,8 +1,6 @@
 ## Reset to default: an empty commit removes the declaration that owns the
 ## property, through the editor example's real source writer.
 ##
-## isonim-pm issue 2026-10-14-property-copy-paste-is-unreachable-row-more-
-## menu-is-inert-and-right-click-offers-no-copy (Progress: Reset remains).
 ## Editor spec "Universal Patterns": "Reset to default -- right-click ->
 ## Reset; reverts to the token/class/inherited value"; "Saving": a refusal
 ## the editor can know at the act is made at the act.
@@ -140,12 +138,11 @@ suite "editor example writer: removal":
     check changed.diagnostics.len == 1 and
       changed.diagnostics[0].kind == wedSourceConflict
 
-  # isonim-pm issue 2026-12-01-reset-refuses-an-important-declaration-the-
-  # inspector-shows-without-its-priority. Editor spec "Saving": an edit
-  # changes the one declaration that owns the property; the inspector shows
-  # a value without its `!important`, and a value write keeps it. Reset
-  # removes the declaration the inspector shows, priority and all, and
-  # judges the expected value exactly as the value write does.
+  # Editor spec "Saving": an edit changes the one declaration that owns the
+  # property; the inspector shows a value without its `!important`, and a
+  # value write keeps it. Reset removes the declaration the inspector shows,
+  # priority and all, and judges the expected value exactly as the value
+  # write does.
   test "Reset and a value write agree on what an expected value matches, priority included":
     let adapter = demoVectorEditAdapter(new(string), new(string))
     let entry = adapter.paddingEntry
@@ -467,12 +464,10 @@ template need(node: MockNode) {.dirty.} =
     return
 
 suite "editor example writer: re-set after Reset":
-  # isonim-pm issue 2026-10-16-editor-example-writer-re-sets-a-reset-
-  # property-outside-any-rule. Editor spec "Universal Patterns": Reset is
-  # "written and undoable like any edit"; setting the property again writes
-  # a declaration inside the rule that owns it, so the value applies to the
-  # element. The writer appended `padding: 20px;` at the end of the file,
-  # outside any rule.
+  # Editor spec "Universal Patterns": Reset is "written and undoable like any
+  # edit"; setting the property again writes a declaration inside the rule
+  # that owns it, so the value applies to the element. The writer appended
+  # `padding: 20px;` at the end of the file, outside any rule.
   test "a value set after Reset is written inside the owning rule":
     let adapter = demoVectorEditAdapter(new(string), new(string))
     let entry = adapter.paddingEntry
@@ -537,10 +532,9 @@ suite "editor example writer: re-set after Reset":
     check notOwned.patch.afterContent.len == 0
 
   test "a selector-list rule is refused for set and Reset with the reason":
-    # isonim-pm issue 2026-10-16-selector-list-rules-are-admitted-for-edit-
-    # and-removal. Editor spec "Saving": an edit changes exactly the one
-    # owning declaration; a rule shared by a selector list also styles the
-    # other selectors, so it is refused with that reason.
+    # Editor spec "Saving": an edit changes exactly the one owning
+    # declaration; a rule shared by a selector list also styles the other
+    # selectors, so it is refused with that reason.
     let adapter = demoVectorEditAdapter(new(string), new(string))
     let entry = adapter.paddingEntry
     let listed = DemoFoundationInitialSource.replace(DestinationRule,
@@ -710,9 +704,7 @@ suite "removal is admitted per schema entry and refused at the act":
       check vm.editSharedDesignProperty("padding", "24px",
         sskSharedClass).status == pesAccepted
       # Still pending: the removal is its own history entry, written after
-      # the pending edit, so it removes the 24px declaration that edit writes
-      # (isonim-pm issue 2026-10-23-undo-is-refused-after-a-batched-write-to-
-      # a-single-line-rule).
+      # the pending edit, so it removes the 24px declaration that edit writes.
       check vm.propertyResetRefusal("padding", sskSharedClass) == ""
       check vm.editSharedDesignProperty("padding", "",
         sskSharedClass).status == pesAccepted

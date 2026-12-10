@@ -36,9 +36,9 @@ suite "Compact choice activation":
       dispose()
 
   test "a choice that replaces the strip's options keeps its own callback alive":
-    ## isonim-pm issue 2026-10-22-a-compact-choice-callback-can-free-its-own-
-    ## environment. Choosing writes the signal the options are computed from,
-    ## so the reactive strip replaces its options -- and drops the closures
+    ## A compact choice's callback must not free its own environment.
+    ## Choosing writes the signal the options are computed from, so the
+    ## reactive strip replaces its options -- and drops the closures
     ## of the old ones -- while the chosen callback is still running; the
     ## callback then reads its own captured state. Under ARC/ORC that state
     ## must still be alive (a use-after-free otherwise, which the native
