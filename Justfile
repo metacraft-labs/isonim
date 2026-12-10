@@ -2595,6 +2595,16 @@ test-editor-tooltip-gui: _require-dev-chromium node-deps
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     {{rq}} timeout --signal=TERM --kill-after=15s 300s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_tooltip_gui.mjs
 
+# A math function reaches the box model as written (`calc(2px + 3px)`), not
+# as the simplified form the browser reads back (`calc(5px)`), from a rule,
+# a single-value shorthand or the inline style; where its text cannot be
+# recovered the field shows the rendered value (editor spec "Visual box
+# model"). Same host as the canvas resize cases.
+test-editor-calc-authored-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_calc_authored_gui.mjs
+
 # A written Reset (or any removal) stays removed when the preview is rebuilt
 # without a write, View then Edit, in a document preview and a mounted one
 # (isonim-pm issue 2026-11-18-after-a-reset-the-preview-shows-the-removed-

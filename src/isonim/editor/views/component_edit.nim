@@ -1956,7 +1956,9 @@ __ISONIM_SCENE_GRAPH_WALK__
   // ambiguous and reported unmeasured. One `side<TAB>rule[<TAB>specified]`
   // line per side -- `specified` being the deciding block's text for the side
   // when it is not a plain length (read into `authoredValue`, so a field and a
-  // canvas handle see `var(--space)` rather than the `16px` it resolves to);
+  // canvas handle see `var(--space)` rather than the `16px` it resolves to;
+  // a math function only as its block's own text wrote it, never the
+  // simplified form the CSSOM reads back, `authoredMathText`);
   // the rule is `style` for the inline style, `none` when nothing declares
   // the side. And one
   // `@matched<TAB>names` line with every matching rule's name, separated by
@@ -2120,57 +2122,115 @@ __ISONIM_SCENE_GRAPH_WALK__
     }
     return false;
   }
+  // The text ``block`` was parsed from: a top-level rule's body in its
+  // `<style>` element's text, or an element's `style` attribute. Null where
+  // there is none to read (a linked or constructed sheet, a nested rule, a
+  // selector written more than once at the top level of its sheet).
+  function sourceBlockText(rule, element) {
+    if (!rule) {
+      const attribute = element.getAttribute('style');
+      return attribute === null ? null : attribute;
+    }
+    const node = rule.parentStyleSheet && rule.parentStyleSheet.ownerNode;
+    const raw = node && node.localName === 'style' ? node.textContent : '';
+    if (!raw || rule.parentRule) return null;
+    // Comments out, so a selector or an unbalanced brace in one is not
+    // read as a rule.
+    const text = raw.replace(/\/\*[\s\S]*?\*\//g, (comment) => ' '.repeat(comment.length));
+    const selector = authoredSelector(rule);
+    // Top-level occurrences only (the rule has no parent): one inside an
+    // at-rule block is another rule.
+    const depthAt = (at) => {
+      let depth = 0;
+      for (let i = 0; i < at; i++) {
+        if (text[i] === '{') depth++;
+        else if (text[i] === '}') depth--;
+      }
+      return depth;
+    };
+    const starts = [];
+    for (let at = text.indexOf(selector); at >= 0; at = text.indexOf(selector, at + 1)) {
+      const after = text.slice(at + selector.length).match(/^\s*\{/);
+      const before = at === 0 ? '' : text[at - 1];
+      if (after && (before === '' || /[\s};]/.test(before)) && depthAt(at) === 0) {
+        starts.push(at + selector.length + after[0].length);
+      }
+    }
+    if (starts.length !== 1) return null;
+    const end = text.indexOf('}', starts[0]);
+    return end < 0 ? null : text.slice(starts[0], end);
+  }
+  // The declaration of ``side`` that wins within ``body`` (a block's text):
+  // the side's own, or a ``shorthand`` of a single value, the last one or
+  // the last `!important` one; null where the body declares neither.
+  function declarationInText(body, shorthand, side) {
+    const declarations = [];
+    let depth = 0, current = '';
+    for (const c of body + ';') {
+      if (c === '(') depth++;
+      if (c === ')') depth--;
+      if (c === ';' && depth === 0) { declarations.push(current); current = ''; }
+      else current += c;
+    }
+    let winner = null;
+    for (const declaration of declarations) {
+      const colon = declaration.indexOf(':');
+      if (colon < 0) continue;
+      const name = declaration.slice(0, colon).trim().toLowerCase();
+      if (name !== side && name !== shorthand) continue;
+      let value = declaration.slice(colon + 1).trim();
+      const important = /!\s*important\s*$/i.test(value);
+      value = value.replace(/\s*!\s*important\s*$/i, '');
+      if (!winner || important || !winner.important) winner = {name, value, important};
+    }
+    if (!winner) return null;
+    if (winner.name !== side && /\s/.test(winner.value.replace(/\([^()]*\)/g, ''))) return null;
+    return winner;
+  }
+  // A math function (`calc()`, `min()`, `clamp()` ...) is not kept as
+  // written by the CSSOM: its serialisation is simplified (`calc(2px + 3px)`
+  // reads back as `calc(5px)`, `calc(10% + 1.50px)` as `calc(10% + 1.5px)`),
+  // so the block's value is not its authored text. Not a value that also
+  // holds a substitution (`var()`, `env()`, `attr()`), which the CSSOM keeps
+  // as written until it is substituted.
+  const ISONIM_MATH_FUNCTION = /(^|[^\w-])(-webkit-)?(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|progress|calc-size)\(/i;
+  const ISONIM_SUBSTITUTION = /(^|[^\w-])(var|env|attr)\(/i;
+  // The authored text of ``side`` where ``block`` (``rule``'s, or the
+  // element's inline style when ``rule`` is null) holds a math function
+  // whose CSSOM text, ``live``, may be a simplified form of it: read from the
+  // block's own text (`sourceBlockText`) and taken only where that text is
+  // still what the block holds -- re-parsed in a scratch, unattached sheet,
+  // the whole text gives the block exactly (`blockSnapshot`: its cssText and
+  // every longhand's value and priority) and the declaration gives the side
+  // ``live`` -- so a block a script changed in place, a sheet whose text
+  // cannot be read or a declaration the browser dropped gives ''. The field
+  // then shows the rendered value: a rewritten form is never presented as
+  // the authored one.
+  function authoredMathText(block, rule, element, shorthand, side, live) {
+    try {
+      const body = sourceBlockText(rule, element);
+      if (body === null) return '';
+      const winner = declarationInText(body, shorthand, side);
+      if (!winner || !winner.value || !ISONIM_MATH_FUNCTION.test(winner.value)) return '';
+      const parsed = (text) => {
+        const scratch = new CSSStyleSheet();
+        scratch.replaceSync('x{' + text + '}');
+        return scratch.cssRules.length === 1 && scratch.cssRules[0].style ?
+          scratch.cssRules[0].style : null;
+      };
+      const whole = parsed(body);
+      if (!whole || blockSnapshot(whole) !== blockSnapshot(block)) return '';
+      const own = parsed(winner.name + ':' + winner.value);
+      if (!own || own.getPropertyValue(side).trim() !== live) return '';
+      return winner.value;
+    } catch (e) { return ''; }
+  }
   function sourceSpecified(rule, shorthand, side, element) {
     try {
-      const node = rule.parentStyleSheet && rule.parentStyleSheet.ownerNode;
-      const raw = node && node.textContent;
-      if (!raw || rule.parentRule) return '';
-      // Comments out, so a selector or an unbalanced brace in one is not
-      // read as a rule.
-      const text = raw.replace(/\/\*[\s\S]*?\*\//g, (comment) => ' '.repeat(comment.length));
-      const selector = authoredSelector(rule);
-      // Top-level occurrences only (the rule has no parent): one inside an
-      // at-rule block is another rule.
-      const depthAt = (at) => {
-        let depth = 0;
-        for (let i = 0; i < at; i++) {
-          if (text[i] === '{') depth++;
-          else if (text[i] === '}') depth--;
-        }
-        return depth;
-      };
-      const starts = [];
-      for (let at = text.indexOf(selector); at >= 0; at = text.indexOf(selector, at + 1)) {
-        const after = text.slice(at + selector.length).match(/^\s*\{/);
-        const before = at === 0 ? '' : text[at - 1];
-        if (after && (before === '' || /[\s};]/.test(before)) && depthAt(at) === 0) {
-          starts.push(at + selector.length + after[0].length);
-        }
-      }
-      if (starts.length !== 1) return '';
-      const body = text.slice(starts[0], text.indexOf('}', starts[0]));
-      const declarations = [];
-      let depth = 0, current = '';
-      for (const c of body + ';') {
-        if (c === '(') depth++;
-        if (c === ')') depth--;
-        if (c === ';' && depth === 0) { declarations.push(current); current = ''; }
-        else current += c;
-      }
-      let winner = null;
-      for (const declaration of declarations) {
-        const colon = declaration.indexOf(':');
-        if (colon < 0) continue;
-        const name = declaration.slice(0, colon).trim().toLowerCase();
-        if (name !== side && name !== shorthand) continue;
-        let value = declaration.slice(colon + 1).trim();
-        const important = /!\s*important\s*$/i.test(value);
-        value = value.replace(/\s*!\s*important\s*$/i, '');
-        if (!winner || important || !winner.important) winner = {name, value, important};
-      }
-      if (!winner) return '';
-      const value = winner.name === side ? winner.value :
-        (/\s/.test(winner.value.replace(/\([^()]*\)/g, '')) ? '' : winner.value);
+      const body = sourceBlockText(rule, element);
+      if (body === null) return '';
+      const winner = declarationInText(body, shorthand, side);
+      const value = winner ? winner.value : '';
       if (!value) return '';
       // The <style> text does not see CSSOM edits made since it was parsed,
       // and a pending side's live value cannot be read back (the CSSOM keeps
@@ -2968,6 +3028,15 @@ __ISONIM_SCENE_GRAPH_WALK__
             if (!specified && block !== el.style && !hold.selfMoving) {
               const rule = rules.find((candidate) => ruleIdentity(candidate) === decided);
               if (rule) specified = sourceSpecified(rule, shorthand, side, el);
+            }
+            // A math function reads back simplified (`calc(5px)` for an
+            // authored `calc(2px + 3px)`): its authored text where it can be
+            // recovered, else none, and the field shows what renders.
+            if (ISONIM_MATH_FUNCTION.test(specified) && !ISONIM_SUBSTITUTION.test(specified)) {
+              const rule = block === el.style ? null :
+                rules.find((candidate) => ruleIdentity(candidate) === decided);
+              specified = rule === undefined ? '' :
+                authoredMathText(block, rule, el, shorthand, side, specified);
             }
             if (/^-?(\d+\.?\d*|\.\d+)(px|rem|em|%|vw|vh|vmin|vmax|ch|ex|pt|cm|mm|in|pc)?$/i.test(specified)) {
               specified = '';
