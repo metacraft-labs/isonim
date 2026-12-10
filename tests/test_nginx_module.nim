@@ -506,3 +506,8 @@ when defined(isNginxTest):
       stream.write("<body>Hello</body>")
       stream.write("</html>")
       check stream.getOutput() == "<html><body>Hello</body></html>"
+
+    test "new_mock_chain_is_empty_and_unflushed":
+      let chain = newMockNginxChain()
+      check chain.chunks.len == 0
+      check not chain.flushed
