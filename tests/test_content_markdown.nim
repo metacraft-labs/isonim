@@ -286,6 +286,21 @@ suite "isonim/content/markdown -- :::tabs":
     check spansText(tabs[2].blocks[0].spans) == "Third."
     check spansText(blocks[1].spans) == "After."
 
+  test "a ':::' or '@tab' line inside a panel's code fence is code":
+    let raw = ":::tabs\n@tab Source\n```md\n@tab Fake\n:::\n:::note\n```\n" &
+      "@tab Next\nNext.\n:::\nAfter."
+    let blocks = parseMarkdownBlocks(raw)
+    check blocks.len == 2
+    let tabs = blocks[0].tabs
+    check tabs.len == 2
+    check tabs[0].title == "Source"
+    check tabs[0].blocks.len == 1
+    check tabs[0].blocks[0].kind == bkCodeFence
+    check tabs[0].blocks[0].code == "@tab Fake\n:::\n:::note"
+    check tabs[1].title == "Next"
+    check spansText(tabs[1].blocks[0].spans) == "Next."
+    check spansText(blocks[1].spans) == "After."
+
 suite "isonim/content/markdown -- content directives":
   test ":::cards / :::card parses into a bkCardGrid with title/icon/href + description":
     let raw = ":::cards\n" &
