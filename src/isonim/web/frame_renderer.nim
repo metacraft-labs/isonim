@@ -30,6 +30,11 @@
 ## properties it tracks. It is invalidated where the DOM can diverge from it:
 ##
 ##   - `removeAttribute` drops the attribute from the shadow;
+##   - the `style` attribute and the inline style properties are one store
+##     in the document: writing or removing the attribute replaces every
+##     declaration, and a property set afterwards changes the attribute's
+##     value. So `setAttribute` and `removeAttribute` of `style` drop the
+##     node's style shadow, and `setStyle` drops its `style` attribute;
 ##   - `appendChild`, `insertBefore`, `removeChild`, `clearChildren` and
 ##     `setInnerHtml` change a node's `textContent`, so they drop the
 ##     PARENT's text shadow (the child keeps its own);
@@ -342,7 +347,9 @@ proc setAttribute*(r: FrameRenderer; node: FrameNode; name, value: string) =
   if elisionOn and s != nil and s.attrs.hasKey(name) and s.attrs[name] == value:
     elide(1 + 4 + wireStrBytes(name) + wireStrBytes(value))
     return
-  if s != nil: s.attrs[name] = value
+  if s != nil:
+    s.attrs[name] = value
+    if name == "style": s.styles.clear()
   op(boSetAttribute):
     wirePutU32(int(node))
     wirePutStr(name)
@@ -350,7 +357,9 @@ proc setAttribute*(r: FrameRenderer; node: FrameNode; name, value: string) =
 
 proc removeAttribute*(r: FrameRenderer; node: FrameNode; name: string) =
   let s = shadowOf(node)
-  if s != nil: s.attrs.del(name)
+  if s != nil:
+    s.attrs.del(name)
+    if name == "style": s.styles.clear()
   op(boRemoveAttribute):
     wirePutU32(int(node))
     wirePutStr(name)
@@ -372,7 +381,9 @@ proc setStyle*(r: FrameRenderer; node: FrameNode; prop, value: string) =
   if elisionOn and s != nil and s.styles.hasKey(prop) and s.styles[prop] == value:
     elide(1 + 4 + wireStrBytes(prop) + wireStrBytes(value))
     return
-  if s != nil: s.styles[prop] = value
+  if s != nil:
+    s.styles[prop] = value
+    s.attrs.del("style")
   op(boSetStyle):
     wirePutU32(int(node))
     wirePutStr(prop)
