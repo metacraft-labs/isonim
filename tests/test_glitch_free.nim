@@ -103,3 +103,51 @@ suite "Glitch-free propagation":
     s.val = 21
     check m.val == 42
     dispose()
+
+  test "a memo three levels below a write is current when read in the batch":
+    # Inside a batch a memo read is already current, however far it is from
+    # the signal written: the whole chain below the write is out of date.
+    let s = createSignal(1)
+    var inBatch = 0
+    var seen: seq[int]
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      let m1 = createMemo(proc(): int = s.val + 1)
+      let m2 = createMemo(proc(): int = m1.val * 2)
+      let m3 = createMemo(proc(): int = m2.val + 100)
+      createEffect proc() = seen.add m3.val
+      batch proc() =
+        s.val = 5
+        inBatch = m3.val
+      check m3.val == 112
+    check inBatch == 112
+    check seen == @[104, 112]
+    dispose()
+
+  test "a memo in a branch that closes is not recomputed, whatever the write order":
+    # The branch's memo is written first, so it is queued ahead of the memo
+    # that closes the branch. Re-running the owner disposes the branch's
+    # memo, which then must not run at all.
+    let open = createSignal(true)
+    let n = createSignal(1)
+    var detailRuns = 0
+    var seen: seq[int]
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      let isOpen = createMemo(proc(): bool = open.val)
+      createEffect proc() =
+        if isOpen.val:
+          let detail = createMemo(proc(): int =
+            inc detailRuns
+            n.val * 10)
+          seen.add detail.val
+    check detailRuns == 1
+    check seen == @[10]
+    batch proc() =
+      n.val = 2
+      open.val = false
+    check detailRuns == 1
+    check seen == @[10]
+    dispose()
