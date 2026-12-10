@@ -431,3 +431,64 @@ suite "rxcore createComponent":
     disposeIt()
     s.val = 2
     check runs == 2
+
+suite "rxcore hydration key":
+  # `sharedConfig` is global: every test leaves it as it found it (nil).
+  test "not hydrating without a context":
+    check sharedConfig.context == nil
+    check isHydrating() == false
+    check getHydrationKey() == cstring""
+    check isHydrating() == false
+
+  test "keys are the context id followed by a 1-based count":
+    let ctx = HydrationContext(id: "b2-", count: 0)
+    sharedConfig.context = ctx
+    try:
+      check isHydrating() == true
+      check $getHydrationKey() == "b2-1"
+      check $getHydrationKey() == "b2-2"
+      check ctx.count == 2
+      check $getHydrationKey() == "b2-3"
+    finally:
+      sharedConfig.context = nil
+    check isHydrating() == false
+
+  test "the page context has an empty id and continues its count":
+    sharedConfig.context = HydrationContext(id: "", count: 4)
+    try:
+      check $getHydrationKey() == "5"
+      check sharedConfig.context.count == 5
+    finally:
+      sharedConfig.context = nil
+
+when defined(js):
+  import std/jsffi
+
+  suite "rxcore hydration registry (JS)":
+    test "set, get, has and delete by key":
+      let reg = newHydrationRegistry()
+      let a = newJsObject()
+      let b = newJsObject()
+      check reg.has(cstring"1") == false
+      check isUndefined(reg.get(cstring"1"))
+      reg.set(cstring"1", a)
+      reg.set(cstring"2", b)
+      check reg.has(cstring"1")
+      check reg.get(cstring"1") == a
+      check reg.get(cstring"2") == b
+      check reg.map["size"].to(int) == 2
+      reg.set(cstring"1", b)  # replaces
+      check reg.get(cstring"1") == b
+      check reg.map["size"].to(int) == 2
+      reg.delete(cstring"1")
+      check reg.has(cstring"1") == false
+      check isUndefined(reg.get(cstring"1"))
+      check reg.has(cstring"2")
+      check reg.map["size"].to(int) == 1
+
+    test "each registry has its own map":
+      let r1 = newHydrationRegistry()
+      let r2 = newHydrationRegistry()
+      r1.set(cstring"k", newJsObject())
+      check r1.has(cstring"k")
+      check r2.has(cstring"k") == false
