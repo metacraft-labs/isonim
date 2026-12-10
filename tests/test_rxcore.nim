@@ -382,3 +382,81 @@ when defined(js):
       check r.get("1").isUndefined
       check r.has("2")
       check r.get("2") == b
+
+suite "rxcore splitEffect":
+  test "compute is tracked, apply is not, and apply runs at once":
+    root proc(dispose: proc()) =
+      let a = createSignal(1)
+      let x = createSignal(0)
+      var applied: seq[int]
+      splitEffect(
+        proc(): int = a.val,
+        proc(v: int): EffectCleanup =
+          applied.add v + x.val)
+      check applied == @[1]
+      x.val = 5
+      check applied == @[1]
+      a.val = 2
+      check applied == @[1, 7]
+
+  test "skipInitial skips only the first apply":
+    root proc(dispose: proc()) =
+      let a = createSignal(1)
+      var applied: seq[int]
+      let apply = proc(v: int): EffectCleanup = applied.add v
+      splitEffect(proc(): int = a.val, apply, skipInitial = true)
+      check applied.len == 0
+      a.val = 2
+      check applied == @[2]
+
+  test "splitEffect is owned by the root it is made in":
+    let a = createSignal(1)
+    var applied: seq[int]
+    var disposeRoot: proc()
+    root proc(dispose: proc()) =
+      disposeRoot = dispose
+      splitEffect(
+        proc(): int = a.val,
+        proc(v: int): EffectCleanup =
+          applied.add v)
+    disposeRoot()
+    a.val = 2
+    check applied == @[1]
+
+suite "rxcore splitEffectWithErrorArm":
+  test "the arm takes compute's error, and apply runs untracked":
+    root proc(dispose: proc()) =
+      let a = createSignal(1)
+      let x = createSignal(0)
+      var applied: seq[int]
+      var arm: seq[string]
+      let compute = proc(): int =
+        if a.val == 2: raise newException(ValueError, "compute")
+        a.val
+      let apply = proc(v: int): EffectCleanup = applied.add v + x.val
+      splitEffectWithErrorArm(compute, apply,
+                              proc(err: ref CatchableError) = arm.add err.msg)
+      check applied == @[1]
+      x.val = 5
+      check applied == @[1]
+      var escaped = false
+      try:
+        a.val = 2
+      except CatchableError:
+        escaped = true
+      check not escaped
+      check arm == @["compute"]
+      a.val = 3
+      check applied == @[1, 8]
+
+  test "skipInitial is passed through":
+    root proc(dispose: proc()) =
+      let a = createSignal(1)
+      var applied: seq[int]
+      let apply = proc(v: int): EffectCleanup = applied.add v
+      splitEffectWithErrorArm(proc(): int = a.val, apply,
+                              proc(err: ref CatchableError) = discard,
+                              skipInitial = true)
+      check applied.len == 0
+      a.val = 2
+      check applied == @[2]
