@@ -22,7 +22,9 @@
  * host load), then Revert; a padding edit pending over a written one, then
  * Discard, which leaves the written value; an undo of a written padding
  * edit, still pending, then Discard, which leaves the edit, as the file
- * does; and, as a control, Discard with nothing pending, which is refused
+ * does; the same undo followed by a later edit, which ends redo without
+ * writing the undo, then Discard, which leaves the edit too, undoable again;
+ * and, as a control, Discard with nothing pending, which is refused
  * and changes nothing, so a rebuilt frame showing a written value is the
  * rebuild's own behaviour.
  *
@@ -300,6 +302,43 @@ try {
       await rebuild();
       await topShows('30px','after View, then Edit');
       trail.push({step:'View, then Edit',preview:await shownTop()});
+    }finally{await holdAutoSave(false);}
+  });
+
+  // A new edit ends redo but does not write the undo: its plan stays
+  // pending, Discard drops it, and the file keeps the edit it undid. The
+  // model, the field and the preview show that edit afterwards, and it is
+  // in the history again: Ctrl+Z undoes it.
+  await caseRun('an undo of a written padding edit, still pending, then a later edit, then Discard',async(trail)=>{
+    await open();
+    await setPaddingTop('30');
+    await assertPoll(async()=>[await pending(),await fileHas('padding-top: 30px;')],[0,true],'the edit is written');
+    await topShows('30px','the preview shows the written padding');
+    await holdAutoSave(true);
+    try{
+      await undo();
+      await assertPoll(pending,1,'the undo is pending');
+      await topShows('18px','the preview shows the pending undo');
+      await setPaddingTop('40');
+      await assertPoll(pending,2,'the undo and the later edit are pending');
+      await topShows('40px','the preview shows the later edit');
+      trail.push({step:'undo, then 40 (pending)',preview:await shownTop()});
+      const g1=await reloadGeneration();
+      await runCommand('eckDiscard');
+      await assertPoll(pending,0,'Discard withdraws the undo and the later edit');
+      assert(await fileHas('padding-top: 30px;'),'the file still holds the edit');
+      await topShows('30px','after Discard: the edit the file holds');
+      assert.equal(await reloadGeneration(),g1,'the file\'s value is shown by the declaration path: no reload');
+      const field=p.getByRole('textbox',{name:'Padding top',exact:true});
+      await assertPoll(async()=>(await field.inputValue()).replace(/px$/,''),'30','the inspector shows the edit the file holds');
+      trail.push({step:'Discard',preview:await shownTop(),field:await field.inputValue(),reloads:await reloadGeneration()-g1});
+      await rebuild();
+      await topShows('30px','after View, then Edit');
+      trail.push({step:'View, then Edit',preview:await shownTop()});
+      await undo();
+      await assertPoll(pending,1,'Ctrl+Z undoes the edit the file holds');
+      await topShows('18px','after Ctrl+Z');
+      trail.push({step:'Ctrl+Z',pending:await pending(),preview:await shownTop()});
     }finally{await holdAutoSave(false);}
   });
 
