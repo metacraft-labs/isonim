@@ -302,6 +302,21 @@ suite "Batch":
         s.val = 3
       check runCount == 2  # Only one re-execution after batch
 
+  test "flushUpdates inside a batch leaves the writes for the batch's end":
+    let s = createSignal(0)
+    var seen: seq[int]
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      createEffect proc() = seen.add s.val
+    batch proc() =
+      s.val = 1
+      flushUpdates()
+      check seen == @[0]
+      s.val = 2
+    check seen == @[0, 2]
+    dispose()
+
   test "untrack prevents dependency registration":
     createRoot do (dispose: proc()):
       let a = createSignal(1)
