@@ -606,6 +606,17 @@ suite "Handler registration":
     check calls == @["2:child"]
     dispose()
 
+  test "an effect with a nil error arm routes its errors like a plain effect":
+    var calls: seq[string]
+    var dispose: proc()
+    createRoot proc(stop: proc()) =
+      dispose = stop
+      onError proc(err: ref CatchableError) = calls.add err.msg
+      createEffectWithErrorArm(proc() =
+        raise newException(ValueError, "no arm"), nil)
+    check calls == @["no arm"]
+    dispose()
+
   test "a nil handler is ignored and keeps the one registered before it":
     var calls: seq[string]
     var dispose: proc()
