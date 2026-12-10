@@ -57,6 +57,74 @@ suite "keyed structural identities":
       check runtimeIid("aaaaaaaaaaaa") == outer
     check runtimeIid("aaaaaaaaaaaa") == before
 
+suite "stable id runtime scopes":
+  test "the identity hash is FNV-1a 64, its low 60 bits in base32":
+    # The published FNV-1a 64 vectors: "" = cbf29ce484222325,
+    # "a" = af63dc4c8601ec8c, "foobar" = 85944171f73967e8.
+    const empty = stableIid("")
+    const a = stableIid("a")
+    const foobar = stableIid("foobar")
+    check empty == "x4u44scceizf"
+    check a == "6y64jsdad3em"
+    check foobar == "lfcboh3tsz7i"
+
+  test "form controls are stamped without a handler, other elements are not":
+    createRoot do(dispose: proc()):
+      let r = MockRenderer()
+      let root = ui(r):
+        tdiv:
+          input()
+          select()
+          textarea()
+          button: text "b"
+          span: text "s"
+      check "data-iid" notin root.attributes
+      for i in 0 .. 3:
+        checkpoint root.children[i].tag
+        check "data-iid" in root.children[i].attributes
+      check "data-iid" notin root.children[4].attributes
+      dispose()
+
+  test "a key holding the escape or the separator cannot alias another":
+    withStableKey("50%"):
+      check runtimeIid("root") == "root#50%25"
+    var spelled, escaped: string
+    withStableKey("a#b"):
+      spelled = runtimeIid("root")
+    withStableKey("a%23b"):
+      escaped = runtimeIid("root")
+    check spelled == "root#a%23b"
+    check escaped == "root#a%2523b"
+    check spelled != escaped
+
+  test "a captured scope is restored whole after the body":
+    var scope: StableIdScope
+    withStableInstance("bbbbbbbbbbbb"):
+      withStableKey("k"):
+        scope = captureStableScope()
+    check runtimeIid("root") == "root"
+    withStableScope(scope):
+      check runtimeIid("root") == "root@bbbbbbbbbbbb#k"
+    check runtimeIid("root") == "root"
+    check stableKeyPath == ""
+
+  test "each render boundary owns its claims and restores the outer ones":
+    # Outside any render nothing is claimed.
+    check ssrRuntimeIid("free") == "free"
+    check ssrRuntimeIid("free") == "free"
+    let outer = beginStableRender()
+    check ssrRuntimeIid("x") == "x"
+    expect ValueError:
+      discard ssrRuntimeIid("x")
+    let inner = beginStableRender()
+    check ssrRuntimeIid("x") == "x"
+    endStableRender(inner)
+    expect ValueError:
+      discard ssrRuntimeIid("x")
+    endStableRender(outer)
+    check ssrRuntimeIid("x") == "x"
+    check ssrRuntimeIid("x") == "x"
+
 when not defined(js):
   import std/locks
   import isonim/ssr/markers

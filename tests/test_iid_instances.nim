@@ -1,5 +1,5 @@
 ## Real compiler + SSR source edits. No mocks or replacement identity code.
-import std/[os, osproc, strutils, sets, unittest, sequtils]
+import std/[os, osproc, strutils, sets, unittest, sequtils, json]
 const repo = currentSourcePath().parentDir.parentDir
 let scratch = repo / "build/iid-instances"
 createDir(scratch)
@@ -74,3 +74,26 @@ suite "reusable structural instance identity":
     let rejected = compile(duplicateSlots)
     check rejected.code != 0
     check "stable caller-scope collision:" in rejected.output
+
+  test "the manifest names a source outside the project root by a relative path":
+    # `iidProjectRoot` need not contain the source: a sibling of the root
+    # is reached through `..`, as in a workspace whose root is `src/`.
+    writeFile(path, original)
+    proc manifestFiles(root: string): seq[string] =
+      let dir = scratch / "manifest"
+      removeDir(dir)
+      createDir(dir)
+      let cmd = "nim c --hints:off -d:isServer -d:isonimStableIds" &
+        " --path:" & quoteShell(repo / "src") & " --path:" & quoteShell(repo / "../nim-everywhere/src") &
+        " --path:" & quoteShell(repo / "../nim-faststreams") & " --path:" & quoteShell(repo / "../nim-stew") &
+        " -d:iidProjectRoot=" & quoteShell(root) & " -d:iidManifestDir=" & quoteShell(dir) &
+        " --out:" & quoteShell(scratch / "manifest-app") & " " & quoteShell(path)
+      let run = execCmdEx(cmd)
+      doAssert run.exitCode == 0, run.output
+      for kind, fragment in walkDir(dir):
+        if fragment.endsWith(".json"):
+          for iid, entry in parseJson(readFile(fragment)):
+            result.add entry["file"].getStr
+      result = result.deduplicate
+    check manifestFiles(repo) == @["build/iid-instances/instances.nim"]
+    check manifestFiles(repo / "src") == @["../build/iid-instances/instances.nim"]
