@@ -492,3 +492,123 @@ when defined(js):
       r1.set(cstring"k", newJsObject())
       check r1.has(cstring"k")
       check r2.has(cstring"k") == false
+
+suite "rxcore splitEffect":
+  test "apply runs with compute's value at creation and on each change":
+    root proc(dispose: proc()) =
+      let s = createSignal(1)
+      var applied: seq[int]
+      splitEffect(proc(): int = s.val * 2,
+                  proc(v: int): EffectCleanup =
+                    applied.add v
+                    nil)
+      check applied == @[2]
+      s.val = 3
+      check applied == @[2, 6]
+
+  test "skipInitial: apply waits for the first change":
+    root proc(dispose: proc()) =
+      let s = createSignal(1)
+      var computes = 0
+      var applied: seq[int]
+      splitEffect(proc(): int =
+                    inc computes
+                    s.val,
+                  proc(v: int): EffectCleanup =
+                    applied.add v
+                    nil,
+                  skipInitial = true)
+      check computes == 1  # compute runs and subscribes
+      check applied.len == 0
+      s.val = 2
+      check applied == @[2]
+
+  test "explicit skipInitial = false applies at creation":
+    root proc(dispose: proc()) =
+      var applied = 0
+      splitEffect(proc(): int = 7,
+                  proc(v: int): EffectCleanup =
+                    applied = v
+                    nil,
+                  skipInitial = false)
+      check applied == 7
+
+  test "apply's cleanup runs before the next apply and on disposal":
+    let s = createSignal(1)
+    var log: seq[string]
+    var disposeIt: proc()
+    root proc(dispose: proc()) =
+      disposeIt = dispose
+      splitEffect(proc(): int = s.val,
+                  proc(v: int): EffectCleanup =
+                    log.add "apply " & $v
+                    result = proc() = log.add "cleanup " & $v)
+    check log == @["apply 1"]
+    s.val = 2
+    check log == @["apply 1", "cleanup 1", "apply 2"]
+    disposeIt()
+    check log == @["apply 1", "cleanup 1", "apply 2", "cleanup 2"]
+
+  test "apply runs untracked":
+    root proc(dispose: proc()) =
+      let s = createSignal(1)
+      let other = createSignal(0)
+      var applies = 0
+      splitEffect(proc(): int = s.val,
+                  proc(v: int): EffectCleanup =
+                    discard other.val
+                    inc applies
+                    nil)
+      check applies == 1
+      other.val = 1
+      check applies == 1
+      s.val = 2
+      check applies == 2
+
+suite "rxcore splitEffectWithErrorArm":
+  test "an error raised by compute goes to the arm, and apply does not run":
+    root proc(dispose: proc()) =
+      let s = createSignal(0)
+      var errors: seq[string]
+      var applied: seq[int]
+      splitEffectWithErrorArm(
+        proc(): int =
+          if s.val == 1: raise newException(ValueError, "bad " & $s.val)
+          s.val,
+        proc(v: int): EffectCleanup =
+          applied.add v
+          nil,
+        proc(err: ref CatchableError) = errors.add err.msg)
+      check applied == @[0]
+      check errors.len == 0
+      s.val = 1
+      check errors == @["bad 1"]
+      check applied == @[0]
+      s.val = 2
+      check applied == @[0, 2]
+
+  test "skipInitial with an arm: apply waits for the first change":
+    root proc(dispose: proc()) =
+      let s = createSignal(1)
+      var applied: seq[int]
+      splitEffectWithErrorArm(
+        proc(): int = s.val,
+        proc(v: int): EffectCleanup =
+          applied.add v
+          nil,
+        proc(err: ref CatchableError) = discard,
+        skipInitial = true)
+      check applied.len == 0
+      s.val = 5
+      check applied == @[5]
+
+  test "without skipInitial an arm's effect applies at creation":
+    root proc(dispose: proc()) =
+      var applied = 0
+      splitEffectWithErrorArm(
+        proc(): int = 9,
+        proc(v: int): EffectCleanup =
+          applied = v
+          nil,
+        proc(err: ref CatchableError) = discard)
+      check applied == 9
