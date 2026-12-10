@@ -634,6 +634,7 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_editor_specialized_editors",
   "test_editor_agent_harbor",
   "test_browser_agent_lifecycle",
+  "test_browser_agent_turn_ends_during_creation",
   # Reactive core (dual-backend; also in the native corpus above).
   "test_signals", "test_effects", "test_clock", "test_context", "test_rxcore",
   "test_reentrant_disposal",
