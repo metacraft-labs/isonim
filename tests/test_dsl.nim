@@ -993,3 +993,118 @@ suite "DSL — tag names, event names and style routing":
       check root.attributes.getOrDefault("title") == "t"
       check "title" notin root.styles
       dispose()
+
+proc labelledSpan(renderer: MockRenderer; label: proc(): string): MockNode =
+  ## A span whose text follows `label`, in a render effect.
+  let node = renderer.createElement("span")
+  createRenderEffect do:
+    renderer.setTextContent(node, label())
+  node
+
+suite "DSL — list and conditional components":
+  test "forEachKeyed: a moved row keeps its node and reads its new index":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let items = createSignal(@["a", "b", "c"])
+      let parent = renderer.createElement("div")
+      forEachKeyed(renderer, parent,
+        proc(): seq[string] = items.val,
+        proc(item: proc(): string, index: proc(): int): MockNode =
+          labelledSpan(renderer, proc(): string = item() & $index()))
+      check parent.textContent == "a0b1c2"
+      let (nodeA, nodeB, nodeC) =
+        (parent.children[0], parent.children[1], parent.children[2])
+      items.val = @["c", "a", "b"]
+      check parent.children == @[nodeC, nodeA, nodeB]
+      check parent.textContent == "c0a1b2"
+      dispose()
+
+  test "forEachKeyed: a removed row's effects stop, a kept row's keep running":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let items = createSignal(@["a", "b"])
+      let tick = createSignal(0)
+      let parent = renderer.createElement("div")
+      var runs = initTable[string, int]()
+      forEachKeyed(renderer, parent,
+        proc(): seq[string] = items.val,
+        proc(item: proc(): string, index: proc(): int): MockNode =
+          let name = item()
+          createRenderEffect do:
+            discard tick.val
+            runs[name] = runs.getOrDefault(name) + 1
+          renderer.createElement("span"))
+      check runs == {"a": 1, "b": 1}.toTable
+      items.val = @["a"]
+      tick.val = 1
+      check runs == {"a": 2, "b": 1}.toTable
+      check parent.children.len == 1
+      dispose()
+
+  test "indexEach: a shorter list removes the trailing nodes":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let items = createSignal(@[1, 2, 3])
+      let parent = renderer.createElement("div")
+      indexEach(renderer, parent,
+        proc(): seq[int] = items.val,
+        proc(item: proc(): int, index: int): MockNode =
+          labelledSpan(renderer, proc(): string = $index & ":" & $item()))
+      check parent.textContent == "0:11:22:3"
+      let first = parent.children[0]
+      items.val = @[7]
+      check parent.children.len == 1
+      check parent.children[0] == first
+      check parent.textContent == "0:7"
+      items.val = @[7, 8]
+      check parent.children.len == 2
+      check parent.textContent == "0:71:8"
+      dispose()
+
+  test "show: a condition that starts false renders the fallback at once":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let visible = createSignal(false)
+      let parent = renderer.createElement("div")
+      show(renderer, parent,
+        proc(): bool = visible.val,
+        proc(): MockNode = labelledSpan(renderer, proc(): string = "visible"),
+        proc(): MockNode = labelledSpan(renderer, proc(): string = "hidden"))
+      check parent.children.len == 1
+      check parent.textContent == "hidden"
+      visible.val = true
+      check parent.children.len == 1
+      check parent.textContent == "visible"
+      dispose()
+
+suite "DSL — errorBoundary recovery":
+  test "the content comes back only when every failing computation recovers":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let parent = renderer.createElement("div")
+      let a = createSignal(0)
+      let b = createSignal(0)
+      errorBoundary(renderer, parent,
+        proc(): MockNode =
+          let node = renderer.createElement("p")
+          renderer.appendChild(node, renderer.createTextNode("content"))
+          createRenderEffect do:
+            if a.val == 1: raise newException(ValueError, "a failed")
+          createRenderEffect do:
+            if b.val == 1: raise newException(ValueError, "b failed")
+          node,
+        proc(err: ref CatchableError): MockNode =
+          labelledSpan(renderer, proc(): string = err.msg))
+      check parent.textContent == "content"
+      a.val = 1
+      check parent.textContent == "a failed"
+      b.val = 1
+      check parent.textContent == "b failed"
+      a.val = 0
+      # `b`'s computation still fails: the fallback stays.
+      check parent.children.len == 1
+      check parent.textContent == "b failed"
+      b.val = 0
+      check parent.children.len == 1
+      check parent.textContent == "content"
+      dispose()
