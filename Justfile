@@ -2608,40 +2608,39 @@ test-editor-reset-rebuild-gui: _require-dev-chromium node-deps
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-reset-mount/editor.js tests/helpers/editor_reset_mount_browser.nim
     {{rq}} timeout --signal=TERM --kill-after=15s 3600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_reset_rebuild_gui.mjs
 
+# The shorthand-order host (`tests/helpers/editor_shorthand_order_workspace.nim`,
+# the editor example with its real writer) for the five recipes below: one
+# build when several of them run in one `just` invocation.
+_editor-shorthand-host:
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+
 # Shorthand sides follow the card rule's real declaration order, in the
 # inspector and in the rendered preview, before and after the automatic
 # write and through undo and redo; a preview edit lands on the declaration
 # the cascade uses, and an edit another rule decides is refused at the act.
 # The editor example's real writer, in the shorthand host.
-test-editor-shorthand-order-gui: _require-dev-chromium node-deps
-    mkdir -p build/editor-shorthand
-    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+test-editor-shorthand-order-gui: _require-dev-chromium node-deps _editor-shorthand-host
     {{rq}} timeout --signal=TERM --kill-after=15s 4800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_shorthand_order_gui.mjs
 
 # Edit mode's hover and selection outlines are editor chrome over the page:
 # no transition or animation event reaches the page, the element's computed
 # style is unchanged, and the outlines follow the element as the page moves
 # it. Same host as the shorthand order cases.
-test-editor-edit-outline-gui: _require-dev-chromium node-deps
-    mkdir -p build/editor-shorthand
-    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+test-editor-edit-outline-gui: _require-dev-chromium node-deps _editor-shorthand-host
     {{rq}} timeout --signal=TERM --kill-after=15s 900s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_edit_outline_gui.mjs
 
 # A Foundations token edit writes only that token's declaration, through the
 # page's value field, Apply and the editor's auto-save; a token declared
 # twice is refused at Apply with the writer's reason. Same host as the
 # shorthand order cases.
-test-editor-foundation-token-write-gui: _require-dev-chromium node-deps
-    mkdir -p build/editor-shorthand
-    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+test-editor-foundation-token-write-gui: _require-dev-chromium node-deps _editor-shorthand-host
     {{rq}} timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_foundation_token_write_gui.mjs
 
 # An accepted agent proposal asks the act-time questions a commit asks, and a
 # written token removal survives View then Edit. Same host as the shorthand
 # order cases.
-test-editor-proposal-token-gui: _require-dev-chromium node-deps
-    mkdir -p build/editor-shorthand
-    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+test-editor-proposal-token-gui: _require-dev-chromium node-deps _editor-shorthand-host
     {{rq}} timeout --signal=TERM --kill-after=15s 900s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_proposal_token_gui.mjs
 
 # Keyboard and pointer input on an inspector numeric row reach one commit
@@ -2649,9 +2648,7 @@ test-editor-proposal-token-gui: _require-dev-chromium node-deps
 # non-finite rejection, one commit per drag, and no commit on a click, a drag
 # back to the start or a cancelled drag. Same host as the shorthand order
 # cases.
-test-editor-numeric-input-parity-gui: _require-dev-chromium node-deps
-    mkdir -p build/editor-shorthand
-    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+test-editor-numeric-input-parity-gui: _require-dev-chromium node-deps _editor-shorthand-host
     {{rq}} timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/verify_ux_numeric_input_parity.mjs
 
 # The width-aware CSS writer against real Chromium over generated sheets

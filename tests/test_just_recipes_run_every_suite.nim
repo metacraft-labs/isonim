@@ -51,15 +51,24 @@
 ##      (`tests/test_editor_server.py`), one only a `.nim` suite starts
 ##      (`tests/test_export_canonical.mjs`) and one only a driver named by
 ##      its bare file name starts (`tests/test_record_http_owner.mjs`).
+##   8. Paths are kept in `/` form on every OS (`normalizedPath` writes `\`
+##      on Windows), and the walk is also run when this file is compiled,
+##      over a small fixture, so `nim check --os:windows` runs it with
+##      Windows' separator.
+##
+## Like the suite check, it matches names, not invocations: a driver that
+## only echoes a script's path, or names it in a string or docstring,
+## counts as running it.
 ##
 ## Imports only the standard library.  NO MOCKS: the real Justfile and the
-## real scripts.
+## real scripts (the compile-time fixture checks the path handling only).
 
 import std/[algorithm, os, re, sets, strutils, unittest]
 
 const
   RepoRoot = currentSourcePath().parentDir.parentDir
-  ThisFile = "tests" / currentSourcePath().extractFilename
+  ThisFile = "tests/" & currentSourcePath().extractFilename
+    ## In `/` form, as every path the walk produces (rule 8).
   NotRunByAnyRecipe = [
     ("test_design_review_list_history_e2e",
      "needs the Linux-only owned Postgres fixture " &
@@ -110,27 +119,103 @@ proc dropComments(text: string): string =
     result.add line
     result.add "\n"
 
-proc driverWalk(): HashSet[string] =
-  ## Every file, relative to the repository root, that the Justfile or
-  ## `repro.nim` names, or that a file so reached names (rule 5).
-  let named = re("[A-Za-z0-9_][A-Za-z0-9_./-]*\\.(" &
-                 ScriptExtensions.join("|") & ")\\b")
+proc slashed(path: string): string =
+  ## `path` with `.` and `..` resolved, in `/` form on every OS.
+  normalizedPath(path).replace('\\', '/')
+
+proc parentOf(rel: string): string =
+  ## The directory part of a `/`-form relative path ("" at the root).
+  let i = rel.rfind('/')
+  if i < 0: "" else: rel[0 ..< i]
+
+proc isWordChar(c: char): bool = c in {'A'..'Z', 'a'..'z', '0'..'9', '_'}
+
+proc namedFiles(text: string): seq[string] =
+  ## The names in `text` with one of `ScriptExtensions`: within each run of
+  ## `[A-Za-z0-9_./-]`, from its first word character to the last place an
+  ## extension ends at a word boundary (the regex
+  ## `[A-Za-z0-9_][A-Za-z0-9_./-]*\.(py|sh|mjs|js|nim)\b`, written without
+  ## `std/re` so the walk also runs at compile time).
+  var i = 0
+  while i < text.len:
+    if not (isWordChar(text[i]) or text[i] in {'.', '/', '-'}):
+      inc i
+      continue
+    var j = i
+    while j < text.len and (isWordChar(text[j]) or text[j] in {'.', '/', '-'}):
+      inc j
+    var first = i
+    while first < j and not isWordChar(text[first]): inc first
+    var last = -1
+    for e in first + 1 ..< j:
+      if text[e] != '.': continue
+      for ext in ScriptExtensions:
+        let stop = e + 1 + ext.len
+        if stop <= j and text.continuesWith(ext, e + 1) and
+            (stop == text.len or not isWordChar(text[stop])):
+          last = max(last, stop)
+    if last > 0:
+      result.add text[first ..< last]
+    i = j
+
+proc driverWalk(exists: proc (rel: string): bool,
+                read: proc (rel: string): string): HashSet[string] =
+  ## Every file, as a `/`-form path relative to the repository root, that
+  ## the Justfile or `repro.nim` names, or that a file so reached names
+  ## (rule 5).  `exists` and `read` take such a path.
   var queue = @[("Justfile", ""), ("repro.nim", "")]
   result = initHashSet[string]()
   while queue.len > 0:
     let (name, fromDir) = queue.pop()
     var rel = ""
-    for candidate in [normalizedPath(name), normalizedPath(fromDir / name)]:
-      if candidate in ["Justfile", "repro.nim"] or
-          candidate.split('/')[0] in ["tools", "scripts", "tests"]:
-        if fileExists(RepoRoot / candidate):
-          rel = candidate
-          break
+    let besideNamer = if fromDir.len == 0: name else: fromDir & "/" & name
+    for candidate in [slashed(name), slashed(besideNamer)]:
+      if (candidate in ["Justfile", "repro.nim"] or
+          candidate.split('/')[0] in ["tools", "scripts", "tests"]) and
+          exists(candidate):
+        rel = candidate
+        break
     if rel.len == 0 or rel in result: continue
     result.incl rel
     if rel == ThisFile: continue  # its lists name scripts it does not run
-    for m in readFile(RepoRoot / rel).dropComments.findAll(named):
-      queue.add (m, rel.parentDir)
+    for m in read(rel).dropComments.namedFiles:
+      queue.add (m, parentOf(rel))
+
+proc driverWalk(): HashSet[string] =
+  ## The walk over this repository.
+  driverWalk(proc (rel: string): bool = fileExists(RepoRoot / rel),
+             proc (rel: string): string = readFile(RepoRoot / rel))
+
+static:
+  # Rule 8: the walk's path handling, run by the compiler for the target
+  # OS (`nim check --os:windows tests/test_just_recipes_run_every_suite.nim`).
+  const fixture = [
+    ("Justfile", "test-x:\n    python3 tests/run_x.py\n" &
+                 "# python3 tests/test_in_a_comment.py\n"),
+    ("repro.nim", ""),
+    ("tests/run_x.py",
+     "run(['node', 'tests/test_a.mjs'])\n" &
+     "runpy.run_path(Path(__file__).with_name('driver_b.py'))\n" &
+     "run(['python3', 'helpers/../../tools/c.py'])\n"),
+    ("tests/driver_b.py", "run(['node', 'test_b.mjs'])\n"),
+    ("tools/c.py", ""),
+    ("tests/test_a.mjs", ""),
+    ("tests/test_b.mjs", ""),
+    ("tests/test_in_a_comment.py", "")]
+  proc inFixture(rel: string): bool =
+    for (path, _) in fixture:
+      if path == rel: return true
+  proc fixtureText(rel: string): string =
+    for (path, text) in fixture:
+      if path == rel: return text
+  let walked = driverWalk(inFixture, fixtureText)
+  doAssert "tests/test_a.mjs" in walked, "walk: " & $walked
+  doAssert "tests/test_b.mjs" in walked, "walk: " & $walked
+  doAssert "tools/c.py" in walked, "walk: " & $walked
+  doAssert "tests/test_in_a_comment.py" notin walked, "walk: " & $walked
+  doAssert ThisFile == "tests/test_just_recipes_run_every_suite.nim"
+  doAssert namedFiles("x ../tools/a.py.bak 'b.json' c.mjs") ==
+    @["tools/a.py", "c.mjs"]
 
 proc reaches(text, stem: string): bool =
   ## Whether `stem` occurs in `text` as a whole word.

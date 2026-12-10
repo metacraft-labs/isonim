@@ -1646,6 +1646,13 @@ package isonim:
       actionId = "isonim.chat_execute.editor_server_loopback",
       extraInputs = @["tests/test_editor_server_binds_loopback_by_default.py", "tools/editor_server.py",
         "tools/editor_shutdown.json"]))
+    # The launcher's Range ``/artifacts/*`` streaming and ``/live/``
+    # publishing, over a scratch static dir and project; no review binary.
+    testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_editor_server_artifacts.py",
+      actionId = "isonim.chat_execute.editor_server_artifacts",
+      extraInputs = @["tests/test_editor_server_artifacts.py", "tools/editor_server.py",
+        "tools/editor_shutdown.json"]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_agent_session_launcher.py",
       actionId = "isonim.chat_execute.launcher",
