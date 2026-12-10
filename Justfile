@@ -249,6 +249,9 @@ test-c: build-tailwind
     {{rq}} nim c -r --mm:orc tests/test_traceparent_meta.nim
     python3 tests/test_traceparent_mutations.py
     python3 tests/test_tailwind_loader.py
+    # Siblings come from ../nim-faststreams and ../nim-stew or the build fails
+    # naming them; the nimble store never stands in (tests/config.nims).
+    python3 tests/test_sibling_paths_refuse_nimble_store.py
     {{rq}} nim c -r tests/test_nimcache_is_worktree_local.nim
     {{rq}} nim c -r tests/test_credential_comparison_is_constant_time.nim
     {{rq}} nim c -r tests/test_signals.nim
@@ -906,6 +909,11 @@ test-dsl: build-tailwind
 # Real compiler regression gate, isolated from any generated checkout map.
 test-tailwind-loader:
     python3 tests/test_tailwind_loader.py
+
+# A test build takes faststreams and stew from the sibling checkouts or fails
+# naming the missing one; it never compiles against the nimble store.
+test-sibling-paths:
+    python3 tests/test_sibling_paths_refuse_nimble_store.py
 
 # Pinned compiler, immutable sources and a real denied-link control in Nix.
 # Explicit packaging gate; not part of the host-portable default test suite.
