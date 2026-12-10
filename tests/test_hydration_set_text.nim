@@ -132,3 +132,111 @@ suite "hydrate: setTextContent on an adopted element":
     check serverP.childCount == 1
     check serverP.firstChild != serverText
     stop()
+
+  test "text equal to the server's, set through the node overload, stays":
+    let container = makeServerContainer("<p data-hk=\"1\">x</p>")
+    let serverP = container.Node.firstChild
+    startHydration()
+    let stop = hydrateWith(container, proc(r: WebRenderer): Element =
+      result = r.createElement("p")
+      r.setTextContent(Node(result), "x"))
+    check hydrationMismatches() == 0
+    check container.Node.firstChild == serverP
+    check $serverP.textContent == "x"
+    check serverP.childCount == 1
+    stop()
+
+suite "hydrate: adopting server elements through the web renderer":
+  test "an element of another tag is not adopted, and counts as a miss":
+    let container = makeServerContainer("<p data-hk=\"1\">x</p>")
+    startHydration()
+    var made: Node
+    let stop = hydrateWith(container, proc(r: WebRenderer): Element =
+      result = r.createElement("div")
+      made = Node(result))
+    check hydrationMismatches() == 1
+    check $Element(made).tagName == "DIV"
+    check made.parentNode == container.Node
+    stop()
+
+  test "a server child appended through the node overload stays, stale nodes before it go":
+    let container = makeServerContainer(
+      "<div data-hk=\"1\">stale<b data-hk=\"2\"></b></div>")
+    let serverDiv = container.Node.firstChild
+    let serverB = serverDiv.firstChild.nextSibling
+    startHydration()
+    let stop = hydrateWith(container, proc(r: WebRenderer): Element =
+      result = r.createElement("div")
+      let b = r.createElement("b")
+      r.appendChild(Node(result), Node(b)))
+    check hydrationMismatches() == 0
+    check container.Node.firstChild == serverDiv
+    check serverDiv.firstChild == serverB
+    check serverB.nextSibling.isNil
+    stop()
+
+# `raw` markup while hydrating parses through a template element and compares
+# the server's nodes with `isEqualNode`; the shim gains both for this suite.
+{.emit: """
+(function() {
+  var proto = Object.getPrototypeOf(document.createElement('p'));
+  if (proto.isEqualNode) return;
+  var make = document.createElement;
+  document.createElement = function(tag) {
+    var el = make.call(document, tag);
+    if (String(tag).toLowerCase() === 'template') {
+      el.content = make.call(document, '#fragment');
+      Object.defineProperty(el, 'innerHTML', {
+        set: function(html) { globalThis.__isonimParseInto(el.content, html); }
+      });
+    }
+    return el;
+  };
+  function equal(a, b) {
+    if (!a || !b || a.nodeType !== b.nodeType) return false;
+    if (a.nodeType !== 1) return a.data === b.data;
+    if (a.localName !== b.localName) return false;
+    if (JSON.stringify(a.attributes) !== JSON.stringify(b.attributes)) return false;
+    if (a.childNodes.length !== b.childNodes.length) return false;
+    for (var i = 0; i < a.childNodes.length; i++)
+      if (!equal(a.childNodes[i], b.childNodes[i])) return false;
+    return true;
+  }
+  proto.isEqualNode = function(other) { return equal(this, other); };
+  var text = Object.getPrototypeOf(document.createTextNode(''));
+  text.isEqualNode = function(other) { return equal(this, other); };
+})();
+""".}
+
+suite "hydrate: raw markup in an adopted element":
+  test "markup equal to the server's keeps the server's nodes, without a miss":
+    let container = makeServerContainer(
+      "<div data-hk=\"1\"><b>rich</b> text</div>")
+    let serverDiv = container.Node.firstChild
+    let serverB = serverDiv.firstChild
+    startHydration()
+    let stop = hydrateWith(container, proc(r: WebRenderer): Element =
+      result = r.createElement("div")
+      r.appendRawHtml(result, "<b>rich</b> text"))
+    check hydrationMismatches() == 0
+    check container.Node.firstChild == serverDiv
+    check serverDiv.firstChild == serverB
+    check $serverDiv.textContent == "rich text"
+    check serverDiv.childCount == 2
+    stop()
+
+  test "markup that differs replaces the server's nodes and counts a miss":
+    let container = makeServerContainer(
+      "<div data-hk=\"1\"><b>old</b></div>")
+    let serverDiv = container.Node.firstChild
+    let serverB = serverDiv.firstChild
+    startHydration()
+    let stop = hydrateWith(container, proc(r: WebRenderer): Element =
+      result = r.createElement("div")
+      r.appendRawHtml(result, "<b>new</b>"))
+    check hydrationMismatches() == 1
+    check container.Node.firstChild == serverDiv
+    check serverDiv.firstChild != serverB
+    check $serverDiv.textContent == "new"
+    check serverDiv.childCount == 1
+    stop()
