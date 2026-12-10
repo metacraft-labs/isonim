@@ -77,6 +77,13 @@
  * a named colour is shown as hex, as an explicit hex is
  * (https://www.w3.org/TR/css-color-4/#named-colors). Each sample checks
  * the row's text, its swatch and the pixel the canvas draws at the shape.
+ * (16) The Stroke section's Width, Cap and Join rows report the stroke's
+ * `stroke-width`, `stroke-linecap` and `stroke-linejoin` -- the shape's
+ * own, inherited, else SVG's initial `1`, `butt` and `miter`, marked as
+ * the default -- which are what the canvas strokes the shape with
+ * (https://www.w3.org/TR/SVG2/painting.html#StrokeProperties). With no
+ * stroke drawn they do not apply: each row is shown disabled, with the
+ * reason, and reads as a dash.
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -841,6 +848,40 @@ try {
     svgSymbol='';symbolMarkup='';
     assert.deepEqual(wrong,[],'the Fill and Stroke rows report the paint the canvas draws');
     cases.push('the Fill and Stroke rows report the paint drawn: no fill for a line, a style declaration over the attribute, currentColor as the shape\'s color, named colours as hex');
+  }
+
+  // 16. The Stroke section's Width, Cap and Join rows report the width,
+  // cap and join the canvas strokes the shape with, and do not apply when
+  // no stroke is drawn. Every sample is checked before the case fails.
+  {
+    const details=()=>p.evaluate(()=>{const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');const c=h.__isonimVectorEditor.canvas;
+      const row=(attr)=>{const v=document.querySelector('['+attr+']');if(!v)return null;const r=v.parentElement.parentElement;
+        return {text:v.textContent,disabled:r.getAttribute('aria-disabled'),title:r.getAttribute('title')||''};};
+      const o=c.getObjects().find(o=>/^symbol-layer-/.test(o.name||''));
+      return {width:row('data-vector-inspector-stroke-width'),cap:row('data-vector-inspector-stroke-linecap'),join:row('data-vector-inspector-stroke-linejoin'),
+        drawn:o&&o.stroke?{width:String(o.strokeWidth),cap:o.strokeLineCap,join:o.strokeLineJoin}:null};});
+    const square='d="M2 2h20v20H2z" fill="none"';
+    const on=(text)=>({text,disabled:'false',title:''});
+    const off={text:'\u2014',disabled:'true',title:'No stroke is drawn, so it has no width, cap or join.'};
+    const samples=[
+      ['its own width, cap and join','<path '+square+' stroke="#7C3AED" stroke-width="3" stroke-linecap="round" stroke-linejoin="bevel"/>',
+        {width:on('3'),cap:on('Round'),join:on('Bevel'),drawn:{width:'3',cap:'round',join:'bevel'}}],
+      ['inherited from its group, a style declaration among them','<g stroke="#7C3AED" stroke-width="2.5" stroke-linecap="square" style="stroke-linejoin:round"><path '+square+'/></g>',
+        {width:on('2.5'),cap:on('Square'),join:on('Round'),drawn:{width:'2.5',cap:'square',join:'round'}}],
+      ['SVG\'s initial values','<path '+square+' stroke="#7C3AED"/>',
+        {width:on('1 (default)'),cap:on('Butt (default)'),join:on('Miter (default)'),drawn:{width:'1',cap:'butt',join:'miter'}}],
+      ['no stroke drawn','<path d="M2 2h20v20H2z" stroke-width="4" stroke-linecap="round"/>',
+        {width:off,cap:off,join:off,drawn:null}]];
+    const wrong=[];
+    for(const [what,markup,expected] of samples){
+      svgSymbol='1';symbolMarkup=markup;
+      await openVector(false);
+      const got=await details();
+      try{assert.deepEqual(got,expected);}catch{wrong.push({what,got,expected});}
+    }
+    svgSymbol='';symbolMarkup='';
+    assert.deepEqual(wrong,[],'the Width, Cap and Join rows report the stroke the canvas draws');
+    cases.push('the Width, Cap and Join rows report the stroke drawn -- own, inherited or SVG\'s initial values -- and do not apply without a stroke');
   }
 
   assert.deepEqual(errors,[]);

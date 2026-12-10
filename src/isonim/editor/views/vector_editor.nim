@@ -30,6 +30,10 @@ const
   accent = "var(--isonim-accent, #4F46E5)"
   accentSoft = "var(--isonim-accent-pill-bg, rgba(79, 70, 229, 0.11))"
   accentOn = "var(--isonim-accent-on, #FFFFFF)"
+  noStrokeDetail = "\xE2\x80\x94"
+    ## An em dash: what the stroke's width, cap and join rows show when no
+    ## stroke is drawn.
+  noStrokeReason = "No stroke is drawn, so it has no width, cap or join."
 
 proc extractSvgLayers(svg: string): seq[string] =
   if "<svg" notin svg.toLowerAscii:
@@ -678,6 +682,12 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
   var propFillLabel: E
   var propStrokeSwatch: E
   var propStrokeLabel: E
+  var propStrokeWidthRow: E
+  var propStrokeWidthVal: E
+  var propStrokeCapRow: E
+  var propStrokeCapVal: E
+  var propStrokeJoinRow: E
+  var propStrokeJoinVal: E
   var propA11yTitle: E
   var propA11yDesc: E
   let propsPanel = ui(r):
@@ -762,17 +772,39 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
           span(ref = propStrokeLabel, font_size = "11px", color = textPrimary,
                 font_family = "monospace"):
             text "No stroke"
-        for prop in [("Width", "2.4"), ("Cap", "Round"), ("Join", "Round")]:
-          let pLabel = prop[0]
-          let pVal = prop[1]
-          tdiv(display = "flex", align_items = "center", gap = "6px"):
-            span(font_size = "10px", color = textMuted, width = "36px"):
-              text pLabel
-            tdiv(flex = "1", height = "24px", background_color = bgSurface,
-                  border = "1px solid " & border, border_radius = "3px",
-                  display = "flex", align_items = "center", padding = "0 6px"):
-              span(font_size = "10px", color = textPrimary):
-                text pVal
+        # The width, cap and join the stroke is drawn with; filled in by
+        # the effect below, which shows them as not applying when no
+        # stroke is drawn.
+        tdiv(ref = propStrokeWidthRow, display = "flex",
+              align_items = "center", gap = "6px"):
+          span(font_size = "10px", color = textMuted, width = "36px"):
+            text "Width"
+          tdiv(flex = "1", height = "24px", background_color = bgSurface,
+                border = "1px solid " & border, border_radius = "3px",
+                display = "flex", align_items = "center", padding = "0 6px"):
+            span(ref = propStrokeWidthVal, font_size = "10px",
+                  color = textMuted):
+              text noStrokeDetail
+        tdiv(ref = propStrokeCapRow, display = "flex",
+              align_items = "center", gap = "6px"):
+          span(font_size = "10px", color = textMuted, width = "36px"):
+            text "Cap"
+          tdiv(flex = "1", height = "24px", background_color = bgSurface,
+                border = "1px solid " & border, border_radius = "3px",
+                display = "flex", align_items = "center", padding = "0 6px"):
+            span(ref = propStrokeCapVal, font_size = "10px",
+                  color = textMuted):
+              text noStrokeDetail
+        tdiv(ref = propStrokeJoinRow, display = "flex",
+              align_items = "center", gap = "6px"):
+          span(font_size = "10px", color = textMuted, width = "36px"):
+            text "Join"
+          tdiv(flex = "1", height = "24px", background_color = bgSurface,
+                border = "1px solid " & border, border_radius = "3px",
+                display = "flex", align_items = "center", padding = "0 6px"):
+            span(ref = propStrokeJoinVal, font_size = "10px",
+                  color = textMuted):
+              text noStrokeDetail
 
       # Accessibility section
       tdiv(padding = "12px", display = "flex", flex_direction = "column",
@@ -810,6 +842,13 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
     let captFillLbl = propFillLabel
     let captStrokeSw = propStrokeSwatch
     let captStrokeLbl = propStrokeLabel
+    let captStrokeDetails = [
+      (row: propStrokeWidthRow, val: propStrokeWidthVal,
+        attr: "data-vector-inspector-stroke-width"),
+      (row: propStrokeCapRow, val: propStrokeCapVal,
+        attr: "data-vector-inspector-stroke-linecap"),
+      (row: propStrokeJoinRow, val: propStrokeJoinVal,
+        attr: "data-vector-inspector-stroke-linejoin")]
     let captTitle = propA11yTitle
     let captDesc = propA11yDesc
     createRenderEffect proc() =
@@ -848,7 +887,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       # stroke and the row says so, as it does for an explicit `none`
       # (editor spec "Loading a symbol": a shape's paint is the paint it
       # renders with).
-      let stroke = svgReportedPaint(svgStr, sspStroke)
+      let strokeReadout = svgReportedStroke(svgStr)
+      let stroke = strokeReadout.paint
       r.setAttribute(captStrokeLbl, "data-vector-inspector-stroke", stroke.color)
       if stroke.color.len > 0:
         r.setStyle(captStrokeSw, "background-color", stroke.color)
@@ -858,6 +898,28 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         r.setStyle(captStrokeSw, "background-color", "transparent")
         r.setTextContent(captStrokeLbl, "No stroke")
         r.setStyle(captStrokeLbl, "color", textMuted)
+      # The width, cap and join of that stroke: the shape's own, inherited,
+      # else SVG's initial `1`, `butt` and `miter`, marked as the default
+      # as the fill is. With no stroke drawn they do not apply: each row is
+      # shown disabled, with the reason, and its value dimmed.
+      let strokeApplies = stroke.color.len > 0
+      for i, detail in [strokeReadout.width, strokeReadout.linecap,
+          strokeReadout.linejoin]:
+        let target = captStrokeDetails[i]
+        r.setAttribute(target.val, target.attr, detail.value)
+        r.setAttribute(target.val, "data-vector-inspector-stroke-default",
+          $detail.implicit)
+        if strokeApplies:
+          r.setTextContent(target.val,
+            if detail.implicit: detail.value & " (default)" else: detail.value)
+          r.setStyle(target.val, "color", textPrimary)
+          r.setAttribute(target.row, "aria-disabled", "false")
+          r.setAttribute(target.row, "title", "")
+        else:
+          r.setTextContent(target.val, noStrokeDetail)
+          r.setStyle(target.val, "color", textMuted)
+          r.setAttribute(target.row, "aria-disabled", "true")
+          r.setAttribute(target.row, "title", noStrokeReason)
       r.setTextContent(captTitle, symName)
       r.setTextContent(captDesc, symName & " brand mark")
 

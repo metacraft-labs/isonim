@@ -98,3 +98,47 @@ suite "vector inspector paint readout":
     check svgAttrValue("svg stroke-width=\"2\"", "width") == ""
     check svgAttrValue("path data-fill='x' fill='#123456'", "fill") == "#123456"
     check svgAttrValue("path fill = \"red\"", "fill") == "red"
+
+proc strokeDetails(markup: string): seq[SvgStrokeDetail] =
+  let readout = svgReportedStroke(svg(markup))
+  @[readout.width, readout.linecap, readout.linejoin]
+
+suite "vector inspector stroke width, cap and join":
+  test "the shape's own values":
+    check strokeDetails("<path d=\"M0 0h9v9z\" stroke=\"red\" stroke-width=\"3\" " &
+      "stroke-linecap=\"round\" stroke-linejoin=\"bevel\"/>") ==
+      @[(value: "3", implicit: false), (value: "Round", implicit: false),
+        (value: "Bevel", implicit: false)]
+    check svgReportedStroke(svg("<path d=\"M0 0h9v9z\" stroke=\"red\"/>")).paint ==
+      (color: "#FF0000", implicit: false)
+
+  test "inherited from a group, a style declaration winning":
+    check strokeDetails("<g stroke=\"#7C3AED\" stroke-width=\"2.5\" " &
+      "stroke-linecap=\"square\" stroke-linejoin=\"round\"><path d=\"M0 0h9v9z\"/></g>") ==
+      @[(value: "2.5", implicit: false), (value: "Square", implicit: false),
+        (value: "Round", implicit: false)]
+    check strokeDetails("<g style=\"stroke-linejoin:bevel\"><path d=\"M0 0h9v9z\" " &
+      "stroke=\"red\" stroke-width=\"2\" style=\"stroke-width:5px;stroke-linecap:round\"/></g>") ==
+      @[(value: "5", implicit: false), (value: "Round", implicit: false),
+        (value: "Bevel", implicit: false)]
+
+  test "SVG's initial values when nothing specifies them":
+    check strokeDetails("<path d=\"M0 0h9v9z\" stroke=\"red\"/>") ==
+      @[(value: "1", implicit: true), (value: "Butt", implicit: true),
+        (value: "Miter", implicit: true)]
+
+  test "the shape whose stroke is reported gives them":
+    # The first path draws no stroke; the second does, and its values are
+    # the ones shown, not the first's.
+    check strokeDetails("<path d=\"M0 0h9v9z\" stroke-width=\"7\"/>" &
+      "<path d=\"M0 0h9v9z\" stroke=\"blue\" stroke-linecap=\"square\"/>") ==
+      @[(value: "1", implicit: true), (value: "Square", implicit: false),
+        (value: "Miter", implicit: true)]
+
+  test "with no stroke drawn they do not apply":
+    for markup in ["<path d=\"M0 0h9v9z\" stroke-width=\"4\" stroke-linecap=\"round\"/>",
+        "<path d=\"M0 0h9v9z\" stroke=\"none\" stroke-width=\"4\"/>", ""]:
+      let readout = svgReportedStroke(svg(markup))
+      check readout.paint == (color: "", implicit: false)
+      check strokeDetails(markup) == @[(value: "", implicit: false),
+        (value: "", implicit: false), (value: "", implicit: false)]

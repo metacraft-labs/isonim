@@ -26,6 +26,9 @@ type
     sspColor = "color"
       ## The colour ``currentColor`` names
       ## (https://www.w3.org/TR/css-color-4/#currentcolor-color).
+    sspStrokeWidth = "stroke-width"
+    sspStrokeLinecap = "stroke-linecap"
+    sspStrokeLinejoin = "stroke-linejoin"
 
   SvgShape* = object
     ## One drawn shape of the content, with each property's value as the
@@ -42,6 +45,21 @@ type
     color: string
     implicit: bool
 
+  SvgStrokeDetail* = tuple
+    ## One of the stroke's width, line cap and line join as the inspector
+    ## shows it, or empty when no stroke is drawn; ``implicit`` marks the
+    ## SVG initial value.
+    value: string
+    implicit: bool
+
+  SvgStrokeReadout* = object
+    ## The stroke the inspector reports: its paint, and the width, cap and
+    ## join it is drawn with -- all of one shape, the first drawn with a
+    ## stroke. With no stroke drawn the paint is empty, and so are the
+    ## details, which do not apply.
+    paint*: SvgPaint
+    width*, linecap*, linejoin*: SvgStrokeDetail
+
 const
   svgInitialFill* = "#000000"
     ## The initial value of ``fill``: black
@@ -50,6 +68,14 @@ const
     ## The initial value of ``color`` in a standalone SVG document: the
     ## user agent's ``CanvasText``, black
     ## (https://www.w3.org/TR/css-color-4/#the-color-property).
+  svgInitialStrokeWidth* = "1"
+    ## The initial values of ``stroke-width``, ``stroke-linecap`` and
+    ## ``stroke-linejoin``
+    ## (https://www.w3.org/TR/SVG2/painting.html#StrokeWidth,
+    ## https://www.w3.org/TR/SVG2/painting.html#LineCaps,
+    ## https://www.w3.org/TR/SVG2/painting.html#LineJoin).
+  svgInitialStrokeLinecap* = "butt"
+  svgInitialStrokeLinejoin* = "miter"
   svgShapeTags* = ["rect", "path", "circle", "ellipse", "line", "polygon",
     "polyline"]
     ## The elements the vector editor loads as shapes (editor spec
@@ -204,3 +230,36 @@ proc svgReportedPaint*(svg: string; prop: SvgShapeProp;
   if candidates.len > 0:
     return candidates[0]
   (color: "", implicit: false)
+
+proc svgStrokeDetail(shape: SvgShape; prop: SvgShapeProp;
+    initial: string): SvgStrokeDetail =
+  ## The value of ``prop`` ``shape`` is stroked with, as the inspector
+  ## shows it: a width without its ``px`` (the editor's only unit), a cap
+  ## or join keyword capitalized; ``initial`` when the shape neither
+  ## specifies nor inherits one.
+  let raw = shape.values[prop].strip()
+  let implicit = raw.len == 0
+  var value = (if implicit: initial else: raw).toLowerAscii
+  if prop == sspStrokeWidth:
+    if value.endsWith("px"):
+      value = value[0 ..< value.len - 2].strip()
+  else:
+    value = value.capitalizeAscii
+  (value: value, implicit: implicit)
+
+proc svgReportedStroke*(svg: string): SvgStrokeReadout =
+  ## The stroke the inspector reports for the symbol's artwork: that of
+  ## the first shape drawn with a stroke (``svgReportedPaint``'s choice),
+  ## with the width, line cap and line join it is drawn with -- its own,
+  ## inherited, else SVG's initial ``1``, ``butt`` and ``miter``. With no
+  ## shape drawn with a stroke, nothing is reported.
+  for shape in svgShapes(svg):
+    let paint = svgShapePaint(shape, sspStroke)
+    if paint.color.len > 0:
+      return SvgStrokeReadout(paint: paint,
+        width: svgStrokeDetail(shape, sspStrokeWidth, svgInitialStrokeWidth),
+        linecap: svgStrokeDetail(shape, sspStrokeLinecap,
+          svgInitialStrokeLinecap),
+        linejoin: svgStrokeDetail(shape, sspStrokeLinejoin,
+          svgInitialStrokeLinejoin))
+  SvgStrokeReadout()
