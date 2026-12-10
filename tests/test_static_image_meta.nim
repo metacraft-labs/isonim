@@ -279,6 +279,17 @@ suite "img markup edge cases":
     # which HTML reads as Windows-1252 (&#150; is an en dash).
     check imgTags("<img src=a alt=\"&#x1F600;&#X263A;&#150;\">")[0].attr("alt") == "😀☺–"
 
+  test "a numeric reference is decoded only when written with digits that name a character":
+    # HTML reads "&#" or "&#x" followed by anything but a digit as text, so
+    # a sign, an underscore or a 0x or # prefix leaves the reference as
+    # written. So does a number that names no character.
+    for raw in ["&#+233;", "&#2_33;", "&#x_E9;", "&#x0xE9;", "&#x#E9;", "&#E9;", "&#x;",
+                "&#+65;", "&#0;", "&#xD800;", "&#xDFFF;", "&#x110000;"]:
+      check imgTags("<img src=a alt=\"" & raw & "\">")[0].attr("alt") == raw
+    # The ends of the range HTML reads as Windows-1252, and 0x81, which names
+    # no Windows-1252 character and stays U+0081.
+    check imgTags("<img src=a alt=\"&#x80;&#x81;&#x9F;\">")[0].attr("alt") == "€\u0081Ÿ"
+
   test "the first main element counts up to its own end tag":
     let html = "<main>a<main>b</main>c</main>"
     let range = mainContentRange(html)
