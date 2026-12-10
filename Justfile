@@ -2332,8 +2332,10 @@ test-editor-chat-contract:
 # Entering the dev shell from another git repository must write nothing there,
 # and entering it here keeps Reprobuild's managed hooks in their slots (needs
 # `repro` on PATH). Runs `nix develop`, so it is not part of the in-shell test
-# recipes.
+# recipes. The flake's generated pre-commit set is the named MCL standard
+# hook set plus this repository's own hooks (evaluation only).
 test-dev-shell:
+    {{rq}} bash tests/test_flake_standard_hooks.sh
     {{rq}} bash tests/test_dev_shell_writes_nothing_elsewhere.sh
     {{rq}} bash tests/test_dev_shell_linked_worktree.sh
     {{rq}} bash tests/test_dev_shell_keeps_repro_hooks.sh

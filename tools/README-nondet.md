@@ -210,6 +210,7 @@ accesses, calls and tagged templates remain continuations; template prose stays
 elided and executable interpolations remain checked. Prefix versus restricted
 postfix updates do not grant a metadata exemption. This remains a bounded lexical
 analysis, not a general JavaScript parser or whole-program privacy certification.
+
 # Lexical loop and exception ownership
 
 Within the bounded local JavaScript analysis, `let`/`const` declarations in a
@@ -227,7 +228,6 @@ an opaque Nim emit splice lies inside its interpolation. Its prose supplies no
 syntax, its executable interpolation remains checked, and the opaque data never
 supplies DOM identity. A tag result is not inferred to be its receiver's DOM
 allocation. This does not broaden ordinary Nim/importcpp or cross-module coverage.
-
 
 Routine scopes follow syntax ownership: object/class methods (including keyword,
 quoted and computed names and ordinary async/generator/accessor forms) own their

@@ -1130,4 +1130,3 @@ proc demoVectorEditAdapter*(vectorSource, foundationSource: ref string): Workspa
         line: 1,
         autoFixable: false)
     ])
-

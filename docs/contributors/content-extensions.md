@@ -70,12 +70,12 @@ names ([WAI-ARIA Authoring Practices, landmark regions](https://www.w3.org/WAI/A
 axe-core's `landmark-unique`, which compares names case-insensitively).
 The region is named as follows:
 
-| The table                                    | Region attribute                       | Caption                                 |
-| -------------------------------------------- | -------------------------------------- | --------------------------------------- |
-| has a caption whose text is not yet a name   | `aria-labelledby="table_caption-<n>"`  | `<caption id="table_caption-<n>">…`     |
-| has a caption whose text is already a name   | `aria-label="<caption text> (2)"`      | `<caption>…</caption>`                  |
-| has no caption, follows a heading            | `aria-label="Table: <heading text>"`   | none                                    |
-| has no caption, no heading before it         | `aria-label="Table"`                   | none                                    |
+| The table                                  | Region attribute                      | Caption                             |
+| ------------------------------------------ | ------------------------------------- | ----------------------------------- |
+| has a caption whose text is not yet a name | `aria-labelledby="table_caption-<n>"` | `<caption id="table_caption-<n>">…` |
+| has a caption whose text is already a name | `aria-label="<caption text> (2)"`     | `<caption>…</caption>`              |
+| has no caption, follows a heading          | `aria-label="Table: <heading text>"`  | none                                |
+| has no caption, no heading before it       | `aria-label="Table"`                  | none                                |
 
 A name already used gets the next free ordinal, `(2)`, `(3)`, …. The
 heading is the last one rendered before the table in the same document,

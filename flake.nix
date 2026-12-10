@@ -14,6 +14,13 @@
       url = "github:cachix/git-hooks.nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # The named MCL standard hook set (`git-hooks/standard-hooks.nix`), read as
+    # source only and pinned to a commit: the set is adopted by name, so it
+    # changes here only with a commit to this file and its lock.
+    standard-hooks-src = {
+      url = "github:metacraft-labs/devops-modules/cfdc99a361623131404e7c79a657d74a614125b9";
+      flake = false;
+    };
   };
 
   outputs =
@@ -25,6 +32,7 @@
       nix-nim-development,
       nim-everywhere,
       git-hooks,
+      standard-hooks-src,
     }:
     flake-utils.lib.eachDefaultSystem (
       system:
@@ -134,15 +142,38 @@
         # this repository writes the (gitignored) .pre-commit-config.yaml symlink
         # and installs them; CI's shared lint workflow runs the same set from this
         # shell.
+        #
+        # The set is the named MCL standard hook set (`mcl-standard-hooks`,
+        # metacraft-dev-guidelines repo-requirements §4), taken whole by name
+        # from the pinned devops-modules source rather than enumerated here, so
+        # a hook added to the set reaches this repository with the pin. This
+        # repository adds the merge-conflict check and its own `just lint`.
+        # `lib.<system>.preCommit` exposes the result
+        # (tests/test_flake_standard_hooks.sh).
+        standardHooks = import (standard-hooks-src + "/git-hooks/standard-hooks.nix") {
+          inherit pkgs;
+          lib = pkgs.lib;
+          src = standard-hooks-src;
+        };
         preCommit = git-hooks.lib.${system}.run {
           src = ./.;
-          hooks = {
-            check-added-large-files.enable = true;
+          hooks = standardHooks // {
             check-merge-conflicts.enable = true;
             lint = {
               enable = true;
               name = "just lint";
               entry = "just lint";
+              # What the recipe runs: Nim checks, the Tailwind extraction
+              # (node, yarn) and the Python source-syntax lint.
+              extraPackages = [
+                pkgs.bash
+                pkgs.coreutils
+                pkgs.just
+                nim
+                pkgs.nodejs
+                pkgs.yarn
+                pkgs.python3
+              ];
               language = "system";
               pass_filenames = false;
             };
@@ -285,6 +316,12 @@
 
         lib.buildStaticSite = buildStaticSite;
 
+        # The generated pre-commit hook set (git-hooks.nix `run`): its
+        # `config.hooks` and `config.rawConfig` are what a generated
+        # `.pre-commit-config.yaml` would hold. Not a `checks` entry: `just
+        # lint` needs the sibling checkouts, which the sandbox does not have.
+        lib.preCommit = preCommit;
+
         # The builder exercised end to end on a fixture site. `nix build
         # .#checks.<system>.static-site-fixture --rebuild` checks that a second
         # build is byte-identical (`just test-static-site-nix`).
@@ -310,7 +347,12 @@
             '';
           in
           pkgs.runCommand "isonim-tailwind-loader-check"
-            { nativeBuildInputs = [ nim pkgs.nodejs ]; }
+            {
+              nativeBuildInputs = [
+                nim
+                pkgs.nodejs
+              ];
+            }
             ''
               mkdir -p "$out"
               # Keep the fixture's module name valid: a standalone store file

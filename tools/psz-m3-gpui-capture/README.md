@@ -8,11 +8,11 @@ the GPUI launcher. Nothing here draws a frame itself.
 
 ## What it captures
 
-| State | URL zoom | Window (`PSZ_M3_WINDOW`) | Writes |
-| --- | --- | --- | --- |
-| `fit` | `zoom=fit` (default) | 1920,1200 | `fit-shown.ppm`, `fit-hidden.ppm`, `fit.json` |
-| `actual` | 100% by the zoom control | 1920,1200 | `actual-shown.ppm`, `actual-hidden.ppm`, `actual.json` |
-| `actual-wide` | `zoom=100` | 2550,900 | `actual-wide-shown.ppm`, `actual-wide-hidden.ppm`, `actual-wide.json` |
+| State         | URL zoom                 | Window (`PSZ_M3_WINDOW`) | Writes                                                                |
+| ------------- | ------------------------ | ------------------------ | --------------------------------------------------------------------- |
+| `fit`         | `zoom=fit` (default)     | 1920,1200                | `fit-shown.ppm`, `fit-hidden.ppm`, `fit.json`                         |
+| `actual`      | 100% by the zoom control | 1920,1200                | `actual-shown.ppm`, `actual-hidden.ppm`, `actual.json`                |
+| `actual-wide` | `zoom=100`               | 2550,900                 | `actual-wide-shown.ppm`, `actual-wide-hidden.ppm`, `actual-wide.json` |
 
 "Shown" is the screen with the streamed canvas. "Hidden" is the same screen with
 the canvas hidden and the frame's own background set to magenta, so the painted

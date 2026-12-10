@@ -59,8 +59,10 @@
 # pre-commit. The flake provides the tool; this file provides the rules.
 # git-hooks.nix's own installer is not used: it refuses when a non-symlink
 # exists at this path and then installs nothing. The hook set `./flake.nix`
-# wires through git-hooks.nix is NOT installed on commit; it runs wherever the
-# flake's `checks` output is evaluated (`nix flake check`).
+# wires through git-hooks.nix -- the whole named set plus check-merge-conflicts
+# and `just lint`, exposed as `lib.<system>.preCommit` -- is NOT installed on
+# commit, and is not a `checks` output (`just lint` needs the sibling
+# checkouts, which the Nix sandbox does not have).
 
 minimum_pre_commit_version: '3.0.0'
 

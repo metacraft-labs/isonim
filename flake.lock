@@ -5230,7 +5230,8 @@
         "git-hooks": "git-hooks",
         "nim-everywhere": "nim-everywhere",
         "nix-nim-development": "nix-nim-development",
-        "nixpkgs": "nixpkgs_18"
+        "nixpkgs": "nixpkgs_18",
+        "standard-hooks-src": "standard-hooks-src"
       }
     },
     "runquota-src": {
@@ -5472,6 +5473,23 @@
       "original": {
         "type": "git",
         "url": "https://spectrum-os.org/git/spectrum"
+      }
+    },
+    "standard-hooks-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796131233,
+        "narHash": "sha256-h9du9CSmGDrkTX4G5IeTxG7BosyOf7BTA9Nmo04Agyo=",
+        "owner": "metacraft-labs",
+        "repo": "devops-modules",
+        "rev": "cfdc99a361623131404e7c79a657d74a614125b9",
+        "type": "github"
+      },
+      "original": {
+        "owner": "metacraft-labs",
+        "repo": "devops-modules",
+        "rev": "cfdc99a361623131404e7c79a657d74a614125b9",
+        "type": "github"
       }
     },
     "systems": {
