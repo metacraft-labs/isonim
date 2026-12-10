@@ -877,11 +877,11 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         tdiv(display = "flex", align_items = "center", gap = "8px"):
           tdiv(ref = propStrokeSwatch, width = "24px", height = "24px",
                 border_radius = "4px",
-                background_color = accent,
+                background_color = "transparent",
                 border = "1px solid " & border)
           span(ref = propStrokeLabel, font_size = "11px", color = textPrimary,
                 font_family = "monospace"):
-            text accent
+            text "No stroke"
         for prop in [("Width", "2.4"), ("Cap", "Round"), ("Join", "Round")]:
           let pLabel = prop[0]
           let pVal = prop[1]
@@ -960,9 +960,22 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         r.setStyle(captFillSw, "background-color", "transparent")
         r.setTextContent(captFillLbl, "No fill")
         r.setStyle(captFillLbl, "color", textMuted)
-      let strokeCol = extractSvgPrimaryColor(svgStr, "stroke", accent).color
-      r.setStyle(captStrokeSw, "background-color", strokeCol)
-      r.setTextContent(captStrokeLbl, strokeCol)
+      # The stroke the canvas draws. SVG's initial stroke is `none`
+      # (https://www.w3.org/TR/SVG2/painting.html#StrokeProperty), so a
+      # shape that neither specifies nor inherits one is drawn without a
+      # stroke and the row says so, as it does for an explicit `none`
+      # (editor spec "Loading a symbol": a shape's paint is the paint it
+      # renders with).
+      let stroke = extractSvgPrimaryColor(svgStr, "stroke", "")
+      r.setAttribute(captStrokeLbl, "data-vector-inspector-stroke", stroke.color)
+      if stroke.color.len > 0:
+        r.setStyle(captStrokeSw, "background-color", stroke.color)
+        r.setTextContent(captStrokeLbl, stroke.color)
+        r.setStyle(captStrokeLbl, "color", textPrimary)
+      else:
+        r.setStyle(captStrokeSw, "background-color", "transparent")
+        r.setTextContent(captStrokeLbl, "No stroke")
+        r.setStyle(captStrokeLbl, "color", textMuted)
       r.setTextContent(captTitle, symName)
       r.setTextContent(captDesc, symName & " brand mark")
 

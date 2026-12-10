@@ -59,7 +59,14 @@
  * colour shows that colour. Recolouring the selected path from the
  * toolbar is one written edit after which the row shows the new colour,
  * for each of the three paths (SVG 2 "Painting": the `fill` property,
- * https://www.w3.org/TR/SVG2/painting.html#FillProperty).
+ * https://www.w3.org/TR/SVG2/painting.html#FillProperty). (14) The Stroke
+ * row likewise: a path with no `stroke` is drawn without one, SVG's
+ * initial stroke being `none`, and the row shows "No stroke", as it does
+ * for `stroke="none"`; an explicit colour shows that colour. The toolbar's
+ * Stroke action on each is one written edit after which the row shows the
+ * new colour (https://www.w3.org/TR/SVG2/painting.html#StrokeProperty;
+ * editor spec "Loading a symbol": a shape's paint is the paint it renders
+ * with, else SVG's initial paint, a black fill and no stroke).
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -80,8 +87,8 @@ const pub=mkdtempSync(path.join(process.env.ISONIM_POPUP_ARTIFACTS||tmpdir(),'ve
 copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
-let readOnly='',svgSymbol='',pinSymbol='',symbolFill='';
-const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';window.__isonimShorthandVectorPinSymbol='+JSON.stringify(pinSymbol)+';window.__isonimShorthandVectorSymbolFill='+JSON.stringify(symbolFill)+';</script><script src="editor.js"></script>');
+let readOnly='',svgSymbol='',pinSymbol='',symbolFill='',symbolStroke='';
+const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';window.__isonimShorthandVectorPinSymbol='+JSON.stringify(pinSymbol)+';window.__isonimShorthandVectorSymbolFill='+JSON.stringify(symbolFill)+';window.__isonimShorthandVectorSymbolStroke='+JSON.stringify(symbolStroke)+';</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html'};
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page());return;}
@@ -744,6 +751,37 @@ try {
     }
     svgSymbol='';symbolFill='';
     cases.push('the inspector\'s Fill row reports the fill drawn -- the default black for a path without one, "No fill" for fill="none", an explicit colour as given -- and a recolour of each');
+  }
+
+  // 14. The inspector's Stroke row reports what the canvas draws, for a
+  // path with no `stroke` (drawn without one), `stroke="none"` and an
+  // explicit colour, and a toolbar stroke recolour of each is shown there.
+  {
+    const strokeRow=()=>p.evaluate(()=>{const l=document.querySelector('[data-vector-inspector-stroke]');const h=document.querySelector('[data-vector-adapter="fabric"][role="application"]');
+      const sw=l.previousElementSibling;const o=h.__isonimVectorEditor.editablePathObject;
+      return {text:l.textContent,color:l.getAttribute('data-vector-inspector-stroke'),
+        swatch:getComputedStyle(sw).backgroundColor,drawn:o?(o.stroke==null?null:String(o.stroke)):'(no path)'};});
+    for(const [stroke,drawn,expected] of [
+      ['',null,{text:'No stroke',color:'',swatch:'rgba(0, 0, 0, 0)'}],
+      ['none','',{text:'No stroke',color:'',swatch:'rgba(0, 0, 0, 0)'}],
+      ['#7C3AED','#7C3AED',{text:'#7C3AED',color:'#7C3AED',swatch:'rgb(124, 58, 237)'}]]){
+      const what='a path with '+(stroke?'stroke="'+stroke+'"':'no stroke');
+      svgSymbol='1';symbolStroke=stroke;
+      await openVector(false);
+      const row=await strokeRow();
+      assert.equal(row.drawn,drawn,what+': the canvas draws the path with this stroke');
+      assert.deepEqual({text:row.text,color:row.color,swatch:row.swatch},expected,what+': the inspector reports the stroke drawn');
+      const centre=await p.evaluate(()=>{const o=document.querySelector('[data-vector-adapter="fabric"][role="application"]').__isonimVectorEditor.editablePathObject;const c=o.getCenterPoint();return [c.x,c.y];});
+      await click(...centre);
+      const s0=await sources();
+      await p.locator('[data-vector-action="set-stroke"]').first().click();
+      const s1=await written(s0,what+': the stroke recolour');
+      assert.equal(await events(),1,what+': the stroke recolour is one source change');
+      assert.match(s1,/#22C55E|rgb\(34,\s*197,\s*94\)/i,what+': the written symbol has the new stroke');
+      await assertPoll(async()=>{const r=await strokeRow();return {text:r.text,drawn:r.drawn};},{text:'#22C55E',drawn:'#22C55E'},what+': the inspector shows the new stroke');
+    }
+    svgSymbol='';symbolStroke='';
+    cases.push('the inspector\'s Stroke row reports the stroke drawn -- "No stroke" for a path without one and for stroke="none", an explicit colour as given -- and a stroke recolour of each');
   }
 
   assert.deepEqual(errors,[]);

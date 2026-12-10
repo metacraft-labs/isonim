@@ -42,7 +42,8 @@
 ## `window.__isonimShorthandVectorSymbolFill` set as well gives the Compass
 ## symbol's path that `fill` attribute (`none`, or a colour), in its file and
 ## in its content (the canvas-edits GUI's inspector fill cases). Unset, the
-## path has no `fill`, as before.
+## path has no `fill`, as before. `window.__isonimShorthandVectorSymbolStroke`
+## does the same for its `stroke` (the inspector stroke cases).
 ##
 ## Further properties of the card rule are mapped when
 ## `window.__isonimShorthandMapped` names them (comma-separated): the canvas
@@ -123,11 +124,16 @@ proc extraCss(): string =
   $css
 
 proc compassSymbolPath(): string =
-  ## The Compass symbol's path, with the `fill` attribute
-  ## `window.__isonimShorthandVectorSymbolFill` names, if any.
-  let fill = pageString("__isonimShorthandVectorSymbolFill")
-  "<path d=\"M12 2l4 14-4-2-4 2 4-14z\"" &
-    (if fill.len > 0: " fill=\"" & fill & "\"" else: "") & " />"
+  ## The Compass symbol's path, with the `fill` and `stroke` attributes
+  ## `window.__isonimShorthandVectorSymbolFill` and
+  ## `window.__isonimShorthandVectorSymbolStroke` name, if any.
+  result = "<path d=\"M12 2l4 14-4-2-4 2 4-14z\""
+  for (attr, key) in [("fill", "__isonimShorthandVectorSymbolFill"),
+      ("stroke", "__isonimShorthandVectorSymbolStroke")]:
+    let value = pageString(key)
+    if value.len > 0:
+      result.add " " & attr & "=\"" & value & "\""
+  result.add " />"
 
 proc main() =
   let groups = wanderlust.buildWanderlustStoryboard()
