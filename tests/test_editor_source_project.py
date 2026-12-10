@@ -209,6 +209,47 @@ class NativeSourceProject(unittest.TestCase):
         self.assertFalse((self.root.parent / "outside.nim").exists())
 
 
+class CatalogBuildEnvironmentFailure(Exception):
+    """A real catalog build did not finish within the bound its host earned.
+
+    Raised in place of the cache assertions, never as one of them: an overrun
+    says the host was too slow or a build stalled, not that caches were shared.
+    """
+
+
+# A cold build of the example catalog takes seconds. The paired builds are
+# bounded by a multiple of a cold build first measured on the same host, so a
+# slow host gets proportionally longer while a stalled build still ends in
+# bounded time; the floor is the bound the builds had before calibration.
+CALIBRATION_BOUND = 900
+BUILD_BOUND_FLOOR = 120
+BUILD_BOUND_FACTOR = 20
+RENDEZVOUS_EXIT = 75  # EX_TEMPFAIL: the other paired compiler never arrived
+
+
+def run_catalog_build(project, env, bound):
+    """Run the real catalog build, killing its whole process group past ``bound``.
+
+    Returns the completed process, or ``None`` on an overrun, with the elapsed
+    seconds and the output captured so far. The build runs in its own session
+    so an overrun leaves no compiler behind.
+    """
+    started = time.monotonic()
+    process = subprocess.Popen(["python3", str(REPO / "tools/build_source_catalog.py"), str(project)],
+        env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    try:
+        stdout, stderr = process.communicate(timeout=bound)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        stdout, stderr = process.communicate()
+        return None, time.monotonic() - started, (stdout or "") + (stderr or "")
+    completed = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+    return completed, time.monotonic() - started, stdout + stderr
+
+
 class ConcurrentCatalogCaches(unittest.TestCase):
     def test_real_missing_compiler_exception_removes_invocation_cache(self):
         with tempfile.TemporaryDirectory(prefix="isonim-missing-compiler-") as temporary:
@@ -248,6 +289,8 @@ runpy.run_path(sys.argv[2], run_name='__main__')
             launcher.mkdir()
             # Both genuine compilers must arrive before either execs. Recording
             # is private test instrumentation; stdout stays real catalog JSON.
+            # The trace counts launcher entries and execs, so an overrun shows
+            # whether a build stalled before, at or after its real compiler.
             (launcher / "nim").write_text("""#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 area = pathlib.Path(os.environ['CACHE_TEST_AREA'])
@@ -259,12 +302,18 @@ record = {'argv': args, 'cache': str(cache) if cache else None,
           'cacheExists': cache.is_dir() if cache else False,
           'mode': (cache.stat().st_mode & 0o777) if cache else None,
           'compiler': os.environ['CACHE_TEST_NIM'], 'pid': os.getpid()}
+trace = area / (name + '.trace')
+with trace.open('a') as log: log.write('enter\\n')
 (area / (name + '.json')).write_text(json.dumps(record))
 if os.environ.get('CACHE_TEST_PAIR'):
-    until = time.monotonic() + 30
+    bound = float(os.environ['CACHE_TEST_RENDEZVOUS'])
+    until = time.monotonic() + bound
     while not all((area / (x + '.json')).exists() for x in ('alpha', 'beta')):
-        if time.monotonic() >= until: raise RuntimeError('Other real compiler did not arrive')
+        if time.monotonic() >= until:
+            sys.stderr.write('Rendezvous: the other real compiler did not arrive within %g s\\n' % bound)
+            sys.exit(75)
         time.sleep(0.005)
+with trace.open('a') as log: log.write('exec\\n')
 os.execv(os.environ['CACHE_TEST_NIM'], [os.environ['CACHE_TEST_NIM'], *args])
 """)
             (launcher / "nim").chmod(0o755)
@@ -277,22 +326,56 @@ os.execv(os.environ['CACHE_TEST_NIM'], [os.environ['CACHE_TEST_NIM'], *args])
                 source.write_text(source.read_text().replace("Ready card", "CACHE_" + name.upper()))
                 projects[name] = project
 
-            def compile_project(name, project, paired=False):
+            calibration = area / "calibration"
+            shutil.copytree(REPO / "examples/source_project", calibration,
+                ignore=shutil.ignore_patterns("catalog-producer*", "catalog.json", "catalog-nimcache-*"))
+            overruns = []
+
+            def compile_project(name, project, paired=False, bound=None):
                 env = {**os.environ, "ISONIM_SOURCE_FRAMEWORK": str(REPO),
                     "PATH": str(launcher) + os.pathsep + os.environ["PATH"],
                     "CACHE_TEST_AREA": str(area), "CACHE_TEST_RUN": name,
                     "CACHE_TEST_NIM": real_nim}
+                env.pop("CACHE_TEST_RENDEZVOUS", None)
                 if paired:
                     env["CACHE_TEST_PAIR"] = "1"
+                    env["CACHE_TEST_RENDEZVOUS"] = str(bound)
                 else:
                     env.pop("CACHE_TEST_PAIR", None)
-                return subprocess.run(["python3", str(REPO / "tools/build_source_catalog.py"), str(project)],
-                    env=env, text=True, capture_output=True, timeout=120)
+                result, elapsed, output = run_catalog_build(project, env, bound)
+                trace = area / (name + ".trace")
+                steps = trace.read_text().split() if trace.exists() else []
+                where = (f"launcher entered {steps.count('enter')}x, real compiler exec'd "
+                    f"{steps.count('exec')}x; output so far: {output[-2000:]!r}")
+                if result is None:
+                    overruns.append(f"{name}: still running at its {bound:.0f} s bound "
+                        f"({elapsed:.1f} s), its process group was killed; {where}")
+                elif paired and result.returncode == RENDEZVOUS_EXIT and "did not arrive" in output:
+                    overruns.append(f"{name}: the other paired compiler did not reach the "
+                        f"rendezvous within {bound:.0f} s; {where}")
+                return result, elapsed
+
+            def require_completed(allowance):
+                if overruns:
+                    raise CatalogBuildEnvironmentFailure(
+                        "ENVIRONMENT FAILURE, not a cache-isolation defect: a real catalog build "
+                        f"did not finish within the bound this host earned ({allowance}).\n"
+                        + "\n".join(overruns))
+
+            # Measure this host first: one unpaired cold build through the same
+            # launcher and real compiler sets the bound for every later build.
+            measured, calibrated = compile_project("calibration", calibration, bound=CALIBRATION_BOUND)
+            require_completed(f"the unpaired cold build that calibrates the host gets {CALIBRATION_BOUND} s")
+            self.assertEqual(measured.returncode, 0, measured.stdout + measured.stderr)
+            bound = max(BUILD_BOUND_FLOOR, BUILD_BOUND_FACTOR * calibrated)
+            allowance = (f"an unpaired cold build took {calibrated:.1f} s; paired, repeated and "
+                f"failing builds get {bound:.0f} s = max({BUILD_BOUND_FLOOR}, {BUILD_BOUND_FACTOR} x that)")
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                pending = {name: pool.submit(compile_project, name, project, True)
+                pending = {name: pool.submit(compile_project, name, project, True, bound)
                             for name, project in projects.items()}
-                results = {name: future.result() for name, future in pending.items()}
+                results = {name: future.result()[0] for name, future in pending.items()}
+            require_completed(allowance)
             records = []
             for name, result in results.items():
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -304,13 +387,15 @@ os.execv(os.environ['CACHE_TEST_NIM'], [os.environ['CACHE_TEST_NIM'], *args])
                 records.append(json.loads((area / (name + ".json")).read_text()))
             # A fixed per-project cache would pass only the two-project control;
             # repeat the same project to require per-invocation isolation too.
-            repeat = compile_project("repeat", projects["alpha"])
+            repeat, _ = compile_project("repeat", projects["alpha"], bound=bound)
+            require_completed(allowance)
             self.assertEqual(repeat.returncode, 0, repeat.stdout + repeat.stderr)
             records.append(json.loads((area / "repeat.json").read_text()))
             catalog_before = (projects["alpha"] / ".isonim/catalog.json").read_bytes()
             with (projects["alpha"] / "stories.nim").open("a") as source:
                 source.write('\nlet cacheFailure: int = "actual type error"\n')
-            failure = compile_project("failure", projects["alpha"])
+            failure, _ = compile_project("failure", projects["alpha"], bound=bound)
+            require_completed(allowance)
             self.assertNotEqual(failure.returncode, 0)
             self.assertIn("type mismatch", failure.stdout + failure.stderr)
             self.assertEqual((projects["alpha"] / ".isonim/catalog.json").read_bytes(), catalog_before)
@@ -330,6 +415,77 @@ os.execv(os.environ['CACHE_TEST_NIM'], [os.environ['CACHE_TEST_NIM'], *args])
                     "returncodes": {**{k: v.returncode for k, v in results.items()},
                                     "repeat": repeat.returncode, "failure": failure.returncode},
                     "catalogs": {k: json.loads((projects[k] / ".isonim/catalog.json").read_text()) for k in results}}, indent=2))
+
+def _process_alive(pid):
+    """True while ``pid`` runs; a zombie awaiting its reaper has stopped."""
+    stat = Path("/proc") / str(pid) / "stat"
+    try:
+        return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+    except OSError:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+
+class ConcurrentCatalogCacheEnvironment(unittest.TestCase):
+    """A paired build that overruns its bound is reported as the host's failure.
+
+    Runs the concurrent cache test in a child interpreter whose ``nim`` hangs
+    when launched for the paired builds and is the real compiler otherwise.
+    The child must end in bounded time with an environment failure, not a bare
+    ``TimeoutExpired`` that reads like a cache defect, and must leave no
+    compiler running.
+    """
+
+    def test_stalled_paired_compile_is_reported_as_environment_failure(self):
+        real_nim = shutil.which("nim")
+        self.assertIsNotNone(real_nim, "The owning environment must supply real Nim")
+        with tempfile.TemporaryDirectory(prefix="isonim-stalled-compiler-") as temporary:
+            area = Path(temporary)
+            stub = area / "bin"
+            stub.mkdir()
+            pids = area / "stalled"
+            pids.mkdir()
+            (stub / "nim").write_text("""#!/usr/bin/env python3
+import os, pathlib, sys, time
+if os.environ.get('CACHE_TEST_PAIR'):
+    (pathlib.Path(os.environ['STALL_TEST_PIDS']) / str(os.getpid())).touch()
+    time.sleep(900)
+    sys.exit(1)
+os.execv(os.environ['STALL_TEST_NIM'], [os.environ['STALL_TEST_NIM'], *sys.argv[1:]])
+""")
+            (stub / "nim").chmod(0o755)
+            env = {**os.environ, "PATH": str(stub) + os.pathsep + os.environ["PATH"],
+                "STALL_TEST_NIM": real_nim, "STALL_TEST_PIDS": str(pids)}
+            env.pop("ISONIM_CACHE_TEST_EVIDENCE", None)
+            stalled, alive = [], []
+            try:
+                result = subprocess.run([sys.executable, str(Path(__file__).resolve()),
+                    "ConcurrentCatalogCaches.test_real_concurrent_projects_use_private_invocation_caches"],
+                    env=env, capture_output=True, text=True, timeout=900)
+            finally:
+                stalled = [int(entry.name) for entry in pids.iterdir()]
+                until = time.monotonic() + 10
+                while True:
+                    alive = [pid for pid in stalled if _process_alive(pid)]
+                    if not alive or time.monotonic() >= until:
+                        break
+                    time.sleep(0.1)
+                for pid in alive:
+                    os.kill(pid, signal.SIGKILL)
+            output = result.stdout + result.stderr
+            self.assertEqual(len(stalled), 2, "Both paired compilers must have stalled\n" + output)
+            self.assertNotEqual(result.returncode, 0, output)
+            self.assertIn("CatalogBuildEnvironmentFailure", output)
+            self.assertIn("not a cache-isolation defect", output)
+            self.assertNotIn("TimeoutExpired", output)
+            self.assertIn("FAILED (errors=1)", output)
+            self.assertEqual(alive, [], "A build that overran its bound left its compiler running\n" + output)
+
 
 if __name__ == "__main__":
     unittest.main()
