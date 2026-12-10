@@ -527,6 +527,11 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_rpc_dispatch.nim
     {{rq}} nim c -r tests/test_static_dist_dev_server.nim
     {{rq}} nim c -r tests/test_file_routes.nim
+    # The manifest's helpers, policy tests, dispatch and the clients' decoder.
+    {{rq}} nim c -r tests/test_route_spec.nim
+    {{rq}} nim c -r tests/test_route_policy.nim
+    {{rq}} nim c -r tests/test_route_dispatch.nim
+    {{rq}} nim c -r tests/test_json_decode.nim
     # isonim/content and isonim/theming/dtcg: the content libraries static
     # sites, blogs and HTML email share (Markdown, front matter, anchors,
     # highlighting, directives, DTCG tokens). Pure, so they run on both
@@ -796,6 +801,7 @@ test-js: build-tailwind
     {{rq}} nim js -r tests/test_accessibility.nim
     {{rq}} nim js -r tests/test_router.nim
     {{rq}} nim js -r tests/test_navigator.nim
+    {{rq}} nim js -r tests/test_json_decode.nim
     # An application's own navigator does not compile the router in.
     {{rq}} nim js -d:release --out:build/navigator_only.js tests/fixtures/navigator_only.nim
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" build/navigator_only.js
