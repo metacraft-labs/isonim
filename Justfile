@@ -2550,22 +2550,23 @@ test-editor-capture-fault-gui: _require-dev-chromium node-deps
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_capture_fault_gui.mjs
 
-# The status bar's notice for a preview read that could not put the page
-# back (its words, its Reload preview and Dismiss actions), and a source
-# conflict naming its scope in plain words rather than the enum. Native and
-# strict executed Node JS.
 # A math function a rule declares for a box side (`calc(2px + 3px)`) is
 # shown as authored, wherever the rule sits in its `<style>` element: under
 # `@media`, `@supports` or `@layer`, nested in a style rule, at the top
 # level; the text is read from source by the rule's CSSOM path and shown
 # only where it parses to what the preview's stylesheet holds, the rendered
-# value otherwise (editor spec "Numeric Inputs" and "Visual box model").
-# The editor example's real writer.
+# value otherwise; one holding `var()`, kept by the CSSOM as written, is
+# shown as it reads, in a linked sheet too (editor spec "Numeric Inputs" and
+# "Visual box model"). The editor example's real writer.
 test-editor-authored-math-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
     {{rq}} timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_authored_math_gui.mjs
 
+# The status bar's notice for a preview read that could not put the page
+# back (its words, its Reload preview and Dismiss actions), and a source
+# conflict naming its scope in plain words rather than the enum. Native and
+# strict executed Node JS.
 test-editor-capture-fault-notice:
     {{rq}} nim c -r --out:build/test_editor_capture_fault_notice tests/test_editor_capture_fault_notice.nim
     {{rq}} nim js -d:nodejs --out:build/test_editor_capture_fault_notice.js tests/test_editor_capture_fault_notice.nim

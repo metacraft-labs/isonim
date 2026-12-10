@@ -2221,6 +2221,7 @@ __ISONIM_SCENE_GRAPH_WALK__
   // serialises `calc(2px + 3px)` as `calc(5px)`, so a deciding block's text
   // for a side that holds one is read from source (`authoredSideText`).
   const ISONIM_MATH_FUNCTION = /(^|[^\w-])(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp)\(/i;
+  const ISONIM_SUBSTITUTION_FUNCTION = /(^|[^\w-])(var|env|attr)\(/i;
   // What the key of a rule says of where it is: its kind and selector as
   // written (`authoredSelector`, so a rule held at rest keeps its name), or
   // its condition or layer name. A rule of the preview's sheet and one
@@ -2274,10 +2275,32 @@ __ISONIM_SCENE_GRAPH_WALK__
     }
     return stack.length === 1 ? root : null;
   }
+  // The at-keyword a source prelude must start with to be a rule of a key's
+  // kind (none for a style rule), or `undefined` where any prelude may be.
+  const ISONIM_KEY_KEYWORDS = { CSSStyleRule: '', CSSMediaRule: 'media',
+    CSSSupportsRule: 'supports', CSSLayerBlockRule: 'layer',
+    CSSContainerRule: 'container', CSSScopeRule: 'scope' };
+  function preludeMayHaveKey(prelude, key) {
+    const keyword = ISONIM_KEY_KEYWORDS[key.split(' ')[0]];
+    if (keyword === undefined) return true;
+    const at = prelude.match(/^@([\w-]+)/);
+    return keyword === '' ? !at : !!at && at[1].toLowerCase() === keyword;
+  }
   // A source block's key: its prelude parsed, inside its ancestors' preludes
   // (a nested selector is read against its parent's), in a scratch sheet.
-  // `null` for one the browser drops.
+  // `null` for one the browser drops. The answer depends on the text alone,
+  // so it is kept across captures (a large sheet's preludes are parsed once,
+  // not once per side read), up to a bound.
+  const sourceKeyMemo = new Map();
   function sourceBlockKey(context, prelude) {
+    const memo = context.join('\x1f') + '\x1e' + prelude;
+    if (sourceKeyMemo.has(memo)) return sourceKeyMemo.get(memo);
+    if (sourceKeyMemo.size >= 20000) sourceKeyMemo.clear();
+    const key = parsedBlockKey(context, prelude);
+    sourceKeyMemo.set(memo, key);
+    return key;
+  }
+  function parsedBlockKey(context, prelude) {
     try {
       const scratch = new CSSStyleSheet();
       scratch.replaceSync(context.map((outer) => outer + '{').join('') + prelude + '{}' +
@@ -2327,15 +2350,12 @@ __ISONIM_SCENE_GRAPH_WALK__
       };
       walkLive(sheet.cssRules, 0);
       const written = [];
-      const keyMemo = new Map();
-      const keyOf = (context, prelude) => {
-        const at = context.join('\x1f') + '\x1e' + prelude;
-        if (!keyMemo.has(at)) keyMemo.set(at, sourceBlockKey(context, prelude));
-        return keyMemo.get(at);
-      };
       const walkSource = (blocks, depth, context) => {
         for (const block of blocks) {
-          if (keyOf(context, block.prelude) !== keys[depth]) continue;
+          // A prelude of another kind (an at-rule where the key is a style
+          // rule, another at-keyword) cannot have the key: not parsed.
+          if (!preludeMayHaveKey(block.prelude, keys[depth]) ||
+              sourceBlockKey(context, block.prelude) !== keys[depth]) continue;
           if (depth === keys.length - 1) written.push(block);
           else walkSource(block.children, depth + 1, context.concat([block.prelude]));
         }
@@ -3139,8 +3159,11 @@ __ISONIM_SCENE_GRAPH_WALK__
             }
             // A math function as the CSSOM serialises it (`calc(5px)`) is not
             // what was written: it is read from the rule's source, wherever
-            // the rule sits, or the field shows the rendered value.
-            if (block !== el.style && ISONIM_MATH_FUNCTION.test(specified)) {
+            // the rule sits, or the field shows the rendered value. One that
+            // holds a substitution (`calc(var(--gap) + 2px)`) is kept by the
+            // CSSOM as written, in any sheet, and is taken as it reads.
+            if (block !== el.style && ISONIM_MATH_FUNCTION.test(specified) &&
+                !ISONIM_SUBSTITUTION_FUNCTION.test(specified)) {
               const rule = rules.find((candidate) => ruleIdentity(candidate) === decided);
               specified = rule ? authoredSideText(rule, side, shorthand) : '';
             }

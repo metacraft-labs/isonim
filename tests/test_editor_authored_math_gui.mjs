@@ -28,6 +28,9 @@
  * 8. A page script that changed the rule in place (`calc(3px + 3px)`): the
  *    source no longer holds what renders, so the field shows 6, not the
  *    source's text nor the CSSOM's `calc(6px)`.
+ * 9-10. `calc(var(--gap) + 2px)`, which the CSSOM keeps as written, in a
+ *    rule of a linked sheet (no source text to read) and of a `<style>`
+ *    element: shown as authored.
  *
  * No mocks. The host (`tests/helpers/editor_shorthand_order_workspace.nim`)
  * is the editor example with its real writer, preview document and browser
@@ -48,11 +51,13 @@ const pub=mkdtempSync(path.join(process.env.ISONIM_POPUP_ARTIFACTS||tmpdir(),'au
 copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
-let rule='',extraCss='',afterStyleScript='';
-const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandCardRule='+JSON.stringify(rule)+';window.__isonimShorthandExtraCss='+JSON.stringify(extraCss)+';window.__isonimShorthandAfterStyleScript='+JSON.stringify(afterStyleScript)+';</script><script src="editor.js"></script>');
+let rule='',extraCss='',afterStyleScript='',linkHref='',linkedCss='';
+const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandCardRule='+JSON.stringify(rule)+';window.__isonimShorthandExtraCss='+JSON.stringify(extraCss)+';window.__isonimShorthandAfterStyleScript='+JSON.stringify(afterStyleScript)+';window.__isonimShorthandLink='+JSON.stringify(linkHref)+';</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.html':'text/html'};
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page());return;}
+  // The stylesheet the preview links, same origin, so its rules are read.
+  if(name==='linked.css'){res.writeHead(200,{'content-type':'text/css'});res.end(linkedCss);return;}
   const file=path.join(pub,path.basename(name));if(!existsSync(file)){res.writeHead(404);res.end();return;}
   res.writeHead(200,{'content-type':types[path.extname(file)]||'application/octet-stream'});res.end(readFileSync(file));});
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
@@ -74,8 +79,8 @@ try {
     while(Date.now()<deadline){last=await read();try{assert.deepEqual(last,expected);return;}catch{}await p.waitForTimeout(100);}
     assert.deepEqual(last,expected,what);
   }
-  async function open(startRule,startCss='',script=''){
-    rule=startRule;extraCss=startCss;afterStyleScript=script;await p.goto(origin+'/');
+  async function open(startRule,startCss='',script='',linked=''){
+    rule=startRule;extraCss=startCss;afterStyleScript=script;linkedCss=linked;linkHref=linked?origin+'/linked.css':'';await p.goto(origin+'/');
     await p.getByRole('button',{name:'Open Components section'}).click();
     await p.getByRole('button',{name:'Toggle DestinationCard stories'}).click();
     await p.getByRole('button',{name:'Select story DestinationCard / Default'}).click();
@@ -120,6 +125,18 @@ try {
   assert.equal(await computed('padding-top'),'6px','the script changed the rule');
   await assertPoll(()=>field('Padding top').inputValue(),'6','a rule a script changed in place');
   cases.push('a calc() the source no longer holds shows the rendered value');
+  // 9-10. A math function holding a substitution: the CSSOM keeps it as
+  // written, so it is shown as authored in a linked sheet, which has no
+  // source text to read, as in a `<style>` rule.
+  const V='article.destination-card { padding-top: calc(var(--gap) + 2px); }';
+  for(const [extra,linked,what] of [
+    ['','@media (min-width: 1px) { '+V+' }\n','a rule of a linked sheet'],
+    ['@media (min-width: 1px) { '+V+' }\n','','a <style> rule']]){
+    await open('padding: 18px; --gap: 3px;',extra,'',linked);
+    assert.equal(await computed('padding-top'),'5px',what+': the case renders 5px');
+    await assertPoll(()=>field('Padding top').inputValue(),'calc(var(--gap) + 2px)',what);
+    cases.push('a calc() holding var() in '+what+' is shown as authored');
+  }
   assert.deepEqual(errors,[],'page errors');
   console.log('authored math GUI: '+cases.length+' cases passed\n- '+cases.join('\n- '));
 } finally {
