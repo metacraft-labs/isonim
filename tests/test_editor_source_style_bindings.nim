@@ -786,3 +786,37 @@ suite "A page rule the project does not opt in withholds a class rule only where
   test "a constant the page wraps in a layer loses to the page's unlayered rules; one wrapped in @media does not":
     check offered("* { padding: 0; }", "", wrap = true) == @["width"]
     check offered("* { padding: 0; }", "", wrapIn = "@media (min-width: 1px)") == all
+
+suite "Source-preserving literal edits":
+  ## `source_style_values`: the narrow literal rewrites the native writer
+  ## makes to a quad (padding, margin), a direct variable reference and a
+  ## rotation, preserving the authored text it does not change.
+  test "a quad edit writes the shortest form CSS reads the same":
+    check patchCssQuad("padding", "1px 2px 3px 4px", "2px", 3) == "1px 2px 3px"
+    check patchCssQuad("padding", "1px 2px 3px 4px", "1px", 2) == "1px 2px 1px 4px"
+    check patchCssQuad("padding", "1px 2px 3px 2px", "1px", 2) == "1px 2px"
+    check patchCssQuad("padding", "1px 2px", "2px", 0) == "2px 2px 1px"
+    check patchCssQuad("padding", "1px 2px 1px 1px", "1px", 1) == "1px"
+    check patchCssQuad("padding", "1px 2px 3px", "4px", 0) == "4px 2px 3px"
+
+  test "an edit that changes nothing keeps the authored text":
+    check patchCssQuad("padding", "1px  2px", "1px", 0) == "1px  2px"
+    check patchCssQuad("margin", "0 0 0 0", "0", 1) == "0 0 0 0"
+
+  test "a direct variable reference needs a name after its dashes":
+    check directCssVariable("var(--)") == ""
+    check directCssVariable("var(--a)") == "--a"
+    check directCssVariable(" var(--space-2) ") == "--space-2"
+
+  test "a unitless zero is a rotation; another unitless number is not":
+    let zero = rotationAngle("0")
+    check zero.supported
+    check zero.unit == "deg" and zero.degrees == 0.0
+    check not rotationAngle("10").supported
+    check rotationLiteral("rotate(0)").supported
+
+  test "a transform function given more arguments than it takes is read-only":
+    check not rotationLiteral("rotate(10deg 20deg)").supported
+    check not rotationLiteral("rotate(10deg) translateX(1px 2px)").supported
+    check not rotationLiteral("rotate(10deg) scaleY(1, 2)").supported
+    check rotationLiteral("rotate(10deg) translate(1px, 2px)").supported
