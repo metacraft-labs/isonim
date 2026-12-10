@@ -746,6 +746,33 @@ const paintOnlyProperties = ["background-color", "opacity", "border-color", "out
 proc tplEffect(body: NimNode): NimNode {.compileTime.} =
   newCall(bindSym"createRenderEffect", newProc(params = [newEmptyNode()], body = newStmtList(body)))
 
+# Constant attribute values. The macro sees untyped syntax, so it can tell a
+# literal from everything else, but not a `const` (a design token such as
+# `ColorSurface`) or a constant expression (`"1px solid " & ColorBorder`) from
+# a value that changes. Such a value cannot change, and a render effect for it
+# is a computation with no sources, one per attribute and per row. So the
+# decision is emitted into the generated code and made by the compiler: a
+# value that folds at compile time (`compiles(static(value))`) is written once
+# while the element is built; any other value (a signal read, a `let`, a
+# parameter) is written in a render effect, as before.
+#
+# Only the probe evaluates the value at compile time; the write that is kept
+# evaluates the authored expression once, at run time, exactly as a literal
+# attribute is written. Applies to the client arm only: the server arms write
+# every value once anyway.
+
+proc foldsAtCompileTime(value: NimNode): NimNode {.compileTime.} =
+  ## `compiles(static(value))`: true for a literal, a `const` and a constant
+  ## expression; false for anything known only at run time.
+  newCall(ident"compiles", nnkStaticExpr.newTree(value.copyNimTree))
+
+proc onceIfConstant(value, write: NimNode): NimNode {.compileTime.} =
+  ## `write` once when `value` folds at compile time, else `write` in a render
+  ## effect (see "Constant attribute values").
+  nnkWhenStmt.newTree(
+    nnkElifBranch.newTree(foldsAtCompileTime(value), newStmtList(write.copyNimTree)),
+    nnkElse.newTree(newStmtList(tplEffect(write.copyNimTree))))
+
 proc byStyleSource(rendererSym, sheetBranch, expandBranch: NimNode): NimNode {.compileTime.} =
   ## `sheetBranch` for a renderer that declares `classesStyledByStylesheet`
   ## true, `expandBranch` for every other renderer.
@@ -1152,7 +1179,7 @@ proc processElement(rendererSym: NimNode; node: NimNode;
               stmts.add(setAttr)
             else:
               stmts.add(whenStringTyped(attrVal,
-                newStmtList(tplEffect(setAttr)), newStmtList(listen)))
+                newStmtList(onceIfConstant(authoredVal, setAttr)), newStmtList(listen)))
           elif attrName == "class" and not isDynamic(attrVal):
             # Static class attribute — always set as attribute (for CSS/debugging),
             # AND expand recognized Tailwind utilities to setStyle calls on native.
@@ -1185,25 +1212,18 @@ proc processElement(rendererSym: NimNode; node: NimNode;
                 else:
                   newCall(newDotExpr(rendererSym, ident"setStyle"),
                           elSym, newStrLitNode(cssName), attrVal)
-              let effectBody = newProc(
-                params = [newEmptyNode()],
-                body = newStmtList(write)
-              )
-              stmts.add(newCall(bindSym"createRenderEffect", effectBody))
+              # Once for a constant (see "Constant attribute values").
+              stmts.add(onceIfConstant(authoredVal, write))
           elif not isDynamic(attrVal):
             # Static attribute
             emitEditableAssign(stmts, rendererSym, elSym, node, "setAttribute",
                                sceneId, attrName, attrVal, privacy, htmlTag)
           else:
-            # Dynamic attribute - wrap in effect
-            let effectBody = newProc(
-              params = [newEmptyNode()],
-              body = newStmtList(
-                newCall(newDotExpr(rendererSym, ident"setAttribute"),
-                        elSym, newStrLitNode(attrName), attrVal)
-              )
-            )
-            stmts.add(newCall(bindSym"createRenderEffect", effectBody))
+            # Any other value: once for a constant (see "Constant attribute
+            # values"), otherwise in a render effect.
+            stmts.add(onceIfConstant(authoredVal,
+              newCall(newDotExpr(rendererSym, ident"setAttribute"),
+                      elSym, newStrLitNode(attrName), attrVal)))
 
       of nnkStmtList:
         # Child block
@@ -1369,7 +1389,7 @@ proc tplElement(rendererSym, node: NimNode; parent: int;
           let setAttr = newCall(newDotExpr(rendererSym, ident"setAttribute"),
                                 holeSym, newStrLitNode(attrName), value.copyNimTree)
           pending.add whenStringTyped(value,
-            newStmtList(tplEffect(setAttr)), newStmtList(listen))
+            newStmtList(onceIfConstant(value, setAttr)), newStmtList(listen))
       elif attrName == "class":
         if not isDynamic(value):
           if value.kind notin {nnkStrLit, nnkRStrLit, nnkTripleStrLit}: return false
@@ -1379,7 +1399,7 @@ proc tplElement(rendererSym, node: NimNode; parent: int;
               styles.add (prop, val)
         else:
           ensureHole()
-          pending.add tplEffect(newCall(newDotExpr(rendererSym, ident"setAttribute"),
+          pending.add onceIfConstant(value, newCall(newDotExpr(rendererSym, ident"setAttribute"),
                                         holeSym, newStrLitNode("class"), value))
       elif isStyleProperty(attrName):
         let cssName = toStyleName(attrName)
@@ -1390,10 +1410,10 @@ proc tplElement(rendererSym, node: NimNode; parent: int;
         else:
           ensureHole()
           if cssName in paintOnlyProperties:
-            pending.add tplEffect(typedOr(rendererSym, "setPaintStyle", "setStyle",
+            pending.add onceIfConstant(value, typedOr(rendererSym, "setPaintStyle", "setStyle",
                                           holeSym, newStrLitNode(cssName), value))
           else:
-            pending.add tplEffect(newCall(newDotExpr(rendererSym, ident"setStyle"),
+            pending.add onceIfConstant(value, newCall(newDotExpr(rendererSym, ident"setStyle"),
                                           holeSym, newStrLitNode(cssName), value))
       else:
         if not isDynamic(value):
@@ -1401,7 +1421,7 @@ proc tplElement(rendererSym, node: NimNode; parent: int;
           attrs.add (attrName, value.strVal)
         else:
           ensureHole()
-          pending.add tplEffect(newCall(newDotExpr(rendererSym, ident"setAttribute"),
+          pending.add onceIfConstant(value, newCall(newDotExpr(rendererSym, ident"setAttribute"),
                                         holeSym, newStrLitNode(attrName), value))
     of nnkStmtList:
       childBodies.add arg

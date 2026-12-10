@@ -460,6 +460,7 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_dsl"),
   spec("test_dsl_ssr"),
   spec("test_dsl_helper_calls"),
+  spec("test_dsl_constant_attributes"),
   spec("test_ssr"),
   spec("test_ssr_routing"),
   spec("test_streaming"),

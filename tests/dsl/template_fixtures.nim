@@ -51,3 +51,17 @@ proc withFragment(r: MockRenderer): MockNode =
         li: text "b"
         fragment:
           li: text "c"
+
+const
+  FixtureTone = "#fafafa"
+  FixtureBorder = "1px solid " & "#d0d0d0"
+  FixtureKind = "token"
+
+proc tokenCard(r: MockRenderer): MockNode =
+  ## Attribute, style, class and inline-handler values that are constants but
+  ## not literals: holes in the template, each written once.
+  ui(r):
+    tdiv(class = FixtureKind & "-card", `data-kind` = FixtureKind,
+         background_color = FixtureTone, border = FixtureBorder,
+         onsubmit = "return " & "false"):
+      span(title = FixtureKind): text "t"

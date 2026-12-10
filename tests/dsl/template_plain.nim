@@ -5,4 +5,5 @@ import isonim/dsl/ui
 
 include template_fixtures
 
-export staticCard, dynamicRow, withHandlers, mixed, inlineHandlers, withFragment
+export staticCard, dynamicRow, withHandlers, mixed, inlineHandlers, withFragment,
+  tokenCard

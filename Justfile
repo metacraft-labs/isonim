@@ -481,6 +481,7 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_streaming.nim
     {{rq}} nim c -r tests/test_dsl_ssr.nim
     {{rq}} nim c -r tests/test_dsl_helper_calls.nim
+    {{rq}} nim c -r tests/test_dsl_constant_attributes.nim
     {{rq}} nim c -r tests/test_round_trip.nim
     {{rq}} nim c -r tests/test_benchmark.nim
     {{rq}} nim c -r tests/test_viewmodel.nim
@@ -769,6 +770,7 @@ test-js: build-tailwind
     {{rq}} nim js -r tests/test_rxcore.nim
     {{rq}} nim js -r tests/test_dsl.nim
     {{rq}} nim js -r tests/test_dsl_helper_calls.nim
+    {{rq}} nim js -r tests/test_dsl_constant_attributes.nim
     {{rq}} nim js -r tests/test_web.nim
     {{rq}} nim js -r tests/test_demo_vm.nim
     {{rq}} nim js -r tests/test_benchmark.nim

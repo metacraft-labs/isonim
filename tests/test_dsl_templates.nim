@@ -139,3 +139,19 @@ suite "static subtree templates":
       check lastTemplate.nodes.len == 7
       check dump(templated) == dump(template_plain.withFragment(r))
       dispose()
+
+  test "constant non-literal values are written once, with no computation":
+    var count = -1
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      templateCalls = 0
+      let templated = tokenCard(r)
+      count = getOwner().owned.len
+      check templateCalls == 1
+      check templated.attributes["class"] == "token-card"
+      check templated.attributes["onsubmit"] == "return false"
+      check templated.styles["border"] == "1px solid #d0d0d0"
+      check templated.children[0].attributes["title"] == "token"
+      check dump(templated) == dump(template_plain.tokenCard(r))
+      dispose()
+    check count == 0
