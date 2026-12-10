@@ -16,8 +16,18 @@
 ## Everything goes through the pure, filesystem-free parser, so the
 ## same assertions hold on both targets. No test doubles.
 
-import std/unittest
+import std/[monotimes, strutils, times, unittest]
 import isonim/content/markdown
+
+template parseWithin(raw: string; limit: Duration): seq[Block] =
+  ## Parses `raw` and checks the parse took less than `limit`: a guard on
+  ## the block scanner's cost, so a rescan per line shows up as a failure.
+  let started = getMonoTime()
+  let parsed = parseMarkdownBlocks(raw)
+  let took = getMonoTime() - started
+  checkpoint "parse took " & $took
+  check took < limit
+  parsed
 
 suite "isonim/content/markdown -- block and inline parsing":
   test "parseMarkdownBlocks translates a heading (with its stable anchor ID) and a paragraph with inline code":
@@ -300,6 +310,32 @@ suite "isonim/content/markdown -- :::tabs":
     check tabs[1].title == "Next"
     check spansText(tabs[1].blocks[0].spans) == "Next."
     check spansText(blocks[1].spans) == "After."
+
+  test "unclosed nested ':::tabs' openers parse in linear time":
+    # Each unclosed nested opener once restarted the scan of every line
+    # after it, doubling the work per line.
+    let few = parseWithin(":::tabs\n@tab A\n" & repeat(":::tabs\n", 40), initDuration(seconds = 1))
+    check few.len == 1
+    check few[0].kind == bkTabs
+    check few[0].tabs.len == 1
+    let many = parseWithin(":::tabs\n@tab A\n" & repeat(":::tabs\n", 20_000), initDuration(seconds = 1))
+    check many.len == 1
+    check many[0].tabs.len == 1
+    let bare = parseWithin(repeat(":::tabs\n", 20_000), initDuration(seconds = 1))
+    check bare.len == 1
+    check bare[0].kind == bkTabs
+
+  test "unclosed directives and fences in a tabs body parse in linear time":
+    let directives = parseWithin(":::tabs\n@tab A\n" & repeat(":::x\n", 20_000), initDuration(seconds = 1))
+    check directives.len == 1
+    check directives[0].tabs.len == 1
+    check directives[0].tabs[0].blocks.len == 1
+    check directives[0].tabs[0].blocks[0].kind == bkAdmonition
+    let fences = parseWithin(":::tabs\n@tab A\n" & repeat("```x\n", 20_000), initDuration(seconds = 1))
+    check fences.len == 1
+    check fences[0].tabs.len == 1
+    check fences[0].tabs[0].blocks.len == 1
+    check fences[0].tabs[0].blocks[0].kind == bkCodeFence
 
 suite "isonim/content/markdown -- content directives":
   test ":::cards / :::card parses into a bkCardGrid with title/icon/href + description":

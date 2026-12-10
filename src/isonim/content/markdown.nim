@@ -23,7 +23,7 @@
 ## re-exports this module); the AST types are the same types, so every
 ## consumer of either path sees one `Block` and one `InlineSpan`.
 
-import std/[strutils, algorithm]
+import std/[strutils, algorithm, tables]
 import ./anchors
 import ./fragments
 export fragments
@@ -1431,33 +1431,75 @@ proc captionParagraph(lines: seq[string]; start: int): tuple[text: string, next:
 proc isTabsOpener(strippedLine: string): bool =
   strippedLine.startsWith(":::") and strippedLine[3 .. ^1].strip().toLowerAscii() == "tabs"
 
-proc nestedBlockEnd(lines: seq[string]; start: int): int =
-  ## Inside a `:::tabs` body: when `lines[start]` opens a block whose body
-  ## may hold a bare `:::` or an `@tab` line of its own -- a code fence, a
-  ## nested `:::tabs`, or a directive that reads up to a closing `:::`
-  ## (content directives, `:::figure`, registered directives, admonitions)
-  ## -- the index of the line after that block, closer included, so the
-  ## tabs neither close nor start a panel inside it. `start` when the line
-  ## opens no such block (`:::video` is a single line) or its closer is
-  ## missing, so an unclosed block ends with the panel instead of
-  ## swallowing the tabs' own closer.
+type TabsScan = object
+  ## Lookups over one `parseBlocks` call's lines, built once, on its first
+  ## `:::tabs` block, so that finding a nested block's end inside a tabs
+  ## body is O(1) or a walk over lines the caller then skips. Without
+  ## them every unclosed nested block would rescan the rest of the input.
+  ready: bool
+  nextBare: seq[int]               ## first bare `:::` at or after line j; lines.len if none
+  widestCloser: array[2, seq[int]] ## widest closing fence at or after line j, backtick [0] or tilde [1]; 0 if none
+
+proc initTabsScan(lines: seq[string]): TabsScan =
+  let n = lines.len
+  result.ready = true
+  result.nextBare = newSeq[int](n + 1)
+  result.nextBare[n] = n
+  for m in 0 .. 1: result.widestCloser[m] = newSeq[int](n + 1)
+  for j in countdown(n - 1, 0):
+    let s = lines[j].strip()
+    result.nextBare[j] = (if s == ":::": j else: result.nextBare[j + 1])
+    for m in 0 .. 1: result.widestCloser[m][j] = result.widestCloser[m][j + 1]
+    let width = fenceWidth(s)
+    if width >= 3 and s[width .. ^1].strip().len == 0:
+      let m = ord(s[0] == '~')
+      result.widestCloser[m][j] = max(result.widestCloser[m][j], width)
+
+proc skippedBlockEnd(scan: TabsScan; lines: seq[string]; start: int): int =
+  ## Inside a `:::tabs` body: when `lines[start]` opens a code fence or a
+  ## directive that reads up to a closing `:::` (content directives,
+  ## `:::figure`, registered directives, admonitions; not `:::tabs`, see
+  ## `tabsClosers`), the index of the line after its closer, so a `:::` or
+  ## `@tab` line inside it is not the tabs' own. `start` when the line
+  ## opens no such block (`:::video` is a single line) or no closer
+  ## follows anywhere; only then does the block end with the panel. A
+  ## directive's closer is the next bare `:::`, which can be the one the
+  ## author meant for the tabs, exactly as at the top level.
   result = start
   let stripped = lines[start].strip()
   let width = fenceWidth(stripped)
   if width >= 3:
-    var j = start + 1
-    while j < lines.len and not closesFence(lines[j], stripped[0], width): inc j
-    if j < lines.len: result = j + 1
-  elif isTabsOpener(stripped):
-    var j = start + 1
-    while j < lines.len:
-      if lines[j].strip() == ":::": return j + 1
-      let next = nestedBlockEnd(lines, j)
-      j = (if next > j: next else: j + 1)
-  elif stripped.startsWith(":::") and stripped != ":::" and directiveName(stripped) != "video":
-    var j = start + 1
-    while j < lines.len and lines[j].strip() != ":::": inc j
-    if j < lines.len: result = j + 1
+    if scan.widestCloser[ord(stripped[0] == '~')][start + 1] >= width:
+      var j = start + 1
+      while not closesFence(lines[j], stripped[0], width): inc j
+      result = j + 1
+  elif stripped.startsWith(":::") and stripped != ":::" and
+      not isTabsOpener(stripped) and directiveName(stripped) != "video":
+    let close = scan.nextBare[start + 1]
+    if close < lines.len: result = close + 1
+
+proc tabsClosers(scan: TabsScan; lines: seq[string]; start: int): Table[int, int] =
+  ## For the `:::tabs` opened at `lines[start]` and every `:::tabs` nested
+  ## in it: the index of the line after its closing bare `:::`, keyed by
+  ## the opener's index. Openers and closers pair like brackets in one
+  ## pass, stepping over fences and other directives whole
+  ## (`skippedBlockEnd`); an unclosed opener has no entry. Pairing in one
+  ## pass gives what scanning each opener's body separately would, since
+  ## the body is read by the same rules whichever opener reads it, and it
+  ## costs one walk over the block instead of one per opener.
+  var open = @[start]
+  var j = start + 1
+  while j < lines.len and open.len > 0:
+    let s = lines[j].strip()
+    if s == ":::":
+      result[open.pop()] = j + 1
+      inc j
+    elif isTabsOpener(s):
+      open.add j
+      inc j
+    else:
+      let blockEnd = skippedBlockEnd(scan, lines, j)
+      j = (if blockEnd > j: blockEnd else: j + 1)
 
 proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
                            resolveContentPath: proc(contentRelPath: string): string {.closure.} = nil;
@@ -1480,6 +1522,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
   ## stays a built-in.
   let lines = body.splitLines()
   var i = 0
+  var tabsScan: TabsScan
   # A caption written above its table, waiting for the table it names.
   var pendingCaption: seq[InlineSpan]
   while i < lines.len:
@@ -1623,6 +1666,8 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
         continue
 
     if isTabsOpener(stripped):
+      if not tabsScan.ready: tabsScan = initTabsScan(lines)
+      let closers = tabsClosers(tabsScan, lines, i)
       inc i
       var tabs: seq[TabPanel] = @[]
       var title = ""
@@ -1646,7 +1691,9 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
         else:
           # A nested block keeps its own `:::` closer and `@tab` lines: the
           # panel parses it as the top level would.
-          let blockEnd = nestedBlockEnd(lines, i)
+          let blockEnd =
+            if isTabsOpener(lineStripped): closers.getOrDefault(i, i)
+            else: skippedBlockEnd(tabsScan, lines, i)
           if blockEnd > i:
             panelLines.add lines[i ..< blockEnd]
             i = blockEnd
