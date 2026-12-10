@@ -525,6 +525,7 @@ test-c: build-tailwind
     # targets; the DTCG suite reads token files, so it is C-only.
     {{rq}} nim c -r tests/test_content_markdown.nim
     {{rq}} nim c -r tests/test_content_frontmatter.nim
+    {{rq}} nim c -r tests/test_content_frontmatter_plain_flow_items.nim
     {{rq}} nim c -r tests/test_content_anchors.nim
     {{rq}} nim c -r tests/test_content_highlight.nim
     {{rq}} nim c -r tests/test_content_directives.nim
@@ -803,6 +804,7 @@ test-js: build-tailwind
     # isonim/content (see test-c).
     {{rq}} nim js -r tests/test_content_markdown.nim
     {{rq}} nim js -r tests/test_content_frontmatter.nim
+    {{rq}} nim js -r tests/test_content_frontmatter_plain_flow_items.nim
     {{rq}} nim js -r tests/test_content_anchors.nim
     {{rq}} nim js -r tests/test_content_highlight.nim
     {{rq}} nim js -r tests/test_content_directives.nim
