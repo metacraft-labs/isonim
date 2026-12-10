@@ -6,7 +6,7 @@
 ## uniformly", and the clause under it that places the box model in Layout and
 ## says how its fields commit; "Numeric Inputs" and "Planned interaction
 ## parity" for the field contract; "Saving" for the act-time refusals, the
-## automatic write and undo across writes. isonim-pm issue
+## automatic write and undo across writes. spec:isonim issue
 ## 2026-09-26-the-consumer-editor-spec-tests-the-inspector-that-was-demolished,
 ## "The removed-controls cases are missing features, not stale tests".
 ##
@@ -851,7 +851,7 @@ suite "shorthand sides follow the rule's declaration order":
   ## (https://www.w3.org/TR/css-cascade-4/#cascade-sort). Editor spec
   ## "Native project source capabilities": sides "respect declaration
   ## order"; "Visual box model": an all-sides field is `Mixed` when the sides
-  ## differ. isonim-pm issue 2026-10-23-a-shorthand-edit-is-shown-on-sides-a-
+  ## differ. spec:isonim issue 2026-10-23-a-shorthand-edit-is-shown-on-sides-a-
   ## later-longhand-still-overrides. The writer is the example's own; each
   ## case asserts the file it wrote, so the expected sides are read off the
   ## real declaration order.
@@ -1165,7 +1165,7 @@ suite "shorthand sides follow the rule's declaration order":
       dispose()
 
   test "a shorthand set to a variable shows the variable on every side":
-    ## isonim-pm issue 2026-10-23-a-shorthand-set-to-a-variable-leaves-the-
+    ## spec:isonim issue 2026-10-23-a-shorthand-set-to-a-variable-leaves-the-
     ## box-model-sides-stale; "Visual box model": a field shows a function
     ## as written, and the all-sides field the value the sides agree on.
     createRoot proc(dispose: proc()) =
@@ -1221,7 +1221,7 @@ suite "shorthand sides follow the rule's declaration order":
       dispose()
 
   test "a value edit keeps the declaration's !important in the file; undo and redo restore it exactly":
-    ## isonim-pm issue 2026-11-15-a-value-edit-writes-the-declaration-without-
+    ## spec:isonim issue 2026-11-15-a-value-edit-writes-the-declaration-without-
     ## its-important-while-the-preview-keeps-it. The preview keeps the
     ## declaration's priority and adds none, so the written file does too
     ## (editor spec "Visual box model": the preview shows the same values
@@ -2259,7 +2259,7 @@ template previewShows(vm: EditorVM; want: string;
     check request.rule.len > 0
 
 suite "a written agent proposal for a shorthand settles its sides as a commit does":
-  ## isonim-pm issue 2026-11-15-after-an-accepted-agent-proposal-replaces-a-
+  ## spec:isonim issue 2026-11-15-after-an-accepted-agent-proposal-replaces-a-
   ## pending-edit-the-inspector-shows-a-value-the-file-does-not-hold, review
   ## RV-1/RV-2. A proposal belongs to no history entry, but once written the
   ## inspector's sides and the preview's followers are exactly what the same
@@ -2355,7 +2355,7 @@ template previewAsks(vm: EditorVM; asked, want: string;
     check request.followers == sideFollowers
 
 suite "an undo or redo under a written proposal shows what the rule renders":
-  ## Review RV2-1/RV2-2 of isonim-pm issue 2026-11-15-after-an-accepted-agent-
+  ## Review RV2-1/RV2-2 of spec:isonim issue 2026-11-15-after-an-accepted-agent-
   ## proposal-replaces-a-pending-edit-the-inspector-shows-a-value-the-file-
   ## does-not-hold. On a rule written over several lines the example writer
   ## appends a side to the last declaration's line, and a proposal rewrites
@@ -2458,7 +2458,7 @@ suite "an undo or redo under a written proposal shows what the rule renders":
       dispose()
 
 suite "an edit of a rule another declaration decides for the element":
-  # isonim-pm issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-
+  # spec:isonim issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-
   # nothing-when-another-rule-decides-the-property; editor spec "Saving": an
   # edit changes the one declaration that owns the property for the selected
   # element, and a refusal the editor can know at the act is made there. The
@@ -2582,7 +2582,7 @@ suite "an edit of a rule another declaration decides for the element":
       dispose()
 
 suite "the preview resolver's whole answer decides which rule an edit may write":
-  # isonim-pm issues 2026-11-27-the-preview-cascade-resolver-misses-rules-
+  # spec:isonim issues 2026-11-27-the-preview-cascade-resolver-misses-rules-
   # that-set-a-property-through-a-logical-property-or-all and 2026-11-28-an-
   # edit-is-admitted-at-a-scope-that-a-state-dependent-rule-overrides-at-
   # rest; editor spec "Visual box model" (a side another rule decides "is
@@ -2728,7 +2728,7 @@ suite "the preview resolver's whole answer decides which rule an edit may write"
         check prop.cascadeDeciders == @[".destination-card"]
     check found == 2
 
-  # isonim-pm issues 2026-11-30-rules-named-alike-in-different-stylesheets-
+  # spec:isonim issues 2026-11-30-rules-named-alike-in-different-stylesheets-
   # are-one-name-to-the-cascade-resolver, 2026-11-30-a-host-or-slotted-
   # important-rule-decides-without-the-resolver-answering and 2026-11-30-all-
   # revert-layer-is-named-as-the-deciding-declaration. The resolver tells
@@ -2797,7 +2797,7 @@ suite "the preview resolver's whole answer decides which rule an edit may write"
     check found == 1
 
 suite "the writer says whether its rule declares the property (review F6)":
-  # isonim-pm issue 2026-11-30-rules-named-alike-in-different-stylesheets-
+  # spec:isonim issue 2026-11-30-rules-named-alike-in-different-stylesheets-
   # are-one-name-to-the-cascade-resolver; resolver2 round-2 review F6. Two
   # rules carry the writer's name: one the writer writes, and one elsewhere.
   # The preview answers twice -- with the writer's rule taken to be the one
@@ -2926,7 +2926,7 @@ suite "the writer says whether its rule declares the property (review F6)":
     check found == 1
 
 suite "the example writer's own rule: written twice, and its nested blocks (resolver3)":
-  # isonim-pm issues 2026-12-01-a-write-the-writer-refuses-for-a-duplicated-
+  # spec:isonim issues 2026-12-01-a-write-the-writer-refuses-for-a-duplicated-
   # top-level-rule-is-previewed-and-refused-only-at-save (review case S7) and
   # 2026-12-02-a-nested-block-that-sets-the-property-leaves-the-cascade-
   # resolver-without-an-answer-and-the-edit-is-admitted; editor spec
@@ -3085,7 +3085,7 @@ suite "the example writer's own rule: written twice, and its nested blocks (reso
     check act in write.diagnostics[0].message
 
 suite "a canvas gesture is refused at the act where a row's commit would be":
-  # isonim-pm issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-
+  # spec:isonim issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-
   # staged-instead-of-refused-at-the-act; editor spec "Saving": a refusal the
   # editor can know at the act is made at the act, so a refused change never
   # reaches the preview, the history or the journal. The canvas stages
@@ -3270,7 +3270,7 @@ suite "a shorthand edit moves only the sides it decides":
     check bare.nativeShorthandOverridden("padding-top") == ""
 
 suite "text that is not a number, typed into a padding row or its box field":
-  # isonim-pm issue 2026-11-22 "a numeric row silently drops a typed var()
+  # spec:isonim issue 2026-11-22 "a numeric row silently drops a typed var()
   # value" and its 2026-11-25 related case (`2 px`). Editor spec "Planned
   # interaction parity": every exposed editable property uses the same
   # validation, source writeback, preview synchronization and undo history,
@@ -3372,7 +3372,7 @@ suite "a numeric row shows a value that is not a number as written":
   # puts it back and after the row is rebuilt -- as a native project's row
   # and a box field show it (editor spec "Visual box model": "any other
   # unit, keyword or function as written"); a number typed over it is
-  # written, never dropped as "the value already in place" (isonim-pm issue
+  # written, never dropped as "the value already in place" (spec:isonim issue
   # 2026-11-22). Through the example's production writer.
   proc input(panel: MockNode; property: string): MockNode =
     findByAttr(panel.numericRow(property), "data-property-row-input", "true")
@@ -3504,7 +3504,7 @@ suite "a numeric row shows a value that is not a number as written":
       dispose()
 
 suite "a source class declaration reaches the inspector as authored":
-  # isonim-pm issue 2026-11-24-an-authored-number-reaches-the-inspector-as-
+  # spec:isonim issue 2026-11-24-an-authored-number-reaches-the-inspector-as-
   # its-computed-value-in-the-shorthand-host. The preview's capture reads a
   # declaration back as the browser serialises it (`padding-top: 1.50px` as
   # `1.5px`, `width: 50.0%` as the used pixels); where the example's

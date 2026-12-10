@@ -1297,7 +1297,7 @@ suite "property_row shared source impact before scope commit":
 
 suite "a typed value is checked against its property's CSS grammar":
   test "a value valid under CSS is accepted however it is shaped; its invalid neighbours are refused":
-    # isonim-pm issue 2026-11-20 "The editor refuses valid CSS values it
+    # spec:isonim issue 2026-11-20 "The editor refuses valid CSS values it
     # mistakes for lengths, and some CSS-wide keywords". Editor spec
     # "Planned interaction parity": a value valid for its property is
     # written; invalid values are rejected without changing source. Each
@@ -1628,7 +1628,7 @@ suite "a typed value is checked against its property's CSS grammar":
       accepts("font-family", v)
 
   test "one declaration value, non-negative ranges, every length unit, whole CSS-wide keywords, and the transform, font and transition grammars":
-    # isonim-pm issues 2026-11-20 "A value containing var() skips
+    # spec:isonim issues 2026-11-20 "A value containing var() skips
     # validation", "The editor accepts negative values for properties that
     # have none", "Valid CSS length units such as cm, pt and ex are refused",
     # and 2026-11-21 "A CSS-wide keyword is accepted as one part of a list or
@@ -1811,7 +1811,7 @@ suite "a typed value is checked against its property's CSS grammar":
       refuses(p, v)
 
   test "a var() reference is read as CSS reads it, and written as typed or as its token":
-    # isonim-pm issue 2026-11-21 "var() references written in upper case,
+    # spec:isonim issue 2026-11-21 "var() references written in upper case,
     # with spaces or after a comment are refused". CSS Syntax 3 matches a
     # function name ASCII case-insensitively and allows whitespace and
     # comments inside its parentheses; a declaration holding a well-formed
@@ -1898,7 +1898,7 @@ suite "a typed value is checked against its property's CSS grammar":
     # the escape belongs to the name.
     accepts("width", "var(--\\31 a)")
     # A `var()` reference is written as typed, never in the `token(name)`
-    # form no CSS reader understands (isonim-pm issue 2026-11-22-var-values-
+    # form no CSS reader understands (spec:isonim issue 2026-11-22-var-values-
     # are-written-in-a-token-form-...): the fallback and every other
     # reference stay. Its token identity is still the custom property.
     for (p, v) in [("width", "var(--a)"), ("width", "var(--a )"),
@@ -1963,7 +1963,7 @@ suite "a typed value is checked against its property's CSS grammar":
       refuses(p, v)
 
   test "a quoted family name and a multi-part value are written as typed":
-    # isonim-pm issues 2026-11-22 "font-family write-back adds a space after
+    # spec:isonim issues 2026-11-22 "font-family write-back adds a space after
     # commas inside quoted names" and 2026-11-23 "a flex value is written as
     # the result of arithmetic on its parts". Editor spec "Planned
     # interaction parity": a value is written, or refused with a reason; it
@@ -2076,7 +2076,7 @@ suite "a typed value is checked against its property's CSS grammar":
       dispose()
 
   test "typed arithmetic gives the numeric row's result on the text path":
-    # isonim-pm issues 2026-11-24 "the text path's arithmetic evaluator
+    # spec:isonim issues 2026-11-24 "the text path's arithmetic evaluator
     # differs from the numeric field's" and "a signed number typed without
     # arithmetic is rewritten on commit". Editor spec "Numeric Inputs" (the
     # arithmetic precision rules; "A number typed without arithmetic is kept
@@ -2226,7 +2226,7 @@ suite "a numeric row writes what was typed":
     res
 
   test "a number typed without arithmetic is written exactly as typed":
-    # isonim-pm issue 2026-11-24 "the numeric row rewrites a number typed
+    # spec:isonim issue 2026-11-24 "the numeric row rewrites a number typed
     # without arithmetic". Editor spec "Numeric Inputs": "A number typed
     # without arithmetic is kept exactly as authored."
     for wired in [false, true]:
@@ -2290,7 +2290,7 @@ suite "a numeric row writes what was typed":
       dispose()
 
   test "a spaced power or a parenthesised group is one value on the text path, as in the row":
-    # isonim-pm issue 2026-11-24 "the text path splits spaced powers and
+    # spec:isonim issue 2026-11-24 "the text path splits spaced powers and
     # parentheses into several values". Editor spec "Planned interaction
     # parity": a typed expression gives the same result whichever path
     # commits it.
@@ -2321,7 +2321,7 @@ suite "a numeric row writes what was typed":
       check normalizePrimitiveInputValue(p, v) == v
 
   test "a numeric row admits every unit its property accepts":
-    # isonim-pm issue 2026-11-24 "the numeric row refuses valid CSS units the
+    # spec:isonim issue 2026-11-24 "the numeric row refuses valid CSS units the
     # property accepts". Editor spec "Planned interaction parity": the same
     # validation on every path. The chip shows a typed unit it does not
     # offer, and keeps cycling through its own units only.
@@ -2437,7 +2437,7 @@ suite "a numeric row writes what was typed":
     check accepted("z-index", typeInto("z-index", number, @["+3"]).commits[0])
 
   test "a grid placement takes one to four <grid-line>s and nothing else":
-    # isonim-pm issue 2026-11-24 "the grid-line validator accepts text that
+    # spec:isonim issue 2026-11-24 "the grid-line validator accepts text that
     # is not a grid line". CSS Grid 2 §8.3: `<grid-line> = auto |
     # <custom-ident> | [ <integer> && <custom-ident>? ] | [ span && [
     # <integer [1,∞]> || <custom-ident> ] ]`, the integer never zero and the
@@ -2507,7 +2507,7 @@ suite "a numeric row writes what was typed":
       check not accepted(p, v)
 
   test "counter-set takes counter names and integers, as counter-reset does":
-    # isonim-pm issue 2026-11-24 "counter-set values are refused". CSS Lists
+    # spec:isonim issue 2026-11-24 "counter-set values are refused". CSS Lists
     # 3 §4.1-4.3: counter-reset, counter-set and counter-increment take
     # `none` or `[ <counter-name> <integer>? ]+`, a counter name being a
     # `<custom-ident>` other than `none`; only counter-reset also takes
@@ -2563,7 +2563,7 @@ suite "a numeric row writes what was typed":
     check not accepted("counter-reset", "reversed(none)")
 
   test "a number and its unit separated by a space are refused on every path":
-    # isonim-pm issue 2026-11-24 "the numeric row accepts a space before the
+    # spec:isonim issue 2026-11-24 "the numeric row accepts a space before the
     # unit that the text path refuses". CSS Syntax 3 §4.3.3: a dimension is
     # a number immediately followed by its unit, so `2 px` is a number and an
     # identifier, two values. The text path reads it so; the numeric row and
@@ -2583,7 +2583,7 @@ suite "a numeric row writes what was typed":
         check got.field == "10"
         # A row wired to its property hands the text to the property's
         # commit, which refuses it with its reason; it is not dropped
-        # (isonim-pm issue 2026-11-22, related case of 2026-11-25).
+        # (spec:isonim issue 2026-11-22, related case of 2026-11-25).
         if wired:
           check got.refused == @[typed.strip()]
           check got.message.len > 0
@@ -2599,7 +2599,7 @@ suite "a numeric row writes what was typed":
       check parseNumericInput(typed).value.isSome
 
   test "text that is not a number is written as the text path writes it, or refused with its reason":
-    # isonim-pm issue 2026-11-22 "a numeric row silently drops a typed var()
+    # spec:isonim issue 2026-11-22 "a numeric row silently drops a typed var()
     # value" and its 2026-11-25 related case (`2 px`). Editor spec "Planned
     # interaction parity": every exposed property uses the same validation,
     # source writeback, preview synchronization and undo history, and "a
@@ -3105,7 +3105,7 @@ suite "a numeric row writes what was typed":
 
 suite "a row holding a unitless zero":
   test "a bare nonzero number takes the property's unit; a unitless property keeps it bare":
-    # isonim-pm issue 2026-11-27-a-unitless-zero-cannot-be-stepped. Editor spec
+    # spec:isonim issue 2026-11-27-a-unitless-zero-cannot-be-stepped. Editor spec
     # "Numeric Inputs": the arrow keys step by 1 and a scrub moves the value;
     # "Visual box model": a bare number is pixels. A chip that holds no unit
     # (seeded by `padding-top: 0`) must not write the bare `1` the property

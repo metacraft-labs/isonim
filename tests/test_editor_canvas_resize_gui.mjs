@@ -8,7 +8,7 @@
  * edit on release, Escape or pointer cancellation put back the value from
  * before the drag); operator ruling of 2026-11-08: a canvas handle edits the
  * property its row shows, so the drag starts from the used `width` in the box
- * `width` sets (https://www.w3.org/TR/css-sizing-3/#box-sizing). isonim-pm
+ * `width` sets (https://www.w3.org/TR/css-sizing-3/#box-sizing). spec:isonim
  * issue 2026-10-23-the-canvas-resize-handle-sets-width-from-the-border-box.
  *
  * Every drag case asserts the preview during the drag, nothing committed
@@ -665,7 +665,7 @@ try {
   // is shown beside the selection, and nothing is staged or written (editor
   // spec "Saving": a refusal the editor can know at the act is made at the
   // act, so a refused change never reaches the preview). The spacing handle
-  // on a gap and on padding, and the width and height handles. isonim-pm issue
+  // on a gap and on padding, and the width and height handles. spec:isonim issue
   // 2026-11-18-a-refused-canvas-gap-drag-stays-in-the-preview-and-the-canvas-
   // resize-gui-expects-the-refused-edit.
   for(const [label,css,handle,prop,start,why,dx,dy] of [
@@ -718,7 +718,7 @@ try {
   // ("This project is view-only, so changes cannot be saved."), shown beside the
   // selection; the preview is put back at release and nothing is staged or
   // written. The resize handles (width, height), the spacing handle on
-  // padding and on a gap, and the margin and padding box handles. isonim-pm
+  // padding and on a gap, and the margin and padding box handles. spec:isonim
   // issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-staged-
   // instead-of-refused-at-the-act; editor spec "Saving".
   {
@@ -757,7 +757,7 @@ try {
   // preview before asking), Detach, Promote and Wrap (which change nothing
   // first), inline text and a reorder. Each is refused at the act with the
   // row's reason, shown beside the selection at once; whatever it changed in
-  // the preview is put back at once; nothing is staged or written. isonim-pm
+  // the preview is put back at once; nothing is staged or written. spec:isonim
   // issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-staged-
   // instead-of-refused-at-the-act (review R1/R2 of ro-canvas round 1).
   {

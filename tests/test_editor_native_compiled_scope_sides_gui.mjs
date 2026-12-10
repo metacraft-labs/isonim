@@ -1,7 +1,7 @@
 /** Compiled (derived) native bindings in the mounted inspector: a rule is
  * offered only on elements of stories whose page loads its stylesheet, and a
  * shorthand re-offered after Reset presents its per-side rows, each set and
- * undone at exact bytes (isonim-pm issues 2026-10-17-compiled-bindings-match-
+ * undone at exact bytes (spec:isonim issues 2026-10-17-compiled-bindings-match-
  * elements-in-stories-that-do-not-load-their-stylesheet and 2026-10-17-re-
  * offered-shorthand-after-reset-has-no-per-side-rows; editor spec "Saving":
  * an edit changes the one declaration that owns the selected element's

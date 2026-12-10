@@ -1,6 +1,6 @@
 /** At a responsive preview width, a native inspector edit is written into the
  * rule the cascade uses there, and the preview that the written file
- * produces agrees with it (isonim-pm issue 2026-11-15-edit-target-at-width-
+ * produces agrees with it (spec:isonim issue 2026-11-15-edit-target-at-width-
  * ignores-important-and-never-targets-a-rule-in-layer).
  *
  * The fixture's `#action` declares `width:120px !important` and a later

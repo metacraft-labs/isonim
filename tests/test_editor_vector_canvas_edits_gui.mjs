@@ -1,5 +1,5 @@
 /** Vector canvas edits besides drawing with a shape tool and the Select
- * tool's transforms (isonim-pm vector follow-ups of the pointer-move fix;
+ * tool's transforms (spec:isonim vector follow-ups of the pointer-move fix;
  * editor spec "Vector Tools": "Pencil | Freehand drawing, auto-smoothed",
  * "Text | Text on canvas"; "Saving": every vector edit is a commit, one
  * timeline for undo and redo).

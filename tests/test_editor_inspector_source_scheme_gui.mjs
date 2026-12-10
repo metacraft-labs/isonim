@@ -1,5 +1,5 @@
 /** A native inspector edit is written into the rule the preview's own
- * cascade uses, for conditions only the preview can answer (isonim-pm issue
+ * cascade uses, for conditions only the preview can answer (spec:isonim issue
  * 2026-11-15-edit-target-at-width-ignores-important-and-never-targets-a-rule-
  * in-layer, round 2).
  *

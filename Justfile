@@ -19,7 +19,7 @@ setup:
     git -C "{{justfile_directory()}}" submodule update --init --recursive
 
 # Native ORC build of the compact choice strip's tests under AddressSanitizer
-# (isonim-pm issue 2026-10-22-a-compact-choice-callback-can-free-its-own-
+# (spec:isonim issue 2026-10-22-a-compact-choice-callback-can-free-its-own-
 # environment): a choice that rebuilds the strip's options must not free the
 # running callback -- the strip's own chips (`test_choice_row_activation`) and
 # a mounted property row's scope chips and Detach over repeated rounds
@@ -2528,7 +2528,7 @@ test-editor-canvas-resize-gui: _require-dev-chromium node-deps
     {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_canvas_resize_gui.mjs
 
 # A canvas handle drag starts from the element's value at rest and a context
-# command sends the element's own value at rest (isonim-pm issue
+# command sends the element's own value at rest (spec:isonim issue
 # 2026-11-28-context-menu-payload-and-canvas-drag-start-values-read-live-style):
 # a hover, focus or fragment-target rule, or a transition the pointer leaving
 # the element set going, gives neither. The editor example's real writer.
@@ -2540,7 +2540,7 @@ test-editor-canvas-at-rest-gui: _require-dev-chromium node-deps
 # A read of the preview at rest that cannot put the page back is reported in
 # the status bar in plain words with Reload preview, later reads of that page
 # are refused with the reason until it is reloaded, and a scroll position
-# alone that cannot be put back keeps the selection (isonim-pm issue
+# alone that cannot be put back keeps the selection (spec:isonim issue
 # 2026-11-28-a-capture-that-cannot-restore-the-page-reports-it-only-on-the-
 # preview-console). The editor example's real writer.
 test-editor-capture-fault-gui: _require-dev-chromium node-deps
@@ -2558,7 +2558,7 @@ test-editor-capture-fault-notice:
     python3 tools/run_nim_js_test.py build/test_editor_capture_fault_notice.js
 
 # The preview shows what the last write put in the file after a canvas resize
-# that follows an undo or a redo (isonim-pm issue 2026-11-16-the-preview-does-
+# that follows an undo or a redo (spec:isonim issue 2026-11-16-the-preview-does-
 # not-follow-a-write-that-repeats-content-written-before-an-undo; editor spec
 # "Visual box model"). Same host as the canvas resize cases.
 test-editor-preview-follows-write-gui: _require-dev-chromium node-deps
@@ -2597,7 +2597,7 @@ test-editor-tooltip-gui: _require-dev-chromium node-deps
 
 # A written Reset (or any removal) stays removed when the preview is rebuilt
 # without a write, View then Edit, in a document preview and a mounted one
-# (isonim-pm issue 2026-11-18-after-a-reset-the-preview-shows-the-removed-
+# (spec:isonim issue 2026-11-18-after-a-reset-the-preview-shows-the-removed-
 # declaration-again-on-view-then-edit; editor spec "Visual box model").
 test-editor-reset-rebuild-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand build/editor-reset-mount

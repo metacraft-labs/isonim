@@ -1,5 +1,5 @@
 ## Editor shell controls: the storyboard's zoom / Fit / flow playback
-## controls and the sidebars' resize handles (isonim-pm issues
+## controls and the sidebars' resize handles (spec:isonim issues
 ## 2026-10-14-storyboard-zoom-fit-and-flow-play-controls-are-specified-but-absent
 ## and 2026-10-14-dragging-the-right-sidebar-resize-handle-does-not-resize-it;
 ## editor spec "Canvas Features", "Canvas Navigation", "Interactive Play Mode"

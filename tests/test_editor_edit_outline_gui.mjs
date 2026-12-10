@@ -3,7 +3,7 @@
  *
  * Editor spec "Edit Mode" (the selected element gets a blue highlight
  * outline; hover inspection) and "View Mode and Edit Mode" (a mode only
- * overlays its affordances on the same rendered preview). isonim-pm issue
+ * overlays its affordances on the same rendered preview). spec:isonim issue
  * 2026-11-16-edit-mode-draws-its-hover-and-selection-outline-on-the-page-element:
  * the outline used to be an `!important` outline on the hovered and selected
  * element, so a page `transition: all` animated it, page code received

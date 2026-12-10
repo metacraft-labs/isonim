@@ -15,9 +15,11 @@ secrecy -- the digests of short names are easy to confirm -- it only keeps the
 names out of the tree's text. To add a name, append the digest of its
 lower-case spelling (`printf %s NAME | sha256sum`).
 
-A file is scanned as text; every maximal run of `[a-z0-9-]` (lower-cased) is
-split at hyphens, and every contiguous hyphen-joined sub-run is checked, so a
-name is caught inside a path, a URL, a longer hyphenated word or any case.
+A file is scanned as text; every maximal run of `[a-z0-9_-]` (lower-cased) is
+split at hyphens and underscores, and every contiguous hyphen-joined sub-run is checked, so a
+name is caught inside a path, a URL, a longer hyphenated word, with
+underscores for hyphens, or in any case. Not caught: a name split across a line
+break, or spelled with spaces, dots or camel case -- none occurs in the tree.
 
 Runs against the real tracked tree (`git ls-files`); the self-check runs the
 same scanner on a temporary file with a synthetic digest list. No mocks.
@@ -39,9 +41,10 @@ PRIVATE_SPEC_STORE_DIGESTS = frozenset({
     '2afd8cd008e20e0375307ac1b5a38bc89868b60d99b09ef943d2bfb8006f6c2d',
     '9b5f0dd3d95fcfff3edda3e226ae2b194c55b54d248e2b72a5529b45beeb4a54',
     '20f699a4a587d090e706c2301a82d2541a577df93f40d219707f65ae781c7393',
+    '08c9d290a7595a68789413904360e5bc46ee7cec6398f8349e8e7593e3a64c78',
 })
 
-TOKEN = re.compile(r'[a-z0-9-]+')
+TOKEN = re.compile(r'[a-z0-9_-]+')
 
 
 def digest(name: str) -> str:
@@ -52,7 +55,7 @@ def offending_lines(text: str, digests: frozenset) -> list[int]:
     hits = []
     for number, line in enumerate(text.splitlines(), 1):
         for token in TOKEN.findall(line.lower()):
-            parts = [p for p in token.split('-')]
+            parts = token.replace('_', '-').split('-')
             if any(digest('-'.join(parts[i:j])) in digests
                    for i in range(len(parts))
                    for j in range(i + 2, len(parts) + 1)):
@@ -91,10 +94,11 @@ def self_check() -> None:
             '## see Example-Private-Store/Spec.md\n'
             '## https://github.com/org/example-private-store-archive/blob/x\n'
             '## spec:example/Spec.md is the handle form\n'
+            '## example_private_store-v2 is caught too\n'
             '## example-private and store apart are fine\n')
-        assert scan([sample], synthetic) == [f'{sample}:2', f'{sample}:3'], \
+        assert scan([sample], synthetic) == [f'{sample}:2', f'{sample}:3', f'{sample}:5'], \
             scan([sample], synthetic)
-    assert len(PRIVATE_SPEC_STORE_DIGESTS) == 6
+    assert len(PRIVATE_SPEC_STORE_DIGESTS) == 7
     assert all(re.fullmatch(r'[0-9a-f]{64}', d) for d in PRIVATE_SPEC_STORE_DIGESTS)
 
 

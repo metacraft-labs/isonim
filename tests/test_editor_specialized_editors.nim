@@ -13,7 +13,7 @@
 ## drafted clause under them that says where each editor lives and how it
 ## commits; "Planned interaction parity" ("Specialized controls use this same
 ## commit/cancel contract"); "Saving" for the act-time refusals, the
-## automatic write and undo. isonim-pm issue
+## automatic write and undo. spec:isonim issue
 ## 2026-09-26-the-consumer-editor-spec-tests-the-inspector-that-was-demolished.
 ##
 ## The writer cases use no mock writer: the editor example's production
@@ -897,7 +897,7 @@ suite "the shadow editor":
       dispose()
 
   test "a scope chosen on the row after an editor commit re-commits the editor's value there":
-    # isonim-pm issue 2026-10-23-choosing-a-scope-on-an-exposed-css-row-
+    # spec:isonim issue 2026-10-23-choosing-a-scope-on-an-exposed-css-row-
     # after-a-commit-crashes-natively: the native build freed the running
     # scope chip's callback under it. Editor spec "Universal Patterns":
     # choosing a scope re-commits the row's value at that scope.
@@ -1452,7 +1452,7 @@ suite "compound number field precision":
   test "an angle in another unit converts to degrees exactly":
     # Editor spec "Numeric Inputs": "A conversion between units the field
     # shows and the units the source holds is exact", and authored digits
-    # finer than the step are never rounded away (isonim-pm issue
+    # finer than the step are never rounded away (spec:isonim issue
     # 2026-11-25-the-gradient-angle-field-shows-a-non-degree-angle-rounded).
     var degrees = 0.0
     check cssAngleDegrees("0.0009765625turn", degrees) and degrees == 0.3515625

@@ -122,7 +122,7 @@ proc defaultScopeIndex*(choices: seq[SourceScopeChoice];
   ## declared an honest shared owner for a captured property (a class rule
   ## that styles the element but declares none of its padding), every edit of
   ## that row was pre-selected as a shared-rule edit and a local edit was
-  ## written into the project's stylesheet (isonim-pm issue 2026-09-26-the-
+  ## written into the project's stylesheet (spec:isonim issue 2026-09-26-the-
   ## consumer-editor-spec-tests-the-inspector-that-was-demolished, "Default
   ## scope").
   result = 0

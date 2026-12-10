@@ -1,6 +1,6 @@
 /** A native inspector edit, and then its undo, made right after the editor
  * tab's main thread stalled past its 10 s browser lease, are both written
- * (isonim-pm issue 2026-11-16-a-source-edit-or-undo-is-refused-with-
+ * (spec:isonim issue 2026-11-16-a-source-edit-or-undo-is-refused-with-
  * disconnected-instance-after-the-editor-tab-stalls-for-ten-seconds).
  *
  * The stall is a real busy loop on the page's main thread. The edit (Enter on

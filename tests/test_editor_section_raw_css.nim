@@ -4,7 +4,7 @@
 ## Patterns": "Raw CSS toggle -- switch to raw CSS text editing for any
 ## section", and the clause under it that says how the raw CSS is shown,
 ## committed, refused and undone; "Saving" for the act-time refusals, the
-## automatic write and undo across writes. isonim-pm issue
+## automatic write and undo across writes. spec:isonim issue
 ## 2026-09-26-the-consumer-editor-spec-tests-the-inspector-that-was-demolished,
 ## "The removed-controls cases are missing features, not stale tests".
 ##
@@ -251,7 +251,7 @@ suite "committing raw CSS through the section's rows":
       dispose()
 
   test "values valid under CSS that hold commas, lists or functions are written; a malformed one is refused":
-    # isonim-pm issue 2026-11-20 "The editor refuses valid CSS values it
+    # spec:isonim issue 2026-11-20 "The editor refuses valid CSS values it
     # mistakes for lengths": the raw CSS editor refuses a value its row
     # rejects, so a wrongly rejected value had no editor path. These values
     # are valid (Filter Effects 1 §6 drop-shadow(), CSS Transforms 1 §11,
@@ -336,7 +336,7 @@ suite "committing raw CSS through the section's rows":
       dispose()
 
   test "a value the source spreads over lines is shown on one line, and left unwritten when unchanged":
-    # isonim-pm issue 2026-11-23-a-multi-line-token-value-is-refused-at-save-
+    # spec:isonim issue 2026-11-23-a-multi-line-token-value-is-refused-at-save-
     # as-source-changed, the Raw CSS path: a value's line layout is not a
     # change to it. Shown with its line breaks, the text would read back as
     # a declaration followed by a fragment that is not one; compared
@@ -544,7 +544,7 @@ suite "committing raw CSS through the section's rows":
       dispose()
 
 suite "var() references written as typed":
-  ## isonim-pm issue 2026-11-21 "var() references written in upper case,
+  ## spec:isonim issue 2026-11-21 "var() references written in upper case,
   ## with spaces or after a comment are refused". Each spelling is valid
   ## CSS (CSS Syntax 3 function names and whitespace; CSS Variables 1 §3.1)
   ## and is typed through the inspector's own commit -- a row, and the
@@ -641,7 +641,7 @@ suite "var() references written as typed":
       dispose()
 
   test "a custom property is never refused for its name; a design token must be defined":
-    # isonim-pm issue 2026-11-23-var-missing-is-refused-as-an-unknown-design-
+    # spec:isonim issue 2026-11-23-var-missing-is-refused-as-an-unknown-design-
     # token: `var(--missing)` is valid CSS whatever the name (CSS Variables 1
     # §3). A design-schema spelling names a token the project defines.
     for value in ["var(--missing)", "var(--missing, 1px)"]:
@@ -917,7 +917,7 @@ suite "colour and list values holding var() keep their case when written":
         dispose()
 
 suite "quoted family names and multi-part values are written as typed":
-  ## isonim-pm issues 2026-11-22 "font-family write-back adds a space after
+  ## spec:isonim issues 2026-11-22 "font-family write-back adds a space after
   ## commas inside quoted names" and 2026-11-23 "a flex value is written as
   ## the result of arithmetic on its parts". Editor spec "Planned
   ## interaction parity": a value is written, or refused with a reason
@@ -1039,7 +1039,7 @@ suite "quoted family names and multi-part values are written as typed":
       dispose()
 
   test "typed arithmetic is the numeric row's, and a signed number is written as typed":
-    # isonim-pm issues 2026-11-24 "the text path's arithmetic evaluator
+    # spec:isonim issues 2026-11-24 "the text path's arithmetic evaluator
     # differs from the numeric field's" and "a signed number typed without
     # arithmetic is rewritten on commit". Editor spec "Numeric Inputs": the
     # arithmetic precision rules, and "A number typed without arithmetic is
@@ -1088,7 +1088,7 @@ suite "quoted family names and multi-part values are written as typed":
         dispose()
 
   test "a spaced power or a parenthesised group is one expression, written as the numeric row writes it":
-    # isonim-pm issue 2026-11-24 "the text path splits spaced powers and
+    # spec:isonim issue 2026-11-24 "the text path splits spaced powers and
     # parentheses into several values". Editor spec "Planned interaction
     # parity": typed arithmetic obeys the same constraints on every path, so
     # `2 ^ 2px` and `( 1+2 )px` are written as the numeric row writes them.
@@ -1168,7 +1168,7 @@ suite "quoted family names and multi-part values are written as typed":
       dispose()
 
   test "grid placements, counters and spaced units are written or refused by their grammar":
-    # isonim-pm issues 2026-11-24 "the grid-line validator accepts text that
+    # spec:isonim issues 2026-11-24 "the grid-line validator accepts text that
     # is not a grid line" (CSS Grid 2 §8.3-8.4), "counter-set values are
     # refused" (CSS Lists 3 §4.2) and "the numeric row accepts a space
     # before the unit that the text path refuses" (CSS Syntax 3 §4.3.3).

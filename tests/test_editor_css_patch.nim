@@ -234,7 +234,7 @@ suite "css_patch: not matching the wrong text":
     check r.outcome == cpoRuleNotFound
 
 suite "css_patch: a value edit keeps the declaration's priority":
-  ## isonim-pm issue 2026-11-15-a-value-edit-writes-the-declaration-without-
+  ## spec:isonim issue 2026-11-15-a-value-edit-writes-the-declaration-without-
   ## its-important-while-the-preview-keeps-it. Editor spec "Saving" (an edit
   ## changes the one declaration that owns the property) and "Visual box
   ## model" (the preview shows the same values before the write and after
@@ -342,7 +342,7 @@ suite "css_patch: a value edit keeps the declaration's priority":
     check r.oldValue == "8px !important"
     check r.content == "const styles* = \"\"\".panel { padding:10px !important; }\"\"\"\n"
 
-  # Round-1 review residuals R2-R4 (isonim-pm issue 2026-11-15-a-value-edit-
+  # Round-1 review residuals R2-R4 (spec:isonim issue 2026-11-15-a-value-edit-
   # writes-the-declaration-without-its-important-...): comments are read as
   # CSS reads them (https://www.w3.org/TR/css-syntax-3/#consume-comment): one
   # runs from `/*` to the FIRST `*/` and does not nest, and `/*` inside a
@@ -612,7 +612,7 @@ suite "css_patch: a value edit keeps the declaration's priority":
     check not cssValueMatches("18px !important", "20px")
 
 suite "css_patch: the width-aware target follows the cascade":
-  # isonim-pm issue 2026-11-15-edit-target-at-width-ignores-important-and-
+  # spec:isonim issue 2026-11-15-edit-target-at-width-ignores-important-and-
   # never-targets-a-rule-in-layer. Among the rules with the edited selector
   # (one specificity), the cascade orders by importance, then cascade layer
   # (reversed for `!important`; outside every layer is after every layer),
@@ -1188,7 +1188,7 @@ suite "css_patch: removing the one owning declaration (Reset)":
     check not removeCssInNimConst(module, "missing", "#a", "height").ok
 
 suite "the editor's writers ask before writing a selector list or inserting":
-  # isonim-pm issues 2026-10-16-selector-list-rules-are-admitted-for-edit-
+  # spec:isonim issues 2026-10-16-selector-list-rules-are-admitted-for-edit-
   # and-removal and 2026-10-16-compiled-bindings-cannot-be-re-set-after-
   # reset-removes-their-last-declaration. Editor spec "Saving": an edit
   # changes exactly the one owning declaration; "Universal Patterns": after
@@ -1227,7 +1227,7 @@ suite "the editor's writers ask before writing a selector list or inserting":
     check not cssInsertionHome("#b { }\n", "#a", "width")
 
 suite "A selector list is split only at its top-level commas":
-  ## Shared-noeffect review probe SP3b (isonim-pm UX-M3): an escaped comma is
+  ## Shared-noeffect review probe SP3b (spec:isonim UX-M3): an escaped comma is
   ## part of the name it occurs in (CSS Syntax 4.3.7), so `.a\,b` is one
   ## member, the class `a,b` -- not the list `.a` / `b`. The splitter skips
   ## escapes, strings and comments (`skipCssOpaque`) before it looks for a
@@ -1239,7 +1239,7 @@ suite "A selector list is split only at its top-level commas":
     check splitSelectorList(".zz/* , */.yy") == @[".zz/* , */.yy"]
 
 suite "A value's layout in the source is not a difference to it":
-  # isonim-pm issue 2026-11-23-a-multi-line-token-value-is-refused-at-save-
+  # spec:isonim issue 2026-11-23-a-multi-line-token-value-is-refused-at-save-
   # as-source-changed: CSS reads a run of whitespace as one whitespace token
   # and a comment as none (CSS Syntax 3 §4), so a value spread over lines
   # is the value an inspector field shows on one line.

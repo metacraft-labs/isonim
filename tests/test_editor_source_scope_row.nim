@@ -31,7 +31,7 @@ suite "Reactive horizontal source scopes":
       check sourceScopeChoices(schema,element,malformed).allIt(not it.editable)
     # Offered with no declaration (a compiled binding's property re-offered
     # after Reset, a shorthand's sides included): the binding's rule owns it,
-    # so the shared scope stays the editable one (isonim-pm issue 2026-10-17-
+    # so the shared scope stays the editable one (spec:isonim issue 2026-10-17-
     # re-offered-shorthand-after-reset-has-no-per-side-rows).
     let reoffered=PropertyInfo(name:"border-top-left-radius",sourceFile:"styles.nim",
       schemaKey:"classes.native.hero",nativeSourceShared:true,nativeSourceOffered:true,sharedCount:1)

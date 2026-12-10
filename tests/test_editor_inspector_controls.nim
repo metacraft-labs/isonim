@@ -1,6 +1,6 @@
 ## Inspector search, property copy/paste and the colour picker's typed fields.
 ##
-## isonim-pm issues 2026-10-14-the-section-inspector-has-no-search-field,
+## spec:isonim issues 2026-10-14-the-section-inspector-has-no-search-field,
 ## 2026-10-14-property-copy-paste-is-unreachable-row-more-menu-is-inert-and-
 ## right-click-offers-no-copy and 2026-10-14-fill-colour-picker-rgb-and-
 ## swatches-do-not-commit. Editor spec "Section catalogue" (search field),
@@ -275,7 +275,7 @@ suite "property copy / paste / reset":
       # commit, and the property's validation refuses it with its reason
       # (editor spec "Property row pattern": "A value the target cannot take
       # (a colour into a width) is refused with the reason, and nothing
-      # changes"; isonim-pm issue 2026-11-22).
+      # changes"; spec:isonim issue 2026-11-22).
       findByAttr(menu, "data-property-action", "paste").fireEvent("click")
       check commits.len == 0
       check refused == @["#F8FAFC"]
@@ -290,7 +290,7 @@ suite "property copy / paste / reset":
       check commits == @["12px"]
       check cfg.numericValue.val == 12.0
       # A pasted number is written as authored, in a unit the property
-      # accepts even when the chip does not offer it (isonim-pm issues
+      # accepts even when the chip does not offer it (spec:isonim issues
       # 2026-11-24 on the numeric row; editor spec "Numeric Inputs"), and a
       # unit the property refuses is refused.
       for (pasted, written) in [("+1.50px", "+1.50px"), ("2dvh", "2dvh"),
@@ -481,7 +481,7 @@ suite "colour picker typed fields":
 
 suite "inspector section applicability":
   ## Editor spec "Section catalogue": State's visibility is "When reactive
-  ## state present". isonim-pm issue
+  ## state present". spec:isonim issue
   ## 2026-10-13-state-section-shown-without-reactive-state.
   test "State is present only while the selection has reactive state":
     createRoot proc(dispose: proc()) =

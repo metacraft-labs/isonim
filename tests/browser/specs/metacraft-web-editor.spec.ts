@@ -1212,7 +1212,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
   // became automatic saving and Undo.
   //
   // Re-authored 2026-10-22 with the Topbar's honest shared owner offered
-  // (metacraft-web `.bo-topbar`, isonim-pm issue 2026-09-26-the-consumer-
+  // (metacraft-web `.bo-topbar`, spec:isonim issue 2026-09-26-the-consumer-
   // editor-spec-tests-the-inspector-that-was-demolished): each scope's write
   // is checked where it lands -- the local edit as the element's own
   // components.nim marker, the shared edit in tokens.nim's top-level
@@ -1371,7 +1371,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
   // the Topbar, and that metacraft-web declares as its shared class, is the
   // top-level `.bo-topbar` rule of metacraft-design's tokens.nim; the case
   // used to poll components.nim for a `padding-top=28px` marker, which is
-  // the LOCAL instance's writer (isonim-pm issue 2026-09-26-the-consumer-
+  // the LOCAL instance's writer (spec:isonim issue 2026-09-26-the-consumer-
   // editor-spec-tests-the-inspector-that-was-demolished, "File assertion").
   // The shared write must land in that rule and only there: the rule gains
   // exactly one `padding-top: 28px;` declaration, every other dev-workspace
@@ -2049,7 +2049,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     expect(await noOverflow()).toBe(true);
   });
 
-  // isonim-pm issue 2026-10-14-the-section-inspector-has-no-search-field.
+  // spec:isonim issue 2026-10-14-the-section-inspector-has-no-search-field.
   // Editor spec "Section catalogue": "A search field at the top of the
   // inspector (⌘F focus) filters sections by name and properties by label —
   // sections without matches collapse; sections with matches open and
@@ -2131,7 +2131,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     await expect(header("stroke")).toHaveAttribute("aria-expanded", "false");
   });
 
-  // isonim-pm issue 2026-10-14-property-copy-paste-is-unreachable-row-more-
+  // spec:isonim issue 2026-10-14-property-copy-paste-is-unreachable-row-more-
   // menu-is-inert-and-right-click-offers-no-copy. Editor spec "Universal
   // Patterns": "Copy/Paste properties — right-click property → Copy, then
   // paste onto another element"; "Reset to default — right-click → Reset";
@@ -2225,7 +2225,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     }
   });
 
-  // isonim-pm issue 2026-10-14-property-copy-paste-is-unreachable-row-more-
+  // spec:isonim issue 2026-10-14-property-copy-paste-is-unreachable-row-more-
   // menu-is-inert-and-right-click-offers-no-copy (Reset). Editor spec
   // "Universal Patterns": "Reset to default -- right-click -> Reset; reverts
   // to the token/class/inherited value"; "Saving": a refusal the editor can
@@ -2390,7 +2390,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       .toEqual([false, true]);
   });
 
-  // isonim-pm issue 2026-10-14-fill-colour-picker-rgb-and-swatches-do-not-
+  // spec:isonim issue 2026-10-14-fill-colour-picker-rgb-and-swatches-do-not-
   // commit. Editor spec "Color Picker": "Hex / RGB / HSL input — text fields
   // for precise values"; "Planned interaction parity": every editable
   // control uses the same validation/write-back/preview/undo path. Enter in
@@ -3249,7 +3249,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     }
   });
 
-  // isonim-pm issue 2026-10-14-consumer-corner-radius-edit-is-previewed-then-
+  // spec:isonim issue 2026-10-14-consumer-corner-radius-edit-is-previewed-then-
   // refused-only-at-save. The topbar's Corner radius row defaulted to the
   // component-token scope (owner metacraft.backoffice.components.panel.radius
   // in tokens.nim), which no entry of this host's writer owns: typing 12 +
@@ -3267,7 +3267,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
   // names Panel, KpiTile and ActionCard), and it reached the Topbar only
   // through IsoNim's former first-node-of-the-property fallback. Scope
   // choices now come from the element's own ownership (identity key,
-  // source-ownership edge, or its owner component's chain; isonim-pm issue
+  // source-ownership edge, or its owner component's chain; spec:isonim issue
   // 2026-09-26-the-consumer-editor-spec-tests-the-inspector-that-was-
   // demolished, "Fallback owner"), so the Topbar has no component-token
   // owner: the chip is still shown, disabled, with that reason and no owner
@@ -3634,7 +3634,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
   });
 
   // Editor spec "Canvas Features" / "Canvas Navigation" / "Interactive Play
-  // Mode" (isonim-pm issue 2026-10-14-storyboard-zoom-fit-and-flow-play-
+  // Mode" (spec:isonim issue 2026-10-14-storyboard-zoom-fit-and-flow-play-
   // controls-are-specified-but-absent): the storyboard's zoom, Fit and flow
   // playback controls in the chrome bar, operable by pointer and keyboard;
   // the current step's annotation on the canvas. Physical input on the
@@ -3840,7 +3840,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     }
   });
 
-  // Editor spec "Resizable sidebars" (isonim-pm issue 2026-10-14-dragging-
+  // Editor spec "Resizable sidebars" (spec:isonim issue 2026-10-14-dragging-
   // the-right-sidebar-resize-handle-does-not-resize-it): both handles are
   // dragged across the project preview iframe on the root page -- the case
   // that lost every pointer event to the iframe -- and operated from the

@@ -2,7 +2,7 @@
 ## default, and when its Reset is available, once a project declares an
 ## honest shared owner for a property captured off the preview.
 ##
-## isonim-pm issue 2026-09-26-the-consumer-editor-spec-tests-the-inspector-
+## spec:isonim issue 2026-09-26-the-consumer-editor-spec-tests-the-inspector-
 ## that-was-demolished, section "The two shared-class cases after
 ## metacraft-web declared the Topbar owner": metacraft-web owns the Topbar's
 ## padding edges in its `.bo-topbar` rule (which declares no padding) and had
@@ -548,7 +548,7 @@ suite "Detach gives the element an inline override of the shared value":
     ## Each choice re-renders the strip and re-commits the row's value at
     ## the chosen scope. (An intermediate version of this change, which
     ## also rewrote the property's origin on a shared edit, made this
-    ## sequence read freed memory under ORC; see isonim-pm issue
+    ## sequence read freed memory under ORC; see spec:isonim issue
     ## 2026-10-22-a-compact-choice-callback-can-free-its-own-environment.)
     createRoot proc(dispose: proc()) =
       let project = ClassRuleProject()
@@ -582,7 +582,7 @@ suite "Detach gives the element an inline override of the shared value":
       dispose()
 
   test "a scope chip or Detach chosen after the scope options re-ran keeps its callback alive":
-    ## isonim-pm issue 2026-10-22-a-compact-choice-callback-can-free-its-own-
+    ## spec:isonim issue 2026-10-22-a-compact-choice-callback-can-free-its-own-
     ## environment. When the row's scope options are recomputed with the
     ## same chips (`refresh` here; a shared edit that changes the property
     ## but not the chip set does the same), the strip keeps its chips and

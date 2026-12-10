@@ -2,7 +2,7 @@
 ## the person in the editor's status bar, in plain words, with the action that
 ## puts it back; and no message names an internal enum.
 ##
-## isonim-pm issues
+## spec:isonim issues
 ## 2026-11-28-a-capture-that-cannot-restore-the-page-reports-it-only-on-the-
 ## preview-console (with its 2026-11-29 related case) and
 ## 2026-11-25-a-source-conflict-message-names-the-internal-scope-enum. Editor

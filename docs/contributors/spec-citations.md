@@ -21,6 +21,11 @@ Cite a specification document as a handle:
 spec:<store>/<path-inside-the-store>[ § <section>]
 ```
 
+An issue record may also be cited in prose by its slug, with the store handle
+in front: `spec:isonim issue <slug>` or `spec:isonim issues <slug> and <slug>`.
+Most IsoNim test headers cite issues this way, often with the slug wrapped
+across lines.
+
 | `<store>`    | What it is                                                     |
 | ------------ | -------------------------------------------------------------- |
 | `isonim`     | IsoNim's own specifications, milestones and issues             |
@@ -45,7 +50,9 @@ Rules:
 
 **Where handles resolve.** For people with access, the mapping from `<store>`
 to its repository is kept outside this repository, in the private workspace
-documentation. It is deliberately not written here. For everyone else, a
+documentation. It is deliberately not written here. That keeps repository
+names out of the text, not out of reach: a store name plus a guess at the
+suffix is often enough to find the repository, which is still private. For everyone else, a
 handle does not resolve; see the decision below.
 
 ## 2. Open decision: how a public repository cites private specifications
@@ -60,8 +67,9 @@ that is ready for whichever way it goes.
 
 ### The question
 
-Before this change, the tree had 114 lines, across 75 files, that named
-private specification repositories by name. They appeared in doc comments,
+Before this change, the tree had 307 lines, across 123 files, that named
+seven private specification repositories by name. 193 of those lines were
+issue citations ("<repo> issue <slug>") naming IsoNim's own current store. They appeared in doc comments,
 test headers, CI comments, migrations, contributor docs and agent prompts, and
 included two relative Markdown links that pointed outside the repository. One
 of those repositories had also been renamed and reorganised, so its citations
@@ -143,7 +151,7 @@ URL in the table in part 1, and no file that cites it changes.
   published store, and publish the documents. Handles stay as they are. Any
   milestone, status or issue handle (`*.milestones.org`, `*.status.org`,
   `issues/...`) stays opaque, or moves to B if the owner wants none in public.
-- **B chosen:** delete the handles. Every one of them matches `spec:[a-z]+/`,
+- **B chosen:** delete the handles. Every one of them matches `spec:[a-z]+`,
   so the sweep is mechanical to find, but each comment needs a human edit to
   keep its rationale readable. The gate stays as it is.
 

@@ -2998,7 +2998,7 @@ test.describe("IsoNim packaged editor example", () => {
     // So does pointer cancellation of the resize handle's drag. The card is
     // content-box, 24px of padding a side and `max-width: 420px`: its width
     // is 420px and its border box 468px. The handle starts from the width,
-    // so a drag 30px inwards shrinks the box by exactly 30px (isonim-pm issue
+    // so a drag 30px inwards shrinks the box by exactly 30px (spec:isonim issue
     // 2026-10-23-the-canvas-resize-handle-sets-width-from-the-border-box).
     expect(await used("box-sizing")).toBe("content-box");
     const width = await used("width");

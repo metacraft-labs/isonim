@@ -1080,7 +1080,7 @@ suite "Editor ViewModels (M26 source-backed CSS property editors)":
       check vm.inspector.selectedElement.val.properties[0].value == "24px"
       check vm.inspector.pendingSourceEdits.val.len == 1
 
-      # The value's layout in the source is not a conflict (isonim-pm issue
+      # The value's layout in the source is not a conflict (spec:isonim issue
       # 2026-11-23-a-multi-line-token-value-is-refused-at-save-as-source-
       # changed); its text is.
       check shared.sourceEdit.expectedOldValue == "16px"
@@ -1088,7 +1088,7 @@ suite "Editor ViewModels (M26 source-backed CSS property editors)":
         file: shared.sourceEdit.file, property: "gap",
         actualValue: "\n    16px /* the grid gap */\n  ")]).len == 0
       # Nor is an `!important` the editor shows the value without, as the
-      # writers judge it (isonim-pm issue 2026-12-01-reset-refuses-an-
+      # writers judge it (spec:isonim issue 2026-12-01-reset-refuses-an-
       # important-declaration-the-inspector-shows-without-its-priority).
       check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
         file: shared.sourceEdit.file, property: "gap",
@@ -2598,7 +2598,7 @@ suite "Editor ViewModels (M27 workspace file writes)":
           value: string; pending: int) =
         # Each command is its own history entry, so it keeps its own plan,
         # staged after the earlier ones: the write applies them in history
-        # order (isonim-pm issue 2026-10-23-undo-is-refused-after-a-batched-
+        # order (spec:isonim issue 2026-10-23-undo-is-refused-after-a-batched-
         # write-to-a-single-line-rule).
         let planned = vm.applyDirectCanvasOperation(DirectCanvasOperation(
           kind: dcokContextCommand, command: command, property: "width",
@@ -2646,7 +2646,7 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check vm.workspaceEditStage.val == wesClean
 
       # A gesture's owned plan is asked the row's act-time questions before
-      # it is staged (isonim-pm issue 2026-11-18-a-canvas-drag-in-a-read-only-
+      # it is staged (spec:isonim issue 2026-11-18-a-canvas-drag-in-a-read-only-
       # workspace-is-staged-instead-of-refused-at-the-act; editor spec
       # "Saving"): the writer's own statement, then a workspace read-only for
       # source changes, each refusing with its reason and staging nothing.
@@ -2936,7 +2936,7 @@ suite "Editor ViewModels (M27 workspace file writes)":
       dispose()
 
   test "a vector edit in a read-only workspace is refused at the act":
-    # isonim-pm issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-
+    # spec:isonim issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-
     # staged-instead-of-refused-at-the-act (the vector editor's canvas, review
     # observation of ro-canvas round 1); editor spec "Saving".
     createRoot proc(dispose: proc()) =
@@ -3132,7 +3132,7 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check savedSvg.contains("mix-blend-mode:multiply")
       check savedSvg.contains("star-3")
       check vm.inspector.pendingSourceEdits.val.len == 0
-      # A write keeps the history (isonim-pm issue 2026-10-14-a-successful-
+      # A write keeps the history (spec:isonim issue 2026-10-14-a-successful-
       # save-clears-component-foundation-and-vector-undo-history; this used to
       # assert the stack was emptied) and leaves nothing unsaved.
       check vm.vectorEditor.undoStack.val.len > 0
@@ -8048,7 +8048,7 @@ suite "Editor ViewModels (detail-view preview wiring)":
       check "isonim-editor-selection-style" in doc
 
   test "the closed shadow root hook is the document's first script (resolver3)":
-    ## isonim-pm issue 2026-12-01-a-closed-shadow-roots-important-host-rule-
+    ## spec:isonim issue 2026-12-01-a-closed-shadow-roots-important-host-rule-
     ## lets-an-edit-be-admitted-that-changes-nothing: a closed shadow root is
     ## null to page script once attached, so the preview keeps it from a hook
     ## on `attachShadow` that runs before any script of the page's own. It

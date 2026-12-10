@@ -8,7 +8,7 @@
 ## invariants": "Layout semantics stay close to CSS"; and the clauses under
 ## "Layout auto layout, grid, constraint and responsive controls" that say
 ## what each control is and how it commits. "Saving" for the act-time
-## refusals, the automatic write and undo. isonim-pm issue
+## refusals, the automatic write and undo. spec:isonim issue
 ## 2026-09-26-the-consumer-editor-spec-tests-the-inspector-that-was-demolished.
 ##
 ## The writer cases use no mock writer: the editor example's production

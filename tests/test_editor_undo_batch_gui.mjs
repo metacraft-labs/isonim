@@ -1,5 +1,5 @@
 /** Edits made within one auto-save debounce undo and redo one by one in the
- * packaged editor example (isonim-pm issue
+ * packaged editor example (spec:isonim issue
  * 2026-10-23-undo-is-refused-after-a-batched-write-to-a-single-line-rule;
  * editor spec "Saving": undo/redo works across automatic saves, and edits
  * written together undo one by one, as when each is written separately).

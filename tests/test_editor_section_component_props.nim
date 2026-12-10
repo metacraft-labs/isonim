@@ -223,7 +223,7 @@ suite "Phase G section_component_props":
     check isComponentInstance(explicit)
 
   test "a committed unit outside the row's list keeps the row numeric":
-    # isonim-pm issue 2026-11-24 "the numeric row refuses valid CSS units the
+    # spec:isonim issue 2026-11-24 "the numeric row refuses valid CSS units the
     # property accepts" (review R3): after `12dvh` or `10PX` is committed the
     # list is rebuilt from the property's value, and the row must come back
     # as a numeric row with the unit on its chip, not as a text row (editor
@@ -271,7 +271,7 @@ suite "Phase G section_component_props":
         dispose()
 
   test "a unitless zero steps, scrubs and takes typed numbers in the property's unit":
-    # isonim-pm issue 2026-11-27-a-unitless-zero-cannot-be-stepped. Editor spec
+    # spec:isonim issue 2026-11-27-a-unitless-zero-cannot-be-stepped. Editor spec
     # "Numeric Inputs" (the arrow keys step by 1, a scrub moves the value) and
     # "Visual box model" (a bare number is pixels): a row seeded from an
     # authored unitless zero of a length writes `1px`, of an angle `1deg`;

@@ -1,4 +1,4 @@
-/** Reset, set, undo, undo in the packaged editor example (isonim-pm issue
+/** Reset, set, undo, undo in the packaged editor example (spec:isonim issue
  * 2026-10-16-editor-example-writer-re-sets-a-reset-property-outside-any-rule;
  * editor spec "Universal Patterns": Reset is "written and undoable like any
  * edit", and setting the property again writes a declaration inside the rule

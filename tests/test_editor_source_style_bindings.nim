@@ -353,7 +353,7 @@ suite "Compiler owned stylesheet capabilities":
     check compiledStyleBindings(htmlRoot,manifest,proc(file:string):string = rootReset).len == 0
 
 suite "A stylesheet binds only the pages that load it":
-  # isonim-pm issue 2026-10-17-compiled-bindings-match-elements-in-stories-
+  # spec:isonim issue 2026-10-17-compiled-bindings-match-elements-in-stories-
   # that-do-not-load-their-stylesheet; editor spec "Saving": an edit changes
   # the one declaration that owns the element's property, and a rule from a
   # stylesheet the page does not load owns none of its elements' styles.
@@ -578,7 +578,7 @@ suite "A stylesheet binds only the pages that load it":
       "Card / Ready action .chip opacity= shared 1"]
 
 suite "A re-offered shorthand presents its sides":
-  # isonim-pm issue 2026-10-17-re-offered-shorthand-after-reset-has-no-per-
+  # spec:isonim issue 2026-10-17-re-offered-shorthand-after-reset-has-no-per-
   # side-rows; editor spec "Universal Patterns": a re-settable shorthand
   # presents the same rows as an authored one, so each side can be set again.
   let manifest = %*{"editableStyleSources":[{"file":"s.nim","const":"styles","properties":["width","padding","border-radius"]}]}
@@ -644,7 +644,7 @@ suite "A re-offered shorthand presents its sides":
     check listed[0]["values"] == %*{"width":"10px"}
 
 suite "A page rule the project does not opt in withholds a class rule only where it could decide":
-  # isonim-pm issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-
+  # spec:isonim issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-
   # nothing-when-another-rule-decides-the-property; editor spec "Native
   # project source capabilities": a possible override prevents the producer
   # from presenting an earlier shared rule as that origin. Every `<style>` the

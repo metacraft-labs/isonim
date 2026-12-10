@@ -1,7 +1,7 @@
 /** An accepted agent proposal asks the act-time questions a commit asks, and a
  * written token removal survives View then Edit (Chromium).
  *
- * isonim-pm issue 2026-11-19-an-accepted-agent-proposal-can-write-a-token-
+ * spec:isonim issue 2026-11-19-an-accepted-agent-proposal-can-write-a-token-
  * removal-the-preview-does-not-record; editor spec "Saving" ("a commit" means
  * every path that stages a source edit; a refusal the editor can know at the
  * act is made at the act; Reset is enabled only where the write would
@@ -31,7 +31,7 @@
  *   5. the same Reset, View and Edit BEFORE the write (the page's clock is
  *      Playwright's fake clock, paused so the rebuild falls inside the 900 ms
  *      auto-save debounce), then the write.
- * And (isonim-pm issues 2026-11-23-accepting-an-agent-proposal-writes-its-
+ * And (spec:isonim issues 2026-11-23-accepting-an-agent-proposal-writes-its-
  * css-values-without-validation and 2026-12-01-native-writes-and-agent-
  * proposals-do-not-check-a-priority-changed-since-staging; editor spec
  * "Planned interaction parity" and "Saving"):

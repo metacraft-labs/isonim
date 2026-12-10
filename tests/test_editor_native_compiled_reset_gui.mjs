@@ -1,5 +1,5 @@
 /** Reset, set, undo, undo for a compiled (derived) native binding, and a
- * selector-list rule refused with its reason (isonim-pm issues
+ * selector-list rule refused with its reason (spec:isonim issues
  * 2026-10-16-compiled-bindings-cannot-be-re-set-after-reset-removes-their-
  * last-declaration and 2026-10-16-selector-list-rules-are-admitted-for-edit-
  * and-removal; editor spec "Universal Patterns": Reset is "validated,

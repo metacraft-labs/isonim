@@ -294,7 +294,7 @@ suite "Inspector undo restores the lines its own write produced":
       vm.editPad("left", "8px")
       vm.save()
       # Each edit is written in history order, as two separate writes would
-      # write them (isonim-pm issue 2026-10-23-undo-is-refused-after-a-
+      # write them (spec:isonim issue 2026-10-23-undo-is-refused-after-a-
       # batched-write-to-a-single-line-rule).
       check project.content == Original & marker("left", "6px") &
         marker("left", "8px")
@@ -385,7 +385,7 @@ suite "Source write receipts":
     check not restoreSourceWrite("padding-left=6px\n", receipt).ok
 
   test "a restore is refused wherever only the declaration text identifies it":
-    # The review of isonim-pm issue 2026-10-23-undo-is-refused-after-a-
+    # The review of spec:isonim issue 2026-10-23-undo-is-refused-after-a-
     # batched-write-to-a-single-line-rule probed a declaration-granular
     # fallback (since removed) with edits made outside the editor. Every one
     # of these is identifiable only by its text, out of its rule or its
@@ -444,7 +444,7 @@ suite "Plans no history entry owns":
   ## entry. They still replace a pending plan for the same slot, and a
   ## history entry's plan still replaces a pending plan of theirs
   ## (`replacesJournaledPlan`); only plans of two different entries are each
-  ## written as their own step (isonim-pm issue 2026-10-23-undo-is-refused-
+  ## written as their own step (spec:isonim issue 2026-10-23-undo-is-refused-
   ## after-a-batched-write-to-a-single-line-rule). The appending writer makes
   ## the difference visible: one marker line per write.
   proc proposal(vm: EditorVM; plan: SourceEditPlan): string =
@@ -489,7 +489,7 @@ suite "Plans no history entry owns":
       check project.content == Original & marker("left", "8px")
       dispose()
 
-  # isonim-pm issue 2026-11-15-after-an-accepted-agent-proposal-replaces-a-
+  # spec:isonim issue 2026-11-15-after-an-accepted-agent-proposal-replaces-a-
   # pending-edit-the-inspector-shows-a-value-the-file-does-not-hold. Editor
   # spec "Saving": edits, their undo and redo keep the inspector, the preview
   # and the source in agreement. Each step below checks all three: the

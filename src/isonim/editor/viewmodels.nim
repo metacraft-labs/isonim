@@ -676,7 +676,7 @@ type
       ## them puts them back. Kept past such a reload, they are put back over
       ## a file that has moved on: an undo's 300px was replayed over the
       ## reload of a later canvas resize that wrote 270px, and the preview
-      ## kept 300px while the file said 270px (isonim-pm issue 2026-11-16-
+      ## kept 300px while the file said 270px (spec:isonim issue 2026-11-16-
       ## the-preview-does-not-follow-a-write-that-repeats-content-written-
       ## before-an-undo). Bumped before the reload is requested, so the
       ## reloaded frame finds none.
@@ -5398,7 +5398,7 @@ func replacesJournaledPlan(plan, existing: SourceEditPlan): bool =
   ## file no sequence of separate writes produces (a removal and a later
   ## value become one in-place rewrite; a value is checked against one that
   ## was never written), and undoing either entry then has to restore
-  ## against text that never existed. isonim-pm issue 2026-10-23-undo-is-
+  ## against text that never existed. spec:isonim issue 2026-10-23-undo-is-
   ## refused-after-a-batched-write-to-a-single-line-rule.
   ##
   ## Replacing stays for plans of one entry (an entry that re-journals its own
@@ -5709,7 +5709,7 @@ func shorthandSidesAsWritten*(value: string): seq[string] =
   ## The four side values of a shorthand, each as written, in CSS clockwise
   ## order, or nothing when which side gets what cannot be read from the
   ## text. Beyond `shorthandSideValues` it takes a single value of any form
-  ## -- `var(--space)`, `calc(1rem + 2px)` -- as every side's (isonim-pm
+  ## -- `var(--space)`, `calc(1rem + 2px)` -- as every side's (spec:isonim
   ## issue 2026-10-23-a-shorthand-set-to-a-variable-leaves-the-box-model-
   ## sides-stale), and a 2-4 value list whose values are functions other
   ## than a substitution (`var()` and the like may stand for several
@@ -5740,7 +5740,7 @@ func withShorthandSides(element: ElementRef; property,
   ## The side rows read the element's side properties, captured off the
   ## rendered DOM; the shorthand row read the edit. After Corner radius 12 the
   ## row said 12 and the preview showed 12px on every corner, while TL/TR/BR/
-  ## BL still said 0 -- before and after the write (isonim-pm issue
+  ## BL still said 0 -- before and after the write (spec:isonim issue
   ## 2026-10-14-consumer-corner-radius-edit-is-previewed-then-refused-only-at-save).
   ##
   ## A side follows unless it is its own source declaration, which this edit
@@ -5748,7 +5748,7 @@ func withShorthandSides(element: ElementRef; property,
   ## side (`sourceOwner`); without that, an authored side is taken to be its
   ## own. A side whose owner is the shorthand follows, authored value
   ## included, so the box model does not show the previous part until the
-  ## catalog is published again (isonim-pm issue 2026-11-04-a-shorthand-edit-
+  ## catalog is published again (spec:isonim issue 2026-11-04-a-shorthand-edit-
   ## moves-a-side-another-rule-decides-when-units-differ, case 4). A value
   ## that is a single variable or function applies to every side, as
   ## written (`shorthandSidesAsWritten`).
@@ -6205,7 +6205,7 @@ proc sourcePlanAdmissionRefusal(editor: EditorVM;
   ## the plan and the schema only, so it is already known when the user
   ## commits. Asked only at the write, the edit was previewed, journaled and
   ## put in history first, and then refused by a status-bar alert while the
-  ## preview kept showing it (isonim-pm issue
+  ## preview kept showing it (spec:isonim issue
   ## 2026-10-14-consumer-corner-radius-edit-is-previewed-then-refused-only-at-save).
   ## Editor spec "Saving": an edit no rule owns is refused at the commit.
   ##
@@ -7369,7 +7369,7 @@ proc followUnownedWrite(editor: EditorVM; patch: WorkspaceFilePatch) =
   ##
   ## Without it the inspector kept showing the pending edit the change had
   ## replaced, and undoing every edit returned the model to the value before
-  ## them while the file kept the change (isonim-pm issue 2026-11-15-after-
+  ## them while the file kept the change (spec:isonim issue 2026-11-15-after-
   ## an-accepted-agent-proposal-replaces-a-pending-edit-the-inspector-shows-
   ## a-value-the-file-does-not-hold).
   ##
@@ -8215,7 +8215,7 @@ proc stagedWriteRefusal(editor: EditorVM): string =
   ## write of the journal goes through one (`requireWorkspaceAdapter`). An
   ## edit staged there was previewed, put in history and left pending, and
   ## since nothing could write it nothing was scheduled: it stayed dirty with
-  ## no report (isonim-pm issue 2026-11-04-a-native-inspector-edit-outside-
+  ## no report (spec:isonim issue 2026-11-04-a-native-inspector-edit-outside-
   ## the-rows-that-cannot-be-written-stays-dirty-silently). Editor spec
   ## "Saving": a refusal the editor can know at the act is made at the act,
   ## so it is refused before the preview, the history or the journal move.
@@ -8760,7 +8760,7 @@ func sourceScopeOwner(schema: DesignSystemSchema; element: ElementRef;
   ## shared edit of an unrelated rule on every element with that property,
   ## and a property no identity, edge or component maps has no owner at this
   ## scope (editor spec "Inspector UI for Shared Properties": the shared path
-  ## names the owner of this property; isonim-pm issue 2026-09-26-the-
+  ## names the owner of this property; spec:isonim issue 2026-09-26-the-
   ## consumer-editor-spec-tests-the-inspector-that-was-demolished, "Fallback
   ## owner").
   for node in schema.nodes:
@@ -12746,7 +12746,7 @@ proc withRuleOrderedSides(editor: EditorVM;
   ## its rule declares the side: after `padding: 20px; padding-top: 24px;`
   ## the top is 24px, after `padding-top: 24px; padding: 20px;` it is 20px,
   ## and a side edited in place before the shorthand still renders the
-  ## shorthand's value (isonim-pm issue 2026-10-23-a-shorthand-edit-is-
+  ## shorthand's value (spec:isonim issue 2026-10-23-a-shorthand-edit-is-
   ## shown-on-sides-a-later-longhand-still-overrides). Which one it is is a
   ## fact of the file the write will produce, so it is read from that file:
   ## the journal this commit leaves is drafted in memory, exactly as the
@@ -13215,7 +13215,7 @@ proc settleHistoryCommand(editor: EditorVM; redo: bool;
   ## that side to the shorthand the change wrote, not to the value the
   ## snapshot remembers: on `padding: 20px;` after undoing a written
   ## `padding-top: 24px`, the top renders 20px, not the 18px it was before
-  ## either edit (isonim-pm issue 2026-11-15-after-an-accepted-agent-
+  ## either edit (spec:isonim issue 2026-11-15-after-an-accepted-agent-
   ## proposal-replaces-a-pending-edit-the-inspector-shows-a-value-the-file-
   ## does-not-hold, review RV2-1/RV2-2).
   ##
@@ -13318,7 +13318,7 @@ proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnost
   ##
   ## It used to simulate only pending restorations, and then only the step's
   ## own plan. The command succeeded and the write refused the transaction:
-  ## history and preview had moved, the plans stayed pending (isonim-pm issue
+  ## history and preview had moved, the plans stayed pending (spec:isonim issue
   ## 2026-10-13-unsafe-undo-with-a-pending-same-file-edit-is-refused-only-at-save).
   ##
   ## A command that only withdraws plans adds nothing the write could refuse,
@@ -14987,7 +14987,7 @@ proc proposalJournalRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): strin
   ## act is made at the act, so a refused change never reaches the journal).
   ## Asked only at the write, the plans were journaled first, the write
   ## failed, and they stayed pending, failing every later write of the
-  ## user's own edits until Revert (isonim-pm issue 2026-12-02-an-accepted-
+  ## user's own edits until Revert (spec:isonim issue 2026-12-02-an-accepted-
   ## proposal-without-an-owner-key-is-left-pending-and-blocks-later-writes).
   ##
   ## * each plan has an explicit ownership scope and a stable owner key

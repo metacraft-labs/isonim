@@ -1,7 +1,7 @@
 ## What a native-inspector composition sends its source worker for a commit,
 ## an undo and a redo (strict Node JS; `source_browser` is browser-only).
 ##
-## isonim-pm issues 2026-12-01-native-writes-and-agent-proposals-do-not-
+## spec:isonim issues 2026-12-01-native-writes-and-agent-proposals-do-not-
 ## check-a-priority-changed-since-staging and 2026-12-02-a-native-undo-
 ## overwrites-a-value-another-author-wrote-after-the-edit; editor spec
 ## "Saving": an undo restores what its write replaced, a redo what it

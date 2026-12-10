@@ -11,7 +11,7 @@
  * "follow the same drag contract"; the selection is measured at rest (the
  * capture, `holdAtRest`), so the value a field shows is the element's own.
  * A state's value is not the element's own: a drag from it writes the
- * state's value plus the distance into the element's rule. isonim-pm issue
+ * state's value plus the distance into the element's rule. spec:isonim issue
  * 2026-11-28-context-menu-payload-and-canvas-drag-start-values-read-live-style.
  *
  * A state the drag leaves in place still renders: its `min-*`/`max-*`
@@ -440,7 +440,7 @@ try {
     // inside the card are not moved by them, through the drag and after it: a scrollable child, the card itself made a
     // scroller, and a scroller in an open shadow root inside the card, and
     // in a closed one, which the trial reaches through the preview's hook on
-    // `attachShadow` (isonim-pm resolver3 review round 2).
+    // `attachShadow` (spec:isonim resolver3 review round 2).
     // Each scroller holds text that wraps: the 100000px trial lays it out
     // on one line, which would leave nothing to scroll and clamp the offset.
     const scrollers={

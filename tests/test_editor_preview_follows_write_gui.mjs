@@ -2,7 +2,7 @@
  * the edits before it (Chromium).
  *
  * Editor spec "Visual box model" ("The preview shows the same values, before
- * the write and after it, and through undo and redo") and "Saving". isonim-pm
+ * the write and after it, and through undo and redo") and "Saving". spec:isonim
  * issue 2026-11-16-the-preview-does-not-follow-a-write-that-repeats-content-
  * written-before-an-undo: commit the card's width 270px with the canvas
  * resize handle (it was 300px), undo, commit 270px again -- the file said

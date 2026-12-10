@@ -145,7 +145,7 @@ class InspectorSourceTransactionTests(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), human)
         self.assertEqual(self.catalog.read_bytes(), self.original_catalog)
 
-    # isonim-pm issue 2026-11-15-edit-target-at-width-ignores-important-and-
+    # spec:isonim issue 2026-11-15-edit-target-at-width-ignores-important-and-
     # never-targets-a-rule-in-layer, round 2: the worker writes with the
     # preview's answers for the stylesheet's conditions, describes each
     # declaration for every combination of them, and says why it refuses.
@@ -711,7 +711,7 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
         return self.project / ".isonim/source-project.json"
 
     def test_an_important_declaration_is_shown_without_its_priority_and_keeps_it_when_written(self):
-        # isonim-pm issue 2026-11-15-a-value-edit-writes-the-declaration-without-
+        # spec:isonim issue 2026-11-15-a-value-edit-writes-the-declaration-without-
         # its-important-while-the-preview-keeps-it, review residual R1. A
         # declared editableStyles entry is the project's explicit capability
         # for that declaration (editor spec "Native project source
@@ -759,7 +759,7 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
         self.assertTrue(restored["ok"], restored)
         self.assertEqual(self.source.read_bytes(), edited)
 
-    # isonim-pm issue 2026-12-01-native-writes-and-agent-proposals-do-not-
+    # spec:isonim issue 2026-12-01-native-writes-and-agent-proposals-do-not-
     # check-a-priority-changed-since-staging; editor spec "Saving": a change
     # someone else made after an edit was staged is refused by the write. The
     # field shows a value without its `!important`, so the worker reports the
@@ -815,7 +815,7 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
         self.assertTrue(self.priority_undo("120px", "normal", restore="120px")["ok"])
         self.assertEqual(self.source.read_bytes(), self.original)
 
-    # isonim-pm issue 2026-12-02-a-native-undo-overwrites-a-value-another-
+    # spec:isonim issue 2026-12-02-a-native-undo-overwrites-a-value-another-
     # author-wrote-after-the-edit: an undo expects the value its edit wrote
     # and a redo the value it replaced (source_browser, checked headless in
     # tests/test_editor_native_history_requests.nim); a value another author
@@ -1209,7 +1209,7 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
                 self.assertEqual(self.catalog.read_bytes(), catalog_before)
         # The shared rule's only bound declaration: after Reset the binding
         # keeps offering it with no value (nothing left to remove), so it can
-        # be set again (isonim-pm issue 2026-10-16-compiled-bindings-cannot-
+        # be set again (spec:isonim issue 2026-10-16-compiled-bindings-cannot-
         # be-re-set-after-reset-removes-their-last-declaration), and undo
         # still restores exactly that line.
         request = {"command": "inspector-edit", "commandId": "native-shared", "expectedRevision": 0,
@@ -1231,7 +1231,7 @@ class NativeDeclarationRemovalTests(InspectorSourceTransactionTests):
 class NativeReSetAndSelectorListTests(InspectorSourceTransactionTests):
     """Re-set after Reset for compiled bindings, and selector-list rules.
 
-    isonim-pm issues 2026-10-16-compiled-bindings-cannot-be-re-set-after-
+    spec:isonim issues 2026-10-16-compiled-bindings-cannot-be-re-set-after-
     reset-removes-their-last-declaration and 2026-10-16-selector-list-rules-
     are-admitted-for-edit-and-removal. Editor spec "Universal Patterns": Reset
     is "written and undoable like any edit", and after it the property can be
@@ -1337,7 +1337,7 @@ class NativeReSetAndSelectorListTests(InspectorSourceTransactionTests):
         self.assertEqual([row["values"] for row in rows], [{"height": "40px"}])
 
     def test_a_rule_the_project_does_not_opt_in_that_decides_a_property_withholds_the_class_row(self):
-        # isonim-pm issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-
+        # spec:isonim issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-
         # nothing-when-another-rule-decides-the-property. A rule in the page's
         # own stylesheet that the project does not opt in -- here a more
         # specific one -- decides the reused button's width. An edit of the
@@ -1455,7 +1455,7 @@ class NativeReSetAndSelectorListTests(InspectorSourceTransactionTests):
         self.assertFalse(any("offer" in row and "receipt" not in row for row in store), store)
 
     def test_a_compiled_binding_is_not_offered_where_the_page_does_not_load_its_stylesheet(self):
-        # isonim-pm issue 2026-10-17-compiled-bindings-match-elements-in-
+        # spec:isonim issue 2026-10-17-compiled-bindings-match-elements-in-
         # stories-that-do-not-load-their-stylesheet; editor spec "Saving": an
         # edit changes the one declaration that owns the element's property.
         # Both stories' first button carries .chip, but only the Card story's
@@ -1532,7 +1532,7 @@ class NativeReSetAndSelectorListTests(InspectorSourceTransactionTests):
         self.assertEqual(self.source.read_bytes(), source)
 
     def test_a_re_offered_shorthand_presents_its_sides_each_set_and_undone_exactly(self):
-        # isonim-pm issue 2026-10-17-re-offered-shorthand-after-reset-has-no-
+        # spec:isonim issue 2026-10-17-re-offered-shorthand-after-reset-has-no-
         # per-side-rows; editor spec "Universal Patterns": after Reset the
         # property can be set again, written and undone exactly like any
         # edit, and a re-settable shorthand presents its sides as an authored
