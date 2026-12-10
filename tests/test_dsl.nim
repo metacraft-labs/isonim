@@ -1077,6 +1077,50 @@ suite "DSL — list and conditional components":
       check parent.textContent == "visible"
       dispose()
 
+# A renderer's typed paint setter (see `paintOnlyProperties` in `dsl/ui`):
+# the DSL writes a dynamic paint-only style through it when the renderer
+# has one. This one records the write and applies it as `setStyle` would,
+# so every other test in this file renders as before.
+var paintWrites: seq[string]
+proc setPaintStyle(r: MockRenderer; node: MockNode; prop, value: string) =
+  paintWrites.add prop & "=" & value
+  r.setStyle(node, prop, value)
+
+suite "DSL — typed setters and hydration flags":
+  test "a dynamic paint-only style goes through the typed paint setter":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let bg = createSignal("red")
+      let w = createSignal("10px")
+      paintWrites = @[]
+      let root = ui(renderer):
+        tdiv(background_color = bg.val, opacity = "0.5", width = w.val):
+          text "x"
+      # Dynamic and paint-only: the typed setter. Static, or a layout
+      # property: the contract operation.
+      check paintWrites == @["background-color=red"]
+      check root.styles.getOrDefault("background-color") == "red"
+      check root.styles.getOrDefault("opacity") == "0.5"
+      check root.styles.getOrDefault("width") == "10px"
+      bg.val = "blue"
+      w.val = "20px"
+      check paintWrites == @["background-color=red", "background-color=blue"]
+      check root.styles.getOrDefault("background-color") == "blue"
+      check root.styles.getOrDefault("width") == "20px"
+      dispose()
+
+  test "hydrate and needsId are server directives, not client attributes":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let root = ui(renderer):
+        tdiv(hydrate = true, class = "c"):
+          span(needsId = true): text "x"
+      check root.attributes.getOrDefault("class") == "c"
+      check "hydrate" notin root.attributes
+      check "needsId" notin root.children[0].attributes
+      check root.textContent == "x"
+      dispose()
+
 suite "DSL — errorBoundary recovery":
   test "the content comes back only when every failing computation recovers":
     createRoot do (dispose: proc()):
@@ -1107,4 +1151,42 @@ suite "DSL — errorBoundary recovery":
       b.val = 0
       check parent.children.len == 1
       check parent.textContent == "content"
+      dispose()
+
+# A renderer's typed text setter: the DSL writes dynamic text through it
+# when the renderer has one. Recorded, then applied as `setTextContent`.
+var textWrites: seq[string]
+proc setNodeText(r: MockRenderer; node: MockNode; text: string) =
+  textWrites.add text
+  r.setTextContent(node, text)
+
+suite "DSL — text, raw and typed text":
+  test "dynamic text goes through the typed text setter; static text does not":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let n = createSignal(1)
+      textWrites = @[]
+      let root = ui(renderer):
+        tdiv:
+          span: text "static"
+          span: text $n.val
+      check textWrites == @["1"]
+      check root.textContent == "static1"
+      n.val = 2
+      check textWrites == @["1", "2"]
+      check root.textContent == "static2"
+      dispose()
+
+  test "raw markup goes to appendRawHtml; a raw node is appended as a child":
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let made = renderer.createElement("em")
+      let root = ui(renderer):
+        tdiv:
+          raw "<b>bold</b>"
+          raw made
+      check root.children.len == 2
+      check root.children[0].kind == mnkText
+      check root.children[0].text == "<b>bold</b>"
+      check root.children[1] == made
       dispose()
