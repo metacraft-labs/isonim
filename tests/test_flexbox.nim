@@ -370,3 +370,150 @@ suite "Yoga Flexbox - FlexNode API":
     root.calculateLayout(300, 200)
     check child.getLayout().x == 10
     check child.getLayout().y == 30
+
+# ---------------------------------------------------------------------------
+# LayoutEngine: the tree, the CSS-like style mapping and the read-outs
+# ---------------------------------------------------------------------------
+
+proc engineWith(count: int): LayoutEngine =
+  ## An engine with views 1..count registered; view 1 is the root.
+  result = newLayoutEngine()
+  for h in 1 .. count:
+    discard result.registerNode(int64(h))
+
+proc styleAll(engine: LayoutEngine; handle: int64;
+              styles: openArray[(string, string)]) =
+  for (prop, value) in styles:
+    engine.setLayoutStyle(handle, prop, value)
+
+suite "LayoutEngine - tree":
+  test "registerNode returns consecutive indices":
+    let engine = newLayoutEngine()
+    check engine.registerNode(10) == 0
+    check engine.registerNode(20) == 1
+    check engine.registerNode(30) == 2
+    engine.freeAll()
+
+  test "addChild appends in order and records the parent":
+    let engine = engineWith(3)
+    engine.styleAll(1, {"width": "100", "height": "200"})
+    engine.styleAll(2, {"height": "50"})
+    engine.styleAll(3, {"height": "50"})
+    engine.addChild(1, 2)
+    engine.addChild(1, 3)
+    engine.calculateLayout(100, 200)
+    check engine.getLayout(2).y == 0
+    check engine.getLayout(3).y == 50
+    check engine.nodes[0].children == @[1, 2]
+    check engine.parentIndex(2) == 0
+    check engine.parentIndex(0) == -1
+    engine.freeAll()
+
+  test "addChild with an unregistered view does nothing":
+    let engine = engineWith(2)
+    engine.addChild(1, 99)
+    engine.addChild(99, 2)
+    check engine.nodes[0].children.len == 0
+    check engine.parentIndex(1) == -1
+    engine.freeAll()
+
+  test "removeChild takes the view out of the layout and the tree":
+    let engine = engineWith(3)
+    engine.styleAll(1, {"width": "100", "height": "200"})
+    engine.styleAll(2, {"height": "50"})
+    engine.styleAll(3, {"height": "50"})
+    engine.addChild(1, 2)
+    engine.addChild(1, 3)
+    engine.removeChild(1, 2)
+    engine.calculateLayout(100, 200)
+    check engine.getLayout(3).y == 0
+    check engine.nodes[0].children == @[2]
+    check engine.parentIndex(1) == -1
+    engine.freeAll()
+
+  test "insertChildBefore puts the view before the reference":
+    let engine = engineWith(4)
+    engine.styleAll(1, {"width": "100", "height": "200"})
+    for h in 2'i64 .. 4'i64:
+      engine.styleAll(h, {"height": "50"})
+    engine.addChild(1, 2)
+    engine.addChild(1, 3)
+    engine.insertChildBefore(1, 4, 3)
+    engine.calculateLayout(100, 200)
+    check engine.getLayout(2).y == 0
+    check engine.getLayout(4).y == 50
+    check engine.getLayout(3).y == 100
+    check engine.nodes[0].children == @[1, 3, 2]
+    engine.freeAll()
+
+  test "insertChildBefore appends when the reference is not a child":
+    let engine = engineWith(5)
+    engine.styleAll(1, {"width": "100", "height": "200"})
+    for h in 2'i64 .. 4'i64:
+      engine.styleAll(h, {"height": "50"})
+    engine.addChild(1, 2)
+    engine.insertChildBefore(1, 3, 99)  # reference never registered
+    engine.insertChildBefore(1, 4, 5)   # reference registered, elsewhere
+    engine.calculateLayout(100, 200)
+    check engine.getLayout(2).y == 0
+    check engine.getLayout(3).y == 50
+    check engine.getLayout(4).y == 100
+    check engine.nodes[0].children == @[1, 2, 3]
+    engine.freeAll()
+
+  test "calculateLayout on an empty engine does nothing":
+    let engine = newLayoutEngine()
+    engine.calculateLayout(100, 100)
+    check engine.allLayouts().len == 0
+
+  test "getLayout of an unregistered view is all zero":
+    let engine = engineWith(1)
+    engine.styleAll(1, {"width": "100", "height": "100"})
+    engine.calculateLayout(100, 100)
+    check engine.getLayout(42) == LayoutResult()
+    engine.freeAll()
+
+  test "getLayout and allLayouts report each view's frame":
+    let engine = engineWith(2)
+    engine.styleAll(1, {"width": "300", "height": "200"})
+    engine.styleAll(2, {"width": "100", "height": "50",
+                        "margin-left": "10", "margin-top": "30"})
+    engine.addChild(1, 2)
+    engine.calculateLayout(300, 200)
+    let expected = LayoutResult(x: 10, y: 30, width: 100, height: 50)
+    check engine.getLayout(2) == expected
+    let all = engine.allLayouts()
+    check all.len == 2
+    check all[0].handle == 1
+    check all[0].layout == LayoutResult(x: 0, y: 0, width: 300, height: 200)
+    check all[1].handle == 2
+    check all[1].layout == expected
+    engine.freeAll()
+
+  test "allLayoutsFlipped measures y from the bottom of the parent":
+    let engine = engineWith(3)
+    engine.styleAll(1, {"width": "100", "height": "200"})
+    engine.styleAll(2, {"height": "50", "padding-top": "10"})
+    engine.styleAll(3, {"height": "20"})
+    engine.addChild(1, 2)
+    engine.addChild(2, 3)
+    engine.calculateLayout(100, 200)
+    let flipped = engine.allLayoutsFlipped(500)
+    check flipped.len == 3
+    check flipped[0].handle == 1
+    check flipped[0].layout.y == 300   # 500 - 0 - 200, in the window
+    check flipped[1].handle == 2
+    check flipped[1].layout.y == 150   # 200 - 0 - 50
+    check flipped[2].handle == 3
+    check flipped[2].layout.y == 20    # 50 - 10 - 20
+    check flipped[2].layout.height == 20
+    engine.freeAll()
+
+  test "freeAll empties the engine, which can be used again":
+    let engine = engineWith(3)
+    engine.addChild(1, 2)
+    engine.freeAll()
+    check engine.registerNode(7) == 0
+    check engine.allLayouts().len == 1
+    check engine.getLayout(1) == LayoutResult()
+    engine.freeAll()
