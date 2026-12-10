@@ -481,6 +481,7 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   # Shared content parsers, renderers and token loader.
   spec("test_content_markdown"),
   spec("test_content_frontmatter"),
+  spec("test_content_frontmatter_plain_flow_items"),
   spec("test_content_anchors"),
   spec("test_content_highlight"),
   spec("test_content_directives"),
@@ -658,6 +659,7 @@ const isonimJsTestSpecs: seq[string] = @[
   # Pure shared content suites run on both backends.
   "test_content_markdown",
   "test_content_frontmatter",
+  "test_content_frontmatter_plain_flow_items",
   "test_content_anchors",
   "test_content_highlight",
   "test_content_directives",
