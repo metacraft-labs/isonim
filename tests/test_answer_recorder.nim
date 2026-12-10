@@ -36,7 +36,7 @@ import std/[json, options, strutils, tables, unittest]
 import nim_everywhere
 import nim_everywhere/async_compat
 import isonim/core/[signals, owner, computation]
-import isonim/services/[async_value, replayed]
+import isonim/services/[async_value, deferred, replayed]
 import isonim/ssr/[answers, loading]
 import isonim/server/server_value
 
@@ -304,3 +304,36 @@ suite "the answer recorder":
     check entries[answerEntryKey(payload, payload)]["v"].getStr == payload
     check entries[answerEntryKey("__proto__", $(%"b"))]["e"].getStr == payload
     check rec.answersScript(nonce = "n0") == ""
+
+suite "the replay mark":
+  test "an answer's key keeps the operation and the question apart":
+    check answerEntryKey("ab", "c") != answerEntryKey("a", "bc")
+    check answerEntryKey("op", "") != answerEntryKey("", "op")
+    # A separator alone would let these two spell the same key.
+    check answerEntryKey("a:b", "c") != answerEntryKey("a", "b:c")
+    check answerEntryKey("op", "q") == answerEntryKey("op", "q")
+
+  test "a marked future is taken once, and only for that future":
+    let marked = newDeferred[int]("marked").future
+    let other = newDeferred[int]("other").future
+    let box = ReplayedFuture[int](future: marked, value: 7)
+    markReplayed(box)
+    check takeReplayed[int](other).isNil
+    markReplayed(box)
+    let taken = takeReplayed[int](marked)
+    check not taken.isNil
+    check taken.value == 7
+    check takeReplayed[int](marked).isNil
+    markReplayed(box)
+    clearReplayed()
+    check takeReplayed[int](marked).isNil
+
+  test "a marked stream is taken once, and only for that stream":
+    let marked = pacedStream(@["a"])
+    let other = pacedStream(@["b"])
+    let box = ReplayedStream[string](stream: marked)
+    markReplayed(box)
+    check takeReplayedStream[string](other).isNil
+    markReplayed(box)
+    check not takeReplayedStream[string](marked).isNil
+    check takeReplayedStream[string](marked).isNil
