@@ -60,6 +60,7 @@ tests/test_route_dispatch
 tests/test_json_decode
 tests/test_content_markdown
 tests/test_content_frontmatter
+tests/test_content_frontmatter_plain_flow_items
 tests/test_content_anchors
 tests/test_content_highlight
 tests/test_content_directives
