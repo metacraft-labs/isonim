@@ -241,6 +241,52 @@ suite "Owners":
         observed = s.val
     check observed == 0
 
+  test "a root created by an effect runs its body untracked":
+    # What the root's body reads does not subscribe the effect that made it.
+    let s = createSignal(0)
+    var effectRuns = 0
+    var bodyReads: seq[int]
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      createEffect proc() =
+        inc effectRuns
+        createRoot proc(inner: proc()) =
+          bodyReads.add s.val
+    check effectRuns == 1
+    s.val = 1
+    check effectRuns == 1
+    check bodyReads == @[0]
+    dispose()
+
+  test "runWithOwner runs its function untracked":
+    let s = createSignal(0)
+    var effectRuns = 0
+    var ownerRef: OwnerBase
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      ownerRef = getOwner()
+      createEffect proc() =
+        inc effectRuns
+        runWithOwner(ownerRef, proc() = discard s.val)
+    check effectRuns == 1
+    s.val = 1
+    check effectRuns == 1
+    dispose()
+
+  test "onMount runs once, and what it reads does not run it again":
+    let s = createSignal(0)
+    var mounted: seq[int]
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      onMount proc() = mounted.add s.val
+    check mounted == @[0]
+    s.val = 1
+    check mounted == @[0]
+    dispose()
+
 suite "Batch":
   test "batch coalesces multiple writes":
     createRoot do (dispose: proc()):

@@ -154,6 +154,29 @@ suite "Error routing":
       dispose()
     check caught == failure
 
+  test "a handler runs untracked, even when a computation is running":
+    # The child's first run fails while its parent effect is running; what
+    # the handler reads must not subscribe that parent.
+    let flag = createSignal(0)
+    var parentRuns = 0
+    var handled = 0
+    var dispose: proc()
+    createRoot proc(stop: proc()) =
+      dispose = stop
+      onError proc(err: ref CatchableError) =
+        discard flag.val
+        inc handled
+      createEffect proc() =
+        inc parentRuns
+        createEffect proc() =
+          raise newException(ValueError, "child failed")
+    check handled == 1
+    check parentRuns == 1
+    flag.val = 1
+    check parentRuns == 1
+    check handled == 1
+    dispose()
+
   test "an error raised by a handler goes to the next handler above it":
     let s = createSignal(0)
     var outerSeen: seq[string]
@@ -581,6 +604,18 @@ suite "Handler registration":
     s.val = 1
     s.val = 2
     check calls == @["2:child"]
+    dispose()
+
+  test "a nil handler is ignored and keeps the one registered before it":
+    var calls: seq[string]
+    var dispose: proc()
+    createRoot proc(stop: proc()) =
+      dispose = stop
+      onError proc(err: ref CatchableError) = calls.add err.msg
+      onError(nil)
+      createEffect proc() =
+        raise newException(ValueError, "child")
+    check calls == @["child"]
     dispose()
 
 type
