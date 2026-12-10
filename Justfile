@@ -1097,8 +1097,11 @@ test-daemon-ready-handshake:
     {{rq}} nim c -r --threads:on --out:build/bin/test-daemon-ready-handshake tests/test_daemon_ready_handshake.nim
 
 # Actual CLI and cold producer responsiveness, singleflight and teardown.
+# The suite declares its fixture Harbor in a disposable Repro workspace; the
+# second file runs a case of it from inside a workspace declaring another one.
 test-design-review-harbor-preparation: isonim-review-build
     python3 tests/test_design_review_harbor_preparation.py
+    python3 tests/test_design_review_harbor_preparation_workspace.py
 
 # Real Repro producer/consumer build, source mutation, and failure boundaries.
 test-design-review-harbor-build:
