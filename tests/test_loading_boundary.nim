@@ -31,7 +31,7 @@
 import std/[options, tables, unittest]
 
 import nim_everywhere
-import isonim/core/[signals, owner, computation, graph, loading]
+import isonim/core/[signals, owner, computation, graph, loading, batch]
 import isonim/services/async_value
 import isonim/dsl/components
 import isonim/testing/[mock_dom, mock_loading]
@@ -598,3 +598,80 @@ suite "loading boundary core":
     check caught.msg == "construction failed"
     check shown.nodes.len == 0
     check shown.fallbacks == 0
+
+  test "a second wait while the fallback shows does not build it again":
+    let gate = createSignal(false)
+    let r1 = createSignal(false)
+    let r2 = createSignal(false)
+    let shown = Shown()
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      loadingBoundary(
+        proc(): string =
+          createRenderEffect proc() = waitFor(r1)
+          createRenderEffect proc() =
+            if gate.val: waitFor(r2)
+          "content",
+        shown.fallbackOf, shown.displayInto)
+    check shown.nodes == @["fallback"]
+    gate.val = true
+    check shown.fallbacks == 1
+    check shown.nodes == @["fallback"]
+    r1.val = true
+    r2.val = true
+    check shown.nodes == @["fallback", "content"]
+    dispose()
+
+  test "the fallback is disposed when the content shows":
+    let ready = createSignal(false)
+    let shown = Shown()
+    var fallbackCleanups = 0
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      loadingBoundary(
+        proc(): string =
+          createRenderEffect proc() = waitFor(ready)
+          "content",
+        proc(): string =
+          onCleanup proc() = inc fallbackCleanups
+          "fallback",
+        shown.displayInto)
+    check shown.nodes == @["fallback"]
+    check fallbackCleanups == 0
+    ready.val = true
+    check shown.nodes == @["fallback", "content"]
+    check fallbackCleanups == 1
+    dispose()
+    check fallbackCleanups == 1
+
+  test "a body built again after its own wait forgets the reads of the first build":
+    # The first build waits twice: in a computation, then in the body itself.
+    # That build is discarded, so once both values are ready the second build
+    # shows its content.
+    let r1 = createSignal(false)
+    let r2 = createSignal(false)
+    let shown = Shown()
+    var bodies = 0
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      loadingBoundary(
+        proc(): string =
+          inc bodies
+          createRenderEffect proc() = waitFor(r1)
+          if not r2.val:
+            let wait = newException(NotReadyError, "body waits")
+            wait.waiting = proc(): bool = not r2.val
+            raise wait
+          "content",
+        shown.fallbackOf, shown.displayInto)
+    check shown.nodes == @["fallback"]
+    check bodies == 1
+    batch proc() =
+      r1.val = true
+      r2.val = true
+    check bodies == 2
+    check shown.nodes == @["fallback", "content"]
+    dispose()
