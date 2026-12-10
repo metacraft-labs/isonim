@@ -644,6 +644,80 @@ proc rejectMarkupInStatement(node: NimNode) {.compileTime.} =
     "proc that returns the markup.", node)
 
 # ---------------------------------------------------------------------------
+# One-line branches
+# ---------------------------------------------------------------------------
+#
+# Nim's parser attaches an `of`, `elif` or `else` that follows a one-line call
+# with a colon block, at the same indentation, to that call (the form a
+# `case`-like macro takes its branches in). So in the README's
+#
+#   case status
+#   of "ok": span: text "OK"
+#   of "error": span: text "Error"
+#   else: span: text "Unknown"
+#
+# the `case` has one branch: the `span:` of `of "ok"` carries `of "error"`,
+# and the `span:` of that carries the `else`. Every backend's `case` takes
+# the `of` and `else` sections back as its branches (`caseBranches`). An
+# element takes no section, so an element call that still carries one (the
+# `else` of a one-line `if`, or an `elif`, which no backend's `case`
+# renders) is a compile error (`rejectAttachedSection`), not a branch dropped
+# with its markup.
+
+const branchSections = {nnkOfBranch, nnkElifBranch, nnkElse}
+  ## The sections of a `case`, an `if` or a `when`.
+
+proc caseBranches(node: NimNode): NimNode {.compileTime.} =
+  ## `node`, a `case` statement, with each `of` or `else` that Nim's parser
+  ## attached to the call ending a one-line branch following that branch
+  ## again, in a copy; `node` itself when there is none (a copy does not
+  ## carry every flag the parser set). The parser attaches to the innermost
+  ## call on the line (the `span:` of `of "ok": p: span: text "OK"`). Only a
+  ## section at the column of the `case`'s own branches is one of them: a
+  ## deeper one was written for the call it follows, and stays there.
+  if node.len < 2: return node
+  result = node.copyNimTree
+  let column = result[1].lineInfoObj.column
+  var i = 1
+  while i < result.len:
+    # The last call of the branch, else the last call of that call's colon
+    # block, and so on inward.
+    var body = result[i][^1]
+    while body.kind == nnkStmtList and body.len > 0:
+      let call = body[^1]
+      if call.kind notin {nnkCall, nnkCommand}: break
+      var first = call.len
+      while first > 1 and call[first - 1].kind in {nnkOfBranch, nnkElse} and
+          call[first - 1].lineInfoObj.column == column:
+        dec first
+      if first < call.len:
+        for k in first ..< call.len:
+          result.insert(i + 1 + k - first, call[k])
+        call.del(first, call.len - first)
+        break
+      body = call[^1]
+    inc i
+  if result.len == node.len:
+    result = node
+
+proc rejectAttachedSection(section, call: NimNode) {.compileTime.} =
+  ## An `of`, `elif` or `else` attached to an element call (see "One-line
+  ## branches"): a compile error naming it.
+  let keyword =
+    case section.kind
+    of nnkOfBranch: "of"
+    of nnkElifBranch: "elif"
+    else: "else"
+  let name = callHeadName(call)
+  error("ui: this `" & keyword & "` is attached to the one-line `" & name &
+    ":` call before it, which takes no such section. Nim's parser attaches " &
+    "an `of`, `elif` or `else` that follows a one-line call with a colon " &
+    "block, at the same indentation, to that call, so it is not a branch " &
+    "of an enclosing `if`, `when` or `case`. Put the markup of each branch " &
+    "on its own line, indented under the branch (`if cond:`, then `" & name &
+    ": ...` on the next line).", section)
+
+# ---------------------------------------------------------------------------
 # Static-vocabulary check: per-element compile-time validation
 # ---------------------------------------------------------------------------
 
@@ -911,7 +985,7 @@ proc processChildren(rendererSym, parentSym: NimNode; body: NimNode;
     of nnkForStmt:
       processForStmt(rendererSym, parentSym, child, stmts)
     of nnkCaseStmt:
-      processCaseStmt(rendererSym, parentSym, child, stmts)
+      processCaseStmt(rendererSym, parentSym, caseBranches(child), stmts)
     else:
       # Pass through arbitrary Nim statements (let, var, discard, etc.)
       rejectMarkupInStatement(child)
@@ -1218,6 +1292,8 @@ proc processElement(rendererSym: NimNode; node: NimNode;
           if childNode != nil:
             stmts.add(newCall(newDotExpr(rendererSym, ident"appendChild"),
                               elSym, childNode))
+      of branchSections:
+        rejectAttachedSection(arg, node)
       else:
         discard
 
@@ -1617,10 +1693,11 @@ proc ssrChildrenInto(body, stmts, acc, res: NimNode) {.compileTime.} =
     of nnkCaseStmt:
       # A plain `case` whose branches contain DSL nodes: a `case` statement
       # whose branches append their markup.
+      let caseNode = caseBranches(child)
       let caseStmt = newNimNode(nnkCaseStmt)
-      caseStmt.add(child[0]) # case expression
-      for j in 1 ..< child.len:
-        let branch = child[j]
+      caseStmt.add(caseNode[0]) # case expression
+      for j in 1 ..< caseNode.len:
+        let branch = caseNode[j]
         case branch.kind
         of nnkOfBranch:
           let newBranch = newNimNode(nnkOfBranch)
@@ -1779,6 +1856,8 @@ proc ssrNodeInto(node, stmts, acc, res: NimNode): bool {.compileTime.} =
           childBody = newStmtList(arg)
         else:
           childBody.add(arg)
+      of branchSections:
+        rejectAttachedSection(arg, node)
       else:
         discard
 
@@ -2090,10 +2169,11 @@ proc collectChildren(body: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
         forIter: child[^2],
         forBody: forBody))
     of nnkCaseStmt:
+      let caseNode = caseBranches(child)
       var ofBranches: seq[tuple[values: seq[NimNode]; body: seq[StreamOp]]]
       var elseOps: seq[StreamOp]
-      for j in 1 ..< child.len:
-        let branch = child[j]
+      for j in 1 ..< caseNode.len:
+        let branch = caseNode[j]
         case branch.kind
         of nnkOfBranch:
           var branchOps: seq[StreamOp]
@@ -2106,7 +2186,7 @@ proc collectChildren(body: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
           collectChildren(branch[^1], elseOps)
         else: discard
       ops.add(StreamOp(kind: sokCase,
-        caseExpr: child[0],
+        caseExpr: caseNode[0],
         caseOfBranches: ofBranches,
         caseElse: elseOps))
     else:
@@ -2221,6 +2301,8 @@ proc collectNode(node: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
           childBody = newStmtList(arg)
         else:
           childBody.add(arg)
+      of branchSections:
+        rejectAttachedSection(arg, node)
       else: discard
 
     if isVoid:
