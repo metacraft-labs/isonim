@@ -51,6 +51,64 @@ suite "network profiles":
     expect ValueError:
       discard networkPreset("carrier-pigeon")
 
+  test "transfer time rounds up to whole milliseconds":
+    let p = NetworkProfile(name: "t", downKbps: 3)
+    check p.transferMs(1) == 3      # 8 bits at 3 bits/ms: 2.67 ms
+    check p.transferMs(3) == 8      # 24 bits: exactly 8 ms
+
+  test "jitter is drawn from the whole range, both ends included":
+    let sim = newNetworkSimulator(NetworkProfile(name: "j", label: "J",
+      jitterMs: 1), seed = 3)
+    var seen: set[0 .. 1]
+    for _ in 0 ..< 200:
+      let d = sim.responseDelayMs(0)
+      check d in 0 .. 1
+      if d in 0 .. 1: seen.incl d
+    check seen == {0, 1}
+
+  test "a wrapped stream's latency carries the profile's jitter":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    # The same stream behind the same latency, without and with jitter.
+    let steady = newNetworkSimulator(NetworkProfile(name: "s", label: "S",
+      latencyMs: 10))
+    let jittery = newNetworkSimulator(NetworkProfile(name: "j", label: "J",
+      latencyMs: 10, jitterMs: 20), seed = 5)
+    let baseline = Log()
+    discard steady.simulateStream[:string]("op", pacedStream(@["x"]),
+      textBytes)(sinkFor(baseline))
+    var logs: seq[Log]
+    for _ in 0 ..< 10:
+      let log = Log()
+      logs.add log
+      discard jittery.simulateStream[:string]("op", pacedStream(@["x"]),
+        textBytes)(sinkFor(log))
+    ctx.step(40)
+    check baseline.chunkAt.len == 1
+    var later = 0
+    for log in logs:
+      check log.chunkAt.len == 1
+      if log.chunkAt.len == 1 and baseline.chunkAt.len == 1:
+        let extra = log.chunkAt[0] - baseline.chunkAt[0]
+        check extra in 0'i64 .. 20'i64
+        if extra > 0: inc later
+    check later > 0
+
+  test "a partial failure rate fails about that share of requests":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let sim = newNetworkSimulator(NetworkProfile(name: "flaky",
+      label: "Flaky", failureRate: 0.25), seed = 11)
+    let log = Log()
+    for _ in 0 ..< 400:
+      discard sim.simulateStream[:string]("op", pacedStream(@["x"]),
+        textBytes)(sinkFor(log))
+    ctx.step(2)
+    check log.errors.len + log.done == 400
+    check log.errors.len in 60 .. 140
+
   test "a wrapped stream waits the latency, then each chunk's transfer":
     let ctx = newFakeAsyncContext()
     ctx.install()
@@ -211,6 +269,66 @@ suite "network profiles":
       let b = newNetworkSimulator(FourGNetwork, seed = 7)
       for _ in 0 ..< 20:
         check a.responseDelayMs(100) == b.responseDelayMs(100)
+
+    test "a deferred settles once, and says so":
+      let d = newDeferred[int]("resolve-once")
+      check not d.isSettled
+      var got: seq[int]
+      d.future.onComplete(proc(v: int) = got.add(v), proc(m: string) = discard)
+      d.resolve(3)
+      check d.isSettled
+      d.resolve(4)
+      d.reject("ignored")
+      drainPlatformCallbacks()
+      check got == @[3]
+      check d.future.finished and not d.future.failed
+      check d.future.read == 3
+
+      let r = newDeferred[int]("reject-once")
+      var errors: seq[string]
+      r.future.onComplete(proc(v: int) = discard,
+                          proc(m: string) = errors.add(m))
+      r.reject("no")
+      check r.isSettled
+      r.reject("again")
+      r.resolve(5)
+      drainPlatformCallbacks()
+      check errors == @["no"]
+      check r.future.failed
+
+    test "an operation's own error arrives after one latency":
+      let ctx = newFakeAsyncContext()
+      ctx.install()
+      defer: ctx.uninstall()
+      let sim = newNetworkSimulator(NetworkProfile(name: "t", label: "T",
+        latencyMs: 40, downKbps: 8))
+      var errors: seq[string]
+      sim.simulate[:string]("op", proc(): PlatformFuture[string] =
+          newFailedFuture[string]("service down"),
+        textBytes).onComplete(
+        proc(v: string) = discard, proc(m: string) = errors.add(m))
+      ctx.settle()
+      ctx.step(39)
+      check errors.len == 0
+      ctx.step(1)
+      check errors == @["service down"]
+
+    test "a lost request fails after one latency, not before":
+      let ctx = newFakeAsyncContext()
+      ctx.install()
+      defer: ctx.uninstall()
+      let sim = newNetworkSimulator(NetworkProfile(name: "down",
+        label: "Down", latencyMs: 30, failureRate: 1.0))
+      var errors: seq[string]
+      sim.simulate[:int]("op", proc(): PlatformFuture[int] =
+          newCompletedFuture(1),
+        proc(v: int): int = 4).onComplete(
+        proc(v: int) = discard, proc(m: string) = errors.add(m))
+      ctx.settle()
+      ctx.step(29)
+      check errors.len == 0
+      ctx.step(1)
+      check errors.len == 1
 
 when defined(js):
   # Promises settle on the microtask queue, after `unittest` has finished its
