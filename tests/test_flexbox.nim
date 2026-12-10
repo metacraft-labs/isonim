@@ -912,3 +912,43 @@ suite "LayoutEngine - style values":
     engine.calculateLayout(300, 200)
     check engine.getLayout(3).y == 50
     engine.freeAll()
+
+# ---------------------------------------------------------------------------
+# The layout-aware element helpers, against a recording renderer.
+# ---------------------------------------------------------------------------
+
+type
+  RecElem = ref object
+    tag: string
+    styles: seq[(string, string)]
+    kids: seq[RecElem]
+  RecRenderer = object
+
+proc createElement(r: RecRenderer; tag: string): RecElem = RecElem(tag: tag)
+proc createTextNode(r: RecRenderer; text: string): RecElem = RecElem(tag: "#text " & text)
+proc setStyle(r: RecRenderer; e: RecElem; prop, value: string) = e.styles.add((prop, value))
+proc appendChild(r: RecRenderer; parent, child: RecElem) = parent.kids.add(child)
+
+proc handleOf(e: RecElem): int64 = cast[int64](cast[pointer](e))
+
+suite "LayoutEngine - styled element helpers":
+  test "styled elements reach both the renderer and the layout tree":
+    let r = RecRenderer()
+    let engine = newLayoutEngine()
+    let root = styledElement[RecRenderer, RecElem](r, "div", engine,
+      {"width": "300", "height": "200", "padding": "10", "color": "red"})
+    let label = styledTextNode[RecRenderer, RecElem](r, "hi", engine,
+      {"width": "80", "height": "20"})
+    styledAppend[RecRenderer, RecElem](r, root, label, engine)
+    check root.tag == "div"
+    check root.styles == @[("width", "300"), ("height", "200"),
+                           ("padding", "10"), ("color", "red")]
+    check label.tag == "#text hi"
+    check label.styles == @[("width", "80"), ("height", "20")]
+    check root.kids.len == 1 and root.kids[0] == label
+    engine.calculateLayout(300, 200)
+    check engine.getLayout(root.handleOf) ==
+      LayoutResult(x: 0, y: 0, width: 300, height: 200)
+    check engine.getLayout(label.handleOf) ==
+      LayoutResult(x: 10, y: 10, width: 80, height: 20)
+    engine.freeAll()
