@@ -3,12 +3,13 @@
 ## SSR routing tests (C target only).
 ## Verifies that renderRoute matches URLs against routes and renders
 ## the correct component to HTML, including parameterized routes,
-## nested layouts, and 404 handling.
+## nested layouts, and 404 handling, and that it renders the tree the
+## client router renders for the same path.
 
 import std/strutils
 import unittest
-import isonim/core/signals
-import isonim/routing/[match, params, ssr]
+import isonim/core/[signals, owner]
+import isonim/routing/[match, params, ssr, router]
 import isonim/ssr/escape
 import isonim/dsl/ui
 
@@ -344,3 +345,48 @@ suite "SSR Routing — parent entries and setup":
     ]
     check renderRoute(routes, "/", setup = proc() = log.add "setup") == "<p>Home</p>"
     check log == @["setup", "component"]
+
+suite "SSR Routing — the client router's tree":
+  test "an exact match on a parent with a layout and a component":
+    # The same pages on both sides. On the client each component writes its
+    # markup to `clientHtml` and the layout shows the next level of the match
+    # chain through an Outlet; on the server each returns its markup and the
+    # layout gets its child's HTML.
+    var clientHtml = ""
+    let clientRoutes = @[
+      RouteEntry(
+        pattern: parsePattern("/users"),
+        layout: proc() =
+          clientHtml.add("<div class=\"users-layout\">")
+          discard createOutletState(activeRouter.matchChain, outletDepth)
+          clientHtml.add("</div>"),
+        component: proc() = clientHtml.add("<h1>All Users</h1>"),
+        children: @[
+          RouteEntry(pattern: parsePattern("/:id"),
+                     component: proc() = clientHtml.add("<p>User</p>")),
+        ],
+      ),
+    ]
+    let serverRoutes = @[
+      SsrRouteEntry(
+        pattern: parsePattern("/users"),
+        layout: proc(childHtml: string): string =
+          "<div class=\"users-layout\">" & childHtml & "</div>",
+        component: proc(): string = "<h1>All Users</h1>",
+        children: @[
+          SsrRouteEntry(pattern: parsePattern("/:id"),
+                        component: proc(): string = "<p>User</p>"),
+        ],
+      ),
+    ]
+    for path in ["/users/1", "/users"]:
+      checkpoint "path " & path
+      clientHtml = ""
+      createRoot do (dispose: proc()):
+        discard createOutletState(createRouter(clientRoutes, path).matchChain, 0)
+        dispose()
+      let serverHtml = renderRoute(serverRoutes, path)
+      check clientHtml == serverHtml
+    # The layout wraps the parent's own component, as it wraps a child.
+    check renderRoute(serverRoutes, "/users") ==
+      "<div class=\"users-layout\"><h1>All Users</h1></div>"

@@ -53,6 +53,13 @@ proc findSsrMatch(routes: seq[SsrRouteEntry]; path: string):
         # No child matched — try exact match on parent itself
         let exactM = matchPath(route.pattern, path)
         if exactM.matched and route.component != nil:
+          if route.layout != nil:
+            # The layout wraps the parent's own component as it wraps a
+            # child: the tree the client router (router.nim) renders.
+            return (@[
+              SsrMatchEntry(layout: route.layout, params: exactM.params, isLayout: true),
+              SsrMatchEntry(component: route.component),
+            ], exactM.params)
           return (@[
             SsrMatchEntry(component: route.component, params: exactM.params),
           ], exactM.params)
@@ -82,7 +89,8 @@ proc renderRoute*(routes: seq[SsrRouteEntry]; path: string;
   ## matched component via renderToString.
   ##
   ## For nested routes with layouts, the layout receives the child
-  ## component's HTML as its argument.
+  ## component's HTML as its argument; on an exact match on the parent
+  ## itself, the parent's own component's HTML.
   ##
   ## Returns a "404 Not Found" div when no route matches.
 
