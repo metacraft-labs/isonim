@@ -839,6 +839,10 @@ test-js: build-tailwind
     # hot module reload runtime (component, parametric component).
     {{rq}} nim js -d:nodejs --out:build/tests/test_custom_elements.js tests/test_custom_elements.nim
     python3 tools/run_nim_js_test.py build/tests/test_custom_elements.js
+    # The custom-elements shim, imported by a module of its own over the
+    # server-rendering shim, as a consumer's tests would.
+    {{rq}} nim js -d:nodejs --out:build/tests/test_custom_elements_shim.js tests/test_custom_elements_shim.nim
+    python3 tools/run_nim_js_test.py build/tests/test_custom_elements_shim.js
     {{rq}} nim js -d:nodejs --out:build/tests/test_hmr.js tests/test_hmr.nim
     python3 tools/run_nim_js_test.py build/tests/test_hmr.js
     {{rq}} nim js -d:nodejs --out:build/tests/test_hmr_component.js tests/test_hmr_component.nim
