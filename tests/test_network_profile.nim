@@ -1,5 +1,6 @@
 ## Simulated network conditions (`isonim/services/network`), driven by fake
-## time. The stream cases run on the C and JS backends; the future cases need
+## time, and the deferred (`isonim/services/deferred`) it settles its futures
+## with. The stream cases run on the C and JS backends; the future cases need
 ## a synchronous drain of future callbacks, which the JS backend's promises do
 ## not offer, so they run on the C backend only.
 
@@ -205,6 +206,25 @@ suite "network profiles":
       ctx.step(30)
       check errors == 3
       check calls == 0
+
+    test "a deferred settles once; later calls are ignored":
+      let d = newDeferred[int]("once")
+      check not d.isSettled
+      check not d.future.finished
+      d.resolve(3)
+      check d.isSettled
+      d.resolve(4)
+      d.reject("ignored")
+      check d.future.finished
+      check not d.future.failed
+      check d.future.read == 3
+      let r = newDeferred[int]("rejected once")
+      r.reject("no")
+      check r.isSettled
+      r.reject("again")
+      r.resolve(5)
+      check r.future.failed
+      check r.future.readError.msg == "no"
 
     test "jitter is deterministic under a seed":
       let a = newNetworkSimulator(FourGNetwork, seed = 7)
