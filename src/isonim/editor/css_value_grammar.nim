@@ -2126,7 +2126,7 @@ func substitutionCalls(text, name: string): seq[int] =
   ## The index just past the `(` of each call of the function ``name`` in
   ## ``text``: its name matched ASCII case-insensitively (CSS Syntax 3
   ## §4.3.4), outside a string, and not the end of a longer identifier
-  ## (`envs(`, `xattr(`).
+  ## (`xenv(`, `data-attr(`).
   let lower = text.toLowerAscii()
   let structural = structuralChars(text)
   let opening = name & "("
