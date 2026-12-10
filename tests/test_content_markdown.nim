@@ -247,6 +247,57 @@ suite "isonim/content/markdown -- :::tabs":
     check blocks[1].kind == bkTabs
     check blocks[2].kind == bkParagraph
 
+  test "a directive nested in a panel closes itself, not the tabs":
+    let raw = ":::tabs\n@tab One\n:::cards\n:::card title=\"Inner\" href=\"a.md\"\nA.\n:::\n" &
+      "@tab Two\nSecond panel.\n:::\n\nAfter the tabs."
+    let blocks = parseMarkdownBlocks(raw)
+    check blocks.len == 2
+    check blocks[0].kind == bkTabs
+    let tabs = blocks[0].tabs
+    check tabs.len == 2
+    check tabs[0].title == "One"
+    check tabs[0].blocks.len == 1
+    check tabs[0].blocks[0].kind == bkCardGrid
+    check tabs[0].blocks[0].cards.len == 1
+    check tabs[0].blocks[0].cards[0].title == "Inner"
+    check tabs[1].title == "Two"
+    check tabs[1].blocks.len == 1
+    check spansText(tabs[1].blocks[0].spans) == "Second panel."
+    check blocks[1].kind == bkParagraph
+    check spansText(blocks[1].spans) == "After the tabs."
+
+  test "a panel parses admonitions, single-line videos and nested tabs as at top level":
+    let raw = ":::tabs\n@tab A\n:::warning\nCareful.\n:::\n:::video abcdefghijk\n" &
+      "@tab B\n:::tabs\n@tab B1\nInner one.\n@tab B2\nInner two.\n:::\n" &
+      "@tab C\nThird.\n:::\nAfter."
+    let blocks = parseMarkdownBlocks(raw)
+    check blocks.len == 2
+    let tabs = blocks[0].tabs
+    check tabs.len == 3
+    check tabs[0].blocks.len == 2
+    check tabs[0].blocks[0].kind == bkAdmonition
+    check tabs[0].blocks[0].admonitionKind == akWarning
+    check tabs[0].blocks[1].kind == bkVideo
+    check tabs[1].blocks.len == 1
+    check tabs[1].blocks[0].kind == bkTabs
+    check tabs[1].blocks[0].tabs.len == 2
+    check tabs[1].blocks[0].tabs[1].title == "B2"
+    check tabs[2].title == "C"
+    check spansText(tabs[2].blocks[0].spans) == "Third."
+    check spansText(blocks[1].spans) == "After."
+
+  test "a ':::' or '@tab' line inside a panel's code fence is code":
+    let raw = ":::tabs\n@tab Source\n```md\n:::note\n@tab Fake\n:::\n```\n@tab Next\nNext.\n:::\nAfter."
+    let blocks = parseMarkdownBlocks(raw)
+    check blocks.len == 2
+    let tabs = blocks[0].tabs
+    check tabs.len == 2
+    check tabs[0].blocks.len == 1
+    check tabs[0].blocks[0].kind == bkCodeFence
+    check tabs[0].blocks[0].code == ":::note\n@tab Fake\n:::"
+    check tabs[1].title == "Next"
+    check spansText(blocks[1].spans) == "After."
+
 suite "isonim/content/markdown -- content directives":
   test ":::cards / :::card parses into a bkCardGrid with title/icon/href + description":
     let raw = ":::cards\n" &
