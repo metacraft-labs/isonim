@@ -256,3 +256,35 @@ suite "Preview zoom (PSZ-M1) - pure model":
       vm.setPreviewZoomFit()
       check previewZoomRouteParam(vm.previewZoom.val) == "fit"
       dispose()
+
+suite "Preview zoom (PSZ-M1) - fit, readout and URL edge cases":
+  test "an empty frame is shown at its real size":
+    let area = PreviewArea(width: 1000, height: 700)
+    check fitScale(0, 900, area) == 1.0
+    check fitScale(1440, 0, area) == 1.0
+    check fitScale(-1, 900, area) == 1.0
+
+  test "fit goes below the fixed zoom floor, down to its own guard":
+    # A frame that cannot fit at 25% still fits: Fit is not bound by
+    # ``previewZoomMin``.
+    check fitScale(4000, 4000, PreviewArea(width: 500, height: 500)) == 0.125
+    # Only a frame far larger than its area stops at the guard.
+    check fitScale(100000, 100000, PreviewArea(width: 100, height: 100)) ==
+      previewFitMinScale
+
+  test "the readout rounds the scale to the nearest whole percent":
+    check percentLabel(2.0 / 3.0) == "67%"
+    check percentLabel(0.256) == "26%"
+    check percentLabel(1.0) == "100%"
+
+  test "a fit link keeps the last fixed level for leaving Fit":
+    let fromFixed = previewZoomFromRouteParam("fit", fixedPreviewZoom(2.0))
+    check fromFixed.mode == pzmFit
+    check fromFixed.level == 2.0
+    check previewZoomFromRouteParam(" FIT ", fixedPreviewZoom(0.5)).level == 0.5
+
+  test "a cell frame is its grid plus the wrapper's border on each side":
+    # The default 0.6 em estimate gives 80x24 as 674x396.
+    check tuiCellFrameSize(80, 24) == (width: 674, height: 396)
+    check tuiCellFrameSize(80, 24, 8.0) == (width: 642, height: 396)
+    check tuiCellFrameSize(0, 0) == (width: 2 * tuiCellBorderPx, height: 0)
