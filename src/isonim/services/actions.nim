@@ -377,7 +377,10 @@ proc createAction*[A; R: not void](run: proc(arg: A): PlatformFuture[R];
 
 const voidResultError = "an action's result cannot be void; return a " &
   "value such as bool or an Ack object"
-  ## The refusal of an action whose `run` returns `PlatformFuture[void]`.
+  ## The refusal of an action whose `run` returns `PlatformFuture[void]`:
+  ## each asker and `onSettled` receive the run's result in its outcome, so
+  ## a write that answers nothing returns a value such as `bool` or an `Ack`
+  ## object.
 
 proc createAction*[A](run: proc(arg: A): PlatformFuture[void];
                       lane: Lane = nil;
@@ -385,9 +388,7 @@ proc createAction*[A](run: proc(arg: A): PlatformFuture[void];
                       onSettled: proc(arg: A;
                                       outcome: Outcome[void]) = nil):
     Action[A, void] {.error: voidResultError.}
-  ## Refused at the call: an action's result cannot be `void`, since each
-  ## asker and `onSettled` receive the run's result in its outcome. A write
-  ## that answers nothing returns a value such as `bool` or an `Ack` object.
+  ## Exists only to refuse a void result; see `createAction`.
 
 template ask(action, arg: untyped; guessed: static bool): untyped =
   ## The body of `call`, for both kinds of action. With `guessed`, `action`

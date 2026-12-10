@@ -11,9 +11,12 @@
 ## `nim check` runs on each fixture in `tests/actions/compile_fail/`; each
 ## must fail with its `# expect:` text in the first `Error:` line, and that
 ## line must be attributed to the fixture at its `# expect-line:`, the
-## `createAction` call, not to a library module. The fixtures also ask the
-## refused action (`call`), and no error may come from inside the library
-## for that either: `call` refuses a void result at its call too.
+## `createAction` call, not to a library module. The `createAction`
+## fixtures also ask the refused action, and no error may come from inside
+## the library for that either. The `void_call` fixtures ask an action whose
+## type names a void result (`Action[A, void]`, `OptimisticAction[A, void]`):
+## `call` refuses it with a type mismatch at the ask, for an editor or
+## `nim check` that goes on past the first error.
 ##
 ## C backend only: it shells out to `nim check` (the dev shell provides
 ## it). No mocks: the real compiler over real fixture files.
@@ -50,7 +53,7 @@ proc firstErrorLine(output: string): string =
   return ""
 
 suite "actions: a void result is refused at the call":
-  test "createAction with PlatformFuture[void] names the rule at the caller":
+  test "createAction and call refuse a void result at the caller's line":
     var count = 0
     for path in walkFiles(testsDir / "actions" / "compile_fail" / "*.nim"):
       checkpoint extractFilename(path)
@@ -58,9 +61,9 @@ suite "actions: a void result is refused at the call":
       let (output, exitCode) = nimCheck(path)
       checkpoint output
       check exitCode != 0
-      # The very first line is the refusal at the `createAction` call: no
-      # "template/generic instantiation" trail through the library ahead
-      # of it.
+      # The very first line is the refusal at the call (`createAction` or
+      # `call`): no "template/generic instantiation" trail through the
+      # library ahead of it.
       check output.startsWith(path & "(" & $exp.wantLine & ", ")
       let err = firstErrorLine(output)
       check err.startsWith(path & "(" & $exp.wantLine & ", ")
@@ -73,5 +76,6 @@ suite "actions: a void result is refused at the call":
         if " Error: " in line:
           check line.startsWith(path & "(")
       inc count
-    # The plain action and the optimistic one.
-    check count == 2
+    # `createAction` and `call`, each for the plain and the optimistic
+    # action.
+    check count == 4
