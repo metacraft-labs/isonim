@@ -3001,6 +3001,66 @@ suite "the example writer's own rule: written twice, and its nested blocks (reso
     check "has 2 .destination-card rules" in writer(twice).editRefusal(reset, entry)
     check "has no .destination-card rule" in writer(none).editRefusal(reset, entry)
 
+  test "a read in place is tracked as a val read is, and reads the value written last":
+    # The inspector's rows read the selected element in place (`inPlace`):
+    # the JS backend's `val` deep-copies it, subtree and matched rules, on
+    # every read. A computation that reads it in place still re-runs when
+    # the element is written, and reads the new one.
+    createRoot proc(dispose: proc()) =
+      let selected = createSignal(ElementRef(id: "card",
+        properties: @[PropertyInfo(name: "padding", value: "18px")]))
+      var runs = 0
+      let padding = createMemo(proc(): string =
+        inc runs
+        for prop in selected.inPlace.properties:
+          if prop.name == "padding": return prop.value
+        "")
+      check padding.val == "18px"
+      check runs == 1
+      selected.val = ElementRef(id: "card",
+        properties: @[PropertyInfo(name: "padding", value: "24px")])
+      check padding.val == "24px"
+      check runs == 2
+      check selected.inPlace.id == "card"
+      dispose()
+
+  test "the example writer answers from the source it holds now, after the source changes":
+    # The writer reads its class rules once per source text it holds, not
+    # once per question: the inspector asks it about every scope of every
+    # row each time the selection changes. A changed source, set through the
+    # shared reference or written by the writer itself, is read again.
+    let entry = sideEntry("padding")
+    let plan = SourceEditPlan(file: DemoFoundationSource, property: "padding",
+      schemaKey: entry.key, newValue: "20px", sourceScope: sskSharedClass,
+      scope: pesShared)
+    let foundation = new(string)
+    foundation[] = DemoFoundationInitialSource
+    let vector = new(string)
+    vector[] = "<svg/>"
+    let adapter = demoVectorEditAdapter(vector, foundation)
+    proc ask(): tuple[refusal, rule: string; declares: WorkspaceRuleDeclares] =
+      (adapter.editRefusal(plan, entry), adapter.editRule(plan, entry),
+       adapter.editRuleDeclares(plan, entry))
+    let first = ask()
+    check first.refusal == ""
+    check first.rule == ".destination-card"
+    check first.declares == wrdDeclares
+    check ask() == first
+    foundation[] = DemoFoundationInitialSource & "\n.destination-card { padding-top: 3px; }\n"
+    let twice = ask()
+    check "has 2 .destination-card rules" in twice.refusal
+    check twice.rule == ""
+    check twice.declares == wrdUnknown
+    check adapter.writeFile(DemoFoundationSource,
+      DemoFoundationInitialSource.replace(".destination-card { padding: 18px; }",
+        ".destination-card { margin: 0; }")).ok
+    let moved = ask()
+    check moved.refusal == ""
+    check moved.rule == ".destination-card"
+    check moved.declares == wrdDeclaresNot
+    check adapter.writeFile(DemoFoundationSource, DemoFoundationInitialSource).ok
+    check ask() == first
+
   test "the example writer writes its rule's own declaration, not a nested block's":
     # A nested block's declaration is another rule's: an edit of the class
     # rule's side changes or adds the rule's own top-level declaration.
