@@ -25,7 +25,11 @@
 ##   delivered it; on JS such a call is recorded when the loop delivers it,
 ##   as the page shows the fallback there;
 ## - the script is one element, carries the nonce, and no answer, operation
-##   name, key or message can end it or appear in it verbatim.
+##   name, key or message can end it or appear in it verbatim;
+## - the mark the replay puts on what it returned
+##   (`isonim/services/replayed`) is taken once, only for that very future
+##   or stream, and the key of an answer tells every pair of operation and
+##   question apart.
 ##
 ## Runs on the C backend (ORC, ARC, refc) and on JS.
 ##
@@ -42,7 +46,7 @@ import std/[json, options, strutils, tables, unittest]
 import nim_everywhere
 import nim_everywhere/async_compat
 import isonim/core/[signals, owner, computation]
-import isonim/services/[async_value, replayed]
+import isonim/services/[async_value, deferred, replayed]
 import isonim/ssr/[answers, loading]
 import isonim/server/server_value
 
@@ -422,3 +426,40 @@ suite "the answer recorder":
     check svc.asks.len == 0
     check rec.answersScript().payloadOf[keyOf("feed", "me")] ==
       %*{"p": "c", "k": "n"}
+
+suite "the replay mark":
+  test "an answer's key tells every pair of operation and question apart":
+    check answerEntryKey("a:b", "c") != answerEntryKey("a", "b:c")
+    check answerEntryKey("ab", "c") != answerEntryKey("a", "bc")
+    check answerEntryKey("1:a", "") != answerEntryKey("1", ":a")
+    check answerEntryKey("load", "q") == answerEntryKey("load", "q")
+
+  test "a marked future is taken once, and only for that future":
+    let marked = newDeferred[string]("marked").future
+    let other = newDeferred[string]("other").future
+    let box = ReplayedFuture[string](future: marked, value: "answer")
+    markReplayed(box)
+    check takeReplayed(marked) == box
+    check takeReplayed(marked).isNil
+    markReplayed(box)
+    check takeReplayed(other).isNil
+    check takeReplayed(marked).isNil
+    markReplayed(box)
+    clearReplayed()
+    check takeReplayed(marked).isNil
+
+  test "a marked stream is taken once, and only for that stream":
+    let marked = newServiceStream[string](proc(e: StreamEmitter[string]) =
+      e.finish())
+    let other = newServiceStream[string](proc(e: StreamEmitter[string]) =
+      e.finish())
+    let box = ReplayedStream[string](stream: marked)
+    markReplayed(box)
+    check takeReplayedStream(marked) == box
+    check takeReplayedStream(marked).isNil
+    markReplayed(box)
+    check takeReplayedStream(other).isNil
+    check takeReplayedStream(marked).isNil
+    markReplayed(box)
+    check takeReplayed(newDeferred[string]("a future").future).isNil
+    check takeReplayedStream(marked).isNil
