@@ -221,10 +221,21 @@ class CatalogBuildEnvironmentFailure(Exception):
 # bounded by a multiple of a cold build first measured on the same host, so a
 # slow host gets proportionally longer while a stalled build still ends in
 # bounded time; the floor is the bound the builds had before calibration.
+# Only ConcurrentCatalogCacheEnvironment overrides the floor and factor, so its
+# deliberately stalled builds end in seconds; nothing else should set them.
 CALIBRATION_BOUND = 900
 BUILD_BOUND_FLOOR = 120
 BUILD_BOUND_FACTOR = 20
+BUILD_FLOOR_OVERRIDE = "ISONIM_CATALOG_BUILD_FLOOR"
+BUILD_FACTOR_OVERRIDE = "ISONIM_CATALOG_BUILD_FACTOR"
 RENDEZVOUS_EXIT = 75  # EX_TEMPFAIL: the other paired compiler never arrived
+
+
+def build_bound(calibrated):
+    """The bound of every build after calibration: max(floor, factor x cold build)."""
+    floor = float(os.environ.get(BUILD_FLOOR_OVERRIDE, BUILD_BOUND_FLOOR))
+    factor = float(os.environ.get(BUILD_FACTOR_OVERRIDE, BUILD_BOUND_FACTOR))
+    return floor, factor, max(floor, factor * calibrated)
 
 
 def run_catalog_build(project, env, bound):
@@ -244,7 +255,11 @@ def run_catalog_build(project, env, bound):
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        stdout, stderr = process.communicate()
+        try:
+            stdout, stderr = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            # Only a process that left the build's group can still hold its pipes.
+            stdout, stderr = "", "(output lost: a process outside the killed group kept the pipes open)"
         return None, time.monotonic() - started, (stdout or "") + (stderr or "")
     completed = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
     return completed, time.monotonic() - started, stdout + stderr
@@ -291,6 +306,8 @@ runpy.run_path(sys.argv[2], run_name='__main__')
             # is private test instrumentation; stdout stays real catalog JSON.
             # The trace counts launcher entries and execs, so an overrun shows
             # whether a build stalled before, at or after its real compiler.
+            # The rendezvous gives up at half the build bound, before the build
+            # itself is killed, so a partner that never arrives is named as such.
             (launcher / "nim").write_text("""#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 area = pathlib.Path(os.environ['CACHE_TEST_AREA'])
@@ -339,7 +356,7 @@ os.execv(os.environ['CACHE_TEST_NIM'], [os.environ['CACHE_TEST_NIM'], *args])
                 env.pop("CACHE_TEST_RENDEZVOUS", None)
                 if paired:
                     env["CACHE_TEST_PAIR"] = "1"
-                    env["CACHE_TEST_RENDEZVOUS"] = str(bound)
+                    env["CACHE_TEST_RENDEZVOUS"] = str(bound / 2)
                 else:
                     env.pop("CACHE_TEST_PAIR", None)
                 result, elapsed, output = run_catalog_build(project, env, bound)
@@ -348,11 +365,11 @@ os.execv(os.environ['CACHE_TEST_NIM'], [os.environ['CACHE_TEST_NIM'], *args])
                 where = (f"launcher entered {steps.count('enter')}x, real compiler exec'd "
                     f"{steps.count('exec')}x; output so far: {output[-2000:]!r}")
                 if result is None:
-                    overruns.append(f"{name}: still running at its {bound:.0f} s bound "
+                    overruns.append(f"{name}: still running at its {bound:.1f} s bound "
                         f"({elapsed:.1f} s), its process group was killed; {where}")
                 elif paired and result.returncode == RENDEZVOUS_EXIT and "did not arrive" in output:
                     overruns.append(f"{name}: the other paired compiler did not reach the "
-                        f"rendezvous within {bound:.0f} s; {where}")
+                        f"rendezvous within {bound / 2:.1f} s; {where}")
                 return result, elapsed
 
             def require_completed(allowance):
@@ -367,9 +384,9 @@ os.execv(os.environ['CACHE_TEST_NIM'], [os.environ['CACHE_TEST_NIM'], *args])
             measured, calibrated = compile_project("calibration", calibration, bound=CALIBRATION_BOUND)
             require_completed(f"the unpaired cold build that calibrates the host gets {CALIBRATION_BOUND} s")
             self.assertEqual(measured.returncode, 0, measured.stdout + measured.stderr)
-            bound = max(BUILD_BOUND_FLOOR, BUILD_BOUND_FACTOR * calibrated)
+            floor, factor, bound = build_bound(calibrated)
             allowance = (f"an unpaired cold build took {calibrated:.1f} s; paired, repeated and "
-                f"failing builds get {bound:.0f} s = max({BUILD_BOUND_FLOOR}, {BUILD_BOUND_FACTOR} x that)")
+                f"failing builds get {bound:.1f} s = max({floor:g}, {factor:g} x that)")
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 pending = {name: pool.submit(compile_project, name, project, True, bound)
@@ -416,57 +433,79 @@ os.execv(os.environ['CACHE_TEST_NIM'], [os.environ['CACHE_TEST_NIM'], *args])
                                     "repeat": repeat.returncode, "failure": failure.returncode},
                     "catalogs": {k: json.loads((projects[k] / ".isonim/catalog.json").read_text()) for k in results}}, indent=2))
 
-def _process_alive(pid):
-    """True while ``pid`` runs; a zombie awaiting its reaper has stopped."""
-    stat = Path("/proc") / str(pid) / "stat"
+
+def _signal_alive(pid):
+    """True while ``pid`` exists by ``kill(pid, 0)``; a zombie counts as alive."""
     try:
-        return stat.read_text().rsplit(")", 1)[1].split()[0] != "Z"
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _process_alive(pid, proc=Path("/proc")):
+    """True while ``pid`` runs.
+
+    With procfs a zombie awaiting its reaper has stopped. Without procfs
+    (macOS) ``kill(pid, 0)`` decides, so the answer is never a vacuous no.
+    """
+    if not (proc / "self").exists():
+        return _signal_alive(pid)
+    try:
+        state = (proc / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[0]
     except FileNotFoundError:
         return False
-    except OSError:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        return True
+    return state != "Z"
+
+
+# The child runs the concurrent test with a small floor and factor so its
+# deliberately stalled builds end in seconds on any host. It ends by itself
+# within its bounded calibration plus one build bound; CHILD_LIMIT is past both,
+# so the parent's own timeout can only fire if the child hangs outside them.
+CHILD_FLOOR = 3
+CHILD_FACTOR = 2
+CHILD_LIMIT = CALIBRATION_BOUND + max(CHILD_FLOOR, CHILD_FACTOR * CALIBRATION_BOUND) + 60
+CONCURRENT_TEST = "ConcurrentCatalogCaches.test_real_concurrent_projects_use_private_invocation_caches"
 
 
 class ConcurrentCatalogCacheEnvironment(unittest.TestCase):
     """A paired build that overruns its bound is reported as the host's failure.
 
-    Runs the concurrent cache test in a child interpreter whose ``nim`` hangs
-    when launched for the paired builds and is the real compiler otherwise.
-    The child must end in bounded time with an environment failure, not a bare
-    ``TimeoutExpired`` that reads like a cache defect, and must leave no
-    compiler running.
+    Runs the concurrent cache test in a child interpreter whose PATH starts
+    with stubs that hang one step of the paired builds and pass everything
+    else to the real tool. The child must end with an environment failure, not
+    a bare ``TimeoutExpired`` that reads like a cache defect, and must leave no
+    stalled process running.
     """
 
-    def test_stalled_paired_compile_is_reported_as_environment_failure(self):
+    def run_concurrent_test_with(self, stubs):
+        """Run the concurrent test under ``stubs`` ({name: script body}).
+
+        Returns the child's result, the pids the stubs stalled and those of
+        them still alive after the child ended (killed here before returning).
+        """
         real_nim = shutil.which("nim")
         self.assertIsNotNone(real_nim, "The owning environment must supply real Nim")
-        with tempfile.TemporaryDirectory(prefix="isonim-stalled-compiler-") as temporary:
+        with tempfile.TemporaryDirectory(prefix="isonim-stalled-build-") as temporary:
             area = Path(temporary)
             stub = area / "bin"
             stub.mkdir()
             pids = area / "stalled"
             pids.mkdir()
-            (stub / "nim").write_text("""#!/usr/bin/env python3
-import os, pathlib, sys, time
-if os.environ.get('CACHE_TEST_PAIR'):
-    (pathlib.Path(os.environ['STALL_TEST_PIDS']) / str(os.getpid())).touch()
-    time.sleep(900)
-    sys.exit(1)
-os.execv(os.environ['STALL_TEST_NIM'], [os.environ['STALL_TEST_NIM'], *sys.argv[1:]])
-""")
-            (stub / "nim").chmod(0o755)
+            for name, body in stubs.items():
+                (stub / name).write_text(f"#!{sys.executable}\n" + body)
+                (stub / name).chmod(0o755)
             env = {**os.environ, "PATH": str(stub) + os.pathsep + os.environ["PATH"],
-                "STALL_TEST_NIM": real_nim, "STALL_TEST_PIDS": str(pids)}
+                "STALL_TEST_NIM": real_nim, "STALL_TEST_PYTHON": sys.executable,
+                "STALL_TEST_PIDS": str(pids), "STALL_TEST_SECONDS": str(CHILD_LIMIT),
+                BUILD_FLOOR_OVERRIDE: str(CHILD_FLOOR), BUILD_FACTOR_OVERRIDE: str(CHILD_FACTOR)}
             env.pop("ISONIM_CACHE_TEST_EVIDENCE", None)
             stalled, alive = [], []
             try:
-                result = subprocess.run([sys.executable, str(Path(__file__).resolve()),
-                    "ConcurrentCatalogCaches.test_real_concurrent_projects_use_private_invocation_caches"],
-                    env=env, capture_output=True, text=True, timeout=900)
+                result = subprocess.run([sys.executable, str(Path(__file__).resolve()), CONCURRENT_TEST],
+                    env=env, capture_output=True, text=True, timeout=CHILD_LIMIT)
             finally:
                 stalled = [int(entry.name) for entry in pids.iterdir()]
                 until = time.monotonic() + 10
@@ -477,14 +516,60 @@ os.execv(os.environ['STALL_TEST_NIM'], [os.environ['STALL_TEST_NIM'], *sys.argv[
                     time.sleep(0.1)
                 for pid in alive:
                     os.kill(pid, signal.SIGKILL)
-            output = result.stdout + result.stderr
-            self.assertEqual(len(stalled), 2, "Both paired compilers must have stalled\n" + output)
-            self.assertNotEqual(result.returncode, 0, output)
-            self.assertIn("CatalogBuildEnvironmentFailure", output)
-            self.assertIn("not a cache-isolation defect", output)
-            self.assertNotIn("TimeoutExpired", output)
-            self.assertIn("FAILED (errors=1)", output)
-            self.assertEqual(alive, [], "A build that overran its bound left its compiler running\n" + output)
+            return result, stalled, alive
+
+    def assert_environment_failure(self, result, alive):
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("CatalogBuildEnvironmentFailure", output)
+        self.assertIn("not a cache-isolation defect", output)
+        self.assertNotIn("TimeoutExpired", output)
+        self.assertIn("FAILED (errors=1)", output)
+        self.assertEqual(alive, [], "A build that overran its bound left a process running\n" + output)
+        return output
+
+    def test_stalled_paired_compile_is_reported_as_environment_failure(self):
+        # The real compiler hangs once both paired builds have reached it.
+        result, stalled, alive = self.run_concurrent_test_with({"nim": """import os, pathlib, sys, time
+if os.environ.get('CACHE_TEST_PAIR'):
+    (pathlib.Path(os.environ['STALL_TEST_PIDS']) / str(os.getpid())).touch()
+    time.sleep(float(os.environ['STALL_TEST_SECONDS']))
+    sys.exit(1)
+os.execv(os.environ['STALL_TEST_NIM'], [os.environ['STALL_TEST_NIM'], *sys.argv[1:]])
+"""})
+        output = self.assert_environment_failure(result, alive)
+        self.assertEqual(len(stalled), 2, "Both paired compilers must have stalled\n" + output)
+        for name in ("alpha", "beta"):
+            self.assertIn(f"{name}: still running at its", output)
+        self.assertEqual(output.count("real compiler exec'd 1x"), 2, output)
+
+    def test_partner_that_never_arrives_is_named_at_the_rendezvous(self):
+        # beta's producer hangs before its compiler launcher, so alpha waits
+        # alone at the rendezvous; it must give up there, before its build is
+        # killed, and say that its partner never arrived.
+        result, stalled, alive = self.run_concurrent_test_with({"python3": """import os, pathlib, sys, time
+if os.environ.get('CACHE_TEST_RUN') == 'beta' and any(a.endswith('build_catalog.py') for a in sys.argv[1:]):
+    (pathlib.Path(os.environ['STALL_TEST_PIDS']) / str(os.getpid())).touch()
+    time.sleep(float(os.environ['STALL_TEST_SECONDS']))
+    sys.exit(1)
+os.execv(os.environ['STALL_TEST_PYTHON'], [os.environ['STALL_TEST_PYTHON'], *sys.argv[1:]])
+"""})
+        output = self.assert_environment_failure(result, alive)
+        self.assertEqual(len(stalled), 1, "beta's producer must have stalled\n" + output)
+        self.assertIn("alpha: the other paired compiler did not reach the rendezvous", output)
+        self.assertIn("Rendezvous: the other real compiler did not arrive", output)
+        self.assertIn("beta: still running at its", output)
+
+    def test_process_liveness_without_procfs_falls_back_to_signal(self):
+        with tempfile.TemporaryDirectory(prefix="isonim-no-procfs-") as temporary:
+            missing = Path(temporary) / "proc"
+            live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+            try:
+                self.assertTrue(_process_alive(live.pid, proc=missing))
+            finally:
+                live.kill()
+                live.wait()
+            self.assertFalse(_process_alive(live.pid, proc=missing))
 
 
 if __name__ == "__main__":
