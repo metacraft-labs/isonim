@@ -800,6 +800,7 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_streaming_sse",          {drNeedsReview, drNeedsFakeAcp}),
   dr("test_design_review_chat_priming",           {drNeedsReview, drNeedsFakeAcp}),
   dr("test_design_review_campaign_routes",        {drNeedsReview, drNeedsFakeAcp}),
+  dr("test_design_review_campaign_turn_ownership", {drNeedsFakeAcp}),
   # FUP-J — stale-assertion fix (RE-INCLUDED): the three ``inject_*``
   # subtests were CMP-M4-era and expected ``campaign inject`` after
   # ``start`` to SUCCEED (202 + an ``operator_injection`` note). CMP-M7's

@@ -228,7 +228,19 @@ proc release*(reg: AgentRegistry; sessionId: string) =
 proc finishSessionRelease(reg: AgentRegistry; state: var AgentSessionState) =
   ## Dispose daemon-owned transport/state only on its owner thread.
   let sessionId = state.sessionId
-  shutdown(state.client)
+  acquire(reg.lock)
+  let promptActive = reg.activePrompts.hasKey(sessionId)
+  release(reg.lock)
+  if promptActive:
+    # A prompt worker holds copies of this client until it is joined, and
+    # ORC reference counts are not atomic.  ``shutdown`` would also clear
+    # the client's hook, a count update on the closure environment those
+    # copies share; only invoke it.  The state is retired below and
+    # destroyed after the join.
+    if state.client.backend == abkAcp and state.client.acp.shutdown != nil:
+      state.client.acp.shutdown()
+  else:
+    shutdown(state.client)
   info "agent client shutdown end", sessionId = sessionId
   if reg.controlRegistry != nil: reg.controlRegistry.revokeConversation(sessionId)
   try:
@@ -394,9 +406,16 @@ proc sessionBackend(reg: AgentRegistry; sessionId: string): Option[AgentBackendK
   finally:
     release(reg.lock)
 
-type PromptAdmission = enum paUnknown, paBusy, paAccepted
-proc admitPromptState(reg: AgentRegistry; sessionId: string):
+type PromptAdmission* = enum paUnknown, paBusy, paAccepted
+proc admitPromptState*(reg: AgentRegistry; sessionId: string):
     tuple[admission: PromptAdmission, state: AgentSessionState] =
+  ## Admit one prompt turn on ``sessionId`` and return the state its worker
+  ## runs on. ``paBusy`` while another turn holds the session or the daemon is
+  ## shutting down. An admitted caller hands the returned state to its worker
+  ## (see :proc:`publishActivePrompt`) and ends the admission with
+  ## :proc:`endPromptTurn` only after joining that worker; until then
+  ## :proc:`shutdownAndRelease` retires the session instead of destroying it
+  ## on the event-loop thread.
   acquire(reg.lock)
   try:
     if not reg.sessions.hasKey(sessionId): return (paUnknown, AgentSessionState())
@@ -445,6 +464,60 @@ proc setTurnWorking(reg: AgentRegistry; id: string; working: bool): bool =
     return true
   finally:
     release(reg.lock)
+
+proc endPromptTurn*(reg: AgentRegistry; sessionId: string) =
+  ## End an admission taken with :proc:`admitPromptState`. Call it after the
+  ## turn's worker has been joined: it disposes a session retired during the
+  ## turn, on this thread.
+  discard reg.setTurnWorking(sessionId, false)
+
+proc publishActivePrompt*(reg: AgentRegistry; sessionId: string;
+                          state: ptr AgentSessionState) =
+  ## Publish ``state``, an admitted turn's worker-owned copy of the session in
+  ## manually managed memory, as the record :proc:`borrowSessionState` lends
+  ## while the worker runs. It must stay in place until
+  ## :proc:`withdrawActivePrompt`, which follows the worker's join.
+  acquire(reg.lock)
+  try:
+    reg.activePromptStates[sessionId] = state
+  finally:
+    release(reg.lock)
+
+proc withdrawActivePrompt*(reg: AgentRegistry; sessionId: string) =
+  acquire(reg.lock)
+  try:
+    reg.activePromptStates.del(sessionId)
+  finally:
+    release(reg.lock)
+
+proc borrowSessionState*(reg: AgentRegistry; sessionId: string;
+    use: proc(state: var AgentSessionState) {.gcsafe.}): bool {.gcsafe.} =
+  ## Run ``use`` on the live state of ``sessionId`` on the calling (event
+  ## loop) thread, without copying it while a prompt worker may be using it.
+  ## Under ORC reference counts are not atomic, and the state's client holds
+  ## closures whose environments own the ACP transport: a copy made or
+  ## destroyed here while a worker copies the same graph can free the
+  ## transport under the worker. During a turn ``use`` gets the worker's
+  ## published record (:proc:`publishActivePrompt`), which stays in place
+  ## until the worker is joined on this thread; otherwise it gets a private
+  ## copy, which is safe because no worker uses the session. ``use`` must
+  ## neither keep nor copy the state or its client. Returns false, without
+  ## calling ``use``, for an unknown session.
+  {.cast(gcsafe).}:
+    var idleState: AgentSessionState
+    var state: ptr AgentSessionState
+    acquire(reg.lock)
+    try:
+      if not reg.sessions.hasKey(sessionId): return false
+      if reg.activePromptStates.hasKey(sessionId):
+        state = reg.activePromptStates[sessionId]
+      else:
+        idleState = reg.sessions[sessionId]
+        state = addr idleState
+    finally:
+      release(reg.lock)
+    use(state[])
+    return true
 
 # --------------------------------------------------------------------------- #
 #  Session creation.                                                          #
@@ -1034,26 +1107,14 @@ proc handleSessions*(reg: AgentRegistry; req: Request)
       $(%* {"error": "agent_init_failed", "reason": e.msg}))
 
 proc cancelSession(reg: AgentRegistry; sessionId: string) {.gcsafe.} =
-  {.gcsafe.}:
-    var idleState: AgentSessionState
-    var state: ptr AgentSessionState
-    acquire(reg.lock)
-    try:
-      if not reg.sessions.hasKey(sessionId): return
-      if reg.activePromptStates.hasKey(sessionId):
-        # This manually owned record is stable through the final worker join.
-        state = reg.activePromptStates[sessionId]
-      else:
-        # No worker has started, so taking a temporary owned copy is safe.
-        idleState = reg.sessions[sessionId]
-        state = addr idleState
-    finally:
-      release(reg.lock)
-    try:
-      state.client.cancelSession(state.session)
+  try:
+    if reg.borrowSessionState(sessionId,
+        proc(state: var AgentSessionState) {.gcsafe.} =
+          {.cast(gcsafe).}:
+            state.client.cancelSession(state.session)):
       info "agent session cancelled", sessionId = sessionId
-    except CatchableError as e:
-      warn "agent cancel failed", sessionId = sessionId, reason = e.msg
+  except CatchableError as e:
+    warn "agent cancel failed", sessionId = sessionId, reason = e.msg
 
 proc handleClose*(reg: AgentRegistry; req: Request) {.async, gcsafe.} =
   if req.reqMethod != HttpPost:
@@ -1621,9 +1682,7 @@ proc handlePrompts*(reg: AgentRegistry; req: Request)
   var workerStarted = false
   defer:
     if workerStarted: joinThread(worker)
-    acquire(reg.lock)
-    reg.activePromptStates.del(sessionId)
-    release(reg.lock)
+    reg.withdrawActivePrompt(sessionId)
     # Channel.close frees its raw queue, so drain typed payloads explicitly on
     # every path (including disconnected streams and exceptional pump exits).
     discard popStreamFrames(streamBridge)
@@ -1635,9 +1694,7 @@ proc handlePrompts*(reg: AgentRegistry; req: Request)
     streamBridge.frames.close()
     streamBridge.completion.close()
     deallocShared(streamBridge)
-  acquire(reg.lock)
-  reg.activePromptStates[sessionId] = addr work.state
-  release(reg.lock)
+  reg.publishActivePrompt(sessionId, addr work.state)
   createThread(worker, runPromptWorker, work)
   workerStarted = true
 

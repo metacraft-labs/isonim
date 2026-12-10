@@ -1767,6 +1767,17 @@ test-design-review-campaigns: isonim-review-build fake-acp-agent-build
         -d:chronicles_runtime_filtering=on \
         -d:chronicles_log_level=TRACE \
         --hints:off tests/e2e_campaign_start_and_tick.nim
+    {{rq}} nim c -r --hints:off \
+        --out:build/tests/test_design_review_campaign_turn_ownership \
+        tests/test_design_review_campaign_turn_ownership.nim
+
+# A campaign turn's prompt worker and the daemon's event loop must share no
+# managed reference: ORC reference counts are not atomic. ThreadSanitizer
+# reports such sharing on every run, whether or not it corrupts a count, so
+# this build of the suite is the one that judges it.
+test-design-review-campaign-turn-ownership-tsan: fake-acp-agent-build
+    mkdir -p build/tests
+    {{rq}} nim c --hints:off --mm:orc -d:useMalloc --debugger:native --passC:-fsanitize=thread --passL:-fsanitize=thread --nimcache:build/nimcache/test_design_review_campaign_turn_ownership_tsan --out:build/tests/test_design_review_campaign_turn_ownership_tsan tests/test_design_review_campaign_turn_ownership.nim && TSAN_OPTIONS=halt_on_error=1:exitcode=66 {{rq}} build/tests/test_design_review_campaign_turn_ownership_tsan
 
 # REV-M9: Run every bench-threshold test.  These tests run the benchmark
 # with abbreviated fixtures (--iterations:200) and assert that the

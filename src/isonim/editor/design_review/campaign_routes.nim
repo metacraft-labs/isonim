@@ -44,8 +44,8 @@
 ## The SSE stream-on-prompt machinery mirrors the Phase B
 ## ``handlePrompts`` in :mod:`agent_routes`.
 
-import std/[asyncdispatch, asyncnet, asynchttpserver, json, locks,
-            options, os, osproc, parseutils, streams, strutils,
+import std/[asyncdispatch, asyncnet, asynchttpserver, atomics, json, locks,
+            os, osproc, parseutils, streams, strutils,
             tables, times, uri]
 
 import db_connector/db_postgres
@@ -486,26 +486,62 @@ proc trySend(sock: AsyncSocket; payload: string): Future[bool] {.async.} =
 # ---------------------------------------------------------------------------
 
 type
-  PromptArgs = ref object
-    sessionId: string
-    prompt: seq[ContentBlock]
-    client: AgentClient
-    state: AgentSessionState
-    registry: AgentRegistry
-    response: PromptResponse
+  CampaignPromptCompletion = object
+    stopReason: string
     error: string
-    done: bool
-    callback: AgentEventCallback
+  CampaignStreamBridge = object
+    ## What the prompt worker hands the event loop while the turn runs.
+    ## Strings are moved across under ``lock``, never shared.
+    lock: Lock
+    frames {.guard: lock.}: seq[string]  ## encoded SSE ``session/update`` frames
+    text {.guard: lock.}: string         ## agent message text so far
+  CampaignPromptWork = object
+    ## One turn's input and output, in manually managed memory that the
+    ## event loop frees only after joining the worker.  The worker gets a
+    ## ``ptr`` to it, never a ``ref`` or a closure from the route handler:
+    ## under ORC reference counts are not atomic, so nothing the worker
+    ## copies or destroys may be copied or destroyed by the event loop at
+    ## the same time.  ``state`` is the worker's own copy of the session,
+    ## published to the agent registry so the route handlers borrow it
+    ## (``borrowSessionState``) instead of copying the session's client.
+    registry: ptr AgentRegistry      ## borrowed until the worker is joined
+    state: AgentSessionState
+    prompt: seq[ContentBlock]
+    bridge: CampaignStreamBridge
+    completion: CampaignPromptCompletion  ## written before ``done``
+    done: Atomic[bool]
 
-proc runPromptThread(args: PromptArgs) {.thread, gcsafe.} =
+proc campaignStreamCallback(bridge: ptr CampaignStreamBridge): AgentEventCallback =
+  ## Built and destroyed on the worker.  It lives outside the async route
+  ## handler on purpose: a closure created inside the handler would share
+  ## the handler's frame, which the event loop references on every
+  ## ``await``, so each copy of it on the worker would race those counts.
+  result = proc(ev: AgentEvent) {.gcsafe.} =
+    {.cast(gcsafe).}:
+      let payload =
+        if ev.raw != nil and ev.raw.hasKey("update"): ev.raw
+        else: toJson(ev)
+      var frame = encodeSseEvent("session/update", $payload)
+      withLock bridge.lock:
+        bridge.frames.add move(frame)
+        if ev.kind == aekMessageChunk:
+          bridge.text.add ev.text
+
+proc takeStreamed(bridge: ptr CampaignStreamBridge):
+    tuple[frames: seq[string], text: string] =
+  withLock bridge.lock:
+    result = (frames: move(bridge.frames), text: move(bridge.text))
+
+proc runCampaignPromptWorker(work: ptr CampaignPromptWork) {.thread, gcsafe.} =
   {.cast(gcsafe).}:
     try:
-      let turn = runAgentTurn(args.registry, args.state, args.prompt, args.callback)
-      args.response = PromptResponse(sessionId: args.sessionId,
-                                     stopReason: turn.stopReason)
+      let callback = campaignStreamCallback(addr work.bridge)
+      let turn = runAgentTurn(work.registry[], work.state, work.prompt,
+                              callback)
+      work.completion.stopReason = $turn.stopReason
     except CatchableError as e:
-      args.error = e.msg
-    args.done = true
+      work.completion.error = e.msg
+    work.done.store(true)
 
 type
   StreamPromptResult* = object
@@ -549,80 +585,54 @@ proc streamPromptToSocket(reg: CampaignRegistry;
   ## ``eventKindOnDone`` (typically ``round_complete``) row whose
   ## payload carries ``stopReason``, ``text``, and any caller-supplied
   ## extras.
-  let stateOpt = reg.agents.getState(sessionId)
-  if not stateOpt.isSome:
+  var admitted = reg.agents.admitPromptState(sessionId)
+  if admitted.admission != paAccepted:
+    let reason =
+      if admitted.admission == paUnknown: "unknown_session"
+      else: "turn_already_running"
     let evt = encodeSseEvent("error",
-      $(%* {"sessionId": sessionId, "reason": "unknown_session"}))
+      $(%* {"sessionId": sessionId, "reason": reason}))
     discard await trySend(sock, evt)
     result.alive = false
     result.stopReason = "error"
     result.isError = true
     return result
-  var state = stateOpt.get
+  # Runs last: ends the admission only after the worker below is joined.
+  defer: reg.agents.endPromptTurn(sessionId)
   let prompt = @[textBlock(promptText)]
   logCampaignPrompt(campaignId, sessionId, promptText, "stream")
 
-  # Streaming buffer.
-  type StreamBuf = ref object
-    lock: Lock
-    frames: seq[string]
-    accumulatedText: string
-  let streamBuf = new StreamBuf
-  initLock(streamBuf.lock)
-  defer: deinitLock(streamBuf.lock)
+  let work = cast[ptr CampaignPromptWork](
+    allocShared0(sizeof(CampaignPromptWork)))
+  initLock(work.bridge.lock)
+  work.registry = addr reg.agents
+  work.state = move(admitted.state)
+  work.prompt = prompt
+  var worker: Thread[ptr CampaignPromptWork]
+  var workerStarted = false
+  defer:
+    if workerStarted: joinThread(worker)
+    reg.agents.withdrawActivePrompt(sessionId)
+    deinitLock(work.bridge.lock)
+    reset(work[])
+    deallocShared(work)
+  reg.agents.publishActivePrompt(sessionId, addr work.state)
+  createThread(worker, runCampaignPromptWorker, work)
+  workerStarted = true
 
-  proc pushFrame(frame: string) {.gcsafe.} =
-    {.cast(gcsafe).}:
-      acquire(streamBuf.lock)
-      streamBuf.frames.add frame
-      release(streamBuf.lock)
-
-  proc pushText(t: string) {.gcsafe.} =
-    {.cast(gcsafe).}:
-      acquire(streamBuf.lock)
-      streamBuf.accumulatedText.add t
-      release(streamBuf.lock)
-
-  proc popFrames(): seq[string] {.gcsafe.} =
-    {.cast(gcsafe).}:
-      acquire(streamBuf.lock)
-      result = streamBuf.frames
-      streamBuf.frames = @[]
-      release(streamBuf.lock)
-
-  proc snapshotText(): string {.gcsafe.} =
-    {.cast(gcsafe).}:
-      acquire(streamBuf.lock)
-      result = streamBuf.accumulatedText
-      release(streamBuf.lock)
-
-  let onEvent: AgentEventCallback = proc(ev: AgentEvent) {.gcsafe.} =
-    {.cast(gcsafe).}:
-      var payload: JsonNode
-      if ev.raw != nil and ev.raw.hasKey("update"):
-        payload = ev.raw
-      else:
-        payload = toJson(ev)
-      let frame = encodeSseEvent("session/update", $payload)
-      pushFrame(frame)
-      if ev.kind == aekMessageChunk and ev.text.len > 0:
-        pushText(ev.text)
-
-  var args = PromptArgs(sessionId: sessionId, prompt: prompt,
-                        client: state.client, state: state, registry: reg.agents, callback: onEvent)
-  var worker: Thread[PromptArgs]
-  createThread(worker, runPromptThread, args)
-
+  var accumulated = ""
   var disconnected = false
-  while not args.done:
-    let pending = popFrames()
-    for frame in pending:
+  while not work.done.load():
+    let streamed = takeStreamed(addr work.bridge)
+    accumulated.add streamed.text
+    for frame in streamed.frames:
       if not await trySend(sock, frame):
         disconnected = true
         break
     if disconnected: break
     await sleepAsync(10)
   joinThread(worker)
+  workerStarted = false
 
   if disconnected:
     result.alive = false
@@ -631,33 +641,32 @@ proc streamPromptToSocket(reg: CampaignRegistry;
     return result
 
   # Final flush of any frames that landed alongside the prompt response.
-  let trailing = popFrames()
-  for frame in trailing:
+  let trailing = takeStreamed(addr work.bridge)
+  accumulated.add trailing.text
+  for frame in trailing.frames:
     if not await trySend(sock, frame):
       result.alive = false
       result.stopReason = "error"
       result.isError = true
       return result
+  let completion = work.completion
 
   # Drain the transport-level buffer once so it doesn't grow unbounded.
-  {.gcsafe.}:
-    let stOpt = reg.agents.getState(sessionId)
-    if stOpt.isSome:
-      var s = stOpt.get
-      if s.client.backend == abkAcp:
-        discard s.client.acp.drainUpdates()
+  discard reg.agents.borrowSessionState(sessionId,
+    proc(s: var AgentSessionState) {.gcsafe.} =
+      {.cast(gcsafe).}:
+        if s.client.backend == abkAcp:
+          discard s.client.acp.drainUpdates())
 
   let stopReason =
-    if args.error.len > 0: "error"
-    else: $args.response.stopReason
+    if completion.error.len > 0: "error"
+    else: completion.stopReason
   result.stopReason = stopReason
   result.isError = (stopReason == "error")
 
   # Record the campaign_event in the DB before emitting ``end`` so any
   # client that GETs ``/api/campaign/events`` immediately after the SSE
   # close will see the row.
-  let accumulated = snapshotText()
-
   var payload = newJObject()
   payload["stopReason"] = %stopReason
   payload["text"] = %accumulated
@@ -670,9 +679,9 @@ proc streamPromptToSocket(reg: CampaignRegistry;
     error "campaign_event insert failed",
       campaignId = campaignId, kind = eventKindOnDone, reason = e.msg
 
-  if args.error.len > 0:
+  if completion.error.len > 0:
     let errEvent = encodeSseEvent("error",
-      $(%* {"sessionId": sessionId, "reason": args.error}))
+      $(%* {"sessionId": sessionId, "reason": completion.error}))
     discard await trySend(sock, errEvent)
   let endEvent = encodeSseEvent("end",
     $(%* {"stopReason": stopReason, "campaignId": campaignId}))
@@ -955,15 +964,17 @@ proc handleStop*(reg: CampaignRegistry; req: Request) {.async, gcsafe.} =
     # is the ACP-level signal so the agent sees the stop politely;
     # ``shutdownAndRelease`` then terminates the spawned stdio child
     # so we don't leak a codex-acp process per stopped campaign.
+    # A turn may be running on a worker: borrow the session, never copy
+    # it (see ``borrowSessionState``).
     {.gcsafe.}:
-      let stateOpt = reg.agents.getState(sessionId)
-      if stateOpt.isSome:
-        var state = stateOpt.get
-        try:
-          state.client.cancelSession(state.session)
-        except CatchableError as e:
-          warn "campaign stop: acp.cancel failed",
-            sessionId = sessionId, reason = e.msg
+      try:
+        discard reg.agents.borrowSessionState(sessionId,
+          proc(state: var AgentSessionState) {.gcsafe.} =
+            {.cast(gcsafe).}:
+              state.client.cancelSession(state.session))
+      except CatchableError as e:
+        warn "campaign stop: acp.cancel failed",
+          sessionId = sessionId, reason = e.msg
       reg.agents.shutdownAndRelease(sessionId)
       reg.dropSession(campaignId)
   try:
@@ -1123,21 +1134,24 @@ proc handleInject*(reg: CampaignRegistry; req: Request) {.async, gcsafe.} =
       $(%* {"error": "no_active_session", "campaignId": campaignId}))
     return
 
-  # Push onto the ACP queue.
-  let stateOpt = reg.agents.getState(sessionId)
-  if not stateOpt.isSome:
-    await respondJson(req, Http404,
-      $(%* {"error": "no_active_session", "campaignId": campaignId}))
-    return
-  var state = stateOpt.get
+  # Push onto the ACP queue.  A turn may be running on a worker: borrow
+  # the session, never copy it (see ``borrowSessionState``).
+  var known = false
   try:
     {.gcsafe.}:
-      injectPrompt(state.client, sessionId, text)
+      known = reg.agents.borrowSessionState(sessionId,
+        proc(state: var AgentSessionState) {.gcsafe.} =
+          {.cast(gcsafe).}:
+            injectPrompt(state.client, sessionId, text))
   except CatchableError as e:
     error "campaign inject: injectPrompt failed",
       campaignId = campaignId, reason = e.msg
     await respondJson(req, Http500,
       $(%* {"error": "inject_failed", "reason": e.msg}))
+    return
+  if not known:
+    await respondJson(req, Http404,
+      $(%* {"error": "no_active_session", "campaignId": campaignId}))
     return
 
   # Record the operator's intent in the event log so the audit trail
