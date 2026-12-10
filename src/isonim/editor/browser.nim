@@ -560,24 +560,23 @@ proc injectEditorStyles*() =
 
     /* ---- Phase H — Property row visual polish (2026-05-28) ---- */
 
-    /* Hover-revealed affordances. The bind and more buttons sit
-       quietly until the row is hovered or focused — Figma's pattern. */
+    /* Bind and more: icon buttons, always visible (no controls that
+       appear only on hover). Like every inspector icon button they dim
+       to 70 % on hover, and keyboard focus draws the focus ring. */
     [data-property-row] [data-property-row-slot="bind"],
     [data-property-row] [data-property-row-slot="more"] {
-      opacity: 0;
+      opacity: 1;
+      border-radius: 4px;
       transition: opacity 120ms ease-out;
     }
-    [data-property-row]:hover [data-property-row-slot="bind"],
-    [data-property-row]:hover [data-property-row-slot="more"],
-    [data-property-row]:focus-within [data-property-row-slot="bind"],
-    [data-property-row]:focus-within [data-property-row-slot="more"] {
-      opacity: 1;
+    [data-property-row] [data-property-row-slot="bind"]:hover,
+    [data-property-row] [data-property-row-slot="more"]:hover {
+      opacity: 0.7;
     }
-    /* Linked rows keep their bind affordance visible (it carries the
-       chip's swap chevron). */
-    [data-property-row][data-property-row-linked="true"]
-      [data-property-row-slot="bind"] {
-      opacity: 1;
+    [data-property-row] [data-property-row-slot="bind"]:focus-visible,
+    [data-property-row] [data-property-row-slot="more"]:focus-visible {
+      outline: 2px solid var(--isonim-accent);
+      outline-offset: -2px;
     }
     /* Hover state on the input pill — subtle border so the user
        sees the click target without a permanent 1px line. */
