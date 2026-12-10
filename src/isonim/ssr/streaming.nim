@@ -1,30 +1,29 @@
 ## isonim/ssr/streaming.nim
 ##
-## Streaming SSR: progressive HTML delivery with Suspense support.
-## Emits the shell HTML first, then fills Suspense placeholders as
-## async data resolves via replacement <template> + <script> chunks.
+## Streaming SSR: progressive HTML delivery. `renderToStream` renders the
+## page's shell and writes it at once; content that is not ready by then
+## follows in later chunks, each a `<template>` and a `<script>` that swaps
+## it into place.
 ##
 ## Port of SolidJS streaming SSR pattern.
 ##
-## A Suspense slot here is filled by hand: `ssrSuspense` emits its fallback
-## with the shell and ignores `content`; the caller sends the markup that
-## replaces it with `resolveBoundary` when it has it, and the browser swaps
-## it in (`$df`) without hydrating it. It is not connected to the reactive
-## loading boundary (`isonim/ssr/loading`'s `ssrLoading`, over
-## `isonim/core/loading`), which decides between its fallback and its
-## content from the async values read in its body, renders once, and is
-## hydrated by the web renderer's `Loading`.
+## Content is streamed after the shell with `streamLoading`: a loading
+## boundary whose body waits at the shell sends its fallback with the shell
+## and, once the values it waited for answer on the server, sends its content
+## in a later chunk, keyed as it would have been in the shell (`<n>c<k>`),
+## after the answers the client needs (`StreamOptions.answers`, an
+## `AnswerRecorder` of `isonim/ssr/answers`). The browser swaps the content in
+## (`$dl`) only while the client has not hydrated the boundary; a client that
+## hydrated it first keeps its own tree and takes the answers from the chunk.
+## A body that does not wait renders its content in the shell, as `ssrLoading`
+## (`isonim/ssr/loading`) does, and nothing is streamed. `finishStream` ends
+## the boundaries still waiting: their fallback stays in the page.
 ##
-## For content that must hydrate, use `streamLoading`: a loading boundary
-## whose body waits at the shell sends its fallback with the shell and, once
-## the values it waited for answer on the server, sends its content in a later
-## chunk, keyed as it would have been in the shell (`<n>c<k>`), after the
-## answers the client needs (`StreamOptions.answers`, an `AnswerRecorder` of
-## `isonim/ssr/answers`). The browser swaps the content in only while the
-## client has not hydrated the boundary; a client that hydrated it first keeps
-## its own tree and takes the answers from the chunk. `finishStream` ends the
-## boundaries still waiting. `ssrSuspense` slots are filled by hand and not
-## hydrated.
+## Deprecated: the hand-filled slot. `ssrSuspense` emits a fallback with the
+## shell and ignores its `content`; the caller sends the replacement markup
+## with `resolveBoundary`, and the browser swaps it in (`$df`) without
+## hydrating it. `renderToStringAsync` and the `SuspenseBoundary` name belong
+## to the same API. Use `streamLoading` instead.
 
 import std/tables
 import nim_everywhere/time
@@ -48,7 +47,7 @@ type
       ## The recorder of the services the page's ViewModels use, or nil:
       ## its answers are sent after the shell and in each streamed chunk.
 
-  SuspenseBoundary* = object
+  StreamBoundary = object
     ## A boundary whose fallback went into the shell and whose content is
     ## sent in a later chunk.
     id*: string
@@ -56,13 +55,20 @@ type
     placeholder*: string
       ## The fallback markup sent with the shell.
 
+  SuspenseBoundary* {.deprecated:
+      "use streamLoading; the boundary type is internal".} =
+    StreamBoundary
+    ## The entry type of `StreamContext.boundaries`, from the hand-filled
+    ## slot (`ssrSuspense`). Deprecated: stream content with
+    ## `streamLoading`; the type itself is internal.
+
   StreamContext* = ref object
     ## The state of one streamed render.
     output*: OutputStream
       ## Where the shell and the chunks are written.
     shell*: string
       ## The shell's markup, as rendered.
-    boundaries*: Table[string, SuspenseBoundary]
+    boundaries*: Table[string, StreamBoundary]
       ## The boundaries whose fallback is in the shell, by id.
     resolvedBoundaries*: Table[string, string]
       ## The markup each resolved boundary sent, by id.
@@ -103,8 +109,8 @@ proc scriptOpenTag(nonce: string): string =
   if nonce.len > 0: "<script nonce=\"" & nonce & "\">" else: "<script>"
 
 proc generateDfScript(nonce: string): string =
-  ## Returns the $df function definition that replaces Suspense placeholders
-  ## with resolved content on the client.
+  ## Returns the $df function definition that replaces the placeholders of
+  ## hand-filled slots (`ssrSuspense`) with resolved content on the client.
   result = scriptOpenTag(nonce) &
     """function $df(id){var t=document.getElementById(id);""" &
     """var p=document.getElementById("pl-"+id);""" &
@@ -138,14 +144,15 @@ proc nextBoundaryId*(ctx: StreamContext): string =
   result = "S:" & $ctx.boundaryCounter
 
 proc ssrSuspense*(ctx: StreamContext; fallback: string;
-    content: proc(): string; boundaryId: string = ""): string =
-  ## Renders a Suspense boundary for streaming SSR.
+    content: proc(): string; boundaryId: string = ""): string {.deprecated:
+    "use streamLoading".} =
+  ## Renders a hand-filled slot for streaming SSR.
   ## Emits the fallback as a placeholder and registers the boundary
   ## for later resolution (`resolveBoundary`); `content` is not called.
-  ## For a fallback chosen by whether a value is ready, see `ssrLoading`
-  ## (module documentation).
+  ## Deprecated: use `streamLoading`, whose content is sent when its values
+  ## answer and hydrates (module documentation).
   let id = if boundaryId.len > 0: boundaryId else: ctx.nextBoundaryId()
-  let boundary = SuspenseBoundary(id: id, placeholder: fallback)
+  let boundary = StreamBoundary(id: id, placeholder: fallback)
   ctx.boundaries[id] = boundary
   # Emit placeholder markers with fallback content
   result = "<template id=\"pl-" & id & "\"></template>" &
@@ -157,7 +164,7 @@ proc emitShell*(ctx: StreamContext) =
   ## Flushes the shell HTML to the output stream.
   if not ctx.shellEmitted:
     ctx.shellEmitted = true
-    # Include $df script if there are Suspense boundaries (the streamed
+    # Include $df script if there are hand-filled slots (the streamed
     # loading boundaries swap with `$dl`)
     if ctx.boundaries.len > ctx.loadingIds.len:
       ctx.shell.add generateDfScript(ctx.nonce)
@@ -182,10 +189,12 @@ proc checkAllResolved(ctx: StreamContext) =
   if ctx.onCompleteAll != nil:
     ctx.onCompleteAll()
 
-proc resolveBoundary*(ctx: StreamContext; id: string; html: string) =
-  ## Resolves a Suspense boundary, emitting the replacement chunk.
-  ## The chunk contains a <template> with the resolved content and
-  ## a <script> that calls $df to swap the placeholder.
+proc resolveBoundary*(ctx: StreamContext; id: string; html: string) {.
+    deprecated: "use streamLoading, which sends its content itself".} =
+  ## Resolves a hand-filled slot (`ssrSuspense`), emitting the replacement
+  ## chunk. The chunk contains a <template> with the resolved content and
+  ## a <script> that calls $df to swap the placeholder. Deprecated: use
+  ## `streamLoading`, which sends its content when its values answer.
   if id notin ctx.boundaries:
     return
   ctx.resolvedBoundaries[id] = html
@@ -291,7 +300,7 @@ proc streamLoading*(ctx: StreamContext; body: proc(): string;
   # Waiting: the fallback goes in the shell, and the boundary lives until
   # its content is sent or the stream is finished.
   ctx.loadingIds.add id
-  ctx.boundaries[id] = SuspenseBoundary(id: id, placeholder: html)
+  ctx.boundaries[id] = StreamBoundary(id: id, placeholder: html)
   ender = dispose
   ctx.loadingEnders.add proc() = finishBoundary()
   result = "<template id=\"pl-" & id & "\"></template>" &
@@ -323,7 +332,7 @@ proc newStreamContext*(options: StreamOptions = StreamOptions()): StreamContext 
   StreamContext(
     output: newStringOutputStream(),
     shell: "",
-    boundaries: initTable[string, SuspenseBoundary](),
+    boundaries: initTable[string, StreamBoundary](),
     resolvedBoundaries: initTable[string, string](),
     shellEmitted: false,
     allResolved: false,
@@ -346,7 +355,7 @@ when defined(useFaststreams):
     StreamContext(
       output: wrapFastStream(fsOutput),
       shell: "",
-      boundaries: initTable[string, SuspenseBoundary](),
+      boundaries: initTable[string, StreamBoundary](),
       resolvedBoundaries: initTable[string, string](),
       shellEmitted: false,
       allResolved: false,
@@ -362,9 +371,9 @@ when defined(useFaststreams):
       fsOutput: fsOutputs.OutputStream;
       options: StreamOptions = StreamOptions()): StreamResult =
     ## Streaming SSR writing directly to a faststreams OutputStream.
-    ## Shell HTML is flushed immediately. Suspense boundaries flush
-    ## as they resolve. No intermediate string copy beyond what the
-    ## component tree produces.
+    ## Shell HTML is flushed immediately. Streamed boundaries
+    ## (`streamLoading`) flush as they resolve. No intermediate string copy
+    ## beyond what the component tree produces.
     let ctx = newStreamContext(fsOutput, options)
     currentStreamContext = ctx
 
@@ -386,8 +395,9 @@ when defined(useFaststreams):
 proc renderToStream*(fn: proc(ctx: StreamContext): string;
     options: StreamOptions = StreamOptions()): StreamResult =
   ## Streaming SSR entry point. Renders the component tree, emitting
-  ## the shell HTML first. Returns a StreamResult that allows resolving
-  ## Suspense boundaries as data becomes available.
+  ## the shell HTML first. Returns a StreamResult, whose context keeps
+  ## receiving chunks as the streamed boundaries (`streamLoading`) resolve;
+  ## `finishStream` ends the ones still waiting.
   let ctx = newStreamContext(options)
   currentStreamContext = ctx
 
@@ -408,13 +418,14 @@ proc renderToStream*(fn: proc(ctx: StreamContext): string;
 
 proc renderToStringAsync*(fn: proc(ctx: StreamContext): string;
     timeoutMs: float64 = 5000.0;
-    options: StreamOptions = StreamOptions()): string =
-  ## Renders to a complete string, waiting for Suspense boundaries
-  ## to resolve up to timeoutMs. If timeout is reached, returns
-  ## partial result with fallback content still in place.
+    options: StreamOptions = StreamOptions()): string {.deprecated:
+    "use renderToStream with streamLoading and finishStream".} =
+  ## Renders the shell, emits it, and returns the output at once, with every
+  ## boundary's fallback in place. It does not wait for any boundary, and
+  ## `timeoutMs` is not read.
   ##
-  ## Uses callback-based resolution -- callers must resolve boundaries
-  ## before this returns. For real async, integrate with event loop.
+  ## Deprecated: use `renderToStream` with `streamLoading` and
+  ## `finishStream`.
   let ctx = newStreamContext(options)
   currentStreamContext = ctx
 

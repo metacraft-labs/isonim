@@ -10,10 +10,10 @@
 ## client creates adopts the n-th element the server rendered (IsoNim.md
 ## § Hydration).
 ##
-## A hydratable render is the extent of `renderToString`, `renderToStream`,
-## `renderToStringAsync` and `renderToOutputStream`, or of an explicit
-## `withHydrationKeys` block. Outside one, `ui:` emits no keys: an e-mail body
-## or an HTML fragment built with `ui:` is not a page a client hydrates.
+## A hydratable render is the extent of `renderToString`, `renderToStream`
+## and `renderToOutputStream`, or of an explicit `withHydrationKeys` block.
+## Outside one, `ui:` emits no keys: an e-mail body or an HTML fragment built
+## with `ui:` is not a page a client hydrates.
 ## An element written with `hydrate = true` (or `needsId = true`) carries a
 ## key even outside a hydratable render.
 ##
