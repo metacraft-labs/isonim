@@ -4,8 +4,10 @@
 The fixtures build the names they look for at run time, so this file names
 no project-management repository itself.
 """
+import atexit
 import contextlib
 import io
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +25,7 @@ def git(root, *args):
 
 def fixture(files, untracked=()):
     tmp = Path(tempfile.mkdtemp(prefix="lint-pm-names-"))
+    atexit.register(shutil.rmtree, tmp, True)
     git(tmp, "init", "-q")
     for name, data in files.items():
         path = tmp / name
@@ -67,10 +70,21 @@ expect("untracked files are not read", {"a.txt": "plain\n"}, [],
 expect("binary files are not read", {
     "a.bin": b"\0\1acme" + PM.encode() + b"\n"}, [])
 
-# This checkout: no tracked file names a project-management repository.
-found = lint_pm_names.findings(Path(__file__).resolve().parent.parent)
+expect("this repository's own project-management name", {
+    "tests/t.nim": "## isonim" + PM + " issue 2026-01-01-x\n"},
+    ["tests/t.nim:1: isonim" + PM])
+
+# This checkout: no tracked file names a project-management repository. The
+# scan must have read the checkout, not an empty or wrong root: a clean result
+# over a handful of files proves nothing.
+root = Path(__file__).resolve().parent.parent
+scanned = len(lint_pm_names.tracked_paths(root))
+if scanned < 1000:
+    raise SystemExit(f"test_lint_pm_names: only {scanned} tracked file(s) "
+                     f"under {root}; expected the whole checkout")
+found = lint_pm_names.findings(root)
 if found:
     print("\n".join(found))
     raise SystemExit(f"test_lint_pm_names: {len(found)} name(s) of a "
                      "project-management repository in tracked files")
-print("test_lint_pm_names: ok")
+print(f"test_lint_pm_names: ok ({scanned} tracked files scanned)")
