@@ -672,7 +672,7 @@ const isonimJsTestSpecs: seq[string] = @[
   # Per-item captures and activation are contracts on both backends.
   "test_choice_row_activation", "test_loop_accessors",
   # JS-back-end-only (``{.error.}`` head unless ``defined(js)``).
-  "test_custom_elements",
+  "test_custom_elements", "test_custom_elements_shim",
   "test_editor_section_stroke", "test_editor_section_effects",
 ]
 
