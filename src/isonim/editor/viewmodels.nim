@@ -11207,6 +11207,19 @@ func componentPropertyKindLabel*(kind: ComponentPropertyKind): string =
   of cpkPlatform: "platform"
   of cpkAccessibilityLabel: "accessibility label"
 
+func componentPropertyOptionLabel*(kind: ComponentPropertyKind;
+    option: string): string =
+  ## The words the editor shows for a component property value or option.
+  ## A platform is stored as its stable `PreviewBackend` identifier
+  ## (`pbTui`), which source and stories keep, and shown by the backend's
+  ## display name (`TUI`); the editor shows no internal identifiers. Every
+  ## other kind, and a platform value that names no backend, shows as written.
+  if kind == cpkPlatform:
+    for backend in PreviewBackend:
+      if option == $backend:
+        return backendLabel(backend)
+  option
+
 func componentStateKindLabel*(kind: ComponentStateKind): string =
   case kind
   of cskSize: "size"
@@ -11685,6 +11698,11 @@ proc ensureComponentPropertySchemaForSelectedStory*(editor: EditorVM): bool {.
   controls.add state("success", cskSuccess, "false", @["false", "true"], 31)
   controls.add state("settlement-ready", cskProjectSpecific, "false",
     @["false", "true"], 32)
+  # Stored as the stable backend identifiers; the view shows each by its
+  # display name (`componentPropertyOptionLabel`).
+  var platformOptions: seq[string] = @[]
+  for backend in PreviewBackend:
+    platformOptions.add $backend
   var all = editor.variants.variants.val
   all.add ComponentVariantDefinition(
     component: story.group,
@@ -11707,9 +11725,7 @@ proc ensureComponentPropertySchemaForSelectedStory*(editor: EditorVM): bool {.
       prop("density", cpkDensity, "comfortable",
         @["compact", "comfortable"], 7),
       prop("platform", cpkPlatform, $editor.platform.val,
-        @["pbWeb", "pbTui", "pbGpui", "pbFreya", "pbCocoa", "pbAndroid",
-          "pbIos"],
-        8),
+        platformOptions, 8),
       prop("ariaLabel", cpkAccessibilityLabel,
         story.group & " " & story.name, @[], 9)
     ],
