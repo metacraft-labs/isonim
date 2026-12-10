@@ -16,7 +16,7 @@ nix develop --command python3 tools/build_task_overhead.py \
   --candidate HEAD \
   --nim-everywhere /absolute/workspace/nim-everywhere/src \
   --tailwind-map /absolute/real-generated/tailwind-styles.json
-nix develop --command node --test tests/test_task_overhead.mjs
+nix develop --command just test-task-overhead
 nix develop --command node tests/test_task_overhead_inputs.mjs \
   build/task-overhead /absolute/isonim/tests/browser/node_modules/playwright/index.mjs
 nix develop --command node tools/task_overhead.mjs \

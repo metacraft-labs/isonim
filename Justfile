@@ -1120,6 +1120,7 @@ test-design-review-harbor-persistent provider harbor="../agent-harbor":
 
 test-editor-server: isonim-review-build
     python3 tests/test_editor_server.py
+    python3 tests/test_editor_server_artifacts.py
     python3 tests/test_editor_server_binds_loopback_by_default.py
     python3 tests/test_editor_native_acp_shutdown.py
 
@@ -2605,6 +2606,61 @@ test-editor-reset-rebuild-gui: _require-dev-chromium node-deps
     {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-reset-mount/editor.js tests/helpers/editor_reset_mount_browser.nim
     {{rq}} timeout --signal=TERM --kill-after=15s 3600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_reset_rebuild_gui.mjs
 
+# Shorthand sides follow the card rule's real declaration order, in the
+# inspector and in the rendered preview, before and after the automatic
+# write and through undo and redo; a preview edit lands on the declaration
+# the cascade uses, and an edit another rule decides is refused at the act.
+# The editor example's real writer, in the shorthand host.
+test-editor-shorthand-order-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 4800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_shorthand_order_gui.mjs
+
+# Edit mode's hover and selection outlines are editor chrome over the page:
+# no transition or animation event reaches the page, the element's computed
+# style is unchanged, and the outlines follow the element as the page moves
+# it. Same host as the shorthand order cases.
+test-editor-edit-outline-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 900s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_edit_outline_gui.mjs
+
+# A Foundations token edit writes only that token's declaration, through the
+# page's value field, Apply and the editor's auto-save; a token declared
+# twice is refused at Apply with the writer's reason. Same host as the
+# shorthand order cases.
+test-editor-foundation-token-write-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_foundation_token_write_gui.mjs
+
+# An accepted agent proposal asks the act-time questions a commit asks, and a
+# written token removal survives View then Edit. Same host as the shorthand
+# order cases.
+test-editor-proposal-token-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 900s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_proposal_token_gui.mjs
+
+# Keyboard and pointer input on an inspector numeric row reach one commit
+# path: scrub deltas, Shift/Alt, arrow steps, typed arithmetic and units,
+# non-finite rejection, one commit per drag, and no commit on a click, a drag
+# back to the start or a cancelled drag. Same host as the shorthand order
+# cases.
+test-editor-numeric-input-parity-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/verify_ux_numeric_input_parity.mjs
+
+# The width-aware CSS writer against real Chromium over generated sheets
+# (importance, layers, media, supports, container, nesting, and seeded random
+# sheets): a write renders the patched value, a refusal says why. The probe
+# is built once here and handed to the script.
+test-editor-css-cascade-chromium: _require-dev-chromium node-deps
+    mkdir -p build/editor-css-cascade
+    {{rq}} nim c --hints:off -d:release --path:src --out:build/editor-css-cascade/css_cascade_probe tests/helpers/css_cascade_probe.nim
+    ISONIM_CSS_CASCADE_PROBE="$PWD/build/editor-css-cascade/css_cascade_probe" {{rq}} timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_css_cascade_chromium.mjs
+
 test-editor-c4a-gestures: _require-dev-chromium node-deps isonim-review-build editor-inspector-build
     {{rq}} timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_inspector_gestures_gui.mjs
 
@@ -3207,6 +3263,13 @@ test-listener-observer-owner:
 # Opt-in passive outer-flush observation: real graphs, omission and strict inverses.
 test-internal-flush-observation minimum_available_mib="0" minimum_free_mib="0":
     python3 tools/test_internal_flush_observation.py --minimum-available-mib {{minimum_available_mib}} --minimum-free-mib {{minimum_free_mib}}
+
+# The task-overhead benchmark's arithmetic and fail-closed input controls
+# (tools/task_overhead.mjs): no browser, no build. The benchmark itself and
+# its built-artifact controls run by hand, as
+# docs/contributors/task-overhead.md describes.
+test-task-overhead:
+    {{rq}} timeout --signal=TERM --kill-after=15s 300s "${ISONIM_SCENARIO_NODE:-node}" --test tests/test_task_overhead.mjs
 
 # The gate for the `{{rq}}` bridge: each bridged recipe it runs (`test-c`,
 # `test-js` and their prerequisites, and recipes that reach `npx` and
