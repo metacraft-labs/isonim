@@ -168,3 +168,205 @@ suite "LayoutEngine - CSS-like styles":
     check engine.getLayout(2).width == 40     # 100 - 60: no minimum now
     check engine.getLayout(3).x == 40
     engine.freeAll()
+
+# ---------------------------------------------------------------------------
+# FlexNode setters: each one reaches the computed layout
+# ---------------------------------------------------------------------------
+
+proc fixedRoot(width, height: float;
+               dir = YGFlexDirection.Column): FlexNode =
+  result = newFlexNode()
+  result.setWidth(width)
+  result.setHeight(height)
+  result.setFlexDirection(dir)
+
+proc sizedNode(width, height: float): FlexNode =
+  result = newFlexNode()
+  if width > 0: result.setWidth(width)
+  if height > 0: result.setHeight(height)
+
+suite "Yoga Flexbox - FlexNode API":
+  test "addChild appends in order and records the child":
+    var root = fixedRoot(300, 200)
+    var c1 = sizedNode(0, 50)
+    var c2 = sizedNode(0, 50)
+    var c3 = sizedNode(0, 50)
+    root.addChild(c1)
+    root.addChild(c2)
+    root.addChild(c3)
+    check root.childCount == 3
+    check root.children.len == 3
+    root.calculateLayout(300, 200)
+    check c1.getLayout().y == 0
+    check c2.getLayout().y == 50
+    check c3.getLayout().y == 100
+
+  test "min and max width bound a growing or fixed item":
+    var root = fixedRoot(300, 100, YGFlexDirection.Row)
+    var grown = newFlexNode()
+    grown.setFlexGrow(1)
+    grown.setMaxWidth(120)
+    var small = sizedNode(10, 0)
+    small.setMinWidth(50)
+    root.addChild(grown)
+    root.addChild(small)
+    root.calculateLayout(300, 100)
+    check grown.getLayout().width == 120
+    check small.getLayout().width == 50
+    check small.getLayout().x == 120
+
+  test "min and max height bound a growing or fixed item":
+    var root = fixedRoot(100, 300)
+    var grown = newFlexNode()
+    grown.setFlexGrow(1)
+    grown.setMaxHeight(40)
+    var small = sizedNode(0, 10)
+    small.setMinHeight(30)
+    root.addChild(grown)
+    root.addChild(small)
+    root.calculateLayout(100, 300)
+    check grown.getLayout().height == 40
+    check small.getLayout().height == 30
+    check small.getLayout().y == 40
+
+  test "percent width and height are fractions of the parent":
+    var root = fixedRoot(200, 80)
+    var child = newFlexNode()
+    child.setWidthPercent(50)
+    child.setHeightPercent(25)
+    root.addChild(child)
+    root.calculateLayout(200, 80)
+    check child.getLayout().width == 100
+    check child.getLayout().height == 20
+
+  test "align-self overrides the parent's align-items":
+    var root = fixedRoot(300, 200)
+    var child = sizedNode(100, 50)
+    child.setAlignSelf(YGAlign.Center)
+    root.addChild(child)
+    root.calculateLayout(300, 200)
+    check child.getLayout().x == 100
+
+  test "flex-wrap moves an overflowing item to a new line, align-content places the lines":
+    var root = fixedRoot(300, 200, YGFlexDirection.Row)
+    root.setFlexWrap(YGWrap.Wrap)
+    root.setAlignContent(YGAlign.Center)
+    var c1 = sizedNode(200, 50)
+    var c2 = sizedNode(200, 50)
+    root.addChild(c1)
+    root.addChild(c2)
+    root.calculateLayout(300, 200)
+    check c2.getLayout().x == 0
+    check c1.getLayout().y == 50    # two 50-high lines centred in 200
+    check c2.getLayout().y == 100
+
+  test "an absolutely positioned item leaves the flow":
+    var root = fixedRoot(300, 200)
+    var floating = sizedNode(50, 50)
+    floating.setPositionType(YGPositionType.Absolute)
+    var inFlow = sizedNode(0, 50)
+    root.addChild(floating)
+    root.addChild(inFlow)
+    root.calculateLayout(300, 200)
+    check inFlow.getLayout().y == 0
+
+  test "setPadding on one edge pads that edge only":
+    var root = fixedRoot(300, 200)
+    root.setPadding(YGEdge.Left, 30)
+    var child = sizedNode(100, 50)
+    root.addChild(child)
+    root.calculateLayout(300, 200)
+    check child.getLayout().x == 30
+    check child.getLayout().y == 0
+
+  test "setMargin on one edge and setMarginAll offset the item":
+    var root = fixedRoot(300, 200)
+    var top = sizedNode(100, 50)
+    top.setMargin(YGEdge.Top, 10)
+    var all = sizedNode(100, 50)
+    all.setMarginAll(5)
+    root.addChild(top)
+    root.addChild(all)
+    root.calculateLayout(300, 200)
+    check top.getLayout().x == 0
+    check top.getLayout().y == 10
+    check all.getLayout().x == 5
+    check all.getLayout().y == 65   # 10 + 50 + 5
+
+  test "setGap(value) spaces items along a row too":
+    var root = fixedRoot(300, 100, YGFlexDirection.Row)
+    root.setGap(10)
+    var c1 = sizedNode(50, 0)
+    var c2 = sizedNode(50, 0)
+    root.addChild(c1)
+    root.addChild(c2)
+    root.calculateLayout(300, 100)
+    check c2.getLayout().x == 60
+
+  test "setGap with the row gutter leaves a single-line row unspaced":
+    var root = fixedRoot(300, 100, YGFlexDirection.Row)
+    root.setGap(YGGutter.Row, 10)
+    var c1 = sizedNode(50, 0)
+    var c2 = sizedNode(50, 0)
+    root.addChild(c1)
+    root.addChild(c2)
+    root.calculateLayout(300, 100)
+    check c2.getLayout().x == 50
+
+  test "flex-shrink shrinks overflowing items":
+    var root = fixedRoot(100, 50, YGFlexDirection.Row)
+    var c1 = sizedNode(80, 0)
+    c1.setFlexShrink(1)
+    var c2 = sizedNode(80, 0)
+    c2.setFlexShrink(1)
+    root.addChild(c1)
+    root.addChild(c2)
+    root.calculateLayout(100, 50)
+    check c1.getLayout().width == 50
+    check c2.getLayout().width == 50
+
+  test "setFlex makes an item take the free space":
+    var root = fixedRoot(300, 100, YGFlexDirection.Row)
+    var flexible = newFlexNode()
+    flexible.setFlex(1)
+    var fixed = sizedNode(100, 0)
+    root.addChild(flexible)
+    root.addChild(fixed)
+    root.calculateLayout(300, 100)
+    check flexible.getLayout().width == 200
+    check fixed.getLayout().x == 200
+
+  test "a border offsets the children":
+    var root = fixedRoot(300, 200)
+    root.setBorderWidth(YGEdge.Left, 5)
+    var child = sizedNode(100, 50)
+    root.addChild(child)
+    root.calculateLayout(300, 200)
+    check child.getLayout().x == 5
+
+  test "setDirection RTL lays a row out from the right":
+    var root = fixedRoot(300, 100, YGFlexDirection.Row)
+    root.setDirection(YGDirection.RTL)
+    var child = sizedNode(100, 0)
+    root.addChild(child)
+    root.calculateLayout(300, 100)
+    check child.getLayout().x == 200
+
+  test "calculateLayout honours the direction it is given":
+    var root = fixedRoot(300, 100, YGFlexDirection.Row)
+    var child = sizedNode(100, 0)
+    root.addChild(child)
+    root.calculateLayout(300, 100, YGDirection.RTL)
+    check child.getLayout().x == 200
+    root.calculateLayout(300, 100)
+    check child.getLayout().x == 0
+
+  test "getLayout reports x and y separately":
+    var root = fixedRoot(300, 200)
+    var child = sizedNode(100, 50)
+    child.setMargin(YGEdge.Left, 10)
+    child.setMargin(YGEdge.Top, 30)
+    root.addChild(child)
+    root.calculateLayout(300, 200)
+    check child.getLayout().x == 10
+    check child.getLayout().y == 30
