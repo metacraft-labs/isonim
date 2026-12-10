@@ -278,3 +278,156 @@ suite "rxcore re-exports":
         handler)
     check handled != nil
     check handled.msg == "typed"
+
+suite "rxcore root":
+  test "dispose stops the effects created in the root":
+    let s = createSignal(0)
+    var runs = 0
+    var disposeIt: proc()
+    root proc(dispose: proc()) =
+      disposeIt = dispose
+      effect proc() =
+        discard s.val
+        inc runs
+    check runs == 1
+    s.val = 1
+    check runs == 2
+    disposeIt()
+    s.val = 2
+    check runs == 2
+
+  test "the root is the current owner while fn runs":
+    var inside: OwnerBase
+    root proc(dispose: proc()) =
+      inside = getOwner()
+    check inside != nil
+    check getOwner() == nil
+
+  test "a root created under another root is disposed with it":
+    let s = createSignal(0)
+    var runs = 0
+    var cleaned = 0
+    var outerDispose: proc()
+    root proc(dispose: proc()) =
+      outerDispose = dispose
+      root proc(innerDispose: proc()) =
+        onCleanup(proc() = inc cleaned)
+        effect proc() =
+          discard s.val
+          inc runs
+    s.val = 1
+    check runs == 2
+    check cleaned == 0
+    outerDispose()
+    check cleaned == 1
+    s.val = 2
+    check runs == 2
+
+suite "rxcore effect":
+  test "an effect belongs to the current owner and ends with it":
+    let s = createSignal(0)
+    var runs = 0
+    var disposeIt: proc()
+    root proc(dispose: proc()) =
+      disposeIt = dispose
+      root proc(inner: proc()) =
+        effect proc() =
+          discard s.val
+          inc runs
+    disposeIt()
+    s.val = 1
+    check runs == 1
+
+  test "an effect created by an effect is disposed when its creator re-runs":
+    let outer = createSignal(0)
+    let inner = createSignal(0)
+    var innerRuns = 0
+    root proc(dispose: proc()) =
+      effect proc() =
+        discard outer.val
+        effect proc() =
+          discard inner.val
+          inc innerRuns
+      check innerRuns == 1
+      outer.val = 1  # disposes the first inner effect, creates a second
+      check innerRuns == 2
+      inner.val = 1  # only the live inner effect runs
+      check innerRuns == 3
+
+suite "rxcore memo":
+  test "the accessor caches: fn runs once per change, not per read":
+    root proc(dispose: proc()) =
+      let s = createSignal(1)
+      var computes = 0
+      let m = memo(proc(): int =
+        inc computes
+        s.val * 3)
+      check computes == 1
+      check m() == 3
+      check m() == 3
+      check computes == 1
+      s.val = 2
+      check m() == 6
+      check m() == 6
+      check computes == 2
+
+  test "an unchanged value does not re-run readers":
+    root proc(dispose: proc()) =
+      let s = createSignal(0)
+      let parity = memo(proc(): int = s.val mod 2)
+      var runs = 0
+      effect proc() =
+        discard parity()
+        inc runs
+      check runs == 1
+      s.val = 2  # parity stays 0
+      check runs == 1
+      s.val = 3
+      check runs == 2
+
+  test "the memo ends with its owner":
+    let s = createSignal(0)
+    var computes = 0
+    var disposeIt: proc()
+    root proc(dispose: proc()) =
+      disposeIt = dispose
+      discard memo(proc(): int =
+        inc computes
+        s.val)
+    check computes == 1
+    s.val = 1
+    check computes == 2
+    disposeIt()
+    s.val = 2
+    check computes == 2
+
+suite "rxcore createComponent":
+  test "a signal read in the component body does not subscribe the caller":
+    root proc(dispose: proc()) =
+      let s = createSignal(1)
+      var parentRuns = 0
+      var rendered = 0
+      effect proc() =
+        inc parentRuns
+        rendered = createComponent(proc(p: int): int = s.val + p, 10)
+      check parentRuns == 1
+      check rendered == 11
+      s.val = 2
+      check parentRuns == 1
+
+  test "what the component creates belongs to the caller's owner":
+    let s = createSignal(0)
+    var runs = 0
+    var disposeIt: proc()
+    root proc(dispose: proc()) =
+      disposeIt = dispose
+      discard createComponent(proc(p: int): int =
+        effect proc() =
+          discard s.val
+          inc runs
+        p, 0)
+    s.val = 1
+    check runs == 2
+    disposeIt()
+    s.val = 2
+    check runs == 2
