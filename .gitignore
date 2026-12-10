@@ -54,6 +54,7 @@ tests/routing/t_manifest_csrf_binding
 tests/routing/t_csrf_binding_runtime
 tests/test_route_manifest
 tests/test_file_routes
+tests/test_route_spec
 tests/test_content_markdown
 tests/test_content_frontmatter
 tests/test_content_anchors

@@ -519,6 +519,8 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_rpc_dispatch.nim
     {{rq}} nim c -r tests/test_static_dist_dev_server.nim
     {{rq}} nim c -r tests/test_file_routes.nim
+    # The manifest's helpers, policy tests, dispatch and the clients' decoder.
+    {{rq}} nim c -r tests/test_route_spec.nim
     # isonim/content and isonim/theming/dtcg: the content libraries static
     # sites, blogs and HTML email share (Markdown, front matter, anchors,
     # highlighting, directives, DTCG tokens). Pure, so they run on both
