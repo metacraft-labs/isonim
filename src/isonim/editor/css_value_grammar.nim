@@ -215,11 +215,20 @@ func cssMathFunctionCall*(token: string;
 
 func splitCssDimension*(text: string): tuple[number, unit: string]
 
+func cssZeroNumberToken(token: string): bool =
+  ## Whether ``token`` is one CSS number token (CSS Syntax 3 §4.3.12) whose
+  ## value is zero, in any spelling: `0`, `-0`, `+0`, `0.0`, `.0`, `0e0`.
+  var value = 1.0
+  token.len > 0 and splitCssDimension(token).number == token and
+    tryParseFloatValue(token, value) and value == 0.0
+
 func cssLengthToken(token: string; percent = true): bool =
-  ## A length (`4px`, `-1.5rem`, unitless `0`) or, with ``percent``, a
-  ## percentage, or a complete `calc()`-family call.
+  ## A length (`4px`, `-1.5rem`, a unitless zero) or, with ``percent``, a
+  ## percentage, or a complete `calc()`-family call. A zero length may drop
+  ## its unit (CSS Values 4 §6.1: it is then the `<number>` 0), and `-0`,
+  ## `+0` and `0.0` are that number as much as `0` is.
   let text = token.toLowerAscii()
-  if text == "0": return true
+  if cssZeroNumberToken(text): return true
   if cssFunctionName(text) in ["calc", "min", "max", "clamp"]:
     # A math function whose arguments are well formed and of length type.
     return cssMathFunctionCall(text,
