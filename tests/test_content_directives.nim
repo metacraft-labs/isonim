@@ -112,3 +112,14 @@ suite "isonim/content/directives -- custom directives":
     check not hooks.knowsDirective("y")
     check spansText(hooks.renderDirectiveBlocks("x", "", "")[0].spans) == "first"
     check hooks.renderDirectiveBlocks("y", "", "").len == 0
+
+  test "the first hook set's math renderer serves, whatever later sets leave out":
+    var tex: seq[string]
+    let math = ParseHooks(renderers: ContentRenderers(math:
+      proc(source: string; display: bool; location: SourceLocation): ContentFragment =
+        tex.add source
+        mathFragment("<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>x</mi></math>")))
+    let plain = ParseHooks(name: "plain")
+    let doc = parseMarkdownDocWithHooks(@[math, plain], "cost $y$")
+    check tex == @["y"]
+    check doc.blocks[0].spans[^1].generated.fragmentHtml.len > 0
