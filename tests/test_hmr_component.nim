@@ -128,6 +128,44 @@ when defined(isonimHmr):
       pruneUnclaimed()
       check hasSlot("test:reclaim")
 
+    test "pruning after a load keeps every slot that load registered":
+      ensureUiRegistry()
+      pruneUnclaimed()  # the loads of the tests above are over
+      # One load registers two blocks, and pruning runs after it.
+      registerForTest("test:load-a", "h1", realCompA)
+      registerForTest("test:load-b", "h1", realCompB)
+      pruneUnclaimed()
+      check hasSlot("test:load-a")
+      check hasSlot("test:load-b")
+      check registrySize() == 2
+
+    test "a reload after a pruned load keeps the new slot it registers first":
+      ensureUiRegistry()
+      registerForTest("test:first-old", "h1", realCompA)
+      registerForTest("test:first-gone", "h1", realCompB)
+      pruneUnclaimed()
+      # Reload: a block added above the old one registers before it, and
+      # the second block was deleted from the source.
+      registerForTest("test:first-new", "h1", realCompB)
+      registerForTest("test:first-old", "h1", realCompA)
+      pruneUnclaimed()
+      check hasSlot("test:first-new")
+      check hasSlot("test:first-old")
+      check not hasSlot("test:first-gone")
+
+    test "rendering a slot during a reload does not split the reload":
+      ensureUiRegistry()
+      registerForTest("test:mid-a", "h1", realCompA)
+      registerForTest("test:mid-b", "h1", realCompB)
+      # Reload: mid-a's swap re-renders, which renders mid-b before
+      # mid-b's own registration runs.
+      registerForTest("test:mid-a", "h2", realCompA)
+      discard hmrInvokeComponent("test:mid-b")
+      registerForTest("test:mid-b", "h1", realCompB)
+      pruneUnclaimed()
+      check hasSlot("test:mid-a")
+      check hasSlot("test:mid-b")
+
 else:
   suite "HMR component pragma is a no-op without -d:isonimHmr":
     test "the module compiles without flag":
