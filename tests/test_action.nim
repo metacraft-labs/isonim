@@ -1248,6 +1248,63 @@ proc guessRefresh(s: Scenario) {.async.} =
 when defined(js):
   {.emit: "process.exitCode = 1;".}
 
+# --------------------------------------------------------------------------
+# 22. A predicate confirms only over a ready base of the guess's question.
+# --------------------------------------------------------------------------
+
+proc confirmOnlyOverReady(s: Scenario) {.async.} =
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let fx = newFx(ctx, readLatencyMs = 20)
+  await ctx.stepAsync(20)
+  s.expect(fx.items.ready and fx.shown == "a", "L1 answered: " & fx.shown)
+  fx.listId.val = "L2"                        # pending: L1's answer shown
+  let g = fx.o.guess(appendEdit("a"), confirm = holdsOf("a"),
+                     onEnd = fx.ends.endOf("a"))
+  g.succeeded()
+  s.expect(fx.items.pending and g.state == GuessState.confirming,
+           "an older question's answer does not confirm it: " & $g.state)
+  await ctx.stepAsync(20)
+  s.expect(fx.items.ready and fx.shown == "c,a" and fx.o.optimistic and
+           g.state == GuessState.confirming,
+           "L2's answer lacks it: still confirming, and shown: " & fx.shown &
+           " " & $g.state)
+  s.expect(fx.ends[].len == 0, "not ended: " & $fx.ends[])
+  g.revert()
+  fx.finish()
+
+# --------------------------------------------------------------------------
+# 23. A success under another question asks nothing; coming back confirms.
+# --------------------------------------------------------------------------
+
+proc successUnderAnotherQuestion(s: Scenario) {.async.} =
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let fx = newFx(ctx)
+  await ctx.stepAsync(5)
+  let g = fx.o.guess(appendEdit("b"), onEnd = fx.ends.endOf("b"))
+  s.expect(fx.shown == "a,b", "shown over L1: " & fx.shown)
+  fx.listId.val = "L2"
+  await ctx.stepAsync(5)
+  s.expect(fx.items.ready and fx.shown == "c", "L2 shown, without the " &
+           "guess: " & fx.shown)
+  let reads = fx.store.reads
+  g.succeeded()
+  await ctx.stepAsync(1)
+  s.expect(fx.store.reads == reads,
+           "no refresh for another question: " & $fx.store.reads)
+  s.expect(g.state == GuessState.confirming, "confirming: " & $g.state)
+  fx.store.lists["L1"].add "b"
+  fx.listId.val = "L1"
+  await ctx.stepAsync(5)
+  s.expect(fx.ends[] == @["b: confirmed"] and fx.shown == "a,b" and
+           not fx.o.optimistic,
+           "coming back asks afresh, and that answer confirms: " & fx.shown &
+           " " & $fx.ends[])
+  fx.finish()
+
 proc main() {.async.} =
   var ok = true
   proc run(name: string; body: proc(s: Scenario): Future[void]) {.async.} =
@@ -1297,6 +1354,10 @@ proc main() {.async.} =
     proc(s: Scenario): Future[void] = showOverLoading(s))
   await run("21. a guess chooses its own quiet refresh on success",
     proc(s: Scenario): Future[void] = guessRefresh(s))
+  await run("22. a predicate confirms only over a ready base of the guess's question",
+    proc(s: Scenario): Future[void] = confirmOnlyOverReady(s))
+  await run("23. a success under another question asks nothing; coming back confirms",
+    proc(s: Scenario): Future[void] = successUnderAnotherQuestion(s))
   when defined(js):
     if ok:
       {.emit: "process.exitCode = 0;".}
