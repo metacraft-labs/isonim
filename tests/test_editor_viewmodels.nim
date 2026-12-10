@@ -4224,6 +4224,25 @@ suite "Editor ViewModels (M27 workspace file writes)":
       "<svg><title>a\nb</title></svg>"
     check instructionNormalized.optimizeVectorSvg == instructionNormalized
 
+    # A value in single quotes keeps its separators the same way.
+    check "<polygon points='1,2\r\n3,4'/>".optimizeVectorSvg ==
+      "<polygon points='1,2 3,4'/>"
+    # A line break right after the element's name, or before ``/>``, is one
+    # space: the name and the first attribute stay apart.
+    check "<path\n  d=\"M0 0\tL1 1\"\n  />".optimizeVectorSvg ==
+      "<path d=\"M0 0 L1 1\" />"
+    # A quote or a ``>`` inside a comment neither opens a value nor ends the
+    # markup: the comment and the text after it are written as they are.
+    let commented = "<svg viewBox=\"0 0 8 8\">\n  <title>Two\n  lines</title>\n" &
+      "  <!-- a  \"note\" > here -->\n    <g>\n      <rect width=\"8\" " &
+      "height=\"8\" />\n    </g>\n</svg>\n"
+    let commentedNormalized = commented.optimizeVectorSvg
+    check commentedNormalized ==
+      "<svg viewBox=\"0 0 8 8\"><title>Two\n  lines</title>" &
+      "<!-- a  \"note\" > here --><g><rect width=\"8\" height=\"8\" />" &
+      "</g></svg>"
+    check commentedNormalized.optimizeVectorSvg == commentedNormalized
+
   test "vector_editor_browser_export_written_with_line_breaks_saves_the_same_shapes":
     # A browser export written across lines is committed, saved and loaded
     # again: the symbol's file gives the objects, title and description the
