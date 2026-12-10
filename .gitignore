@@ -23,6 +23,8 @@ test_demo_vm
 test_dsl_ssr
 test_dsl_vocabulary
 test_dsl_element_hook
+tests/test_dsl_guide_control_flow
+tests/tguide_control_flow_*.nim
 test_tailwind_extract_golden
 test_dsl_tailwind_variants
 test_hydration
