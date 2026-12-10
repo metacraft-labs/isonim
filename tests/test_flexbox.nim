@@ -1,6 +1,8 @@
+import std/tables
 import unittest
 import isonim/layout/flexbox
 import isonim/layout/layout_engine
+import isonim/testing/mock_dom
 
 suite "Yoga Flexbox - Basic Layout":
   test "root node with fixed dimensions":
@@ -516,4 +518,293 @@ suite "LayoutEngine - tree":
     check engine.registerNode(7) == 0
     check engine.allLayouts().len == 1
     check engine.getLayout(1) == LayoutResult()
+    engine.freeAll()
+
+const noStyles: seq[(string, string)] = @[]
+
+proc rowOfTwo(rootStyles, firstStyles,
+              secondStyles: openArray[(string, string)]): LayoutEngine =
+  ## View 1 (300 x 100) holding views 2 and 3, laid out at 300 x 100.
+  result = engineWith(3)
+  result.styleAll(1, {"width": "300", "height": "100"})
+  result.styleAll(1, rootStyles)
+  result.styleAll(2, firstStyles)
+  result.styleAll(3, secondStyles)
+  result.addChild(1, 2)
+  result.addChild(1, 3)
+  result.calculateLayout(300, 100)
+
+suite "LayoutEngine - style values":
+  test "px and dp units are stripped":
+    let engine = rowOfTwo({"flex-direction": "row"},
+                          {"width": "100px"}, {"width": "40dp"})
+    check engine.getLayout(2).width == 100
+    check engine.getLayout(3).width == 40
+    engine.freeAll()
+
+  test "a leading + or . still parses as a number":
+    let engine = rowOfTwo({"flex-direction": "row"},
+                          {"width": "+100"}, {"flex-grow": ".5"})
+    check engine.getLayout(2).width == 100
+    check engine.getLayout(3).width == 100   # .5 of the 200 left, alone
+    engine.freeAll()
+
+  test "a value that is not a number leaves the earlier value":
+    # Empty, a keyword, `inf` and a number with trailing junk are all
+    # rejected, so the padding and minimum set before stay in force.
+    for bad in ["", "auto", "inf", "1o"]:
+      let engine = engineWith(2)
+      engine.styleAll(1, {"width": "300", "height": "100",
+                          "flex-direction": "row", "padding": "10"})
+      engine.styleAll(2, {"width": "20", "min-width": "50"})
+      engine.addChild(1, 2)
+      engine.setLayoutStyle(1, "padding", bad)
+      engine.setLayoutStyle(2, "min-width", bad)
+      engine.setLayoutStyle(1, "width", bad)
+      engine.calculateLayout(300, 100)
+      checkpoint "value: '" & bad & "'"
+      check engine.getLayout(1).width == 300
+      check engine.getLayout(2).x == 10
+      check engine.getLayout(2).y == 10
+      check engine.getLayout(2).width == 50
+      engine.freeAll()
+
+  test "a style for an unregistered view is ignored":
+    let engine = engineWith(1)
+    engine.setLayoutStyle(99, "width", "10")
+    engine.setLayoutStyle(1, "width", "100")
+    engine.setLayoutStyle(1, "height", "100")
+    engine.calculateLayout(300, 300)
+    check engine.getLayout(1).width == 100
+    engine.freeAll()
+
+  test "visual-only properties do not change the layout":
+    let engine = rowOfTwo({"flex-direction": "row"},
+      {"width": "100", "border-radius": "8", "background-color": "red",
+       "color": "blue", "font-size": "20", "border-color": "green",
+       "font-weight": "bold", "text-decoration": "underline",
+       "opacity": "0.5"},
+      {"width": "50"})
+    check engine.getLayout(2) == LayoutResult(x: 0, y: 0, width: 100, height: 100)
+    check engine.getLayout(3).x == 100
+    engine.freeAll()
+
+suite "LayoutEngine - box properties":
+  test "height sets the view height":
+    let engine = rowOfTwo({"flex-direction": "row", "align-items": "flex-start"},
+                          {"width": "50", "height": "30"}, {"width": "50"})
+    check engine.getLayout(2).height == 30
+    engine.freeAll()
+
+  test "min-height holds, and min-height: 0 removes it":
+    let engine = rowOfTwo(noStyles, {"height": "10", "min-height": "30"},
+                          {"height": "10"})
+    check engine.getLayout(2).height == 30
+    check engine.getLayout(3).y == 30
+    engine.setLayoutStyle(2, "min-height", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).height == 10
+    engine.freeAll()
+
+  test "max-width and max-height cap a growing view":
+    let engine = rowOfTwo({"flex-direction": "row"},
+                          {"flex-grow": "1", "max-width": "120"},
+                          {"flex-grow": "1", "max-height": "40"})
+    check engine.getLayout(2).width == 120
+    check engine.getLayout(3).height == 40
+    engine.freeAll()
+
+  test "padding on all edges, and padding: 0 removes it":
+    let engine = rowOfTwo({"padding": "10"}, {"height": "20"}, noStyles)
+    check engine.getLayout(2) == LayoutResult(x: 10, y: 10, width: 280, height: 20)
+    engine.setLayoutStyle(1, "padding", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2) == LayoutResult(x: 0, y: 0, width: 300, height: 20)
+    # -0 is zero too.
+    engine.setLayoutStyle(1, "padding", "10")
+    engine.setLayoutStyle(1, "padding", "-0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2) == LayoutResult(x: 0, y: 0, width: 300, height: 20)
+    engine.freeAll()
+
+  test "each padding edge pads only its own side":
+    let engine = rowOfTwo({"padding-left": "5", "padding-right": "15",
+                           "padding-top": "7", "padding-bottom": "13"},
+                          {"height": "20"}, {"height": "30"})
+    # Content box: x 5 .. 285, y 7 .. 87.
+    check engine.getLayout(2) == LayoutResult(x: 5, y: 7, width: 280, height: 20)
+    check engine.getLayout(3) == LayoutResult(x: 5, y: 27, width: 280, height: 30)
+    # Packed at the end, the stack of 50 ends at 87.
+    engine.setLayoutStyle(1, "justify-content", "flex-end")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).y == 37
+    check engine.getLayout(3).y == 57
+    engine.freeAll()
+
+  test "margin on all edges, and margin: 0 removes it":
+    let engine = rowOfTwo(noStyles, {"height": "20", "margin": "10"}, {"height": "20"})
+    check engine.getLayout(2) == LayoutResult(x: 10, y: 10, width: 280, height: 20)
+    check engine.getLayout(3).y == 40
+    engine.setLayoutStyle(2, "margin", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2) == LayoutResult(x: 0, y: 0, width: 300, height: 20)
+    engine.freeAll()
+
+  test "each margin edge offsets only its own side":
+    let engine = rowOfTwo(noStyles,
+                          {"height": "20", "margin-left": "5",
+                           "margin-right": "15", "margin-top": "7",
+                           "margin-bottom": "13"},
+                          {"height": "30"})
+    check engine.getLayout(2) == LayoutResult(x: 5, y: 7, width: 280, height: 20)
+    check engine.getLayout(3).y == 40   # 7 + 20 + 13
+    # Packed at the end, the stack (7 + 20 + 13 + 30 = 70) ends at 100.
+    engine.setLayoutStyle(1, "justify-content", "flex-end")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).y == 37
+    check engine.getLayout(3).y == 70
+    engine.freeAll()
+
+  test "gap spaces the items of a row":
+    let engine = rowOfTwo({"flex-direction": "row", "gap": "10"},
+                          {"width": "50"}, {"width": "50"})
+    check engine.getLayout(3).x == 60
+    engine.freeAll()
+
+  test "gap spaces the items of a column":
+    let engine = rowOfTwo({"gap": "10"}, {"height": "20"}, {"height": "20"})
+    check engine.getLayout(3).y == 30
+    engine.freeAll()
+
+suite "LayoutEngine - flex properties":
+  test "flex-direction row, row-reverse, column-reverse and column":
+    let engine = rowOfTwo({"flex-direction": "row"},
+                          {"width": "50", "height": "20"},
+                          {"width": "50", "height": "20"})
+    check engine.getLayout(3).x == 50
+    engine.setLayoutStyle(1, "flex-direction", "row-reverse")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).x == 250
+    check engine.getLayout(3).x == 200
+    engine.setLayoutStyle(1, "flex-direction", "column-reverse")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).y == 80
+    check engine.getLayout(3).y == 60
+    engine.setLayoutStyle(1, "flex-direction", "column")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2) == LayoutResult(x: 0, y: 0, width: 50, height: 20)
+    check engine.getLayout(3) == LayoutResult(x: 0, y: 20, width: 50, height: 20)
+    engine.freeAll()
+
+  test "flex makes a view take the free space":
+    let engine = rowOfTwo({"flex-direction": "row"},
+                          {"flex": "1"}, {"width": "100"})
+    check engine.getLayout(2).width == 200
+    engine.freeAll()
+
+  test "flex-shrink shrinks, and flex-shrink: 0 stops it":
+    let engine = rowOfTwo({"flex-direction": "row"},
+                          {"width": "200", "flex-shrink": "1"},
+                          {"width": "200", "flex-shrink": "1"})
+    check engine.getLayout(2).width == 150
+    engine.setLayoutStyle(2, "flex-shrink", "0")
+    engine.setLayoutStyle(3, "flex-shrink", "0")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).width == 200
+    check engine.getLayout(3).x == 200
+    engine.freeAll()
+
+  test "flex-wrap wrap, then nowrap":
+    let engine = rowOfTwo({"flex-direction": "row", "flex-wrap": "wrap"},
+                          {"width": "200", "height": "30"},
+                          {"width": "200", "height": "30"})
+    check engine.getLayout(3).x == 0
+    check engine.getLayout(3).y == 30
+    engine.setLayoutStyle(1, "flex-wrap", "nowrap")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(3).x == 200
+    check engine.getLayout(3).y == 0
+    engine.freeAll()
+
+  test "align-items: center, start, end, stretch":
+    let engine = rowOfTwo({"align-items": "center"},
+                          {"width": "100", "height": "20"}, {"height": "20"})
+    check engine.getLayout(2).x == 100
+    check engine.getLayout(3).width == 0
+    engine.setLayoutStyle(1, "align-items", "end")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).x == 200
+    engine.setLayoutStyle(1, "align-items", "start")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).x == 0
+    engine.setLayoutStyle(1, "align-items", "stretch")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(3).width == 300
+    engine.freeAll()
+
+  test "align-self: center, end, auto":
+    let engine = rowOfTwo({"align-items": "flex-start"},
+                          {"width": "100", "height": "20", "align-self": "center"},
+                          {"width": "100", "height": "20", "align-self": "end"})
+    check engine.getLayout(2).x == 100
+    check engine.getLayout(3).x == 200
+    engine.setLayoutStyle(2, "align-self", "auto")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).x == 0
+    engine.freeAll()
+
+  test "justify-content: center, end and the space-* distributions":
+    let engine = rowOfTwo({"flex-direction": "row", "justify-content": "center"},
+                          {"width": "60"}, {"width": "60"})
+    check engine.getLayout(2).x == 90
+    engine.setLayoutStyle(1, "justify-content", "end")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).x == 180
+    engine.setLayoutStyle(1, "justify-content", "space-between")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).x == 0
+    check engine.getLayout(3).x == 240
+    engine.setLayoutStyle(1, "justify-content", "space-around")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).x == 45    # 180 / 4 on each side of each item
+    engine.setLayoutStyle(1, "justify-content", "space-evenly")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(2).x == 60    # 180 / 3 between and around
+    engine.freeAll()
+
+  test "display: none hides a view, display: flex shows it again":
+    let engine = rowOfTwo(noStyles, {"height": "20", "display": "none"},
+                          {"height": "20"})
+    check engine.getLayout(3).y == 0
+    engine.setLayoutStyle(2, "display", "flex")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(3).y == 20
+    engine.freeAll()
+
+  test "position: absolute takes a view out of the flow, relative puts it back":
+    let engine = rowOfTwo(noStyles, {"height": "20", "position": "absolute"},
+                          {"height": "20"})
+    check engine.getLayout(3).y == 0
+    engine.setLayoutStyle(2, "position", "relative")
+    engine.calculateLayout(300, 100)
+    check engine.getLayout(3).y == 20
+    engine.freeAll()
+
+suite "LayoutEngine - renderer helpers":
+  test "styledElement, styledTextNode and styledAppend drive both trees":
+    let r = MockRenderer()
+    let engine = newLayoutEngine()
+    let root = styledElement[MockRenderer, MockNode](r, "div", engine,
+      {"width": "200", "height": "100", "padding": "10"})
+    let label = styledTextNode[MockRenderer, MockNode](r, "hello", engine,
+      {"height": "30"})
+    styledAppend[MockRenderer, MockNode](r, root, label, engine)
+    check root.styles["padding"] == "10"
+    check label.styles["height"] == "30"
+    check root.children.len == 1
+    check root.children[0] == label
+    engine.calculateLayout(200, 100)
+    let handle = cast[int64](cast[pointer](label))
+    check engine.getLayout(handle) ==
+      LayoutResult(x: 10, y: 10, width: 180, height: 30)
     engine.freeAll()
