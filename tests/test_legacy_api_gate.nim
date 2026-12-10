@@ -141,6 +141,37 @@ suite "legacy_api_gate -- rule 1, the retired API":
     check rules("import isonim/services/async_value", false).len == 0
     check rules("let p = \"isonim/core/suspense\"", false).len == 0
 
+  test "a path that continues below a retired module names another module":
+    check rules("import isonim/core/resource/view", false).len == 0
+    check rules("import isonim/core/suspense/fallback as f", false).len == 0
+
+  test "an import continued after a trailing slash names the module's line":
+    let found = scanSource("x.nim", "import isonim/core/\n  resource\n", false)
+    check found.len == 1
+    if found.len == 1:
+      check found[0].rule == "legacy-import"
+      check found[0].line == 2
+
+  test "a .nim suffix or a backslash separator on a path still names it":
+    # On a continuation line, where only the parsed statement can see it.
+    check rules("include \"a.nim\",\n  \"isonim/core/suspense.nim\"", false) ==
+      @["legacy-import"]
+    check rules("include \"isonim\\core\\resource.nim\"", false) ==
+      @["legacy-import"]
+
+  test "a bracket inside a quoted path does not open a group":
+    check rules("import \"odd[dir/mod\",\n  isonim/core/resource", false) ==
+      @["legacy-import"]
+
+  test "`as` inside a prefix directory's name is not an alias":
+    check rules("import std/os,\n  ../canvas/isonim/core/resource", false) ==
+      @["legacy-import"]
+    check rules("import std/os,\n  ../assets/isonim/core/resource", false) ==
+      @["legacy-import"]
+
+  test "a statement that only starts like an import keyword is not an import":
+    check rules("includeDirs = @[\n  \"vendor/isonim/core/resource\"]", false).len == 0
+
 suite "legacy_api_gate -- rule 2, hand-written async wiring":
   test "a generation counter and its stale guard":
     let counter = "proc onInput(d: var Debouncer): int =\n  inc d.gen\n  d.gen\n" &
@@ -221,6 +252,23 @@ suite "legacy_api_gate -- rule 2, hand-written async wiring":
     check rules("if token != gen: return\ninc gen") ==
       @["generation-guard", "generation-counter"]
 
+  test "a guard with the counter on the left":
+    check rules("inc gen\nif gen == token: discard") ==
+      @["generation-counter", "generation-guard"]
+
+  test "an increment that opens a parenthesised statement list":
+    check rules("(inc gen; refresh())") == @["generation-counter"]
+
+  test "a call named inc inside a comparison is not an increment":
+    check rules("if before != inc(gen): discard").len == 0
+
+  test "a decrement is not an increment":
+    check rules("gen = gen - 1").len == 0
+    check rules("vm.loadEpoch = vm.loadEpoch - 1").len == 0
+
+  test "an escaped quote does not end a string":
+    check rules("echo \"a \\\" ; inc gen\"").len == 0
+
   test "a counter that is never incremented guards nothing":
     check rules("let gen = 3\nif token == gen: discard").len == 0
     check rules("inc count\nif count == 2: discard").len == 0
@@ -233,6 +281,8 @@ suite "legacy_api_gate -- rule 2, hand-written async wiring":
       checkpoint w
       check rules("let " & w & "Now = createSignal(false)") == @["loading-flag"]
     check rules("let query = createSignal(\"\")").len == 0
+    # A field of an object constructor, named before its `:`.
+    check rules("  isFetching: createSignal(false),") == @["loading-flag"]
 
   test "phase enums, on one line or over several":
     check rules("type\n  LoadPhase* = enum\n    lpIdle, lpLoading, lpReady\n") ==
@@ -246,6 +296,14 @@ suite "legacy_api_gate -- rule 2, hand-written async wiring":
 
   test "a phase enum ends at its dedent":
     check rules("type\n  ViewState = enum\n    vsOpen, vsClosed\nlet waiting = 1\n").len == 0
+
+  test "a phase enum ends at a sibling declaration":
+    check rules("type\n  ViewState = enum\n    vsOpen, vsClosed\n" &
+                "  Pane = object\n    waiting: bool\n").len == 0
+
+  test "a phase enum is one finding, however many members wait":
+    check rules("type\n  LoadPhase = enum\n    lpIdle\n    lpLoading\n    lpPending\n") ==
+      @["phase-enum LoadPhase"]
 
   test "clean code, strings and comments stay quiet":
     check rules("let gen = 3\nlet q = createSignal(\"\")").len == 0
@@ -304,6 +362,14 @@ suite "legacy_api_gate -- scanning a site":
     check scan.files == @["tests/config.nims"]
     check scan.findings.len == 0
 
+  test "a skipped file does not hide another file of the same name":
+    writeFile(site / "src" / "t.nim", "let a = 2\n")
+    let scan = scanSite(site, [ScanRoot(dir: "src", product: true),
+                               ScanRoot(dir: "tests", product: false)],
+                        skipFiles = [site / "tests" / "t.nim"])
+    check "tests/t.nim" notin scan.files
+    check "src/t.nim" in scan.files
+
   test "a counter field incremented in one file guards in another":
     createDir(site / "src" / "vm")
     writeFile(site / "src" / "vm" / "model.nim",
@@ -325,6 +391,49 @@ suite "legacy_api_gate -- scanning a site":
     check "src/vm/model.nim:3: generation-counter: proc reload*(vm: var Vm) = inc vm.loadGen" in got
     check "src/vm/view.nim:2: generation-guard: t == vm.loadGen" in got
     check got.len == 4
+
+  test "a counter field read through .val or [] guards in another file":
+    createDir(site / "src" / "vm")
+    writeFile(site / "src" / "vm" / "model.nim",
+      "proc reload*(vm: var Vm) =\n  inc vm.loadGen.val\n")
+    writeFile(site / "src" / "vm" / "a.nim",
+      "proc a(t: int): bool = t == vm.loadGen.val\n")
+    writeFile(site / "src" / "vm" / "b.nim",
+      "proc b(t: int): bool = vm.loadGen[] == t\n")
+    writeFile(site / "src" / "vm" / "c.nim",
+      "proc c(t: int): bool = t != vm.loadGen\n")
+    let scan = scanSite(site, [ScanRoot(dir: "src", product: true)])
+    var got: seq[string]
+    for f in scan.findings: got.add $f
+    check "src/vm/a.nim:1: generation-guard: proc a(t: int): bool = t == vm.loadGen.val" in got
+    check "src/vm/b.nim:1: generation-guard: proc b(t: int): bool = vm.loadGen[] == t" in got
+    check "src/vm/c.nim:1: generation-guard: proc c(t: int): bool = t != vm.loadGen" in got
+    check got.len == 5   # the three guards and the two increments
+
+  test "a plain counter, or one beside a longer field name, stays in its file":
+    createDir(site / "src" / "vm")
+    writeFile(site / "src" / "vm" / "plain.nim", "inc loadGen\n")
+    writeFile(site / "src" / "vm" / "history.nim",
+      "inc epoch; history.epochs.add epoch\n")
+    writeFile(site / "src" / "vm" / "view.nim",
+      "proc fresh(vm: Vm; t: int): bool = t == vm.loadGen\n" &
+      "proc same(vm: Vm; e: int): bool = e == vm.epoch\n")
+    let scan = scanSite(site, [ScanRoot(dir: "src", product: true)])
+    check "src/vm/view.nim" in scan.files
+    for f in scan.findings:
+      checkpoint $f
+      check f.file != "src/vm/view.nim"
+
+  test "a counter field incremented only outside product code guards nothing":
+    writeFile(site / "tests" / "bump.nim", "inc vm.loadGen\n")
+    writeFile(site / "src" / "view.nim",
+      "proc fresh(vm: Vm; t: int): bool = t == vm.loadGen\n")
+    let scan = scanSite(site, [ScanRoot(dir: "src", product: true),
+                               ScanRoot(dir: "tests", product: false)])
+    check "src/view.nim" in scan.files
+    for f in scan.findings:
+      checkpoint $f
+      check f.file != "src/view.nim"
 
   test "vacuity: too few files, a missing root, a required file not read":
     let scan = scanSite(site,
