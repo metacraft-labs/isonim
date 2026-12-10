@@ -7,7 +7,7 @@
 ## which callback each interaction reaches.
 
 import std/[unittest, tables]
-import isonim/core/[owner, signals]
+import isonim/core/[owner, signals, computation]
 import isonim/testing/mock_dom
 import isonim/theming/theme
 import isonim/layout/layout_engine
@@ -38,6 +38,12 @@ type Calls = ref object
   toggled, deleted, cleared: int
 
 proc newCalls(): Calls = Calls()
+
+proc tapNative(button: MockNode) =
+  ## A user's tap on a native button: a disabled one (`enabled` is "false")
+  ## does not deliver it.
+  if button.attributes.getOrDefault("enabled", "true") != "false":
+    button.fireEvent("click")
 
 # ---------------------------------------------------------------------------
 # Native-style input rows: the text field's string is its text content.
@@ -223,6 +229,30 @@ suite "Native Android controls":
       dispose()
     )
 
+  test "clear completed is enabled again once a task is completed":
+    # The app starts with no completed task, so the button starts disabled;
+    # each time a task is completed it must be enabled again and clear it.
+    createRoot(proc(dispose: proc()) =
+      let store = createTaskStore()
+      store.addTask("one")
+      let btn = native_android_controls.createClearButton[MockRenderer, MockNode](
+        MockRenderer(), proc(): bool = store.completedCount.val > 0,
+        proc() = store.clearCompleted())
+      check btn.attributes["enabled"] == "false"
+      store.toggleTask(1)
+      check btn.attributes["enabled"] == "true"
+      check btn.styles["color"] == "#F44336"
+      btn.tapNative()
+      check store.tasks.val.len == 0
+      check btn.attributes["enabled"] == "false"
+      store.addTask("two")
+      store.toggleTask(2)
+      check btn.attributes["enabled"] == "true"
+      btn.tapNative()
+      check store.tasks.val.len == 0
+      dispose()
+    )
+
 suite "Native controls":
   test "the input row submits the field's text and clears it":
     let calls = newCalls()
@@ -362,6 +392,31 @@ suite "Native iOS controls":
       check btn.attributes["enabled"] == "false"
       btn.fireEvent("click")
       check calls.cleared == 1
+      dispose()
+    )
+
+  test "clear completed is enabled again once a task is completed":
+    # The app starts with no completed task, so the button starts disabled;
+    # each time a task is completed it must be enabled again and clear it.
+    createRoot(proc(dispose: proc()) =
+      let store = createTaskStore()
+      store.addTask("one")
+      let btn = native_ios_controls.createClearButton[MockRenderer, MockNode](
+        MockRenderer(), proc(): bool = store.completedCount.val > 0,
+        proc() = store.clearCompleted())
+      check btn.styles["color"] == "#8E8E93"
+      check btn.attributes["enabled"] == "false"
+      store.toggleTask(1)
+      check btn.styles["color"] == "#FF3B30"
+      check btn.attributes["enabled"] == "true"
+      btn.tapNative()
+      check store.tasks.val.len == 0
+      check btn.attributes["enabled"] == "false"
+      store.addTask("two")
+      store.toggleTask(2)
+      check btn.attributes["enabled"] == "true"
+      btn.tapNative()
+      check store.tasks.val.len == 0
       dispose()
     )
 

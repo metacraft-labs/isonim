@@ -125,11 +125,18 @@ proc createClearButton*[R, E](r: R; hasCompleted: proc(): bool;
     button(height = "44", width = "220", align_self = "center")
   r.setTextContent(clearBtn, "Clear Completed")
 
+  # A new button is enabled: disable it while no task is completed, and
+  # enable it again once one is.
+  var disabled = false
   createRenderEffect proc() =
     if hasCompleted():
       r.setStyle(clearBtn, "color", "#F44336")
+      if disabled:
+        r.setAttribute(clearBtn, "enabled", "true")
+        disabled = false
     else:
       r.setAttribute(clearBtn, "enabled", "false")
+      disabled = true
 
   r.addEventListener(clearBtn, "click", proc() =
     if hasCompleted():
