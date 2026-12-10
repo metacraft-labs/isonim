@@ -452,6 +452,25 @@ suite "fromCallbacks":
     check seen == beforeEnd
     av.dispose()
 
+  test "a chunk emitted from Uninstall, after the end, is dropped":
+    var chunks: seq[string]
+    var done = 0
+    var undone = 0
+    var held: Sink[string]
+    let stream = fromCallbacks(proc(sink: Sink[string]): Uninstall =
+      held = sink
+      result = proc() =
+        inc undone
+        sink.emit("from uninstall"))
+    discard stream.subscribe(proc(c: string) = chunks.add(c),
+                             proc() = inc done)
+    held.emit("x")
+    held.finish()
+    check undone == 1
+    check chunks == @["x"]
+    check done == 1
+    check not held.isCurrent
+
   test "wrap passes calls through while current, with two and three parameters":
     let ctx = newFakeAsyncContext()
     ctx.install()
@@ -677,6 +696,37 @@ proc oneAnswerRefreshed(s: Scenario) {.async.} =
   s.expect(c.uninstalls == @["a", "a"], "each undone once: " & $c.uninstalls)
   av.dispose()
 
+proc oneAnswerRefreshedTwiceAfterAnAnswer(s: Scenario) {.async.} =
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let c = AnswerClient()
+  let q = createSignal("a")
+  let av = createAsyncFromCallback(proc(): string = q.val, c.answerInstall)
+  c.carried[0]("first")
+  await ctx.stepAsync(5)
+  s.expect(av.val == "first", "the first answer: " & av.value)
+  s.expect(c.uninstalls == @["a"], "the answered flight undone: " &
+           $c.uninstalls)
+  # Two refreshes of the same question: the second replaces the first
+  # refresh's flight, which is the one undone, not the answered one.
+  av.refresh()
+  av.refresh()
+  s.expect(c.installs == @["a", "a", "a"], "asked three times: " &
+           $c.installs)
+  s.expect(c.uninstalls == @["a", "a"], "the replaced refresh undone: " &
+           $c.uninstalls)
+  c.carried[1]("stale")
+  await ctx.stepAsync(5)
+  s.expect(c.log == @["a:first"], "the replaced flight reaches nothing: " &
+           $c.log)
+  c.carried[2]("third")
+  await ctx.stepAsync(5)
+  s.expect(av.val == "third", "the last refresh's answer: " & av.value)
+  s.expect(c.uninstalls == @["a", "a", "a"], "each undone once: " &
+           $c.uninstalls)
+  av.dispose()
+
 proc oneAnswerRefreshedWhileInstalling(s: Scenario) {.async.} =
   # The second install asks the same question again before it returns.
   # When it returns, two flights for that question are current: the one
@@ -801,6 +851,8 @@ proc main() {.async.} =
     proc(s: Scenario): Future[void] = oneAnswerSettles(s))
   await run("a refresh undoes the flight it replaces",
     proc(s: Scenario): Future[void] = oneAnswerRefreshed(s))
+  await run("a second refresh after an answer undoes the first refresh's flight",
+    proc(s: Scenario): Future[void] = oneAnswerRefreshedTwiceAfterAnAnswer(s))
   await run("a refresh asked while install runs undoes the flight being installed",
     proc(s: Scenario): Future[void] = oneAnswerRefreshedWhileInstalling(s))
   await run("an answer given twice by the producer is undone once",
