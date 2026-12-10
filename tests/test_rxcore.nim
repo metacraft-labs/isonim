@@ -206,3 +206,75 @@ suite "rxcore + MockRenderer integration":
       check textNode.text == "Count: 0"
       count.val = 42
       check textNode.text == "Count: 42"
+
+suite "rxcore re-exports":
+  # Renderers import only rxcore, so every core proc and type it re-exports
+  # is part of the seam: each is used here through `import isonim/rxcore`
+  # alone.
+  test "owner API: createDetachedRoot, onCleanup, getOwner, runWithOwner, OwnerBase":
+    var cleaned = 0
+    var outerDispose: proc()
+    var captured: OwnerBase
+    createRoot proc(dispose: proc()) =
+      outerDispose = dispose
+      captured = getOwner()
+      createDetachedRoot proc(detachedDispose: proc()) =
+        onCleanup(proc() = inc cleaned)
+    check captured != nil
+    outerDispose()
+    check cleaned == 0  # a detached root is not disposed with its creator
+    var ranUnder: OwnerBase
+    runWithOwner(captured, proc() = ranUnder = getOwner())
+    check ranUnder == captured
+
+  test "signal API: update":
+    let s = createSignal(2)
+    s.update(proc(prev: int): int = prev * 10)
+    check s.val == 20
+
+  test "computation API: createEffect, createRenderEffect, createMemo":
+    root proc(dispose: proc()) =
+      let s = createSignal(1)
+      var memoRuns = 0
+      discard createMemo(proc(): int =
+        inc memoRuns
+        s.val + 1)
+      var seenEffect, seenRender = 0
+      createEffect(proc() = seenEffect = s.val)
+      createRenderEffect(proc() = seenRender = s.val)
+      check memoRuns == 1
+      check seenEffect == 1
+      check seenRender == 1
+      s.val = 4
+      check memoRuns == 2
+      check seenEffect == 4
+      check seenRender == 4
+
+  test "batch API: batch and untrack":
+    root proc(dispose: proc()) =
+      let a = createSignal(0)
+      let b = createSignal(0)
+      var runs = 0
+      effect proc() =
+        discard a.val
+        discard untrack(proc(): int = b.val)
+        inc runs
+      check runs == 1
+      batch proc() =
+        a.val = 1
+        a.val = 2
+      check runs == 2  # one run for the whole batch
+      b.val = 1
+      check runs == 2  # an untracked read does not subscribe
+
+  test "split effect types: EffectCleanup and ErrorHandler":
+    var handled: ref CatchableError
+    let handler: ErrorHandler = proc(err: ref CatchableError) = handled = err
+    let cleanup: EffectCleanup = proc() = discard
+    root proc(dispose: proc()) =
+      splitEffectWithErrorArm(
+        proc(): int = raise newException(ValueError, "typed"),
+        proc(v: int): EffectCleanup = cleanup,
+        handler)
+    check handled != nil
+    check handled.msg == "typed"
