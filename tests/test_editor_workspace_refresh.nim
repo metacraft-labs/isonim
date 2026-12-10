@@ -298,6 +298,15 @@ suite "Authored preview identity boundaries":
     let input = "<?xml version=\"1.0\"?><!doctype html><html><head data-value='1 > 0'></head><body>Ready</body></html>"
     check stamped(input) == input.replace("<head data-value='1 > 0'>", "<head data-value='1 > 0'>" & identity)
 
+  test "doctype with its name written straight after the keyword stays ahead of the metadata":
+    # A browser reads `<!DOCTYPEhtml>` as the doctype `html`: the missing space
+    # is only a parse error. Metadata in front of it would make the browser
+    # drop the doctype, and parse a top-level document in quirks mode.
+    let input = "<!DOCTYPEhtml><html><head><title>Okay</title></head><body>Ready</body></html>"
+    check stamped(input) == input.replace("<head>", "<head>" & identity)
+    let headless = "<!doctypeHTML><body>Ready</body>"
+    check stamped(headless) == headless.replace("<body>", identity & "<body>")
+
   test "stamping a large document costs at most twice what splicing its metadata in costs":
     # Every mode switch stamps each preview document, and real ones run past
     # 100k characters. Only the leading tags decide where the metadata goes, so
