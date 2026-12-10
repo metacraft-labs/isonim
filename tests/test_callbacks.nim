@@ -15,7 +15,7 @@
 ## producer that ends twice, or after a cancel, is undone once; `install`
 ## raising fails the question, and a callback it wrapped before raising
 ## reaches nothing; `Uninstall` runs before the value hears an end or a
-## failure.
+## failure, and what it emits or ends then reaches nothing.
 ##
 ## `createAsyncFromCallback` (one answer): the value is the answer itself,
 ## not a sequence of one chunk; the same three stop paths drop late
@@ -26,7 +26,8 @@
 ## one the refresh started; `install` raising fails the question and leaves
 ## no flight behind: a callback it wrapped before raising reaches nothing;
 ## `onSettled` is passed on (one outcome per question, none for a late
-## callback). Its answer
+## callback); a failure or answer that `Uninstall` reports as the flight
+## answers is dropped. Its answer
 ## travels through a platform future, which on JS is a promise whose
 ## callbacks run on a microtask a synchronous `unittest` case cannot wait
 ## for, so these cases are asynchronous scenarios on both backends (see
@@ -479,6 +480,31 @@ suite "fromCallbacks":
     three("y", 2, true)
     check seen == @["x1", "y2true"]
 
+  test "what Uninstall emits or ends while the flight stops reaches nothing":
+    # A service that flushes what it buffered when its listener is removed:
+    # the flight has stopped being current when its Uninstall runs, so the
+    # flush is dropped and the subscriber hears the end once.
+    var chunks, errors: seq[string]
+    var done = 0
+    var endNow: proc()
+    let stream = fromCallbacks(proc(sink: Sink[string]): Uninstall =
+      endNow = sink.wrap(proc() =
+        sink.emit("last")
+        sink.finish())
+      result = proc() =
+        sink.emit("flushed")
+        sink.fail("flushed")
+        sink.finish())
+    var subscriber: StreamSink[string]
+    subscriber.onChunk = proc(c: string) = chunks.add c
+    subscriber.onDone = proc() = inc done
+    subscriber.onError = proc(m: string) = errors.add m
+    discard stream(subscriber)
+    endNow()
+    check chunks == @["last"]
+    check done == 1
+    check errors.len == 0
+
 # --------------------------------------------------------------------------
 # The one-answer form, as asynchronous scenarios on both backends.
 # --------------------------------------------------------------------------
@@ -779,6 +805,32 @@ proc oneAnswerInstallRaises(s: Scenario) {.async.} =
   av.dispose()
   s.expect(undone == @["b"], "dispose undoes nothing again: " & $undone)
 
+proc oneAnswerUninstallFails(s: Scenario) {.async.} =
+  # The flight has stopped being current when its Uninstall runs, so a
+  # failure (or another answer) the Uninstall reports is dropped: the
+  # answer that ended the flight is the value.
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  var answerNow: proc(text: string)
+  var undone = 0
+  let q = createSignal("a")
+  let av = createAsyncFromCallback(proc(): string = q.val,
+    proc(question: string; sink: AnswerSink[string]): Uninstall =
+      answerNow = sink.wrap(proc(text: string) = sink.answer(text))
+      result = proc() =
+        inc undone
+        sink.fail("stopped")
+        sink.answer("from uninstall"))
+  answerNow("hello")
+  s.expect(undone == 1, "undone once on the answer: " & $undone)
+  await ctx.stepAsync(5)
+  s.expect(av.status == AsyncStatus.ready, "ready, not failed: " & $av.status)
+  s.expect(av.val == "hello", "the answer is the value: " & av.value)
+  s.expect(av.error == "", "no error: " & av.error)
+  av.dispose()
+  s.expect(undone == 1, "dispose undoes nothing again: " & $undone)
+
 when defined(js):
   {.emit: "process.exitCode = 1;".}
 
@@ -807,6 +859,8 @@ proc main() {.async.} =
     proc(s: Scenario): Future[void] = oneAnswerGivenTwice(s))
   await run("install raising fails the question; the next one installs",
     proc(s: Scenario): Future[void] = oneAnswerInstallRaises(s))
+  await run("what Uninstall reports as the flight answers is dropped",
+    proc(s: Scenario): Future[void] = oneAnswerUninstallFails(s))
   when defined(js):
     if ok:
       {.emit: "process.exitCode = 0;".}
