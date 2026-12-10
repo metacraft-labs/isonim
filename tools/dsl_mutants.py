@@ -17,7 +17,8 @@ mutant under `build/dsl-mutants/logs/`. "killed-compile" means valid test
 code stopped compiling under the mutant, which is an observable change for a
 macro. The mutants in EQUIVALENT cannot change observable behaviour; TR03
 survives because of a known defect (a `$"..."` style value is recorded with an
-empty provenance value). Exits 1 when a mutant outside both survives.
+empty provenance value). Exits 1 when a mutant outside both survives, and 2
+without running any mutant when a suite fails on the unmutated tree.
 """
 import json, os, subprocess, sys, time
 
@@ -207,11 +208,18 @@ def run(cmd, log):
 def main(only):
     out_dir = os.path.join(ROOT, "build", "dsl-mutants")
     os.makedirs(os.path.join(out_dir, "logs"), exist_ok=True)
+    # A suite that fails unmutated would "kill" every mutant it runs on.
+    selected = [m for m in MUTANTS if not only or m["id"] in only]
+    needed = sorted({t for m in selected for t in m["tests"]})
+    with open(os.path.join(out_dir, "logs", "_unmutated.log"), "w") as log:
+        broken = [name for name in needed if run(TESTS[name], log)[0] != 0]
+    if broken:
+        print("suites failing without a mutant (see logs/_unmutated.log): " +
+              " ".join(broken))
+        return 2
     results = {}
-    for mut in MUTANTS:
+    for mut in selected:
         mid = mut["id"]
-        if only and mid not in only:
-            continue
         path = os.path.join(ROOT, mut["file"])
         src = open(path).read()
         if src.count(mut["old"]) != 1:
