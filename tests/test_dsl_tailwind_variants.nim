@@ -51,6 +51,13 @@ suite "variant-preserving tailwind expansion":
     check tailwindStyles.len == 6
     check "sm:p-2" in tailwindStyles
 
+  test "a class list splits on any whitespace":
+    let styles = expandTailwindClasses("p-2\tmd:p-6\n  border-0.5 ")
+    check styles.len == 3
+    check styles[0] == (prop: "padding", val: "8")
+    check styles[1] == (prop: "padding", val: "24")
+    check styles[2] == (prop: "border-width", val: "0.5")
+
   when defined(isonimTailwindVariants):
     test "opt-in: variant classes arrive as @-prefixed keys with units":
       let s = classStyles("sm:p-2 dark:text-white")

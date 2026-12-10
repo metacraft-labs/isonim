@@ -500,3 +500,46 @@ suite "DSE the binding readers and the wire format":
     check decoded[0].kind == sbkUnresolved
     check decoded[0].detail == "x"
     check decoded[1].kind == sbkInlineStyle
+
+suite "DSE token references, one-line payloads and the producers' kinds":
+  test "a payload is one line, so a line-oriented transport carries it":
+    let wire = encodeStyleBindings(@[StyleBinding(property: "content",
+      value: "a\nb\rc", kind: sbkInlineStyle, detail: "style-attr:content")])
+    check '\n' notin wire
+    check '\r' notin wire
+    check decodeStyleBindings(wire)[0].value == "a b c"
+
+  test "an empty payload and a short record decode to what they carry":
+    check decodeStyleBindings("").len == 0
+    check decodeStyleBindings(encodeStyleBindings(@[])).len == 0
+    let short = decodeStyleBindings("padding|12px|sty")
+    check short.len == 1
+    check short[0].kind == sbkStyleAttr
+    check short[0].detail == ""
+    check decodeStyleBindings("padding|12px").len == 0
+
+  test "a token reference is read past escapes, comments and padding":
+    # CSS Syntax 3 4.3.7: a backslash escapes the next character, so an
+    # escaped comma is part of the name, not the start of a fallback.
+    check tokenReferenceIn("var(--a\\,b, 1px)") == "a\\,b"
+    check tokenReferenceIn("var(--a/* note */)") == "a"
+    check tokenReferenceIn("var(--a/b)") == "a/b"
+    check tokenReferenceIn("token( semantic.a )") == "semantic.a"
+    check tokenReferenceIn("  var(--a)  ") == "a"
+    check tokenReferenceIn("  $a  ") == "a"
+    check tokenReferenceIn("12px") == ""
+
+  test "a style attribute is a literal or a token by its value":
+    let literal = styleAttrBinding("padding", "12px")
+    check literal.kind == sbkStyleAttr
+    check literal.detail == "attr:padding"
+    check literal.token == ""
+    let token = styleAttrBinding("color", "$c")
+    check token.kind == sbkTokenRef
+    check token.token == "c"
+
+  test "a computed styling attribute is recorded as unresolved":
+    let dynamic = dynamicBinding("attr:padding", "the `padding` attribute")
+    check dynamic.kind == sbkUnresolved
+    check dynamic.detail == "attr:padding"
+    check dynamic.note.startsWith("the `padding` attribute is computed at runtime")

@@ -955,11 +955,30 @@ suite "DSL — tag names, event names and style routing":
           tspan: text "a"
           taside: text "b"
           ttemplate: text "c"
+          tdl:
+            tdt: text "d"
+            tdd: text "e"
+          tobject: text "f"
+          tvar: text "g"
+          ttype: text "h"
+          tblock: text "i"
+          tmethod: text "j"
+          texport: text "k"
+          timport: text "l"
+          taddr: text "m"
+          tfor: text "n"
       check root.tag == "div"
-      check root.children.len == 3
+      check root.children.len == 13
       check root.children[0].tag == "span"
       check root.children[1].tag == "aside"
       check root.children[2].tag == "template"
+      var rest: seq[string]
+      for child in root.children[3 .. ^1]:
+        rest.add child.tag
+      check rest == @["dl", "object", "var", "type", "block", "method",
+        "export", "import", "addr", "for"]
+      check root.children[3].children[0].tag == "dt"
+      check root.children[3].children[1].tag == "dd"
       dispose()
 
   test "an on* attribute listens to the lowercased event":
@@ -980,9 +999,11 @@ suite "DSL — tag names, event names and style routing":
       let renderer = MockRenderer()
       let root = ui(renderer):
         tdiv(pointer_events = "none", min_width = "10px",
-             background_color = "red", title = "t"):
+             background_color = "red", letter_spacing = "1px", title = "t"):
           text "x"
       check root.styles.getOrDefault("pointer-events") == "none"
+      check root.styles.getOrDefault("letter-spacing") == "1px"
+      check "letter_spacing" notin root.attributes
       check root.styles.getOrDefault("min-width") == "10px"
       check root.styles.getOrDefault("background-color") == "red"
       check "pointer-events" notin root.attributes

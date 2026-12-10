@@ -191,6 +191,42 @@ suite "static vocabulary — lookups":
     check typoAttr == "E-VOCAB-UNKNOWN-ATTR: 'mailSection' has no " &
       "attribute 'paddng'. Did you mean 'padding'?"
 
+suite "static vocabulary — nesting messages, `class` and suggestion order":
+  let v = VocabularyRef(
+    tags: @[
+      TagDef(name: "panel", attrs: @[AttrDef(name: "title", kind: akAttr)]),
+      TagDef(name: "pane", attrs: @[]),
+      TagDef(name: "leaf", attrs: @[AttrDef(name: "label", kind: akAttr)],
+        allowAnyStyle: true, allowedParents: @["panel"]),
+      TagDef(name: "cell", allowedParents: @["", "panel"]),
+    ])
+
+  test "nesting says nothing about an unknown child; the root is the top level":
+    check v.allowedChild("panel", "nosuch")
+    check checkElement(v, "cell", [], [], "") == ""
+    check checkElement(v, "cell", [], [], "pane") ==
+      "E-STRUCT-NESTING: 'cell' must not be a child of 'pane' (allowed " &
+      "parents: the top level, 'panel')."
+
+  test "class is never checked; style keywords skip only an any-style tag":
+    check checkElement(v, "panel", ["class"], ["class"], "") == ""
+    check checkElement(v, "leaf", ["margin_top"], [], "panel") == ""
+    check checkElement(v, "leaf", [], ["margin_top"], "panel").startsWith(
+      "E-VOCAB-UNKNOWN-ATTR: 'leaf' has no attribute 'margin_top'.")
+    check checkElement(v, "panel", ["margin_top"], [], "").startsWith(
+      "E-VOCAB-UNKNOWN-ATTR: 'panel' has no attribute 'margin_top'.")
+
+  test "a substitution is one edit, and a tie goes to the first listed name":
+    # `pine` is one edit from `pane`, `pa` two.
+    let w = VocabularyRef(tags: @[TagDef(name: "pa"), TagDef(name: "pine")])
+    check checkElement(w, "pane", [], [], "") ==
+      "E-VOCAB-UNKNOWN-TAG: unknown tag 'pane'. Did you mean 'pine'?"
+    # `panel` and `pane` are each one edit from `panes`.
+    check checkElement(v, "panes", [], [], "") ==
+      "E-VOCAB-UNKNOWN-TAG: unknown tag 'panes'. Did you mean 'panel'?"
+    check checkElement(VocabularyRef(), "x", [], [], "") ==
+      "E-VOCAB-UNKNOWN-TAG: unknown tag 'x'."
+
 const testsDir = parentDir(currentSourcePath())
 const repoRoot = parentDir(testsDir)
 
