@@ -187,3 +187,74 @@ suite "feed writers":
     check isAbsoluteHttpUrl("https://example.org")
     for bad in ["https:/x", "ftp://example.org/", "//example.org/", "https://", "https:// x/"]:
       check not isAbsoluteHttpUrl(bad)
+
+suite "feed validation and optional elements":
+  test "an http(s) URL needs a host":
+    for bad in ["https:///posts/a", "http://?q", "https://#top"]:
+      check not isAbsoluteHttpUrl(bad)
+    check isAbsoluteHttpUrl("HTTP://example.org?q")
+
+  test "poster, padded values and empty srcset candidates":
+    check absoluteHtmlUrls("<video poster=\"p.jpg\"></video>", "https://example.org/a/") ==
+      "<video poster=\"https://example.org/a/p.jpg\"></video>"
+    check absoluteHtmlUrls("<a href=\" /x \">x</a>", "https://example.org/a/") ==
+      "<a href=\"https://example.org/x\">x</a>"
+    check absoluteHtmlUrls("<img srcset=\"a.png 1x,, b.png 2x,\">", "https://example.org/a/") ==
+      "<img srcset=\"https://example.org/a/a.png 1x, https://example.org/a/b.png 2x\">"
+
+  test "every C0 control but tab, line feed and carriage return is refused":
+    for c in ['\x01', '\x08', '\x0b', '\x1f']:
+      var feed = sampleFeed()
+      feed.entries[0].title = "a" & c & "b"
+      expect FeedError: discard renderAtom(feed)
+    var feed = sampleFeed()
+    feed.entries[0].title = "a\tb\r\nc"
+    check renderAtom(feed).contains("<title>a\tb\r\nc</title>")
+
+  test "dates and people are checked even where a format does not print them":
+    var feed = sampleFeed()
+    feed.updated = "2020-04-01"
+    feed.entries[0].updated = "2020-13-01"
+    expect FeedError: discard renderRss(feed)
+    feed = sampleFeed()
+    feed.entries[0].authors = @[FeedPerson(name: "Bo", uri: "/about/bo/")]
+    expect FeedError: discard renderRss(feed)
+    feed = sampleFeed()
+    feed.authors.add FeedPerson(name: "")
+    expect FeedError: discard renderRss(feed)
+
+  test "an RSS guid is a permalink only when it is the entry URL":
+    var feed = sampleFeed()
+    feed.entries[0].id = "tag:example.org,2020:second"
+    let rss = renderRss(feed)
+    check rss.contains("<guid isPermaLink=\"false\">tag:example.org,2020:second</guid>")
+    check rss.contains("<guid isPermaLink=\"true\">https://example.org/posts/first/</guid>")
+
+  test "an empty feed with an explicit date still has a build date":
+    var feed = sampleFeed()
+    feed.entries = @[]
+    check not renderRss(feed).contains("<lastBuildDate>")
+    feed.updated = "2020-01-01"
+    check renderRss(feed).contains("<lastBuildDate>Wed, 01 Jan 2020 00:00:00 +0000</lastBuildDate>")
+
+  test "explicit Atom ids and author e-mail are written":
+    var feed = sampleFeed()
+    feed.id = "tag:example.org,2020:feed"
+    feed.entries[0].id = "tag:example.org,2020:second"
+    feed.authors[0].email = "ada@example.org"
+    let atom = renderAtom(feed)
+    check atom.contains("  <id>tag:example.org,2020:feed</id>\n")
+    check atom.contains("    <id>tag:example.org,2020:second</id>\n")
+    check atom.contains("<author><name>Ada</name><uri>https://example.org/about/</uri>" &
+      "<email>ada@example.org</email></author>")
+
+  test "empty references, digit-led segments and a tag cut at the end of input":
+    check absoluteHtmlUrls("<a href=\"\">self</a>", "https://example.org/a/") == "<a href=\"\">self</a>"
+    # A scheme starts with a letter (RFC 3986 section 3.1); `1a:b` is a path.
+    check resolveUrl(base, "1a:b") == "http://a/b/c/1a:b"
+    check absoluteHtmlUrls("<a href=\"x\"", "https://example.org/a/") ==
+      "<a href=\"https://example.org/a/x\""
+
+  test "a discovery link with a control character is refused":
+    for (href, title) in [("https://example.org/a.xml\n", "A"), ("https://example.org/a.xml", "A\x01")]:
+      expect FeedError: discard feedLinkHtml(href, atomMediaType, title)
