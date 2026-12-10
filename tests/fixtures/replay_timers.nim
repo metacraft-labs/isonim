@@ -6,6 +6,7 @@ when defined(replayTimersEarly):
 import std/[json, math, jsffi, monotimes]
 import isonim/core/nondet
 import isonim/core/private/replay_reads
+import isonim/core/[signals, computation, owner, deferred]
 import nim_everywhere/time as neTime
 import nim_everywhere/[backend, fake_time]
 
@@ -137,6 +138,18 @@ proc start(mode: cstring) {.exportc: "timerStart".} =
   of "switch-custom":
     discard selected.schedule(proc() = trace("owned-after-custom"), 0)
     install(TimerCustomClock())
+  of "deferred":
+    # A deferred write inside a timer task. The drain is a microtask of that
+    # task: RealClock queues it without a task or a dispatch of its own, so
+    # the replay clock must register no task and count no dispatch for it.
+    let value = createSignal(0)
+    createRoot proc(dispose: proc()) =
+      createEffect proc() =
+        trace(("effect:" & $value.val).cstring)
+    discard nondet.scheduleAt(0, proc() =
+      trace("write")
+      deferFlush proc() = value.val = 1
+      trace("after-write"))
   of "priority":
     let before = selected.dispatchSequence
     let fake = newFakeAsyncContext()
