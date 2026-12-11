@@ -347,6 +347,77 @@ suite "Native Renderer - Widget Tree Rendering":
     check "Task 1" in output
     check "Task 2" in output
 
+  test "renderWidgetTree draws every kind a tag maps to, two spaces a level":
+    let r = NativeRenderer()
+    let root = r.createElement("div")
+    r.setAttribute(root, "class", "app")
+    let inbox = r.createElement("h3")
+    r.setTextContent(inbox, "Inbox")
+    let today = r.createElement("h4")
+    r.setTextContent(today, "Today")
+    let list = r.createElement("ul")
+    for item in ["Write tests", "Ship"]:
+      let li = r.createElement("li")
+      r.setTextContent(li, item)
+      r.appendChild(list, li)
+    let save = r.createElement("button")
+    r.setTextContent(save, "Save")
+    r.setAttribute(save, "disabled", "")
+    let search = r.createElement("input")
+    r.setAttribute(search, "placeholder", "Search")
+    let name = r.createElement("input")
+    r.setAttribute(name, "placeholder", "Name")
+    r.setAttribute(name, "value", "Ada")
+    r.setAttribute(name, "disabled", "")
+    let logo = r.createElement("img")
+    r.setAttribute(logo, "src", "logo.png")
+    let broken = r.createElement("img")
+    let toolbar = r.createElement("nav")
+    r.appendChild(toolbar, r.createTextNode("Home"))
+    let drawer = r.createElement("aside")
+    r.setAttribute(drawer, "hidden", "")
+    let locked = r.createElement("form")
+    r.setAttribute(locked, "disabled", "")
+    for child in [inbox, today, list, save, search, name, logo, broken,
+                  toolbar, drawer, locked]:
+      r.appendChild(root, child)
+
+    check renderWidgetTree(root) == """
+Panel(app) v
+  Label(H3: Inbox)
+  Label(Today)
+  List(ul) v
+    ListItem(li) v
+      "Write tests"
+    ListItem(li) v
+      "Ship"
+  Button(Save) [disabled]
+  Input[Search]
+  Input[Ada] [disabled]
+  Image(logo.png)
+  Image(?)
+  Panel(nav) ->
+    "Home"
+  Panel(aside) v [hidden]
+  Panel(form) v [disabled]
+"""
+
+  test "renderWidgetTree draws window and checkbox widgets a backend builds":
+    ## No tag maps to a window or a checkbox (`input` is always an Input),
+    ## so a toolkit backend builds those widgets itself.
+    let r = NativeRenderer()
+    let window = NativeWidget(kind: nwkWindow, tag: "window", visible: true,
+                              enabled: true)
+    let agreed = NativeWidget(kind: nwkCheckbox, tag: "checkbox",
+                              visible: true, enabled: true)
+    r.setAttribute(agreed, "checked", "")
+    let subscribed = NativeWidget(kind: nwkCheckbox, tag: "checkbox",
+                                  visible: true, enabled: true)
+    r.appendChild(window, agreed)
+    r.appendChild(window, subscribed)
+    check renderWidgetTree(window) ==
+      "Window(window) v\n  Checkbox [x]\n  Checkbox [ ]\n"
+
 suite "Cross-Renderer Compatibility":
   test "same counter component works across all three renderers":
     ## Proves the reactive core is truly decoupled from rendering.
