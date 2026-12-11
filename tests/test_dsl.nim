@@ -1054,6 +1054,23 @@ suite "DSL — tag names, event names and style routing":
       check "title" notin root.styles
       dispose()
 
+  test "a `$`-prefixed literal class is set and styled as the bare literal":
+    # `$"p-4"` is a string expression, and a static one, as `"p-4"` is
+    # (`isDynamic`): on a native target its Tailwind utilities expand as
+    # the bare literal's do (to nothing when the loaded map does not list
+    # them); under JS the class is set alone.
+    createRoot do (dispose: proc()):
+      let renderer = MockRenderer()
+      let bare = ui(renderer):
+        tdiv(class = "p-4"):
+          discard
+      let prefixed = ui(renderer):
+        tdiv(class = $"p-4"):
+          discard
+      check prefixed.attributes.getOrDefault("class") == "p-4"
+      check prefixed.styles == bare.styles
+      dispose()
+
 proc labelledSpan(renderer: MockRenderer; label: proc(): string): MockNode =
   ## A span whose text follows `label`, in a render effect.
   let node = renderer.createElement("span")
