@@ -1985,9 +1985,15 @@ func validTransformValue(raw: string): bool =
 
 const ownGrammarProperties = ["rotate", "translate", "scale",
   "transform-origin", "font", "transition", "perspective", "text-indent",
-  "flex"]
+  "flex", "border", "border-top", "border-right", "border-bottom",
+  "border-left", "background"]
   ## Properties judged as a whole by their own grammar, not by the value
   ## kinds and units of the single-value rules.
+
+const mathFunctionReason = "calc() must hold a complete, finite expression " &
+  "whose operands have the types this property takes."
+  ## Why a math function is refused: it is incomplete or not finite, or its
+  ## operands are of a type the property does not take.
 
 func ownGrammarProblem(propName, raw: string): string =
   ## Why ``raw`` is not a value of ``propName`` (one of
@@ -1995,6 +2001,22 @@ func ownGrammarProblem(propName, raw: string): string =
   let text = raw.strip().toLowerAscii()
   if text in cssWideKeywords or "var(" in text: return ""
   case propName
+  of "border", "border-top", "border-right", "border-bottom", "border-left":
+    # A lone math function would be a width if it were well formed: what is
+    # wrong with it is the math.
+    if validBorderShorthand(text): ""
+    elif cssLoneMathCall(text): mathFunctionReason
+    else: propName & " takes a line width (a non-negative length, thin, " &
+      "medium or thick), a line style and a colour, each at most once and " &
+      "in any order."
+  of "background":
+    # A lone math function would be a position if it were well formed.
+    if validBackgroundShorthand(text): ""
+    elif cssLoneMathCall(text): mathFunctionReason
+    else: "background takes comma-separated layers of an image, a position " &
+      "with an optional / size, a repeat style, an attachment and up to two " &
+      "boxes, each at most once and in any order; only the last layer may " &
+      "also hold a colour."
   of "rotate":
     if validRotateProperty(text): ""
     else: "rotate takes none, an angle, or an axis (x, y, z or three numbers) and an angle."
@@ -2075,16 +2097,15 @@ func cssLengthTakingProperty(propName: string): bool =
   ## categories do not list one (or not every form of one), so that a
   ## length it refuses there is one it cannot check, not one the property
   ## refuses: `border-spacing` (CSS Tables 3 §6.2), `border-image-width` and
-  ## `border-image-outset` (Backgrounds 3 §6.5-6.6), a side's border
-  ## shorthand (§4.4, its width), `background` (§3.10, its position and
-  ## size), `column-width` and `column-rule-width` (Multi-column 1 §2.1,
-  ## §4.2), `stroke-width` (SVG 2), `tab-size` (Text 3 §4.2),
-  ## `text-decoration-thickness` and `text-underline-offset` (Text
-  ## Decoration 4 §2.4, §2.7), `scroll-margin*` and `scroll-padding*`
-  ## (Scroll Snap 1 §4.1-4.2), `word-spacing` and `outline-width`.
+  ## `border-image-outset` (Backgrounds 3 §6.5-6.6), `column-width` and
+  ## `column-rule-width` (Multi-column 1 §2.1, §4.2), `stroke-width` (SVG 2),
+  ## `tab-size` (Text 3 §4.2), `text-decoration-thickness` and
+  ## `text-underline-offset` (Text Decoration 4 §2.4, §2.7), `scroll-margin*`
+  ## and `scroll-padding*` (Scroll Snap 1 §4.1-4.2), `word-spacing` and
+  ## `outline-width`. The border shorthands and `background` take lengths
+  ## too, and their own grammars check them (`ownGrammarProperties`).
   propName in ["word-spacing", "outline-width", "border-spacing",
-    "border-image-width", "border-image-outset", "border-top", "border-right",
-    "border-bottom", "border-left", "background", "column-width",
+    "border-image-width", "border-image-outset", "column-width",
     "column-rule-width", "stroke-width", "tab-size",
     "text-decoration-thickness", "text-underline-offset"] or
     propName.startsWith("scroll-margin") or propName.startsWith("scroll-padding")
@@ -2099,7 +2120,7 @@ func cssNumberTakingProperty(propName: string): bool =
 func cssPercentTakingProperty(propName: string): bool =
   ## Of `cssLengthTakingProperty`'s properties, those that also take a
   ## percentage.
-  propName in ["border-image-width", "background", "stroke-width",
+  propName in ["border-image-width", "stroke-width",
     "text-decoration-thickness", "text-underline-offset"] or
     propName.startsWith("scroll-padding")
 
@@ -2305,8 +2326,7 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
   if normalized.kind == cvkLengthPercentage and
       raw.toLowerAscii().startsWith("calc(") and
       not cssMathFunctionCall(raw, cssMathTypesFor(propName, cssComponentAccepted)):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "calc() must hold a complete, finite expression whose operands have the types this property takes.")
+    result.add cssDiagnostic(pedInvalidCssValue, prop, mathFunctionReason)
   if normalized.kind == cvkOverflow and not validKeywordForProperty(propName, raw):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Unsupported keyword '" & raw & "' for " & propName & ".")

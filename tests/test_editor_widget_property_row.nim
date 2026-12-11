@@ -2758,11 +2758,12 @@ suite "a numeric row writes what was typed":
         for message in got:
           check "does not take" notin message
           check not message.startsWith("calc() must hold")
-    # A side's border shorthand and `background` take lengths in CSS; what
-    # the editor's grammar does not check there is refused as unchecked.
-    for (property, value) in [("border-top", "calc(10px + 5px)"),
-        ("border-top", "10px"), ("background", "calc(10px + 5px)"),
-        ("background", "50%"), ("border-image-width", "50%"),
+    # Properties that take lengths in CSS, where the editor's grammar does
+    # not check them, refuse them as unchecked. (A side's border shorthand
+    # and `background` have grammars of their own, which take `10px` and
+    # `50%`: "the border shorthands and background take their ordinary
+    # values".)
+    for (property, value) in [("border-image-width", "50%"),
         ("border-spacing", "1px 2px"), ("column-width", "10px"),
         ("tab-size", "calc(10px + 5px)"), ("stroke-width", "50%"),
         ("scroll-margin", "1em")]:
@@ -2785,7 +2786,7 @@ suite "a numeric row writes what was typed":
         ("transform", "2 px", "Transform values must use supported CSS transform functions."),
         ("font-size", "-1.5 em", "font-size cannot be negative."),
         # No number: the amount sentence stays.
-        ("border-top", "opacity 1s", "CSS length values must use a numeric amount."),
+        ("border-spacing", "opacity 1s", "CSS length values must use a numeric amount."),
         ("width", "abc 10px", "CSS length values must use a numeric amount.")]:
       checkpoint property & ": " & value
       let got = reasons(property, value)
@@ -2816,8 +2817,13 @@ suite "a numeric row writes what was typed":
         check got.len > 0
         if got.len > 0: check got[0] == mathReason2
         for message in got: check "cannot check" notin message
-      check reasons(property, "calc(10px + 5px)") == @["The editor cannot check " &
-        "calc(10px + 5px) for `" & property & "` yet, so it is not written."]
+    # A well-formed length is unchecked only where no grammar checks it; the
+    # border shorthands and background take it.
+    check reasons("border-spacing", "calc(10px + 5px)") == @["The editor " &
+      "cannot check calc(10px + 5px) for `border-spacing` yet, so it is not written."]
+    for property in ["background", "border-top"]:
+      checkpoint property & ": calc(10px + 5px)"
+      check reasons(property, "calc(10px + 5px)").len == 0
     # numvar review R12: a plain number in math is well formed where the
     # property takes numbers.
     for property in ["tab-size", "border-image-width", "border-image-outset"]:
@@ -2866,6 +2872,95 @@ suite "a numeric row writes what was typed":
     check reasons("border-style", "solid").len == 0
     check reasons("border-style", "dashed solid").len == 0
     check reasons("border-top-style", "dotted").len == 0
+
+  test "the border shorthands and background take their ordinary values":
+    # Whichever property a row edits, a value valid for it is written and a
+    # value that is not is refused, by that property's grammar. `border` and
+    # a side's shorthand are `<line-width> || <line-style> || <color>` (CSS
+    # Backgrounds 3 §4.4). `background` is `<bg-layer>#? , <final-bg-layer>`
+    # (§3.10): each layer an image, a position with an optional `/` size, a
+    # repeat style, an attachment and up to two boxes, and the last layer a
+    # colour as well. Typing `1px solid red` into border-top, or `red` into
+    # background, was refused as an unsupported keyword while `#fff` was
+    # taken.
+    proc reasons(property, value: string): seq[string] =
+      let text = normalizePrimitiveInputValue(property, value)
+      for d in validateCssPropertyValue(PropertyInfo(name: property,
+          directStyleAllowed: true), PropertyEditRequest(property: property,
+          newValue: text, kind: pekCss), parseCssPropertyValue(property, text)):
+        result.add d.message
+    proc accepts(property, value: string) =
+      checkpoint "accepts " & property & ": " & value
+      check reasons(property, value) == newSeq[string]()
+      # What the inspector row is built from: an accepted value is valid.
+      check primitiveControlModel(PropertyInfo(name: property,
+        directStyleAllowed: true), value).valid
+    proc refuses(property, value: string; reason: string) =
+      checkpoint "refuses " & property & ": " & value
+      check reasons(property, value) == @[reason]
+      check not primitiveControlModel(PropertyInfo(name: property,
+        directStyleAllowed: true), value).valid
+    let sides = ["border", "border-top", "border-right", "border-bottom",
+      "border-left"]
+    # The values the report names.
+    for value in ["1px solid red", "1px solid", "1px red", "red", "none", "#fff"]:
+      accepts("border-top", value)
+    accepts("border", "2px solid red")
+    for value in ["red", "none", "#fff"]:
+      accepts("background", value)
+    # A width, a style and a colour, each at most once, in any order.
+    for property in sides:
+      for value in ["1px solid red", "solid 1px red", "red solid 1px", "2px",
+          "thin dotted", "medium", "thick double #336699", "0", "hidden",
+          "calc(1px + 2px) solid red", "calc(10px + 5px)",
+          "1px solid currentColor", "1px solid transparent",
+          "1px solid rgb(0 0 0 / 50%)", "1em ridge hsl(10 20% 30%)",
+          "1PX SOLID RED"]:
+        accepts(property, value)
+    # Layers of an image, a position and size, a repeat style, an attachment
+    # and boxes, with a colour in the last layer only.
+    for value in ["transparent", "url(a.png)", "url(a.png) no-repeat",
+        "url(a.png) center / cover no-repeat", "center/cover",
+        "url(a.png) left top / 50% auto repeat-x fixed padding-box content-box #fff",
+        "#fff url(x.png) no-repeat right 8px center / 16px",
+        "none repeat scroll 0 0 transparent",
+        "url(a.png) 0 0 / 100% 100% no-repeat", "linear-gradient(red, blue)",
+        "linear-gradient(red, blue) red",
+        "linear-gradient(red, blue), url(a.png) red", "url(a.png), red",
+        "none, none", "10px 20px", "50%", "center", "right 10px top 5px",
+        "calc(10px + 5px)", "repeat space", "local", "border-box", "red none",
+        # A prefixed gradient the Compat Standard keeps (§3.3).
+        "-webkit-linear-gradient(top, red, blue)"]:
+      accepts("background", value)
+    # Their invalid neighbours are refused, for what the property's grammar
+    # says, never as an unsupported keyword or as an unchecked length.
+    let mathReason = "calc() must hold a complete, finite expression whose " &
+      "operands have the types this property takes."
+    for property in sides:
+      let own = property & " takes a line width (a non-negative length, " &
+        "thin, medium or thick), a line style and a colour, each at most " &
+        "once and in any order."
+      for value in ["1px 2px", "solid dashed", "red blue", "-1px",
+          "-1px solid red", "10%", "10% solid", "1px solid red far", "far",
+          "1px, solid", "1px / solid", "solid solid", "1s solid", "1 solid",
+          "none none", "thin 1px", "1px solid #ff", "opacity 1s"]:
+        refuses(property, value, own)
+      # A lone math function is refused for what is wrong with it.
+      for value in ["calc(1px + )", "calc(1deg)"]:
+        refuses(property, value, mathReason)
+    let ownBackground = "background takes comma-separated layers of an " &
+      "image, a position with an optional / size, a repeat style, an " &
+      "attachment and up to two boxes, each at most once and in any " &
+      "order; only the last layer may also hold a colour."
+    for value in ["red, none", "red blue", "url(a.png) url(b.png)", "/ cover",
+        "center /", "center / -1px", "center / cover contain",
+        "repeat-x repeat-y", "repeat-x no-repeat", "fixed scroll",
+        "border-box padding-box content-box", "left right", "10px 20px 30px",
+        "url(a.png),", ", url(a.png)", "far", "1s", "none none", "#ff",
+        "red / cover", "foo linear-gradient(red, blue)"]:
+      refuses("background", value, ownBackground)
+    for value in ["calc(1px + )", "calc(1deg)"]:
+      refuses("background", value, mathReason)
 
   test "a read-only row keeps saying why after an empty field or the value in place":
     # numvar review R6. Q1 clears an earlier refusal's reason on a commit

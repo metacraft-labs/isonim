@@ -846,6 +846,127 @@ func validBackgroundSize(text: string): bool =
       (parts.len in 1..2 and parts.allIt(it == "auto" or
         lengthPercentToken(it, negative = false))))
 
+const cssImageFunctions = ["url", "image-set", "cross-fade", "element",
+  "image", "linear-gradient", "radial-gradient", "conic-gradient",
+  "repeating-linear-gradient", "repeating-radial-gradient",
+  "repeating-conic-gradient", "-webkit-linear-gradient",
+  "-webkit-radial-gradient", "-webkit-repeating-linear-gradient",
+  "-webkit-repeating-radial-gradient"]
+  ## The functions an `<image>` is written with (CSS Images 3 and 4, §2-3),
+  ## and the four prefixed gradients the Compat Standard keeps (§3.3), which
+  ## browsers still parse.
+
+func backgroundImageValue(token: string): bool =
+  ## One `<bg-image>` (CSS Backgrounds 3 §3.3): `none`, or a complete call of
+  ## an `<image>` function, whose arguments are not checked here.
+  token == "none" or
+    (cssFunctionName(token) in cssImageFunctions and isCompleteFunction(token))
+
+func cssLoneMathCall*(raw: string): bool =
+  ## Whether ``raw`` is one math function call (CSS Values 4 §10) and
+  ## nothing else.
+  let text = raw.strip().toLowerAscii()
+  splitCssTokens(text).len == 1 and cssFunctionName(text) in cssMathFunctions
+
+func validBorderShorthand*(raw: string): bool =
+  ## `border` and a side's shorthand, `border-top`, `-right`, `-bottom` or
+  ## `-left` (CSS Backgrounds 3 §4.4): `<line-width> || <line-style> ||
+  ## <color>`, each at most once and in any order. A `<line-width>` is a
+  ## non-negative length, `thin`, `medium` or `thick` (§4.3).
+  let text = raw.strip().toLowerAscii()
+  if not balancedCss(text): return false
+  let tokens = splitCssTokens(text)
+  if tokens.len notin 1..3: return false
+  var width, style, color = false
+  for token in tokens:
+    if token in ["thin", "medium", "thick"] or
+        lengthPercentToken(token, percent = false, negative = false):
+      if width: return false
+      width = true
+    elif token in borderStyleKeywords:
+      if style: return false
+      style = true
+    elif isCssColorValue(token):
+      if color: return false
+      color = true
+    else:
+      return false
+  true
+
+const backgroundPositionKeywords = ["left", "center", "right", "top", "bottom"]
+const backgroundRepetitions = ["repeat", "space", "round", "no-repeat"]
+
+func validBackgroundLayer(tokens: seq[string]; final: bool): bool =
+  ## One `<bg-layer>`, or with ``final`` the `<final-bg-layer>` (CSS
+  ## Backgrounds 3 §3.10): an image, a position with an optional `/` size,
+  ## a repeat style, an attachment, up to two boxes and, in the final layer
+  ## only, a colour; at least one of them, each at most once, in any order.
+  func positionPart(token: string): bool =
+    token in backgroundPositionKeywords or lengthPercentToken(token)
+  func sizePart(token: string): bool =
+    token == "auto" or lengthPercentToken(token, negative = false)
+  if tokens.len == 0: return false
+  var image, position, repeat, attachment, color = false
+  var boxes = 0
+  var i = 0
+  while i < tokens.len:
+    let token = tokens[i]
+    if backgroundImageValue(token):
+      if image: return false
+      image = true
+    elif token in ["repeat-x", "repeat-y"] or token in backgroundRepetitions:
+      # `repeat-x | repeat-y | [repeat | space | round | no-repeat]{1,2}`
+      # (§3.4): a second of the last four belongs to the same repeat style.
+      if repeat: return false
+      repeat = true
+      if token in backgroundRepetitions and i + 1 < tokens.len and
+          tokens[i + 1] in backgroundRepetitions:
+        inc i
+    elif token in ["scroll", "fixed", "local"]:
+      if attachment: return false
+      attachment = true
+    elif token in ["border-box", "padding-box", "content-box"]:
+      # Two `<visual-box>`es at most: the origin's, then the clip's.
+      if boxes == 2: return false
+      inc boxes
+    elif positionPart(token):
+      # A `<bg-position>` (§3.6) is written in one piece, and nothing else
+      # in a layer is a length, a percentage or a side keyword: the run of
+      # them is the position.
+      if position: return false
+      position = true
+      var last = i
+      while last + 1 < tokens.len and positionPart(tokens[last + 1]):
+        inc last
+      if not validPositionLayer(tokens[i .. last], true): return false
+      i = last
+      if i + 1 < tokens.len and tokens[i + 1] == "/":
+        # `/ <bg-size>` (§3.9) follows the position directly.
+        i += 2
+        if i >= tokens.len: return false
+        if tokens[i] notin ["cover", "contain"]:
+          if not sizePart(tokens[i]): return false
+          if i + 1 < tokens.len and sizePart(tokens[i + 1]): inc i
+    elif final and isCssColorValue(token):
+      if color: return false
+      color = true
+    else:
+      return false
+    inc i
+  true
+
+func validBackgroundShorthand*(raw: string): bool =
+  ## `background` (CSS Backgrounds 3 §3.10): `<bg-layer>#? ,
+  ## <final-bg-layer>`, comma-separated layers of which only the last may
+  ## hold a colour.
+  let text = raw.strip().toLowerAscii()
+  if text.len == 0 or not balancedCss(text): return false
+  let layers = commaItems(text)
+  for i, layer in layers:
+    if not validBackgroundLayer(splitCssTokens(layer), i == layers.high):
+      return false
+  true
+
 func validTextDecoration(text: string; shorthand: bool): bool =
   ## `text-decoration-line` (CSS Text Decoration 4 §2.1) and, with
   ## ``shorthand``, `text-decoration` (§2.6): the line, style, color and
@@ -1795,11 +1916,7 @@ func validKeywordForProperty*(propName, raw: string): bool =
     commaItems(text).allIt(cssAllIn(it, ["repeat", "repeat-x", "repeat-y",
       "no-repeat", "space", "round"], 2))
   of "background-image":
-    commaItems(text).allIt(it == "none" or
-      (cssFunctionName(it) in ["url", "image-set", "cross-fade", "element",
-        "image", "linear-gradient", "radial-gradient", "conic-gradient",
-        "repeating-linear-gradient", "repeating-radial-gradient",
-        "repeating-conic-gradient"] and isCompleteFunction(it)))
+    commaItems(text).allIt(backgroundImageValue(it))
   of "mix-blend-mode", "background-blend-mode":
     text in ["normal", "multiply", "screen", "overlay", "darken", "lighten",
       "color-dodge", "color-burn", "hard-light", "soft-light", "difference",
