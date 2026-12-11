@@ -1161,8 +1161,9 @@ proc processElement(rendererSym: NimNode; node: NimNode;
             when not defined(js):
               # A renderer whose document carries the app's stylesheet (see
               # `classesStyledByStylesheet`) gets the class alone, as under JS.
-              # `isDynamic` calls `$"literal"` static too: its classes are
-              # those of the literal under the `$`.
+              # A static value is a literal or, per `isDynamic` ("$"literal"
+              # is static, $expr is dynamic"), a `$`-prefixed one: its classes
+              # are those of the literal under the `$`.
               var classLit = attrVal
               while classLit.kind == nnkPrefix: classLit = classLit[1]
               let classStr = if isStringLiteral(classLit): classLit.strVal else: ""
