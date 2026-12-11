@@ -1,5 +1,5 @@
-## Locales: BCP 47 tags, likely subtags, CLDR parent locales, the fallback
-## chain and text direction.
+## Locales: BCP 47 tags, likely subtags, CLDR parent locales and text
+## direction. The fallback chain built on `parent` is in `fallback.nim`.
 
 import std/[strutils, tables]
 import ./cldr/locales
@@ -98,7 +98,8 @@ proc parent*(l: Locale): Locale =
   ## The CLDR parent: `parentLocales` first (`zh-Hant` → root), then
   ## truncation. A tag without script gets its likely script when that is
   ## not the language's default (`zh-TW` is `zh-Hant-TW`, whose parent is
-  ## `zh-Hant`). The root is `Locale("")`.
+  ## `zh-Hant`; `zh-CN` is `zh-Hans-CN`, whose parent is `zh-Hans`). The
+  ## root is `Locale("")`.
   let s = $l
   if s in parentTable:
     let p = parentTable[s]
@@ -111,7 +112,12 @@ proc parent*(l: Locale): Locale =
     if p.script.len == 0:
       let regional = parts(lookupLikely(p.language, "", p.region)).script
       let default = parts(lookupLikely(p.language, "", "")).script
-      if regional.len > 0 and regional != default:
+      # zh-TW is zh-Hant-TW (another script than zh's); zh-CN is
+      # zh-Hans-CN, whose parent zh-Hans is a locale with its own data.
+      var scripted = false
+      for (k, _) in dataLocaleCharacterOrder:
+        if k == p.language & "-" & regional: scripted = true
+      if regional.len > 0 and (regional != default or scripted):
         return parent(Locale(p.language & "-" & regional & "-" & p.region))
     p.region = ""
     return Locale(p.tag)
@@ -123,21 +129,6 @@ proc parent*(l: Locale): Locale =
     p.script = ""
     return Locale(p.tag)
   Locale("")
-
-proc fallbackChain*(l: Locale, available: openArray[Locale] = [],
-                    source = sourceLocale): seq[Locale] =
-  ## The locale, its CLDR parents, then the source locale. With
-  ## `available`, only the available ones are kept. `pt-BR` → `pt` → `en`;
-  ## `zh-Hans` → `zh` → `en`; `zh-Hant` → `en`, never Simplified Chinese.
-  proc keep(x: Locale): bool =
-    available.len == 0 or x in available
-  var cur = l
-  var guard = 0
-  while cur.len > 0 and guard < 16:
-    if keep(cur) and cur notin result: result.add cur
-    cur = parent(cur)
-    inc guard
-  if source notin result: result.add source
 
 proc pluralDataLocale*(l: Locale): string =
   ## The CLDR locale whose plural rules apply:

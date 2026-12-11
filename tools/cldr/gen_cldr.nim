@@ -145,11 +145,22 @@ proc genPlurals(): string =
 proc genLocales(cache: string): string =
   result = header("Likely subtags and parent locales for the languages of " &
                   "the first wave and ar,\n# and the right-to-left scripts (scriptMetadata.txt).")
+  var rtl: seq[string]
+  for line in lines(cache / "xml/scriptMetadata.txt"):
+    if line.startsWith('#') or line.strip.len == 0: continue
+    let f = line.split(';').mapIt(it.strip)
+    if f.len > 6 and f[6] == "YES": rtl.add f[0]
+  rtl.sort()
+  doAssert "Arab" in rtl and "Hebr" in rtl and "Latn" notin rtl
+  # The first wave's languages, plus every language whose likely script is
+  # right to left, so that `direction` knows `he`, `fa` and `ur` too.
   let likely = parseFile(cache / "json/supplemental/likelySubtags.json")["supplemental"]["likelySubtags"]
   var rows: seq[(string, string)]
   for k, v in likely:
     let lang = k.split('-')[0]
-    if lang in languages: rows.add (k, v.getStr)
+    let vparts = v.getStr.split('-')
+    let rtlLang = '-' notin k and vparts.len > 1 and vparts[1] in rtl
+    if lang in languages or rtlLang: rows.add (k, v.getStr)
   rows.sort()
   result.add "const likelySubtagsTable* = {\n"
   for (k, v) in rows: result.add "  \"" & k & "\": \"" & v & "\",\n"
@@ -162,13 +173,6 @@ proc genLocales(cache: string): string =
   result.add "const parentLocalesTable* = {\n"
   for (k, v) in prow: result.add "  \"" & k & "\": \"" & v & "\",\n"
   result.add "}\n\n"
-  var rtl: seq[string]
-  for line in lines(cache / "xml/scriptMetadata.txt"):
-    if line.startsWith('#') or line.strip.len == 0: continue
-    let f = line.split(';').mapIt(it.strip)
-    if f.len > 6 and f[6] == "YES": rtl.add f[0]
-  rtl.sort()
-  doAssert "Arab" in rtl and "Hebr" in rtl and "Latn" notin rtl
   result.add "const rtlScripts* = [" & rtl.mapIt("\"" & it & "\"").join(", ") & "]\n\n"
   result.add "const dataLocaleCharacterOrder* = {\n"
   for loc in dataLocales:
