@@ -23,8 +23,9 @@
 ## The WebSocket handshake (`wsAcceptKey`) + text-frame encoder
 ## (`encodeWsTextFrame`) implement RFC 6455 and are exported so sites and tests
 ## can verify them against the spec's own test vectors. Everything here is on
-## the Nim stdlib only (`std/asynchttpserver` + friends) — no new dependency on
-## the isonim core surface.
+## the Nim stdlib only (`std/asynchttpserver` + friends, with connections read
+## by the bounded request loop of `request_bounds`) — no new dependency on the
+## isonim core surface.
 ##
 ## Usage (a site's `src/dev.nim`):
 ##   import isonim/server/static_dist_dev_server
@@ -37,6 +38,7 @@
 
 import std/[asynchttpserver, asyncdispatch, asyncnet, os, strutils, uri,
             tables, times, osproc, streams, sha1, base64, mimetypes]
+import ./request_bounds
 
 const
   wsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -394,7 +396,8 @@ proc serve*(s: StaticDistDevServer; port = 8080; host = "127.0.0.1") {.async.} =
   asyncCheck watchLoop(s)
   while true:
     if http.shouldAcceptRequest():
-      await http.acceptRequest(proc(req: Request) {.async, gcsafe.} =
+      # Bounded request bodies: a transfer-coded body is refused unread.
+      await http.acceptBoundedRequest(proc(req: Request) {.async, gcsafe.} =
         {.cast(gcsafe).}:
           await processRequest(s, req))
     else:

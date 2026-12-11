@@ -31,6 +31,8 @@ import std/[asyncdispatch, asynchttpserver, atomics, json, os, posix, strutils,
 
 import nim_agents
 
+import isonim/server/request_bounds
+
 import ./config
 import ./harbor_preparation
 import ./cmd_db_health
@@ -241,12 +243,16 @@ proc acceptLoop(srv: ReviewServer;
   ## Re-implementation of ``AsyncHttpServer.serve`` minus the ``listen``
   ## call (we listen explicitly in ``runReviewServer`` so we can resolve
   ## the OS-assigned port for the test-fixture READY handshake before
-  ## any client can connect).  Uses the public ``acceptRequest`` helper
-  ## so we don't depend on private ``processClient`` symbols.
+  ## any client can connect).  Connections are read by
+  ## ``acceptBoundedRequest`` rather than the stdlib's ``acceptRequest``:
+  ## the stdlib loop allocates whatever a chunk-size line declares before
+  ## ``cb`` runs, so a request carrying ``Transfer-Encoding`` is refused
+  ## with 411 there, unread, and a ``Content-Length`` body stays bounded
+  ## by the server's ``maxBody``.
   while not srv.stopRequested:
     try:
       if srv.server.shouldAcceptRequest():
-        await srv.server.acceptRequest(cb)
+        await srv.server.acceptBoundedRequest(cb)
       else:
         poll()
     except OSError:

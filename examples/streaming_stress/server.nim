@@ -2,7 +2,7 @@
 ## Serves /streaming-page with async DB-backed streaming responses.
 
 import std/[asynchttpserver, asyncdispatch, strutils, os]
-import isonim/server/http_types
+import isonim/server/[http_types, request_bounds]
 import db_client, streaming_handler
 
 proc main() =
@@ -41,7 +41,9 @@ proc main() =
   echo "  DB service expected on port ", dbPort
   echo "  GET /streaming-page for the streaming test"
   echo "  GET /health for health check"
-  waitFor server.serve(Port(httpPort), handler)
+  # ``serveBounded``, not ``serve``: the stdlib loop allocates whatever a
+  # chunk-size line declares, so request bodies must declare their length.
+  waitFor server.serveBounded(Port(httpPort), handler)
 
 when isMainModule:
   main()

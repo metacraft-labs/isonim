@@ -44,6 +44,7 @@ tests/test_accessibility
 tests/test_web_components_advanced
 tests/test_router
 tests/test_static_dist_dev_server
+tests/test_server_request_bounds
 tests/test_server_functions
 tests/test_server_function_async
 tests/test_ssr_routing
@@ -234,6 +235,7 @@ tests/e2e_design_review_capture_web_real_bridge
 # Phase B chat / agent-route test binaries
 tests/test_design_review_cli_chat
 tests/test_design_review_daemon_agent_routes
+tests/test_design_review_serve_request_bounds
 tests/test_design_review_streaming_sse
 tests/e2e_design_review_chat_real_acp
 # Phase C editor agent adapter test binaries

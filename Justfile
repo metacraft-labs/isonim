@@ -532,6 +532,9 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_server_context.nim
     {{rq}} nim c -r tests/test_server_request_response.nim
     {{rq}} nim c -r tests/test_static_dist_dev_server.nim
+    # Every asynchttpserver listener refuses a body without a declared length
+    # (one chunk-size line can otherwise end its process) and keeps serving.
+    {{rq}} nim c -r tests/test_server_request_bounds.nim
     {{rq}} nim c -r tests/test_file_routes.nim
     # The manifest's helpers, policy tests, dispatch and the clients' decoder.
     {{rq}} nim c -r tests/test_route_spec.nim
@@ -970,6 +973,7 @@ test-server:
     {{rq}} nim c -r tests/test_server_context.nim
     {{rq}} nim c -r tests/test_server_request_response.nim
     {{rq}} nim c -r tests/test_static_dist_dev_server.nim
+    {{rq}} nim c -r tests/test_server_request_bounds.nim
 
 # Run SSR and round-trip tests
 test-ssr:
@@ -1197,6 +1201,8 @@ _editor-harbor-scenario: isonim-review-build
 
 test-design-review-chat: isonim-review-build fake-acp-agent-build
     {{rq}} nim c -r --path:src tests/test_design_review_class_quota.nim
+    # The daemon refuses a body without a declared length and keeps serving.
+    {{rq}} nim c -r tests/test_design_review_serve_request_bounds.nim
     {{rq}} nim c -r tests/test_editor_scenario_protocol.nim
     {{rq}} nim c -r --path:src --path:vendor/db_connector/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src tests/test_editor_agent_route_ownership.nim
     {{rq}} nim c -r tests/test_editor_agent_harbor.nim

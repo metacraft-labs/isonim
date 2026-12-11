@@ -25,7 +25,7 @@
 
 import std/[asynchttpserver, asyncdispatch, asyncfile, asyncnet, uri, os, osproc,
             streams, strutils, tables, times]
-import http_types, handler
+import http_types, handler, request_bounds
 
 # ---------------------------------------------------------------------------
 # Method conversion
@@ -73,7 +73,9 @@ proc serveRouter*(router: Router, port: int = 8080) =
     let body = httpResp.getResponseBody()
     await req.respond(HttpCode(httpResp.statusCode), body, headers)
   echo "Dev server running at http://localhost:" & $port
-  waitFor server.serve(Port(port), handler)
+  # ``serveBounded``, not ``serve``: the stdlib loop allocates whatever a
+  # chunk-size line declares, so request bodies must declare their length.
+  waitFor server.serveBounded(Port(port), handler)
 
 # ---------------------------------------------------------------------------
 # HMR-aware dev server
@@ -281,4 +283,5 @@ proc serveRouterHmr*(
   echo "  trigger: POST /__isonim/trigger"
   if enableWatcher and hmr.watchPaths.len > 0:
     asyncCheck watchLoop(hmr)
-  waitFor server.serve(Port(port), handler)
+  # Bounded request bodies, as in ``serveRouter``.
+  waitFor server.serveBounded(Port(port), handler)

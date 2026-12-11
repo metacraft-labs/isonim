@@ -798,6 +798,9 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("e2e_pipeline_refuses_dirty_workspace",      {drNeedsReview}),
   # Chat / agent-routes / campaigns — serve daemon + fake-acp-agent stdio.
   dr("test_design_review_daemon_agent_routes",    {drNeedsReview, drNeedsFakeAcp}),
+  # The daemon refuses a body without a declared length and keeps serving
+  # (``--agent-routes-only``: no PostgreSQL).
+  dr("test_design_review_serve_request_bounds",   {drNeedsReview}),
   dr("test_editor_agent_route_ownership",         {}),
   dr("test_editor_scenario_protocol",             {}),
   dr("test_design_review_cli_chat",               {drNeedsReview, drNeedsFakeAcp}),
