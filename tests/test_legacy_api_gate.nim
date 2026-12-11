@@ -172,6 +172,15 @@ suite "legacy_api_gate -- rule 1, the retired API":
   test "a statement that only starts like an import keyword is not an import":
     check rules("includeDirs = @[\n  \"vendor/isonim/core/resource\"]", false).len == 0
 
+  test "a one-line statement that only starts like an import keyword is not an import":
+    # The module's whole path in a string on the statement's own line: the
+    # line check that also catches forms the parser does not read
+    # (`import isonim/core/resource {.all.}`) needs the keyword alone too.
+    check rules("importer.add \"isonim/core/suspense\"", false).len == 0
+    check rules("fromPaths = @[\"isonim/core/resource\"]", false).len == 0
+    check rules("includeDirs.add \"x/isonim/core/transition\"", false).len == 0
+    check rules("import_paths.add \"isonim/server/data_loading\"", false).len == 0
+
 suite "legacy_api_gate -- rule 2, hand-written async wiring":
   test "a generation counter and its stale guard":
     let counter = "proc onInput(d: var Debouncer): int =\n  inc d.gen\n  d.gen\n" &

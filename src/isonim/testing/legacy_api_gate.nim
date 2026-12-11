@@ -524,16 +524,14 @@ proc scanText(file, text: string; product: bool;
       if id in legacyNames:
         result.add LegacyApiFinding(file: file, line: n, rule: "legacy-api", text: l)
         break
-    let head = code.strip
+    let importLine = importKeyword(code).len > 0
     for m in legacyModules:
       # The parsed statement (`importHits`), or, as before it, an import
-      # line that contains the module's whole path anywhere (this also
-      # catches forms the parser does not read, such as a pragma after the
-      # path: `import isonim/core/resource {.all.}`).
-      if (n, m) in imports or
-         (containsModulePath(code, m) and (head.startsWith("import") or
-                                head.startsWith("from") or
-                                head.startsWith("include"))):
+      # line (its keyword standing alone, not the start of an identifier
+      # such as `importer`) that contains the module's whole path anywhere
+      # (this also catches forms the parser does not read, such as a pragma
+      # after the path: `import isonim/core/resource {.all.}`).
+      if (n, m) in imports or (containsModulePath(code, m) and importLine):
         result.add LegacyApiFinding(file: file, line: n, rule: "legacy-import", text: l)
     if not product: continue
     let bare = stripComment(l, keepStrings = false)
