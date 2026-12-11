@@ -300,6 +300,7 @@ proc genDates(cache: string): string =
   result = header("Gregorian month, weekday, day-period and era names; " &
                   "date, time (zone\n# fields removed) and date-time patterns.")
   result.add "import ./types\n\n"
+  result.add "const dateDataCldrRelease* = \"" & cldrRelease & "\"\n\n"
   result.add "const dateData* = [\n"
   const widths = ["abbreviated", "wide", "narrow", "short"]
   const ctxs = ["format", "stand-alone"]
