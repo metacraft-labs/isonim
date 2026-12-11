@@ -86,6 +86,9 @@ else:
         ## an exemption bound to signature authentication
         ## (`signatureBoundExemptions`) on a route whose auth is not
         ## `aSignature` (`csrfBindingRefused`): refused on every request
+      cvNoSignature = "no-signature"
+        ## an exemption bound to signature authentication on a request whose
+        ## signature `checkAuth` did not accept (`signatureVerified`)
 
     PageVariant* = enum
       ## The representation of a route-manifest page a request gets
@@ -151,6 +154,9 @@ else:
         ## flush): `setCachePolicy` refuses every change from then on.
       writer: ResponseBody
         ## The server's body writer (`bodyWriter`, `setBodyWriter`).
+      signatureAccepted: bool
+        ## `checkAuth` with `aSignature` ran the application's verifier on
+        ## this request and it accepted the signature (`signatureVerified`).
       hydration*: bool
         ## Whether the server enables the hydration bootstrap for this
         ## response (ngx-isonim: the location's `isonim_ssr_hydration`).  A
@@ -416,16 +422,21 @@ else:
     ##
     ## `auth` is the route's authentication policy.  An exemption bound to
     ## signature authentication (`signatureBoundExemptions`) stands in for
-    ## the token only on a route whose `auth` is `aSignature`, where the
-    ## request's own signature takes its place.  With any other `auth` the
-    ## pair is `cvPolicyBinding`, a refusal, whatever the request's method,
-    ## as `enforcePolicies` refuses it (`csrfBindingRefused`).  `cvExempt`
-    ## does not mean the signature was checked: run `checkAuth(auth, route)`
-    ## too, as `enforcePolicies` does, before the handler.
+    ## the token only on a route whose `auth` is `aSignature`, and only once
+    ## the request's own signature has taken its place: `checkAuth(aSignature,
+    ## route)` accepted it (`signatureVerified`), as `enforcePolicies` runs
+    ## it first.  With any other `auth` the pair is `cvPolicyBinding`, a
+    ## refusal, whatever the request's method, as `enforcePolicies` refuses
+    ## it (`csrfBindingRefused`); a write whose signature was not accepted
+    ## is `cvNoSignature`, a refusal too.
     result =
       if csrfBindingRefused(auth, policy): cvPolicyBinding
       elif not isStateChanging(ctx.request.httpMethod): cvSafeMethod
-      elif policy.kind == ckExempt: cvExempt
+      elif policy.kind == ckExempt:
+        if policy.exemption in signatureBoundExemptions and not ctx.signatureAccepted:
+          cvNoSignature
+        else:
+          cvExempt
       elif policy.kind == ckNone: cvMissingToken
       elif not ctx.originAllowed(): cvBadOrigin
       elif ctx.request.header("Sec-Fetch-Site") notin ["same-origin", "same-site"]:
@@ -501,11 +512,21 @@ else:
         return 403
       return 0
     of aSignature:
+      # Recorded for `verifyCsrf`: a signature-bound exemption passes only
+      # on a request whose signature was accepted here.
+      ctx.signatureAccepted = false
       let verifier = serverHooks.verifySignature
       if verifier.isNil:
         return 401
-      let ok = await verifier(ctx, route)
-      return (if ok: 0 else: 401)
+      ctx.signatureAccepted = await verifier(ctx, route)
+      return (if ctx.signatureAccepted: 0 else: 401)
+
+  proc signatureVerified*(ctx: RequestContext): bool =
+    ## Whether `checkAuth(aSignature, route)` accepted this request's
+    ## signature (the application's `serverHooks.verifySignature` said yes;
+    ## a later refusal takes it back).  A signature-bound CSRF exemption
+    ## passes `verifyCsrf` only then.
+    ctx.signatureAccepted
 
   # ------------------------------------------------------------------------
   # Client context (URL-Schema.md §5.4)

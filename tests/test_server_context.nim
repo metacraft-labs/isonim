@@ -207,24 +207,54 @@ suite "context.nim: CSRF (isonim-auth.md §2.5)":
     check c.session != nil and c.csrf == cvPolicyBinding
     check not cvPolicyBinding.csrfPassed
     # Every bound exemption, however the policy is built, with every auth,
-    # on a write and on a read: only aSignature lets the exemption stand.
+    # on a write and on a read: only aSignature lets the exemption stand,
+    # and a write still needs its signature accepted (the next test).
     for reason in signatureBoundExemptions:
       let exempt = CsrfPolicy(kind: ckExempt, exemption: reason)
       for auth in AuthPolicy:
         let signed = auth == aSignature
         check browserPost(token = "", cookies = "sid=user").verdict(exempt, auth = auth) ==
-          (if signed: cvExempt else: cvPolicyBinding)
+          (if signed: cvNoSignature else: cvPolicyBinding)
         check ctxOf("GET", cookies = "sid=user").verdict(exempt, auth = auth) ==
           (if signed: cvSafeMethod else: cvPolicyBinding)
     # csp-report is bound to no authentication: a public ingest.
     for auth in AuthPolicy:
       check browserPost(token = "").verdict(csrfExempt("csp-report"), auth = auth) == cvExempt
 
+  test "a bound exemption is exempt only once checkAuth accepted the signature":
+    var accept = false
+    serverHooks.verifySignature = proc(ctx: RequestContext; route: string): Future[bool] {.async.} =
+      return accept
+    let exempt = csrfExempt("email-webhook")
+    let unchecked = browserPost(token = "")             # checkAuth never ran
+    check not unchecked.signatureVerified
+    check unchecked.verdict(exempt, auth = aSignature) == cvNoSignature
+    check not cvNoSignature.csrfPassed
+    let refused = browserPost(token = "")               # the verifier said no
+    check waitFor(refused.checkAuth(aSignature, "r")) == 401
+    check not refused.signatureVerified
+    check refused.verdict(exempt, auth = aSignature) == cvNoSignature
+    accept = true
+    let signed = browserPost(token = "")                # the verifier said yes
+    check waitFor(signed.checkAuth(aSignature, "r")) == 0
+    check signed.signatureVerified
+    check signed.verdict(exempt, auth = aSignature) == cvExempt
+    accept = false                                      # a later refusal takes it back
+    check waitFor(signed.checkAuth(aSignature, "r")) == 401
+    check not signed.signatureVerified
+    check signed.verdict(exempt, auth = aSignature) == cvNoSignature
+    serverHooks.verifySignature = nil                   # no verifier: nothing is accepted
+    let noVerifier = browserPost(token = "")
+    check waitFor(noVerifier.checkAuth(aSignature, "r")) == 401
+    check noVerifier.verdict(exempt, auth = aSignature) == cvNoSignature
+    # csp-report is bound to no authentication: it needs no signature.
+    check browserPost(token = "").verdict(csrfExempt("csp-report"), auth = aSignature) == cvExempt
+
   test "an exemption passes, and only the passing verdicts pass":
     check browserPost(token = "").verdict(csrfExempt("csp-report")) == cvExempt
     check cvExempt.csrfPassed and cvVerified.csrfPassed and cvSafeMethod.csrfPassed
     for v in [cvNotChecked, cvBadOrigin, cvBadFetchSite, cvMissingToken, cvBadToken, cvNoSession,
-              cvPolicyBinding]:
+              cvPolicyBinding, cvNoSignature]:
       check not v.csrfPassed
 
   test "allowedOrigins is the whole list: the request's own Host is not added":
