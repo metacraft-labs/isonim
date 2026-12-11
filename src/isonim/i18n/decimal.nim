@@ -147,7 +147,7 @@ proc toDecimal*(x: float): I18nDecimal =
     result.fracDigits = digits[point .. ^1]
     result.exponent = 0
   result.fracDigits = result.fracDigits.strip(leading = false, chars = {'0'})
-  result.negative = neg and not result.isZero
+  result.negative = neg   # -0.0 keeps its sign, as in ECMA-402 formatting
 
 proc toDecimal*(d: I18nDecimal): I18nDecimal = d
 
@@ -222,4 +222,5 @@ proc roundHalfExpand*(d: I18nDecimal, maxFrac: int): I18nDecimal =
   let intLen = digits.len - maxFrac
   result.intDigits = stripLeadingZeros(digits[0 ..< intLen])
   result.fracDigits = digits[intLen .. ^1]
-  if result.isZero: result.negative = false
+  # The sign stays: -0.0004 rounded to 0 digits formats as "-0", as
+  # ECMA-402 does; plural operands ignore the sign.
