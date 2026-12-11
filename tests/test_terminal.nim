@@ -5,7 +5,7 @@
 ## logic works with both MockRenderer and TerminalRenderer.
 
 import unittest
-import std/[tables, strutils]
+import std/[algorithm, sequtils, tables, strutils]
 import isonim/renderers/terminal_demo as terminal
 import isonim/testing/mock_dom
 import isonim/core/[signals, computation, owner]
@@ -227,3 +227,128 @@ suite "Terminal Renderer":
     check div1.children[0].kind == tnkText
     check div1.children[0].text == "replaced"
     check div1.children[0].parent == div1
+
+  test "test_terminal_node_ids_are_unique":
+    ## Every node, element or text, gets an id no other node has.
+    let r = TerminalRenderer()
+    let box = r.createElement("div")
+    let other = r.createElement("div")
+    let first = r.createTextNode("first")
+    let second = r.createTextNode("second")
+    r.setTextContent(box, "content")
+    let ids = @[box.id, other.id, first.id, second.id, box.children[0].id]
+    check ids.deduplicate.len == ids.len
+
+  test "test_terminal_insertBefore_nil_reference_appends":
+    ## A nil reference appends the child, as the DOM's insertBefore does.
+    let r = TerminalRenderer()
+    let box = r.createElement("div")
+    let a = r.createTextNode("a")
+    let b = r.createTextNode("b")
+    r.appendChild(box, a)
+    r.insertBefore(box, b, nil)
+    check box.children == @[a, b]
+    check r.parentNode(b) == box
+
+  test "test_terminal_removeChild_detaches_the_child":
+    let r = TerminalRenderer()
+    let box = r.createElement("div")
+    let txt = r.createTextNode("gone")
+    r.appendChild(box, txt)
+    r.removeChild(box, txt)
+    check box.children.len == 0
+    check r.parentNode(txt) == nil
+
+  test "test_terminal_navigation_past_the_ends_is_nil":
+    let r = TerminalRenderer()
+    let lone = r.createElement("div")
+    check r.firstChild(lone) == nil
+    check r.nextSibling(lone) == nil
+    check r.parentNode(lone) == nil
+    let last = r.createTextNode("last")
+    r.appendChild(lone, last)
+    check r.nextSibling(last) == nil
+
+  test "test_terminal_every_listener_runs":
+    ## All handlers registered for an event run, in both callback forms.
+    let r = TerminalRenderer()
+    let btn = r.createElement("button")
+    var calls: seq[string]
+    r.addEventListener(btn, "click", proc() = calls.add "first")
+    r.addEventListener(btn, "click", proc() = calls.add "second")
+    r.addEventListener(btn, "click", proc(ev: TerminalEvent) =
+      calls.add "first with event")
+    r.addEventListener(btn, "click", proc(ev: TerminalEvent) =
+      calls.add "second with event")
+    btn.fireEvent("click")
+    check calls.sorted == @["first", "first with event", "second",
+                            "second with event"]
+
+  test "test_terminal_fireEvent_synthesises_a_browser_shaped_event":
+    ## The event an event-argument handler gets from `fireEvent` names the
+    ## event and the node, like a browser `Event`.
+    let r = TerminalRenderer()
+    let btn = r.createElement("button")
+    var seen: seq[TerminalEvent]
+    r.addEventListener(btn, "click", proc(ev: TerminalEvent) = seen.add ev)
+    btn.fireEvent("click")
+    require seen.len == 1
+    check seen[0].`type` == "click"
+    check seen[0].target == btn
+    check seen[0].currentTarget == btn
+    check not seen[0].defaultPrevented
+    check not seen[0].propagationStopped
+
+  test "test_terminal_fireEventWith_runs_both_callback_forms":
+    ## Like `fireEvent`, with the caller's event for event-argument handlers.
+    let r = TerminalRenderer()
+    let field = r.createElement("input")
+    var plainCalls = 0
+    var seen: seq[TerminalEvent]
+    r.addEventListener(field, "keydown", proc() = inc plainCalls)
+    r.addEventListener(field, "keydown", proc(ev: TerminalEvent) = seen.add ev)
+    let ev = TerminalEvent(`type`: "keydown", key: "Enter")
+    field.fireEventWith("keydown", ev)
+    check plainCalls == 1
+    check seen == @[ev]
+
+  test "test_terminal_stopPropagation_marks_the_event":
+    let r = TerminalRenderer()
+    let btn = r.createElement("button")
+    r.addEventListener(btn, "click", proc(ev: TerminalEvent) =
+      ev.stopPropagation())
+    let ev = TerminalEvent(`type`: "click")
+    btn.fireEventWith("click", ev)
+    check ev.propagationStopped
+    check not ev.defaultPrevented
+
+  test "test_terminal_renderToText_nested_layout":
+    ## Each level indents by two spaces; only a titled box draws a frame,
+    ## and its closing line sits at the box's own indentation.
+    let r = TerminalRenderer()
+    let app = r.createElement("div")
+    r.setAttribute(app, "title", "App")
+    let body = r.createElement("div")
+    r.appendChild(body, r.createTextNode("Hello"))
+    let form = r.createElement("div")
+    r.setAttribute(form, "title", "Form")
+    let name = r.createElement("input")
+    let city = r.createElement("input")
+    r.setAttribute(city, "value", "Sofia")
+    let okButton = r.createElement("button")
+    r.appendChild(okButton, r.createTextNode("OK"))
+    r.appendChild(form, name)
+    r.appendChild(form, city)
+    r.appendChild(form, okButton)
+    r.appendChild(body, form)
+    r.appendChild(app, body)
+    check renderToText(app) == """
+┌─ App ─┐
+    Hello
+    ┌─ Form ─┐
+      []
+      [Sofia]
+      [OK]
+    └─────────┘
+└─────────┘
+"""
