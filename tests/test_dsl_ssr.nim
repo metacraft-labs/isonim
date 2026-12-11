@@ -873,6 +873,45 @@ suite "ui: inline event-handler attributes on the server":
     check clicked == 0
 
 # ---------------------------------------------------------------------------
+# A `$`-prefixed literal attribute value
+# ---------------------------------------------------------------------------
+#
+# `$"p-4"` is a string expression like any other attribute value, and
+# `isDynamic` calls it static, as it calls the bare literal. The stream
+# backend writes the bytes string mode renders for it, and writes it as it
+# writes the bare literal; a `$` over a literal that is not a string (`$5`,
+# `$'c'`) is printed at run time, as string mode prints it.
+
+type WriteLog = ref object
+  ## A writer that keeps the bytes of each `write` call apart.
+  writes: seq[string]
+
+proc write(log: WriteLog; s: string) = log.writes.add s
+
+suite "uiWrite: a `$`-prefixed literal attribute":
+  test "stream mode writes what string mode renders, class and others":
+    let output = newStringOutputStream()
+    uiWrite(output):
+      tdiv(class = $"card p-4", title = $"Tom & \"Jerry\"", id = $5, lang = $'c'):
+        a(href = $"/x?a=1&b=2", class = $"link"): text "go"
+    let html = ui:
+      tdiv(class = $"card p-4", title = $"Tom & \"Jerry\"", id = $5, lang = $'c'):
+        a(href = $"/x?a=1&b=2", class = $"link"): text "go"
+    check output.getOutput() == html
+    check html == "<div class=\"card p-4\" title=\"Tom &amp; &quot;Jerry&quot;\" " &
+      "id=\"5\" lang=\"c\"><a href=\"/x?a=1&amp;b=2\" class=\"link\">go</a></div>"
+
+  test "it is written as the bare literal is, in the same writes":
+    let dollar = WriteLog()
+    uiWrite(dollar):
+      p(class = $"card p-4", title = $"a & b"): text "x"
+    let bare = WriteLog()
+    uiWrite(bare):
+      p(class = "card p-4", title = "a & b"): text "x"
+    check dollar.writes == bare.writes
+    check dollar.writes.join == "<p class=\"card p-4\" title=\"a &amp; b\">x</p>"
+
+# ---------------------------------------------------------------------------
 # `fragment:` (several roots, no wrapper) and `doctype`
 # ---------------------------------------------------------------------------
 

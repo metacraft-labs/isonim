@@ -186,6 +186,16 @@ proc genName(prefix: string): NimNode {.compileTime.} =
 proc isStringLiteral(node: NimNode): bool {.compileTime.} =
   node.kind in {nnkStrLit, nnkRStrLit, nnkTripleStrLit}
 
+proc dollarLiteral(node: NimNode): NimNode {.compileTime.} =
+  ## The literal under the `$` prefixes of an attribute value (`"p-4"` for
+  ## `$"p-4"`), or the value itself when it has none. `isDynamic` calls
+  ## `$"literal"` static, as it calls the bare literal, and `$` of a string
+  ## is that string: a string literal found here is the value's text at
+  ## compile time. `$` of any other literal (`$5`) is printed at run time.
+  result = node
+  while result.kind == nnkPrefix and result.len == 2 and result[0].eqIdent("$"):
+    result = result[1]
+
 proc whenStringTyped(value, asString, otherwise: NimNode): NimNode {.compileTime.} =
   ## `asString` when `value` has type `string`, else `otherwise`:
   ##
@@ -2202,13 +2212,16 @@ proc collectNode(node: NimNode; ops: var seq[StreamOp]) {.compileTime.} =
               handlerAttr: attrName, handlerExpr: attrVal))
         elif attrName == "needsId" or attrName == "hydrate":
           keyOp.forceKey = true
-        elif not isDynamic(attrVal):
+        elif isStringLiteral(dollarLiteral(attrVal)):
           # Static attribute — concatenate into the opening tag string
-          # Escape the value at compile time for HTML attribute context
+          # Escape the value at compile time for HTML attribute context.
+          # A `$"literal"` is static too, and written as its literal is.
           openTag.add(" " & attrName & "=\"" & escapeAttrCompileTime(
-              attrVal.strVal) & "\"")
+              dollarLiteral(attrVal).strVal) & "\"")
         else:
-          # Dynamic attribute — flush static, add escaped attr
+          # Dynamic attribute — flush static, add escaped attr. A value
+          # `isDynamic` calls static whose text only the run time gives
+          # (`$5`) is written here too, as string mode writes every value.
           openTag.add(" " & attrName & "=\"")
           pendingOps.add(StreamOp(kind: sokStatic, text: openTag))
           openTag = ""

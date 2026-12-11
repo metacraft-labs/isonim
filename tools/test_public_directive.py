@@ -97,8 +97,9 @@ def prepare(d):
      p.write_text(expression_source(mode,attribute,expression,arm=='refusal'))
      expressions.append(dict(mode=mode,attribute=attribute,depth=depth,arm=arm,path=str(p)))
  # Restore the old admission decision in the actual client generator only.
- # Its dollar-literal fixture must compile and fail the same refusal assertion;
- # restoring streaming's old decision would instead fail macro compilation.
+ # Its dollar-literal fixture must compile and fail the same refusal assertion.
+ # Streaming's old decision would now compile too (a `$"literal"` streams as
+ # its literal) and write the credential type; it is not mutated here.
  old='let attrVal = if authoredVal.kind notin {nnkStrLit, nnkRStrLit, nnkTripleStrLit}:'
  assert original.count(old)==3
  mutations['admission-client']=original.replace(old,'let attrVal = if isDynamic(authoredVal):',1)
