@@ -14,24 +14,34 @@
 ## `respond` helpers work unchanged. Its reader keeps to `RequestLimits`:
 ##
 ## * the request line and each header line are at most `maxLine` bytes
-##   (413 otherwise), and a request has at most `maxHeaders` header lines
-##   (400 otherwise);
+##   (413 otherwise), a request has at most `maxHeaders` header lines (400
+##   otherwise), and its header lines add up to at most `maxHeaderBytes`
+##   bytes (431 otherwise), which also bounds what the parsed fields take in
+##   memory (a value is split at every comma);
 ## * a body sized by `Content-Length` is at most `maxBody` bytes (413);
 ## * a chunked body (RFC 9112 §7.1) is held to the same `maxBody`: each
 ##   chunk size is checked against what is left of it before the chunk is
 ##   read, so the chunks add up to at most `maxBody` bytes (413), and the
 ##   trailer section after the last chunk is bounded like the header section;
-## * a malformed request line or chunk, a `Content-Length` that is not one
-##   decimal number, a repeated `Content-Length` or `Transfer-Encoding` line,
-##   and a request carrying both of those fields are 400, a transfer coding
-##   other than `chunked` is 501, and a `POST` with neither field is 411, as
-##   in `std/asynchttpserver`.
+## * a body is read in pieces of at most 64 KiB, so it takes memory only as
+##   its bytes arrive: a size that is announced and never sent costs one
+##   piece, not the size;
+## * a malformed request line, header line (a field name that is not a token,
+##   such as one followed by whitespace before its colon) or chunk, a
+##   `Content-Length` that is not one decimal number, a repeated
+##   `Content-Length` or `Transfer-Encoding` line, and a request carrying both
+##   of those fields are 400, a transfer coding other than `chunked` is 501,
+##   and a `POST` with neither field is 411, as in `std/asynchttpserver`.
 ##
 ## A refused request is answered with `Connection: close` and its connection
 ## is closed, since the bytes after it cannot be framed; the server goes on
-## serving its other connections. A request within the limits reaches the
-## handler as `AsyncHttpServer` would hand it over, and the connection is kept
-## open or closed afterwards by the same rules.
+## serving its other connections. So does a transport error on a connection
+## (an `OSError` from a read or a send, the handler's `respond` included, such
+## as a peer that stopped answering): it closes that connection and is
+## reported on stderr. Any other exception from the handler propagates, as
+## with `AsyncHttpServer`. A request within the limits reaches the handler as
+## `AsyncHttpServer` would hand it over, and the connection is kept open or
+## closed afterwards by the same rules.
 ##
 ## The procs mirror `AsyncHttpServer`'s (`listen`, `getPort`,
 ## `shouldAcceptRequest`, `acceptRequest`, `serve`, `close`), so a server
@@ -53,6 +63,9 @@ const
     ## `std/asynchttpserver`'s line limit.
   defaultMaxHeaders* = 10_000
     ## `std/asynchttpserver`'s limit on header lines.
+  defaultMaxHeaderBytes* = 64 * 1024
+    ## The header-section limit when none is given: room for the large
+    ## cookie headers browsers send to `localhost`.
 
 type
   RequestLimits* = object
@@ -66,6 +79,9 @@ type
     maxHeaders*: int
       ## Most header lines of one request, and most trailer lines after a
       ## chunked body.
+    maxHeaderBytes*: int
+      ## Most bytes of all the header lines of one request together (line
+      ## ends not counted).
 
   RequestCallback* = proc (request: Request): Future[void] {.closure, gcsafe.}
     ## The handler a `BoundedHttpServer` calls: `AsyncHttpServer`'s own.
@@ -78,10 +94,12 @@ type
     limits*: RequestLimits
 
 func requestLimits*(maxBody = defaultMaxBody; maxLine = defaultMaxLine;
-                    maxHeaders = defaultMaxHeaders): RequestLimits =
+                    maxHeaders = defaultMaxHeaders;
+                    maxHeaderBytes = defaultMaxHeaderBytes): RequestLimits =
   ## Limits for `newBoundedHttpServer`; a negative value counts as 0.
   RequestLimits(maxBody: max(maxBody, 0), maxLine: max(maxLine, 0),
-                maxHeaders: max(maxHeaders, 0))
+                maxHeaders: max(maxHeaders, 0),
+                maxHeaderBytes: max(maxHeaderBytes, 0))
 
 proc newBoundedHttpServer*(limits = requestLimits();
                            reuseAddr = true): BoundedHttpServer =
@@ -94,6 +112,10 @@ proc newBoundedHttpServer*(limits = requestLimits();
 
 const accepted = HttpCode(0)
   ## Not a status: what the body reader returns for a body it has read.
+
+const TokenChars = {'!', '#', '$', '%', '&', '\'', '*', '+', '-', '.', '^',
+                    '_', '`', '|', '~', '0'..'9', 'a'..'z', 'A'..'Z'}
+  ## The characters of an HTTP token (RFC 9110 §5.6.2), such as a field name.
 
 type ChunkSize = enum
   csSize       ## a size within the budget
@@ -126,6 +148,20 @@ func parseChunkSize(line: string; budget: int; size: var int): ChunkSize =
     return csMalformed
   csSize
 
+const readPiece = 64 * 1024
+  ## The most a body read asks the connection for at once.
+
+proc recvBody(client: AsyncSocket; size: int): Future[string] {.async.} =
+  ## Reads `size` bytes in pieces of at most `readPiece`, so the result grows
+  ## only as bytes arrive; fewer bytes when the peer closes first.
+  var data = ""
+  while data.len < size:
+    let piece = await client.recv(min(size - data.len, readPiece))
+    if piece.len == 0:
+      break
+    data.add piece
+  return data
+
 proc readChunkedBody(client: AsyncSocket; limits: RequestLimits):
     Future[tuple[code: HttpCode, body: string]] {.async.} =
   ## Decodes a chunked body. Each chunk size is checked against what is left
@@ -143,7 +179,7 @@ proc readChunkedBody(client: AsyncSocket; limits: RequestLimits):
     of csSize: discard
     if size == 0:
       break
-    let data = await client.recv(size)
+    let data = await recvBody(client, size)
     if data.len != size:
       return (Http400, "")
     body.add data
@@ -243,7 +279,7 @@ proc serveRequest(client: AsyncSocket; address: string; limits: RequestLimits;
     return false
 
   # The header section.
-  var headerLines = 0
+  var headerLines, headerBytes = 0
   while true:
     line = await client.recvLine(maxLength = limits.maxLine)
     if line.len == 0:
@@ -255,6 +291,15 @@ proc serveRequest(client: AsyncSocket; address: string; limits: RequestLimits;
       break
     inc headerLines
     if headerLines > limits.maxHeaders:
+      await refuse(client, Http400)
+      return false
+    headerBytes += line.len
+    if headerBytes > limits.maxHeaderBytes:
+      await refuse(client, Http431)
+      return false
+    # A field name is a token right before its colon (RFC 9112 §5.1).
+    let colon = line.find(':')
+    if colon <= 0 or not line[0 ..< colon].allCharsInSet(TokenChars):
       await refuse(client, Http400)
       return false
     let (key, value) = parseHeader(line)
@@ -283,17 +328,18 @@ proc serveRequest(client: AsyncSocket; address: string; limits: RequestLimits;
     request.body = body
   elif sized:
     let values = seq[string](request.headers["Content-Length"])
-    var length = 0
-    if values.len != 1 or values[0].len == 0 or
-        parseSaturatedNatural(values[0], length) != values[0].len:
+    let digits = if values.len == 1: values[0].strip else: ""
+    if digits.len == 0 or not digits.allCharsInSet(Digits):
       await refuse(client, Http400)
       return false
+    var length = 0
+    discard parseSaturatedNatural(digits, length)
     if length > limits.maxBody:
       await refuse(client, Http413)
       return false
     if length > 0:
       await continueIfExpected(request)
-      request.body = await client.recv(length)
+      request.body = await recvBody(client, length)
       if request.body.len != length:
         return false # the peer closed the connection mid-body
   elif request.reqMethod == HttpPost:
@@ -317,8 +363,18 @@ proc serveConnection*(client: AsyncSocket; address: string;
   ## Serves the requests of one accepted connection, each read within
   ## `limits`, until the connection closes. For a server with an accept loop
   ## of its own; `BoundedHttpServer` calls it for every connection.
+  ##
+  ## An `OSError` on the connection, from a read or a send (the handler's
+  ## `respond` included), closes it and is reported on stderr instead of
+  ## failing the returned future: under `asyncCheck` that would end the
+  ## process. Other exceptions from `callback` propagate.
   while not client.isClosed:
-    let carryOn = await serveRequest(client, address, limits, callback)
+    var carryOn = false
+    try:
+      carryOn = await serveRequest(client, address, limits, callback)
+    except OSError as e:
+      stderr.writeLine "bounded_http_server: closed the connection from ",
+        address, ": ", e.msg.split('\n')[0]
     if not carryOn:
       if not client.isClosed:
         client.close()
