@@ -5,7 +5,7 @@
 ## symbol's markup; nothing is mocked. The GUI side, the inspector rows
 ## beside the canvas, is `tests/test_editor_vector_canvas_edits_gui.mjs`.
 
-import std/[strutils, unittest]
+import std/[monotimes, strutils, times, unittest]
 
 import isonim/editor/css_color_literal
 import isonim/editor/vector_readout
@@ -219,3 +219,204 @@ suite "literal colour channels":
     check literalColorChannels("rgb(0 0 0 / 1.5)").alpha == 255
     check literalColorChannels("rgba(0, 0, 0, 150%)").alpha == 255
     check literalColorChannels("rgb(0 0 0 / -1)").alpha == 0
+
+suite "vector layers skip definitions":
+  test "shapes inside a definition are not layers":
+    # Editor spec "Symbols": shapes inside `<defs>` or `<symbol>` are
+    # definitions, not objects. Clip paths, masks and patterns hold
+    # shapes that are never drawn where they are written either.
+    for (open, close) in [("<defs>", "</defs>"), ("<symbol id=\"s\">", "</symbol>"),
+        ("<clipPath id=\"c\">", "</clipPath>"), ("<mask id=\"m\">", "</mask>"),
+        ("<pattern id=\"p\" width=\"4\" height=\"4\">", "</pattern>")]:
+      check svgLayerNames(svg(open & "<rect id=\"hidden\" width=\"2\" height=\"2\"/>" &
+        "<g><circle r=\"1\"/></g>" & close &
+        "<path id=\"drawn\" d=\"M0 0h9v9z\"/>")) == @["drawn"]
+      check svgLayerNames(open & "<path d=\"M0 0h1v1z\"/>" & close).len == 0
+    # Definitions nest, and an empty definition element opens nothing.
+    check svgLayerNames(svg("<defs><pattern id=\"p\"><rect width=\"1\" height=\"1\"/>" &
+      "</pattern><rect id=\"after-pattern\" width=\"1\" height=\"1\"/></defs>" &
+      "<defs/><circle data-name=\"Dial\" r=\"4\"/>")) == @["Dial"]
+    # The generated names count only drawn shapes: the drawn path is the
+    # first path, and the first drawn rect is the frame.
+    check svgLayerNames(svg("<defs><path d=\"M0 0h1v1z\"/><rect width=\"1\" height=\"1\"/>" &
+      "</defs><rect width=\"9\" height=\"9\"/><path d=\"M0 0h9v9z\"/>")) ==
+      @["Artboard Frame", "Path 1"]
+
+suite "vector inspector readout skips definitions":
+  test "a shape inside a definition is not the shape the paint is read from":
+    for (open, close) in [("<defs>", "</defs>"), ("<symbol id=\"s\">", "</symbol>"),
+        ("<clipPath id=\"c\">", "</clipPath>"), ("<mask id=\"m\">", "</mask>"),
+        ("<pattern id=\"p\" width=\"4\" height=\"4\">", "</pattern>")]:
+      let markup = open & "<path d=\"M0 0h1v1z\" fill=\"#FF0000\" stroke=\"#00FF00\" " &
+        "stroke-width=\"7\"/>" & close &
+        "<path d=\"M0 0h9v9z\" fill=\"#0000FF\" stroke=\"#112233\"/>"
+      check fill(markup) == (color: "#0000FF", implicit: false)
+      check stroke(markup) == (color: "#112233", implicit: false)
+      check strokeDetails(markup)[0] == (value: "1", implicit: true)
+      # Content that draws only inside a definition draws nothing.
+      let hidden = open & "<path d=\"M0 0h1v1z\" fill=\"#FF0000\" stroke=\"#00FF00\"/>" & close
+      check fill(hidden) == (color: "", implicit: false)
+      check stroke(hidden) == (color: "", implicit: false)
+
+    # A group that opens and closes inside a definition leaves out only
+    # what it holds: the drawn shape after it inherits from its own group.
+    check fill("<g fill=\"#00FF00\"><defs><g fill=\"#FF0000\"><path d=\"M0 0h1v1z\"/></g>" &
+      "</defs><path d=\"M0 0h9v9z\"/></g>") == (color: "#00FF00", implicit: false)
+
+suite "vector readout draws a symbol use":
+  ## Editor spec "Symbols": each `use` is a symbol use, a drawn object,
+  ## while what it refers to inside `<defs>` or `<symbol>` is a definition.
+  ## The use draws the referenced content as its own child, which inherits
+  ## the use's properties (SVG 2 "The 'use' element",
+  ## https://www.w3.org/TR/SVG2/struct.html#UseElement).
+  test "a use of a symbol in defs is one layer, painted as the symbol draws":
+    let markup = "<defs><symbol id=\"s\"><path d=\"M0 0h9v9z\" fill=\"#FF0000\"/>" &
+      "</symbol></defs><use href=\"#s\"/>"
+    check svgLayerNames(svg(markup)) == @["Symbol Use"]
+    check fill(markup) == (color: "#FF0000", implicit: false)
+    # `xlink:href` (SVG 1.1) refers as `href` does, and a symbol written
+    # outside `<defs>` is a definition all the same.
+    let xlink = "<symbol id=\"s\"><path d=\"M0 0h9v9z\" fill=\"#00FF00\" " &
+      "stroke=\"#112233\" stroke-width=\"3\"/></symbol><use xlink:href=\"#s\"/>"
+    check svgLayerNames(xlink) == @["Symbol Use"]
+    check fill(xlink) == (color: "#00FF00", implicit: false)
+    check stroke(xlink) == (color: "#112233", implicit: false)
+    check strokeDetails(xlink)[0] == (value: "3", implicit: false)
+    # Each use is its own row; a name of its own names it.
+    check svgLayerNames(svg("<defs><path id=\"p\" d=\"M0 0h1v1z\"/></defs>" &
+      "<use href=\"#p\"/><use href=\"#p\" x=\"4\"/><use data-name=\"Mark\" href=\"#p\"/>" &
+      "<path d=\"M0 0h9v9z\"/>")) == @["Symbol Use", "Symbol Use 2", "Mark", "Path 1"]
+
+  test "the referenced content inherits the use's paint, its own and the symbol's winning":
+    # The symbol sets the fill: it wins over the use's.
+    check fill("<defs><symbol id=\"s\" fill=\"#00FF00\"><path d=\"M0 0h9v9z\"/></symbol>" &
+      "</defs><use href=\"#s\" fill=\"#FF0000\"/>") == (color: "#00FF00", implicit: false)
+    # The symbol sets none: the path takes the use's fill and stroke, ...
+    let fromUse = "<defs><symbol id=\"s\"><path d=\"M0 0h9v9z\"/></symbol></defs>" &
+      "<use href=\"#s\" fill=\"#FF0000\" style=\"stroke: #0000FF\"/>"
+    check fill(fromUse) == (color: "#FF0000", implicit: false)
+    check stroke(fromUse) == (color: "#0000FF", implicit: false)
+    # ... or what the use inherits from its group, ...
+    check fill("<defs><symbol id=\"s\"><path d=\"M0 0h9v9z\"/></symbol></defs>" &
+      "<g fill=\"#ABCDEF\"><use href=\"#s\"/></g>") == (color: "#ABCDEF", implicit: false)
+    # ... else the initial black; and a fill of the path's own wins over all.
+    check fill("<defs><symbol id=\"s\"><path d=\"M0 0h9v9z\"/></symbol></defs>" &
+      "<use href=\"#s\"/>") == (color: svgInitialFill, implicit: true)
+    check fill("<defs><symbol id=\"s\" fill=\"#00FF00\"><path d=\"M0 0h9v9z\" " &
+      "fill=\"#123456\"/></symbol></defs><use href=\"#s\" fill=\"#FF0000\"/>") ==
+      (color: "#123456", implicit: false)
+
+  test "a use that refers to nothing draws nothing, and a reference cycle ends":
+    let missing = "<use href=\"#nowhere\" fill=\"#FF0000\"/>"
+    check svgLayerNames(missing) == @["Symbol Use"]
+    check fill(missing) == (color: "", implicit: false)
+    check fill("<g id=\"a\"><use href=\"#a\"/></g>") == (color: "", implicit: false)
+    check fill("<g id=\"a\"><use href=\"#a\"/><path d=\"M0 0h1v1z\" fill=\"#FF0000\"/></g>") ==
+      (color: "#FF0000", implicit: false)
+
+suite "vector readout bounds a symbol use's expansion":
+  ## A `use` draws what it refers to, and that may hold uses again. A
+  ## circular reference is an error in SVG and draws nothing; legal uses of
+  ## uses multiply, so the readout stops at `svgShapeLimit` shapes. Each
+  ## case is timed: the readout runs on every change of the open symbol.
+  proc timedShapes(markup: string): tuple[count: int, seconds: float] =
+    let started = getMonoTime()
+    let count = svgShapes(svg(markup)).len
+    (count: count, seconds: (getMonoTime() - started).inMilliseconds.float / 1000)
+
+  test "a use of an element it is inside, or of one being drawn, draws nothing":
+    # Two uses of their own group: the group's one path, and nothing more.
+    let selfUse = timedShapes("<g id=\"a\"><path d=\"M0 0h9v9z\"/>" &
+      "<use href=\"#a\"/><use href=\"#a\"/></g>")
+    check selfUse.count == 1
+    check selfUse.seconds < 1.0
+    # Two groups that use each other: each is drawn, and each use of the
+    # other draws it once, without the use that leads back.
+    let mutual = timedShapes("<g id=\"a\"><use href=\"#b\"/></g>" &
+      "<g id=\"b\"><path d=\"M0 0h9v9z\"/><use href=\"#a\"/></g>")
+    check mutual.count == 3
+    check mutual.seconds < 1.0
+
+  test "uses of uses six levels deep stop at the limit, quickly":
+    # Level 0 is one path; each level above is ten uses of the one below,
+    # so drawing level 6 would draw a million paths.
+    var defs = "<defs><path id=\"l0\" d=\"M0 0h1v1z\" fill=\"#FF0000\"/>"
+    for level in 1 .. 6:
+      defs.add "<g id=\"l" & $level & "\">"
+      for _ in 1 .. 10:
+        defs.add "<use href=\"#l" & $(level - 1) & "\"/>"
+      defs.add "</g>"
+    defs.add "</defs>"
+    let nested = timedShapes(defs & "<use href=\"#l6\"/>")
+    # The references followed (`svgUseExpansionLimit`) or the shapes drawn
+    # (`svgShapeLimit`), whichever runs out first, end the expansion.
+    check nested.count > 0 and nested.count <= svgShapeLimit
+    check nested.seconds < 1.0
+    check fill(defs & "<use href=\"#l6\"/>") == (color: "#FF0000", implicit: false)
+
+  test "a use of a clip path, mask, pattern or defs draws nothing":
+    for (open, close) in [("<clipPath id=\"t\">", "</clipPath>"),
+        ("<mask id=\"t\">", "</mask>"),
+        ("<pattern id=\"t\" width=\"4\" height=\"4\">", "</pattern>"),
+        ("<defs id=\"t\">", "</defs>")]:
+      let markup = "<defs>" & open & "<rect width=\"9\" height=\"9\" fill=\"#FF0000\"/>" &
+        close & "</defs><use href=\"#t\"/>"
+      check fill(markup) == (color: "", implicit: false)
+      check svgShapes(svg(markup)).len == 0
+
+  test "uses that end in nothing drawn stop at the limit, quickly":
+    # Each level is ten uses of the one below, and the innermost draws
+    # nothing: an empty group, or an id nothing has. No shape is drawn, so
+    # only the count of references followed ends the expansion.
+    for levels in [6, 7]:
+      for leaf in ["<g id=\"g" & $levels & "\"/>", ""]:
+        var defs = "<defs>"
+        for level in 0 ..< levels:
+          defs.add "<g id=\"g" & $level & "\">"
+          for _ in 1 .. 10:
+            defs.add "<use href=\"#g" & $(level + 1) & "\"/>"
+          defs.add "</g>"
+        defs.add leaf & "</defs>"
+        let nest = timedShapes(defs & "<use href=\"#g0\"/>")
+        check nest.count == 0
+        check nest.seconds < 1.0
+
+  test "many uses in one wide file read it once, quickly":
+    # Each lookup and each use's content is read from the markup parsed
+    # once, so thousands of uses cost little, wherever the definition is.
+    let path = "<path id=\"p\" d=\"M0 0h1v1z\" fill=\"#FF0000\"/>"
+    for count in [2_000, 20_000]:
+      let uses = repeat("<use href=\"#p\"/>", count)
+      let drawn = min(count, svgShapeLimit)
+      let defLast = timedShapes(uses & "<defs>" & path & "</defs>")
+      check defLast.count == drawn
+      check defLast.seconds < 1.0
+      let defFirst = timedShapes("<defs>" & path & "</defs>" & uses)
+      check defFirst.count == drawn
+      check defFirst.seconds < 1.0
+      let missing = timedShapes(repeat("<use href=\"#nowhere\"/>", count))
+      check missing.count == 0
+      check missing.seconds < 1.0
+    # Uses of a large group that draws nothing: each use visits the whole
+    # group, so the visits, not the shapes, end the expansion.
+    for count in [2_000, 5_000]:
+      let big = timedShapes("<defs><g id=\"big\">" & repeat("<g/>", 5_000) &
+        "</g></defs>" & repeat("<use href=\"#big\"/>", count))
+      check big.count == 0
+      check big.seconds < 1.0
+
+  test "end tags that close nothing cost nothing, quickly":
+    # Malformed markup: many groups left open, then as many end tags that
+    # close no open element, then a shape. Each such end tag is ignored at
+    # once; the shape is still drawn, inside every group.
+    for count in [30_000, 100_000]:
+      let markup = repeat("<g>", count) & repeat("</x>", count) &
+        "<path d=\"M0 0h9v9z\" fill=\"#FF0000\"/>"
+      let started = getMonoTime()
+      let shapes = svgShapes(svg(markup))
+      check shapes.len == 1
+      check fill(markup) == (color: "#FF0000", implicit: false)
+      check stroke(markup) == (color: "", implicit: false)
+      check svgLayerNames(svg(markup)) == @["Path 1"]
+      let seconds = (getMonoTime() - started).inMilliseconds.float / 1000
+      check seconds < 1.0
