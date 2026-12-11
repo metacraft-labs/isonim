@@ -43,6 +43,7 @@ type
     memo*: Memo[Node]            # cached output; owned by persistentHmrOwner
     hasMemo*: bool               # Memo[T] is a value type; track presence separately
     claimedGen*: int             # generation for prune
+    registeredGen: int           # generation of the latest registration
     lastGoodNode*: Node          # most recent successfully-produced value;
                                   # returned from the memo body when the
                                   # factory throws, so the cascade reports
@@ -51,6 +52,8 @@ type
   UiSlotRegistry* = ref object
     entries*: Table[string, UiSlot]
     currentGen*: int
+    loadGen: int                  # generation the latest load began at;
+                                  # 0 while no load is open
     persistentOwner*: OwnerBase   # memos hang off this owner
     rootDispose*: proc()          # disposes the persistent owner
 
@@ -129,17 +132,29 @@ proc hmrRegisterFactory*(loc, hash: string; factoryJs: JsObject) =
   ## going through the entry component. That is what lets unchanged ui
   ## blocks keep their DOM across a reload — the changes propagate
   ## through the slot signals only.
+  ##
+  ## Every call advances the generation. A new load begins when no load
+  ## is open (at the start and after each prune), and at a location the
+  ## open load has already registered, since a load registers each
+  ## location once. Without a prune in between, a reload is therefore
+  ## seen only from the first location it shares with the load before
+  ## it, and what it registers before that counts as that earlier load's.
   ensureUiRegistry()
   let reg = globalUiRegistry
   inc reg.currentGen
   let existing = reg.entries.getOrDefault(loc)
+  if reg.loadGen == 0 or
+      (existing != nil and existing.registeredGen >= reg.loadGen):
+    reg.loadGen = reg.currentGen
   if existing == nil:
     let sig = signals.createSignal(factoryJs)
     let slot = UiSlot(factory: sig, hash: hash, hasMemo: false,
-                      claimedGen: reg.currentGen)
+                      claimedGen: reg.currentGen,
+                      registeredGen: reg.currentGen)
     reg.entries[loc] = slot
   else:
     existing.claimedGen = reg.currentGen
+    existing.registeredGen = reg.currentGen
     if existing.hash != hash:
       # Capture and restore focus around the cascade. An ancestor
       # memo invalidation may rebuild parent containers, which briefly
@@ -154,16 +169,18 @@ proc hmrRegisterFactory*(loc, hash: string; factoryJs: JsObject) =
 
 proc pruneUnclaimed*() =
   ## Called after a batch of bootstrapHmr() registrations. Drops slots
-  ## whose factories were not re-registered in the current generation —
-  ## i.e., ui blocks deleted from the source.
+  ## not claimed since the latest load began — i.e., ui blocks deleted
+  ## from the source. The batch is then over: the next registration
+  ## begins a new load.
   ensureUiRegistry()
   let reg = globalUiRegistry
   var toRemove: seq[string] = @[]
   for loc, slot in reg.entries:
-    if slot.claimedGen != reg.currentGen:
+    if slot.claimedGen < reg.loadGen:
       toRemove.add(loc)
   for loc in toRemove:
     reg.entries.del(loc)
+  reg.loadGen = 0
 
 # Note: there's no per-invocation invoke proc here — `hmr_component.nim`
 # implements `hmrInvokeComponent` directly, since component invocation
