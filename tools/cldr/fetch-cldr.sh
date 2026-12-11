@@ -14,6 +14,7 @@
 #     locale inheritance resolved: numbers, currencies, Gregorian calendar,
 #     layout, likely subtags, parent locales, currency digits.
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
 out="${1:-.cache/cldr-49}"
 cldr_rev=96e54b273d2da4ec6fbad350ba19ff23fa24a588
 json_tag=49.0.0
@@ -38,5 +39,9 @@ for loc in "${locales[@]}"; do
   get "$base/cldr-misc-full/main/$loc/layout.json"        "$out/json/$loc/layout.json"
 done
 echo "$json_tag" > "$out/json/TAG"
+# Every input is checksum-pinned (SHA256SUMS beside this script): a changed
+# upstream file fails here instead of reaching the generator.
+(cd "$out" && sha256sum --quiet -c "$here/SHA256SUMS") \
+  || { echo "checksum mismatch in $out" >&2; exit 1; }
 echo "$cldr_rev" > "$out/xml/REV"
 echo "fetched CLDR 49 into $out"
