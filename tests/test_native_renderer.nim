@@ -2,11 +2,13 @@
 ##
 ## Validates that NativeRenderer implements RendererBackend,
 ## renders correctly, and produces identical behavior as other renderers
-## when given the same component logic.
+## when given the same component logic; and that `checkRendererBackend`
+## (`isonim/renderers/abstract_renderer`) refuses a backend that lacks one
+## of the operations it requires.
 
 import unittest
 import std/[tables, strutils]
-import isonim/renderers/native
+import isonim/renderers/[abstract_renderer, native]
 import isonim/renderers/terminal_demo as terminal
 import isonim/testing/mock_dom
 import isonim/core/[signals, computation, owner]
@@ -258,3 +260,98 @@ suite "Cross-Renderer Compatibility":
       check native.textContent(nList.children[i]) == items[i]
       check terminal.textContent(tList.children[i]) == items[i]
       check mock_dom.textContent(mList.children[i]) == items[i]
+
+# ---- checkRendererBackend: what it accepts and what it refuses ----
+
+type
+  ProbeNode = ref object
+    ## Element handle of the probe backends below.
+  ProbeEvent = ref object
+    ## Event of a probe backend's event-argument listeners.
+
+template probeBackend(B: untyped; variant: static string) =
+  ## Declares a backend `B` over `ProbeNode` with every RendererBackend
+  ## operation, except as `variant` says: "complete", "no <operation>",
+  ## "createElement returns int", or "event-argument addEventListener only".
+  type B = object
+  when variant == "createElement returns int":
+    proc createElement(r: B; tag: string): int = 0
+  elif variant != "no createElement":
+    proc createElement(r: B; tag: string): ProbeNode = ProbeNode()
+  when variant != "no createTextNode":
+    proc createTextNode(r: B; text: string): ProbeNode = ProbeNode()
+  when variant != "no appendChild":
+    proc appendChild(r: B; parent, child: ProbeNode) = discard
+  when variant != "no insertBefore":
+    proc insertBefore(r: B; parent, child, reference: ProbeNode) = discard
+  when variant != "no removeChild":
+    proc removeChild(r: B; parent, child: ProbeNode) = discard
+  when variant != "no setAttribute":
+    proc setAttribute(r: B; node: ProbeNode; name, value: string) = discard
+  when variant != "no removeAttribute":
+    proc removeAttribute(r: B; node: ProbeNode; name: string) = discard
+  when variant != "no setTextContent":
+    proc setTextContent(r: B; node: ProbeNode; text: string) = discard
+  when variant != "no setStyle":
+    proc setStyle(r: B; node: ProbeNode; prop, value: string) = discard
+  when variant == "event-argument addEventListener only":
+    proc addEventListener(r: B; node: ProbeNode; event: string;
+                          handler: proc(ev: ProbeEvent)) = discard
+  elif variant != "no addEventListener":
+    proc addEventListener(r: B; node: ProbeNode; event: string;
+                          handler: proc()) = discard
+  when variant != "no firstChild":
+    proc firstChild(r: B; node: ProbeNode): ProbeNode = nil
+  when variant != "no nextSibling":
+    proc nextSibling(r: B; node: ProbeNode): ProbeNode = nil
+  when variant != "no parentNode":
+    proc parentNode(r: B; node: ProbeNode): ProbeNode = nil
+
+probeBackend(CompleteBackend, "complete")
+probeBackend(NoCreateElement, "no createElement")
+probeBackend(NoCreateTextNode, "no createTextNode")
+probeBackend(NoAppendChild, "no appendChild")
+probeBackend(NoInsertBefore, "no insertBefore")
+probeBackend(NoRemoveChild, "no removeChild")
+probeBackend(NoSetAttribute, "no setAttribute")
+probeBackend(NoRemoveAttribute, "no removeAttribute")
+probeBackend(NoSetTextContent, "no setTextContent")
+probeBackend(NoSetStyle, "no setStyle")
+probeBackend(NoAddEventListener, "no addEventListener")
+probeBackend(NoFirstChild, "no firstChild")
+probeBackend(NoNextSibling, "no nextSibling")
+probeBackend(NoParentNode, "no parentNode")
+probeBackend(IntElements, "createElement returns int")
+probeBackend(EventArgListenersOnly, "event-argument addEventListener only")
+
+template passesCheck(B: typedesc): bool =
+  compiles(checkRendererBackend[B, ProbeNode]())
+
+const
+  completeBackendPasses = passesCheck(CompleteBackend)
+  faultyBackendsThatPass = block:
+    var passed: seq[string]
+    if passesCheck(NoCreateElement): passed.add "no createElement"
+    if passesCheck(NoCreateTextNode): passed.add "no createTextNode"
+    if passesCheck(NoAppendChild): passed.add "no appendChild"
+    if passesCheck(NoInsertBefore): passed.add "no insertBefore"
+    if passesCheck(NoRemoveChild): passed.add "no removeChild"
+    if passesCheck(NoSetAttribute): passed.add "no setAttribute"
+    if passesCheck(NoRemoveAttribute): passed.add "no removeAttribute"
+    if passesCheck(NoSetTextContent): passed.add "no setTextContent"
+    if passesCheck(NoSetStyle): passed.add "no setStyle"
+    if passesCheck(NoAddEventListener): passed.add "no addEventListener"
+    if passesCheck(NoFirstChild): passed.add "no firstChild"
+    if passesCheck(NoNextSibling): passed.add "no nextSibling"
+    if passesCheck(NoParentNode): passed.add "no parentNode"
+    if passesCheck(IntElements): passed.add "createElement returns int"
+    if passesCheck(EventArgListenersOnly):
+      passed.add "event-argument addEventListener only"
+    passed
+
+suite "RendererBackend conformance check":
+  test "a backend with all thirteen operations passes checkRendererBackend":
+    check completeBackendPasses
+
+  test "a backend missing an operation, or with a mistyped one, fails it":
+    check faultyBackendsThatPass == newSeq[string]()
