@@ -69,7 +69,8 @@ proc listening(p: Process; port: Port): bool =
 
 proc exchange(port: Port; raw: string): Reply =
   ## Sends `raw` on a new connection and reads one response. The status is
-  ## empty when the connection is refused or closed, or nothing comes in 10 s.
+  ## empty when the connection is refused or closed, or nothing comes in 10 s;
+  ## the body is empty when the response's Content-Length is not a number.
   let s = newSocket()
   try:
     s.connect("127.0.0.1", port, timeout = 10_000)
@@ -85,7 +86,7 @@ proc exchange(port: Port; raw: string): Reply =
         length = parseInt(line[colon + 1 .. ^1].strip)
     if length > 0:
       result.body = s.recv(length, timeout = 10_000)
-  except OSError, TimeoutError:
+  except OSError, TimeoutError, ValueError:
     discard
   finally:
     s.close()
