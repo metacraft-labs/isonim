@@ -51,8 +51,9 @@ proc stampPosition(html: string): int =
       if finish < 0: return cursor
       cursor = finish + 1
       continue
-    if html.startsAt("<!doctype", cursor) and cursor + 9 < html.len and
-        html[cursor + 9] in {' ', '\t', '\r', '\n', '\f', '>'}:
+    if html.startsAt("<!doctype", cursor):
+      # The keyword alone opens a doctype: in `<!DOCTYPEhtml>` the browser
+      # reads the name `html`, the missing space being only a parse error.
       let finish = tagEnd(html, cursor + 9)
       if finish < 0: return cursor
       cursor = finish + 1
