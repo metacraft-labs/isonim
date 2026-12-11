@@ -32,8 +32,8 @@ proc demoVectorSymbols(): seq[VectorSymbol] =
       svgContent: "<path d=\"M12 22s7-6.1 7-13a7 7 0 10-14 0c0 6.9 7 13 7 13z\" />",
       tags: @["map", "place"], width: 24, height: 24),
     # A symbol whose content is a whole `<svg>` document, as a symbol file
-    # holds it: the vector editor opens such a symbol on its themed artboard,
-    # where a bare `<path>` above opens on the demo canvas.
+    # holds it. The vector editor opens it on its themed artboard, as it does
+    # the bare `<path>` symbols above (read in a 64 x 64 space).
     VectorSymbol(
       name: "Summit", category: "Icons",
       svgContent: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path d=\"M2 20l7-12 4 6 3-4 6 10z\" /></svg>",

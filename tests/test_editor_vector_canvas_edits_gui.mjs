@@ -88,6 +88,14 @@
  * and how one is added, while Fill and Stroke say nothing is drawn; a
  * symbol whose content is a bare `<path>` lists that path (editor spec
  * "Symbols": a symbol's drawn shapes are its objects).
+ * (18) A symbol whose content is bare markup is drawn on its artboard with
+ * its own shapes only -- none of the demo canvas's sample shapes -- and a
+ * canvas edit of it writes its one path and nothing else (editor spec
+ * "Symbols", "Opening the vector editor").
+ *
+ * Cases 1-7 act on the demo canvas's sample shapes, so they open a symbol
+ * with no content (`__isonimShorthandVectorSymbolEmpty`), the only symbol
+ * the demo canvas is drawn for.
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -108,8 +116,8 @@ const pub=mkdtempSync(path.join(process.env.ISONIM_POPUP_ARTIFACTS||tmpdir(),'ve
 copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
-let readOnly='',svgSymbol='',pinSymbol='',symbolFill='',symbolStroke='',symbolMarkup='';
-const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';window.__isonimShorthandVectorPinSymbol='+JSON.stringify(pinSymbol)+';window.__isonimShorthandVectorSymbolFill='+JSON.stringify(symbolFill)+';window.__isonimShorthandVectorSymbolStroke='+JSON.stringify(symbolStroke)+';window.__isonimShorthandVectorSymbolMarkup='+JSON.stringify(symbolMarkup)+';</script><script src="editor.js"></script>');
+let readOnly='',svgSymbol='',pinSymbol='',symbolFill='',symbolStroke='',symbolMarkup='',symbolEmpty='';
+const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolSvg='+JSON.stringify(svgSymbol)+';window.__isonimShorthandVectorPinSymbol='+JSON.stringify(pinSymbol)+';window.__isonimShorthandVectorSymbolFill='+JSON.stringify(symbolFill)+';window.__isonimShorthandVectorSymbolStroke='+JSON.stringify(symbolStroke)+';window.__isonimShorthandVectorSymbolMarkup='+JSON.stringify(symbolMarkup)+';window.__isonimShorthandVectorSymbolEmpty='+JSON.stringify(symbolEmpty)+';</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html'};
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page());return;}
@@ -221,6 +229,10 @@ try {
     await p.keyboard.press('Escape');
     await assertPoll(()=>p.evaluate(()=>{const o=document.querySelector('[data-vector-adapter="fabric"][role="application"]').__isonimVectorEditor.canvas.getObjects().find(o=>o.name==='title');return !!(o&&o.isEditing);}),false,'the title is left');
   }
+
+  // Cases 1-7 act on the demo canvas's sample shapes (the title, the card,
+  // the demo path), which only a symbol with no content is drawn with.
+  symbolEmpty='1';
 
   // 1. Pencil, writable.
   {
@@ -389,6 +401,9 @@ try {
     cases.push('the toolbars keep every action on screen at 1440, 900 and 769px; clicking one leaves the canvas in place');
   }
 
+  // From here on the symbols have content, drawn on their artboard.
+  symbolEmpty='';
+
   // 8. A symbol whose content is a whole `<svg>`, opened on its artboard:
   // the path-node overlay is shown, at the symbol's drawn path, and a node
   // drag is one edit of that path.
@@ -493,8 +508,8 @@ try {
     await p.locator('[data-vector-editor-back="true"]').click();
     await p.locator('[data-vector-edit-target="Vector Symbols/Pin"]').click();
     await assertPoll(()=>host().getAttribute('data-vector-symbol-name'),'Pin','the Pin symbol is opened');
-    await assertPoll(async()=>(await state()).width,720,'the Pin symbol is drawn on the demo canvas');
-    const pinNodes=[{id:'node-0',x:60,y:300},{id:'node-1',x:100,y:340},{id:'node-2',x:140,y:300}];
+    await assertPoll(async()=>(await state()).width,380,'the Pin symbol, bare markup, is drawn on its artboard');
+    const pinNodes=[{id:'node-0',x:145,y:181},{id:'node-1',x:190,y:226},{id:'node-2',x:235,y:181}];
     await assertPoll(async()=>(await state()).nodes,pinNodes,'the editable path is the Pin symbol\'s path, not the Compass symbol\'s');
     await assertPoll(async()=>(await host().getAttribute('data-vector-accepted-count'))===(await host().getAttribute('data-vector-object-count'))&&(await count())>0,true,'the Pin symbol is drawn and taken as the accepted canvas');
     await p.waitForTimeout(500);
@@ -514,8 +529,8 @@ try {
     await p.locator('[data-vector-action="path-nudge-right"]').first().click();
     await written(s0,'the Pin nudge');
     const nudged=await state();
-    assert.deepEqual(nudged.nodes,[{id:'node-0',x:64,y:300},pinNodes[1],pinNodes[2]],'the nudge moves the Pin path\'s selected node');
-    assert.deepEqual(nudged.editable,[[64,300],[100,340],[140,300]],'the canvas draws the nudged Pin path');
+    assert.deepEqual(nudged.nodes,[{id:'node-0',x:149,y:181},pinNodes[1],pinNodes[2]],'the nudge moves the Pin path\'s selected node');
+    assert.deepEqual(nudged.editable,[[149,181],[190,226],[235,181]],'the canvas draws the nudged Pin path');
     assert.equal(nudged.undo,1,'the nudge is the Pin path\'s one path-history entry');
     assert.deepEqual(leftover(nudged),[],'the nudge draws no leftover of the Compass path');
     assert.equal(nudged.paths.length,pin.paths.length,'the nudge adds no path to the canvas');
@@ -547,11 +562,11 @@ try {
     await p.locator('[data-vector-editor-back="true"]').click();
     await p.locator('[data-vector-edit-target="Vector Symbols/Pin"]').click();
     await assertPoll(()=>host().getAttribute('data-vector-symbol-name'),'Pin','the Pin symbol is opened');
-    await assertPoll(async()=>(await state()).width,720,'the Pin symbol is drawn on the demo canvas');
+    await assertPoll(async()=>(await state()).width,380,'the Pin symbol, bare markup, is drawn on its artboard');
     await assertPoll(async()=>(await host().getAttribute('data-vector-accepted-count'))===(await host().getAttribute('data-vector-object-count'))&&(await count())>0,true,'the Pin symbol is drawn and taken as the accepted canvas');
     await p.waitForTimeout(500);
     const pin=await state();
-    const pinNodes=[[60,300],[100,340],[140,300]];
+    const pinNodes=[[145,181],[190,226],[235,181]];
     assert.deepEqual(pin.nodes,pinNodes,'the editable path is the Pin symbol\'s');
     assert.deepEqual(pin.editable,pinNodes,'the canvas draws the Pin path');
     assert.deepEqual(compassAt(pin),[],'no canvas path is the Compass symbol\'s');
@@ -560,7 +575,7 @@ try {
     const n=await events();
     await p.locator('[data-vector-action="path-nudge-right"]').first().click();
     const p1=await written(c1,'the Pin nudge');
-    const nudgedNodes=[[64,300],[100,340],[140,300]];
+    const nudgedNodes=[[149,181],[190,226],[235,181]];
     const nudged=await state();
     assert.deepEqual(nudged.editable,nudgedNodes,'the canvas draws the nudged Pin path');
     await editorKey('Control+z');
@@ -688,11 +703,9 @@ try {
     }
     // The Pin path's shape wherever, and at whatever scale, the canvas draws
     // it: for every three-point canvas path, each segment's width over its
-    // height. As opened the Pin path falls 40 over 40 and rises 40 over 40
-    // ([1,1]); a nudge of its first node right by 4 makes the first segment
-    // 36 wide ([0.9,1]). (An edit of this bare-path symbol writes the whole
-    // canvas it is drawn on, so opened again it is drawn from that, on an
-    // artboard: the Pin path is one of the paths there.)
+    // height. As opened the Pin path, drawn on its artboard, falls 45 over
+    // 45 and rises 45 over 45 ([1,1]); a nudge of its first node right by 4
+    // makes the first segment 41 wide ([0.9,1]).
     const shapes=()=>p.evaluate(()=>{const e=document.querySelector('[data-vector-adapter="fabric"][role="application"]').__isonimVectorEditor;const r=(v)=>Math.round(v*10)/10;
       return e.canvas.getObjects().filter(o=>o instanceof fabric.Path).map(o=>fabric.util.transformPath(o.path,o.calcTransformMatrix(),o.pathOffset).map(c=>c.length>=3?[c[c.length-2],c[c.length-1]]:null).filter(Boolean))
         .filter(ps=>ps.length===3).map(ps=>[r((ps[1][0]-ps[0][0])/(ps[1][1]-ps[0][1])),r((ps[2][0]-ps[1][0])/(ps[1][1]-ps[2][1]))]).map(String);});
@@ -916,6 +929,37 @@ try {
     svgSymbol='';symbolMarkup='';
     assert.deepEqual(wrong,[],'the Layers panel lists the symbol\'s shapes, and says when there are none');
     cases.push('the Layers panel lists the symbol\'s shapes: an empty note and no rows for a symbol that draws none, the path of a bare-path symbol');
+  }
+
+  // 18. A symbol whose content is bare markup (the example's Compass path,
+  // as its sidebar row opens it) is drawn as its file holds it: on its
+  // artboard, its one path and none of the demo canvas's sample shapes, so
+  // a canvas edit writes that path and nothing else (editor spec "Symbols":
+  // a symbol's file holds one SVG whose drawn shapes are its objects;
+  // "Opening the vector editor": the symbol is loaded as its file holds it).
+  {
+    await openVector(false);
+    const shown=()=>p.evaluate(()=>{const e=document.querySelector('[data-vector-adapter="fabric"][role="application"]').__isonimVectorEditor;
+      return {width:e.canvas.getWidth(),height:e.canvas.getHeight(),
+        objects:e.canvas.getObjects().map(o=>o.type),
+        demo:e.canvas.getObjects().filter(o=>['title','card','check-path','badge'].includes(o.name)).map(o=>o.name)};});
+    const before=await shown();
+    assert.deepEqual(before,{width:380,height:380,objects:['path'],demo:[]},'the bare-markup symbol is drawn on its artboard with its one path and no demo shapes');
+    const s0=await sources();
+    await p.locator('[data-vector-action="path-nudge-right"]').first().click();
+    const s1=await written(s0,'the bare-markup symbol\'s node nudge');
+    // The written content: one SVG holding the symbol's one path, and no
+    // sample shape, text or canvas ground.
+    const written1=s1.replace(/<!--[\s\S]*?-->/g,'');
+    assert.equal((written1.match(/<path\b/g)||[]).length,1,'the edit writes the symbol\'s one path: '+s1);
+    for(const tag of ['rect','circle','ellipse','text','polyline','polygon','line'])
+      assert.equal(new RegExp('<'+tag+'\\b').test(written1),false,'the edit writes no <'+tag+'>: '+s1);
+    const after=await shown();
+    assert.deepEqual(after.demo,[],'the edit leaves no demo shape on the canvas');
+    assert.deepEqual(after.objects,['path'],'the canvas still holds the symbol\'s one path');
+    // The Layers panel lists that path alone, as before the edit.
+    assert.deepEqual(await p.evaluate(()=>Array.from(document.querySelectorAll('[aria-label^="Select vector layer "]')).map(n=>n.getAttribute('aria-label').slice('Select vector layer '.length))),['Path 1'],'the Layers panel lists the symbol\'s path alone');
+    cases.push('a bare-markup symbol is drawn on its artboard with only its own shapes, and a canvas edit writes only those');
   }
 
   assert.deepEqual(errors,[]);

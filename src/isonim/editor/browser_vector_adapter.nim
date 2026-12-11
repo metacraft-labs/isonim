@@ -45,7 +45,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     activeTool: string; canvasShowsContent = false) =
   ## Mount the vector canvas on ``host``, or, when it is mounted, set its
   ## tool and load the symbol again when the symbol or the kind of its
-  ## content (a whole ``<svg>`` or not) changed. ``canvasShowsContent``: the
+  ## content (some content, or none) changed. ``canvasShowsContent``: the
   ## content is what the canvas already shows -- an edit it made, or an undo
   ## or redo it followed -- so a change of the open symbol's content does
   ## not load it again (that would drop the canvases kept for the history);
@@ -79,7 +79,16 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     host.dataset.vectorAdapterStatus = 'missing-fabric';
     return;
   }
-  const symbolKey = `${symbolName}|${initialSvg && initialSvg.trim().includes('<svg') ? 'svg' : 'empty'}`;
+  // A symbol with content -- a whole `<svg>` or bare markup -- is drawn on
+  // its artboard, as its file holds it: its own shapes and nothing else
+  // (editor spec "Symbols": a symbol's file holds one SVG whose drawn shapes
+  // are the symbol's objects; "Opening the vector editor": the symbol is
+  // loaded as its file holds it). Bare markup is read in the 64 x 64 space
+  // the editor gives content with no `<svg>` of its own (`importSvg`, and
+  // the size the vector view reports for it). Only a symbol with no content
+  // at all is drawn on the demo canvas.
+  const symbolHasContent = (svg) => Boolean(svg && svg.trim().length > 0);
+  const symbolKey = `${symbolName}|${symbolHasContent(initialSvg) ? 'content' : 'empty'}`;
   if (host.__isonimVectorEditor) {
     // The mount runs again whenever the symbol list changes, which every
     // accepted edit and every undo or redo does. A shape tool draws its
@@ -161,9 +170,9 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   host.setAttribute('role', 'application');
   host.setAttribute('aria-label', 'Fabric vector editor canvas');
 
-  const hasInitialSvg = Boolean(initialSvg && initialSvg.trim().includes('<svg'));
-  const canvasW = hasInitialSvg ? 380 : 720;
-  const canvasH = hasInitialSvg ? 380 : 420;
+  const hasContent = symbolHasContent(initialSvg);
+  const canvasW = hasContent ? 380 : 720;
+  const canvasH = hasContent ? 380 : 420;
   // The host is exactly the canvas's size: a symbol's artboard and the demo
   // canvas differ in size, and a host smaller than its canvas would clip
   // part of the canvas out of reach (the canvas keeps its size; the canvas
@@ -199,9 +208,8 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   // Dark theme's sidebar colour the artboard used before, for a host with
   // no theme above it.
   //
-  // The demo canvas (a symbol whose content is not a whole `<svg>`) keeps
-  // its fixed dark ground: that canvas is exported with its background, so
-  // its colour is part of what the symbol's file receives, and its sample
+  // The demo canvas (a symbol with no content) keeps its fixed dark
+  // ground: that canvas is exported with its background, and its sample
   // shapes and title are drawn for a dark ground.
   const artboardFallback = '#15161F';
   const demoCanvasBackground = '#111827';
@@ -215,7 +223,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   const canvas = new fabricLib.Canvas(canvasEl, {
     selection: true,
     preserveObjectStacking: true,
-    backgroundColor: hasInitialSvg ? artboardBackground() : demoCanvasBackground
+    backgroundColor: hasContent ? artboardBackground() : demoCanvasBackground
   });
   canvas.isDrawingMode = false;
   host.dataset.vectorCanvasBackground = canvas.backgroundColor;
@@ -242,10 +250,11 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       { attributes: true, attributeFilter: ['data-theme'], subtree: true });
     globalThis.__isonimViewCleanup(host, () => themeObserver.disconnect());
   }
-  // The demo canvas a symbol whose content is not a whole `<svg>` is drawn
-  // on: a title naming the symbol and a few sample shapes, beside the
-  // symbol's own path (the editable path) and its imported content. Drawn
-  // when such a symbol is mounted and again when one is loaded.
+  // The demo canvas a symbol with no content is drawn on: a title naming
+  // the symbol and a few sample shapes, beside the demo's editable path.
+  // A symbol with content is never drawn here, so these shapes are never
+  // exported into it. Drawn when such a symbol is mounted and again when
+  // one is loaded.
   const addDemoScene = (name) => {
     const title = new fabricLib.Textbox(name || 'Vector symbol', {
       left: 36, top: 28, width: 220, fontSize: 18, fill: '#e5e7eb',
@@ -268,7 +277,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
     canvas.setActiveObject(rect);
     canvas.renderAll();
   };
-  if (hasInitialSvg) {
+  if (hasContent) {
     artboardBounds = { x: 46, y: 46, size: 288 };
     canvas.renderAll();
   } else {
@@ -366,8 +375,8 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         return false;
       }
     },
-    // The demo canvas's editable path: the first path of the symbol now
-    // shown (the one mounted, or the one `loadSymbol` loaded last).
+    // The demo canvas's editable path: the demo's sample path, the symbol
+    // drawn there having no content and so no path of its own.
     initEditablePath() {
       const initialPathData = this.extractEditablePathData(this.initialSvg) || this.fallbackPathData;
       if (this.setPaperPathData(initialPathData, 'path-load')) {
@@ -1035,13 +1044,37 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       host.dataset.vectorActiveScaleX = obj && obj.scaleX != null ? String(Number(obj.scaleX).toFixed(2)) : '';
       if (typeof this.syncPathOverlay === 'function') this.syncPathOverlay();
     },
+    // A shape tool's shape, added and selected. Its place is given for the
+    // demo canvas (720 x 420); on a symbol's artboard it is drawn at that
+    // place scaled into the artboard and kept inside it, so the shape is
+    // part of the symbol's drawing -- the export's viewBox is the artboard
+    // (`rawSvg`), and a shape outside it would be written into the symbol's
+    // file yet never be seen.
+    addDrawn(obj) {
+      if (artboardBounds) {
+        obj.setCoords();
+        const box = obj.getBoundingRect();
+        const scale = artboardBounds.size / 720;
+        // The start that keeps [start, start + extent] inside the
+        // artboard along one axis (``origin`` is 'x' or 'y').
+        const fit = (start, extent, origin) => {
+          const last = artboardBounds[origin] + artboardBounds.size - extent;
+          return Math.max(artboardBounds[origin], Math.min(start, last));
+        };
+        const left = fit(artboardBounds.x + box.left * scale, box.width, 'x');
+        const top = fit(artboardBounds.y + box.top * scale, box.height, 'y');
+        obj.set({ left: obj.left + (left - box.left), top: obj.top + (top - box.top) });
+        obj.setCoords();
+      }
+      canvas.add(obj); canvas.setActiveObject(obj); this.syncSelection();
+    },
     addRect() {
       const obj = new fabricLib.Rect({
         left: 378, top: 88, width: 112, height: 72, rx: 6, ry: 6,
         fill: 'rgba(59,130,246,0.18)', stroke: '#93C5FD', strokeWidth: 2,
         selectable: true, name: 'drawn-rectangle'
       });
-      canvas.add(obj); canvas.setActiveObject(obj); this.syncSelection();
+      this.addDrawn(obj);
       this.recordSourceChange('add-rectangle');
     },
     addEllipse() {
@@ -1050,7 +1083,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         stroke: '#F59E0B', strokeWidth: 2, selectable: true,
         name: 'drawn-ellipse'
       });
-      canvas.add(obj); canvas.setActiveObject(obj); this.syncSelection();
+      this.addDrawn(obj);
       this.recordSourceChange('add-ellipse');
     },
     addPolygon() {
@@ -1062,7 +1095,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         stroke: '#93C5FD', strokeWidth: 2, selectable: true,
         name: 'drawn-polygon'
       });
-      canvas.add(obj); canvas.setActiveObject(obj); this.syncSelection();
+      this.addDrawn(obj);
       this.recordSourceChange('add-polygon');
     },
     addStar() {
@@ -1077,7 +1110,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         stroke: '#F59E0B', strokeWidth: 2, selectable: true,
         name: 'drawn-star'
       });
-      canvas.add(obj); canvas.setActiveObject(obj); this.syncSelection();
+      this.addDrawn(obj);
       this.recordSourceChange('add-star');
     },
     addLine() {
@@ -1085,7 +1118,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         stroke: '#E5E7EB', strokeWidth: 4, selectable: true,
         name: 'drawn-line'
       });
-      canvas.add(obj); canvas.setActiveObject(obj); this.syncSelection();
+      this.addDrawn(obj);
       this.recordSourceChange('add-line');
     },
     addText() {
@@ -1093,7 +1126,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         left: 500, top: 160, width: 120, fontSize: 22, fill: '#F8FAFC',
         selectable: true, name: 'drawn-text'
       });
-      canvas.add(obj); canvas.setActiveObject(obj); this.syncSelection();
+      this.addDrawn(obj);
       this.recordSourceChange('add-text');
     },
     duplicateSelected() {
@@ -1166,11 +1199,11 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       this.syncPathOverlay();
       return true;
     },
-    hasSymbolArtboard: hasInitialSvg,
+    hasSymbolArtboard: hasContent,
     loadSymbol(nextName, nextSvg) {
-      const isSvg = Boolean(nextSvg && nextSvg.trim().includes('<svg'));
+      const nextHasContent = symbolHasContent(nextSvg);
       this.initialSvg = nextSvg || '';
-      this.hasSymbolArtboard = isSvg;
+      this.hasSymbolArtboard = nextHasContent;
       host.dataset.vectorSymbolName = nextName || 'Vector symbol';
       canvas.clear();
       overlay.innerHTML = '';
@@ -1181,7 +1214,7 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
       // canvas accepted below -- this symbol as loaded -- is the one for
       // that entry, and an undo of this symbol's first edit comes back to it.
       this.historySnapshots = new Map();
-      if (isSvg) {
+      if (nextHasContent) {
         const size = 380;
         canvas.setDimensions({ width: size, height: size });
         canvasEl.style.width = `${size}px`;
@@ -1210,10 +1243,10 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
         canvas.backgroundColor = demoCanvasBackground;
         host.dataset.vectorCanvasBackground = canvas.backgroundColor;
         artboardBounds = null;
-        // As the mount draws such a symbol: the previous symbol's editable
-        // path and its history go, the demo canvas is drawn again, the new
-        // symbol's path becomes the editable path, and the canvas -- once
-        // the symbol's content is imported -- is the accepted one.
+        // As the mount draws a symbol with no content: the previous
+        // symbol's editable path and its history go, the demo canvas is
+        // drawn again with its sample path as the editable path, and that
+        // canvas is the accepted one.
         this.clearEditablePath();
         addDemoScene(nextName);
         this.initEditablePath();
@@ -1612,13 +1645,13 @@ proc mountFabricVectorEditor*[E](host: E; symbolName, initialSvg,
   });
   // The demo canvas's editable path now; a symbol's own path once its
   // shapes are imported onto the artboard (bindArtboardPath).
-  if (!hasInitialSvg) {
+  if (!hasContent) {
     state.initEditablePath();
   }
   // The loaded symbol is the first accepted canvas (taken again once the
   // asynchronous import has added its objects).
   state.acceptCurrent();
-  state.importSvg(initialSvg, { silent: true, accept: true, centerArtboard: hasInitialSvg });
+  state.importSvg(initialSvg, { silent: true, accept: true, centerArtboard: hasContent });
   state.setTool(activeTool);
   state.syncSelection();
   import('./svgo.browser.js').then((svgo) => {

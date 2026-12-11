@@ -20,11 +20,15 @@
  * and a corner resize of the card and the badge, cancelled by Escape: every
  * shape's full transform is as before the drag (a resize or skew anchors
  * the opposite corner or side), nothing is recorded, and the next accepted
- * edit writes the shapes at their places. (11) A resize of a band selection
+ * edit writes the shapes at their places. (11) A resize of a selection
  * holding the editable path's shape, cancelled: its shape and nodes stay
  * where they were and the next nudge starts there. After a node-drag
  * cancel (1-3), the editable path's canvas shape is drawn at the nodes from
  * before the drag.
+ *
+ * The symbol opened has no content (`__isonimShorthandVectorSymbolEmpty`),
+ * so the canvas shows its demo canvas and the sample shapes these cases act
+ * on; a symbol with content shows only its own shapes, on its artboard.
  *
  * Pointer cancellation and a lost capture cannot be produced by a mouse;
  * they are dispatched as the browser would (a `pointercancel` PointerEvent
@@ -49,7 +53,7 @@ copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
 let readOnly='';
-const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";</script><script src="editor.js"></script>');
+const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolEmpty="1";</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html'};
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page());return;}
@@ -339,14 +343,17 @@ try {
     cases.push(label+' cancelled by Escape puts every shape back as it was, and the next edit writes them there');
   }
   {
-    // The editable path's shape and the title, band-selected from an empty
-    // spot (the shape alone lies under its node handles), resized by the
-    // selection's corner handle and cancelled.
+    // The editable path's shape and the title, selected by a click inside
+    // the shape, away from its node handles, and a Shift-click on the
+    // title, resized by the selection's corner handle and cancelled.
     await openAndTrack();
     const s0=await sources(),e0=await events(),n0=await node0(),shape0=await pathShape();
-    await drag([70,3],-68,19);
+    // The demo canvas's editable path, `M 100 160 L 148 205 L 232 108`, is
+    // drawn above the card; (180, 150) is inside its bounds and clear of
+    // its nodes. The title's text starts at (36, 28).
+    await click(180,150);await click(100,36,{shift:true});
     const members=await active();
-    assert.ok(members.includes('editable-path')&&members.includes('title'),'the band selected the editable path\'s shape and the title ('+members.join(',')+')');
+    assert.ok(members.includes('editable-path')&&members.includes('title'),'the clicks selected the editable path\'s shape and the title ('+members.join(',')+')');
     const before=await all();
     const corner=await control(null,'br');
     await cancelledDrag(corner,50,40);

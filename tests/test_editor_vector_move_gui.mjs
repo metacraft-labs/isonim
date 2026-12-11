@@ -20,11 +20,15 @@
  * redo move both, and a refused move after it (writes withdrawn) goes back
  * to it. (4) A path-node drag and a node nudge stay one change each, and a
  * click on a node is none; a pointer move of the editable path's shape (in
- * a band selection) is one change too, and the next node nudge starts
- * where the shape was moved to. (5) A click that moves nothing stages
+ * a selection with the title) is one change too, and the next node nudge
+ * starts where the shape was moved to. (5) A click that moves nothing stages
  * nothing. Read-only: (6) a refused move, rotation and multi-selection move
  * each put the shapes back, show the reason, stage and write nothing, and
  * cause no further source change.
+ *
+ * The symbol opened has no content (`__isonimShorthandVectorSymbolEmpty`),
+ * so the canvas shows its demo canvas and the sample shapes these cases act
+ * on; a symbol with content shows only its own shapes, on its artboard.
  *
  * No mocks: the editor example's real vector view, fabric adapter and
  * writer (`tests/helpers/editor_shorthand_order_workspace.nim`), served by a
@@ -45,7 +49,7 @@ copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
 let readOnly='';
-const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";</script><script src="editor.js"></script>');
+const page=()=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandReadOnly='+JSON.stringify(readOnly)+';window.__isonimShorthandVectorSymbols="1";window.__isonimShorthandVectorSymbolEmpty="1";</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html'};
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page());return;}
@@ -263,12 +267,15 @@ try {
     assert.equal(await events(),2,'a click on a node is no source change');
     const before=await node0();
     const depth=Number(await host().getAttribute('data-vector-path-undo-depth'));
-    // The editable path's shape, moved with the pointer: a band selection
-    // from an empty spot takes it and the title (the shape alone lies under
-    // its node handles), and the selection is dragged by the title.
-    await drag([2,2],58,22);
+    // The editable path's shape, moved with the pointer: a click inside
+    // the shape, away from its node handles, and a Shift-click on the title
+    // select the two, and the selection is dragged by the title.
+    // The demo canvas's editable path, `M 100 160 L 148 205 L 232 108`, is
+    // drawn above the card; (180, 150) is inside its bounds and clear of
+    // its nodes. The title's text starts at (36, 28).
+    await click(180,150);await click(100,36,{shift:true});
     const members=await active();
-    assert.ok(members.includes('editable-path')&&members.includes('title'),'the band selected the editable path\'s shape and the title ('+members.join(',')+')');
+    assert.ok(members.includes('editable-path')&&members.includes('title'),'the clicks selected the editable path\'s shape and the title ('+members.join(',')+')');
     await drag([100,30],24,16);
     const s3=await written(s2,'the move of the editable path\'s shape');
     await p.waitForTimeout(800);
