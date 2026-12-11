@@ -7,7 +7,7 @@
 ## of the operations it requires.
 
 import unittest
-import std/[tables, strutils]
+import std/[algorithm, sequtils, tables, strutils]
 import isonim/renderers/[abstract_renderer, native]
 import isonim/renderers/terminal_demo as terminal
 import isonim/testing/mock_dom
@@ -130,6 +130,148 @@ suite "Native Renderer - Basic Operations":
     check r.nextSibling(a) == b
     check r.nextSibling(b) == nil
     check r.parentNode(a) == parent
+
+suite "Native Renderer - Tags, ids and initial state":
+  test "each HTML-like tag maps to its widget kind, and unknown tags to a panel":
+    let r = NativeRenderer()
+    for tag in ["div", "section", "article", "main", "aside", "nav", "header",
+                "footer", "form", "details", "summary", "x-unknown"]:
+      check (tag, r.createElement(tag).kind) == (tag, nwkPanel)
+    for tag in ["span", "p", "h1", "h2", "h3", "h4", "h5", "h6", "label",
+                "strong", "em"]:
+      check (tag, r.createElement(tag).kind) == (tag, nwkLabel)
+    for tag in ["ul", "ol"]:
+      check (tag, r.createElement(tag).kind) == (tag, nwkList)
+    check r.createElement("li").kind == nwkListItem
+
+  test "a tag's semantics set the widget's starting layout direction":
+    let r = NativeRenderer()
+    for tag in ["header", "footer", "nav", "span"]:
+      check (tag, r.createElement(tag).layout) == (tag, ldHorizontal)
+    for tag in ["div", "section", "article", "main", "ul", "ol", "form",
+                "details", "li", "p", "button", "x-unknown"]:
+      check (tag, r.createElement(tag).layout) == (tag, ldVertical)
+
+  test "every widget gets an id no other widget has":
+    let r = NativeRenderer()
+    let panel = r.createElement("div")
+    let label = r.createElement("span")
+    let first = r.createTextNode("first")
+    let second = r.createTextNode("second")
+    r.setTextContent(panel, "panel text")
+    r.setTextContent(label, "label text")
+    let ids = @[panel.id, label.id, first.id, second.id,
+                panel.children[0].id, label.children[0].id]
+    check ids.deduplicate.len == ids.len
+
+  test "a new widget starts visible and enabled":
+    let r = NativeRenderer()
+    for node in [r.createElement("div"), r.createElement("button"),
+                 r.createElement("input"), r.createTextNode("text")]:
+      check node.visible
+      check node.enabled
+
+suite "Native Renderer - Tree edges":
+  test "insertBefore the first child puts the new child first, under the parent":
+    let r = NativeRenderer()
+    let parent = r.createElement("div")
+    let a = r.createElement("span")
+    let b = r.createElement("span")
+    r.appendChild(parent, a)
+    r.insertBefore(parent, b, a)
+    check parent.children == @[b, a]
+    check r.parentNode(b) == parent
+    check r.nextSibling(b) == a
+
+  test "insertBefore with a nil reference appends, as the DOM's does":
+    let r = NativeRenderer()
+    let parent = r.createElement("div")
+    let a = r.createElement("span")
+    let b = r.createElement("span")
+    r.appendChild(parent, a)
+    r.insertBefore(parent, b, nil)
+    check parent.children == @[a, b]
+    check r.parentNode(b) == parent
+
+  test "navigation past the ends of the tree answers nil":
+    let r = NativeRenderer()
+    let lone = r.createElement("div")
+    check r.firstChild(lone) == nil
+    check r.nextSibling(lone) == nil
+    check r.parentNode(lone) == nil
+
+  test "setTextContent leaves one text widget, parented to the element":
+    let r = NativeRenderer()
+    let panel = r.createElement("div")
+    r.appendChild(panel, r.createElement("span"))
+    r.appendChild(panel, r.createElement("span"))
+    r.setTextContent(panel, "replaced")
+    check panel.children.len == 1
+    let text = r.firstChild(panel)
+    check text.kind == nwkText
+    check text.text == "replaced"
+    check r.parentNode(text) == panel
+
+suite "Native Renderer - Attributes, styles and events":
+  test "the hidden attribute hides a widget until it is removed":
+    let r = NativeRenderer()
+    let node = r.createElement("div")
+    r.setAttribute(node, "hidden", "")
+    check not node.visible
+    r.removeAttribute(node, "hidden")
+    check node.visible
+
+  test "an input's value attribute becomes its text":
+    let r = NativeRenderer()
+    let input = r.createElement("input")
+    r.setAttribute(input, "value", "typed")
+    check input.text == "typed"
+
+  test "removeAttribute deletes the attribute":
+    let r = NativeRenderer()
+    let node = r.createElement("div")
+    r.setAttribute(node, "class", "card")
+    r.removeAttribute(node, "class")
+    check "class" notin node.attributes
+
+  test "setStyle records the property and maps layout and display both ways":
+    let r = NativeRenderer()
+    let node = r.createElement("div")
+    r.setStyle(node, "color", "red")
+    check node.styles["color"] == "red"
+    r.setStyle(node, "flex-direction", "row")
+    check node.layout == ldHorizontal
+    r.setStyle(node, "flex-direction", "column")
+    check node.layout == ldVertical
+    r.setStyle(node, "display", "none")
+    check not node.visible
+    r.setStyle(node, "display", "flex")
+    check node.visible
+
+  test "every listener registered for an event runs, in both callback forms":
+    let r = NativeRenderer()
+    let button = r.createElement("button")
+    var calls: seq[string]
+    r.addEventListener(button, "click", proc() = calls.add "first")
+    r.addEventListener(button, "click", proc() = calls.add "second")
+    r.addEventListener(button, "click", proc(ev: NativeEvent) =
+      calls.add "first with event")
+    r.addEventListener(button, "click", proc(ev: NativeEvent) =
+      calls.add "second with event")
+    button.fireEvent("click")
+    check calls.sorted == @["first", "first with event", "second",
+                            "second with event"]
+
+  test "fireEvent hands an event-argument handler a fresh event":
+    let r = NativeRenderer()
+    let input = r.createElement("input")
+    var seen: seq[NativeEvent]
+    r.addEventListener(input, "keydown", proc(ev: NativeEvent) = seen.add ev)
+    input.fireEvent("keydown")
+    require seen.len == 1
+    require seen[0] != nil
+    check seen[0].key == ""
+    check not seen[0].defaultPrevented
 
 suite "Native Renderer - Reactive":
   test "reactive counter works with NativeRenderer":
