@@ -1042,6 +1042,49 @@ suite "the shadow editor":
       check vm.stacks == (0, 0)
       dispose()
 
+  test "a length field takes only a length: inset and two lengths are refused":
+    # A shadow's offsets, blur and spread are lengths
+    # (https://www.w3.org/TR/css-backgrounds-3/#box-shadow) and inset is
+    # the layer's own toggle, so a typed value that is not one length is
+    # refused and changes nothing. Before, the keyword `inset` typed into X
+    # of `0 8px 24px ...` was written as `inset 8px 24px ...`, an inner
+    # shadow offset by what had been Y and the blur, and a second length
+    # typed into a field pushed the others along.
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = editorVm(foundation)
+      let panel = renderInspectorPanel[MockRenderer, MockNode](r, vm)
+      let editor = panel.open(shadowProperty)
+      need(editor)
+      let original = "0 8px 24px rgba(15, 23, 42, 0.12)"
+      check vm.value(shadowProperty) == original
+      let inset = editor.labelled("Toggle inset shadow")
+      need(inset)
+      for (label, name, shown) in [("X", "Shadow X offset", "0"),
+          ("Y", "Shadow Y offset", "8px"), ("Blur", "Shadow blur", "24px"),
+          ("Spread", "Shadow spread", "0")]:
+        let field = editor.labelled(name)
+        need(field)
+        for typed in ["inset", "INSET", "8px 4px"]:
+          r.typeInto(field, typed)
+          check panel.message("data-shadow-message") ==
+            label & ": type a length (" & typed & ")."
+          check vm.value(shadowProperty) == original
+          check r.inputValue(field) == shown
+          check attr(inset, "aria-pressed") == "false"
+          check vm.stacks == (0, 0)
+          check vm.inspector.pendingSourceEdits.val.len == 0
+      discard vm.applyWorkspaceFileEdits()
+      check foundation[] == DemoFoundationInitialSource
+      # A length is still taken.
+      r.typeInto(editor.labelled("Shadow X offset"), "4px")
+      check vm.value(shadowProperty) == "4px 8px 24px rgba(15, 23, 42, 0.12)"
+      check panel.message("data-shadow-message") == ""
+      check vm.stacks == (1, 0)
+      dispose()
+
 suite "the timing curve editor":
   test "presets, handle drags and keys commit transition-timing-function":
     createRoot proc(dispose: proc()) =

@@ -172,9 +172,10 @@ const cssLengthUnits* = [
   ## every length its property's validation takes (editor spec "Planned
   ## interaction parity").
 
-func isCssLength(text: string): bool =
+func isCssLength*(text: string): bool =
   ## A `<length>` as a shadow's offsets, blur and spread take it: a number
-  ## with a length unit, or a bare `0`.
+  ## with a length unit, or a bare `0`. The shadow editor's X, Y, Blur and
+  ## Spread fields take only what this reads as a length.
   var number = 0.0
   var unit = ""
   if not splitDimension(text, number, unit): return false
