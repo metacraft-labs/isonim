@@ -82,6 +82,10 @@ else:
                                          ## anonymous CSRF cookie
       cvBadToken = "bad-token"       ## the token does not match
       cvNoSession = "no-session"     ## csrfSession without a session
+      cvPolicyBinding = "policy-binding"
+        ## an exemption bound to signature authentication
+        ## (`signatureBoundExemptions`) on a route whose auth is not
+        ## `aSignature` (`csrfBindingRefused`): refused on every request
 
     PageVariant* = enum
       ## The representation of a route-manifest page a request gets
@@ -400,17 +404,27 @@ else:
     if result.len == 0:
       result = formToken
 
-  proc verifyCsrf*(ctx: RequestContext; policy: CsrfPolicy;
+  proc verifyCsrf*(ctx: RequestContext; auth: AuthPolicy; policy: CsrfPolicy;
                    formToken = ""): CsrfVerdict =
-    ## Checks a request against `policy` and records the verdict in
-    ## `ctx.csrf`.  On a state-changing request: `Origin` must be one the
-    ## instance serves, `Sec-Fetch-Site` must be `same-origin` or
-    ## `same-site`, and the token (header or `_csrf` field) must equal the
-    ## session's token (`csrfSession`) or the anonymous CSRF cookie
-    ## (`csrfAnon`), compared in constant time.  Call `resolveSession`
-    ## first.
+    ## Checks a request to a route whose policies are `auth` and `policy`,
+    ## and records the verdict in `ctx.csrf`.  On a state-changing request:
+    ## `Origin` must be one the instance serves, `Sec-Fetch-Site` must be
+    ## `same-origin` or `same-site`, and the token (header or `_csrf` field)
+    ## must equal the session's token (`csrfSession`) or the anonymous CSRF
+    ## cookie (`csrfAnon`), compared in constant time.  Call
+    ## `resolveSession` first.
+    ##
+    ## `auth` is the route's authentication policy.  An exemption bound to
+    ## signature authentication (`signatureBoundExemptions`) stands in for
+    ## the token only on a route whose `auth` is `aSignature`, where the
+    ## request's own signature takes its place.  With any other `auth` the
+    ## pair is `cvPolicyBinding`, a refusal, whatever the request's method,
+    ## as `enforcePolicies` refuses it (`csrfBindingRefused`).  `cvExempt`
+    ## does not mean the signature was checked: run `checkAuth(auth, route)`
+    ## too, as `enforcePolicies` does, before the handler.
     result =
-      if not isStateChanging(ctx.request.httpMethod): cvSafeMethod
+      if csrfBindingRefused(auth, policy): cvPolicyBinding
+      elif not isStateChanging(ctx.request.httpMethod): cvSafeMethod
       elif policy.kind == ckExempt: cvExempt
       elif policy.kind == ckNone: cvMissingToken
       elif not ctx.originAllowed(): cvBadOrigin
@@ -429,6 +443,13 @@ else:
           elif constantTimeEquals(token, cookie): cvVerified
           else: cvBadToken
     ctx.csrf = result
+
+  proc verifyCsrf*(ctx: RequestContext; policy: CsrfPolicy;
+                   formToken = ""): CsrfVerdict
+      {.error: "verifyCsrf needs the route's AuthPolicy: verifyCsrf(ctx, auth, policy, formToken)".}
+    # The form without the route's `auth`, refused at compile time: it
+    # cannot tell whether a signature-bound exemption is valid, and it used
+    # to call one exempt on any route.
 
   proc csrfPassed*(v: CsrfVerdict): bool =
     v in {cvSafeMethod, cvVerified, cvExempt}

@@ -252,7 +252,7 @@ else:
         # The session token is needed even when the route lets anonymous
         # callers in.
         await ctx.resolveSession()
-      let verdict = ctx.verifyCsrf(csrf, formToken)
+      let verdict = ctx.verifyCsrf(auth, csrf, formToken)
       if not verdict.csrfPassed:
         ctx.respondError(403, "csrf", $verdict)
         return false

@@ -161,9 +161,10 @@ suite "context.nim: CSRF (isonim-auth.md §2.5)":
   teardown:
     serverHooks = ServerHooks()
 
-  proc verdict(c: RequestContext; p: CsrfPolicy; formToken = ""): CsrfVerdict =
+  proc verdict(c: RequestContext; p: CsrfPolicy; formToken = "";
+               auth = aOptional): CsrfVerdict =
     waitFor c.resolveSession()
-    c.verifyCsrf(p, formToken)
+    c.verifyCsrf(auth, p, formToken)
 
   test "a state-changing request on a csrfNone policy is refused":
     check browserPost(cookies = "sid=user").verdict(csrfNone) == cvMissingToken
@@ -195,10 +196,35 @@ suite "context.nim: CSRF (isonim-auth.md §2.5)":
     check browserPost(token = "anon", cookies = anonCsrfCookieName & "=anon").verdict(csrfAnon) == cvVerified
     check browserPost(token = "x", cookies = anonCsrfCookieName & "=anon").verdict(csrfAnon) == cvBadToken
 
+  test "a signature-bound exemption passes only on an aSignature route":
+    # A signed-in member's own POST: authenticated by the session cookie,
+    # carrying no CSRF token.  Without the route's auth, verifyCsrf called
+    # every exemption exempt, so a handler checking CSRF itself let this
+    # request through; that form no longer compiles.
+    check not compiles(browserPost().verifyCsrf(csrfExempt("email-webhook")))
+    let c = browserPost(token = "", cookies = "sid=user")
+    check c.verdict(csrfExempt("email-webhook"), auth = aSession) == cvPolicyBinding
+    check c.session != nil and c.csrf == cvPolicyBinding
+    check not cvPolicyBinding.csrfPassed
+    # Every bound exemption, however the policy is built, with every auth,
+    # on a write and on a read: only aSignature lets the exemption stand.
+    for reason in signatureBoundExemptions:
+      let exempt = CsrfPolicy(kind: ckExempt, exemption: reason)
+      for auth in AuthPolicy:
+        let signed = auth == aSignature
+        check browserPost(token = "", cookies = "sid=user").verdict(exempt, auth = auth) ==
+          (if signed: cvExempt else: cvPolicyBinding)
+        check ctxOf("GET", cookies = "sid=user").verdict(exempt, auth = auth) ==
+          (if signed: cvSafeMethod else: cvPolicyBinding)
+    # csp-report is bound to no authentication: a public ingest.
+    for auth in AuthPolicy:
+      check browserPost(token = "").verdict(csrfExempt("csp-report"), auth = auth) == cvExempt
+
   test "an exemption passes, and only the passing verdicts pass":
     check browserPost(token = "").verdict(csrfExempt("csp-report")) == cvExempt
     check cvExempt.csrfPassed and cvVerified.csrfPassed and cvSafeMethod.csrfPassed
-    for v in [cvNotChecked, cvBadOrigin, cvBadFetchSite, cvMissingToken, cvBadToken, cvNoSession]:
+    for v in [cvNotChecked, cvBadOrigin, cvBadFetchSite, cvMissingToken, cvBadToken, cvNoSession,
+              cvPolicyBinding]:
       check not v.csrfPassed
 
   test "allowedOrigins is the whole list: the request's own Host is not added":
