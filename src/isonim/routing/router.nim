@@ -59,8 +59,13 @@ proc findMatchChain(routes: seq[RouteEntry]; path: string): (int, seq[MatchChain
         let exactM = matchPath(route.pattern, path)
         if exactM.matched and route.component != nil:
           var chain: seq[MatchChainEntry]
-          let comp = if route.layout != nil: route.layout else: route.component
-          chain.add(MatchChainEntry(component: comp, params: exactM.params))
+          if route.layout != nil:
+            # The layout wraps the parent's own component as it wraps a
+            # child: the tree renderRoute (ssr.nim) renders for this path.
+            chain.add(MatchChainEntry(component: route.layout, params: exactM.params))
+            chain.add(MatchChainEntry(component: route.component, params: @[]))
+          else:
+            chain.add(MatchChainEntry(component: route.component, params: exactM.params))
           return (i, chain)
     else:
       # Leaf route: exact match
