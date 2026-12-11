@@ -2,12 +2,20 @@
 ## reload lifecycle driven by a stand-in Reprobuild agent.
 ##
 ## MOCK POLICY (workspace rule: every mock justified in the test file's
-## header). Exactly ONE double is used — ``tests/helpers/hcr_stub.nim``,
-## the HCR agent — and its justification is written out at length in that
-## file: the shipped ``librepro_hcr_agent`` exports the ten ``rb_hcr_*``
-## symbols with baseline bodies that never fire a callback, and live
-## dispatch is Reprobuild milestone HLX-M8, which is ``planned``. Linking
-## the real library would exercise IsoNim's reload lifecycle zero times.
+## header). Two doubles are used, both standing in for the HCR agent.
+##
+## ``tests/helpers/hcr_stub.nim`` is the main one, and its justification
+## is written out at length in that file: the shipped
+## ``librepro_hcr_agent`` exports the ten ``rb_hcr_*`` symbols with
+## baseline bodies that never fire a callback, and live dispatch is
+## Reprobuild milestone HLX-M8, which is ``planned``. Linking the real
+## library would exercise IsoNim's reload lifecycle zero times.
+##
+## ``CapturingAgent``, in the last suite, keeps the callbacks it is handed
+## and fires nothing by itself. It exists for the two transactions a
+## conforming agent, and therefore the stub, never produces: an
+## after-reload with no before-reload, and a stop between the two.
+## Without it the root's guards for those cases would go untested.
 ##
 ## Everything else here is real and is the production object:
 ## ``isonim/native/hmr``'s registry, ``isonim/renderers/native``'s
