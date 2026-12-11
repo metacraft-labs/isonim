@@ -96,13 +96,18 @@ def prepare(d):
      p=d/('expression_'+mode+'_'+attribute+'_'+str(depth)+'_'+arm+'.nim')
      p.write_text(expression_source(mode,attribute,expression,arm=='refusal'))
      expressions.append(dict(mode=mode,attribute=attribute,depth=depth,arm=arm,path=str(p)))
- # Restore the old admission decision in the actual client generator only.
- # Its dollar-literal fixture must compile and fail the same refusal assertion.
- # Streaming's old decision would now compile too (a `$"literal"` streams as
- # its literal) and write the credential type; it is not mutated here.
+ # Restore the old admission decision in the actual client generator, and on
+ # its own in the stream generator (the first and the last of the three).
+ # Each one's dollar-literal fixture must compile and fail the same refusal
+ # assertion: the old decision passes a `$"literal"` through unguarded, and
+ # the stream generator writes it as its literal.
  old='let attrVal = if authoredVal.kind notin {nnkStrLit, nnkRStrLit, nnkTripleStrLit}:'
  assert original.count(old)==3
- mutations['admission-client']=original.replace(old,'let attrVal = if isDynamic(authoredVal):',1)
+ new='let attrVal = if isDynamic(authoredVal):'
+ mutations['admission-client']=original.replace(old,new,1)
+ assert original.rfind(old)>original.find('proc collectNode(')
+ head,tail=original.rsplit(old,1)
+ mutations['admission-stream']=head+new+tail
  marker_paths={
   'client':('newLit("data-isonim-public"), newLit("true")','newLit("data-isonim-public-disabled"), newLit("true")'),
   'string':('tagParts.add(newLit(" data-isonim-public=\\\"true\\\""))','tagParts.add(newLit(" data-isonim-public-disabled=\\\"true\\\""))'),
@@ -177,15 +182,16 @@ def run(d,nim,node,browser=False):
     before=artifact(out);save(d/(label+'-EMITTED-BEFORE.json'),before)
     command(label+'-execute',[node,str(out)] if target=='js' else [str(out)])
     assert artifact(out)==before
-  row=next(row for row in expressions if row['mode']=='client' and row['attribute']=='type' and row['depth']==1 and row['arm']=='refusal')
-  p=Path(row['path']);label=target+'-admission-client';out=d/(label+('.js' if target=='js' else '.bin'))
-  command(label+'-compile',[*flags(target,label,['--path:'+str(d/'mutants/admission-client/src')]),'--out:'+str(out),str(p)])
-  before=artifact(out);save(d/(label+'-EMITTED-BEFORE.json'),before)
-  marker='public client dollar-literal type privacy guard'
-  hits=[index+1 for index,line in enumerate(p.read_text().splitlines()) if 'doAssert' in line and '"'+marker+'"' in line];assert len(hits)==1
-  command(label+'-execute',[node,str(out)] if target=='js' else [str(out)],expected=1,diagnostic=marker,location=f'{p}({hits[0]},')
-  assert '[AssertionDefect]' in (d/(label+'-execute.log')).read_text()
-  assert artifact(out)==before
+  for mode in ['client','stream']:
+   row=next(row for row in expressions if row['mode']==mode and row['attribute']=='type' and row['depth']==1 and row['arm']=='refusal')
+   p=Path(row['path']);label=target+'-admission-'+mode;out=d/(label+('.js' if target=='js' else '.bin'))
+   command(label+'-compile',[*flags(target,label,['--path:'+str(d/'mutants'/('admission-'+mode)/'src')]),'--out:'+str(out),str(p)])
+   before=artifact(out);save(d/(label+'-EMITTED-BEFORE.json'),before)
+   marker='public '+mode+' dollar-literal type privacy guard'
+   hits=[index+1 for index,line in enumerate(p.read_text().splitlines()) if 'doAssert' in line and '"'+marker+'"' in line];assert len(hits)==1
+   command(label+'-execute',[node,str(out)] if target=='js' else [str(out)],expected=1,diagnostic=marker,location=f'{p}({hits[0]},')
+   assert '[AssertionDefect]' in (d/(label+'-execute.log')).read_text()
+   assert artifact(out)==before
   paired.update(row['path'] for row in expressions)
   for p in sorted(d.glob('*.nim')):
    if str(p) in paired:continue
