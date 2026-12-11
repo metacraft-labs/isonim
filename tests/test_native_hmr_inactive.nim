@@ -102,3 +102,33 @@ suite "NH-M2: native HMR with -d:isonimHmr off":
       discard mountUiHot(
         proc(): NativeWidget = r.createElement("div"),
         NativeRootMount[NativeWidget](nil))
+
+suite "native HMR with -d:isonimHmr off: the rest of the surface":
+
+  test "stop clears started, and a nil entry is refused":
+    let root = newHmrRoot(proc() = discard)
+    root.start()
+    check root.started
+    root.stop()
+    check not root.started
+    expect ValueError:
+      discard newHmrRoot(nil)
+
+  test "a declared slot is not recorded, and the registration pass runs nothing":
+    # Flag off there is no registry to register into, and a production
+    # binary must carry none of the machinery.
+    var registered = 0
+    hmrDeclareSlot("demo_app.nim:3:1", proc() = inc registered)
+    check declaredUiSlotCount() == 0
+    hmrRegisterDeclaredSlots()
+    check registered == 0
+    hmrTouchSlot("demo_app.nim:3:1")      # nothing to touch, and no Defect
+
+  test "each mountUiHot call is counted, as with the flag on":
+    var r = NativeRenderer()
+    let host = r.createElement("host")
+    let before = uiHotMounts
+    let mount = mountUiHot(r, host, proc(): NativeWidget =
+      r.createElement("div"))
+    check uiHotMounts == before + 1
+    mount.dispose()
