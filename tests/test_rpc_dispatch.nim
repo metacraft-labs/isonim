@@ -42,6 +42,13 @@ proc slow(ms: int): Future[string] {.server.} =
 proc fast(): Future[string] {.server.} =
   return "fast done"
 
+proc refuseAfterAwait(why: string): Future[int] {.server.} =
+  # Awaits before it refuses, as a handler that reads first does: the
+  # exception reaches the dispatch through this proc's future and through
+  # the future of its result's encoder.
+  await sleepAsync(1)
+  raise newException(RpcBadRequest, why)
+
 proc subscribe(email: string): Future[bool] {.action(target = "/thanks").} =
   return true
 
@@ -144,6 +151,19 @@ suite "dispatchRpc — routing and bodies":
     check "disk on fire" notin c.responseBody   # not leaked to the client
     check c.failure != nil and c.failure.msg.startsWith("disk on fire")
     check c.response.header("Cache-Control") == errorCacheControl
+
+  test "a handler's RpcBadRequest after an await is 400 with exactly the message it raised":
+    # Built without -d:release (as `just test-c` builds it), asyncdispatch
+    # appends its "Async traceback", with the build's source paths, to the
+    # message of an exception an `await` re-raises.  The answer's detail
+    # is the handler's message alone, as in a release build.  The second
+    # message spans two lines: the whole of it is the detail.
+    for why in ["item 12 is a bad request", "line one\nline two"]:
+      let c = run request("/api/test_rpc_dispatch/refuseAfterAwait",
+                          $(%*{"why": why}))
+      check c.response.status == 400
+      check c.response.header("Cache-Control") == errorCacheControl
+      check parseJson(c.responseBody) == %*{"error": "bad_request", "detail": why}
 
   test "handlers may shape the response":
     let c = run request("/api/test_rpc_dispatch/setCookieFn", "{}")

@@ -20,7 +20,9 @@
 ##   setter raises `ResponseCommittedError`, and an exception (`RouteNotFound`
 ##   or any other) propagates out of the app;
 ## * before the commit `RouteNotFound` is the 404, an exception the 500,
-##   `RpcBadRequest` the 400, a redirect the redirect (no body;
+##   `RpcBadRequest` the 400 whose detail is exactly the handler's message
+##   (none of the traceback a debug build's asyncdispatch appends to it),
+##   a redirect the redirect (no body;
 ##   `page.flush()` on it raises `ValueError`), each with none of the
 ##   queued HTML;
 ## * the JSON variants are answered whole, without the hook's headers;
@@ -210,14 +212,12 @@ suite "test_manifest_streaming_page_buffered":
       check not ctx.response.committed
       check ctx.response.contentType == "application/json"
       check ctx.response.header("Cache-Control") == errorCacheControl
-      let got = parseJson(ctx.responseBody)
-      check got["error"] == answer["error"]
-      # A debug build's asyncdispatch appends the async traceback to the
-      # re-raised exception's message, so the detail starts with it (the
-      # nginx test, a release build, checks it exactly).
-      check got.hasKey("detail") == answer.hasKey("detail")
-      if answer.hasKey("detail"):
-        check got["detail"].getStr.startsWith(answer["detail"].getStr)
+      # Exactly the pipeline's answer.  This debug build's asyncdispatch
+      # appends its traceback (with the build's source paths) to the
+      # message of the exception the handler's future re-raises; the 400's
+      # detail is the handler's message alone, as in a release build (the
+      # nginx test's).
+      check parseJson(ctx.responseBody) == answer
       check "leaked" notin ctx.responseBody
       check ctx.response.header("Content-Security-Policy") == ""
       check ctx.response.header("X-Page-Hook") == ""

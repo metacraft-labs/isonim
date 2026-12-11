@@ -15,8 +15,10 @@
 ##   else the query; a missing required field, an unknown body field, a
 ##   list that is not an array and a malformed body are `400`; a `null`
 ##   `Option` is unset;
-## * the handler's `RpcBadRequest` is `400`; the response carries its
-##   entry's cache policy; `Isonim-Context` is echoed;
+## * the handler's `RpcBadRequest` is `400` whose detail is exactly the
+##   message it raised (also when it raised after an await, in this debug
+##   build); the response carries its entry's cache policy;
+##   `Isonim-Context` is echoed;
 ## * pages: the page data goes in before `</body>`; a JSON variant by
 ##   `.json` suffix or by `Accept`, with `Vary` naming `Accept` appended to
 ##   the policy's fields once; `Accept` follows RFC 9110 qvalues and
@@ -85,6 +87,10 @@ proc itemHandler(ctx: RequestContext;
                  req: ItemRequest): Future[ItemResponse] {.async.} =
   if req.q == "bad":
     raise newException(RpcBadRequest, "q may not be bad")
+  if req.q == "late":
+    # Refuses only after an await, as a handler that reads first does.
+    await sleepAsync(1)
+    raise newException(RpcBadRequest, "q may not be late")
   return ItemResponse(id: req.id, q: req.q, mode: req.mode.get("none"),
                       tags: req.tags)
 
@@ -247,6 +253,16 @@ suite "route dispatch: the handler's response":
     let ctx = serve("/items/1?q=bad")
     check ctx.response.status == 400
     check ctx.error == "bad_request"
+
+  test "the 400's detail is exactly the message the handler raised, also after an await":
+    # Built without -d:release (as `just test-c` builds it), asyncdispatch
+    # appends its "Async traceback", with the build's source paths, to the
+    # message of an exception an `await` re-raises.  The detail is the
+    # handler's message alone, as in a release build.
+    for (q, why) in [("bad", "q may not be bad"), ("late", "q may not be late")]:
+      let ctx = serve("/items/1?q=" & q)
+      check ctx.response.status == 400
+      check parseJson(ctx.responseBody) == %*{"error": "bad_request", "detail": why}
 
   test "a data response carries its entry's cache policy":
     let ctx = serve("/items/1?q=x")

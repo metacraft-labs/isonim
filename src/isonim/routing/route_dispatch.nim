@@ -279,7 +279,7 @@ proc prepare(ctx: RequestContext; spec: RouteSpec;
   try:
     (body, formToken) = decodeRpcBody(ctx.request)
   except RpcBadRequest as e:
-    ctx.respondError(400, "bad_request", e.msg)
+    ctx.respondBadRequest(e)
     return false
   true
 
@@ -334,7 +334,7 @@ proc routePrelude[Req](ctx: RequestContext;
   try:
     result.req = decodeRequest[Req](ctx.pathParams, ctx.request.queryParams, body)
   except RpcBadRequest as e:
-    ctx.respondError(400, "bad_request", e.msg)
+    ctx.respondBadRequest(e)
     return
   if not await ctx.enforcePolicies(spec.name, spec.auth, spec.csrf, formToken):
     return
@@ -358,7 +358,7 @@ proc failBeforeCommit(ctx: RequestContext; e: ref CatchableError;
   if e of RouteNotFound:
     ctx.notFound(before)
   elif e of RpcBadRequest:
-    ctx.respondError(400, "bad_request", e.msg)
+    ctx.respondBadRequest(e)
   elif ctx.answerMapped(e, before):
     discard
   else:
@@ -674,7 +674,7 @@ proc runAny*(ctx: RequestContext; spec: RouteSpec;
     try:
       (body, formToken) = decodeRpcBody(ctx.request)
     except RpcBadRequest as e:
-      ctx.respondError(400, "bad_request", e.msg)
+      ctx.respondBadRequest(e)
       return
   ctx.beginCachePolicy(spec.cache, spec.cacheOverrides)
   if not await ctx.enforcePolicies(spec.name, spec.auth, spec.csrf, formToken):

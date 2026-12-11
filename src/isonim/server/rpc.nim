@@ -26,7 +26,9 @@
 ##    action submitted by a browser form without JavaScript answers `303`
 ##    to its target instead (redirect-after-POST).  A handler that raises
 ##    gives `500 internal` (the error is kept on the context for the server
-##    to log).
+##    to log); one that raises `RpcBadRequest` gives `400 bad_request`
+##    whose `detail` is the message it raised, in every build mode
+##    (`respondBadRequest`).
 ##
 ## Handlers are asynchronous (`Future[JsonNode]`), so a server function
 ## that awaits I/O does not hold up the server (ngx-isonim runs the
@@ -221,6 +223,31 @@ else:
   # The policy pipeline, shared with the route manifest's dispatch
   # ------------------------------------------------------------------------
 
+  const asyncTracebackHeader = "\nAsync traceback:\n"
+    ## What std/asyncdispatch writes between an exception's message and the
+    ## traceback it appends to it.
+
+  proc raisedMessage(e: ref CatchableError): string =
+    ## The message `e` was raised with.  Built without `-d:release`,
+    ## std/asyncdispatch appends its "Async traceback" (the build's source
+    ## paths and the chain of async calls) to the message of an exception a
+    ## future re-raises (every `await`), each time replacing the traceback
+    ## it appended before, so the message raised is the text before the
+    ## first `asyncTracebackHeader`.  The traceback is a diagnostic of the
+    ## runtime, not part of the message: it is cut off here, in every build
+    ## mode.  A message without one (every message of a release build) is
+    ## returned whole.
+    result = e.msg
+    let at = result.find(asyncTracebackHeader)
+    if at >= 0:
+      result.setLen(at)
+
+  proc respondBadRequest*(ctx: RequestContext; e: ref CatchableError) =
+    ## `400 bad_request` for `e` (an `RpcBadRequest`): its `detail` is the
+    ## message `e` was raised with, the same in every build mode and with
+    ## none of the runtime's diagnostics.  `e.msg` itself is left as it is.
+    ctx.respondError(400, "bad_request", raisedMessage(e))
+
   proc refuseAuth*(ctx: RequestContext; status: int) =
     if status == 401:
       ctx.respondError(401, "unauthenticated")
@@ -303,7 +330,7 @@ else:
     try:
       (args, formToken) = decodeRpcBody(req)
     except RpcBadRequest as e:
-      ctx.respondError(400, "bad_request", e.msg)
+      ctx.respondBadRequest(e)
       return
     if not await ctx.enforcePolicies(ep.name, ep.auth, ep.csrf, formToken):
       return
@@ -313,7 +340,7 @@ else:
       rejectUnknownArgs(args, ep.params)
       resultNode = await ep.handler(ctx, args)
     except RpcBadRequest as e:
-      ctx.respondError(400, "bad_request", e.msg)
+      ctx.respondBadRequest(e)
       return
     except CatchableError as e:
       # An exception the application mapped is its status; any other is
