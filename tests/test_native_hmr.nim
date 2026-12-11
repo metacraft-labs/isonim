@@ -63,6 +63,7 @@ import unittest
 import isonim/renderers/native
 import isonim/native/hmr
 import isonim/core/signals
+import isonim/core/[computation, owner]
 
 import ./helpers/hcr_stub
 
@@ -703,3 +704,606 @@ suite "NH-M2: native hot-component proxy + signal registry":
     expect Defect:
       discard hmrInvokeSlot[NativeWidget]("demo_app.nim:999:0")
     teardown(f)
+
+# ---------------------------------------------------------------------------
+# The rest of the public surface.
+#
+# The gates above drive the reload path end to end through the stub. These
+# cases cover what they leave out: a partly filled agent hook record, the
+# reload information the application's hooks receive, the application's own
+# hooks failing, an agent that does NOT pair the two callbacks, state that
+# lives outside any slot, a slot body or a composition root that raises,
+# slots reached without being re-registered, and the refusal at each entry
+# point. Each case asserts on the tree the renderer holds, the registry's
+# population or what the agent was told, not on a staged list.
+# ---------------------------------------------------------------------------
+
+type
+  OtherRendererNode = ref object
+    ## A node type no slot in this file builds: invoking a slot as this
+    ## type is the "one slot location, two renderers" mistake.
+
+  CapturingAgent = ref object
+    ## An agent that does NOT conform: it keeps the callbacks it is handed
+    ## and fires nothing by itself, so a test can deliver one half of a
+    ## reload without the other. The stub always pairs them.
+    before, after: RbHcrReloadCallback
+    beforeData, afterData: pointer
+
+proc installCapturingAgent(): CapturingAgent =
+  let agent = CapturingAgent()
+  hcrAgentHooks = HcrAgentHooks(
+    beforeReload: proc(cb: RbHcrReloadCallback; ud: pointer) =
+      agent.before = cb
+      agent.beforeData = ud,
+    afterReload: proc(cb: RbHcrReloadCallback; ud: pointer) =
+      agent.after = cb
+      agent.afterData = ud,
+    removeBeforeReload: proc(cb: RbHcrReloadCallback; ud: pointer) =
+      agent.before = nil,
+    removeAfterReload: proc(cb: RbHcrReloadCallback; ud: pointer) =
+      agent.after = nil)
+  agent
+
+proc resetApp() =
+  ## The module-level "source" back to version 1, for the cases that build
+  ## their own root instead of using `newFixture`.
+  versionA = 1
+  versionB = 1
+  entryRaises = false
+  entryRuns = 0
+  includeSlotB = true
+  bodyARuns = 0
+  bodyBRuns = 0
+  lastSignalA = nil
+  r = NativeRenderer()
+
+proc makeStatefulBodyB(): UiSlotFactory =
+  ## Slot B with state of its own, declared while B's body runs.
+  uiSlotFactory(proc(): NativeWidget =
+    inc bodyBRuns
+    let draft = hmrSignalImpl[string]("demo_app.nim:33:8", "draft")
+    let n = r.createElement("div")
+    r.setAttribute(n, "class", "slot-b")
+    r.appendChild(n, r.createTextNode("B draft=" & draft.val))
+    n)
+
+proc entryWithoutSlotB() =
+  ## The registration pass after slot B's registration was removed.
+  inc entryRuns
+  hmrRegisterFactory(slotA, "hashA" & $versionA, makeBodyA(versionA))
+
+suite "native HMR: the agent seam, the hooks and the refusals":
+
+  test "stop withdraws every managed type the root registered":
+    var f = newFixture()
+    f.root.registerManagedType("app.Model")
+    check f.stub.isManaged("app.Model")
+    check f.stub.managedTypes.len == defaultManagedTypes.len + 1
+    teardown(f)
+    check f.stub.managedTypes.len == 0
+
+  test "a managed type is registered once; an instantiation by its bracketed name":
+    var f = newFixture()
+    let before = f.root.managedTypes.len
+    f.root.registerManagedType("app.Model")
+    f.root.registerManagedType("app.Model")
+    check f.root.managedTypes.len == before + 1
+    registerManagedInstantiation[int](f.root, "isonim.SignalState")
+    check f.root.managedTypes.len == before + 2
+    let name = f.root.managedTypes[^1]
+    check name.startsWith("isonim.SignalState[")
+    check name.endsWith("]")
+    check "int" in name
+    check f.stub.isManaged(name)
+    teardown(f)
+
+  test "rbHcrTypeChanged answers about the layout changes of the applied reload":
+    var f = newFixture()
+    check not rbHcrTypeChanged("isonim.UiSlot")
+    f.stub.queuePatch(HcrStubPatch(
+      changedFiles: @["demo_app.nim"],
+      changedTypes: @[HcrStubTypeChange(typeName: "isonim.UiSlot",
+                                        oldSize: 16, newSize: 24)],
+      applyCodeSwap: proc() = versionA = 2))
+    rbHcrApplyReload()
+    check f.stub.lastOutcome.applied
+    check rbHcrTypeChanged("isonim.UiSlot")
+    check not rbHcrTypeChanged("isonim.SignalState")
+    # A changed file and a changed type are two different questions.
+    check rbHcrFileChanged("demo_app.nim")
+    check not rbHcrTypeChanged("demo_app.nim")
+    check not rbHcrFileChanged("isonim.UiSlot")
+    teardown(f)
+
+  test "a hook record with nil fields leaves those calls to the shim":
+    # `HcrAgentHooks`: every field is optional, and a nil field means "let
+    # the shim handle it". The shim answers false and applies nothing.
+    let saved = hcrAgentHooks
+    try:
+      var asked = 0
+      hcrAgentHooks = HcrAgentHooks(wantsReload: proc(): bool =
+        inc asked
+        true)
+      check rbHcrWantsReload()
+      check asked == 1
+      check not rbHcrFileChanged("demo_app.nim")
+      check not rbHcrTypeChanged("isonim.UiSlot")
+      rbHcrApplyReload()
+
+      hcrAgentHooks = HcrAgentHooks(
+        fileChanged: proc(path: cstring): bool = true,
+        typeChanged: proc(name: cstring): bool = true)
+      check not rbHcrWantsReload()
+      check rbHcrFileChanged("demo_app.nim")
+      check rbHcrTypeChanged("isonim.UiSlot")
+    finally:
+      hcrAgentHooks = saved
+
+  test "the hooks and lastReloadInfo carry the patch's files and layout changes":
+    var f = newFixture()
+    var seenBefore, seenAfter: HmrReloadInfo
+    f.root.onBeforeReload = proc(info: HmrReloadInfo) = seenBefore = info
+    f.root.onAfterReload = proc(info: HmrReloadInfo) = seenAfter = info
+    f.stub.queuePatch(HcrStubPatch(
+      changedFiles: @["views.nim", "model.nim"],
+      changedTypes: @[HcrStubTypeChange(typeName: "isonim.UiSlot",
+                                        oldSize: 16, newSize: 24)],
+      applyCodeSwap: proc() = versionA = 2))
+    rbHcrApplyReload()
+    for info in [seenBefore, seenAfter, f.root.lastReloadInfo]:
+      check info.changedFiles == @["views.nim", "model.nim"]
+      check info.changedTypes.len == 1
+      if info.changedTypes.len == 1:
+        check info.changedTypes[0].typeName == "isonim.UiSlot"
+        check info.changedTypes[0].oldSize == 16'u32
+        check info.changedTypes[0].newSize == 24'u32
+    check not seenBefore.codeSwapped
+    check seenAfter.codeSwapped
+    teardown(f)
+
+  test "an onBeforeReload hook that raises refuses the reload and is reported":
+    # Restoring into a half-saved state is how a reload blanks a surface,
+    # so a failed save refuses the reload instead of committing it.
+    var f = newFixture()
+    let nodeABefore = slotNode(f.host, "slot-a")
+    f.root.onBeforeReload = proc(info: HmrReloadInfo) =
+      raise newException(IOError, "could not save state")
+    f.stub.queueVersionA(2)
+    rbHcrApplyReload()
+    check f.root.failedReloads == 1
+    check f.root.appliedReloads == 0
+    check f.root.currentGeneration == 0
+    check f.root.slotHash(slotA) == "hashA1"
+    check slotNode(f.host, "slot-a") == nodeABefore
+    check textContent(f.host).contains("A1")
+    check f.errors == @["<hmr-before-hook>: could not save state"]
+    check f.root.lastError != nil
+    if f.root.lastError != nil:
+      check f.root.lastError.msg == "could not save state"
+
+    # Once the hook saves, the next reload applies.
+    f.root.onBeforeReload = nil
+    f.stub.queueSimple()
+    rbHcrApplyReload()
+    check f.root.appliedReloads == 1
+    check textContent(f.host).contains("A2")
+    teardown(f)
+
+  test "an onAfterReload hook that raises is reported, and the reload stays applied":
+    var f = newFixture()
+    f.root.onAfterReload = proc(info: HmrReloadInfo) =
+      raise newException(IOError, "could not restore state")
+    f.stub.queueVersionA(2)
+    rbHcrApplyReload()
+    check f.root.appliedReloads == 1
+    check f.root.failedReloads == 0
+    check textContent(f.host).contains("A2")
+    check f.errors == @["<hmr-after-hook>: could not restore state"]
+    check f.root.lastError != nil
+    if f.root.lastError != nil:
+      check f.root.lastError.msg == "could not restore state"
+    teardown(f)
+
+  test "a refused registration pass is kept in lastError as well as reported":
+    var f = newFixture()
+    entryRaises = true
+    f.stub.queueVersionA(2)
+    rbHcrApplyReload()
+    check f.root.failedReloads == 1
+    check f.root.lastError != nil
+    if f.root.lastError != nil:
+      check "simulated broken ui block" in f.root.lastError.msg
+    teardown(f)
+
+  test "a refused reload rolls the generation back to where that reload started":
+    var f = newFixture()
+    check f.root.currentGeneration == 0
+    f.stub.queueVersionA(2)
+    rbHcrApplyReload()
+    check f.root.currentGeneration == 1
+    entryRaises = true
+    f.stub.queueVersionA(3)
+    rbHcrApplyReload()
+    check f.root.failedReloads == 1
+    check f.root.currentGeneration == 1
+    check f.root.slotHash(slotA) == "hashA2"
+    check textContent(f.host).contains("A2")
+    teardown(f)
+
+  test "registrations staged by a refused reload never reach a later one":
+    # The refused pass staged A2 before it raised. The developer then
+    # reverts the edit and the next patch puts version 1 back: slot A's
+    # hash is what it was, so its node must not move.
+    var f = newFixture()
+    let nodeABefore = slotNode(f.host, "slot-a")
+    let rendersBefore = f.mount.handle.renders
+    let bodyARunsBefore = bodyARuns
+    entryRaises = true
+    f.stub.queueVersionA(2)
+    rbHcrApplyReload()
+    check f.root.failedReloads == 1
+    entryRaises = false
+    f.stub.queueVersionA(1)
+    rbHcrApplyReload()
+    check f.root.appliedReloads == 1
+    check f.root.slotHash(slotA) == "hashA1"
+    check slotNode(f.host, "slot-a") == nodeABefore
+    check bodyARuns == bodyARunsBefore
+    check f.mount.handle.renders == rendersBefore
+    teardown(f)
+
+  test "after a reload the root is at rest: the poll, a direct registration, stop":
+    var f = newFixture()
+    check not f.root.pumpReload()          # nothing pending
+    check f.root.beforeReloads == 0
+    f.stub.queueVersionA(2)
+    check f.root.pumpReload()
+    check f.root.appliedReloads == 1
+    check textContent(f.host).contains("A2")
+    check not f.root.pumpReload()
+    check not f.root.reloadInFlight
+    # Outside a reload a registration applies at once.
+    let slotC = "demo_app.nim:50:2"
+    hmrRegisterFactory(slotC, "hashC1", makeBodyB(7))
+    check f.root.slotCount == 3
+    check f.root.slotHash(slotC) == "hashC1"
+    # The committed reload's generation survives stop: there is no open
+    # reload for stop to roll back.
+    check f.root.currentGeneration == 1
+    teardown(f)
+    check f.root.currentGeneration == 1
+
+  test "a new hash dispatches even when the factory closure is the same one":
+    # The hash decides whether a body changed, not closure equality.
+    var f = newFixture()
+    let body = makeBodyA(7)
+    f.root.swap(slotA, "hashA-x", body)
+    check textContent(f.host).contains("A7")
+    let nodeBefore = slotNode(f.host, "slot-a")
+    let runsBefore = bodyARuns
+    let rendersBefore = f.mount.handle.renders
+    f.root.swap(slotA, "hashA-y", body)
+    check f.root.slotHash(slotA) == "hashA-y"
+    check bodyARuns == runsBefore + 1
+    check f.mount.handle.renders > rendersBefore
+    check slotNode(f.host, "slot-a") != nodeBefore
+    teardown(f)
+
+  test "swap reaches its own root's mount while another root is the active one":
+    var f = newFixture()
+    let other = newHmrRoot(proc() = discard)
+    other.start()                      # `other` is now the active root
+    f.root.swap(slotA, "hashA-x", makeBodyA(8))
+    check textContent(f.host).contains("A8")
+    check f.mount.errors == 0
+    other.stop()
+    teardown(f)
+
+  test "swap refuses a nil root and a root with no registry":
+    expect ValueError:
+      HmrRoot(nil).swap(slotA, "hashA-x", makeBodyA(1))
+    expect ValueError:
+      HmrRoot().swap(slotA, "hashA-x", makeBodyA(1))
+
+  test "a slot's own state dies with the slot; state outside any slot survives":
+    var f = newFixture()
+    f.root.swap(slotB, "hashB-stateful", makeStatefulBodyB())
+    check textContent(f.host).contains("B draft=draft")
+    # Declared by the application itself, outside every ui block.
+    let free = hmrSignalImpl[int]("demo_app.nim:5:3", 41)
+    free.val = 42
+    check f.root.signalCount == 3     # A's counter, B's draft, the free one
+
+    # The developer deletes slot B: its registration and its call site.
+    f.root.entry = entryWithoutSlotB
+    includeSlotB = false
+    f.stub.queueVersionA(9)
+    rbHcrApplyReload()
+
+    check f.root.slotCount == 1
+    check f.root.signalCount == 2
+    check hmrSignalImpl[int]("demo_app.nim:5:3", 0) == free
+    check free.val == 42
+    # B's state went with B: the same id now starts from its initial value.
+    check hmrSignalImpl[string]("demo_app.nim:33:8", "fresh").val == "fresh"
+    teardown(f)
+
+  test "a slot the mount invokes during a reload outlives it, registered or not":
+    # Pruning is for ui blocks deleted from the source. A slot the mount
+    # invokes while the reload commits is live whether or not the entry
+    # registered it; pruning it would break the mount's next render.
+    var f = newFixture()
+    f.root.entry = entryWithoutSlotB
+    f.stub.queueVersionA(2)      # A changes, so the mount renders again
+    rbHcrApplyReload()
+    check f.root.appliedReloads == 1
+    check f.root.slotCount == 2
+    check f.root.slotHash(slotB) == "hashB1"
+    f.stub.queueVersionA(3)
+    rbHcrApplyReload()
+    check textContent(f.host).contains("A3")
+    check textContent(f.host).contains("B1")
+    check f.mount.errors == 0
+    teardown(f)
+
+  test "a slot reached through hmrTouchSlot during a reload is live too":
+    var f = newFixture()
+    let slotC = "demo_app.nim:50:2"
+    hmrRegisterFactory(slotC, "hashC1", makeBodyB(7))   # not in the entry
+    let touchHost = r.createElement("touch-host")
+    let touching = mountUiHot(r, touchHost, proc(): NativeWidget =
+      discard hmrInvokeSlot[NativeWidget](slotA)
+      hmrTouchSlot(slotC)
+      r.createElement("div"))
+    f.stub.queueVersionA(2)
+    rbHcrApplyReload()
+    check f.root.slotCount == 3
+    check f.root.slotHash(slotC) == "hashC1"
+    f.stub.queueVersionA(3)
+    rbHcrApplyReload()
+    check touching.errors == 0
+    check touching.handle.renders == 3
+    touching.dispose()
+    teardown(f)
+
+  test "a ui block that raises is contained at its slot and reported":
+    var f = newFixture()
+    f.root.swap(slotA, "hashA-good", makeBodyA(5))
+    check textContent(f.host).contains("A5")
+    let nodeABefore = slotNode(f.host, "slot-a")
+    let rendersBefore = f.mount.handle.renders
+    f.errors.setLen(0)
+    f.root.swap(slotA, "hashA-broken", uiSlotFactory(proc(): NativeWidget =
+      raise newException(ValueError, "broken body in slot A")))
+    # The surface still shows the last good body, and the mount never saw
+    # a failure: it stopped at the slot.
+    check slotNode(f.host, "slot-a") == nodeABefore
+    check textContent(f.host).contains("A5")
+    check f.mount.handle.renders == rendersBefore
+    check f.mount.errors == 0
+    check f.errors == @[slotA & ": broken body in slot A"]
+    check f.root.lastError != nil
+    if f.root.lastError != nil:
+      check f.root.lastError.msg == "broken body in slot A"
+    # And the slot is not wedged: a fixed body renders.
+    f.root.swap(slotA, "hashA-fixed", makeBodyA(6))
+    check textContent(f.host).contains("A6")
+    teardown(f)
+
+  test "a composition root that raises keeps its last good root and is reported":
+    var f = newFixture()
+    var mountRaises = false
+    var mountErrors: seq[string] = @[]
+    let host = r.createElement("guarded-host")
+    let guarded = proc(): NativeWidget =
+      discard hmrInvokeSlot[NativeWidget](slotA)    # renders when A changes
+      if mountRaises:
+        raise newException(ValueError, "composition root failed")
+      let n = r.createElement("div")
+      r.setAttribute(n, "class", "guarded")
+      n
+    let report = proc(loc: string; err: ref Exception) =
+      mountErrors.add(loc & ": " & err.msg)
+    let m = mountUiHot(r, host, guarded, report)
+    let marker = r.createElement("marker")
+    r.appendChild(host, marker)
+    let rootBefore = host.children[0]
+
+    mountRaises = true
+    f.stub.queueVersionA(2)
+    rbHcrApplyReload()
+
+    check m.errors == 1
+    check mountErrors == @["<hmr-mount>: composition root failed"]
+    # The surface keeps the root it had, where it had it.
+    check m.handle.current == rootBefore
+    check host.children == @[rootBefore, marker]
+    check textContent(f.host).contains("A2")     # the healthy mount moved
+    m.dispose()
+    teardown(f)
+
+  test "each hot mount is counted once, and nil arguments are refused":
+    var f = newFixture()
+    let mountsBefore = uiHotMounts
+    let extraHost = r.createElement("extra-host")
+    let extra = mountUiHot(r, extraHost, proc(): NativeWidget =
+      r.createElement("div"))
+    check uiHotMounts == mountsBefore + 1
+    let nilFactory: proc(): NativeWidget = nil
+    expect ValueError:
+      discard mountUiHot(r, extraHost, nilFactory)
+    expect ValueError:
+      discard mountUiHot(proc(): NativeWidget = r.createElement("div"),
+                         NativeRootMount[NativeWidget](nil))
+    extra.dispose()
+    teardown(f)
+
+  test "registration refuses a nil factory, a nil body and a missing registry":
+    var f = newFixture()
+    expect ValueError:
+      hmrRegisterFactory(slotA, "hashA-nil", nil)
+    expect ValueError:
+      discard uiSlotFactory[NativeWidget](nil)
+    check f.root.slotHash(slotA) == "hashA1"
+    teardown(f)
+    # Stopped: there is no active registry left to act on.
+    expect Defect:
+      hmrRegisterFactory("demo_app.nim:60:2", "hashX", makeBodyB(1))
+    expect Defect:
+      discard hmrInvokeSlot[NativeWidget](slotA)
+    expect Defect:
+      hmrTouchSlot(slotA)
+    expect ValueError:
+      discard newHmrRoot(nil)
+
+  test "a stopped root no longer serves hmrSignal state":
+    var f = newFixture()
+    lastSignalA.val = 5
+    let counter = lastSignalA
+    teardown(f)
+    let after = hmrSignalImpl[int](counterId, 0)
+    check after != counter
+    check after.val == 0
+
+  test "start runs the registration pass once; a failing first pass raises and registers nothing":
+    var f = newFixture()
+    check entryRuns == 1
+    f.root.start()
+    check entryRuns == 1
+    teardown(f)
+
+    resetApp()
+    let stub = installHcrStub()
+    entryRaises = true          # raises after staging slot A
+    let root = newHmrRoot(appEntry)
+    expect ValueError:
+      root.start()
+    check root.slotCount == 0
+    check root.slotHash(slotA) == ""
+    root.stop()
+    stub.uninstall()
+
+  test "a second stop is a no-op, even after another root took over":
+    var f = newFixture()
+    f.root.stop()
+    let second = newHmrRoot(proc() = discard)
+    second.start()
+    check f.stub.isManaged("isonim.SignalState")
+    f.root.stop()            # must not withdraw what `second` registered
+    check f.stub.isManaged("isonim.SignalState")
+    check f.stub.beforeCallbackCount == 1
+    check f.stub.afterCallbackCount == 1
+    second.stop()
+    f.mount.dispose()
+    f.stub.uninstall()
+
+  test "hmrTouchSlot re-runs its caller when the slot's body changes, without building it":
+    var f = newFixture()
+    let slotC = "demo_app.nim:50:2"
+    var bodyCRuns = 0
+    hmrRegisterFactory(slotC, "hashC1", uiSlotFactory(proc(): NativeWidget =
+      inc bodyCRuns
+      r.createElement("div")))
+    var touches = 0
+    var disposeTouch: proc()
+    createRoot proc(dispose: proc()) =
+      disposeTouch = dispose
+      createEffect proc() =
+        hmrTouchSlot(slotC)
+        inc touches
+    check touches == 1
+    f.root.swap(slotC, "hashC2", uiSlotFactory(proc(): NativeWidget =
+      inc bodyCRuns
+      r.createElement("div")))
+    check touches == 2
+    check bodyCRuns == 0
+    expect Defect:
+      hmrTouchSlot("demo_app.nim:999:0")
+    disposeTouch()
+    teardown(f)
+
+  test "a re-declared slot keeps ONE declaration, and the registration pass runs the latest":
+    let saved = declaredUiSlots
+    try:
+      declaredUiSlots = @[]
+      var calls: seq[string] = @[]
+      hmrDeclareSlot("demo_decl.nim:3:1", proc() = calls.add("v1"))
+      check declaredUiSlotCount() == 1
+      hmrDeclareSlot("demo_decl.nim:3:1", proc() = calls.add("v2"))
+      check declaredUiSlotCount() == 1
+      hmrRegisterDeclaredSlots()
+      check calls == @["v2"]
+      expect ValueError:
+        hmrDeclareSlot("demo_decl.nim:9:1", nil)
+      check declaredUiSlotCount() == 1
+    finally:
+      declaredUiSlots = saved
+
+  test "a slot reached as the wrong node type, or yielding nil, raises a Defect that says so":
+    var f = newFixture()
+    var message = ""
+    try:
+      discard hmrInvokeSlot[OtherRendererNode](slotA)
+    except Defect as err:
+      message = err.msg
+    check "different renderer type" in message
+    let nilSlot = "demo_app.nim:70:2"
+    hmrRegisterFactory(nilSlot, "hashNil", proc(): UiNodeRef = nil)
+    message = ""
+    try:
+      discard hmrInvokeSlot[NativeWidget](nilSlot)
+    except Defect as err:
+      message = err.msg
+    check "nil node" in message
+    teardown(f)
+
+  test "two hmrSignals on one source line are two pieces of state":
+    var f = newFixture()
+    let first = hmrSignal(1); let second = hmrSignal(2)
+    check first != second
+    check first.val == 1
+    check second.val == 2
+    teardown(f)
+
+  test "an after-reload with no before-reload runs no registration pass and prunes nothing":
+    resetApp()
+    let agent = installCapturingAgent()
+    try:
+      let root = newHmrRoot(appEntry)
+      root.start()
+      check root.slotCount == 2
+      var hookRuns = 0
+      root.onAfterReload = proc(info: HmrReloadInfo) = inc hookRuns
+      # This pass would re-register A at a new hash and drop B.
+      root.entry = proc() =
+        inc entryRuns
+        hmrRegisterFactory(slotA, "hashA9", makeBodyA(9))
+      let entryRunsBefore = entryRuns
+      agent.after(nil, agent.afterData)
+      check root.afterReloads == 1
+      check hookRuns == 1                    # the application still hears it
+      check entryRuns == entryRunsBefore     # but nothing is re-registered
+      check root.slotHash(slotA) == "hashA1"
+      check root.slotCount == 2
+      check root.appliedReloads == 0
+      check root.currentGeneration == 0
+      root.stop()
+    finally:
+      hcrAgentHooks = nil
+
+  test "stop between before-reload and after-reload closes the open reload":
+    resetApp()
+    let agent = installCapturingAgent()
+    try:
+      let root = newHmrRoot(appEntry)
+      root.start()
+      agent.before(nil, agent.beforeData)
+      check root.reloadInFlight
+      check root.currentGeneration == 1
+      root.stop()
+      check agent.after == nil                # the after half will never come
+      check not root.reloadInFlight
+      check root.currentGeneration == 0
+    finally:
+      hcrAgentHooks = nil
