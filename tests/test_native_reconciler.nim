@@ -328,3 +328,311 @@ suite "NH-M3: shared native reconciler":
     check surviving == unkeyedBefore
     check surviving.children[0] == oldSpan
     check stats.touched == 0
+
+# ---------------------------------------------------------------------------
+# Edits the gates above do not make.
+#
+# Every case above changes ONE thing, so a pass that issued the right census
+# while leaving the renderer's tree in the wrong order, or a renderer
+# instance that applied a style as an attribute, stayed green. The cases
+# below assert on the tree the renderer holds afterwards — order, parent
+# links, attributes, styles, text — and on the census, in edits that move
+# several counters at once.
+# ---------------------------------------------------------------------------
+
+proc keysOf(n: NativeWidget): seq[string] =
+  ## The children's identity keys, in the order the renderer holds them.
+  for c in n.children:
+    result.add(c.attributes.getOrDefault(IsonimKeyAttr))
+
+proc unkeyedRow(labels: varargs[string]): NativeWidget =
+  ## A keyed root over UNKEYED spans, so the children fall back to the
+  ## positional `tag@index` key.
+  let r = NativeRenderer()
+  result = w("div", "root")
+  for label in labels:
+    let s = r.createElement("span")
+    r.setTextContent(s, label)
+    r.appendChild(result, s)
+
+proc literallyKeyed(key, label: string): NativeWidget =
+  ## Keyed the way an app author keys a node: by the attribute's NAME,
+  ## written out, rather than through `IsonimKeyAttr`.
+  let r = NativeRenderer()
+  result = r.createElement("li")
+  r.setAttribute(result, "data-isonim-key", key)
+  r.setTextContent(result, label)
+
+suite "shared native reconciler: the tree it leaves behind":
+
+  test "a mixed edit leaves the children in the NEW order and counts every mutation":
+    # rowB removed, rowC moved to the front, rowA's text changed, rowD
+    # added: one pass that moves all four counters.
+    let rec = newNativeWidgetReconciler()
+    let before = buildApp("Tasks", "beta")
+    let after = kid(w("div", "root"),
+                    w("h1", "header", "Tasks"),
+                    kid(w("div", "rows"),
+                        w("div", "rowC", "gamma"),
+                        w("div", "rowA", "ALPHA"),
+                        w("div", "rowD", "delta")))
+    let oldRows = before.deepChild("rows")
+    let oldRowA = oldRows.childByKey("rowA")
+    let oldRowB = oldRows.childByKey("rowB")
+    let oldRowC = oldRows.childByKey("rowC")
+    var stats = ReconcileStats()
+    check rec.reconcile(before, after, stats) == before
+
+    # The renderer's tree is in the new order, each key once, with the
+    # surviving widgets in it and their parent links intact.
+    check keysOf(oldRows) == @["rowC", "rowA", "rowD"]
+    check oldRows.children[0] == oldRowC
+    check oldRows.children[1] == oldRowA
+    check textContent(oldRows) == "gammaALPHAdelta"
+    for c in oldRows.children:
+      check c.parent == oldRows
+    check oldRowB.parent == nil
+
+    check stats.moved == 2        # rowC 2 -> 0, rowA 0 -> 1
+    check stats.placed == 1       # rowD
+    check stats.removed == 1      # rowB
+    check stats.propUpdates == 1  # rowA's text node
+    check stats.touched == 5
+
+  test "a node added at the FRONT is placed ahead of the survivors":
+    let rec = newNativeWidgetReconciler()
+    let before = buildApp("Tasks", "beta")
+    let after = kid(w("div", "root"),
+                    w("h1", "header", "Tasks"),
+                    kid(w("div", "rows"),
+                        w("div", "row0", "zero"),
+                        w("div", "rowA", "alpha"),
+                        w("div", "rowB", "beta"),
+                        w("div", "rowC", "gamma")))
+    let oldRows = before.deepChild("rows")
+    let survivors = oldRows.children
+    var stats = ReconcileStats()
+    discard rec.reconcile(before, after, stats)
+    check keysOf(oldRows) == @["row0", "rowA", "rowB", "rowC"]
+    check oldRows.children[1 .. 3] == survivors
+    check stats.placed == 1
+    check stats.removed == 0
+    check stats.propUpdates == 0
+
+  test "the census prints every counter under its own name":
+    let s = ReconcileStats(matched: 1, placed: 2, moved: 3, removed: 4,
+                           propUpdates: 5, replaced: 6)
+    let printed = $s
+    for (name, value) in [("matched", 1), ("placed", 2), ("moved", 3),
+                          ("removed", 4), ("propUpdates", 5), ("replaced", 6)]:
+      check (name & ": " & $value) in printed
+    # `touched` is the renderer mutations only: `matched` and `replaced`
+    # are outcomes, not calls.
+    check s.touched == 2 + 3 + 4 + 5
+
+  test "validate names EACH missing operation, and refuses a nil reconciler or record":
+    for op in ["nodes.identityKey", "nodes.kind", "nodes.children",
+               "nodes.properties", "placeAt", "move", "remove", "updateProps"]:
+      let rec = newNativeWidgetReconciler()
+      case op
+      of "nodes.identityKey": rec.nodes.identityKey = nil
+      of "nodes.kind": rec.nodes.kind = nil
+      of "nodes.children": rec.nodes.children = nil
+      of "nodes.properties": rec.nodes.properties = nil
+      of "placeAt": rec.placeAt = nil
+      of "move": rec.move = nil
+      of "remove": rec.remove = nil
+      of "updateProps": rec.updateProps = nil
+      else: doAssert false, "unknown operation " & op
+      var message = ""
+      try:
+        rec.validate()
+      except ValueError as err:
+        message = err.msg
+      check ("missing " & op & ".") in message
+
+    var nilMessage = ""
+    try:
+      validate(RendererReconciler[NativeWidget](nil))
+    except ValueError as err:
+      nilMessage = err.msg
+    check "nil RendererReconciler" in nilMessage
+
+    let noRecord = newNativeWidgetReconciler()
+    noRecord.nodes = nil
+    var recordMessage = ""
+    try:
+      noRecord.validate()
+    except ValueError as err:
+      recordMessage = err.msg
+    check "nodes is nil" in recordMessage
+
+  test "a prop that was ADDED, RENAMED or DROPPED reaches the surviving node":
+    let rec = newNativeWidgetReconciler()
+    let before = kid(w("div", "root"),
+                     w("div", "added"),
+                     w("div", "renamed", attrs = @[("title", "x")]),
+                     w("div", "dropped", attrs = @[("class", "hot")]))
+    let after = kid(w("div", "root"),
+                    w("div", "added", attrs = @[("class", "hot")]),
+                    w("div", "renamed", attrs = @[("role", "x")]),
+                    w("div", "dropped"))
+    let added = before.childByKey("added")
+    let renamed = before.childByKey("renamed")
+    let dropped = before.childByKey("dropped")
+    var stats = ReconcileStats()
+    check rec.reconcile(before, after, stats) == before
+    check keysOf(before) == @["added", "renamed", "dropped"]
+    check before.childByKey("added") == added
+    check added.attributes.getOrDefault("class") == "hot"
+    check renamed.attributes.getOrDefault("role") == "x"
+    check not renamed.attributes.hasKey("title")
+    check not dropped.attributes.hasKey("class")
+    check stats.propUpdates == 3
+    check stats.placed == 0
+    check stats.removed == 0
+
+  test "of two old siblings sharing a key, the FIRST is the match":
+    # Duplicate keys are an author error; the documented tie-break keeps
+    # the pass deterministic.
+    let rec = newNativeWidgetReconciler()
+    let before = kid(w("div", "root"), w("div", "dup", "one"), w("div", "dup", "two"))
+    let after = kid(w("div", "root"), w("div", "dup", "one"))
+    let first = before.children[0]
+    let second = before.children[1]
+    var stats = ReconcileStats()
+    discard rec.reconcile(before, after, stats)
+    check before.children == @[first]
+    check textContent(before) == "one"
+    check second.parent == nil
+    check stats.removed == 1
+    check stats.moved == 0
+    check stats.propUpdates == 0
+
+  test "reconcileChildren returns the survivors and the placed nodes, in the new order":
+    let rec = newNativeWidgetReconciler()
+    let before = buildApp("Tasks", "beta")
+    let oldRows = before.deepChild("rows")
+    let oldKids = oldRows.children
+    let oldRowA = oldRows.childByKey("rowA")
+    let oldRowC = oldRows.childByKey("rowC")
+    let newRows = kid(w("div", "rows"),
+                      w("div", "rowC", "gamma"),
+                      w("div", "rowD", "delta"),
+                      w("div", "rowA", "alpha"))
+    let newKids = newRows.children
+    let newRowD = newRows.childByKey("rowD")
+    var stats = ReconcileStats()
+    let list = rec.reconcileChildren(oldRows, oldKids, newKids, stats)
+    check list == @[oldRowC, newRowD, oldRowA]
+    check oldRows.children == list
+
+  test "a ROOT that keeps its key but changes kind is replaced, not updated":
+    # `div` and `section` are both panels; the tag is what changed.
+    let rec = newNativeWidgetReconciler()
+    let before = buildApp("Tasks", "beta")
+    let after = kid(w("section", "root"), w("h1", "header", "Tasks"))
+    var stats = ReconcileStats()
+    check rec.reconcile(before, after, stats) == after
+    check stats.replaced == 1
+    check stats.matched == 0
+    check stats.touched == 0
+    check before.children.len == 2   # the old tree was not rewritten
+
+  test "the stats-free reconcile returns the same survivor as the counted one":
+    let rec = newNativeWidgetReconciler()
+    let before = buildApp("Tasks", "beta")
+    let oldRowB = before.deepChild("rows", "rowB")
+    check rec.reconcile(before, buildApp("Tasks", "BETA!")) == before
+    check before.deepChild("rows", "rowB") == oldRowB
+    check textContent(oldRowB) == "BETA!"
+    let other = kid(w("section", "other-root"))
+    check rec.reconcile(before, other) == other
+
+  test "unkeyed siblings of one tag are told apart by their position":
+    let rec = newNativeWidgetReconciler()
+    let before = unkeyedRow("a", "b", "c")
+    let after = unkeyedRow("a", "b", "c")
+    let spans = before.children
+    var stats = ReconcileStats()
+    check rec.reconcile(before, after, stats) == before
+    check before.children == spans
+    check textContent(before) == "abc"
+    check stats.touched == 0
+    check stats.matched == 7   # the root, three spans and their text nodes
+
+  test "the identity key is read from the attribute an author writes":
+    let rec = newNativeWidgetReconciler()
+    let before = kid(w("ul", "list"), literallyKeyed("x", "ex"),
+                     literallyKeyed("y", "why"))
+    let after = kid(w("ul", "list"), literallyKeyed("y", "why"),
+                    literallyKeyed("x", "ex"))
+    let oldX = before.children[0]
+    let oldY = before.children[1]
+    var stats = ReconcileStats()
+    discard rec.reconcile(before, after, stats)
+    check before.children == @[oldY, oldX]
+    check textContent(before) == "whyex"
+    check stats.propUpdates == 0
+    check stats.placed == 0
+
+  test "the identity key is never treated as a property of the node":
+    # Observable only where an explicit key spells the other side's
+    # positional key: the nodes match, and the key is not a prop to sync.
+    let rec = newNativeWidgetReconciler()
+    let r = NativeRenderer()
+    let before = kid(w("div", "root"), r.createElement("span"))
+    let after = kid(w("div", "root"), w("span", defaultIdentityKey("span", 0)))
+    let span = before.children[0]
+    var stats = ReconcileStats()
+    discard rec.reconcile(before, after, stats)
+    check before.children == @[span]
+    check stats.touched == 0
+
+  test "a STYLE change is applied as a style, under its own name":
+    let rec = newNativeWidgetReconciler()
+    let r = NativeRenderer()
+    let before = w("div", "root")
+    r.setStyle(before, "color", "red")
+    let after = w("div", "root")
+    r.setStyle(after, "color", "blue")
+    var stats = ReconcileStats()
+    check rec.reconcile(before, after, stats) == before
+    check stats.propUpdates == 1
+    check before.styles.getOrDefault("color") == "blue"
+    check before.styles.len == 1
+    check before.attributes.len == 1   # the identity key, and nothing else
+
+  test "a text node whose text was emptied is cleared, not left stale":
+    let rec = newNativeWidgetReconciler()
+    let r = NativeRenderer()
+    let before = kid(w("div", "root"), r.createTextNode("stale"))
+    let after = kid(w("div", "root"), r.createTextNode(""))
+    let oldText = before.children[0]
+    var stats = ReconcileStats()
+    discard rec.reconcile(before, after, stats)
+    check before.children == @[oldText]
+    check oldText.text == ""
+    check stats.propUpdates == 1
+
+  test "a prop update leaves an unchanged input value alone":
+    # An input carries its value as text. Re-setting text on a non-text
+    # widget replaces its children with a text node, so the value must be
+    # written only when it changed.
+    let rec = newNativeWidgetReconciler()
+    let before = kid(w("div", "root"),
+                     w("input", "field", attrs = @[("value", "draft"), ("class", "a")]))
+    let after = kid(w("div", "root"),
+                    w("input", "field", attrs = @[("value", "draft"), ("class", "b")]))
+    let input = before.children[0]
+    var stats = ReconcileStats()
+    discard rec.reconcile(before, after, stats)
+    check before.children == @[input]
+    check input.attributes.getOrDefault("class") == "b"
+    check input.text == "draft"
+    check input.children.len == 0
+    # One renderer call, for the class. Rewriting the unchanged value would
+    # give the input a text child that the child pass then has to remove.
+    check stats.propUpdates == 1
+    check stats.removed == 0
+    check stats.touched == 1
