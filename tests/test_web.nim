@@ -913,6 +913,24 @@ suite "insert and render":
       check childTags(parent.Node) == @["#", "HR"]
       dispose()
 
+  test "without a marker, null and false remove the text inserted before them":
+    # Without a marker the insertion owns the parent, so a null or false
+    # value empties it: the old text goes and no placeholder is left.
+    let parent = makeContainer()
+    let step = createSignal(0)
+    var values: JsObject
+    {.emit: [values, " = ['hello', null, 'hello', false];"].}
+    createRoot proc(dispose: proc()) =
+      insert(parent.Node, stepAccessor(values, step))
+      check childTags(parent.Node) == @["#hello"]
+      step.val = 1
+      check childTags(parent.Node) == newSeq[string]()
+      step.val = 2
+      check childTags(parent.Node) == @["#hello"]
+      step.val = 3
+      check childTags(parent.Node) == newSeq[string]()
+      dispose()
+
   test "render's disposer stops the tree's effects and empties the element":
     let target = makeContainer()
     let count = createSignal(0)
