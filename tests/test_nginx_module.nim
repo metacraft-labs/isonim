@@ -6,6 +6,7 @@ import isonim/ssr_nginx/module_glue
 import isonim/ssr/renderer
 import isonim/ssr/escape
 import isonim/ssr/stream
+import isonim/ssr/markers
 
 when defined(isNginxTest):
   import isonim/ssr_nginx/nginx_stream
@@ -316,6 +317,172 @@ suite "nginx Module - Handler":
     check not res.responseBody.contains("<li data-hk=")
 
 
+suite "nginx Module - Config defaults and validation edges":
+  test "parse_config_defaults_match_default_loc_conf":
+    ## Only `enabled` is required; the other directive arguments default to
+    ## the same values as `defaultLocConf`, hydration on included.
+    let conf = parseLocConf(enabled = true)
+    check conf.enabled
+    check conf.appName == ""
+    check conf.maxBufferSize == 0
+    check conf.hydrationEnabled
+    check conf.scriptNonce == ""
+
+  test "enabled_location_without_app_name_argument_is_invalid":
+    check not parseLocConf(enabled = true).isValid()
+
+  test "single_character_app_name_is_valid":
+    check parseLocConf(enabled = true, appName = "a").isValid()
+
+  test "zero_and_positive_buffer_sizes_are_valid":
+    check parseLocConf(enabled = true, appName = "a",
+        maxBufferSize = 0).isValid()
+    check parseLocConf(enabled = true, appName = "a",
+        maxBufferSize = 1).isValid()
+
+  test "disabled_location_is_valid_whatever_its_arguments":
+    check not parseLocConf(enabled = false, appName = "a").enabled
+    check parseLocConf(enabled = false, appName = "",
+        maxBufferSize = -1).isValid()
+
+
+proc failingApp(): string =
+  raise newException(ValueError, "boom")
+
+proc failingReqApp(req: RequestInfo): string =
+  raise newException(ValueError, "boom " & req.uri)
+
+proc pageApp(): string =
+  ssrElement("main", children = "page")
+
+proc header(res: HandlerResult; name: string): seq[string] =
+  for (k, v) in res.headers:
+    if k == name:
+      result.add v
+
+suite "nginx Module - Handler response contract":
+  test "buffered_render_error_is_500_with_message":
+    let conf = parseLocConf(enabled = true, appName = "err-app")
+    let res = handleSsrRequest(conf, RequestInfo(uri: "/"), failingApp)
+    check res.statusCode == 500
+    check res.body == "IsoNim SSR: render error"
+    check res.chunks.len == 0
+
+  test "streaming_render_error_is_500_with_message_and_no_chunks":
+    let conf = parseLocConf(enabled = true, appName = "err-app")
+    var received: seq[string]
+    let res = handleStreamingSsrRequest(conf, RequestInfo(uri: "/"),
+      failingApp, proc(chunk: string) = received.add chunk)
+    check res.statusCode == 500
+    check res.body == "IsoNim SSR: render error"
+    check received.len == 0
+
+  test "request_aware_render_error_is_500":
+    let conf = parseLocConf(enabled = true, appName = "err-app")
+    let reqInfo = RequestInfo(uri: "/x", httpMethod: "GET")
+    check handleSsrRequest(conf, reqInfo,
+      AppRendererReq(failingReqApp)).statusCode == 500
+    var received: seq[string]
+    let streamed = handleStreamingSsrRequest(conf, reqInfo,
+      AppRendererReq(failingReqApp), proc(chunk: string) = received.add chunk)
+    check streamed.statusCode == 500
+    check received.len == 0
+
+  test "streaming_invalid_config_is_500_with_message_and_no_chunks":
+    let conf = parseLocConf(enabled = true, appName = "")
+    var received: seq[string]
+    var rendered = false
+    let res = handleStreamingSsrRequest(conf, RequestInfo(uri: "/"),
+      proc(): string =
+        rendered = true
+        "x",
+      proc(chunk: string) = received.add chunk)
+    check res.statusCode == 500
+    check res.body == "IsoNim SSR: invalid configuration"
+    check received.len == 0
+    check not rendered
+
+  test "buffered_invalid_config_does_not_render":
+    let conf = parseLocConf(enabled = true, appName = "")
+    var rendered = false
+    let res = handleSsrRequest(conf, RequestInfo(uri: "/"), proc(): string =
+      rendered = true
+      "x")
+    check res.statusCode == 500
+    check res.body == "IsoNim SSR: invalid configuration"
+    check not rendered
+
+  test "buffered_response_is_html_then_hydration_script_in_one_chunk":
+    let conf = parseLocConf(enabled = true, appName = "a")
+    let res = handleSsrRequest(conf, RequestInfo(uri: "/"), pageApp)
+    let script = generateHydrationScript()
+    check res.statusCode == 200
+    check res.body == "<main>page</main>" & script
+    check res.chunks == @[res.body]
+    check res.header("Content-Type") == @["text/html; charset=utf-8"]
+
+  test "default_location_emits_hydration_script":
+    let res = handleSsrRequest(parseLocConf(enabled = true, appName = "a"),
+      RequestInfo(uri: "/"), pageApp)
+    check res.body.endsWith(generateHydrationScript())
+
+  test "streaming_response_matches_buffered_and_chunks_in_order":
+    let conf = parseLocConf(enabled = true, appName = "a",
+        scriptNonce = "n0nce")
+    let script = generateHydrationScript(nonce = "n0nce")
+    var received: seq[string]
+    let res = handleStreamingSsrRequest(conf, RequestInfo(uri: "/"), pageApp,
+      proc(chunk: string) = received.add chunk)
+    check res.statusCode == 200
+    check received == @["<main>page</main>", script]
+    check res.chunks == received
+    check res.body == "<main>page</main>" & script
+    check res.body == handleSsrRequest(conf, RequestInfo(uri: "/"),
+        pageApp).body
+    check res.header("Content-Type") == @["text/html; charset=utf-8"]
+
+  test "streaming_without_hydration_sends_only_the_page":
+    let conf = parseLocConf(enabled = true, appName = "a",
+        hydrationEnabled = false)
+    var received: seq[string]
+    let res = handleStreamingSsrRequest(conf, RequestInfo(uri: "/"), pageApp,
+      proc(chunk: string) = received.add chunk)
+    check received == @["<main>page</main>"]
+    check res.body == "<main>page</main>"
+
+  test "each_request_is_its_own_hydratable_render":
+    ## Every request renders through `renderToString`: keys are on for the
+    ## page and count from 1 in each response.
+    let conf = parseLocConf(enabled = true, appName = "a",
+        hydrationEnabled = false)
+    for i in 0 ..< 2:
+      let buffered = handleSsrRequest(conf, RequestInfo(uri: "/"),
+        proc(): string = "<p" & ssrHydrationKey() & "></p>")
+      check buffered.body == "<p data-hk=\"1\"></p>"
+      let streamed = handleStreamingSsrRequest(conf, RequestInfo(uri: "/"),
+        proc(): string = "<p" & ssrHydrationKey() & "></p>",
+        proc(chunk: string) = discard)
+      check streamed.body == "<p data-hk=\"1\"></p>"
+
+  test "request_aware_overloads_keep_the_location_policy":
+    let reqInfo = RequestInfo(uri: "/r", httpMethod: "POST")
+    let app: AppRendererReq = proc(req: RequestInfo): string =
+      "<p>" & req.httpMethod & " " & req.uri & "</p>"
+    let invalid = parseLocConf(enabled = true, appName = "")
+    check handleSsrRequest(invalid, reqInfo, app).statusCode == 500
+    check handleStreamingSsrRequest(invalid, reqInfo, app,
+      proc(chunk: string) = discard).statusCode == 500
+    let conf = parseLocConf(enabled = true, appName = "a", scriptNonce = "z")
+    let script = generateHydrationScript(nonce = "z")
+    check handleSsrRequest(conf, reqInfo, app).body ==
+      "<p>POST /r</p>" & script
+    var received: seq[string]
+    let streamed = handleStreamingSsrRequest(conf, reqInfo, app,
+      proc(chunk: string) = received.add chunk)
+    check received == @["<p>POST /r</p>", script]
+    check streamed.body == "<p>POST /r</p>" & script
+
+
 when defined(isNginxTest):
   suite "nginx Module - Mock Chain":
     test "mock_chain_collects_chunks":
@@ -339,3 +506,8 @@ when defined(isNginxTest):
       stream.write("<body>Hello</body>")
       stream.write("</html>")
       check stream.getOutput() == "<html><body>Hello</body></html>"
+
+    test "new_mock_chain_is_empty_and_unflushed":
+      let chain = newMockNginxChain()
+      check chain.chunks.len == 0
+      check not chain.flushed
