@@ -186,3 +186,49 @@ suite "NH-M1: renderNative reactive root scaffold":
     # Idempotent.
     handle.dispose()
     check isDisposed(handle)
+
+  test "test_render_native_first_render_is_a_swap_for_any_root_value":
+    # `rootSwaps` is 1 after mount whatever the root is, including the
+    # element type's default value: here a renderer whose element handles
+    # are integer ids, for which 0 is a real element.
+    var mounted: seq[int]
+    let handle = renderNative(
+      NativeRootAccessor[int](proc(): int = 0),
+      NativeRootMount[int](proc(node: int) = mounted.add node))
+    check handle.renders == 1
+    check handle.rootSwaps == 1
+    check handle.current == 0
+    check mounted == @[0]
+    handle.dispose()
+
+  test "test_render_native_same_root_rerender_leaves_the_host_alone":
+    # A re-render that returns the root already on the host does not touch
+    # the host: an element added beside the root after the mount keeps its
+    # place behind it.
+    let renderer = NativeRenderer()
+    let host = renderer.createElement("host")
+    let tick = createSignal(0)
+    let root = renderer.createElement("div")
+    let handle = renderNative(renderer, host,
+      NativeRootAccessor[NativeWidget](proc(): NativeWidget =
+        renderer.setTextContent(root, "tick " & $tick.val)
+        root))
+    let overlay = renderer.createElement("aside")
+    renderer.appendChild(host, overlay)
+    check host.children == @[root, overlay]
+
+    tick.val = 1
+
+    check handle.renders == 2
+    check handle.rootSwaps == 1
+    check textContent(root) == "tick 1"
+    check host.children == @[root, overlay]
+    handle.dispose()
+
+  test "test_render_native_nil_handle_is_disposed":
+    # A handle that was never mounted reads as disposed, and disposing it
+    # does nothing.
+    var never: NativeRootHandle[NativeWidget]
+    check isDisposed(never)
+    never.dispose()
+    check isDisposed(never)
