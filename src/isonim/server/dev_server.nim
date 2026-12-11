@@ -2,7 +2,8 @@
 ##
 ## Bridges std/asynchttpserver's Request to our HttpRequest/HttpResponse
 ## types. The handler itself is synchronous — async dispatch comes in a
-## later milestone.
+## later milestone. Requests are read by `bounded_http_server`, which holds
+## a chunked body to the same size limit as one sized by `Content-Length`.
 ##
 ## In addition to the request/response router adapter, this module
 ## provides a minimal HMR coordinator:
@@ -25,7 +26,7 @@
 
 import std/[asynchttpserver, asyncdispatch, asyncfile, asyncnet, uri, os, osproc,
             streams, strutils, tables, times]
-import http_types, handler
+import http_types, handler, bounded_http_server
 
 # ---------------------------------------------------------------------------
 # Method conversion
@@ -58,7 +59,7 @@ proc adaptRequest(req: asynchttpserver.Request): HttpRequest =
 # ---------------------------------------------------------------------------
 
 proc serveRouter*(router: Router, port: int = 8080) =
-  let server = newAsyncHttpServer()
+  let server = newBoundedHttpServer()
   let routerLocal = router
   proc handler(req: asynchttpserver.Request) {.async, gcsafe.} =
     let httpReq = adaptRequest(req)
@@ -249,7 +250,7 @@ proc serveRouterHmr*(
   ##   GET  <hmr.bundlePath>     — Serves the latest built bundle.
   ##
   ## All other URLs fall through to `router.dispatch`.
-  let server = newAsyncHttpServer()
+  let server = newBoundedHttpServer()
   let hmrLocal = hmr  # local copy so the closure capture is gcsafe-evaluable
   let routerLocal = router
   proc handler(req: asynchttpserver.Request) {.async, gcsafe.} =

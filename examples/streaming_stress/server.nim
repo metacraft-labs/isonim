@@ -2,7 +2,7 @@
 ## Serves /streaming-page with async DB-backed streaming responses.
 
 import std/[asynchttpserver, asyncdispatch, strutils, os]
-import isonim/server/http_types
+import isonim/server/[bounded_http_server, http_types]
 import db_client, streaming_handler
 
 proc main() =
@@ -11,7 +11,9 @@ proc main() =
 
   let dbClient = newDbClient(port = dbPort)
 
-  let server = newAsyncHttpServer()
+  # Requests are read within bounds: a chunked body is held to the same size
+  # limit as one sized by Content-Length.
+  let server = newBoundedHttpServer()
 
   proc handler(req: Request) {.async.} =
     let path = req.url.path

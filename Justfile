@@ -532,6 +532,10 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_server_context.nim
     {{rq}} nim c -r tests/test_server_request_response.nim
     {{rq}} nim c -r tests/test_static_dist_dev_server.nim
+    # Request reading within bounds (chunked bodies included), and the
+    # development servers that read requests that way.
+    {{rq}} nim c -r tests/test_bounded_http_server.nim
+    {{rq}} nim c -r tests/test_dev_server_request_bounds.nim
     {{rq}} nim c -r tests/test_file_routes.nim
     # The manifest's helpers, policy tests, dispatch and the clients' decoder.
     {{rq}} nim c -r tests/test_route_spec.nim
@@ -970,6 +974,10 @@ test-server:
     {{rq}} nim c -r tests/test_server_context.nim
     {{rq}} nim c -r tests/test_server_request_response.nim
     {{rq}} nim c -r tests/test_static_dist_dev_server.nim
+    # Request reading within bounds (chunked bodies included), and the
+    # development servers that read requests that way.
+    {{rq}} nim c -r tests/test_bounded_http_server.nim
+    {{rq}} nim c -r tests/test_dev_server_request_bounds.nim
 
 # Run SSR and round-trip tests
 test-ssr:
