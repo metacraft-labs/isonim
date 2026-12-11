@@ -910,6 +910,31 @@ test-rxcore:
     {{rq}} nim js -r tests/test_rxcore.nim
 
 # Run only DSL/html/components tests
+# The i18n module: CLDR 49 plural samples, number and date formatting,
+# fallback chains, pseudo-locales, SHA-256, NFC and message keys on the C and
+# JS backends,
+# and their byte-identical output across the two (t_backend_parity builds
+# its renderer for both backends itself, so it runs on C only).
+test-i18n:
+    {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_cldr_plural_samples.nim
+    {{rq}} nim js -r -d:nodejs --outdir:build/i18n tests/i18n/t_cldr_plural_samples.nim
+    {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_number_format.nim
+    {{rq}} nim js -r -d:nodejs --outdir:build/i18n tests/i18n/t_number_format.nim
+    {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_date_format.nim
+    {{rq}} nim js -r -d:nodejs --outdir:build/i18n tests/i18n/t_date_format.nim
+    {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_fallback_chain.nim
+    {{rq}} nim js -r -d:nodejs --outdir:build/i18n tests/i18n/t_fallback_chain.nim
+    {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_pseudo_locales.nim
+    {{rq}} nim js -r -d:nodejs --outdir:build/i18n tests/i18n/t_pseudo_locales.nim
+    {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_backend_parity.nim
+    {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_sha256.nim
+    {{rq}} nim js -r -d:nodejs --outdir:build/i18n tests/i18n/t_sha256.nim
+    [ -f .cache/ucd-16.0.0/NormalizationTest.txt ] || tools/unicode/fetch-ucd.sh
+    {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_nfc.nim
+    {{rq}} nim js -r -d:nodejs --outdir:build/i18n tests/i18n/t_nfc.nim
+    {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_literal_keys.nim
+    {{rq}} nim js -r -d:nodejs --outdir:build/i18n tests/i18n/t_literal_keys.nim
+
 test-dsl: build-tailwind
     python3 tests/test_tailwind_loader.py
     {{rq}} nim c -r tests/test_dsl.nim

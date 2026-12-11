@@ -119,7 +119,11 @@ fn main() {
                     date: Date::try_new_gregorian(y, mo, d).unwrap(),
                     time: Time::try_new(h, mi, se, 0).unwrap(),
                 };
-                let out = f.format(&dt).try_write_to_string().unwrap_or_else(|(e, _)| panic!("{loc} {pat}: {e:?}"));
+                let formatted = f.format(&dt);
+                let out = formatted
+                    .try_write_to_string()
+                    .unwrap_or_else(|(e, _)| panic!("{loc} {pat}: {e:?}"))
+                    .into_owned();
                 println!("{loc}\t{kind}\t{ds}\t{ts}\t{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{se:02}\t{pat}\t{out}");
             }
         }
