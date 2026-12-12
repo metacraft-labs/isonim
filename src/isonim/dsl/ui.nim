@@ -1235,7 +1235,11 @@ proc processElement(rendererSym: NimNode; node: NimNode;
             when not defined(js):
               # A renderer whose document carries the app's stylesheet (see
               # `classesStyledByStylesheet`) gets the class alone, as under JS.
-              let classStr = attrVal.strVal
+              # `isDynamic` calls `$"literal"` static too: its classes are
+              # those of the literal under the `$`.
+              var classLit = attrVal
+              while classLit.kind == nnkPrefix: classLit = classLit[1]
+              let classStr = if isStringLiteral(classLit): classLit.strVal else: ""
               let styles = expandTailwindClassesCompileTime(classStr)
               if styles.len > 0:
                 let expanded = newStmtList()
