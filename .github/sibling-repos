@@ -65,7 +65,15 @@
 # ---------------------------------------------------------------------------
 
 # Directly imported by src/ and tests/.
-nim-everywhere=0c259bec859d74b696d1aabd677c06365b399869
+#
+# nim-everywhere is the one entry that left the measured set above:
+# src/isonim/core/clock.nim tags its clock primitive with
+# `nim_everywhere/time`'s `RawNondet`, which 0c259bec does not have, so
+# `tests/test_streaming.nim` (`just test-ssr`) did not compile against it.
+# e66c629 is the revision flake.lock and repro.lock pin, on nim-everywhere
+# `agents`; `just test-ssr` was measured green against it. Unlike the
+# others, it is not yet an ancestor of nim-everywhere's `dev`.
+nim-everywhere=e66c6292689e2fe567c5ca7d59d19ffe22380665
 nim-acp=c7c430ad1fd64ef8c4c508c5ccdfa5a41eae69b4
 nim-agents=a4bc08c21fa53ca9f5de324fbaa938373b916a54
 isonim-render-serve=688e7d2af57c49b539de4da124c98995d15d0649
