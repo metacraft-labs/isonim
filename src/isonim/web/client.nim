@@ -113,12 +113,11 @@ proc insert*(parent: Node, child: Node) =
 
 proc cleanChildren(parent: Node, current: JsRoot, marker: Node,
     replacement: Node = nil): JsRoot =
-  ## Remove current children. If marker is undefined (JS-level), clears via textContent.
+  ## Remove current children. With neither a marker nor a replacement, the
+  ## insertion owns the whole parent and clears it via textContent. No marker
+  ## is nil here, which is JS null (dom-expressions spells it undefined).
   ## Otherwise, removes nodes from the array and inserts replacement.
-  var isUndefined: bool
-  {.emit: [isUndefined, " = (", marker, " === undefined);"].}
-
-  if isUndefined:
+  if marker.isNodeNil and replacement.isNodeNil:
     parent.textContent = ""
     {.emit: ["return '';"].}
 
