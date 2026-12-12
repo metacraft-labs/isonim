@@ -890,6 +890,34 @@ const clientBlockMarkupRejected = not compiles(
     discard probe(MockRenderer())
 )
 
+# An `of`, `elif` or `else` that follows a one-line `tag: children` at the
+# same indentation is attached by Nim's parser to that call. A `case` takes
+# the `of` and `else` sections back as its branches (the README's one-line
+# form); an element call that still carries one, such as the `else` of a
+# one-line `if`, is refused rather than dropped with its markup.
+
+const clientOneLineIfElseRejected = not compiles(
+  block:
+    proc probe(r: MockRenderer; shown: bool): MockNode =
+      ui(r):
+        tdiv:
+          if shown: span: text "A"
+          else: span: text "B"
+    discard probe(MockRenderer(), false)
+)
+
+const clientIndentedIfElseCompiles = compiles(
+  block:
+    proc probe(r: MockRenderer; shown: bool): MockNode =
+      ui(r):
+        tdiv:
+          if shown:
+            span: text "A"
+          else:
+            span: text "B"
+    discard probe(MockRenderer(), false)
+)
+
 suite "DSL — control flow inside an element":
   test "a when renders the branch chosen at compile time, in place":
     createRoot do (dispose: proc()):
@@ -945,6 +973,38 @@ suite "DSL — control flow inside an element":
       check n == 21
       check root.tagsAndTexts == @["p:shown"]
       dispose()
+
+  test "a one-line case renders the branch its value selects":
+    ## The README's one-line form. Nim's parser attaches each later `of` or
+    ## `else` to the call that ends the branch before it (`of "error"` to
+    ## the `span:` of `of "ok"`, `else` to the `span:` of `of "error"`);
+    ## each is still a branch of the `case`, as on the server backends.
+    proc statusBadge(r: MockRenderer; status: string): MockNode =
+      ui(r):
+        tdiv:
+          case status
+          of "ok": span: text "OK"
+          of "error": span: text "Error"
+          else: span: text "Unknown"
+    proc nestedBadge(r: MockRenderer; status: string): MockNode =
+      # The section goes to the innermost call on the line, the `span:`.
+      ui(r):
+        tdiv:
+          case status
+          of "ok": p: span: text "OK"
+          else: p: span: text "Other"
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      check r.statusBadge("ok").tagsAndTexts == @["span:OK"]
+      check r.statusBadge("error").tagsAndTexts == @["span:Error"]
+      check r.statusBadge("zzz").tagsAndTexts == @["span:Unknown"]
+      check r.nestedBadge("ok").tagsAndTexts == @["p:OK"]
+      check r.nestedBadge("zzz").tagsAndTexts == @["p:Other"]
+      dispose()
+
+  test "an else attached to an element outside a case is refused":
+    check clientOneLineIfElseRejected
+    check clientIndentedIfElseCompiles
 
 suite "DSL — tag names, event names and style routing":
   test "a keyword-safe alias creates the HTML tag it stands for":

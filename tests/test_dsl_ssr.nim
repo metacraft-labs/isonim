@@ -320,6 +320,67 @@ suite "SSR + renderToString integration":
     check "Welcome!" in html
     check "Please log in" notin html
 
+# An `of`, `elif` or `else` that follows a one-line `tag: children` at the
+# same indentation is attached by Nim's parser to that call. A `case` takes
+# the `of` and `else` sections back as its branches; an element call that
+# still carries one refuses it (the client's side is in `test_dsl.nim`).
+
+const stringOneLineIfElseRejected = not compiles(
+  block:
+    proc probe(shown: bool): string =
+      ui:
+        tdiv:
+          if shown: span: text "A"
+          else: span: text "B"
+    discard probe(false)
+)
+
+const streamOneLineIfElseRejected = not compiles(
+  block:
+    proc probe(shown: bool): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          if shown: span: text "A"
+          else: span: text "B"
+      output.getOutput()
+    discard probe(false)
+)
+
+const streamOneLineCaseElifRejected = not compiles(
+  block:
+    proc probe(n: int): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          case n
+          of 1: span: text "one"
+          elif n > 5: span: text "big"
+          else: span: text "other"
+      output.getOutput()
+    discard probe(9)
+)
+
+const serverIndentedIfElseCompiles = compiles(
+  block:
+    proc probe(shown: bool): string =
+      let html = ui:
+        tdiv:
+          if shown:
+            span: text "A"
+          else:
+            span: text "B"
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          if shown:
+            span: text "A"
+          else:
+            span: text "B"
+      html & output.getOutput()
+    discard probe(false)
+)
+
 suite "SSR natural control flow":
   test "ui_if_true":
     ## Natural if/else in SSR mode renders correct branch
@@ -382,6 +443,43 @@ suite "SSR natural control flow":
       output.getOutput()
     check write("ok") == "<div><p>OK</p></div>"
     check write("zzz") == "<div>other: zzz</div>"
+
+  test "ui_case_one_line_branches":
+    ## The README's one-line `case`: Nim's parser attaches each later `of`
+    ## or `else` to the `span:` that ends the branch before it, and each is
+    ## still a branch of the `case`, in string mode and in stream mode alike
+    proc render(status: string): string =
+      ui:
+        tdiv:
+          case status
+          of "ok": span: text "OK"
+          of "error": span: text "Error"
+          else: span: text "Unknown"
+    check render("ok") == "<div><span>OK</span></div>"
+    check render("error") == "<div><span>Error</span></div>"
+    check render("zzz") == "<div><span>Unknown</span></div>"
+    proc write(status: string): string =
+      let output = newStringOutputStream()
+      uiWrite(output):
+        tdiv:
+          case status
+          of "ok": span: text "OK"
+          of "error": span: text "Error"
+          else: span: text "Unknown"
+      output.getOutput()
+    check write("ok") == "<div><span>OK</span></div>"
+    check write("error") == "<div><span>Error</span></div>"
+    check write("zzz") == "<div><span>Unknown</span></div>"
+
+  test "ui_section_left_on_an_element_is_refused":
+    ## A one-line `if`'s `else` stays attached to the element before it, and
+    ## so does a one-line `case`'s `elif` (no backend's `case` renders one);
+    ## the element refuses it in string mode and in stream mode. The indented
+    ## `if` compiles
+    check stringOneLineIfElseRejected
+    check streamOneLineIfElseRejected
+    check streamOneLineCaseElifRejected
+    check serverIndentedIfElseCompiles
 
   test "stream_mode_escapes_dynamic_text_and_forces_requested_keys":
     ## uiWrite escapes a dynamic text value as the string mode does, and
