@@ -1507,6 +1507,9 @@ proc installEditorHistorySync(vm: EditorVM) =
     applyEditorRoute(vm)
     lastSyncedRoute = currentRouteUrl()
     applyingRoute = false
+    let active = vm.selectedStory.val
+    if active.group.len > 0 and active.name.len > 0:
+      vm.revealStoryInSidebar(active, openSidebar = false)
     restoreRouteFocus(vm)
 
   addPopstateListener(onPopstate)
@@ -1950,6 +1953,9 @@ proc mountEditor*(vm: EditorVM; root: Element = document.body;
     {.emit: [shell, ".style.overflow='hidden'"].}
     root.appendChild(shell)
     let controlBridge = vm.installControlBridge(shell)
+    let initialActive = vm.selectedStory.val
+    if initialActive.group.len > 0 and initialActive.name.len > 0:
+      vm.revealStoryInSidebar(initialActive, openSidebar = false)
     vm.configureChat = proc(chat: AgentChatVM) =
       if vm.configureWorkspaceChat != nil:
         vm.configureWorkspaceChat(chat)

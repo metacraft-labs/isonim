@@ -5234,10 +5234,50 @@ proc setActiveCategory*(sidebar: SidebarVM; kind: StoryKind;
   else:
     sidebar.setSectionExpanded(section, true)
 
-proc revealControlStory*(editor: EditorVM; story: StoryRef) =
-  ## Explicit navigation reveals its destination; ordinary selection and manual
-  ## disclosure keep their existing behavior. Clear a filter before expanding:
-  ## setSearch restores the user's saved disclosure state on clear.
+proc expandStoryFolders*(sidebar: SidebarVM; story: StoryRef) =
+  ## Expand the ancestor taxonomy folders leading to `story`'s primary
+  ## placement inside its `StoryGroup` so its row is visible in the sidebar.
+  if story.group.len == 0 or story.name.len == 0:
+    return
+  var primaryPath = ""
+  var hasRootPlacement = false
+  for g in sidebar.groups.val:
+    if g.name == story.group and g.kind == story.kind:
+      for item in g.items:
+        if item.name == story.name:
+          if item.folderPaths.len == 0:
+            hasRootPlacement = true
+          else:
+            for fp in item.folderPaths:
+              if fp.strip().len == 0:
+                hasRootPlacement = true
+              elif primaryPath.len == 0:
+                primaryPath = fp
+          break
+      break
+  if hasRootPlacement or primaryPath.len == 0:
+    return
+  var parts: seq[string] = @[]
+  for seg in primaryPath.split('/'):
+    let clean = seg.strip()
+    if clean.len > 0:
+      parts.add clean
+  if parts.len == 0:
+    return
+  sidebar.expandedFolders.update proc(prev: Table[string, bool]): Table[string, bool] =
+    result = prev
+    var accum = ""
+    for seg in parts:
+      accum = if accum.len == 0: seg else: accum & " / " & seg
+      result[story.group & "/" & accum] = true
+
+proc revealStoryInSidebar*(editor: EditorVM; story: StoryRef;
+                           openSidebar = false) =
+  ## Reveal `story` in the left sidebar by expanding its section, group, and
+  ## taxonomy folders (clearing a mismatched search if needed), and scroll the
+  ## active row into view when mounted in a browser shell.
+  if story.group.len == 0 or story.name.len == 0 or not editor.hasStory(story):
+    return
   let visible = editor.sidebar.filteredItems.val
   var destinationMatches = false
   for group in visible:
@@ -5251,9 +5291,17 @@ proc revealControlStory*(editor: EditorVM; story: StoryRef) =
     for i in 0 ..< result.len:
       if result[i].name == story.group and result[i].kind == story.kind:
         result[i].expanded = true
-  let panels = editor.panels.val
-  editor.panels.val = PanelVisibility(sidebar: true, inspector: panels.inspector)
+  editor.sidebar.expandStoryFolders(story)
+  if openSidebar:
+    let panels = editor.panels.val
+    editor.panels.val = PanelVisibility(sidebar: true, inspector: panels.inspector)
   if editor.controlStoryRevealAdapter != nil: editor.controlStoryRevealAdapter()
+
+proc revealControlStory*(editor: EditorVM; story: StoryRef) =
+  ## Explicit navigation reveals its destination; ordinary selection and manual
+  ## disclosure keep their existing behavior. Clear a filter before expanding:
+  ## setSearch restores the user's saved disclosure state on clear.
+  editor.revealStoryInSidebar(story, openSidebar = true)
 
 proc categoryHasStories*(sidebar: SidebarVM; kind: StoryKind): bool =
   ## M-EVP-9: returns true if at least one workspace has a story of

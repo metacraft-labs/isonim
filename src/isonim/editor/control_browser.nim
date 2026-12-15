@@ -174,20 +174,44 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
   # DOM focus requires a visible control in this exact mounted editor. Human focus
   # events update the same signal, including focus within its preview iframe.
   vm.controlStoryRevealAdapter = proc() =
-    # A microtask follows synchronous reactive tree updates without stealing
-    # keyboard focus. A newer selection or unmount invalidates the queued scroll.
+    # Wait for synchronous reactive tree updates and the next animation frame
+    # so newly expanded sections, groups, and taxonomy folders have laid out
+    # before measuring and scrolling the active row cleanly into view inside
+    # the left sidebar without stealing keyboard focus.
     let shell = root
     let selected = (vm.selectedStory.val.group & "/" & vm.selectedStory.val.name).cstring
     proc stillMounted(): bool = not bridge.disposed
     let live = stillMounted
     {.emit: ["""
-      queueMicrotask(function() {
-        if (!""", live, """() || !""", shell, """.isConnected) return;
-        const row = Array.from(""", shell, """.querySelectorAll('[data-story-row][aria-current="true"]'))
-          .find(node => node.getAttribute('data-story-row') === """, selected, """);
-        if (row && row.getClientRects().length) row.scrollIntoView({block:'nearest',inline:'nearest'});
-      });
-    """].}
+      (function(live, shell, selected) {
+        var reveal = function() {
+          if (!live() || !shell.isConnected) return;
+          var rows = Array.from(shell.querySelectorAll('[data-story-row][aria-current="true"]'))
+            .filter(function(node) {
+              return node.getAttribute('data-story-row') === selected && node.getClientRects().length > 0;
+            });
+          var row = rows[0];
+          if (!row) return;
+          var tree = shell.querySelector('[data-sidebar-story-tree="true"]');
+          if (tree && tree.contains(row)) {
+            var tr = tree.getBoundingClientRect();
+            var rr = row.getBoundingClientRect();
+            var pad = 24;
+            if (rr.top < tr.top + pad || rr.bottom > tr.bottom - pad) {
+              var targetTop = tree.scrollTop + (rr.top - tr.top) - Math.max(0, (tr.height - rr.height) / 2);
+              tree.scrollTop = Math.max(0, targetTop);
+            }
+          } else {
+            row.scrollIntoView({block:'center', inline:'nearest'});
+          }
+        };
+        queueMicrotask(function() {
+          reveal();
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(reveal);
+          }
+        });
+      })(""", live, ", ", shell, ", ", selected, ");"].}
   vm.controlFocusAdapter = proc(target: string): bool =
     let shell = root
     let name = target.cstring
