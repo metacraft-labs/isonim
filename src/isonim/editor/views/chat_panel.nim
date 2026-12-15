@@ -803,31 +803,42 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       box_shadow = "0 -8px 16px -8px rgba(0, 0, 0, 0.22)",
       flex_shrink = "0")
 
+  # The prompt field spans the full width; Send (and Stop, when the
+  # adapter supports it) sit inside it, in its bottom-right corner. The
+  # bottom padding keeps typed text clear of them. No resize grip (it
+  # would sit under Send): the field grows with its text up to 180px.
   let inputRow = ui(r):
-    tdiv(display = "flex", align_items = "center", gap = "8px")
+    tdiv(position = "relative", width = "100%")
   let promptInput = ui(r):
     textarea(
       class = "editor-input",
       `data-editor-control-focus` = "composer",
-      flex = "1",
-      min_height = "64px",
+      display = "block",
+      width = "100%",
+      box_sizing = "border-box",
+      min_height = "76px",
       max_height = "180px",
-      resize = "vertical",
-      min_width = "0",
+      overflow_y = "auto",
       line_height = "1.5",
       background_color = bgInput,
       border = "1px solid " & borderFaint,
       border_radius = "8px",
-      padding = "8px 10px",
+      padding = "8px 10px 42px 10px",
       font_size = "12px",
       color = textPrimary,
       outline = "none",
       placeholder = "Ask the AI\xE2\x80\xA6")
   r.setAttribute(promptInput, "aria-label", "Agent prompt")
+  r.setStyle(promptInput, "resize", "none")
   r.setInputValue(promptInput, chat.inputText.val)
+  proc refitComposer() =
+    ## Text set from code fires no input event: re-measure the height.
+    when defined(js) and compiles(panel.ownerDocument):
+      {.emit: ["if (", promptInput, ".__isonimFitComposer) ", promptInput, ".__isonimFitComposer();"].}
   createRenderEffect proc() =
     if r.inputValue(promptInput) != chat.inputText.val:
       r.setInputValue(promptInput, chat.inputText.val)
+      refitComposer()
   listen(promptInput, "input", proc() =
     chat.inputText.val = r.inputValue(promptInput))
   listen(promptInput, "change", proc() =
@@ -839,9 +850,9 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       display = "flex",
       align_items = "center",
       justify_content = "center",
-      width = "34px",
-      height = "34px",
-      border_radius = "8px",
+      width = "28px",
+      height = "28px",
+      border_radius = "6px",
       background_color = accent,
       color = "var(--isonim-accent-on, #FFFFFF)",
       cursor = "pointer"):
@@ -865,6 +876,7 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
         ", ready:", ready, ", inFlight:", inFlight, ", closing:", closing,
         ", sameChat:", sameChat, ", accepted:", accepted, "});"].}
     r.setInputValue(promptInput, chat.inputText.val)
+    refitComposer()
   listen(sendBtn, "click", submitPrompt)
   createRenderEffect proc() =
     let busy = not chat.agentPromptReady()
@@ -893,9 +905,9 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       display = "flex",
       align_items = "center",
       justify_content = "center",
-      width = "34px",
-      height = "34px",
-      border_radius = "8px",
+      width = "28px",
+      height = "28px",
+      border_radius = "6px",
       background_color = bgSurface,
       color = textSecondary,
       cursor = "pointer"):
@@ -905,12 +917,35 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
   r.setAttribute(cancelBtn, "aria-label", "Cancel agent prompt")
   listen(cancelBtn, "click", proc() = discard vm.cancelAgentPrompt())
 
+  let promptActions = ui(r):
+    tdiv(
+      position = "absolute",
+      right = "8px",
+      bottom = "8px",
+      display = "flex",
+      align_items = "center",
+      gap = "6px")
   r.appendChild(inputRow, promptInput)
-  r.appendChild(inputRow, sendBtn)
   createRenderEffect proc() =
     let supported = chat.cancelSupported.val or chat.cancelAdapter != nil
     r.setStyle(cancelBtn, "display", if supported: "flex" else: "none")
-  r.appendChild(inputRow, cancelBtn)
+  r.appendChild(promptActions, cancelBtn)
+  r.appendChild(promptActions, sendBtn)
+  r.appendChild(inputRow, promptActions)
+  when defined(js) and compiles(panel.ownerDocument):
+    # Grow the field with its text (76px min, 180px max, then scroll).
+    # Runs only when the text changes, never per frame.
+    {.emit: ["""
+      (function(el, live) {
+        function fit() {
+          if (!live() || !el.isConnected) return;
+          el.style.height = 'auto';
+          el.style.height = Math.min(el.scrollHeight + 2, 180) + 'px';
+        }
+        el.addEventListener('input', fit);
+        el.__isonimFitComposer = fit;
+        requestAnimationFrame(fit);
+      })(""", promptInput, ",", liveView, ");"].}
   r.appendChild(inputArea, inputRow)
   # Explicit closure is also recovery when a stream is interrupted. The VM
   # waits for acknowledgement before replacing the final conversation.
