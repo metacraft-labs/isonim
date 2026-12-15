@@ -30,7 +30,7 @@ const
   pxUnit = PropertyUnitOption(label: "px", code: "px")
   unitless = PropertyUnitOption(label: "", code: "")
 
-const textMuted = "var(--isonim-text-muted, #5B5955)"
+const textMuted = "var(--isonim-text-muted, #646058)"
 
 proc mountSectionTypography*[R, E](r: R; parent: E; vm: EditorVM) =
   let fontFamily = createSignal("Inter")

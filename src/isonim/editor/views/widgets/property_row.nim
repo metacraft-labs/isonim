@@ -63,7 +63,9 @@ import isonim/editor/types
 import isonim/editor/numeric_precision
 import isonim/editor/numeric_expression
 import isonim/editor/viewmodels
+import isonim/editor/views/inspector_text
 import isonim/editor/views/choice_row
+import isonim/editor/views/ct_icons
 import isonim/editor/views/widgets/choice_group
 import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/anchored_popover
@@ -306,11 +308,11 @@ const
   # Section-search hit (editor spec "Section catalogue": sections with
   # matches "highlight the matched rows"). Accent at low alpha so the row's
   # controls stay readable.
-  prSearchMatchBg = "var(--isonim-accent-pill-bg, rgba(79, 70, 229, 0.11))"
+  prSearchMatchBg = "var(--isonim-accent-pill-bg, #FCEEB0)"
 
   # Swatch.
   prSwatchSize   = "14px"
-  prSwatchBorder = "1px solid rgba(255, 255, 255, 0.12)"
+  prSwatchBorder = "1px solid var(--isonim-border, #E5E0D7)"
 
 # --------------------------------------------------------------------------- #
 #  Helpers.
@@ -1052,10 +1054,9 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         font_size = prBindFont,
         cursor = "pointer",
         user_select = "none"):
-        # Unicode diamond U+25C7 — placeholder for the bind chip
-        # icon. Phase E.2 swaps this for the inline SVG used by the
-        # variable picker chip.
-        text "\xE2\x97\x87"
+        # extended-icon-set/link: binding a value to a variable. Was a
+        # "◇" text glyph; the design system has no variable icon.
+        r.newCtIconHost(ctExtLink, "14px")
       tdiv(
         ref = moreNode,
         role = "button",
@@ -1072,8 +1073,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         font_size = prMoreFont,
         cursor = "pointer",
         user_select = "none"):
-        # Unicode tricolon U+22EE (VERTICAL ELLIPSIS).
-        text "\xE2\x8B\xAE"
+        r.newCtIconHost(ctExtSettingMenuVertical, "14px")
 
   # ------------------------------------------------------------------------- #
   #  Phase G+1: the commit path.
@@ -1271,6 +1271,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         let prefix = inlinePrefixGlyph(cfg.name)
         let row = ui(r):
           tdiv(`data-property-row-pill` = "true",
+                `data-property-row-field` = "true",
                 display = "flex", flex = "1",
                 align_items = "center", gap = "4px",
                 min_width = "0",
@@ -1307,7 +1308,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
               # A one- or two-letter glyph where the catalogue has one (X, Y,
               # W, H) because Figma uses those too and they read faster than
               # the word; the full name otherwise.
-              text (if prefix.len > 0: prefix else: cfg.name)
+              text (if prefix.len > 0: prefix else: inspectorFieldName(cfg.name))
             input(
               ref = inputNode,
               `data-property-row-input` = "true",
@@ -1711,7 +1712,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         var swatchNode: E
         var hexInput: E
         let row = ui(r):
-          tdiv(display = "flex", flex = "1",
+          tdiv(`data-property-row-field` = "true",
+                display = "flex", flex = "1",
                 align_items = "center", gap = "6px",
                 min_width = "0",
                 height = prInputHeight,
@@ -1730,7 +1732,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                   user_select = "none", flex_shrink = "0",
                   white_space = "nowrap", overflow = "hidden",
                   text_overflow = "ellipsis", max_width = "40%"):
-              text cfg.name
+              text inspectorFieldName(cfg.name)
             tdiv(
               ref = swatchNode,
               role = "button",
@@ -1859,11 +1861,13 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         var choiceWrap: E
         let wrapped = ui(r):
           tdiv(ref = choiceWrap,
+                `data-property-row-field` = "true",
                 display = "flex", flex = "1", align_items = "center",
                 gap = "6px", min_width = "0",
                 height = prInputHeight,
                 padding = prInputPadding,
                 background_color = prInputBg,
+                border = prInputBorder,
                 border_radius = prInputRadius,
                 overflow = "hidden"):
             span(`data-property-row-field-label` = "true",
@@ -1872,7 +1876,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                   user_select = "none", flex_shrink = "0",
                   white_space = "nowrap", overflow = "hidden",
                   text_overflow = "ellipsis", max_width = "52%"):
-              text cfg.name
+              text inspectorFieldName(cfg.name)
         r.appendChild(valueSlot, wrapped)
         let host = ui(r):
           tdiv(
@@ -1926,7 +1930,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         if pillWidth > roomForPills:
           r.mountChevronChoice(host, vm, onPick, variant = cgvTransparent)
         else:
-          r.mountSegmentedChoice(host, vm, onPick, variant = cgvTransparent)
+          r.mountSegmentedChoice(host, vm, onPick, variant = cgvTransparent,
+            quietActive = true)  # short strips: accent text, no fill
 
         # When the bound signal is updated externally, mirror the
         # selection into the VM so the segmented control stays in
@@ -1947,7 +1952,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       of prkText:
         var inputNode: E
         let row = ui(r):
-          tdiv(display = "flex", flex = "1",
+          tdiv(`data-property-row-field` = "true",
+                display = "flex", flex = "1",
                 align_items = "center", gap = "6px",
                 min_width = "0",
                 height = prInputHeight,
@@ -1966,7 +1972,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                   user_select = "none", flex_shrink = "0",
                   white_space = "nowrap", overflow = "hidden",
                   text_overflow = "ellipsis", max_width = "46%"):
-              text cfg.name
+              text inspectorFieldName(cfg.name)
             input(
               ref = inputNode,
               `data-property-row-input` = "true",
@@ -2014,12 +2020,9 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                 height = prInputHeight):
             input(
               ref = checkboxNode,
+              class = "isonim-checkbox",
               `data-property-row-input` = "true",
-              `aria-label` = "Toggle " & cfg.name,
-              width = "14px",
-              height = "14px",
-              margin = "0",
-              cursor = "pointer")
+              `aria-label` = "Toggle " & cfg.name)
             # Phase H: the boolean kind has no inline-prefix pattern —
             # the checkbox already encodes the value visually. The
             # label sits to the right of the checkbox as muted text so
@@ -2276,13 +2279,13 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
   #  rendered padding. A picker that only records a preference and
   #  waits for the next keystroke would look inert.
   # ------------------------------------------------------------------------- #
+  var scopeStrip: E
+  var hasScopeStrip = false
   if cfg.scopeOptions != nil:
-    # Compound rows may occupy half an inspector column. Keep native source
-    # choices on their own line so their labels/counts cannot squeeze a real
-    # typing/scrubbing control to zero width.
-    r.appendChild(root, scopeSlot)
-    r.setStyle(scopeSlot, "justify-content", "flex-end")
-    r.setStyle(scopeSlot, "width", "100%")
+    # The scope chip sits on the field's own line, after the field: one
+    # property, one row (it had a line of its own under every field). A
+    # row in a side-by-side pair is too narrow for both, so there the line
+    # wraps and the chip drops under the field (browser.nim, "scope chip").
     let scopeOptionsThunk = cfg.scopeOptions
     let rowName = cfg.name
     proc thenCommit(inner: proc()): proc() =
@@ -2369,6 +2372,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
     # scope/admission graph a second time solely to count it duplicates work.
     r.setAttribute(strip.root, "data-source-scope-count", $initialOptionCount)
     r.appendChild(scopeSlot, strip.root)
+    scopeStrip = strip.root
+    hasScopeStrip = true
 
   # Shared edits expose their actual destination and mapped impact before the
   # next value commit. This projection never plans or writes source itself.
@@ -2379,8 +2384,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
            display = "none", width = "100%", min_width = "0",
            box_sizing = "border-box",
            padding = "4px 6px", border_radius = "4px",
-           background_color = "var(--isonim-bg-surface, #E4E2DF)",
-           color = "var(--isonim-text-secondary, #4D4B48)", font_size = "10px",
+           background_color = "var(--isonim-bg-surface, #F2EFE9)",
+           color = "var(--isonim-text-secondary, #4A4742)", font_size = "10px",
            line_height = "1.4", overflow_wrap = "anywhere"):
         span(ref = impactText, white_space = "pre-line"): text ""
     r.appendChild(root, impact)
@@ -2413,6 +2418,18 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
           "\nOther uses of this shared source may change."
       r.setTextContent(impactText, descriptions.join("\n\n"))
       r.setStyle(impact, "display", if descriptions.len > 0: "block" else: "none")
+      # Where the value is written, on the scope chip's tooltip. The impact
+      # box above stays for rows without a chip; the Inspector hides it.
+      if hasScopeStrip:
+        var details = sourceScopeDetails(selected)
+        if descriptions.len > 0: details.add "\n\n" & descriptions.join("\n\n")
+        r.setAttribute(scopeStrip, "title", details)
+
+  if hasScopeStrip and cfg.sourceScopeChoices == nil and
+      cfg.selectedSourceScope != nil:
+    let selectedOnly = cfg.selectedSourceScope
+    createRenderEffect proc() =
+      r.setAttribute(scopeStrip, "title", sourceScopeDetails(selectedOnly()))
 
   # ------------------------------------------------------------------------- #
   #  Phase G+1: the refusal line.
@@ -2451,7 +2468,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       r.setAttribute(messageNode, "data-property-row-message-visible",
         if text.len > 0: "true" else: "false")
       r.setStyle(messageNode, "color",
-        if refusal.len > 0: prMessageColor else: "var(--isonim-text-muted, #5B5955)")
+        if refusal.len > 0: prMessageColor else: "var(--isonim-text-muted, #646058)")
       r.setStyle(messageNode, "opacity",
         if refusal.len > 0: "1" else: "0.78")
       r.setStyle(messageNode, "display", if text.len > 0: "block" else: "none")

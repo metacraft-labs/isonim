@@ -19,6 +19,7 @@ import isonim/dsl/ui
 import isonim/viewmodel
 import isonim/editor/viewmodels
 import isonim/editor/types
+import isonim/editor/views/ct_icons
 
 const
   bgBase = "var(--isonim-bg-base, #F7F5F0)"
@@ -30,8 +31,8 @@ const
   textSecondary = "var(--isonim-text-secondary, #4A4742)"
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "var(--isonim-text-dim, #8D887E)"
-  accent = "var(--isonim-accent, #0F766E)"
-  accentSoft = "var(--isonim-accent-soft, #E2F2F0)"
+  accent = "var(--isonim-accent, #775403)"
+  accentSoft = "var(--isonim-accent-soft, #FFF8D4)"
 
 const
   storyboardMinZoom* = 0.25
@@ -476,20 +477,21 @@ proc playFlowHandler(vm: EditorVM; stepIndex: int): proc() =
     discard vm.selectFlowStep(captured)
     vm.flowPlayer.play()
 
-proc storyboardControlButton[R, E](r: R; label, glyph: string;
-    onPress: proc()): E =
+proc storyboardControlButton[R, E](r: R; label, iconName, icon,
+    caption: string; onPress: proc()): E =
   ## A native button: Enter and Space activate it, Tab reaches it, and the
   ## canvas pan gesture ignores presses on it.
   result = ui(r):
     button(`type` = "button", `aria-label` = label, title = label,
            display = "inline-flex", align_items = "center",
-           justify_content = "center",
+           justify_content = "center", gap = "4px",
            min_width = "26px", height = "26px", padding = "0 6px",
            border = "0", border_radius = "4px",
            background_color = "transparent", color = textSecondary,
            font_size = "12px", font_family = "inherit",
            cursor = "pointer"):
-      text glyph
+      newCtIconHostNamed(r, iconName, icon, "14px")
+      text caption
   r.addEventListener(result, "click", onPress)
 
 proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
@@ -536,7 +538,7 @@ proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
           border_radius = "8px", overflow = "hidden",
           padding = "8px 10px",
           display = "none", flex_direction = "column", gap = "6px",
-          box_shadow = "0 6px 20px rgba(0,0,0,0.35)"):
+          box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"):
       tdiv(display = "flex", align_items = "center", justify_content = "space-between"):
         span(font_size = "9px", font_weight = "600", color = textMuted,
               text_transform = "uppercase", letter_spacing = "0.6px"):
@@ -575,7 +577,7 @@ proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
       for ci, _ in flow.cards:
         let thumb = ui(r):
           tdiv(flex = "1", height = "18px", border_radius = "3px",
-                background_color = (if ci == 0: "var(--isonim-accent-soft, #E0E7FF)" else: bgSurface),
+                background_color = (if ci == 0: "var(--isonim-accent-soft, #FFF8D4)" else: bgSurface),
                 border = "1px solid " & (if ci == 0: accent else: border))
         r.appendChild(rowEl, thumb)
       r.appendChild(minimapNodes, rowEl)
@@ -620,7 +622,7 @@ proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
         let flowStart = flow.firstStep
         if flowStart >= 0:
           let flowPlay = storyboardControlButton[R, E](r, "Play flow " & fName,
-            "\xE2\x96\xB6 Play", playFlowHandler(vm, flowStart))
+            "ctUiPlay", ctUiPlay, "Play", playFlowHandler(vm, flowStart))
           r.setAttribute(flowPlay, "data-flow-play", fName)
           r.addEventListener(flowHeader, "dblclick", playFlowHandler(vm, flowStart))
           r.setAttribute(flowHeader, "title", "Double-click to play " & fName)
@@ -727,11 +729,11 @@ proc renderStoryboardCanvas*[R, E](r: R; vm: EditorVM): E =
                   border_radius = "14px",
                   background_color = bgCard,
                   border = "1px solid " & border,
-                  box_shadow = "0 16px 48px rgba(0, 0, 0, 0.32)"):
+                  box_shadow = "var(--isonim-shadow-frame, 0 18px 48px rgba(29,28,26,0.11))"):
               tdiv(display = "flex", align_items = "center", gap = "8px",
                     padding = "4px 10px", border_radius = "999px",
                     background_color = accentSoft,
-                    border = "1px solid rgba(124, 122, 237, 0.35)"):
+                    border = "1px solid var(--isonim-accent-border, rgba(155, 115, 0, 0.5))"):
                 tdiv(`data-studio-welcome-dot` = "true",
                       width = "6px", height = "6px", border_radius = "999px",
                       background_color = accent)

@@ -31,7 +31,7 @@ const
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textDim = "var(--isonim-text-dim, #8D887E)"
   border = "var(--isonim-border, #E5E0D7)"
-  accent = "var(--isonim-accent, #0F766E)"
+  accent = "var(--isonim-accent, #775403)"
 
 func effectKindLabel*(kind: EffectEntryKind): string =
   case kind

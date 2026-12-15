@@ -7,21 +7,23 @@
 import isonim/core/[signals, computation]
 import isonim/dsl/ui
 import isonim/editor/types
+import isonim/editor/views/ct_icons
 
 const
-  bgBase = "var(--isonim-bg-base, #F7F6F4)"
-  bgSurface = "var(--isonim-bg-surface, #E4E2DF)"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
   bgInput = "var(--isonim-bg-input, #FFFFFF)"
-  border = "var(--isonim-border, #D9D6D1)"
-  borderFaint = "var(--isonim-border-faint, #E4E2DF)"
+  border = "var(--isonim-border, #E5E0D7)"
+  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textSecondary = "var(--isonim-text-secondary, #4D4B48)"
-  textMuted = "var(--isonim-text-muted, #5B5955)"
-  textDim = "var(--isonim-text-dim, #6A6864)"
-  accent = "var(--isonim-accent, #4F46E5)"
-  green = "var(--isonim-ok, #166534)"
-  red = "var(--isonim-error, #B91C1C)"
-  gold = "var(--isonim-warn, #9A3412)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #646058)"
+  textDim = "var(--isonim-text-dim, #66625A)"
+  accent = "var(--isonim-accent, #775403)"
+  accentOn = "var(--isonim-accent-on, #FFFFFF)"
+  green = "var(--isonim-ok, #1F7738)"
+  red = "var(--isonim-error, #BE302A)"
+  gold = "var(--isonim-warn, #995C00)"
 
 # ===========================================================================
 # Scrub-drag numeric input
@@ -129,8 +131,8 @@ proc renderColorPicker*[R, E](r: R; hexColor: string; opacity: string = "100"): 
         tdiv(width = "24px", height = "24px", border_radius = "4px",
              background_color = bgInput, border = "1px solid " & border,
              display = "flex", align_items = "center", justify_content = "center",
-             cursor = "pointer", font_size = "12px"):
-          text "\xF0\x9F\x91\x81"  # eyedropper placeholder
+             cursor = "pointer"):
+          r.newCtIconHost(ctExtEditColorDropPick, "14px")
         # Saved swatches
         for sw in ["#3B82F6", "#22C55E", "#F59E0B", "#EF4444", "#8B5CF6", "#06B6D4"]:
           tdiv(width = "18px", height = "18px", border_radius = "3px",
@@ -344,9 +346,8 @@ proc renderBorderRadiusEditor*[R, E](r: R; tl, tr, br, bl: string;
                  border = "1px solid " & border,
                  display = "flex", align_items = "center",
                  justify_content = "center", cursor = "pointer",
-                 font_size = "10px",
-                 color = (if linked: textPrimary else: textMuted)):
-              text "\xF0\x9F\x94\x97"  # link
+                 color = (if linked: accentOn else: textMuted)):
+              r.newCtIconHost(ctExtLink, "14px")
           tdiv(display = "flex", gap = "4px"):
             tdiv(flex = "1", height = "22px", background_color = bgInput,
                  border = "1px solid " & border, border_radius = "3px",

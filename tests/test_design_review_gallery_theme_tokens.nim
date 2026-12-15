@@ -221,14 +221,14 @@ suite "gallery overlay theme":
       # The surfaces the review named, positively: the overlay's ground,
       # border and text, and a tile's ground.
       check root.styles["background-color"] ==
-        "var(--isonim-bg-base, #F7F6F4)"
+        "var(--isonim-bg-base, #F7F5F0)"
       check root.styles["border"] ==
-        "1px solid var(--isonim-border-popup, #CFCCC7)"
+        "1px solid var(--isonim-border-strong, #D5CFC5)"
       check root.styles["color"] == "var(--isonim-text-primary, #1D1C1A)"
       let tile = findByAttr(root, "data-design-review-gallery-tile", "cap-warn")
       require tile != nil
       check tile.styles["background-color"] ==
-        "var(--isonim-bg-card, #FFFFFF)"
+        "var(--isonim-bg-card, #FCFBF8)"
       dispose()
 
     for finding in scan.findings:

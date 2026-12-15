@@ -8,21 +8,23 @@ import isonim/dsl/ui
 import isonim/editor/viewmodels
 import isonim/editor/types
 import isonim/editor/views/controls
+import isonim/editor/views/ct_icons
 
 const
-  bgBase = "var(--isonim-bg-base, #F7F6F4)"
-  bgSurface = "var(--isonim-bg-surface, #E4E2DF)"
-  bgSidebar = "var(--isonim-bg-sidebar, #EFEEEC)"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgSidebar = "var(--isonim-bg-sidebar, #FAF8F4)"
   bgInput = "var(--isonim-bg-input, #FFFFFF)"
-  border = "var(--isonim-border, #D9D6D1)"
-  borderFaint = "var(--isonim-border-faint, #E4E2DF)"
+  border = "var(--isonim-border, #E5E0D7)"
+  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textSecondary = "var(--isonim-text-secondary, #4D4B48)"
-  textMuted = "var(--isonim-text-muted, #5B5955)"
-  textDim = "var(--isonim-text-dim, #6A6864)"
-  accent = "var(--isonim-accent, #4F46E5)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #646058)"
+  textDim = "var(--isonim-text-dim, #66625A)"
+  accent = "var(--isonim-accent, #775403)"
+  accentHot = "var(--isonim-accent-hot, #775403)"
   accentOn = "var(--isonim-accent-on, #FFFFFF)"
-  gold = "var(--isonim-warn, #9A3412)"
+  gold = "var(--isonim-warn, #995C00)"
 
 proc sectionHeader[R, E](r: R; title, origin: string): E =
   ui(r):
@@ -32,7 +34,7 @@ proc sectionHeader[R, E](r: R; title, origin: string): E =
            text_transform = "uppercase", letter_spacing = "0.5px"):
         text title
       if origin.len > 0:
-        span(font_size = "10px", color = accent, font_family = "monospace"):
+        span(font_size = "10px", color = accentHot, font_family = "monospace"):
           text origin
 
 proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
@@ -69,13 +71,16 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
         text "Direction"
       tdiv(display = "flex", gap = "1px", background_color = bgSurface,
            border_radius = "4px", padding = "2px"):
-        for i, dir in ["\xE2\x86\x92", "\xE2\x86\x93", "\xE2\x86\x90", "\xE2\x86\x91"]:
+        for i, dir in [("ctExtArrowsRight", ctExtArrowsRight),
+                       ("ctExtArrowsDown", ctExtArrowsDown),
+                       ("ctExtArrowsLeft", ctExtArrowsLeft),
+                       ("ctExtArrowsUp", ctExtArrowsUp)]:
           let isActive = (i == 0)  # Row active
           tdiv(padding = "3px 8px", border_radius = "3px",
-               font_size = "12px", cursor = "pointer",
+               display = "flex", align_items = "center", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
                color = (if isActive: accentOn else: textMuted)):
-            text dir
+            newCtIconHostNamed(r, dir[0], dir[1], "14px")
   r.appendChild(section, dirRow)
 
   # Align items (icon row)
@@ -86,13 +91,23 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
         text "Align"
       tdiv(display = "flex", gap = "1px", background_color = bgSurface,
            border_radius = "4px", padding = "2px"):
-        for i, al in ["\xE2\xAC\x86", "\xE2\xAC\x8D", "\xE2\xAC\x87", "\xE2\x86\x95", "\xE2\x8E\x8D"]:
+        # Start / center / end / stretch; baseline (⎍) has no CodeTracer
+        # icon -- GAP, it keeps its glyph.
+        for i, al in [("ctExtAlignVerticalTop", ctExtAlignVerticalTop),
+                      ("ctExtAlignVerticalCenter", ctExtAlignVerticalCenter),
+                      ("ctExtAlignVerticalBottom", ctExtAlignVerticalBottom),
+                      ("ctExtArrowsVertical", ctExtArrowsVertical),
+                      ("", "\xE2\x8E\x8D")]:
           let isActive = (i == 1)  # Center
           tdiv(padding = "3px 6px", border_radius = "3px",
+               display = "flex", align_items = "center",
                font_size = "10px", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
                color = (if isActive: accentOn else: textMuted)):
-            text al
+            if al[0].len > 0:
+              newCtIconHostNamed(r, al[0], al[1], "14px")
+            else:
+              text al[1]
   r.appendChild(section, alignRow)
 
   # Gap
@@ -104,13 +119,23 @@ proc renderLayoutSection*[R, E](r: R; vm: EditorVM): E =
         text "Justify"
       tdiv(display = "flex", gap = "1px", background_color = bgSurface,
            border_radius = "4px", padding = "2px"):
-        for i, jc in ["\xE2\xAC\x85", "\xE2\xAC\x8D", "\xE2\xAC\x86", "\xE2\x86\x94", "\xE2\x87\x94"]:
+        # Start / center / end / space-between; space-around (⇔) has no
+        # CodeTracer icon -- GAP, it keeps its glyph.
+        for i, jc in [("ctExtAlignHorizontalLeft", ctExtAlignHorizontalLeft),
+                      ("ctExtAlignHorizontalCenter", ctExtAlignHorizontalCenter),
+                      ("ctExtAlignHorizontalRight", ctExtAlignHorizontalRight),
+                      ("ctExtArrowsHorizontal", ctExtArrowsHorizontal),
+                      ("", "\xE2\x87\x94")]:
           let isActive = (i == 0)  # Start
           tdiv(padding = "3px 5px", border_radius = "3px",
+               display = "flex", align_items = "center",
                font_size = "10px", cursor = "pointer",
                background_color = (if isActive: accent else: "transparent"),
                color = (if isActive: accentOn else: textMuted)):
-            text jc
+            if jc[0].len > 0:
+              newCtIconHostNamed(r, jc[0], jc[1], "14px")
+            else:
+              text jc[1]
   r.appendChild(section, justifyRow)
 
   # Wrap

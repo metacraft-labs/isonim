@@ -64,6 +64,7 @@ import ./property_commit
 import ./property_row
 import ./section_raw_css
 import ./inspector_search
+import isonim/editor/views/ct_icons
 
 when defined(js):
   import std/dom
@@ -82,12 +83,12 @@ const
     ## click, which focuses the field.
 
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textMuted = "var(--isonim-text-muted, #5B5955)"
-  textDim = "var(--isonim-text-dim, #6A6864)"
-  border = "var(--isonim-border, #D9D6D1)"
-  accent = "var(--isonim-accent, #4F46E5)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-border-strong, #D5CFC5)"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #775403)"
   bgInput = "var(--isonim-bg-input, #FFFFFF)"
-  danger = "var(--isonim-error, #B91C1C)"
+  danger = "var(--isonim-error, #BE302A)"
   marginTint = "rgba(251, 191, 36, 0.06)"
   paddingTint = "rgba(52, 211, 153, 0.07)"
 
@@ -553,7 +554,7 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
   ## Mount the box model disclosure and its panel at the end of ``parent``.
   ## ``paddingWirings`` are the Layout section's `Pad top` .. `Pad left`
   ## wirings, in `boxSides` order, which the padding sides commit through.
-  var toggle, panel, message, scopeHost, scopeNote: E
+  var toggle, toggleText, chevron, panel, message, scopeHost, scopeNote: E
   var marginCells, paddingCells: array[4, E]
   var marginAllCell, borderCaption, contentHost, contentSize: E
   let host = ui(r):
@@ -563,6 +564,7 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
       button(ref = toggle, `type` = "button",
              `data-box-model-toggle` = "true",
              `data-isonim-focus-id` = "box-model-toggle",
+             `data-inspector-text` = "group",
              `aria-expanded` = "false",
              display = "flex", align_items = "center", gap = "6px",
              height = "22px", padding = "0 4px",
@@ -570,7 +572,11 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
              background_color = "transparent", color = textMuted,
              font_family = "inherit", font_size = "11px",
              cursor = "pointer", text_align = "left"):
-        text "\xE2\x96\xB8 Box model"
+        span(ref = chevron, `aria-hidden` = "true",
+              display = "inline-flex", width = "14px", height = "14px",
+              flex_shrink = "0")
+        span(ref = toggleText):
+          text "Box model"
       tdiv(ref = panel,
            `data-box-model` = "true",
            role = "group",
@@ -654,8 +660,8 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
     let shown = vm.inspector.boxModelShown.val
     r.setAttribute(toggle, "aria-expanded", if shown: "true" else: "false")
     r.setStyle(panel, "display", if shown: "flex" else: "none")
-    r.setTextContent(toggle, (if shown: "\xE2\x96\xBE" else: "\xE2\x96\xB8") & " Box model")
-    r.setStyle(toggle, "color", if shown: textPrimary else: textMuted)
+    if shown: r.paintCtIcon(chevron, ctUiChevronDown)
+    else: r.paintCtIcon(chevron, ctUiChevronRight)
   r.addEventListener(toggle, "click", proc() = vm.inspector.toggleBoxModel())
   # Native button activation gives Enter and Space one click each; keep the
   # editor's own shortcuts from seeing them.
@@ -671,7 +677,7 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
       r.setAttribute(toggle, "data-inspector-search-match",
         if hit: "true" else: "false")
       r.setStyle(toggle, "background-color",
-        if hit: "rgba(124, 122, 237, 0.16)" else: "transparent")
+        if hit: "var(--isonim-accent-pill-bg, #FCEEB0)" else: "transparent")
 
   # Wirings. The padding sides are Layout's own rows'; the margin sides and
   # the shorthands are the box model's, and the margin sides join the
@@ -783,6 +789,10 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
         "): no mapped source scope."
       else: boxModelFieldLabel(property) & " (" & property & ") · " &
         selected.get.label & " · Owner: " & selected.get.ownerLabel)
+    # The same, where it is asked for: on the scope chips' tooltip (the
+    # note above is hidden in the Inspector).
+    r.setAttribute(strip.root, "title", boxModelFieldLabel(property) & ": " &
+      sourceScopeDetails(selected))
 
   # A canvas handle's drag commits here on release, through the pipeline of
   # the field that edits its property: the same scope, act-time refusals,

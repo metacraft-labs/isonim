@@ -200,7 +200,7 @@ suite "Responsive preview toolbar":
       require chip != nil
       check chip.styles["color"] == "var(--isonim-text-primary, #1D1C1A)"
       check chip.styles["background-color"] ==
-        "var(--isonim-bg-popup, #FFFFFF)"
+        "var(--isonim-bg-popup, #FCFBF8)"
       check chip.styles["border"] ==
-        "1px solid var(--isonim-border-popup, #CFCCC7)"
+        "1px solid var(--isonim-border-popup, #E5E0D7)"
       dispose()

@@ -11,25 +11,26 @@ import isonim/core/[signals, computation, owner, batch]
 import isonim/dsl/ui
 import isonim/editor/viewmodels
 import isonim/editor/types
+import isonim/editor/views/ct_icons
 import isonim/editor/vector_readout
 
 when defined(js):
   import isonim/editor/browser_vector_adapter
 
 const
-  bgBase = "var(--isonim-bg-base, #F7F6F4)"
-  bgSurface = "var(--isonim-bg-surface, #E4E2DF)"
-  bgSidebar = "var(--isonim-bg-sidebar, #EFEEEC)"
-  bgCard = "var(--isonim-bg-card, #FFFFFF)"
-  border = "var(--isonim-border, #D9D6D1)"
-  borderFaint = "var(--isonim-border-faint, #E4E2DF)"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgSidebar = "var(--isonim-bg-sidebar, #FAF8F4)"
+  bgCard = "var(--isonim-bg-card, #FCFBF8)"
+  border = "var(--isonim-border, #E5E0D7)"
+  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textSecondary = "var(--isonim-text-secondary, #4D4B48)"
-  textMuted = "var(--isonim-text-muted, #5B5955)"
-  textDim = "var(--isonim-text-dim, #6A6864)"
-  accent = "var(--isonim-accent, #4F46E5)"
-  accentSoft = "var(--isonim-accent-pill-bg, rgba(79, 70, 229, 0.11))"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #646058)"
+  textDim = "var(--isonim-text-dim, #66625A)"
+  accent = "var(--isonim-accent, #775403)"
   accentOn = "var(--isonim-accent-on, #FFFFFF)"
+  accentPillBg = "var(--isonim-accent-pill-bg, #FCEEB0)"
   noStrokeDetail = "\xE2\x80\x94"
     ## An em dash: what the stroke's width, cap and join rows show when no
     ## stroke is drawn.
@@ -57,21 +58,32 @@ proc extractSvgViewBoxSize(svg: string): tuple[w, h: string] =
 type
   ToolDef = object
     name: string
-    icon: string
+    glyph: string     ## Text face, only where the CodeTracer set has no icon.
+    iconName: string  ## ``ct*`` constant name (``data-icon``).
+    icon: string      ## CodeTracer icon SVG; empty = gap, ``glyph`` shows.
     shortcut: string
 
 proc vectorTools(): seq[ToolDef] =
   @[
-    ToolDef(name: "Select", icon: "\xE2\x86\x96", shortcut: "V"), # ↖
-    ToolDef(name: "Pen", icon: "\xE2\x9C\x8F", shortcut: "P"), # ✏
-    ToolDef(name: "Pencil", icon: "\xE2\x9C\x8E", shortcut: "N"), # ✎
-    ToolDef(name: "Rectangle", icon: "\xE2\x96\xAD", shortcut: "R"), # ▭
-    ToolDef(name: "Ellipse", icon: "\xE2\x97\x8B", shortcut: "O"), # ○
-    ToolDef(name: "Polygon", icon: "\xE2\xAC\xA0", shortcut: "Y"), # ⬠
-    ToolDef(name: "Star", icon: "\xE2\x98\x86", shortcut: "S"), # ☆
-    ToolDef(name: "Line", icon: "\xE2\x95\xB1", shortcut: "L"), # ╱
-    ToolDef(name: "Text", icon: "T", shortcut: "T"),
-    ToolDef(name: "Path Edit", icon: "\xE2\x97\x87", shortcut: "A"), # ◇
+    ToolDef(name: "Select", iconName: "ctExtCursorArrow",
+            icon: ctExtCursorArrow, shortcut: "V"),
+    ToolDef(name: "Pen", iconName: "ctExtEditPen", icon: ctExtEditPen,
+            shortcut: "P"),
+    ToolDef(name: "Pencil", iconName: "ctExtEditPencil", icon: ctExtEditPencil,
+            shortcut: "N"),
+    # GAP: the CodeTracer set has no rectangle shape icon.
+    ToolDef(name: "Rectangle", glyph: "\xE2\x96\xAD", shortcut: "R"), # ▭
+    ToolDef(name: "Ellipse", iconName: "ctExtGeometricCircle",
+            icon: ctExtGeometricCircle, shortcut: "O"),
+    ToolDef(name: "Polygon", iconName: "ctExtGeometricPolygon",
+            icon: ctExtGeometricPolygon, shortcut: "Y"),
+    ToolDef(name: "Star", iconName: "ctExtFavoriteStar",
+            icon: ctExtFavoriteStar, shortcut: "S"),
+    ToolDef(name: "Line", iconName: "ctUiLine", icon: ctUiLine, shortcut: "L"),
+    ToolDef(name: "Text", iconName: "ctExtTextType", icon: ctExtTextType,
+            shortcut: "T"),
+    # GAP: no path / node-edit icon in the CodeTracer set.
+    ToolDef(name: "Path Edit", glyph: "\xE2\x97\x87", shortcut: "A"), # ◇
   ]
 
 func vectorToolAt(index: int): VectorTool =
@@ -111,7 +123,7 @@ proc bindVectorLayerRowState[R, E](r: R; node: E; sig: Signal[int];
     let on = capturedSig.val == capturedIdx
     r.setAttribute(capturedNode, "aria-selected", if on: "true" else: "false")
     r.setStyle(capturedNode, "background-color",
-      if on: accentSoft else: "transparent")
+      if on: accentPillBg else: "transparent")
 
 proc vectorLayerHandler(vm: EditorVM; index: int): proc() =
   let captured = index
@@ -131,7 +143,7 @@ proc bindVectorToolState[R, E](r: R; node: E; vm: EditorVM;
     r.setAttribute(node, "aria-pressed", if isActive: "true" else: "false")
     r.setStyle(node, "background-color",
         if isActive: accent else: "transparent")
-    r.setStyle(node, "color", if isActive: textPrimary else: textMuted)
+    r.setStyle(node, "color", if isActive: accentOn else: textMuted)
 
 proc bindVectorLayerState[R, E](r: R; node: E; vm: EditorVM; index: int) =
   let captured = index
@@ -139,7 +151,7 @@ proc bindVectorLayerState[R, E](r: R; node: E; vm: EditorVM; index: int) =
     let isSelected = vm.isSelectedVectorLayer(captured)
     r.setAttribute(node, "aria-selected", if isSelected: "true" else: "false")
     r.setStyle(node, "background-color",
-      if isSelected: accentSoft else: "transparent")
+      if isSelected: accentPillBg else: "transparent")
 
 proc bindVectorSourceState[R, E](r: R; node: E; vm: EditorVM) =
   ## Source write state, exposed on the toolbar. There is no Save control
@@ -198,7 +210,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                 color = textSecondary, font_size = "16px",
                 background_color = bgSurface,
                 border = "1px solid " & border):
-            text "\xE2\x86\x90" # ←
+            r.newCtIconHost(ctUiChevronLeft)
           span(font_size = "13px", font_weight = "600", color = textPrimary):
             text "Vector Editor"
           span(ref = symbolNameLabel,
@@ -210,8 +222,9 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                  title = "Toggle right sidebar", cursor = "pointer",
                  color = textSecondary, background_color = "transparent",
                  border = "0", padding = "4px",
+                 display = "inline-flex", align_items = "center",
                  onclick = proc() = vm.togglePanel(epInspector)):
-            text "▥"
+            r.newCtIconHost(ctUiSidebarRight)
         # Boolean operations are delegated to Paper.js, a supplemental path backend.
         tdiv(display = "flex", align_items = "center", gap = "2px",
               background_color = bgSurface, border_radius = "6px",
@@ -234,7 +247,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
             text "100%"
           tdiv(padding = "4px 10px", border_radius = "4px",
                 font_size = "11px", font_weight = "500",
-                background_color = accent, color = accentOn,
+                background_color = "var(--isonim-accent-button, #ECC930)",
+                color = "var(--isonim-accent-on-button, #1D1C1A)",
                 cursor = "pointer"):
             text "Export SVG"
           block:
@@ -278,6 +292,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
           border_right = "1px solid " & border)
 
   for i, tool in tools:
+    let tGlyph = tool.glyph
+    let tIconName = tool.iconName
     let tIcon = tool.icon
     let tName = tool.name
     let toolKind = vectorToolAt(i)
@@ -291,8 +307,11 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
             background_color = (if vm.isActiveVectorTool(
                 toolKind): accent else: "transparent"),
             color = (if vm.isActiveVectorTool(
-                toolKind): textPrimary else: textMuted)):
-        text tIcon
+                toolKind): accentOn else: textMuted)):
+        if tIcon.len > 0:
+          newCtIconHostNamed(r, tIconName, tIcon)
+        else:
+          text tGlyph
     r.setAttribute(toolBtn, "role", "button")
     r.setAttribute(toolBtn, "tabindex", "0")
     r.setAttribute(toolBtn, "aria-label", "Select " & tName & " vector tool")
@@ -314,7 +333,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
           border_radius = "6px", cursor = "pointer",
           font_size = "10px", color = accent,
           background_color = bgSurface):
-      text "#"
+      r.newCtIconHost(ctExtEditGrid)
   r.setAttribute(gridBtn, "role", "button")
   r.setAttribute(gridBtn, "tabindex", "0")
   r.setAttribute(gridBtn, "aria-label", "Toggle vector grid")
@@ -335,8 +354,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
     tdiv(width = "32px", height = "32px",
           display = "flex", align_items = "center", justify_content = "center",
           border_radius = "6px", cursor = "pointer",
-          font_size = "11px", color = textMuted):
-      text "\xE2\xAF\xAE" # magnet
+          color = textMuted):
+      r.newCtIconHost(ctExtEditMagnet)
   r.setAttribute(snapBtn, "role", "button")
   r.setAttribute(snapBtn, "tabindex", "0")
   r.setAttribute(snapBtn, "aria-label", "Toggle vector snap")
@@ -446,7 +465,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                 background_color = bgCard,
                 border = "1px solid " & border,
                 border_radius = "12px",
-                box_shadow = "0 14px 36px rgba(0, 0, 0, 0.42)",
+                box_shadow = "var(--isonim-shadow-frame, 0 18px 48px rgba(29, 28, 26, 0.11))",
                 overflow = "hidden")
           # A refused canvas edit's reason (a workspace read-only for source
           # changes), under the canvas until the next accepted edit.
@@ -557,15 +576,16 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                     onclick = onSelect,
                     onkeydown = onSelect,
                     padding = "4px 12px", cursor = "pointer",
-                    background_color = (if isSel: accentSoft else: "transparent")):
-                span(font_size = "10px", color = textMuted):
-                  text "\xE2\x97\x8B"
+                    background_color = (if isSel: accentPillBg else: "transparent")):
+                span(color = textMuted, display = "inline-flex",
+                      flex_shrink = "0"):
+                  r.newCtIconHost(ctExtGeometricCircle, "14px")
                 span(font_size = "11px",
                       color = (if isSel: textPrimary else: textSecondary)):
                   text lName
-                tdiv(margin_left = "auto", font_size = "10px",
+                tdiv(margin_left = "auto", display = "inline-flex",
                       color = textDim, cursor = "pointer"):
-                  text "\xF0\x9F\x91\x81"
+                  r.newCtIconHost(ctCodeVisible, "14px")
             r.appendChild(captLayersHost, row)
             r.bindVectorLayerRowState(layerNode, activeLayerSig, idx)
 
@@ -1200,8 +1220,8 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
           if atFirst: "true" else: "false")
         r.setAttribute(carouselNext, "aria-disabled",
           if atLast: "true" else: "false")
-        r.setStyle(carouselPrev, "opacity", if atFirst: "0.4" else: "1")
-        r.setStyle(carouselNext, "opacity", if atLast: "0.4" else: "1")
+        r.setStyle(carouselPrev, "opacity", if atFirst: "var(--isonim-disabled-opacity, 0.4)" else: "1")
+        r.setStyle(carouselNext, "opacity", if atLast: "var(--isonim-disabled-opacity, 0.4)" else: "1")
         # Rebuild dot indicators.
         r.clearChildren(carouselDots)
         proc appendDot(i: int) =

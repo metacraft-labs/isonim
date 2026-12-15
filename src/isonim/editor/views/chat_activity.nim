@@ -33,7 +33,7 @@ proc renderInlineMarkdownHtml*(raw: string): string =
     if raw[i] == '`':
       let closePos = raw.find('`', i + 1)
       if closePos > i + 1:
-        result.add "<code style=\"font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;padding:1px 5px;border-radius:4px;background:var(--isonim-accent-pill-bg, rgba(15,118,110,0.12));color:var(--isonim-accent-pill-ink, #0F766E);white-space:nowrap\">"
+        result.add "<code style=\"font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;padding:1px 5px;border-radius:4px;background:var(--isonim-accent-pill-bg, #FCEEB0);color:var(--isonim-accent-pill-ink, #775403);white-space:nowrap\">"
         result.add escapeInlineHtml(raw[i + 1 ..< closePos])
         result.add "</code>"
         i = closePos + 1
@@ -359,7 +359,7 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM;
       ("height", "calc(100vh - 168px)"), ("max-width", "none"), ("max-height", "none"),
       ("box-sizing", "border-box"), ("padding", "20px"),
       ("background-color", bgSidebar), ("border", "1px solid " & border),
-      ("border-radius", "10px"), ("box-shadow", "0 16px 64px rgba(0,0,0,.55)"),
+      ("border-radius", "10px"), ("box-shadow", "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"),
       ("flex-direction", "column"), ("gap", "12px"), ("color", textPrimary)]:
     r.setStyle(reader.overlay, key, value)
   let header = r.createElement("div")
@@ -662,7 +662,7 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM;
               ("display", "flex"), ("flex-direction", "column"), ("gap", "8px"),
               ("padding", "10px 12px"), ("border-radius", "10px"),
               ("background-color", "var(--isonim-bg-card, #FCFBF8)"),
-              ("border", "1px solid var(--isonim-accent-border, rgba(15,118,110,0.34))"),
+              ("border", "1px solid var(--isonim-accent-border, rgba(155, 115, 0, 0.5))"),
               ("box-shadow", "0 4px 14px rgba(29,28,26,0.08)"),
               ("cursor", "pointer"), ("text-align", "left"),
               ("color", textPrimary), ("font-family", "inherit"),
@@ -679,9 +679,9 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM;
           let iconBox = r.createElement("span")
           r.setAttribute(iconBox, "aria-hidden", "true")
           for (key, value) in [("width", "26px"), ("height", "26px"),
-              ("border-radius", "7px"), ("background-color", "var(--isonim-accent-pill-bg, rgba(15,118,110,0.12))"),
-              ("border", "1px solid var(--isonim-accent-border, rgba(15,118,110,0.34))"),
-              ("color", "var(--isonim-accent-pill-ink, #0F766E)"), ("display", "inline-flex"),
+              ("border-radius", "7px"), ("background-color", "var(--isonim-accent-pill-bg, #FCEEB0)"),
+              ("border", "1px solid var(--isonim-accent-border, rgba(155, 115, 0, 0.5))"),
+              ("color", "var(--isonim-accent-pill-ink, #775403)"), ("display", "inline-flex"),
               ("align-items", "center"), ("justify-content", "center"),
               ("flex-shrink", "0"), ("font-size", "12px"), ("font-weight", "700")]:
             r.setStyle(iconBox, key, value)
@@ -697,8 +697,8 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM;
           let badgeEl = r.createElement("span")
           r.setAttribute(badgeEl, "data-chat-screen-device-badge", "true")
           for (key, value) in [("font-size", "9px"), ("font-weight", "700"),
-              ("letter-spacing", "0.5px"), ("color", "var(--isonim-accent-pill-ink, #0F766E)"),
-              ("background-color", "var(--isonim-accent-pill-bg, rgba(15,118,110,0.12))"),
+              ("letter-spacing", "0.5px"), ("color", "var(--isonim-accent-pill-ink, #775403)"),
+              ("background-color", "var(--isonim-accent-pill-bg, #FCEEB0)"),
               ("padding", "2px 7px"), ("border-radius", "999px"),
               ("white-space", "nowrap"), ("flex-shrink", "0")]:
             r.setStyle(badgeEl, key, value)
@@ -719,7 +719,7 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM;
           let arrowEl = r.createElement("span")
           r.setTextContent(arrowEl, "Open →")
           for (key, value) in [("font-size", "11px"), ("font-weight", "600"),
-              ("color", "var(--isonim-accent-hot, #0B5C56)"), ("white-space", "nowrap"), ("flex-shrink", "0")]:
+              ("color", "var(--isonim-accent-hot, #775403)"), ("white-space", "nowrap"), ("flex-shrink", "0")]:
             r.setStyle(arrowEl, key, value)
           r.appendChild(bottomRow, subEl)
           r.appendChild(bottomRow, arrowEl)
@@ -771,8 +771,8 @@ proc renderActivityTimeline*[R, E](r: R; host: E; chat: AgentChatVM;
           let vBadge = r.createElement("span")
           r.setTextContent(vBadge, "TOUR")
           for (key, value) in [("font-size", "9px"), ("font-weight", "600"),
-              ("letter-spacing", "0.5px"), ("color", "var(--isonim-accent-pill-ink, #0F766E)"),
-              ("background-color", "var(--isonim-accent-pill-bg, rgba(15,118,110,0.12))"),
+              ("letter-spacing", "0.5px"), ("color", "var(--isonim-accent-pill-ink, #775403)"),
+              ("background-color", "var(--isonim-accent-pill-bg, #FCEEB0)"),
               ("padding", "2px 7px"), ("border-radius", "999px"),
               ("white-space", "nowrap"), ("flex-shrink", "0")]:
             r.setStyle(vBadge, key, value)

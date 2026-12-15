@@ -30,6 +30,8 @@ import isonim/editor/views/view_lifecycle
 import ./property_commit
 import ./property_row
 import ./inspector_search
+import isonim/editor/views/inspector_text
+import isonim/editor/views/ct_icons
 
 when defined(js):
   import std/[dom, jsffi]
@@ -37,13 +39,13 @@ when defined(js):
 
 const
   advTextPrimary* = "var(--isonim-text-primary, #1D1C1A)"
-  advTextMuted* = "var(--isonim-text-muted, #5B5955)"
-  advTextDisabled* = "var(--isonim-text-disabled, #787570)"
-  advBorder* = "var(--isonim-border, #D9D6D1)"
-  advAccent* = "var(--isonim-accent, #4F46E5)"
-  advDanger* = "var(--isonim-error, #B91C1C)"
+  advTextMuted* = "var(--isonim-text-muted, #6B675F)"
+  advTextDisabled* = "var(--isonim-text-disabled, #66625A)"
+  advBorder* = "var(--isonim-border, #E5E0D7)"
+  advAccent* = "var(--isonim-accent, #775403)"
+  advDanger* = "var(--isonim-error, #BE302A)"
   advTrough* = "var(--isonim-bg-input, #FFFFFF)"
-  advPressed* = "var(--isonim-bg-surface, #E4E2DF)"
+  advPressed* = "var(--isonim-bg-surface, #F2EFE9)"
   scrubThreshold* = 3.0
     ## Pointer travel before a press becomes a drag; less is a click.
 
@@ -252,7 +254,7 @@ proc mountAdvancedDisclosure*[R, E](r: R; parent: E; vm: EditorVM;
   ## session (`InspectorVM.advancedControlsShown`). Its contents are mounted
   ## the first time it is opened, and kept. It is shown while the selection
   ## exposes ``property``. Returns the panel.
-  var toggle, toggleText, panel: E
+  var toggle, toggleText, chevron, panel: E
   let host = ui(r):
     tdiv(`data-advanced-controls-host` = property,
          display = "none", flex_direction = "column", gap = "4px",
@@ -260,6 +262,7 @@ proc mountAdvancedDisclosure*[R, E](r: R; parent: E; vm: EditorVM;
       button(ref = toggle, `type` = "button",
              `data-advanced-controls-toggle` = property,
              `data-isonim-focus-id` = "advanced-controls-" & property,
+             `data-inspector-text` = inspectorTextGroup,
              `aria-expanded` = "false",
              display = "flex", align_items = "center", gap = "6px",
              height = "22px", padding = "0 4px",
@@ -267,8 +270,11 @@ proc mountAdvancedDisclosure*[R, E](r: R; parent: E; vm: EditorVM;
              background_color = "transparent", color = advTextMuted,
              font_family = "inherit", font_size = "11px",
              cursor = "pointer", text_align = "left"):
+        span(ref = chevron, `aria-hidden` = "true",
+              display = "inline-flex", width = "14px", height = "14px",
+              flex_shrink = "0")
         span(ref = toggleText):
-          text "\xE2\x96\xB8 " & caption
+          text caption
       tdiv(ref = panel, `data-advanced-controls` = property,
            role = "group", display = "none", flex_direction = "column",
            gap = "6px", min_width = "0")
@@ -282,9 +288,8 @@ proc mountAdvancedDisclosure*[R, E](r: R; parent: E; vm: EditorVM;
     let shown = vm.inspector.advancedControlsOpen(property)
     r.setAttribute(toggle, "aria-expanded", if shown: "true" else: "false")
     r.setStyle(panel, "display", if shown: "flex" else: "none")
-    r.setTextContent(toggleText,
-      (if shown: "\xE2\x96\xBE " else: "\xE2\x96\xB8 ") & caption)
-    r.setStyle(toggle, "color", if shown: advTextPrimary else: advTextMuted)
+    if shown: r.paintCtIcon(chevron, ctUiChevronDown)
+    else: r.paintCtIcon(chevron, ctUiChevronRight)
   r.addEventListener(toggle, "click", proc() =
     vm.inspector.toggleAdvancedControls(property))
   stopAdvActivationKeys(r, toggle)
@@ -296,7 +301,7 @@ proc mountAdvancedDisclosure*[R, E](r: R; parent: E; vm: EditorVM;
       r.setAttribute(toggle, "data-inspector-search-match",
         if hit: "true" else: "false")
       r.setStyle(toggle, "background-color",
-        if hit: "rgba(124, 122, 237, 0.16)" else: "transparent")
+        if hit: "var(--isonim-accent-pill-bg, #FCEEB0)" else: "transparent")
   let owner = getOwner()
   var mounted = false
   createRenderEffect proc() =
@@ -340,6 +345,11 @@ proc mountScopeNote*[R, E](r: R; parent: E; property: string;
         selected.get.label &
         (if selected.get.ownerLabel.len > 0: " \xC2\xB7 Owner: " &
            selected.get.ownerLabel else: ""))
+    # Asked for, not always shown: the note is hidden in the Inspector and
+    # its text is the editor panel's tooltip.
+    r.setAttribute(parent, "title",
+      "Writes through the " & rowName & " row. " &
+      sourceScopeDetails(selected))
 
 proc setButtonAvailability*[R, E](r: R; node: E; reason, title: string) =
   ## A control that cannot act says why: `aria-disabled` and its title. It
@@ -456,19 +466,29 @@ proc mountCompoundNumberField*[R, E](r: R; parent: E;
   ## once on release; Escape or pointer cancellation restores ("Numeric
   ## Inputs"; "Planned interaction parity").
   var labelEl, inputEl: E
+  # One field, its name inside the well like every Inspector field
+  # (inspector_text.nim): the name scrubs, the value is typed.
   let node = ui(r):
-    tdiv(display = "flex", align_items = "center", gap = "4px", min_width = "0"):
-      span(ref = labelEl, font_size = "10px", color = advTextMuted,
-           width = "34px", flex_shrink = "0", cursor = "ew-resize",
-           user_select = "none", touch_action = "none"):
+    tdiv(`data-property-row-field` = "true",
+         display = "flex", align_items = "center", gap = "6px",
+         min_width = "0", height = "24px", padding = "0 8px",
+         box_sizing = "border-box",
+         border = "1px solid " & advBorder, border_radius = "6px",
+         background_color = advTrough):
+      span(ref = labelEl, `data-inspector-text` = inspectorTextName,
+           font_size = "11px", color = advTextMuted,
+           flex_shrink = "0", cursor = "ew-resize",
+           user_select = "none", touch_action = "none",
+           white_space = "nowrap"):
         text field.label
       input(ref = inputEl, `type` = "text", spellcheck = "false",
             autocomplete = "off", class = "editor-input",
-            height = "22px", min_width = "0", flex = "1",
-            padding = "0 6px", box_sizing = "border-box",
-            border = "1px solid " & advBorder, border_radius = "4px",
-            background_color = advTrough, color = advTextPrimary,
-            font_family = "inherit", font_size = "11px")
+            height = "100%", min_width = "0", flex = "1",
+            padding = "0", box_sizing = "border-box",
+            border = "none", outline = "none",
+            background_color = "transparent", color = advTextPrimary,
+            text_align = "right",
+            font_family = "inherit", font_size = "12px")
   r.setAttribute(inputEl, "aria-label", field.ariaLabel)
   r.setAttribute(labelEl, "data-compound-scrub", field.ariaLabel)
   r.setAttribute(labelEl, "title", "Drag to scrub " & field.ariaLabel)

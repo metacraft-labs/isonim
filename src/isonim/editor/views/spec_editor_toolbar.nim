@@ -74,6 +74,7 @@ import isonim/core/[signals, computation]
 import isonim/dsl/ui
 import isonim/editor/vendor/tiptap as tiptap_lib
 import isonim/editor/vendor/tiptap_link as tiptap_link
+import isonim/editor/views/ct_icons
 
 when defined(js):
   import std/jsffi
@@ -213,15 +214,19 @@ proc currentBlockKind*(editor: tiptap_lib.TipTapEditor): BlockKind =
 # --------------------------------------------------------------------------- #
 
 const
-  tbBg         = "var(--isonim-bg-surface, #E4E2DF)"
-  tbBorder     = "var(--isonim-border, #D9D6D1)"
+  tbBg         = "var(--isonim-bg-toolbar, #FCFBF8)"
+  tbBorder     = "var(--isonim-border, #E5E0D7)"
   tbBtnBg      = "transparent"
-  tbBtnBgOn    = "var(--isonim-accent, #4F46E5)"
+  tbBtnBgOn    = "var(--isonim-accent, #775403)"
   tbBtnBorder  = "transparent"
-  tbBtnBorderOn = "var(--isonim-accent, #4F46E5)"
-  tbText       = "var(--isonim-text-secondary, #4D4B48)"
+  tbBtnBorderOn = "var(--isonim-accent, #775403)"
+  tbText       = "var(--isonim-text-secondary, #4A4742)"
   tbTextOn     = "var(--isonim-accent-on, #FFFFFF)"
-  tbSeparator  = "var(--isonim-border, #D9D6D1)"
+  tbTextStrong = "var(--isonim-text-primary, #1D1C1A)"
+  tbSeparator  = "var(--isonim-border, #E5E0D7)"
+  tbPopupBg    = "var(--isonim-bg-popup, #FCFBF8)"
+  tbPopupBorder = "var(--isonim-border-popup, #E5E0D7)"
+  tbPopupShadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"
 
 # --------------------------------------------------------------------------- #
 #  Button kinds — internal enum used to dispatch click handlers
@@ -245,35 +250,47 @@ type
 
   ToolbarIconButtonSpec = object
     kind: ToolbarButtonKind
-    glyph: string       ## Unicode glyph shown on the button face.
+    glyph: string       ## Text shown on the button face when the
+                        ## CodeTracer set has no icon for it (``icon`` empty).
+    iconName: string    ## ``ct*`` constant name, written to ``data-icon``.
+    icon: string        ## CodeTracer icon SVG (ct_icons.nim); empty = gap.
     label: string       ## ``aria-label`` text (e.g. "Bold").
     shortcut: string    ## Keyboard-shortcut hint shown in ``title``.
 
 const ToolbarIconButtons: array[12, ToolbarIconButtonSpec] = [
   ToolbarIconButtonSpec(kind: tbkBold,
-    glyph: "B", label: "Bold", shortcut: "Ctrl/Cmd+B"),
+    glyph: "", iconName: "ctExtTextBold", icon: ctExtTextBold,
+    label: "Bold", shortcut: "Ctrl/Cmd+B"),
   ToolbarIconButtonSpec(kind: tbkItalic,
-    glyph: "I", label: "Italic", shortcut: "Ctrl/Cmd+I"),
+    glyph: "", iconName: "ctExtTextItalic", icon: ctExtTextItalic,
+    label: "Italic", shortcut: "Ctrl/Cmd+I"),
   ToolbarIconButtonSpec(kind: tbkStrike,
-    glyph: "S", label: "Strikethrough", shortcut: "Ctrl/Cmd+Shift+X"),
+    glyph: "", iconName: "ctExtTextStrikeThrough", icon: ctExtTextStrikeThrough,
+    label: "Strikethrough", shortcut: "Ctrl/Cmd+Shift+X"),
   ToolbarIconButtonSpec(kind: tbkInlineCode,
     glyph: "</>", label: "Inline code", shortcut: "Ctrl/Cmd+E"),
   ToolbarIconButtonSpec(kind: tbkLink,
-    glyph: "\xF0\x9F\x94\x97", label: "Link", shortcut: "Ctrl/Cmd+K"),
+    glyph: "", iconName: "ctExtLink", icon: ctExtLink,
+    label: "Link", shortcut: "Ctrl/Cmd+K"),
   ToolbarIconButtonSpec(kind: tbkBulletList,
-    glyph: "\xE2\x80\xA2", label: "Bullet list", shortcut: "Ctrl/Cmd+Shift+8"),
+    glyph: "", iconName: "ctExtTextListBullets", icon: ctExtTextListBullets,
+    label: "Bullet list", shortcut: "Ctrl/Cmd+Shift+8"),
   ToolbarIconButtonSpec(kind: tbkOrderedList,
     glyph: "1.", label: "Numbered list", shortcut: "Ctrl/Cmd+Shift+7"),
   ToolbarIconButtonSpec(kind: tbkBlockquote,
-    glyph: "\xE2\x80\x9D", label: "Blockquote", shortcut: "Ctrl/Cmd+Shift+B"),
+    glyph: "", iconName: "ctExtTextQuotation", icon: ctExtTextQuotation,
+    label: "Blockquote", shortcut: "Ctrl/Cmd+Shift+B"),
   ToolbarIconButtonSpec(kind: tbkCodeBlock,
     glyph: "{ }", label: "Code block", shortcut: "Ctrl/Cmd+Alt+C"),
   ToolbarIconButtonSpec(kind: tbkHorizontalRule,
-    glyph: "\xE2\x80\x94", label: "Horizontal rule", shortcut: ""),
+    glyph: "", iconName: "ctUiLine", icon: ctUiLine,
+    label: "Horizontal rule", shortcut: ""),
   ToolbarIconButtonSpec(kind: tbkUndo,
-    glyph: "\xE2\x86\xB6", label: "Undo", shortcut: "Ctrl/Cmd+Z"),
+    glyph: "", iconName: "ctExtArrowsTurnBackward", icon: ctExtArrowsTurnBackward,
+    label: "Undo", shortcut: "Ctrl/Cmd+Z"),
   ToolbarIconButtonSpec(kind: tbkRedo,
-    glyph: "\xE2\x86\xB7", label: "Redo", shortcut: "Ctrl/Cmd+Shift+Z"),
+    glyph: "", iconName: "ctExtArrowsTurnForward", icon: ctExtArrowsTurnForward,
+    label: "Redo", shortcut: "Ctrl/Cmd+Shift+Z"),
 ]
 
 const HeadingLabels = ["Paragraph", "Heading 1", "Heading 2", "Heading 3"]
@@ -402,7 +419,7 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
       font_size = "11px",
       font_weight = "500",
       line_height = "1",
-      color = "var(--isonim-text-primary, #1D1C1A)",
+      color = tbTextStrong,
       background_color = tbBtnBg,
       border = "1px solid " & tbBorder,
       border_radius = "4px",
@@ -415,10 +432,11 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
         text "Paragraph"
       span(
         `aria-hidden` = "true",
-        font_size = "9px",
         color = tbText,
-        margin_left = "4px"):
-        text "\xE2\x96\xBE"
+        margin_left = "4px",
+        display = "inline-flex",
+        flex_shrink = "0"):
+        newCtIconHostNamed(r, "ctUiChevronDown", ctUiChevronDown, "14px")
   r.appendChild(headingWrapper, headingTrigger)
 
   discard ui(r):
@@ -434,10 +452,10 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
       margin_top = "4px",
       min_width = "120px",
       padding = "4px",
-      background_color = "var(--isonim-bg-popup, #FFFFFF)",
-      border = "1px solid var(--isonim-border-popup, #CFCCC7)",
+      background_color = tbPopupBg,
+      border = "1px solid " & tbPopupBorder,
       border_radius = "6px",
-      box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
+      box_shadow = tbPopupShadow,
       z_index = "40",
       display = "none",
       flex_direction = "column")
@@ -458,7 +476,7 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
           padding = "4px 10px",
           font_size = "11px",
           font_weight = "500",
-          color = "var(--isonim-text-primary, #1D1C1A)",
+          color = tbTextStrong,
           background_color = "transparent",
           border_radius = "4px",
           cursor = "pointer"):
@@ -514,7 +532,12 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
           cursor = "pointer",
           user_select = "none",
           white_space = "nowrap"):
-          text spec.glyph
+          if spec.icon.len > 0:
+            newCtIconHostNamed(r, spec.iconName, spec.icon, "14px")
+          else:
+            # GAP: no CodeTracer icon for this action (inline code, numbered
+            # list, code block); the button keeps its text face.
+            text spec.glyph
       iconButtons[i] = btn
       r.appendChild(root, btn)
     if idx in groupBoundaries:
@@ -533,10 +556,10 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
       flex_direction = "row",
       gap = "6px",
       padding = "8px 10px",
-      background_color = "var(--isonim-bg-popup, #FFFFFF)",
-      border = "1px solid var(--isonim-border-popup, #CFCCC7)",
+      background_color = tbPopupBg,
+      border = "1px solid " & tbPopupBorder,
       border_radius = "6px",
-      box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
+      box_shadow = tbPopupShadow,
       z_index = "40"):
       input(
         ref = linkInput,
@@ -546,9 +569,9 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
         `aria-label` = "Link URL",
         padding = "4px 8px",
         font_size = "12px",
-        color = "var(--isonim-text-primary, #1D1C1A)",
+        color = tbTextStrong,
         background_color = "var(--isonim-bg-input, #FFFFFF)",
-        border = "1px solid var(--isonim-border-strong, #B8B4AC)",
+        border = "1px solid " & tbBorder,
         border_radius = "4px",
         outline = "none",
         min_width = "240px")
@@ -558,9 +581,9 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
         `data-spec-editor-toolbar-link-submit` = "true",
         padding = "4px 10px",
         font_size = "11px",
-        color = "var(--isonim-accent-on, #FFFFFF)",
-        background_color = "var(--isonim-accent, #4F46E5)",
-        border = "1px solid var(--isonim-accent, #4F46E5)",
+        color = "var(--isonim-accent-on-button, #1D1C1A)",
+        background_color = "var(--isonim-accent-button, #ECC930)",
+        border = "1px solid var(--isonim-accent-button, #ECC930)",
         border_radius = "4px",
         cursor = "pointer"):
         text "Apply"
@@ -570,9 +593,9 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
         `data-spec-editor-toolbar-link-cancel` = "true",
         padding = "4px 10px",
         font_size = "11px",
-        color = "var(--isonim-text-primary, #1D1C1A)",
+        color = tbTextStrong,
         background_color = "transparent",
-        border = "1px solid var(--isonim-border-strong, #B8B4AC)",
+        border = "1px solid " & tbBorder,
         border_radius = "4px",
         cursor = "pointer"):
         text "Cancel"
@@ -756,7 +779,7 @@ proc mountSpecEditorToolbar*[R, E](r: R; parent: E;
       elif spec.kind == tbkRedo and not capturedVm.canRedo.val:
         disabled = true
       if disabled:
-        inline.add " opacity: 0.4; cursor: not-allowed;"
+        inline.add " opacity: var(--isonim-disabled-opacity, 0.4); cursor: not-allowed;"
         r.setAttribute(iconButtons[i], "aria-disabled", "true")
         r.setAttribute(iconButtons[i], "data-disabled", "true")
       else:

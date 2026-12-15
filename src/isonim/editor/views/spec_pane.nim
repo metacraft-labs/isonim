@@ -386,7 +386,7 @@ proc mountSpecPane*[R, E](r: R; parent: E; vm: SpecPaneVM;
           `type` = "button",
           padding = "6px 14px",
           border_radius = "4px",
-          border = "1px solid var(--isonim-border-strong, #B8B4AC)",
+          border = "1px solid var(--isonim-border, #E5E0D7)",
           background_color = "transparent",
           color = "var(--isonim-text-primary, #1D1C1A)",
           cursor = "pointer",
@@ -398,9 +398,9 @@ proc mountSpecPane*[R, E](r: R; parent: E; vm: SpecPaneVM;
           `type` = "button",
           padding = "6px 14px",
           border_radius = "4px",
-          border = "1px solid var(--isonim-accent, #4F46E5)",
-          background_color = "var(--isonim-accent, #4F46E5)",
-          color = "var(--isonim-accent-on, #FFFFFF)",
+          border = "1px solid var(--isonim-accent-button, #ECC930)",
+          background_color = "var(--isonim-accent-button, #ECC930)",
+          color = "var(--isonim-accent-on-button, #1D1C1A)",
           cursor = "pointer",
           font_size = "13px"):
           text("Save")

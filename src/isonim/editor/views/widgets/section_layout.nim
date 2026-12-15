@@ -28,18 +28,20 @@ import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/views/choice_row
+import isonim/editor/views/inspector_text
 import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/property_row
 import isonim/editor/views/widgets/section_raw_css
 import isonim/editor/views/widgets/section_box_model
 import isonim/editor/views/widgets/section_layout_controls
 import isonim/editor/views/widgets/section_position
+import isonim/editor/views/ct_icons
 
 const
   textMuted = "var(--isonim-text-muted, #6B675F)"
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
   border = "var(--isonim-border, #E5E0D7)"
-  accent = "var(--isonim-accent, #0F766E)"
+  accent = "var(--isonim-accent, #775403)"
 
 const
   pxUnit = PropertyUnitOption(label: "px", code: "px")
@@ -115,8 +117,11 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
   # active="true"`` so the per-section test can pin the choice.
   var modeButtons: array[4, E]
   let modes = ["none", "vertical", "horizontal", "grid"]
-  let modeGlyphs = ["\xE2\x9A\xAC", "\xE2\x86\x95",
-                    "\xE2\x86\x94", "\xE2\x96\xA6"]
+  # CodeTracer icons (name, svg); "none" is extended-icon-set/block.
+  let modeIcons = [("ctExtBlock", ctExtBlock),
+                   ("ctExtArrowsDown", ctExtArrowsDown),
+                   ("ctExtArrowsRight", ctExtArrowsRight),
+                   ("ctExtEditGrid", ctExtEditGrid)]
   # Phase H (2026-05-28): pack the 4 mode buttons inside a single
   # tinted trough so the cluster reads as a tightly-segmented
   # control rather than a row of 4 individually-bordered buttons.
@@ -141,7 +146,10 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
               flex = "1", height = "24px",
               border_radius = "3px",
               color = textMuted, font_size = "12px", cursor = "pointer"):
-          text modeGlyphs[i]
+          if modeIcons[i][0].len > 0:
+            newCtIconHostNamed(r, modeIcons[i][0], modeIcons[i][1])
+          else:
+            text modeIcons[i][1]
   # The mode row and, after it, the flex wrap and grid track entry points.
   let modeLine = ui(r):
     tdiv(`data-layout-mode-line` = "true", display = "flex",
@@ -184,7 +192,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
   # the section's raw CSS registry is looked up here, where the section
   # provides it.
   let sectionCss = useInspectorSectionCss()
-  proc mountScopeDetails(property: string; wiring: InspectorRowWiring) =
+  proc mountScopeDetails(property: string; wiring: InspectorRowWiring; field: E) =
     proc details(): string =
       let selected = wiring.selectedSourceScope()
       if selected.isNone: return property & ": no mapped source scope."
@@ -211,6 +219,9 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
            margin = "2px 0 6px", overflow_wrap = "anywhere"):
         text details()
     r.appendChild(scopeHost, info)
+    # Shown when asked for: the field's tooltip. The note is hidden in the
+    # Inspector (browser.nim, "scope details").
+    r.setAttribute(field, "title", details())
 
   createRenderEffect proc() =
     let story = vm.selectedStory.val
@@ -229,12 +240,12 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
         sectionCss.registerSectionCssRow(displayWiring)
         sectionCss.registerSectionCssRow(directionWiring)
         for (property, wiring) in [("display", displayWiring), ("flex-direction", directionWiring)]:
-          let strip = renderCompactChoiceRow[R, E](r, property,
+          let strip = renderCompactChoiceRow[R, E](r, inspectorFieldName(property),
             "Choose layout source scope for " & property, wiring.scopeOptions,
             visibleLimit = 2)
           r.setAttribute(strip.root, "data-layout-source-scope-property", property)
           r.appendChild(scopeHost, strip.root)
-          mountScopeDetails(property, wiring)))
+          mountScopeDetails(property, wiring, strip.root)))
     inc generation
     scopeGeneration.val = generation
 
@@ -308,8 +319,8 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
     bindModeClick(modeButtons[i], slug)
   # Phase H: the active mode pill now reads as a quiet raised inset
   # (matching the Figma reference's near-white pill in light theme).
-  # In our dark theme we lift the active mode to ``#262838`` — a
-  # subtle elevation above the trough's ``#1A1B22`` — and pair it
+  # The active mode lifts to ``--isonim-bg-hover`` — a
+  # subtle elevation above the input trough — and pair it
   # with a faint hairline to mimic Figma's chip border. The previous
   # accent (#7C7AED) violet pill competed with the much more
   # consequential variable-binding accent elsewhere in the panel.
@@ -320,21 +331,28 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
       r.setAttribute(modeButtons[i], "data-layout-mode-active",
         if isActive: "true" else: "false")
       r.setStyle(modeButtons[i], "background-color",
-        if isActive: "var(--isonim-bg-elevated, #FFFFFF)" else: "transparent")
+        if isActive: "var(--isonim-bg-elevated, #EAE6DD)" else: "transparent")
       r.setStyle(modeButtons[i], "color",
         if isActive: textPrimary else: textMuted)
       r.setStyle(modeButtons[i], "box-shadow",
-        if isActive: "0 0 0 1px var(--isonim-border-elevated, #CFCCC7)" else: "none")
+        if isActive: "0 0 0 1px var(--isonim-border-elevated, #E5E0D7)" else: "none")
 
   # ----- W / H + constraint ---------------------------------------- #
-  # A width without its height is half a question.
-  discard r.mountPropertyRowPair(parent,
+  # W above H, 4px apart -- stacked full width, like X / Y in Position.
+  var whStack: E
+  let whStackRow = ui(r):
+    tdiv(ref = whStack, `data-layout-wh-stack` = "true",
+          display = "flex", flex_direction = "column",
+          gap = "4px", width = "100%")
+  r.appendChild(parent, whStackRow)
+  discard r.mountPropertyRow(whStack,
     propertyRowNumeric(
     name = "W", value = width, unit = widthUnit, units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("width"),
     onBindRequest = vm.inspectorBindRequestHandler("width"),
     onDetachRequest = vm.inspectorDetachRequestHandler("width"),
-    wiring = vm.inspectorRowWiring("width")),
+    wiring = vm.inspectorRowWiring("width")))
+  discard r.mountPropertyRow(whStack,
     propertyRowNumeric(
     name = "H", value = height, unit = heightUnit, units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("height"),

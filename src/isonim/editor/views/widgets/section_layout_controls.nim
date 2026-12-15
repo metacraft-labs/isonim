@@ -58,6 +58,8 @@ import ./property_row
 import ./inspector_search
 import ./section_position
 import ./section_raw_css
+import isonim/editor/views/ct_icons
+import isonim/editor/views/inspector_text
 
 const
   layoutControlsToggleLabel* = "Show layout auto grid constraint controls"
@@ -85,11 +87,11 @@ const
     "to grid first."
 
   textPrimary = "var(--isonim-text-primary, #1D1C1A)"
-  textMuted = "var(--isonim-text-muted, #5B5955)"
-  textDisabled = "var(--isonim-text-disabled, #787570)"
-  border = "var(--isonim-border, #D9D6D1)"
-  accent = "var(--isonim-accent, #4F46E5)"
-  danger = "var(--isonim-error, #B91C1C)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDisabled = "var(--isonim-text-disabled, #66625A)"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #775403)"
+  danger = "var(--isonim-error, #BE302A)"
   trough = "var(--isonim-bg-input, #FFFFFF)"
 
 func responsiveOverrideLabel*(mode: string): string =
@@ -151,8 +153,10 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
              display = "flex", align_items = "center",
              justify_content = "center", width = "28px", height = "24px",
              border_radius = "3px", background_color = "transparent",
-             color = textMuted, font_size = "12px", cursor = "pointer"):
-        text "\xE2\x86\xA9"
+             color = textMuted, cursor = "pointer"):
+        # extended-icon-set/arrows-bend-down-left2: the design system's
+        # wrap arrow, in place of the old "↩" text glyph.
+        r.newCtIconHost(ctExtArrowsBendDownLeft2)
       button(ref = tracksButton, `type` = "button", border = "none",
              `data-layout-grid-tracks` = "true",
              `data-isonim-focus-id` = "layout-grid-tracks",
@@ -160,8 +164,8 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
              display = "flex", align_items = "center",
              justify_content = "center", width = "28px", height = "24px",
              border_radius = "3px", background_color = "transparent",
-             color = textMuted, font_size = "12px", cursor = "pointer"):
-        text "\xE2\x96\xA5"
+             color = textMuted, cursor = "pointer"):
+        r.newCtIconHost(ctExtLayoutTwoColumns)
   r.appendChild(parent, extras)
 
   var alive = true
@@ -190,7 +194,7 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
       if reason.len > 0: reason
       else: "Wrap children onto new lines (flex-wrap: wrap)")
     r.setStyle(wrapButton, "background-color",
-      if pressed: "var(--isonim-bg-elevated, #FFFFFF)" else: "transparent")
+      if pressed: "var(--isonim-bg-elevated, #EAE6DD)" else: "transparent")
     r.setStyle(wrapButton, "color",
       if pressed: textPrimary elif reason.len > 0: textDisabled else: textMuted)
   createRenderEffect proc() =
@@ -249,7 +253,8 @@ proc mountLayoutConstraintButton*[R, E](r: R; parent: E; vm: EditorVM;
              background_color = "transparent", color = textMuted,
              font_family = "inherit", font_size = "11px", cursor = "pointer"):
         span(width = "18px", display = "flex", justify_content = "center"):
-          text "\xE2\x9F\x8B"
+          # extended-icon-set/layout-border-frame (was a "⟋" text glyph).
+          r.newCtIconHost(ctExtLayoutBorderFrame)
         span(ref = summary, `data-layout-constraint-summary` = "true"):
           text "Constraints"
   r.appendChild(parent, row)
@@ -265,7 +270,7 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
     layoutMode: Signal[string]; wrapWiring: InspectorRowWiring;
     focus: LayoutControlsFocus) =
   ## The disclosure and its four groups, at the end of ``parent``.
-  var toggle, toggleText, modeTag, panel: E
+  var toggle, toggleText, chevron, modeTag, panel: E
   var autoGroup, autoRows, autoNote: E
   var gridGroup, gridRows, gridNote: E
   var constraintsGroup, constraintRows: E
@@ -278,6 +283,7 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
       button(ref = toggle, `type` = "button",
              `data-layout-controls-toggle` = "true",
              `data-isonim-focus-id` = "layout-controls-toggle",
+             `data-inspector-text` = inspectorTextGroup,
              `aria-label` = layoutControlsToggleLabel,
              `aria-expanded` = "false",
              display = "flex", align_items = "center", gap = "6px",
@@ -286,12 +292,20 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
              background_color = "transparent", color = textMuted,
              font_family = "inherit", font_size = "11px",
              cursor = "pointer", text_align = "left"):
+        span(ref = chevron, `aria-hidden` = "true",
+              display = "inline-flex", width = "14px", height = "14px",
+              flex_shrink = "0")
         span(ref = toggleText):
-          text "\xE2\x96\xB8 Auto layout, grid, constraints"
+          text "Auto layout, grid, constraints"
+        # A chip, not text: it names the responsive mode being edited.
         span(ref = modeTag, `data-layout-responsive-mode` = "true",
+             `data-inspector-group-tag` = "true",
              title = "The responsive mode the preview is showing",
-             margin_left = "auto", color = "var(--isonim-accent-pill-ink, #3730A3)",
-             font_family = "monospace", font_size = "10px"):
+             margin_left = "auto", padding = "1px 6px", border_radius = "4px",
+             background_color = "var(--isonim-accent-pill-bg, #FCEEB0)",
+             color = "var(--isonim-accent-pill-ink, #563900)",
+             text_transform = "capitalize", font_size = "10px",
+             line_height = "14px"):
           text ""
       tdiv(ref = panel, `data-layout-controls` = "true",
            role = "group", `aria-label` = "Auto layout, grid and constraints",
@@ -301,34 +315,31 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
              role = "group", `aria-label` = "Auto layout", tabindex = "-1",
              display = "flex", flex_direction = "column", gap = "2px",
              min_width = "0", outline = "none"):
-          span(font_size = "10px", font_weight = "600", color = textMuted,
-               text_transform = "uppercase", letter_spacing = "0.4px"):
+          span(`data-inspector-text` = inspectorTextGroup):
             text "Auto layout"
           tdiv(ref = autoRows, `data-layout-controls-rows` = "auto-layout",
                display = "flex", flex_direction = "column",
                min_width = "0")
           span(ref = autoNote, `data-layout-controls-note` = "auto-layout",
-               font_size = "10px", color = textMuted):
+               `data-inspector-text` = inspectorTextNote):
             text "Auto layout applies to a vertical or horizontal layout."
         tdiv(ref = gridGroup, `data-layout-controls-group` = "grid",
              role = "group", `aria-label` = "Grid tracks", tabindex = "-1",
              display = "flex", flex_direction = "column", gap = "2px",
              min_width = "0", outline = "none"):
-          span(font_size = "10px", font_weight = "600", color = textMuted,
-               text_transform = "uppercase", letter_spacing = "0.4px"):
+          span(`data-inspector-text` = inspectorTextGroup):
             text "Grid tracks"
           tdiv(ref = gridRows, `data-layout-controls-rows` = "grid",
                display = "flex", flex_direction = "column",
                min_width = "0")
           span(ref = gridNote, `data-layout-controls-note` = "grid",
-               font_size = "10px", color = textMuted):
+               `data-inspector-text` = inspectorTextNote):
             text "Grid tracks apply to a grid layout."
         tdiv(ref = constraintsGroup, `data-layout-controls-group` = "constraints",
              role = "group", `aria-label` = "Constraints", tabindex = "-1",
              display = "flex", flex_direction = "column", gap = "2px",
              min_width = "0", outline = "none"):
-          span(font_size = "10px", font_weight = "600", color = textMuted,
-               text_transform = "uppercase", letter_spacing = "0.4px"):
+          span(`data-inspector-text` = inspectorTextGroup):
             text "Constraints"
           tdiv(ref = constraintRows, `data-layout-controls-rows` = "constraints",
                display = "flex", flex_direction = "column",
@@ -338,8 +349,7 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
              tabindex = "-1",
              display = "flex", flex_direction = "column", gap = "4px",
              min_width = "0", outline = "none"):
-          span(font_size = "10px", font_weight = "600", color = textMuted,
-               text_transform = "uppercase", letter_spacing = "0.4px"):
+          span(`data-inspector-text` = inspectorTextGroup):
             text "Responsive overrides"
           tdiv(ref = overrideProperty, min_width = "0")
           input(ref = overrideValue, `type` = "text",
@@ -371,10 +381,8 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
     let shown = vm.inspector.layoutControlsShown.val
     r.setAttribute(toggle, "aria-expanded", if shown: "true" else: "false")
     r.setStyle(panel, "display", if shown: "flex" else: "none")
-    r.setTextContent(toggleText,
-      (if shown: "\xE2\x96\xBE" else: "\xE2\x96\xB8") &
-        " Auto layout, grid, constraints")
-    r.setStyle(toggle, "color", if shown: textPrimary else: textMuted)
+    if shown: r.paintCtIcon(chevron, ctUiChevronDown)
+    else: r.paintCtIcon(chevron, ctUiChevronRight)
   createRenderEffect proc() =
     r.setTextContent(modeTag, layoutModeKey(vm.viewport.val))
   r.addEventListener(toggle, "click", proc() =
@@ -400,7 +408,7 @@ proc mountLayoutControls*[R, E](r: R; parent: E; vm: EditorVM;
       r.setAttribute(toggle, "data-inspector-search-match",
         if hit: "true" else: "false")
       r.setStyle(toggle, "background-color",
-        if hit: "rgba(124, 122, 237, 0.16)" else: "transparent")
+        if hit: "var(--isonim-accent-pill-bg, #FCEEB0)" else: "transparent")
 
   # ----- Rows (mounted when the controls are first opened) --------- #
   # Each row's wiring exists from the start and joins the section's raw CSS

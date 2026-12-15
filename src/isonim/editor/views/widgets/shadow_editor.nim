@@ -43,6 +43,7 @@ import ./advanced_controls
 import ./color_popover
 import ./property_commit
 import ./property_row
+import isonim/editor/views/ct_icons
 
 const
   shadowProperty* = "box-shadow"
@@ -148,8 +149,11 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
                height = "22px", padding = "0 8px",
                border = "1px solid " & advBorder, border_radius = "4px",
                background_color = "transparent", color = advTextPrimary,
-               font_family = "inherit", font_size = "11px", cursor = "pointer"):
-          text "\xE2\x97\x87 Token"
+               font_family = "inherit", font_size = "11px", cursor = "pointer",
+               display = "inline-flex", align_items = "center", gap = "4px"):
+          # extended-icon-set/link (was a "◇" text glyph).
+          r.newCtIconHost(ctExtLink, "12px")
+          text "Token"
       tdiv(display = "flex", gap = "8px", align_items = "flex-start", min_width = "0"):
         tdiv(ref = pad, `data-shadow-crosshair` = "true", role = "group",
              tabindex = "0",
@@ -166,7 +170,7 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
           tdiv(ref = dot, `data-shadow-crosshair-dot` = "true",
                `aria-hidden` = "true", position = "absolute",
                width = "8px", height = "8px", border_radius = "50%",
-               background_color = advAccent, border = "1px solid #FFFFFF",
+               background_color = advAccent, border = "1px solid var(--isonim-accent-on, #FFFFFF)",
                transform = "translate(-50%, -50%)", pointer_events = "none")
         tdiv(ref = fields, display = "flex", flex_direction = "column",
              gap = "3px", flex = "1", min_width = "0")
@@ -174,7 +178,7 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
         button(ref = swatch, `type` = "button", `data-shadow-color` = "true",
                `aria-label` = "Edit shadow layer color",
                width = "20px", height = "20px", padding = "0", flex_shrink = "0",
-               border = "1px solid rgba(255, 255, 255, 0.34)",
+               border = "1px solid var(--isonim-border-strong, #D5CFC5)",
                border_radius = "3px", cursor = "pointer")
         button(ref = insetButton, `type` = "button", `data-shadow-inset` = "true",
                `aria-label` = "Toggle inset shadow", `aria-pressed` = "false",
@@ -209,8 +213,10 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
                width = "22px", height = "22px", padding = "0",
                border = "1px solid " & advBorder, border_radius = "4px",
                background_color = "transparent", color = advTextPrimary,
-               font_family = "inherit", font_size = "11px", cursor = "pointer"):
-          text "\xC3\x97"
+               display = "inline-flex", align_items = "center",
+               justify_content = "center",
+               font_family = "inherit", cursor = "pointer"):
+          r.newCtIconHost(ctUiCloseSm)
     r.setAttribute(choose, "aria-label", shadowLayerLabel(index))
     r.setAttribute(remove, "aria-label", removeShadowLayerLabel(index))
     r.appendChild(layerList, el)
