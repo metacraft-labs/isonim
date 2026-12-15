@@ -908,10 +908,12 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       width = "28px",
       height = "28px",
       border_radius = "6px",
-      background_color = bgSurface,
-      color = textSecondary,
+      background_color = accent,
+      color = "var(--isonim-accent-on, #FFFFFF)",
       cursor = "pointer"):
-      r.newCtIconHost(ctUiStop)
+      # A filled square, so Stop reads as a button, not a checkbox.
+      tdiv(width = "10px", height = "10px", border_radius = "2px",
+        background_color = "currentColor")
   r.setAttribute(cancelBtn, "role", "button")
   r.setAttribute(cancelBtn, "tabindex", "0")
   r.setAttribute(cancelBtn, "aria-label", "Cancel agent prompt")
@@ -926,9 +928,14 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       align_items = "center",
       gap = "6px")
   r.appendChild(inputRow, promptInput)
+  # One button in the corner: Send, swapped for Stop while a reply is
+  # running and the adapter can cancel it. Without cancel support Send
+  # stays, dimmed, until the reply ends.
   createRenderEffect proc() =
     let supported = chat.cancelSupported.val or chat.cancelAdapter != nil
-    r.setStyle(cancelBtn, "display", if supported: "flex" else: "none")
+    let stopping = supported and chat.promptInFlight
+    r.setStyle(cancelBtn, "display", if stopping: "flex" else: "none")
+    r.setStyle(sendBtn, "display", if stopping: "none" else: "flex")
   r.appendChild(promptActions, cancelBtn)
   r.appendChild(promptActions, sendBtn)
   r.appendChild(inputRow, promptActions)
