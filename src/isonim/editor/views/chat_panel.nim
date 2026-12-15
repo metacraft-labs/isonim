@@ -954,21 +954,8 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
         requestAnimationFrame(fit);
       })(""", promptInput, ",", liveView, ");"].}
   r.appendChild(inputArea, inputRow)
-  # Explicit closure is also recovery when a stream is interrupted. The VM
-  # waits for acknowledgement before replacing the final conversation.
-  let closeBtn = r.createElement("button")
-  r.setAttribute(closeBtn, "type", "button")
-  r.setAttribute(closeBtn, "aria-label", "Close conversation")
-  r.setAttribute(closeBtn, "data-agent-close", "true")
-  r.setTextContent(closeBtn, "Close conversation")
-  r.setStyle(closeBtn, "margin-top", "8px")
-  r.setStyle(closeBtn, "padding", "6px 10px")
-  r.setStyle(closeBtn, "color", textSecondary)
-  r.setStyle(closeBtn, "background-color", bgSurface)
-  r.setStyle(closeBtn, "border", "1px solid " & border)
-  listen(closeBtn, "click", proc() =
-    discard vm.closeChat(chatId))
-  r.setStyle(closeBtn, "font-size", "10px")
+  # Closing a conversation (also the recovery when a stream is
+  # interrupted) is the × on the active chat tab (shell.nim).
   let sessionLabel = r.createElement("div")
   r.setAttribute(sessionLabel, "data-chat-session-status", "true")
   r.setAttribute(sessionLabel, "role", "status")
@@ -979,10 +966,20 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
   r.setStyle(sessionLabel, "color", textSecondary)
   r.setStyle(sessionLabel, "font-size", "10px")
   r.setStyle(sessionLabel, "margin-right", "8px")
+  # Shown only when there is something to report (working, stopped,
+  # failed...). Idle ("Start a conversation") keeps the text for screen
+  # readers but takes no space.
   createRenderEffect proc() =
-    r.setTextContent(sessionLabel, chatStatusText(vm))
+    let status = chatStatusText(vm)
+    r.setTextContent(sessionLabel, status)
+    let idle = status == "Start a conversation"
+    r.setStyle(sessionLabel, "position", if idle: "absolute" else: "static")
+    r.setStyle(sessionLabel, "width", if idle: "1px" else: "auto")
+    r.setStyle(sessionLabel, "height", if idle: "1px" else: "auto")
+    r.setStyle(sessionLabel, "overflow", if idle: "hidden" else: "visible")
+    r.setStyle(sessionLabel, "clip-path", if idle: "inset(50%)" else: "none")
+    r.setStyle(sessionLabel, "margin-top", if idle: "0" else: "8px")
   r.appendChild(inputArea, sessionLabel)
-  r.appendChild(inputArea, closeBtn)
   r.appendChild(panel, inputArea)
 
   panel

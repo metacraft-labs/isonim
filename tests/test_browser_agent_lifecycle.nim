@@ -9,7 +9,7 @@ import isonim/editor/[types, viewmodels]
 import isonim/editor/design_review/[browser_agent_client, editor_agent_adapter]
 import std/[strutils, tables]
 import isonim/testing/mock_dom
-import isonim/editor/views/chat_panel
+import isonim/editor/views/shell
 
 var editor: EditorVM
 var client: BrowserAgentClient
@@ -38,7 +38,8 @@ proc findClose(node: MockNode): MockNode =
     result = findClose(child)
     if result != nil: return
 proc requestClose() =
-  let panel = renderChatPanel[MockRenderer, MockNode](MockRenderer(), editor)
+  # The close control is the × on the active chat tab.
+  let panel = renderAiAssistantPanel[MockRenderer, MockNode](MockRenderer(), editor)
   let control = findClose(panel)
   doAssert control != nil
   doAssert control.tag == "button"
