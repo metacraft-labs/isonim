@@ -3,6 +3,35 @@ switch("path", "$projectDir/..")
 switch("path", "$projectDir/../demos/isonim-replica/src")
 
 # Local workspace paths for sibling repos
+#
+# These checkouts, pinned in `.github/sibling-repos`, are the ONLY place a test
+# build may take them from. Nim drops a `--path` that does not exist without a
+# word, and then looks the import up in the nimble store (`~/.nimble/pkgs2`):
+# with `../nim-faststreams` absent, `import faststreams/outputs` compiled
+# against whatever faststreams the developer had once installed (an old 0.3.0
+# that imports `stew/ranges/ptr_arith`, gone from newer stews), so the result
+# depended on the machine. So the nimble store is switched off for every test
+# build, and a sibling that is not on disk is named before the compile starts:
+# a test importing it then fails with `cannot open file`, right after the
+# line naming the missing checkout. `tests/test_sibling_paths_refuse_nimble_store.py`
+# checks both halves; `just check-siblings` checks the whole list up front.
+switch("noNimblePath")
+block reportMissingSiblings:
+  # `thisDir()` (this file's directory, `tests/`), not `projectDir()`: a test
+  # in a subdirectory of `tests/` reads this file too, and its siblings are
+  # still the ones beside the checkout.
+  let workspace = thisDir() & "/../.."
+  for sibling in ["nim-faststreams", "nim-stew", "nim-everywhere", "nim-acp",
+                  "nim-agent-harbor", "nim-agents", "isonim-render-serve",
+                  "isonim-cocoa"]:
+    # isonim-cocoa is reached only on macOS (see below).
+    if sibling == "isonim-cocoa" and not defined(macosx):
+      continue
+    if not dirExists(workspace & "/" & sibling):
+      echo "tests/config.nims: sibling checkout ../" & sibling &
+        " is missing (pinned in .github/sibling-repos); a test importing it" &
+        " cannot compile. Clone it beside this checkout; the nimble store is" &
+        " not consulted."
 switch("path", "$projectDir/../../nim-faststreams")
 switch("path", "$projectDir/../../nim-stew")
 switch("path", "$projectDir/../../nim-everywhere/src")

@@ -320,9 +320,9 @@ def main():
     reject(['nim', 'c', '-r', *common, '--out:' + str(tmp / 'no-initial-idle'), str(tmp / 'tests/test_signal_checkpoints.nim')],
            '[FAILED] initial idle observes startup signals once without a dispatch and can cancel', 'xr_m5_mutant_initial_idle.log')
     path.write_text(original)
-    old = '  except:\n    session.stop()\n    raise\n'
+    old = '  finally:\n    if not armed: session.stop()\n'
     assert original.count(old) == 1
-    path.write_text(original.replace(old, '  except:\n    raise\n'))
+    path.write_text(original.replace(old, '  finally:\n    discard\n'))
     reject(['nim', 'c', '-r', *common, '--out:' + str(tmp / 'failed-start'), str(tmp / 'tests/test_signal_checkpoints.nim')],
            '[FAILED] failed initial scheduling releases observer and permits a clean retry', 'xr_m5_mutant_failed_start.log')
     path.write_text(original)

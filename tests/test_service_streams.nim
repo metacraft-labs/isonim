@@ -116,6 +116,78 @@ suite "service streams":
     check seen.done == 1
     check got.done == 1
 
+  test "a cancel after the stream has ended is ignored":
+    let log = Log()
+    var producerCancelled = 0
+    var e: StreamEmitter[string]
+    let sub = newServiceStream[string](proc(em: StreamEmitter[string]) =
+      e = em
+      em.onCancel(proc() = inc producerCancelled))(sinkFor(log))
+    e.emit("one")
+    e.finish()
+    sub.cancel()
+    check producerCancelled == 0
+    check not sub.isCancelled
+    check sub.isEnded
+    check log.done == 1
+
+  test "a paced stream failing after its last chunk delivers them all first":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let log = Log()
+    discard pacedStream(@["a", "b"], intervalMs = 1, failAfter = 2,
+                        failure = "cut off")(sinkFor(log))
+    ctx.step(10)
+    check log.chunks == @["a", "b"]
+    check log.errors == @["cut off"]
+    check log.done == 0
+
+  test "tee tells the observer before the subscriber":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    var order: seq[string]
+    var observer, subscriber: StreamSink[string]
+    observer.onChunk = proc(c: string) = order.add "observer:" & c
+    observer.onDone = proc() = order.add "observer:done"
+    subscriber.onChunk = proc(c: string) = order.add "subscriber:" & c
+    subscriber.onDone = proc() = order.add "subscriber:done"
+    discard tee(pacedStream(@["p"]), observer)(subscriber)
+    ctx.step(5)
+    check order == @["observer:p", "subscriber:p", "observer:done",
+                     "subscriber:done"]
+    var failing: seq[string]
+    var failObserver, failSubscriber: StreamSink[string]
+    failObserver.onError = proc(m: string) = failing.add "observer:" & m
+    failSubscriber.onError = proc(m: string) = failing.add "subscriber:" & m
+    discard tee(pacedStream(@["x"], failAfter = 0, failure = "boom"),
+                failObserver)(failSubscriber)
+    ctx.step(5)
+    check failing == @["observer:boom", "subscriber:boom"]
+
+  test "cancelling a teed stream cancels the source; the observer hears no end":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let seen = Log()
+    let got = Log()
+    var sourceCancelled = 0
+    var e: StreamEmitter[string]
+    let source = newServiceStream[string](proc(em: StreamEmitter[string]) =
+      e = em
+      em.onCancel(proc() = inc sourceCancelled))
+    let sub = tee(source, sinkFor(seen))(sinkFor(got))
+    e.emit("one")
+    sub.cancel()
+    check sourceCancelled == 1
+    check not e.isActive
+    e.emit("two")
+    e.finish()
+    check seen.chunks == @["one"]
+    check got.chunks == @["one"]
+    check seen.done == 0 and got.done == 0
+
   test "chunkText splits on characters, not bytes":
     check chunkText("hello world", 4) == @["hell", "o wo", "rld"]
     check chunkText("", 3).len == 0

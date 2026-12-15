@@ -84,10 +84,12 @@ func `==`(a, b: RecursiveA): bool = a.children.len == b.children.len
 type
   FailingClock = ref object of TestClock
     failNext: bool
+    defect: ref Defect  # raised by the failing schedule instead, when set
   UnsupportedClock = ref object of ClockBase
 method schedule(clock: FailingClock; callback: proc(); delayMs: float64): int =
   if clock.failNext:
     clock.failNext = false
+    if clock.defect != nil: raise clock.defect
     raise newException(ValueError, "fixture initial schedule failure")
   procCall schedule(TestClock(clock), callback, delayMs)
 when not defined(js):
@@ -343,6 +345,23 @@ suite "signal checkpoints":
       expect ValueError:
         discard startCheckpoints(unsupported, proc(c: SignalCheckpoint) = discard)
       check unsupported.checkpointDispatch == nil
+
+  test "a Defect from initial scheduling releases the observer and propagates unchanged":
+    let defect = newException(AssertionDefect, "fixture schedule defect")
+    let backend = FailingClock(failNext:true, defect:defect)
+    var calls: int
+    var caught: ref Exception
+    try:
+      discard startCheckpoints(backend, proc(c: SignalCheckpoint) = inc calls)
+    except AssertionDefect as error:
+      caught = error
+    check caught == defect
+    check backend.checkpointDispatch == nil
+    let retry = startCheckpoints(backend, proc(c: SignalCheckpoint) = inc calls)
+    TestClock(backend).advance(100)
+    check calls == 1
+    retry.stop()
+    check backend.checkpointDispatch == nil
 
   test "sessions remain scoped to supplied backends across current backend changes":
     let first = newTestBackend()

@@ -26,12 +26,11 @@
 ## reviewers do (during incident investigation), so structural
 ## correctness is part of the contract.
 
-import std/[json, math, os, osproc, streams, strtabs, strutils, times, unittest]
+import std/[json, math, os, osproc, strutils, times, unittest]
 
-import helpers/design_review_pg_fixture
+import helpers/[design_review_bench_env, design_review_pg_fixture]
 
 const RepoRootHere = currentSourcePath().parentDir().parentDir()
-const BenchBin = RepoRootHere / "build" / "bin" / "design_review_bench"
 
 proc seedFixtures(f: PgFixture) =
   let probe = findExe("psql")
@@ -55,20 +54,8 @@ suite "REV-M9 bench published shape":
     defer: f.shutdown()
     seedFixtures(f)
 
-    var env = newStringTable()
-    env["ISONIM_REVIEW_PGPORT"] = $f.port
-    env["ISONIM_REVIEW_PGHOST"] = "127.0.0.1"
-    env["ISONIM_REVIEW_PGDB"]   = "isonim_design_review"
-    env["ISONIM_REVIEW_PGUSER"] = "design_review_app"
-    env["ISONIM_REVIEW_PGSEEDUSER"] = "design_review_migrator"
-    env["PATH"] = getEnv("PATH")
-    env["HOME"] = getEnv("HOME")
-    let cmd = BenchBin & " --iterations:200 --no-fixtures"
-    let p = startProcess("/bin/sh", args = @["-c", cmd], env = env,
-        options = {poUsePath, poStdErrToStdOut})
-    defer: p.close()
-    let output = p.outputStream.readAll()
-    let code = p.waitForExit()
+    let (code, output) = runBenchChild(f.port,
+      ["--iterations:200", "--no-fixtures"])
     check code == 0
     if code != 0:
       echo output

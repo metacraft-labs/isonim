@@ -18,12 +18,11 @@
 ## covered by ``e2e_design_review_bench_regression.nim`` (which calls
 ## the wrapper end-to-end).
 
-import std/[json, os, osproc, streams, strtabs, strutils, unittest]
+import std/[json, os, strutils, unittest]
 
-import helpers/design_review_pg_fixture
+import helpers/[design_review_bench_env, design_review_pg_fixture]
 
 const RepoRootHere = currentSourcePath().parentDir().parentDir()
-const BenchBin = RepoRootHere / "build" / "bin" / "design_review_bench"
 
 proc ensureBenchBin() =
   if not fileExists(BenchBin):
@@ -49,20 +48,7 @@ suite "REV-M9 bench runner":
           s.add p
       s
 
-    var env = newStringTable()
-    env["ISONIM_REVIEW_PGPORT"] = $f.port
-    env["ISONIM_REVIEW_PGHOST"] = "127.0.0.1"
-    env["ISONIM_REVIEW_PGDB"]   = "isonim_design_review"
-    env["ISONIM_REVIEW_PGUSER"] = "design_review_app"
-    env["ISONIM_REVIEW_PGSEEDUSER"] = "design_review_migrator"
-    env["PATH"] = getEnv("PATH")
-    env["HOME"] = getEnv("HOME")
-    let cmd = BenchBin & " --iterations:1000"
-    let p = startProcess("/bin/sh", args = @["-c", cmd], env = env,
-        options = {poUsePath, poStdErrToStdOut})
-    defer: p.close()
-    let output = p.outputStream.readAll()
-    let code = p.waitForExit()
+    let (code, output) = runBenchChild(f.port, ["--iterations:1000"])
     check code == 0
     if code != 0:
       echo output

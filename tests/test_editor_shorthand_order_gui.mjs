@@ -6,8 +6,7 @@
  * declaration order"), "Visual box model" (an all-sides field is `Mixed`
  * when the sides differ) and the UX-M3 control/preview/history parity
  * requirement; CSS cascade within one rule
- * (https://www.w3.org/TR/css-cascade-4/#cascade-sort). isonim-pm issue
- * 2026-10-23-a-shorthand-edit-is-shown-on-sides-a-later-longhand-still-overrides.
+ * (https://www.w3.org/TR/css-cascade-4/#cascade-sort).
  *
  * Cases 33 onwards: a preview edit lands on the declaration the cascade
  * uses (importance, layers, specificity, order, conditions that hold), or,
@@ -16,9 +15,7 @@
  * preview is left alone and the write's reload shows the result. Editor spec
  * "Saving" (an edit changes the one declaration that owns the property) and
  * "Visual box model" (the preview shows the same values before the write and
- * after it); https://www.w3.org/TR/css-cascade-5/#cascade-sort. isonim-pm
- * issue 2026-11-14-a-preview-edit-lands-on-a-later-less-specific-rule-than-
- * the-one-the-cascade-uses.
+ * after it); https://www.w3.org/TR/css-cascade-5/#cascade-sort.
  *
  * Cases 46, 49 and 50 pause the editor's 900ms auto-save while they stage
  * edits (`holdAutoSave`: the timer the editor sets is cleared as it is set)
@@ -34,18 +31,13 @@
  * the rule's scope is shown disabled with the reason and a commit is refused
  * at the act, naming the deciding rule; where the rule decides, or a
  * declaration inserted into it would, or the deciding rule applies only
- * under a condition, the edit is written. Editor spec "Saving"; isonim-pm
- * issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-nothing-when-
- * another-rule-decides-the-property.
+ * under a condition, the edit is written. Editor spec "Saving".
  *
  * Cases 86 onwards (93: review round 1): which declaration decides a property at rest, longhand
  * by longhand -- a flow-relative property mapped by the card's writing mode
  * and direction, `all`, an animation that holds at rest, a rule that applies
  * only while the card is not hovered -- shown on the class scope's chip and
- * proved by what a step writes and renders. isonim-pm issues
- * 2026-11-27-the-preview-cascade-resolver-misses-rules-that-set-a-property-
- * through-a-logical-property-or-all and 2026-11-28-an-edit-is-admitted-at-a-
- * scope-that-a-state-dependent-rule-overrides-at-rest.
+ * proved by what a step writes and renders.
  *
  * No mocks. The host (`tests/helpers/editor_shorthand_order_workspace.nim`)
  * is the editor example with its real writer, preview document and browser
@@ -226,10 +218,9 @@ try {
   cases.push('a side edit an !important shorthand in the same rule overrides is refused at the act');
 
   // 5. A conditional rule decides the top in another unit than the base
-  // rule's (isonim-pm issue 2026-11-04-...-when-units-differ, case 1): the
-  // capture measures which rule decides it, so the base rule's shorthand
-  // does not move it. `@supports` rather than the example's `@media`: at
-  // the compact width the box model edits the `@media` rule itself (a
+  // rule's: the capture measures which rule decides it, so the base rule's
+  // shorthand does not move it. `@supports` rather than the example's `@media`:
+  // at the compact width the box model edits the `@media` rule itself (a
   // responsive override), which is not this case.
   const conditional='@supports (display: block) { .destination-card { padding-top: 30px; } }\n';
   await open('padding: 1rem;',conditional);
@@ -249,8 +240,7 @@ try {
   assert.equal(await field('Padding top').inputValue(),'18');
   cases.push('a side another rule decides with the same value is not moved');
 
-  // 7. A shorthand set to a variable shows the variable on every side
-  // (isonim-pm issue 2026-10-23-a-shorthand-set-to-a-variable-...).
+  // 7. A shorthand set to a variable shows the variable on every side.
   await open('padding: 18px;');
   await commit('Padding, all sides','1.5rem');
   await assertPoll(()=>field('Padding top').inputValue(),'1.5rem','side after a length');
@@ -317,8 +307,7 @@ try {
   // commit (at the local scope, which this writer also puts in the card
   // rule) is refused at the act, naming the inline style; nothing is
   // written and the corners and their fields keep their values. Editor spec
-  // "Saving"; isonim-pm issue 2026-11-15-an-accepted-edit-of-a-shared-class-
-  // changes-nothing-when-another-rule-decides-the-property.
+  // "Saving".
   await open('padding: 18px; border-radius: 14px;','',true);
   const appearance2=p.locator('[data-inspector-section-header="appearance"]');
   if((await appearance2.getAttribute('aria-expanded'))!=='true')await appearance2.click();
@@ -463,9 +452,8 @@ try {
   cases.push('a side still given by the variable is read as the variable after another declaration changed');
 
   // 23. A shorthand edit on a rule whose padding is a partly overridden var()
-  // is previewed on that rule (isonim-pm issue 2026-11-14-a-shorthand-edit-is-
-  // previewed-on-another-matching-rule-...): 24/20/20/20 at once and after
-  // the write, and no other rule gains the declarations.
+  // is previewed on that rule: 24/20/20/20 at once and after the write, and no
+  // other rule gains the declarations.
   await open('padding: var(--wl-space-card); padding-top: 24px;');
   await commit('Padding, all sides','20');
   await assertPoll(()=>rendered('padding-'),['24px','20px','20px','20px'],'preview right after the commit');
@@ -562,12 +550,10 @@ try {
   assert.equal(await field('Padding right').inputValue(),'16');
   cases.push('an alias in a rule under @scope counts as reaching the card');
 
-  // 33 onwards: which rule a preview edit lands on (isonim-pm issue
-  // 2026-11-14-a-preview-edit-lands-on-a-later-less-specific-rule-...). Every
-  // case reads each rule of the preview's stylesheets (named as the capture
-  // names a rule) and the card's inline style before the commit, right after
-  // it and after the write, and requires that only the rule the edit is
-  // written to changed.
+  // 33 onwards: which rule a preview edit lands on. Every case reads each rule
+  // of the preview's stylesheets (named as the capture names a rule) and the
+  // card's inline style before the commit, right after it and after the write,
+  // and requires that only the rule the edit is written to changed.
   // (`styleState`, `onlyChanged` and `ruleText` are defined with the helpers above.)
   const settleWrite=async(expectedRule)=>{await settle(expectedRule);await p.waitForTimeout(1500);};
   // What the preview showed when the commit's declaration reached it, read in
@@ -616,9 +602,7 @@ try {
   // disabled with the reason, and the commit is refused at the act with the
   // reason under the box model; nothing is written and no rule or inline
   // style changes. Editor spec "Saving" (an edit changes the one declaration
-  // that owns the property for the selected element); isonim-pm issue
-  // 2026-11-15-an-accepted-edit-of-a-shared-class-changes-nothing-when-
-  // another-rule-decides-the-property.
+  // that owns the property for the selected element).
   const refusedElsewhere=async(fieldName,value,why,writtenRule,renders)=>{
     const chip=p.locator('[data-property-row-css-property="padding"] [data-source-scope-kind="sskSharedClass"]').first();
     assert.equal(await chip.getAttribute('data-source-scope-editable'),'false','the rule\'s scope is disabled');
@@ -986,9 +970,8 @@ try {
   // agree before the write, after it and through undo and redo -- on the host
   // that reports the writer's rule order and on one that does not. A later
   // normal rule (`.long-tail-card { padding: 30px }`) shows which: without
-  // the priority the written rules would render 30px. isonim-pm issue
-  // 2026-11-15-a-value-edit-writes-the-declaration-without-its-important-
-  // while-the-preview-keeps-it; editor spec "Saving" and "Visual box model".
+  // the priority the written rules would render 30px. Editor spec "Saving" and
+  // "Visual box model".
   // What the written rules render on their own, for the card's classes.
   const fileRenders=async()=>{const cls=await card().evaluate(n=>n.className);return p.evaluate(([css,cls])=>{const f=document.createElement('iframe');document.body.appendChild(f);f.contentDocument.body.innerHTML='<style>'+css+'</style><article class="'+cls+'">x</article>';const cs=f.contentWindow.getComputedStyle(f.contentDocument.querySelector('article'));const v=['top','right','bottom','left'].map(x=>cs.getPropertyValue('padding-'+x));f.remove();return v;},[(await cardRule())+'\n.long-tail-card { padding: 30px; }',cls]);};
   for(const noOrder of [false,true]){
@@ -1088,11 +1071,10 @@ try {
 
   // 61 and 62. A rule that decides only while the card, or an ancestor, is
   // hovered. The click that selects the card leaves the pointer on it, but
-  // the capture reads the card at rest (isonim-pm issue 2026-11-23-a-value-
-  // captured-while-hovering-is-read-as-the-base-value): the card rule's value
-  // and the card rule deciding. The hover rule never grounds a refusal: the
-  // scope is offered, the edit is written, and the card renders it once it
-  // is not hovered. Review R1 of the shared-noeffect round 1 candidate.
+  // the capture reads the card at rest: the card rule's value and the card rule
+  // deciding. The hover rule never grounds a refusal: the scope is offered, the
+  // edit is written, and the card renders it once it is not hovered. Review R1
+  // of the shared-noeffect round 1 candidate.
   for(const [n,hoverRule] of [['61','.destination-card:hover { padding: 10px; }'],['62','*:hover > .destination-card { padding: 10px; }']]){
     await open('padding: 18px;',hoverRule+'\n',false,false,'','','','','',{hover:true});
     // The click hovers the card, so the hover rule renders while it is
@@ -1181,10 +1163,8 @@ try {
   cases.push('a class that spells a state in an escape is a class: its deciding rule refuses the edit, naming it');
 
   // 65. A source declaration is shown as authored only where the preview
-  // renders it (isonim-pm issue 2026-11-24-an-authored-number-reaches-the-
-  // inspector-as-its-computed-value-in-the-shorthand-host, review r1): the
-  // field shows `1.50em` as written, and the rendered value wherever
-  // another matching rule sets the side through a logical property or
+  // renders it: the field shows `1.50em` as written, and the rendered value
+  // wherever another matching rule sets the side through a logical property or
   // `all` (which the preview's cascade resolver does not rank) or the
   // preview's rule block holds another value than the source.
   await open('padding: 18px; padding-top: 1.50em;');
@@ -1232,15 +1212,12 @@ try {
     cases.push((expected?'the declaration is shown under ':'the rendered value is shown under ')+what);
   }
 
-  // 69-76. The capture reads the card at rest (isonim-pm issues
-  // 2026-11-23-a-value-captured-while-hovering-is-read-as-the-base-value and
-  // 2026-11-27-capturing-the-selection-cancels-a-running-css-transition;
-  // editor spec "Visual box model": which rule decides "is measured in the
-  // preview when the selection is captured, without changing what the
-  // preview renders"): a value a rule gives only while the card is hovered,
-  // pressed, focused or targeted is not read as its own, and a transition
-  // running at the selection keeps running while the field shows where it
-  // ends.
+  // 69-76. The capture reads the card at rest (editor spec "Visual box model":
+  // which rule decides "is measured in the preview when the selection is
+  // captured, without changing what the preview renders"): a value a rule gives
+  // only while the card is hovered, pressed, focused or targeted is not read as
+  // its own, and a transition running at the selection keeps running while the
+  // field shows where it ends.
   const recapture=()=>card().evaluate(n=>window.__isonimRestoreSelection(n.getAttribute('data-isonim-element-id')));
   const atRest=(name)=>p.evaluate((name)=>{const str=(v)=>typeof v==='string'?v:String.fromCharCode(...v);const props=globalThis.__isonimEditorVm.inspector.selectedElement.value.properties;const q=props.find(x=>str(x.name)===name);return q?{value:str(q.value),rule:str(q.decidingRule)}:null;},name);
   // The inspector's controls that `open` clicks move the pointer off the
@@ -1598,18 +1575,15 @@ try {
   }
 
   // 86-93. Which declaration decides a property at rest, longhand by
-  // longhand (isonim-pm issues 2026-11-27-the-preview-cascade-resolver-
-  // misses-rules-that-set-a-property-through-a-logical-property-or-all and
-  // 2026-11-28-an-edit-is-admitted-at-a-scope-that-a-state-dependent-rule-
-  // overrides-at-rest; editor spec "Visual box model": a side another rule
-  // decides "is not changed by the edit"; "Saving": a scope the project
-  // cannot write for the property is shown disabled, with the reason; CSS
-  // Logical Properties 1 §4, CSS Cascade 4 §3.2 and §6.1). A flow-relative
-  // property mapped by the card's writing mode and direction, `all`, and an
-  // animation that holds at rest are declarations that decide; the class
-  // scope is shown disabled naming the one that decides, and a step at the
-  // row's scope writes nothing; where the card rule decides, or an edit made
-  // in it would, the step is written and renders.
+  // longhand (editor spec "Visual box model": a side another rule decides "is
+  // not changed by the edit"; "Saving": a scope the project cannot write for
+  // the property is shown disabled, with the reason; CSS Logical Properties 1
+  // §4, CSS Cascade 4 §3.2 and §6.1). A flow-relative property mapped by the
+  // card's writing mode and direction, `all`, and an animation that holds at
+  // rest are declarations that decide; the class scope is shown disabled naming
+  // the one that decides, and a step at the row's scope writes nothing; where
+  // the card rule decides, or an edit made in it would, the step is written and
+  // renders.
   const cascadeOf=(name)=>p.evaluate((name)=>{const str=(v)=>typeof v==='string'?v:(Array.isArray(v)?new TextDecoder().decode(new Uint8Array(v)):String(v));const list=(v)=>Array.from(v||[]).map(str);
     const q=Array.from(window.__isonimEditorVm.inspector.selectedElement.value.properties).find(x=>str(x.name)===name);
     return q?{decider:str(q.cascadeDecider),deciders:list(q.cascadeDeciders),homes:list(q.cascadeHomes),via:str(q.cascadeVia),undecided:str(q.cascadeUndecided),stated:!!q.cascadeStated}:null;},name);
@@ -1804,13 +1778,9 @@ try {
     {what:'a paused animation held on a replacing keyframe between adding ones',start:R+' animation: rvi 1s linear -0.5s paused;',extra:'@keyframes rvi { from { padding-top: 3px; animation-composition: add; } 50% { padding-top: 3px; } to { padding-top: 3px; animation-composition: add; } }\n',prop:'padding-top',decider:'@animation rvi',refused:true,named:'The CSS animation `rvi`'},
     {what:'a rule that decides through padding-block-start after all: initial',start:'padding: 18px; padding-top: 1.50em !important;',extra:X+'{ all: initial; padding-block-start: 2px !important; }\n',cls:'rvx',prop:'padding-top',decider:'.destination-card.rvx',via:'padding-block-start',refused:true,named:'`.destination-card.rvx`',fieldIs:'2'}])await decides(c);
 
-  // 94. Rules are told apart by where they are, not by name (isonim-pm
-  // issues 2026-11-30-rules-named-alike-in-different-stylesheets-are-one-
-  // name-to-the-cascade-resolver, 2026-11-30-a-host-or-slotted-important-
-  // rule-decides-without-the-resolver-answering and 2026-11-30-all-revert-
-  // layer-is-named-as-the-deciding-declaration; editor spec "Visual box
-  // model": a side another rule decides is not changed by the edit; CSS
-  // Cascade 5 §6.1 (context) and §7.3.3 (revert-layer); CSS Scoping 1 §3).
+  // 94. Rules are told apart by where they are, not by name (editor spec
+  // "Visual box model": a side another rule decides is not changed by the edit;
+  // CSS Cascade 5 §6.1 (context) and §7.3.3 (revert-layer); CSS Scoping 1 §3).
   // A rule named like the card rule in another style sheet, or in a sheet
   // imported into a layer, is named with its place; where an edit of one
   // rule of the writer's name would render and of another would not, which
@@ -1869,15 +1839,9 @@ try {
     {what:'an !important revert-layer',start:R,extra:X+'{ padding-top: revert-layer !important; }\n',cls:'rvx',prop:'padding-top',undecided:/revert-layer !important/,refused:true,named:'cannot tell'}])await decides(c);
 
   // 95. Blocks nested in a style rule, closed shadow trees, and a selector
-  // written twice (isonim-pm issues 2026-12-02-a-nested-block-that-sets-
-  // the-property-leaves-the-cascade-resolver-without-an-answer-and-the-
-  // edit-is-admitted, 2026-12-01-a-closed-shadow-roots-important-host-
-  // rule-lets-an-edit-be-admitted-that-changes-nothing and 2026-12-01-a-
-  // write-the-writer-refuses-for-a-duplicated-top-level-rule-is-previewed-
-  // and-refused-only-at-save, review cases C2, C3, E9t, H10, H11, S7;
-  // editor spec "Visual box model": which rule decides a side is measured
-  // in the preview; "Saving": a refusal the editor can know at the act is
-  // made at the act; CSS Nesting 1 §3; CSS Scoping 1 §3). A nested block
+  // written twice (editor spec "Visual box model": which rule decides a side is
+  // measured in the preview; "Saving": a refusal the editor can know at the act
+  // is made at the act; CSS Nesting 1 §3; CSS Scoping 1 §3). A nested block
   // that cannot style the card at rest decides nothing; one that may, sets
   // the side and could win leaves it undecided ("cannot tell"); the rule's
   // own declarations after a nested rule are still its own. A closed

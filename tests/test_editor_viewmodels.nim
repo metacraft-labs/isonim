@@ -1080,16 +1080,13 @@ suite "Editor ViewModels (M26 source-backed CSS property editors)":
       check vm.inspector.selectedElement.val.properties[0].value == "24px"
       check vm.inspector.pendingSourceEdits.val.len == 1
 
-      # The value's layout in the source is not a conflict (isonim-pm issue
-      # 2026-11-23-a-multi-line-token-value-is-refused-at-save-as-source-
-      # changed); its text is.
+      # The value's layout in the source is not a conflict; its text is.
       check shared.sourceEdit.expectedOldValue == "16px"
       check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
         file: shared.sourceEdit.file, property: "gap",
         actualValue: "\n    16px /* the grid gap */\n  ")]).len == 0
       # Nor is an `!important` the editor shows the value without, as the
-      # writers judge it (isonim-pm issue 2026-12-01-reset-refuses-an-
-      # important-declaration-the-inspector-shows-without-its-priority).
+      # writers judge it.
       check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
         file: shared.sourceEdit.file, property: "gap",
         actualValue: "16px\n    !important")]).len == 0
@@ -2598,8 +2595,7 @@ suite "Editor ViewModels (M27 workspace file writes)":
           value: string; pending: int) =
         # Each command is its own history entry, so it keeps its own plan,
         # staged after the earlier ones: the write applies them in history
-        # order (isonim-pm issue 2026-10-23-undo-is-refused-after-a-batched-
-        # write-to-a-single-line-rule).
+        # order.
         let planned = vm.applyDirectCanvasOperation(DirectCanvasOperation(
           kind: dcokContextCommand, command: command, property: "width",
           value: value, oldValue: "360px", sourceKey: "card.root"))
@@ -2646,10 +2642,9 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check vm.workspaceEditStage.val == wesClean
 
       # A gesture's owned plan is asked the row's act-time questions before
-      # it is staged (isonim-pm issue 2026-11-18-a-canvas-drag-in-a-read-only-
-      # workspace-is-staged-instead-of-refused-at-the-act; editor spec
-      # "Saving"): the writer's own statement, then a workspace read-only for
-      # source changes, each refusing with its reason and staging nothing.
+      # it is staged (editor spec "Saving"): the writer's own statement, then
+      # a workspace read-only for source changes, each refusing with its
+      # reason and staging nothing.
       check vm.selectInspectorElement(ElementRef(id: "root",
         sourceKey: "card.root", schemaKey: "components.card", tag: "article",
         sourceFile: layoutFile, sourceLine: 1,
@@ -2936,9 +2931,8 @@ suite "Editor ViewModels (M27 workspace file writes)":
       dispose()
 
   test "a vector edit in a read-only workspace is refused at the act":
-    # isonim-pm issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-
-    # staged-instead-of-refused-at-the-act (the vector editor's canvas, review
-    # observation of ro-canvas round 1); editor spec "Saving".
+    # A drag on the vector editor's canvas in a read-only workspace is
+    # refused at the act, not staged; editor spec "Saving".
     createRoot proc(dispose: proc()) =
       let vm = createEditorVM()
       check not vm.workspacePermissions.val.writeSource
@@ -3132,9 +3126,8 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check savedSvg.contains("mix-blend-mode:multiply")
       check savedSvg.contains("star-3")
       check vm.inspector.pendingSourceEdits.val.len == 0
-      # A write keeps the history (isonim-pm issue 2026-10-14-a-successful-
-      # save-clears-component-foundation-and-vector-undo-history; this used to
-      # assert the stack was emptied) and leaves nothing unsaved.
+      # A write keeps the history (this used to assert the stack was
+      # emptied) and leaves nothing unsaved.
       check vm.vectorEditor.undoStack.val.len > 0
       check vm.vectorEditor.undoStack.val[^1].lastWrite.recorded
       check not vm.vectorEditor.isDirty.val
@@ -4223,6 +4216,25 @@ suite "Editor ViewModels (M27 workspace file writes)":
       "<?xml version=\"1.0\"?><?note it's\n here?>" &
       "<svg><title>a\nb</title></svg>"
     check instructionNormalized.optimizeVectorSvg == instructionNormalized
+
+    # A value in single quotes keeps its separators the same way.
+    check "<polygon points='1,2\r\n3,4'/>".optimizeVectorSvg ==
+      "<polygon points='1,2 3,4'/>"
+    # A line break right after the element's name, or before ``/>``, is one
+    # space: the name and the first attribute stay apart.
+    check "<path\n  d=\"M0 0\tL1 1\"\n  />".optimizeVectorSvg ==
+      "<path d=\"M0 0 L1 1\" />"
+    # A quote or a ``>`` inside a comment neither opens a value nor ends the
+    # markup: the comment and the text after it are written as they are.
+    let commented = "<svg viewBox=\"0 0 8 8\">\n  <title>Two\n  lines</title>\n" &
+      "  <!-- a  \"note\" > here -->\n    <g>\n      <rect width=\"8\" " &
+      "height=\"8\" />\n    </g>\n</svg>\n"
+    let commentedNormalized = commented.optimizeVectorSvg
+    check commentedNormalized ==
+      "<svg viewBox=\"0 0 8 8\"><title>Two\n  lines</title>" &
+      "<!-- a  \"note\" > here --><g><rect width=\"8\" height=\"8\" />" &
+      "</g></svg>"
+    check commentedNormalized.optimizeVectorSvg == commentedNormalized
 
   test "vector_editor_browser_export_written_with_line_breaks_saves_the_same_shapes":
     # A browser export written across lines is committed, saved and loaded
@@ -8224,12 +8236,11 @@ suite "Editor ViewModels (detail-view preview wiring)":
       check "isonim-editor-selection-style" in doc
 
   test "the closed shadow root hook is the document's first script (resolver3)":
-    ## isonim-pm issue 2026-12-01-a-closed-shadow-roots-important-host-rule-
-    ## lets-an-edit-be-admitted-that-changes-nothing: a closed shadow root is
-    ## null to page script once attached, so the preview keeps it from a hook
-    ## on `attachShadow` that runs before any script of the page's own. It
-    ## goes after the doctype (the document keeps its mode) and the `<html>`
-    ## and `<head>` start tags, before anything else.
+    ## A closed shadow root is null to page script once attached, so the
+    ## preview keeps it from a hook on `attachShadow` that runs before any
+    ## script of the page's own. It goes after the doctype (the document keeps
+    ## its mode) and the `<html>` and `<head>` start tags, before anything
+    ## else.
     const hook = "var key = Symbol.for('isonim.editor.closedShadowRoot')"
     for (html, before) in [
         ("<!doctype html>\n<html lang=\"en\">\n  <head data-x='a>b'>\n<meta charset=\"utf-8\"><script>page()</script></head><body></body></html>",

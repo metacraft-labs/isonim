@@ -188,10 +188,9 @@ try {
   record('the all-sides field still writes where the shorthand decides sides');
  }
  // N3: a typed var() reaches the native project's file as typed, with its
- // fallback (isonim-pm issue 2026-11-22-var-values-are-written-in-a-token-
- // form-...; editor spec: "Editing the token keeps the use-site `var()`
- // binding intact"). `--a` is not defined, so the preview's 130px can only
- // come from the fallback of a declaration the browser kept.
+ // fallback (editor spec: "Editing the token keeps the use-site `var()` binding
+ // intact"). `--a` is not defined, so the preview's 130px can only come from
+ // the fallback of a declaration the browser kept.
  {
   await select('action');const s0=await snapshot(),requests0=proof.sourceRequests.length;
   let field=page.locator('[aria-label="Edit raw CSS for Layout section"]').first();

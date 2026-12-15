@@ -33,7 +33,9 @@
 ##   indented under it is the empty string.
 ## * **Lists**: a flow list on the key's line (`tags: [nim, "web, ui"]`),
 ##   or a block list of `- item` lines indented under the key. Items are
-##   scalars.
+##   scalars. In a flow list or map, as in YAML, a quote opens a quoted
+##   scalar only as an item's or a value's first character; later in a
+##   plain scalar it is text (`[it's, don't]` is two items).
 ## * **One-level maps**: a flow map on the key's line
 ##   (`author: {name: Ada, url: /about/}`), or `subkey: scalar` lines
 ##   indented under the key (all at the same indentation). Values are
@@ -223,37 +225,66 @@ proc readScalar(text: string; line: int): string =
   checkPlain(s, line)
   stripComment(s)
 
-proc splitFlow(body: string; line: int): seq[string] =
+type FlowScan = object
+  ## Where a scan of a flow collection is, for deciding whether a quote
+  ## character opens a quoted scalar. As in YAML 1.2 (and in `readScalar`),
+  ## it does only as the first character of a scalar: at the start of an
+  ## item (after `[`, `{` or `,`) or of a flow-map value (after the entry's
+  ## `: `), blanks skipped. Anywhere later in a plain scalar it is text, so
+  ## `[it's, don't]` is two items.
+  isMap: bool
+  atScalarStart: bool ## only blanks since the item or the value began
+  sawColon: bool      ## this flow-map entry's `: ` has been read
+
+proc initFlowScan(isMap: bool): FlowScan =
+  FlowScan(isMap: isMap, atScalarStart: true)
+
+proc step(st: var FlowScan; s: string; i: int; line: int): int =
+  ## Index just past what starts at `s[i]`: a whole quoted scalar where
+  ## one may open, else the one character, which updates the state.
+  let c = s[i]
+  if st.atScalarStart and c in {'"', '\''}:
+    st.atScalarStart = false
+    return readQuoted(s, i, line).next
+  if c == ',':
+    st.atScalarStart = true
+    st.sawColon = false
+  elif st.isMap and not st.sawColon and c == ':' and
+      (i + 1 == s.len or s[i + 1] in {' ', '\t', ',', '}'}):
+    # The same indicator `splitKey` splits the entry at.
+    st.atScalarStart = true
+    st.sawColon = true
+  elif c notin {' ', '\t'}:
+    st.atScalarStart = false
+  i + 1
+
+proc splitFlow(body: string; isMap: bool; line: int): seq[string] =
   ## Splits the inside of a `[...]` or `{...}` at top-level commas,
-  ## respecting quotes. Nested brackets are outside the subset.
+  ## respecting quoted scalars. Nested brackets are outside the subset.
+  var st = initFlowScan(isMap)
   var cur = ""
   var i = 0
   while i < body.len:
     let c = body[i]
-    if c in {'"', '\''}:
-      let (_, next) = readQuoted(body, i, line)
-      cur.add body[i ..< next]
-      i = next
-    elif c in {'[', ']', '{', '}'}:
+    if c in {'[', ']', '{', '}'}:
       fail(line, "nested flow collections are not in the front matter subset")
-    elif c == ',':
+    let next = st.step(body, i, line)
+    if c == ',':
       result.add cur
       cur = ""
-      inc i
     else:
-      cur.add c
-      inc i
+      cur.add body[i ..< next]
+    i = next
   result.add cur
 
 proc flowInner(s: string; open, close: char; line: int): string =
   ## The text between `open` at s[0] and its matching `close`; only a
-  ## comment may follow the close.
+  ## comment may follow the close. Skips quoted scalars the same way
+  ## `splitFlow` does, so a `close` inside one does not end the collection.
+  var st = initFlowScan(open == '{')
   var i = 1
   while i < s.len and s[i] != close:
-    if s[i] in {'"', '\''}:
-      i = readQuoted(s, i, line).next
-    else:
-      inc i
+    i = st.step(s, i, line)
   if i >= s.len:
     fail(line, "unterminated flow " & (if open == '[': "list" else: "map") &
       " (missing '" & $close & "')")
@@ -280,7 +311,7 @@ proc splitKey(text: string; line: int): tuple[key, rest: string] =
 proc readFlowList(s: string; line: int): seq[string] =
   let inner = flowInner(s, '[', ']', line)
   if inner.strip().len == 0: return @[]
-  for part in splitFlow(inner, line):
+  for part in splitFlow(inner, false, line):
     if part.strip().len == 0:
       fail(line, "empty item in a flow list")
     result.add readScalar(part, line)
@@ -288,7 +319,7 @@ proc readFlowList(s: string; line: int): seq[string] =
 proc readFlowMap(s: string; line: int): seq[FrontMatterPair] =
   let inner = flowInner(s, '{', '}', line)
   if inner.strip().len == 0: return @[]
-  for part in splitFlow(inner, line):
+  for part in splitFlow(inner, true, line):
     if part.strip().len == 0:
       fail(line, "empty entry in a flow map")
     let (k, v) = splitKey(part.strip(), line)

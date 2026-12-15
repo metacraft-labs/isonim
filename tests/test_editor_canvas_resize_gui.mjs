@@ -8,8 +8,7 @@
  * edit on release, Escape or pointer cancellation put back the value from
  * before the drag); operator ruling of 2026-11-08: a canvas handle edits the
  * property its row shows, so the drag starts from the used `width` in the box
- * `width` sets (https://www.w3.org/TR/css-sizing-3/#box-sizing). isonim-pm
- * issue 2026-10-23-the-canvas-resize-handle-sets-width-from-the-border-box.
+ * `width` sets (https://www.w3.org/TR/css-sizing-3/#box-sizing).
  *
  * Every drag case asserts the preview during the drag, nothing committed
  * before release, the committed edit (one history entry), the written file,
@@ -665,9 +664,7 @@ try {
   // is shown beside the selection, and nothing is staged or written (editor
   // spec "Saving": a refusal the editor can know at the act is made at the
   // act, so a refused change never reaches the preview). The spacing handle
-  // on a gap and on padding, and the width and height handles. isonim-pm issue
-  // 2026-11-18-a-refused-canvas-gap-drag-stays-in-the-preview-and-the-canvas-
-  // resize-gui-expects-the-refused-edit.
+  // on a gap and on padding, and the width and height handles.
   for(const [label,css,handle,prop,start,why,dx,dy] of [
     ['gap','.destination-card.long-tail-card{display:flex;gap:10%}','Adjust selected spacing','column-gap','10%',/`\.destination-card\.long-tail-card` decides gap for this element/,0,5],
     ['padding','.destination-card.long-tail-card{padding:18px}','Adjust selected spacing','padding-top','18px',/`\.destination-card\.long-tail-card` decides padding for this element/,0,5],
@@ -718,9 +715,8 @@ try {
   // ("This project is view-only, so changes cannot be saved."), shown beside the
   // selection; the preview is put back at release and nothing is staged or
   // written. The resize handles (width, height), the spacing handle on
-  // padding and on a gap, and the margin and padding box handles. isonim-pm
-  // issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-staged-
-  // instead-of-refused-at-the-act; editor spec "Saving".
+  // padding and on a gap, and the margin and padding box handles. Editor spec
+  // "Saving".
   {
     const readOnlyWhy=/This project is view-only, so changes cannot be saved\./;
     for(const [label,handle,prop,dx,dy,opts] of [
@@ -757,9 +753,7 @@ try {
   // preview before asking), Detach, Promote and Wrap (which change nothing
   // first), inline text and a reorder. Each is refused at the act with the
   // row's reason, shown beside the selection at once; whatever it changed in
-  // the preview is put back at once; nothing is staged or written. isonim-pm
-  // issue 2026-11-18-a-canvas-drag-in-a-read-only-workspace-is-staged-
-  // instead-of-refused-at-the-act (review R1/R2 of ro-canvas round 1).
+  // the preview is put back at once; nothing is staged or written.
   {
     const readOnlyWhy=/This project is view-only, so changes cannot be saved\./;
     const startRule='box-sizing: content-box; padding: 18px; border: 1px solid #CBD5E1; width: 300px; height: 200px; margin: 10px;';

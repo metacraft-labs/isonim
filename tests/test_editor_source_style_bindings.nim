@@ -353,10 +353,9 @@ suite "Compiler owned stylesheet capabilities":
     check compiledStyleBindings(htmlRoot,manifest,proc(file:string):string = rootReset).len == 0
 
 suite "A stylesheet binds only the pages that load it":
-  # isonim-pm issue 2026-10-17-compiled-bindings-match-elements-in-stories-
-  # that-do-not-load-their-stylesheet; editor spec "Saving": an edit changes
-  # the one declaration that owns the element's property, and a rule from a
-  # stylesheet the page does not load owns none of its elements' styles.
+  # Editor spec "Saving": an edit changes the one declaration that owns the
+  # element's property, and a rule from a stylesheet the page does not load
+  # owns none of its elements' styles.
   const source = "const cardStyles* = \"\"\"\n.chip { opacity:0.5; }\n#action { width:120px; }\n\"\"\"\n" &
     "const alternateStyles* = \"\"\"\n#alternate { width:180px; }\n\"\"\"\n"
   let manifest = %*{"editableStyleSources":[
@@ -578,9 +577,8 @@ suite "A stylesheet binds only the pages that load it":
       "Card / Ready action .chip opacity= shared 1"]
 
 suite "A re-offered shorthand presents its sides":
-  # isonim-pm issue 2026-10-17-re-offered-shorthand-after-reset-has-no-per-
-  # side-rows; editor spec "Universal Patterns": a re-settable shorthand
-  # presents the same rows as an authored one, so each side can be set again.
+  # Editor spec "Universal Patterns": a re-settable shorthand presents the
+  # same rows as an authored one, so each side can be set again.
   let manifest = %*{"editableStyleSources":[{"file":"s.nim","const":"styles","properties":["width","padding","border-radius"]}]}
   let offers = @[ReofferedDeclaration(file: "s.nim", constName: "styles", selector: ".panel", property: "padding"),
     ReofferedDeclaration(file: "s.nim", constName: "styles", selector: ".panel", property: "border-radius")]
@@ -644,13 +642,11 @@ suite "A re-offered shorthand presents its sides":
     check listed[0]["values"] == %*{"width":"10px"}
 
 suite "A page rule the project does not opt in withholds a class rule only where it could decide":
-  # isonim-pm issue 2026-11-15-an-accepted-edit-of-a-shared-class-changes-
-  # nothing-when-another-rule-decides-the-property; editor spec "Native
-  # project source capabilities": a possible override prevents the producer
-  # from presenting an earlier shared rule as that origin. Every `<style>` the
-  # page applies counts, opted in or not, but only an owner that could
-  # outrank the opted-in declaration (specificity, `!important`, layers, a
-  # second rule with the same selector).
+  # Editor spec "Native project source capabilities": a possible override
+  # prevents the producer from presenting an earlier shared rule as that
+  # origin. Every `<style>` the page applies counts, opted in or not, but
+  # only an owner that could outrank the opted-in declaration (specificity,
+  # `!important`, layers, a second rule with the same selector).
   proc offered(extraBefore, extraAfter: string; body = "<div class='panel'></div>";
       opted = ".panel { padding: 4px; width: 20px; }"; wrap = false;
       wrapIn = ""): seq[string] =
@@ -786,3 +782,37 @@ suite "A page rule the project does not opt in withholds a class rule only where
   test "a constant the page wraps in a layer loses to the page's unlayered rules; one wrapped in @media does not":
     check offered("* { padding: 0; }", "", wrap = true) == @["width"]
     check offered("* { padding: 0; }", "", wrapIn = "@media (min-width: 1px)") == all
+
+suite "Source-preserving literal edits":
+  ## `source_style_values`: the narrow literal rewrites the native writer
+  ## makes to a quad (padding, margin), a direct variable reference and a
+  ## rotation, preserving the authored text it does not change.
+  test "a quad edit writes the shortest form CSS reads the same":
+    check patchCssQuad("padding", "1px 2px 3px 4px", "2px", 3) == "1px 2px 3px"
+    check patchCssQuad("padding", "1px 2px 3px 4px", "1px", 2) == "1px 2px 1px 4px"
+    check patchCssQuad("padding", "1px 2px 3px 2px", "1px", 2) == "1px 2px"
+    check patchCssQuad("padding", "1px 2px", "2px", 0) == "2px 2px 1px"
+    check patchCssQuad("padding", "1px 2px 1px 1px", "1px", 1) == "1px"
+    check patchCssQuad("padding", "1px 2px 3px", "4px", 0) == "4px 2px 3px"
+
+  test "an edit that changes nothing keeps the authored text":
+    check patchCssQuad("padding", "1px  2px", "1px", 0) == "1px  2px"
+    check patchCssQuad("margin", "0 0 0 0", "0", 1) == "0 0 0 0"
+
+  test "a direct variable reference needs a name after its dashes":
+    check directCssVariable("var(--)") == ""
+    check directCssVariable("var(--a)") == "--a"
+    check directCssVariable(" var(--space-2) ") == "--space-2"
+
+  test "a unitless zero is a rotation; another unitless number is not":
+    let zero = rotationAngle("0")
+    check zero.supported
+    check zero.unit == "deg" and zero.degrees == 0.0
+    check not rotationAngle("10").supported
+    check rotationLiteral("rotate(0)").supported
+
+  test "a transform function given more arguments than it takes is read-only":
+    check not rotationLiteral("rotate(10deg 20deg)").supported
+    check not rotationLiteral("rotate(10deg) translateX(1px 2px)").supported
+    check not rotationLiteral("rotate(10deg) scaleY(1, 2)").supported
+    check rotationLiteral("rotate(10deg) translate(1px, 2px)").supported

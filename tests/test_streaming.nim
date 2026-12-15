@@ -323,3 +323,80 @@ suite "OutputStream":
     check "<p>Just static content</p>" in output
     # No $df script needed when no Suspense boundaries
     check "$df" notin output
+
+suite "Streaming SSR - boundary lifecycle":
+  test "a suspense placeholder is the fallback between its markers":
+    ## `$df` removes everything from the placeholder template up to the end
+    ## comment, so the shell carries both around the fallback.
+    let sr = renderToStream(proc(ctx: StreamContext): string =
+      ctx.ssrSuspense(fallback = "<p>Loading</p>",
+        content = proc(): string = "", boundaryId = "b1"))
+    check sr.ctx.chunks[0].startsWith(
+      "<template id=\"pl-b1\"></template><!--!$b1--><p>Loading</p>" &
+      "<!--!$/b1--><!--pl-b1-end-->")
+
+  test "boundaries without an id are numbered S:1, S:2, ...":
+    let sr = renderToStream(proc(ctx: StreamContext): string =
+      ctx.ssrSuspense(fallback = "a", content = proc(): string = "") &
+      ctx.ssrSuspense(fallback = "b", content = proc(): string = ""))
+    check "<!--!$S:1-->a" in sr.ctx.chunks[0]
+    check "<!--!$S:2-->b" in sr.ctx.chunks[0]
+
+  test "the shell is written once":
+    var shells = 0
+    let sr = renderToStream(proc(ctx: StreamContext): string =
+      ctx.ssrSuspense(fallback = "<p>Loading</p>",
+        content = proc(): string = "", boundaryId = "b1")
+    , StreamOptions(onCompleteShell: proc() = inc shells))
+    let before = sr.getFullOutput()
+    sr.ctx.emitShell()
+    check shells == 1
+    check sr.ctx.chunks.len == 1
+    check sr.getFullOutput() == before
+
+  test "each resolved boundary is one chunk, recorded in order":
+    let sr = renderToStream(proc(ctx: StreamContext): string =
+      ctx.ssrSuspense(fallback = "a", content = proc(): string = "",
+        boundaryId = "x") &
+      ctx.ssrSuspense(fallback = "b", content = proc(): string = "",
+        boundaryId = "y"))
+    sr.ctx.resolveBoundary("y", "<i>Y</i>")
+    sr.ctx.resolveBoundary("x", "<i>X</i>")
+    check sr.ctx.chunks.len == 3
+    check sr.ctx.chunks[1] == "<template id=\"y\"><i>Y</i></template><script>$df(\"y\")</script>"
+    check sr.ctx.chunks[2] == "<template id=\"x\"><i>X</i></template><script>$df(\"x\")</script>"
+    check sr.ctx.chunks.join("") == sr.getFullOutput()
+
+  test "resolving an unknown boundary writes nothing":
+    var all = 0
+    let sr = renderToStream(proc(ctx: StreamContext): string =
+      ctx.ssrSuspense(fallback = "a", content = proc(): string = "",
+        boundaryId = "x")
+    , StreamOptions(onCompleteAll: proc() = inc all))
+    let before = sr.getFullOutput()
+    sr.ctx.resolveBoundary("nope", "<i>?</i>")
+    check sr.getFullOutput() == before
+    check sr.ctx.chunks.len == 1
+    check "nope" notin sr.ctx.resolvedBoundaries
+    check all == 0
+
+  test "onCompleteAll runs once, even if a boundary is resolved again":
+    var all = 0
+    let sr = renderToStream(proc(ctx: StreamContext): string =
+      ctx.ssrSuspense(fallback = "a", content = proc(): string = "",
+        boundaryId = "x")
+    , StreamOptions(onCompleteAll: proc() = inc all))
+    sr.ctx.resolveBoundary("x", "<i>1</i>")
+    sr.ctx.resolveBoundary("x", "<i>2</i>")
+    check all == 1
+    sr.ctx.finishStream()
+    check all == 1
+
+  test "renderToStream makes its context the current one":
+    let sr = renderToStream(proc(ctx: StreamContext): string = "<p></p>")
+    check currentStreamContext == sr.ctx
+
+  test "renderToStringAsync with no boundaries leaves its render complete":
+    let html = renderToStringAsync(proc(ctx: StreamContext): string = "<p>done</p>")
+    check html == "<p>done</p>"
+    check currentStreamContext.allResolved

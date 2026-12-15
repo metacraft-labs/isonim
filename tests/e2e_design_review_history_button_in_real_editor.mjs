@@ -118,7 +118,7 @@ test("e2e_history_button_click_in_real_editor_opens_gallery_host", async () => {
   // REV-M8 — defends the second failure mode the first REV-M8 review
   // identified: the button mounts but clicking it shows an empty
   // gallery because the production fetch loop wasn't wired.  With
-  // ``startGalleryFetchOnOpen`` + ``fetchGalleryTiles`` landed, the
+  // ``startGalleryFetchOnOpen`` (the open gallery's tile fetch) landed, the
   // gallery overlay host's ``data-gallery-host-open`` flips to "true"
   // on click and the daemon receives ``list-history`` traffic.  We
   // can't reach into the editor's story-selection state from a

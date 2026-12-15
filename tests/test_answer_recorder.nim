@@ -8,8 +8,14 @@
 ## - `settled()` completes once nothing is in flight, including a question a
 ##   settle hook asked in the outcome's batch (C backend: on JS the future
 ##   is a promise, whose callback a synchronous test cannot wait for);
-## - a failure is sent without its message unless the operation opts in;
-## - a stream's chunks and its end are recorded as they arrive;
+## - a failure is sent without its message unless the operation opts in (a
+##   stream's failure too);
+## - an operation's `encode` decides what is sent; an answer, or a stream
+##   chunk, that cannot be encoded is sent as absent, also when an earlier
+##   answer to the same question was sent;
+## - a stream's chunks and its end are recorded as they arrive; a stream
+##   cancelled before its first chunk is sent as absent; a `client` stream is
+##   never started on the server;
 ## - a call in flight is sent as pending, and as absent by a final script;
 ## - on the C target, a call whose future has already settled when it
 ##   returns is never in flight: a page rendered in one pass with
@@ -19,7 +25,11 @@
 ##   delivered it; on JS such a call is recorded when the loop delivers it,
 ##   as the page shows the fallback there;
 ## - the script is one element, carries the nonce, and no answer, operation
-##   name, key or message can end it or appear in it verbatim.
+##   name, key or message can end it or appear in it verbatim;
+## - the mark the replay puts on what it returned
+##   (`isonim/services/replayed`) is taken once, only for that very future
+##   or stream, and the key of an answer tells every pair of operation and
+##   question apart.
 ##
 ## Runs on the C backend (ORC, ARC, refc) and on JS.
 ##
@@ -36,7 +46,7 @@ import std/[json, options, strutils, tables, unittest]
 import nim_everywhere
 import nim_everywhere/async_compat
 import isonim/core/[signals, owner, computation]
-import isonim/services/[async_value, replayed]
+import isonim/services/[async_value, deferred, replayed]
 import isonim/ssr/[answers, loading]
 import isonim/server/server_value
 
@@ -304,3 +314,152 @@ suite "the answer recorder":
     check entries[answerEntryKey(payload, payload)]["v"].getStr == payload
     check entries[answerEntryKey("__proto__", $(%"b"))]["e"].getStr == payload
     check rec.answersScript(nonce = "n0") == ""
+
+  test "an operation's encode decides what is sent":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let rec = newAnswerRecorder()
+    let load = rec.record("load", svc.fetchOf,
+      encode = proc(v: string): JsonNode = %v.len)
+    createRoot proc(dispose: proc()) =
+      let av = createAsync(proc(): string = "a", load)
+      ctx.step(20)
+      check av.val == answerFor("a", 1)
+      dispose()
+    check rec.answersScript().payloadOf[keyOf("load", "a")] ==
+      %*{"p": "s", "k": "a", "v": answerFor("a", 1).len}
+
+  test "an answer that cannot be encoded is sent as absent, also after a refresh":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let rec = newAnswerRecorder()
+    let load = rec.record("load", svc.fetchOf,
+      encode = proc(v: string): JsonNode =
+        if v.endsWith("#2"): raise newException(ValueError, "too large")
+        %v)
+    createRoot proc(dispose: proc()) =
+      let av = createAsync(proc(): string = "a", load)
+      check rec.answersScript().payloadOf[keyOf("load", "a")] ==
+        %*{"p": "s", "k": "p"}
+      ctx.step(20)
+      check rec.answersScript().payloadOf[keyOf("load", "a")] ==
+        %*{"p": "s", "k": "a", "v": answerFor("a", 1)}
+      av.refresh()
+      ctx.step(20)
+      check av.val == answerFor("a", 2)
+      check rec.answersScript().payloadOf[keyOf("load", "a")] == %*{"k": "x"}
+      dispose()
+
+  test "a stream with a chunk that cannot be encoded is sent as absent":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService(intervalMs = 10, chunkCount = 3)
+    let rec = newAnswerRecorder()
+    let feed = rec.recordStream("feed", svc.streamOf,
+      encode = proc(c: string): JsonNode =
+        if c == chunkFor("f", 2): raise newException(ValueError, "too large")
+        %c)
+    createRoot proc(dispose: proc()) =
+      let av = createAsyncStream(proc(): string = "f", feed)
+      ctx.step(10)
+      check rec.answersScript().payloadOf[keyOf("feed", "f")] ==
+        %*{"p": "s", "k": "s", "c": [chunkFor("f", 1)], "d": false}
+      ctx.step(40)
+      check av.done
+      check av.val == @[chunkFor("f", 1), chunkFor("f", 2), chunkFor("f", 3)]
+      check rec.answersScript().payloadOf[keyOf("feed", "f")] == %*{"k": "x"}
+      dispose()
+
+  test "a stream's failure is sent without its message unless the operation opts in":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService(intervalMs = 10)
+    svc.streamFailAfter["f"] = 1
+    svc.streamFailAfter["g"] = 1
+    let rec = newAnswerRecorder()
+    let quiet = rec.recordStream("quiet", svc.streamOf)
+    let told = rec.recordStream("told", svc.streamOf, replayFailures = true)
+    createRoot proc(dispose: proc()) =
+      discard createAsyncStream(proc(): string = "f", quiet)
+      discard createAsyncStream(proc(): string = "g", told)
+      ctx.step(30)
+      dispose()
+    let entries = rec.answersScript().payloadOf
+    check entries[keyOf("quiet", "f")] == %*{"p": "s", "k": "f"}
+    check entries[keyOf("told", "g")] ==
+      %*{"p": "s", "k": "f", "e": "stream g broke off"}
+
+  test "a stream cancelled before its first chunk is sent as absent":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService(intervalMs = 10)
+    let rec = newAnswerRecorder()
+    let feed = rec.recordStream("feed", svc.streamOf)
+    createRoot proc(dispose: proc()) =
+      discard createAsyncStream(proc(): string = "f", feed)
+      check rec.answersScript().payloadOf[keyOf("feed", "f")] ==
+        %*{"p": "s", "k": "p"}
+      dispose()
+    check svc.cancels == @["f"]
+    check rec.answersScript().payloadOf[keyOf("feed", "f")] == %*{"k": "x"}
+
+  test "a client stream operation is never started on the server":
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService(intervalMs = 10)
+    let rec = newAnswerRecorder()
+    let feed = rec.recordStream("feed", svc.streamOf, HydrationPolicy.client)
+    createRoot proc(dispose: proc()) =
+      let av = createAsyncStream(proc(): string = "me", feed)
+      ctx.step(50)
+      check av.val.len == 0
+      check not av.done
+      dispose()
+    check svc.asks.len == 0
+    check rec.answersScript().payloadOf[keyOf("feed", "me")] ==
+      %*{"p": "c", "k": "n"}
+
+suite "the replay mark":
+  test "an answer's key tells every pair of operation and question apart":
+    check answerEntryKey("a:b", "c") != answerEntryKey("a", "b:c")
+    check answerEntryKey("ab", "c") != answerEntryKey("a", "bc")
+    check answerEntryKey("1:a", "") != answerEntryKey("1", ":a")
+    check answerEntryKey("load", "q") == answerEntryKey("load", "q")
+
+  test "a marked future is taken once, and only for that future":
+    let marked = newDeferred[string]("marked").future
+    let other = newDeferred[string]("other").future
+    let box = ReplayedFuture[string](future: marked, value: "answer")
+    markReplayed(box)
+    check takeReplayed(marked) == box
+    check takeReplayed(marked).isNil
+    markReplayed(box)
+    check takeReplayed(other).isNil
+    check takeReplayed(marked).isNil
+    markReplayed(box)
+    clearReplayed()
+    check takeReplayed(marked).isNil
+
+  test "a marked stream is taken once, and only for that stream":
+    let marked = newServiceStream[string](proc(e: StreamEmitter[string]) =
+      e.finish())
+    let other = newServiceStream[string](proc(e: StreamEmitter[string]) =
+      e.finish())
+    let box = ReplayedStream[string](stream: marked)
+    markReplayed(box)
+    check takeReplayedStream(marked) == box
+    check takeReplayedStream(marked).isNil
+    markReplayed(box)
+    check takeReplayedStream(other).isNil
+    check takeReplayedStream(marked).isNil
+    markReplayed(box)
+    check takeReplayed(newDeferred[string]("a future").future).isNil
+    check takeReplayedStream(marked).isNil

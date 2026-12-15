@@ -183,3 +183,8 @@ jobs:
 
       - name: Run JS backend tests
         run: dev-exec just test-js
+
+      # The i18n module on both backends; fetches its checksum-pinned Unicode
+      # inputs when they are absent.
+      - name: Run i18n tests
+        run: dev-exec just test-i18n

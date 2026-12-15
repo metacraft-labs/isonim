@@ -10,7 +10,9 @@
 ## place after the runs already waiting; disposal (the action's own, its
 ## owner's, the lane's owner's) drops waiting runs, whose askers receive
 ## `interrupted`, silences the hooks and leaves a running run to settle; a
-## hook that raises is an error of the graph and the lane still moves on.
+## lane that ends before its actions drops their waiting runs and settles a
+## later ask `interrupted`; a hook that raises is an error of the graph and
+## the lane still moves on.
 ##
 ## The outcome of `call` travels through a platform future, which on JS is
 ## a promise whose callbacks run on a microtask a synchronous `unittest`
@@ -543,6 +545,46 @@ proc ownerDisposalEndsActionsAndLane(s: Scenario) {.async.} =
            "a call after the owner ended: " & $askers.got)
   stop()
 
+proc laneEndsBeforeItsActions(s: Scenario) {.async.} =
+  # The lane is made under an owner of its own, which ends while the action
+  # (under another owner) lives on: the lane's waiting runs are dropped, and
+  # a later ask on it settles `interrupted` at once.
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let svc = newWriteService(latencyMs = 10)
+  var workspace: Lane
+  var endLane: proc()
+  createRoot proc(d: proc()) =
+    endLane = d
+    workspace = newLane()
+  var save: Action[string, string]
+  var stop: proc()
+  createRoot proc(d: proc()) =
+    stop = d
+    save = createAction(svc.writer(ctx), lane = workspace,
+                        whenBusy = WhenBusy.queue)
+  let askers = Askers()
+  askers.ask(save, "running", "a")
+  askers.ask(save, "waiting", "b")
+  await ctx.stepAsync(2)
+  endLane()
+  await ctx.stepAsync(30)
+  s.expect(askers.got.getOrDefault("waiting") == "interrupted",
+           "the lane's waiting run is dropped: " & $askers.got)
+  s.expect(askers.got.getOrDefault("running") == "answered saved:a",
+           "the running run settles for its asker: " & $askers.got)
+  s.expect(not save.isDisposed, "the action itself lives on")
+  s.expect(not save.inFlight, "no run of the action is left: " &
+           $save.inFlight)
+  askers.ask(save, "later", "c")
+  await ctx.stepAsync(1)
+  s.expect(askers.got.getOrDefault("later") == "interrupted",
+           "an ask on the ended lane: " & $askers.got)
+  s.expect(svc.started == @["a"], "nothing else ran: " & $svc.started)
+  s.expect(not save.inFlight, "and it leaves nothing in flight")
+  stop()
+
 # --------------------------------------------------------------------------
 # A hook that raises.
 # --------------------------------------------------------------------------
@@ -603,6 +645,8 @@ proc main() {.async.} =
     proc(s: Scenario): Future[void] = disposalDropsWaitingRuns(s))
   await run("the owner's end ends its actions and its lane",
     proc(s: Scenario): Future[void] = ownerDisposalEndsActionsAndLane(s))
+  await run("a lane that ends before its actions drops their waiting runs",
+    proc(s: Scenario): Future[void] = laneEndsBeforeItsActions(s))
   await run("a hook that raises is an error of the graph, and the lane moves on",
     proc(s: Scenario): Future[void] = raisingHookIsAGraphError(s))
   when defined(js):

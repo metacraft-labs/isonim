@@ -6,9 +6,10 @@
 ## it that says what each editor reads and writes. Pure functions: no
 ## renderer, no editor, no mocks.
 
-import std/[math, strutils, unittest]
+import std/[math, options, strutils, unittest]
 
 import isonim/editor/css_compound_values
+import isonim/editor/numeric_expression
 import isonim/editor/numeric_precision
 
 suite "gradients":
@@ -571,3 +572,46 @@ suite "untouched authored numbers in compound values":
       check parsed.ok
       check serializeCssGradient(parsed.gradient.gradientWithStopColor(0,
         parsed.gradient.stops[0].color)) == written
+
+suite "typed arithmetic and its precision":
+  ## Editor spec "Numeric Inputs": the one evaluator every numeric field
+  ## commits through (`numeric_expression`) and the precision rules it
+  ## follows (`numeric_precision`). Pure functions, native and JS alike.
+
+  test "a product is exact to the sum of its operands' places":
+    check evaluateNumericExpression("1.5*1.5") == some(2.25)
+    check evaluateNumericExpression("0.25*0.25") == some(0.0625)
+
+  test "a quotient that terminates within 15 significant digits is kept exactly":
+    # 1/2^21 is 0.000000476837158203125: exactly 15 significant digits.
+    check evaluateNumericExpression("1/2097152") == some(4.76837158203125e-7)
+    # One digit more is not exact, and is rounded once to four significant
+    # digits (`roundInexact`).
+    check evaluateNumericExpression("1/3") == some(0.3333)
+
+  test "a division by zero anywhere in the expression refuses it":
+    check evaluateNumericExpression("1/0").isNone
+    check evaluateNumericExpression("1/(1/0)").isNone
+    check evaluateNumericExpression("2 + 3/(0*5)").isNone
+
+  test "an expression may be broken over lines, as Raw CSS text may break it":
+    check evaluateNumericExpression("1 +\n2") == some(3.0)
+    check evaluateNumericExpression("2\r\n*\f3") == some(6.0)
+    check parseNumericInput("10 +\n5px") == (some(15.0), "px")
+
+  test "a rounded value is never negative zero":
+    # `1 / x` tells -0 from 0 on every target.
+    check 1.0 / roundToDecimals(-0.001, 2) == Inf
+    check 1.0 / steppedNumber(0.4, -0.4004, 0.1) == Inf
+
+  test "a value of exactly 15 significant digits is written as authored":
+    check numberText(0.123456789012345, 2) == "0.123456789012345"
+    # Binary residue beyond that is rounded to the field's resolution.
+    check numberText(0.1 + 0.2, 2) == "0.3"
+
+  test "a ratio that is itself binary residue converts to the unrounded product":
+    let residue = -0.004916000000000004
+    check ratioToPercent(residue) == residue * 100.0
+    check ratioToPercent(residue) != -0.4916000000000004
+    # A ratio typed as a decimal converts to its percentage exactly.
+    check ratioToPercent(0.0035) == 0.35

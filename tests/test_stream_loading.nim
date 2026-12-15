@@ -10,8 +10,9 @@
 ## - a body that does not wait renders its content in the shell exactly as
 ##   `ssrLoading` does, and nothing is streamed;
 ## - `finishStream` ends a waiting boundary and sends the pending answers as
-##   absent; a failure after the shell sends no markup; every script carries
-##   the nonce;
+##   absent; a failure after the shell sends no markup, while one during the
+##   shell propagates; every script carries the nonce; a page whose only
+##   boundaries are streamed loading ones carries `$dl` and not `$df`;
 ## - a shell that shows an answer complete when its call returned
 ##   (`createServerValue`) sends that answer as an answer in the shell's
 ##   answers script, and never again;
@@ -232,6 +233,43 @@ when not defined(js):
         check all.count("<script") >= 4
         check all.count("<script") == all.count("<script nonce=\"n1\">")
         dispose()
+
+    test "a page whose only boundaries are streamed loading ones carries $dl, not $df":
+      let ctx = newFakeAsyncContext()
+      ctx.install()
+      defer: ctx.uninstall()
+      let svc = newRecordingService()
+      createRoot proc(dispose: proc()) =
+        let av = createAsync(proc(): string = "a", svc.fetchOf)
+        let sr = streamPage(av, StreamOptions())
+        let shell = sr.ctx.chunks[0]
+        check "function $dl(" in shell
+        check "function $df(" notin shell
+        ctx.step(20)
+        sr.ctx.finishStream()
+        dispose()
+
+    test "a failure in the body's effects while the shell is rendered propagates":
+      # As in `ssrLoading`, a failure is the page's error, not a wait: it is
+      # not swallowed by the boundary during the shell.
+      let ctx = newFakeAsyncContext()
+      ctx.install()
+      defer: ctx.uninstall()
+      var failure = ""
+      createRoot proc(dispose: proc()) =
+        let av = createServerValue(proc(): string = "a",
+          proc(q: string): PlatformFuture[string] =
+            newFailedFuture[string]("no such page"))
+        try:
+          discard renderToStream(proc(sc: StreamContext): string =
+            sc.streamLoading(proc(): string =
+              createEffect(proc() = discard av.read)
+              "<b>shown</b>", boundaryFallback)
+          , StreamOptions())
+        except CatchableError as e:
+          failure = e.msg
+        dispose()
+      check failure == "no such page"
 
 else:
   import std/jsffi

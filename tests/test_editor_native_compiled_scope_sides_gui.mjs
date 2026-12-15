@@ -1,17 +1,14 @@
 /** Compiled (derived) native bindings in the mounted inspector: a rule is
  * offered only on elements of stories whose page loads its stylesheet, and a
  * shorthand re-offered after Reset presents its per-side rows, each set and
- * undone at exact bytes (isonim-pm issues 2026-10-17-compiled-bindings-match-
- * elements-in-stories-that-do-not-load-their-stylesheet and 2026-10-17-re-
- * offered-shorthand-after-reset-has-no-per-side-rows; editor spec "Saving":
- * an edit changes the one declaration that owns the selected element's
- * property; "Universal Patterns": a re-settable shorthand presents the same
- * rows as an authored one and each side can be set again after Reset).
- * Real mounted production inspector, the native authenticated source worker,
- * private files and the actual Nim compiler/SSR catalog; physical pointer and
- * keyboard input. No UI, source, compiler, HTTP or dispatcher is mocked. The
- * controlled decision peer only permits daemon startup; zero agent calls are
- * asserted.
+ * undone at exact bytes (editor spec "Saving": an edit changes the one
+ * declaration that owns the selected element's property; "Universal Patterns":
+ * a re-settable shorthand presents the same rows as an authored one and each
+ * side can be set again after Reset). Real mounted production inspector, the
+ * native authenticated source worker, private files and the actual Nim
+ * compiler/SSR catalog; physical pointer and keyboard input. No UI, source,
+ * compiler, HTTP or dispatcher is mocked. The controlled decision peer only
+ * permits daemon startup; zero agent calls are asserted.
  */
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdtempSync,cpSync,readFileSync,writeFileSync,mkdirSync,openSync,copyFileSync} from 'node:fs';

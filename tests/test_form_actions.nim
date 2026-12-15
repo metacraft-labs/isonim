@@ -80,6 +80,19 @@ when not defined(js):
       check ("value=\"" & token & "\"") in formHtml(ctx, "/x", "")
       check ctx.response.headers.len == 1
 
+    test "parseFormData: for a repeated name the last value wins":
+      let data = parseFormData("tag=a&tag=b&tag=c&x=1")
+      check data["tag"] == "c"
+      check data.len == 2
+
+    test "formHtml escapes the action and writes extra attributes verbatim":
+      let ctx = newRequestContext(newSsrRequest("GET", "/", "/", "", @[], "127.0.0.1"))
+      ctx.session = Session(subject: "u", csrfToken: "tok")
+      let html = formHtml(ctx, "/s?q=\"a\"&b=<c>", "", attrs = "class=\"f\" data-x")
+      check html.startsWith("<form action=\"/s?q=&quot;a&quot;&amp;b=&lt;c&gt;\" " &
+        "method=\"post\" class=\"f\" data-x>")
+      check formHtml(ctx, "/a", "").startsWith("<form action=\"/a\" method=\"post\"><input")
+
 else:
   import std/unittest
 

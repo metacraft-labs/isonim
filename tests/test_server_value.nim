@@ -152,6 +152,28 @@ when not defined(js):
       # The call `known` started was handed over, not repeated.
       check calls == 1
 
+    test "after a pending answer was handed over, a refresh calls again":
+      let ctx = newFakeAsyncContext()
+      ctx.install()
+      defer: ctx.uninstall()
+      var calls = 0
+      createRoot proc(dispose: proc()) =
+        defer: dispose()
+        let v = createServerValue(proc(): PlatformFuture[int] =
+          inc calls
+          let n = calls
+          let d = newDeferred[int]("slow")
+          discard scheduleAt(5, proc() = d.resolve(n * 10))
+          d.future)
+        ctx.step(5)
+        check v.ready
+        check v.val == 10
+        v.refresh()
+        check calls == 2
+        ctx.step(10)
+        check v.val == 20
+      check calls == 2
+
     test "a pending failure fails the value when it arrives":
       let ctx = newFakeAsyncContext()
       ctx.install()

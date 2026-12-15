@@ -33,3 +33,12 @@ suite "Context":
       createRoot do (dispose: proc()):
         # No provide here -- should inherit parent
         check useContext(lang) == "fr"
+
+  test "two contexts provided on one owner keep their own values":
+    createRoot do (dispose: proc()):
+      let theme = createContext("light")
+      let lang = createContext("en")
+      provide(theme, "dark")
+      provide(lang, "fr")
+      check useContext(theme) == "dark"
+      check useContext(lang) == "fr"

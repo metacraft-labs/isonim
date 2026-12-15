@@ -100,6 +100,22 @@ suite "static vocabulary — positive":
       check s2.children[0].tag == "mailColumn"
       check s2.children[0].children[0].textContent == "second"
 
+  test "an event handler is not an attribute the vocabulary must list":
+    # `p` lists no attributes; `onclick` routes to `addEventListener`, so
+    # the vocabulary check does not see it.
+    createRoot do (dispose: proc()):
+      let r = VocabRenderer()
+      var clicks = 0
+      let root = ui(r):
+        mailSection:
+          mailColumn:
+            p(onclick = proc() = inc clicks): text "go"
+      let para = root.children[0].children[0]
+      check para.tag == "p"
+      para.fireEvent("click")
+      check clicks == 1
+      dispose()
+
 suite "static vocabulary — checkElement":
   # `staticVocabulary` is compile-time only, so the messages are computed
   # into constants and asserted at run time.
@@ -144,6 +160,36 @@ suite "static vocabulary — checkElement":
     check nestingAlt.endsWith(" Use 'mailTable' instead.")
     check nestingNoAlt.startsWith("E-STRUCT-NESTING: 'p'")
     check "instead" notin nestingNoAlt
+
+suite "static vocabulary — lookups":
+  # The lookups `checkElement` is built from, on a vocabulary made here.
+  let free = VocabularyRef(tags: @[
+    TagDef(name: "free", attrs: @[
+      AttrDef(name: "background_color", kind: akAttr),
+      AttrDef(name: "border-width", kind: akStyle)])])
+  const typoTag = checkElement(staticVocabulary(VocabRenderer),
+    "mailColum", [], [], "mailSection")
+  const typoAttr = checkElement(staticVocabulary(VocabRenderer),
+    "mailSection", ["paddng"], [], "mailDocument")
+
+  test "a tag that names no allowed parents may appear under any":
+    check free.allowedChild("mailSection", "free")
+    check free.allowedChild("", "free")
+    check free.checkElement("free", [], [], "anything") == ""
+
+  test "attribute names match with `_` and `-` alike":
+    check free.attrKind("free", "background-color") == akAttr
+    check free.attrKind("free", "background_color") == akAttr
+    check free.attrKind("free", "border_width") == akStyle
+    check free.attrKind("free", "color") == akUnknown
+    check free.checkElement("free", ["border_width"],
+      ["background-color"], "") == ""
+
+  test "an unknown name suggests the nearest known one":
+    check typoTag == "E-VOCAB-UNKNOWN-TAG: unknown tag 'mailColum'. " &
+      "Did you mean 'mailColumn'?"
+    check typoAttr == "E-VOCAB-UNKNOWN-ATTR: 'mailSection' has no " &
+      "attribute 'paddng'. Did you mean 'padding'?"
 
 const testsDir = parentDir(currentSourcePath())
 const repoRoot = parentDir(testsDir)

@@ -43,6 +43,25 @@ suite "TestClock":
     tc.advance(200.0)
     check fired == false
 
+  test "cancelling one callback leaves the others scheduled":
+    let tc = newTestClock()
+    var fired: seq[int] = @[]
+    let first = tc.schedule(proc() = fired.add(1), 100.0)
+    discard tc.schedule(proc() = fired.add(2), 100.0)
+    discard tc.schedule(proc() = fired.add(3), 200.0)
+    tc.cancel(first)
+    tc.advance(200.0)
+    check fired == @[2, 3]
+
+  test "microtasks queued on a TestClock run in the order they were queued":
+    let tc = newTestClock()
+    var order: seq[int] = @[]
+    discard tc.scheduleMicrotask(proc() = order.add(1))
+    discard tc.scheduleMicrotask(proc() = order.add(2))
+    discard tc.scheduleMicrotask(proc() = order.add(3))
+    tc.advance(0.0)
+    check order == @[1, 2, 3]
+
   test "setTime advances and fires callbacks":
     let tc = newTestClock()
     var fired = false

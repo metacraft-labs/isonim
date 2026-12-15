@@ -11,15 +11,16 @@
 ## (the same backend `test_dsl` uses for the other control-flow components).
 ##
 ## A programming defect (a `Defect`) is the exception: it reaches no handler
-## and no boundary and propagates as the same object, from a memo, an effect
-## or an async value's service call, while an ordinary error raised in the
-## same places is routed (for the service call, to the value's own failed
-## state). The async cases use the real async value with a service call
-## written inline and the nim-everywhere fake clock (`FakeAsyncContext`,
-## stepped by the async tests' helper), so no real timer runs; nothing else
-## is replaced.
+## and no boundary and propagates as the same object, from a memo, an effect,
+## an async value's service call or the render of a conditional branch
+## (`show`), while an ordinary error raised in the same places is routed (for
+## the service call, to the value's own failed state). A branch whose render
+## raises either is disposed before the exception leaves `show`. The async
+## cases use the real async value with a service call written inline and the
+## nim-everywhere fake clock (`FakeAsyncContext`, stepped by the async tests'
+## helper), so no real timer runs; nothing else is replaced.
 
-import std/[strutils, unittest]
+import std/[os, strutils, unittest]
 import nim_everywhere
 import isonim/core/[signals, owner, computation, batch]
 import isonim/services/async_value
@@ -153,6 +154,29 @@ suite "Error routing":
         caught = e
       dispose()
     check caught == failure
+
+  test "a handler runs untracked, even when a computation is running":
+    # The child's first run fails while its parent effect is running; what
+    # the handler reads must not subscribe that parent.
+    let flag = createSignal(0)
+    var parentRuns = 0
+    var handled = 0
+    var dispose: proc()
+    createRoot proc(stop: proc()) =
+      dispose = stop
+      onError proc(err: ref CatchableError) =
+        discard flag.val
+        inc handled
+      createEffect proc() =
+        inc parentRuns
+        createEffect proc() =
+          raise newException(ValueError, "child failed")
+    check handled == 1
+    check parentRuns == 1
+    flag.val = 1
+    check parentRuns == 1
+    check handled == 1
+    dispose()
 
   test "an error raised by a handler goes to the next handler above it":
     let s = createSignal(0)
@@ -583,11 +607,35 @@ suite "Handler registration":
     check calls == @["2:child"]
     dispose()
 
+  test "an effect with a nil error arm routes its errors like a plain effect":
+    var calls: seq[string]
+    var dispose: proc()
+    createRoot proc(stop: proc()) =
+      dispose = stop
+      onError proc(err: ref CatchableError) = calls.add err.msg
+      createEffectWithErrorArm(proc() =
+        raise newException(ValueError, "no arm"), nil)
+    check calls == @["no arm"]
+    dispose()
+
+  test "a nil handler is ignored and keeps the one registered before it":
+    var calls: seq[string]
+    var dispose: proc()
+    createRoot proc(stop: proc()) =
+      dispose = stop
+      onError proc(err: ref CatchableError) = calls.add err.msg
+      onError(nil)
+      createEffect proc() =
+        raise newException(ValueError, "child")
+    check calls == @["child"]
+    dispose()
+
 type
   Place = enum
     ## Where the exception is raised.
     inMemo = "a memo", inEffect = "an effect",
-    inAsyncCall = "an async value's service call"
+    inAsyncCall = "an async value's service call",
+    inBranchRender = "a conditional branch's render"
   Catcher = enum
     ## What would catch it if it were routed.
     byOnError = "an onError handler", byBoundary = "an error boundary"
@@ -610,6 +658,8 @@ suite "Defects are not routed":
         var handled: seq[string]       # what onError or the fallback got
         var shownValues: seq[string]   # what the reading effect showed
         var av: AsyncValue[string]
+        var liveBranches = 0           # branches of `show` not yet disposed
+        let r = MockRenderer()
         proc compute(n: int): string =
           if n == 1: raise newException(ValueError, "ordinary " & $n)
           if n == 2: raise defect
@@ -628,7 +678,18 @@ suite "Defects are not routed":
               proc(n: int): PlatformFuture[string] =
                 newCompletedFuture(compute(n)))
             createEffect proc() = shownValues.add av.val
-        let r = MockRenderer()
+          of inBranchRender:
+            # `s` other than 0 selects the body branch, 0 the fallback;
+            # both render `compute(s)`. A branch counts itself live until
+            # its root is disposed.
+            proc branch(): MockNode =
+              inc liveBranches
+              onCleanup proc() = dec liveBranches
+              let text = compute(s.val)
+              shownValues.add text
+              r.createTextNode(text)
+            show(r, r.createElement("section"), proc(): bool = s.val != 0,
+              branch, branch)
         let parent = r.createElement("div")
         var dispose: proc()
         createRoot proc(stop: proc()) =
@@ -670,6 +731,9 @@ suite "Defects are not routed":
         else:
           check handled == @["ordinary 1"]
           check showsFallback() == (catcher == byBoundary)
+        if place == inBranchRender:
+          # The replaced branch and the one that raised are both disposed.
+          check liveBranches == 0
         s.val = 0
         ctx.step(1)
         check shownValues[^1] == "value 0"
@@ -686,6 +750,10 @@ suite "Defects are not routed":
         check caught == defect
         check handled.len == handledBefore
         check not showsFallback()
+        if place == inBranchRender:
+          # `show` disposed the branch that raised the Defect before letting
+          # it go, as it does for an ordinary error.
+          check liveBranches == 0
         if place == inAsyncCall:
           # Nor is it taken as the question's failed answer.
           check av.status != AsyncStatus.failed
@@ -698,3 +766,29 @@ suite "Defects are not routed":
         check handled.len == handledBefore
         check not showsFallback()
         dispose()
+        if place == inBranchRender: check liveBranches == 0
+
+# A Defect that reaches a bare `except:` does not come out of it: Nim compiles
+# the clause to report the Defect as unhandled and end the process (on JS, to
+# rethrow it before the clause's body runs). The reactive core, the DSL and
+# the services clean up after a failure with `try`/`finally` instead, which
+# catches nothing. Not `except Exception` either: it warns (BareExcept), and
+# on JS it misses an exception that is not a Nim exception.
+const bareExceptSites = block:
+  var found: seq[string]
+  let root = currentSourcePath().parentDir.parentDir / "src" / "isonim"
+  for dir in ["core", "dsl", "services"]:
+    for path in walkDirRec(root / dir):
+      if not path.endsWith(".nim"): continue
+      var lineNo = 0
+      for line in staticRead(path).splitLines():
+        inc lineNo
+        let code = line.strip()
+        if code == "except:" or code.startsWith("except: "):
+          found.add path.relativePath(root) & ":" & $lineNo
+  found
+
+suite "Cleanup sites do not catch Defects":
+  test "no bare except in src/isonim/{core,dsl,services}":
+    checkpoint "bare except at: " & bareExceptSites.join(", ")
+    check bareExceptSites.len == 0

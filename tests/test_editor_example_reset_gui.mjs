@@ -1,8 +1,7 @@
-/** Reset, set, undo, undo in the packaged editor example (isonim-pm issue
- * 2026-10-16-editor-example-writer-re-sets-a-reset-property-outside-any-rule;
- * editor spec "Universal Patterns": Reset is "written and undoable like any
- * edit", and setting the property again writes a declaration inside the rule
- * that owns it, so the value applies to the element).
+/** Reset, set, undo, undo in the packaged editor example (editor spec
+ * "Universal Patterns": Reset is "written and undoable like any edit", and
+ * setting the property again writes a declaration inside the rule that owns it,
+ * so the value applies to the element).
  * The real packaged editor (`just editor-build`, src/isonim/editor/main.nim)
  * served statically, with its production example writer
  * (demo_workspace.demoVectorEditAdapter) writing the example's foundation

@@ -440,8 +440,9 @@ proc selfTest(repo: string; siblingNames: seq[string]): bool =
         replace: "\n# As decided in D90.\n", expect: {fkEntryId}, expectDetail: "D90"),
       Mutation(name: "a project-management repository",
         module: "src/isonim/dsl/components.nim",
-        replace: "\n# Planned in acme-pm.\n", expect: {fkPrivateRepo},
-        expectDetail: "acme-pm"),
+        # Spelled in two parts so this file does not itself name one.
+        replace: "\n# Planned in acme" & "-pm.\n", expect: {fkPrivateRepo},
+        expectDetail: "acme" & "-pm"),
     ]
     # An ordinary term in a comment passes even when a specification file is
     # named after it; a longer specification name containing it does not.

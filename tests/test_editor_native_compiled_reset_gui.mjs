@@ -1,15 +1,12 @@
 /** Reset, set, undo, undo for a compiled (derived) native binding, and a
- * selector-list rule refused with its reason (isonim-pm issues
- * 2026-10-16-compiled-bindings-cannot-be-re-set-after-reset-removes-their-
- * last-declaration and 2026-10-16-selector-list-rules-are-admitted-for-edit-
- * and-removal; editor spec "Universal Patterns": Reset is "validated,
- * written and undoable like any edit" and the property can be set again;
- * "Saving": an edit changes exactly the one owning declaration and a refusal
- * known at the act is made there). Real mounted production inspector, the
- * native authenticated source worker, private files and the actual Nim
- * compiler/SSR catalog; physical pointer and keyboard input. No UI, source,
- * compiler, HTTP or dispatcher is mocked. The controlled decision peer only
- * permits daemon startup; zero agent calls are asserted.
+ * selector-list rule refused with its reason (editor spec "Universal Patterns":
+ * Reset is "validated, written and undoable like any edit" and the property can
+ * be set again; "Saving": an edit changes exactly the one owning declaration
+ * and a refusal known at the act is made there). Real mounted production
+ * inspector, the native authenticated source worker, private files and the
+ * actual Nim compiler/SSR catalog; physical pointer and keyboard input. No UI,
+ * source, compiler, HTTP or dispatcher is mocked. The controlled decision peer
+ * only permits daemon startup; zero agent calls are asserted.
  * The project opts cardStyles' width in through `editableStyleSources`, so
  * #reused-card's width is a compiled binding whose only declaration Reset
  * removes: the binding keeps offering width, the worker inserts a typed value

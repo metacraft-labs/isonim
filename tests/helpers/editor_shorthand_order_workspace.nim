@@ -31,8 +31,13 @@
 ## starting content is in `window.__isonimDemoSources` from the start.
 ## `window.__isonimShorthandVectorSymbolSvg` set as well gives that symbol
 ## its file's whole `<svg>` document as its content, instead of the bare
-## `<path>`, as a sidebar SVG symbol row's "Edit" opens it (the canvas draws
-## the symbol's artboard rather than the demo canvas).
+## `<path>`, as a sidebar SVG symbol row's "Edit" opens it. Either way the
+## canvas draws the symbol on its artboard.
+## `window.__isonimShorthandVectorSymbolEmpty` set as well gives the Compass
+## symbol no content at all, and its file an empty `<svg>`: the canvas then
+## draws its demo canvas, with the sample shapes (card, check path, badge,
+## title) the move, drag-cancel and canvas-edit GUIs act on. A symbol with
+## content never shows those shapes.
 ## `window.__isonimShorthandVectorPinSymbol` set as well adds a second
 ## symbol, Pin, whose content is a bare `<path>` (`PinSymbolPath`), mapped
 ## to the same vector file, and a sidebar group of vector-symbol stories
@@ -94,9 +99,12 @@ const MappedSides = ["padding-top", "padding-right", "padding-bottom",
   "border-top-right-radius", "border-bottom-right-radius",
   "border-bottom-left-radius"]
 
-const PinSymbolPath* = "<path d=\"M 60 300 L 100 340 L 140 300\" />"
-  ## The Pin symbol's content: a bare path, so the vector view draws it on
-  ## the demo canvas, at these coordinates.
+const PinSymbolPath* = "<path d=\"M 22 30 L 32 40 L 42 30\" />"
+  ## The Pin symbol's content: a bare path, which the vector view draws on
+  ## its artboard, read in the 64 x 64 space bare markup has: scaled by 4.5
+  ## into the artboard at (46, 46), its nodes are drawn at (145, 181),
+  ## (190, 226) and (235, 181) on the canvas, each segment 45 wide and 45
+  ## high.
 
 proc startingRule(): string =
   var rule: cstring = ""
@@ -133,6 +141,8 @@ proc compassSymbolPath(): string =
   ## `window.__isonimShorthandVectorSymbolFill` and
   ## `window.__isonimShorthandVectorSymbolStroke` name, if any; or the
   ## markup `window.__isonimShorthandVectorSymbolMarkup` gives instead.
+  if pageString("__isonimShorthandVectorSymbolEmpty").len > 0:
+    return ""
   let markup = pageString("__isonimShorthandVectorSymbolMarkup")
   if markup.len > 0:
     return markup

@@ -43,6 +43,15 @@ proc plainParent(r: MockRenderer): MockNode =
       genericChild[MockRenderer, MockNode](r, "generic")
       plainChild(r, "plain")
 
+proc genericOverloadedTags[R, N](r: R): N =
+  ## `del` also names routines in scope (`system.del`, `tables.del`), so a
+  ## generic proc's pre-pass binds the head of `del:` to their symbols
+  ## before the macro runs. It is still the element.
+  ui(r):
+    tdiv(class = "edits"):
+      del: text "old"
+      ins: text "new"
+
 proc childClasses(node: MockNode): seq[string] =
   for c in node.children:
     result.add c.attributes.getOrDefault("class")
@@ -70,3 +79,11 @@ suite "ui helper calls":
           plainChild(r, "x")
     check not compiles(voidChild())
     check compiles(nodeChild())
+
+  test "a tag that also names overloaded routines is still an element":
+    let node = genericOverloadedTags[MockRenderer, MockNode](MockRenderer())
+    check node.children.len == 2
+    check node.children[0].tag == "del"
+    check node.children[0].textContent == "old"
+    check node.children[1].tag == "ins"
+    check node.children[1].textContent == "new"

@@ -6,12 +6,14 @@
 when defined(js) and defined(isonimInternalReplayReads):
   import std/[json, times, math, tables, options]
   import ../clock
+  import nim_everywhere/time as neTime
   import std/jsffi
 
   type ReadReplayClock = ref object of ClockBase
     cursor: JsObject
     nextTimerId: int
     timerTasks: Table[int, JsObject]
+    microtasks: Table[int, neTime.TimerHandle]
     frameTasks: Table[int, JsObject]
     activeCallbacks: int
     disposed: bool
@@ -136,10 +138,30 @@ when defined(js) and defined(isonimInternalReplayReads):
       finally:
         dec clock.activeCallbacks)
     id
+  method scheduleMicrotask(clock: ReadReplayClock; callback: proc()): int =
+    ## As RealClock: a platform microtask that belongs to the dispatch that
+    ## queued it. The recording logs no task for it and counts no dispatch,
+    ## so replay registers no owner task and counts none either; the base
+    ## method's 0 ms timer would add a task the log does not contain.
+    if clock.disposed:
+      raise newException(ValueError, "internal read Replay timer clock is disposed")
+    inc clock.nextTimerId
+    let id = clock.nextTimerId
+    clock.microtasks[id] = neTime.scheduleMicrotaskRaw(neTime.rawBackendAccess, proc() =
+      clock.microtasks.del(id)
+      inc clock.activeCallbacks
+      try:
+        callback()
+      finally:
+        dec clock.activeCallbacks)
+    id
   method cancel(clock: ReadReplayClock; id: int) =
     if id in clock.timerTasks:
       offTimer(clock.cursor, clock.timerTasks[id])
       clock.timerTasks.del(id)
+    elif id in clock.microtasks:
+      neTime.cancelTimer(clock.microtasks[id])
+      clock.microtasks.del(id)
 
   proc readReplayFrame*(clock: ClockBase; callback: proc(ts: float64)): int =
     ## Fixed private frame bridge. The public facade still erases timestamps;

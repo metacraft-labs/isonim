@@ -1212,12 +1212,10 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
   // became automatic saving and Undo.
   //
   // Re-authored 2026-10-22 with the Topbar's honest shared owner offered
-  // (metacraft-web `.bo-topbar`, isonim-pm issue 2026-09-26-the-consumer-
-  // editor-spec-tests-the-inspector-that-was-demolished): each scope's write
-  // is checked where it lands -- the local edit as the element's own
-  // components.nim marker, the shared edit in tokens.nim's top-level
-  // `.bo-topbar` rule, and Detach as a new local marker carrying the shared
-  // value while the rule keeps it.
+  // (metacraft-web `.bo-topbar`): each scope's write is checked where it
+  // lands -- the local edit as the element's own components.nim marker, the
+  // shared edit in tokens.nim's top-level `.bo-topbar` rule, and Detach as a
+  // new local marker carrying the shared value while the rule keeps it.
   test("e2e_style_manager_scope_choices_update_real_preview", async ({
     page,
   }) => {
@@ -1371,13 +1369,11 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
   // the Topbar, and that metacraft-web declares as its shared class, is the
   // top-level `.bo-topbar` rule of metacraft-design's tokens.nim; the case
   // used to poll components.nim for a `padding-top=28px` marker, which is
-  // the LOCAL instance's writer (isonim-pm issue 2026-09-26-the-consumer-
-  // editor-spec-tests-the-inspector-that-was-demolished, "File assertion").
-  // The shared write must land in that rule and only there: the rule gains
-  // exactly one `padding-top: 28px;` declaration, every other dev-workspace
-  // copy (components.nim included) is byte-identical, the reloaded Topbar
-  // renders it, and the revert restores every copy byte for byte and the
-  // Topbar's own padding.
+  // the LOCAL instance's writer. The shared write must land in that rule and
+  // only there: the rule gains exactly one `padding-top: 28px;` declaration,
+  // every other dev-workspace copy (components.nim included) is byte-identical,
+  // the reloaded Topbar renders it, and the revert restores every copy byte for
+  // byte and the Topbar's own padding.
   test("e2e_metacraft_shared_scope_save_reload_verify_and_revert", async ({
     page,
   }) => {
@@ -2049,7 +2045,6 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     expect(await noOverflow()).toBe(true);
   });
 
-  // isonim-pm issue 2026-10-14-the-section-inspector-has-no-search-field.
   // Editor spec "Section catalogue": "A search field at the top of the
   // inspector (⌘F focus) filters sections by name and properties by label —
   // sections without matches collapse; sections with matches open and
@@ -2131,18 +2126,16 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     await expect(header("stroke")).toHaveAttribute("aria-expanded", "false");
   });
 
-  // isonim-pm issue 2026-10-14-property-copy-paste-is-unreachable-row-more-
-  // menu-is-inert-and-right-click-offers-no-copy. Editor spec "Universal
-  // Patterns": "Copy/Paste properties — right-click property → Copy, then
-  // paste onto another element"; "Reset to default — right-click → Reset";
-  // "Property row pattern": "More (⫶): overflow for Copy property, Paste
-  // property, Reset, and Right-click -> Detach Variable". The row More button
-  // was inert and right-click opened nothing. A paste is committed by the
-  // target control's own commit path (one undoable, written edit); a value
-  // the target cannot take is refused with the row's message. Reset is listed
-  // and, once the fill's declaration has been written, enabled (it is
-  // exercised by metacraft_property_reset_removes_the_declaration_and_undo_
-  // restores_it).
+  // Editor spec "Universal Patterns": "Copy/Paste properties — right-click
+  // property → Copy, then paste onto another element"; "Reset to default —
+  // right-click → Reset"; "Property row pattern": "More (⫶): overflow for Copy
+  // property, Paste property, Reset, and Right-click -> Detach Variable". The
+  // row More button was inert and right-click opened nothing. A paste is
+  // committed by the target control's own commit path (one undoable, written
+  // edit); a value the target cannot take is refused with the row's message.
+  // Reset is listed and, once the fill's declaration has been written, enabled
+  // (it is exercised by metacraft_property_reset_removes_the_declaration_and_
+  // undo_restores_it).
   test("metacraft_property_copy_paste_reachable_from_row_more_and_right_click", async ({
     page,
   }) => {
@@ -2225,15 +2218,13 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     }
   });
 
-  // isonim-pm issue 2026-10-14-property-copy-paste-is-unreachable-row-more-
-  // menu-is-inert-and-right-click-offers-no-copy (Reset). Editor spec
-  // "Universal Patterns": "Reset to default -- right-click -> Reset; reverts
-  // to the token/class/inherited value"; "Saving": a refusal the editor can
-  // know at the act is made at the act. Reset commits an empty value through
-  // the row's own commit; the consumer writer removes the one declaration
-  // line the editor wrote for the property, and undo puts back exactly that
-  // line. Where nothing the editor wrote owns the property, Reset is
-  // disabled with the writer's reason.
+  // Editor spec "Universal Patterns": "Reset to default -- right-click ->
+  // Reset; reverts to the token/class/inherited value"; "Saving": a refusal the
+  // editor can know at the act is made at the act. Reset commits an empty value
+  // through the row's own commit; the consumer writer removes the one
+  // declaration line the editor wrote for the property, and undo puts back
+  // exactly that line. Where nothing the editor wrote owns the property, Reset
+  // is disabled with the writer's reason.
   test("metacraft_property_reset_removes_the_declaration_and_undo_restores_it", async ({
     page,
   }) => {
@@ -2390,15 +2381,14 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       .toEqual([false, true]);
   });
 
-  // isonim-pm issue 2026-10-14-fill-colour-picker-rgb-and-swatches-do-not-
-  // commit. Editor spec "Color Picker": "Hex / RGB / HSL input — text fields
-  // for precise values"; "Planned interaction parity": every editable
-  // control uses the same validation/write-back/preview/undo path. Enter in
-  // an RGB channel committed nothing (Enter in the hex field did), and the
-  // picker had no HSL entry. The picker edits one cancelable draft: Tab
-  // leaves a typed channel as a draft; Enter in an RGB channel or the HSL
-  // field commits it and keeps the picker open for the next field; a preset
-  // swatch sets the draft and Apply commits it.
+  // Editor spec "Color Picker": "Hex / RGB / HSL input — text fields for
+  // precise values"; "Planned interaction parity": every editable control uses
+  // the same validation/write-back/preview/undo path. Enter in an RGB channel
+  // committed nothing (Enter in the hex field did), and the picker had no HSL
+  // entry. The picker edits one cancelable draft: Tab leaves a typed channel as
+  // a draft; Enter in an RGB channel or the HSL field commits it and keeps the
+  // picker open for the next field; a preset swatch sets the draft and Apply
+  // commits it.
   test("metacraft_fill_picker_rgb_and_hsl_fields_commit_on_enter", async ({
     page,
   }) => {
@@ -3249,31 +3239,29 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     }
   });
 
-  // isonim-pm issue 2026-10-14-consumer-corner-radius-edit-is-previewed-then-
-  // refused-only-at-save. The topbar's Corner radius row defaulted to the
-  // component-token scope (owner metacraft.backoffice.components.panel.radius
-  // in tokens.nim), which no entry of this host's writer owns: typing 12 +
-  // Enter previewed 12px, added a history entry and was then refused by the
-  // automatic write ("Not saved -- No project schema or source map entry can
-  // safely represent this edit."), leaving the preview at 12px and the
-  // per-corner rows at 0. Editor spec "Saving" (an edit no rule owns is
-  // refused at the commit) and "Planned interaction parity" (a refused source
-  // edit restores the control and preview and explains the refusal). The
-  // refusal now happens where the user chooses: the chip is disabled and
-  // carries the reason, the default is a scope the host can write, and an
-  // edit at that default is written, with the per-corner rows following it.
+  // The topbar's Corner radius row defaulted to the component-token scope
+  // (owner metacraft.backoffice.components.panel.radius in tokens.nim), which
+  // no entry of this host's writer owns: typing 12 + Enter previewed 12px,
+  // added a history entry and was then refused by the automatic write ("Not
+  // saved -- No project schema or source map entry can safely represent this
+  // edit."), leaving the preview at 12px and the per-corner rows at 0. Editor
+  // spec "Saving" (an edit no rule owns is refused at the commit) and "Planned
+  // interaction parity" (a refused source edit restores the control and preview
+  // and explains the refusal). The refusal now happens where the user chooses:
+  // the chip is disabled and carries the reason, the default is a scope the
+  // host can write, and an edit at that default is written, with the per-corner
+  // rows following it.
   //
   // Re-measured 2026-10-22: `panel.radius` is the Panel's token (its node
   // names Panel, KpiTile and ActionCard), and it reached the Topbar only
   // through IsoNim's former first-node-of-the-property fallback. Scope
   // choices now come from the element's own ownership (identity key,
-  // source-ownership edge, or its owner component's chain; isonim-pm issue
-  // 2026-09-26-the-consumer-editor-spec-tests-the-inspector-that-was-
-  // demolished, "Fallback owner"), so the Topbar has no component-token
-  // owner: the chip is still shown, disabled, with that reason and no owner
-  // schema key, and everything else below is unchanged. The refusal of an
-  // owned scope no schema entry can represent ("can safely represent this
-  // edit") is pinned by IsoNim's tests/test_editor_act_time_refusals.nim.
+  // source-ownership edge, or its owner component's chain), so the Topbar has
+  // no component-token owner: the chip is still shown, disabled, with that
+  // reason and no owner schema key, and everything else below is unchanged. The
+  // refusal of an owned scope no schema entry can represent ("can safely
+  // represent this edit") is pinned by IsoNim's
+  // tests/test_editor_act_time_refusals.nim.
   test("metacraft_unwritable_corner_radius_scope_is_refused_when_chosen_not_at_save", async ({
     page,
   }) => {
@@ -3634,11 +3622,9 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
   });
 
   // Editor spec "Canvas Features" / "Canvas Navigation" / "Interactive Play
-  // Mode" (isonim-pm issue 2026-10-14-storyboard-zoom-fit-and-flow-play-
-  // controls-are-specified-but-absent): the storyboard's zoom, Fit and flow
-  // playback controls in the chrome bar, operable by pointer and keyboard;
-  // the current step's annotation on the canvas. Physical input on the
-  // compiled consumer; nothing is mocked.
+  // Mode": the storyboard's zoom, Fit and flow playback controls in the chrome
+  // bar, operable by pointer and keyboard; the current step's annotation on the
+  // canvas. Physical input on the compiled consumer; nothing is mocked.
   test("e2e_storyboard_flow_controls_zoom_fit_and_playback", async ({ page }) => {
     await page.goto("/");
     await page
@@ -3840,11 +3826,10 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
     }
   });
 
-  // Editor spec "Resizable sidebars" (isonim-pm issue 2026-10-14-dragging-
-  // the-right-sidebar-resize-handle-does-not-resize-it): both handles are
-  // dragged across the project preview iframe on the root page -- the case
-  // that lost every pointer event to the iframe -- and operated from the
-  // keyboard; widths are clamped and persist across a reload.
+  // Editor spec "Resizable sidebars": both handles are dragged across the
+  // project preview iframe on the root page -- the case that lost every pointer
+  // event to the iframe -- and operated from the keyboard; widths are clamped
+  // and persist across a reload.
   test("e2e_sidebar_resize_handles_drag_over_preview_keyboard_and_persist", async ({
     page,
   }) => {

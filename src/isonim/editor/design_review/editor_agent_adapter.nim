@@ -195,8 +195,10 @@ proc configureAgentAdaptersWithClient*(chat: AgentChatVM;
     ## session on the first prompt, then reuse it for the rest of the
     ## editor's lifetime) and a non-blocking ``submitPrompt``.
     ##
-    ## When the turn stops (ended, failed, replaced or disposed) its
-    ## callbacks stay on the client, silent, until the next turn installs
+    ## When the turn stops (ended, failed, replaced or disposed) while its
+    ## session is created, the creation still completes and the session is
+    ## kept, but the turn's prompt is not submitted.  The turn's callbacks
+    ## stay on the client, silent, until the next turn installs
     ## its own; the callbacks the client had before are not put back.  The
     ## transport's events name no turn, so whatever arrives after a turn
     ## has stopped (a second end, an error, a session-creation failure
@@ -243,6 +245,13 @@ proc configureAgentAdaptersWithClient*(chat: AgentChatVM;
           let done = move(pendingClose)
           closeBackend(done)
           return
+        # The rest belongs to the turn, which may have stopped (ended or
+        # disposed) while its session was created. The session above is kept
+        # for the next turn, and the creation and a pending close settle
+        # either way, which is why the callback is not wrapped whole by
+        # `sink.wrap`; a stopped turn must not mark the chat streaming or
+        # send its prompt.
+        if not sink.isCurrent: return
         capturedChat.connectionState.val = $acsStreaming
         # Session metadata is authoritative even on the first turn, whose
         # context was collected before the asynchronous creation response.

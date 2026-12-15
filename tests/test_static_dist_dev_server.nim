@@ -178,3 +178,42 @@ suite "static_dist_dev_server — serving under a base path":
     let s = newStaticDistDevServer(rebuildCommand = @["true"])
     check s.contentTypeFor("agents/intro.md") == "text/markdown; charset=utf-8"
     check s.contentTypeFor("llms.txt") == "text/plain; charset=utf-8"
+
+suite "static_dist_dev_server — boundaries":
+  test "a 125-byte payload still has a 1-byte length; 126 bytes take the 2-byte form":
+    let f125 = encodeWsTextFrame(repeat('a', 125))
+    check f125[1] == chr(125)
+    check f125.len == 2 + 125
+    let f126 = encodeWsTextFrame(repeat('a', 126))
+    check f126[1] == chr(126)
+    check f126.len == 4 + 126
+
+  test "the client goes before the last </body>":
+    let html = "<body><pre></body></pre></body>"
+    let rendered = injectLiveReload(html, "/ws")
+    check rendered.startsWith("<body><pre></body></pre><script>")
+    check rendered.endsWith("</script></body>")
+
+  test "a path that climbs out of the dist directory is refused":
+    let parent = createTempDir("isonim-dist-parent-", "")
+    defer: removeDir(parent)
+    createDir(parent / "dist")
+    writeFile(parent / "dist/index.html", "home\n")
+    writeFile(parent / "secret.txt", "not served\n")
+    let s = newStaticDistDevServer(rebuildCommand = @["true"], distDir = parent / "dist")
+    check s.resolveFile("/index.html") == parent / "dist/index.html"
+    check s.resolveFile("/../secret.txt") == ""
+    check s.resolveFile("/%2e%2e/secret.txt") == ""
+
+  test "a removed source file is a change":
+    let root = createTempDir("isonim-watch-", "")
+    defer: removeDir(root)
+    writeFile(root / "a.nim", "discard\n")
+    writeFile(root / "b.nim", "discard\n")
+    let s = newStaticDistDevServer(rebuildCommand = @["true"], watchRoots = @[root])
+    let before = s.snapshotSources()
+    removeFile(root / "b.nim")
+    let after = s.snapshotSources()
+    check after.len == 1
+    check changed(before, after)
+    check not changed(after, s.snapshotSources())

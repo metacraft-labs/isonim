@@ -25,5 +25,11 @@
     "units": {
       "padding": "px"
     }
+  },
+  "border-0.5": {
+    "border-width": "0.5",
+    "units": {
+      "border-width": "px"
+    }
   }
 }

@@ -67,6 +67,7 @@ just core-bench        # reactive-core micro-benchmark (JS, node), one line per 
 just size-check        # benchmark app main.js raw/min/gzip vs benchmarks/baseline.json
 just core-gate-bench   # both; run with test-c and test-js when the core changes
 just check-design-notes # core doc comments complete, nim doc clean (+ self-test)
+just lint-pm-names     # no tracked file names a `-pm` repository (+ self-test; part of `just lint`)
 just bench-ab <rev-a> <rev-b> # browser suite (js-framework-benchmark), A/B interleaved
 ```
 
@@ -224,6 +225,11 @@ changed:
 - Use real package and sibling-repo mechanisms rather than copying code between
   repos.
 - Generated test binaries and browser artifacts should not be committed.
+- This repository is public. A comment, test or document states the
+  requirement it guards in the code's own terms; it never names, links to or
+  cites a private specification, issue record or the project-management
+  repository that holds them. `just lint-pm-names` (part of `just lint`)
+  refuses any tracked file that names a `-pm` repository.
 
 ## Specs
 

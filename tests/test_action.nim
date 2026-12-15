@@ -19,7 +19,8 @@
 ## graph. Scenarios 18 to 21 cover the defaults a caller overrides: the
 ## overlay's timeout as the default of its guesses, `onTimeout` (keep the
 ## guess, ask the base once more, or expire), `showWhileLoading`, and a
-## guess's own choice of the quiet refresh.
+## guess's own choice of the quiet refresh. Scenario 22: a success asks the
+## base again only for the guess's own question.
 ##
 ## Every scenario records, with a View effect, each value the overlay shows
 ## and asserts on those frames, so "in the same frame" and "never shown"
@@ -1245,6 +1246,32 @@ proc guessRefresh(s: Scenario) {.async.} =
     s.expect(g.state == GuessState.confirmed, "so it confirms at once")
     stop()
 
+proc successOverAnotherQuestion(s: Scenario) {.async.} =
+  # The quiet refresh on success is asked only when the guess's question is
+  # still the current one: a write made over L1 says nothing about L2, so
+  # its success asks L2 nothing.
+  let ctx = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let fx = newFx(ctx)
+  await ctx.stepAsync(5)
+  let save = createAction(fx.store.writer,
+    guess = fx.o.guessing(appendOf, onEnd = fx.ends.endLog))
+  discard save.call("b")                      # over L1, answers at +10
+  await ctx.stepAsync(2)
+  fx.listId.val = "L2"
+  await ctx.stepAsync(5)                      # L2 answered
+  let readsBefore = fx.store.reads
+  await ctx.stepAsync(10)                     # the success, over L2
+  s.expect(fx.store.reads == readsBefore,
+           "no read asked for another question: " & $fx.store.reads)
+  s.expect(fx.o.liveGuesses == 1 and fx.ends[].len == 0,
+           "the guess waits for its own question: " & $fx.ends[])
+  s.expect(fx.shown == "c" and not fx.o.optimistic,
+           "and is not shown over L2: " & fx.shown)
+  save.dispose()
+  fx.finish()
+
 when defined(js):
   {.emit: "process.exitCode = 1;".}
 
@@ -1297,6 +1324,8 @@ proc main() {.async.} =
     proc(s: Scenario): Future[void] = showOverLoading(s))
   await run("21. a guess chooses its own quiet refresh on success",
     proc(s: Scenario): Future[void] = guessRefresh(s))
+  await run("22. a success over another question asks that question nothing",
+    proc(s: Scenario): Future[void] = successOverAnotherQuestion(s))
   when defined(js):
     if ok:
       {.emit: "process.exitCode = 0;".}

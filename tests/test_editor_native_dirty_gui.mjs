@@ -2,9 +2,7 @@
  * write through the native worker, and an agent proposal is refused at
  * acceptance (Chromium).
  *
- * isonim-pm issue 2026-11-04-a-native-inspector-edit-outside-the-rows-that-
- * cannot-be-written-stays-dirty-silently and the native follow-up; editor
- * spec "Edit Mode" (resize handles on the selection box allow direct
+ * Editor spec "Edit Mode" (resize handles on the selection box allow direct
  * width/height manipulation), "Saving" (a refusal the editor can know at the
  * act is made at the act; a refused change never reaches the preview, the
  * history or the journal) and "Native project source capabilities" (the

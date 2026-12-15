@@ -1,3 +1,4 @@
+import std/os
 import unittest
 import isonim/routing/[match, file_routes, router]
 import isonim/core/[signals, computation, owner]
@@ -39,6 +40,10 @@ suite "pathFromFile — route path derivation":
   test "root index with trailing slash in base":
     check pathFromFile("pages/", "pages/index.nim") == "/"
 
+  test "a one-character [x] or _x segment is a parameter too":
+    check pathFromFile("pages", "pages/u/[x].nim") == "/u/:x"
+    check pathFromFile("pages", "pages/u/_x/posts.nim") == "/u/:x/posts"
+
 suite "componentNameFromFile — proc name derivation":
   test "about.nim → AboutPage":
     check componentNameFromFile("pages/about.nim") == "AboutPage"
@@ -54,6 +59,22 @@ suite "componentNameFromFile — proc name derivation":
 
   test "posts.nim → PostsPage":
     check componentNameFromFile("pages/users/[id]/posts.nim") == "PostsPage"
+
+  test "a one-character [x] or _x name is capitalized after its marker":
+    check componentNameFromFile("pages/[x].nim") == "XPage"
+    check componentNameFromFile("pages/_x.nim") == "XPage"
+
+suite "pageFiles — the page files of a directory":
+  test "only .nim files are listed, at any depth, sorted bytewise":
+    let dir = getTempDir() / "isonim_test_page_files"
+    removeDir(dir)
+    createDir(dir / "users")
+    for f in ["b.nim", "a.nim", "notes.txt", "users/index.nim",
+              "users/readme.md", "nim"]:
+      writeFile(dir / f, "")
+    check pageFiles(dir) == @[dir / "a.nim", dir / "b.nim",
+                              dir / "users/index.nim"]
+    removeDir(dir)
 
 suite "fileRoutes macro — compile-time directory scan":
   # The macro scans tests/fixtures/pages at compile time (`pageFiles`).

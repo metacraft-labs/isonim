@@ -23,6 +23,8 @@ test_demo_vm
 test_dsl_ssr
 test_dsl_vocabulary
 test_dsl_element_hook
+tests/test_dsl_guide_control_flow
+tests/tguide_control_flow_*.nim
 test_tailwind_extract_golden
 test_dsl_tailwind_variants
 test_hydration
@@ -54,8 +56,13 @@ tests/routing/t_manifest_csrf_binding
 tests/routing/t_csrf_binding_runtime
 tests/test_route_manifest
 tests/test_file_routes
+tests/test_route_spec
+tests/test_route_policy
+tests/test_route_dispatch
+tests/test_json_decode
 tests/test_content_markdown
 tests/test_content_frontmatter
+tests/test_content_frontmatter_plain_flow_items
 tests/test_content_anchors
 tests/test_content_highlight
 tests/test_content_directives
@@ -206,6 +213,7 @@ tests/test_design_review_gallery_drag_rearrange_vm
 tests/test_design_review_gallery_fetch_on_open
 tests/test_design_review_gallery_side_by_side_vm
 # REV-M9 benchmark test binaries
+tests/test_design_review_bench_child_env
 tests/test_design_review_bench_thresholds_respected
 tests/e2e_design_review_bench_published
 tests/e2e_design_review_bench_regression
@@ -330,7 +338,11 @@ tests/test_callbacks
 tests/test_callbacks_editor_example
 tests/test_actions
 tests/test_action
+tests/test_actions_void_result
 tests/test_fan_out
 tests/test_dsl_stylesheet_classes
 tests/test_just_recipes_run_every_suite
 tests/test_ssr_streaming_deprecations
+
+# CLDR inputs fetched by tools/cldr/fetch-cldr.sh
+.cache/

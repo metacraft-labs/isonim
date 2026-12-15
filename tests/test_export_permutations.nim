@@ -4,11 +4,13 @@ import isonim/experiments
 import isonim/core/owner
 import isonim/ssr/export_permutations
 import isonim/ssr/canonical
+import isonim/ssr/experiments as ssrExperiments
 
 type
   First {.experimentKey: "constructor".} = enum fControl, fOther
   Second {.experimentKey: "__proto__".} = enum sControl, sOther, sThird
   Third {.experimentKey: "../%,=λ".} = enum tControl, tOther, tThird
+  Fourth {.experimentKey: "fourth".} = enum qA, qB, qC, qD
 
 proc weights(_: typedesc[Second]): seq[int] = @[50, 25, 25]
 proc window(_: typedesc[Second]): tuple[start, finish: string] =
@@ -29,6 +31,8 @@ proc render(route: string; assignment: ExperimentAssignment): string =
       content = $useExperiment[Second]() & $useExperiment[Third]()
     elif route == "/markup":
       content = $useExperiment[First]()
+    elif route == "/eight":
+      content = $useExperiment[First]() & $useExperiment[Fourth]()
   )
   if route == "/markup":
     return "<!doctype html><HTML><HEAD><!-- </head> -->" &
@@ -149,3 +153,78 @@ suite "bounded experiment static exports":
       # prerequisite. This target additionally executes the emitted JavaScript.
       let browser = currentSourcePath().parentDir / "test_export_canonical.mjs"
       check execShellCmd("node " & quoteShell(browser) & " " & quoteShell(dir)) == 0
+
+  test "eight combinations are within the bound":
+    let dir = createTempDir("isonim-eight-", "")
+    defer: removeDir(dir)
+    let exported = exportExperimentRoutes(dir, "https://example.test", ["/eight"], render)
+    check exported.files.len == 10 # eight variants, canonical, manifest
+    check exported.routes["/eight"]["fourth"]["arms"] == %*["qA", "qB", "qC", "qD"]
+
+  test "an origin's trailing slash is not doubled in canonical links":
+    let dir = createTempDir("isonim-origin-", "")
+    defer: removeDir(dir)
+    discard exportExperimentRoutes(dir, "https://example.test/", ["/plain"], render)
+    let html = readFile(dir / "plain/index.html")
+    check "<link rel=\"canonical\" href=\"https://example.test/plain\">" in html
+
+  test "the experiment directory and dot segments are not routes":
+    let dir = createTempDir("isonim-reserved-route-", "")
+    defer: removeDir(dir)
+    for route in ["/__x", "/a/./b", "/."]:
+      expect ValueError:
+        discard exportExperimentRoutes(dir, "https://example.test", [route], render)
+    var files: seq[string]
+    for path in walkDirRec(dir): files.add path
+    check files.len == 0
+
+  test "the page's experiment assignment reaches the client under $exp":
+    let assignment = newExperimentAssignment(day = "2026-10-02")
+    assignment.assign = {"constructor": 1}.toTable
+    let script = serializeExperiments(assignment)
+    const assignTo = "<script>_$HY.r[\"$exp\"]=JSON.parse("
+    check script.startsWith(assignTo)
+    check script.endsWith(");</script>")
+    let literal = script[assignTo.len ..< script.len - ");</script>".len]
+    let received = assignmentFromResource(parseJson(parseJson(literal).getStr))
+    check received.day == "2026-10-02"
+    check received.assign == {"constructor": 1}.toTable
+
+suite "canonical link correction":
+  const url = "https://example.test/a"
+  const link = "<link rel=\"canonical\" href=\"" & url & "\">"
+
+  test "a hexadecimal character reference separates rel tokens":
+    check withCanonicalUrl("<head><link rel='alternate&#x20;canonical' href='/old'></head>", url) ==
+      "<head><link rel='alternate&#x20;canonical' href='" & url & "'></head>"
+
+  test "the first of duplicate attributes counts":
+    check withCanonicalUrl("<head><link rel=\"canonical\" rel=\"alternate\" href=\"/old\"></head>", url) ==
+      "<head><link rel=\"canonical\" rel=\"alternate\" href=\"" & url & "\"></head>"
+    check withCanonicalUrl("<head><link rel=\"alternate\" rel=\"canonical\" href=\"/x\"></head>", url) ==
+      "<head><link rel=\"alternate\" rel=\"canonical\" href=\"/x\">" & link & "</head>"
+
+  test "a canonical link outside the head is removed":
+    check withCanonicalUrl("<html><head></head><body><link rel=canonical href=/b><p>x</p></body></html>", url) ==
+      "<html><head>" & link & "</head><body><p>x</p></body></html>"
+
+  test "a title's text cannot end the head":
+    check withCanonicalUrl("<head><title>a</head>b</title></head>", url) ==
+      "<head><title>a</head>b</title>" & link & "</head>"
+
+  test "a comment is skipped whole, even with a > inside":
+    const comment = "<!-- a > b <link rel=\"canonical\" href=\"/wrong\"> -->"
+    check withCanonicalUrl("<head>" & comment & "</head>", url) ==
+      "<head>" & comment & link & "</head>"
+
+  test "a valueless href is given the escaped url":
+    check withCanonicalUrl("<head><link rel=canonical href></head>", "https://example.test/a&b\"c") ==
+      "<head><link rel=canonical href=\"https://example.test/a&amp;b&quot;c\"></head>"
+
+  test "a document without exactly one well-formed head is refused":
+    for html in ["<html><body></body></html>",
+                 "<html></head><head><body></body></html>",
+                 "<html><head></head><head></head></html>",
+                 "<html><head></head><body><script>x</body></html>"]:
+      expect ValueError:
+        discard withCanonicalUrl(html, url)

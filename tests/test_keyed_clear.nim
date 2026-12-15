@@ -4,7 +4,9 @@
 ## one `removeChild` per node; a parent that holds anything else, and a
 ## renderer without `clearChildren`, still get one `removeChild` per node and
 ## keep their other children. `forEachKeyed` builds no identity table, so
-## hashes no item, when its list is first filled or emptied.
+## hashes no item, when its list is first filled or emptied. Reordering:
+## rows inserted between kept rows go in their place, and moving one row
+## moves only that row (one insertion), however long the list.
 ##
 ## The counts are what is asserted, not time: in a browser each `removeChild`
 ## is a DOM mutation, and a long list emptied row by row blocked a renderer's
@@ -166,3 +168,37 @@ suite "emptying a keyed list":
     check ops.ops[boRemoveChild] == N
     check parent.children.len == 1
     check parent.children[0] == heading
+
+proc labels(parent: MockNode): seq[string] =
+  for child in parent.children: result.add child.tag
+
+proc nodesNamed(r: MockRenderer; names: openArray[string]): NativeSeq[MockNode] =
+  result = newNativeSeq[MockNode]()
+  for name in names: result.add r.createElement(name)
+
+proc pick(nodes: NativeSeq[MockNode]; order: openArray[int]): NativeSeq[MockNode] =
+  result = newNativeSeq[MockNode]()
+  for i in order: result.add nodes[i]
+
+suite "reordering a list":
+  test "rows inserted between kept rows go in their place":
+    let r = MockRenderer()
+    let parent = r.createElement("ul")
+    let all = nodesNamed(r, ["a", "b", "c", "d"])
+    var current = pick(all, [0, 3])
+    for i in 0 ..< current.len: r.appendChild(parent, current[i])
+    reconcileArrays(r, parent, current, pick(all, [0, 1, 2, 3]))
+    check labels(parent) == @["a", "b", "c", "d"]
+    check current.len == 4
+
+  test "moving one row moves only that row":
+    let r = MockRenderer()
+    let parent = r.createElement("ul")
+    let all = nodesNamed(r, ["a", "b", "c", "d", "e"])
+    var current = pick(all, [0, 1, 2, 3, 4])
+    for i in 0 ..< current.len: r.appendChild(parent, current[i])
+    let ops = counting(proc() =
+      reconcileArrays(r, parent, current, pick(all, [0, 2, 3, 1, 4])))
+    check labels(parent) == @["a", "c", "d", "b", "e"]
+    check ops.ops[boInsertBefore] + ops.ops[boAppendChild] == 1
+    check ops.ops[boRemoveChild] <= 1

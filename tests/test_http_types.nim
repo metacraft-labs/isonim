@@ -204,6 +204,52 @@ suite "Router":
     check resp.statusCode == 404
     check "Not Found" in resp.getResponseBody()
 
+suite "Request header comparisons and routing boundaries":
+  test "withHeader sees only the first header of a name":
+    let req = newHttpRequest("/", hmGet, @[("X-A", "first"), ("x-a", "second")])
+    var seen: seq[string]
+    req.withHeader("X-A", proc(value: openArray[byte]) =
+      var s = ""
+      for b in value: s.add char(b)
+      seen.add s)
+    check seen == @["first"]
+    check req.headerString("x-a") == "first"
+
+  test "header names compare case-insensitively, values exactly":
+    let req = newHttpRequest("/", hmGet, @[("Content-Type", "application/json; charset=utf-8")])
+    check req.headerIs("content-type", "application/json; charset=utf-8")
+    check not req.headerIs("Content-Type", "Application/JSON; charset=utf-8")
+    check req.headerStartsWith("CONTENT-TYPE", "application/json")
+    check not req.headerStartsWith("Content-Type", "text/")
+    check not req.headerStartsWith("Missing", "")
+
+  test "a route matches only its method":
+    var router = newRouter()
+    router.get "/x", proc(req: HttpRequest, resp: HttpResponse) =
+      resp.writeBody("get")
+    router.post "/x", proc(req: HttpRequest, resp: HttpResponse) =
+      resp.writeBody("post")
+    let post = newHttpResponse()
+    router.dispatch(newHttpRequest("/x", hmPost), post)
+    check post.getResponseBody() == "post"
+    let put = newHttpResponse()
+    router.dispatch(newHttpRequest("/x", hmPut), put)
+    check put.statusCode == 404
+
+  test "a prefix route matches the paths under it, an exact route only itself":
+    var router = newRouter()
+    let serveStatic = proc(req: HttpRequest, resp: HttpResponse) =
+      resp.writeBody("static " & req.pathString())
+    router.addRoute(hmGet, "/static/", serveStatic, isPrefix = true)
+    router.get "/page", proc(req: HttpRequest, resp: HttpResponse) =
+      resp.writeBody("page")
+    let asset = newHttpResponse()
+    router.dispatch(newHttpRequest("/static/app.css"), asset)
+    check asset.getResponseBody() == "static /static/app.css"
+    let sub = newHttpResponse()
+    router.dispatch(newHttpRequest("/page/more"), sub)
+    check sub.statusCode == 404
+
 suite "renderToStream":
   test "test_render_to_stream_matches_string":
     # Render a component to string

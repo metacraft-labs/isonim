@@ -129,6 +129,37 @@ suite "same-value elision":
     r.setStyle(n, "height", "13px")
     check ops(t) == @["boSetStyle", "boSetStyle"]
 
+  test "a style attribute write makes the next setStyle cross":
+    # The browser's `style` attribute and its inline style properties are
+    # one store: writing the attribute replaces every declaration, so a
+    # property set before it is gone and must be written again.
+    let n = r.createElement("button")
+    r.setStyle(n, "display", "none")
+    r.setAttribute(n, "style", "color: red")
+    wireReset()
+    r.setStyle(n, "display", "none")
+    check ops(t) == @["boSetStyle"]
+    check decode(t)[0].strs == @["display", "none"]
+
+  test "removing the style attribute makes the next setStyle cross":
+    let n = r.createElement("button")
+    r.setStyle(n, "display", "none")
+    r.removeAttribute(n, "style")
+    wireReset()
+    r.setStyle(n, "display", "none")
+    check ops(t) == @["boSetStyle"]
+
+  test "a setStyle makes the next style attribute write cross":
+    # A property set after the attribute changes the attribute's value, so
+    # rewriting the attribute with its old text is not a no-op.
+    let n = r.createElement("button")
+    r.setAttribute(n, "style", "color: red")
+    r.setStyle(n, "display", "none")
+    wireReset()
+    r.setAttribute(n, "style", "color: red")
+    check ops(t) == @["boSetAttribute"]
+    check decode(t)[0].strs == @["style", "color: red"]
+
   test "text written twice crosses once; a text node starts known":
     let n = r.createElement("span")
     r.setTextContent(n, "42")

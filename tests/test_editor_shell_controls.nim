@@ -1,9 +1,6 @@
 ## Editor shell controls: the storyboard's zoom / Fit / flow playback
-## controls and the sidebars' resize handles (isonim-pm issues
-## 2026-10-14-storyboard-zoom-fit-and-flow-play-controls-are-specified-but-absent
-## and 2026-10-14-dragging-the-right-sidebar-resize-handle-does-not-resize-it;
-## editor spec "Canvas Features", "Canvas Navigation", "Interactive Play Mode"
-## and "Resizable sidebars").
+## controls and the sidebars' resize handles (editor spec "Canvas Features",
+## "Canvas Navigation", "Interactive Play Mode" and "Resizable sidebars").
 ##
 ## Mock boundary: MockRenderer (isonim/testing/mock_dom) stands in for the
 ## DOM so the production views and EditorVM reducers run headless. It has no

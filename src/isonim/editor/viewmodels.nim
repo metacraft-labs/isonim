@@ -5,7 +5,6 @@
 ## Created via withViewModel inside createRoot.
 
 import isonim/core/nondet as nondet
-from nim_everywhere/platform import HttpRequest, HttpResponse, HttpHeader, HttpMethod, hmPost
 import std/[algorithm, hashes, json, math, options, sequtils, strutils, tables]
 from std/unicode import runeLen, runeSubStr, Rune, toUTF8
 import isonim/core/[signals, computation, batch]
@@ -290,6 +289,15 @@ type
     conflicts*: Signal[seq[CSSSourceConflict]]
     undoStack*: Signal[seq[CSSPropertyEditTransaction]]
     redoStack*: Signal[seq[CSSPropertyEditTransaction]]
+    unwrittenUndos*: seq[CSSPropertyEditTransaction]
+      ## Entries undone after their write, while the plan of that undo is
+      ## still pending, as they were when undone. A new edit ends redo
+      ## (`pruneCutOffRedo` and each history's own commit) and takes them off
+      ## the redo stack, but does not write the undo: Revert and Discard
+      ## still drop its plan, and the file keeps the edit, so they put the
+      ## entry back from here (`unwrittenUndosToPutBack`). An entry whose
+      ## undo is no longer pending (written, or withdrawn by a redo) is
+      ## ignored and dropped the next time one is added.
     lastHistoryId*: int
       ## Last ``SourceEditPlan.historyId`` handed to a history entry. One
       ## counter for the inspector, component-property, foundation and vector
@@ -364,6 +372,8 @@ type
     diagnostics*: Signal[seq[VectorDiagnostic]]
     undoStack*: Signal[seq[VectorEditTransaction]]
     redoStack*: Signal[seq[VectorEditTransaction]]
+    unwrittenUndos*: seq[VectorEditTransaction]
+      ## As `InspectorVM.unwrittenUndos`, for this history.
     historySteps*: Signal[int]
       ## Counts the undo and redo steps of the vector history, written once
       ## a step is complete (its document and both stacks are current), so a
@@ -404,6 +414,8 @@ type
     diagnostics*: Signal[seq[FoundationEditDiagnostic]]
     undoStack*: Signal[seq[FoundationEditHistoryEntry]]
     redoStack*: Signal[seq[FoundationEditHistoryEntry]]
+    unwrittenUndos*: seq[FoundationEditHistoryEntry]
+      ## As `InspectorVM.unwrittenUndos`, for this history.
     availableCategories*: Memo[seq[FoundationTokenKind]]
     filteredTokens*: Memo[seq[FoundationTokenEntry]]
     selectedToken*: Memo[FoundationTokenEntry]
@@ -417,6 +429,8 @@ type
     selectedVariant*: Signal[int]
     undoStack*: Signal[seq[ComponentVariantEditHistoryEntry]]
     redoStack*: Signal[seq[ComponentVariantEditHistoryEntry]]
+    unwrittenUndos*: seq[ComponentVariantEditHistoryEntry]
+      ## As `InspectorVM.unwrittenUndos`, for this history.
     variantMatrix*: Memo[seq[ComponentVariantMatrixCell]]
     hasDiagnostics*: Memo[bool]
 
@@ -698,10 +712,8 @@ type
       ## them puts them back. Kept past such a reload, they are put back over
       ## a file that has moved on: an undo's 300px was replayed over the
       ## reload of a later canvas resize that wrote 270px, and the preview
-      ## kept 300px while the file said 270px (isonim-pm issue 2026-11-16-
-      ## the-preview-does-not-follow-a-write-that-repeats-content-written-
-      ## before-an-undo). Bumped before the reload is requested, so the
-      ## reloaded frame finds none.
+      ## kept 300px while the file said 270px. Bumped before the reload is
+      ## requested, so the reloaded frame finds none.
       ##
       ## Never on a write that requests no reload (the commits it carries
       ## already showed their values): `preview.current` still holds the
@@ -2091,6 +2103,16 @@ func cssPercentTakingProperty(propName: string): bool =
     "text-decoration-thickness", "text-underline-offset"] or
     propName.startsWith("scroll-padding")
 
+func borderPropertyTakesColour(propName: string): bool =
+  ## Of the border category and the `border-*` properties, those whose own
+  ## grammar takes a colour: the colour longhands, `border`, a side's or a
+  ## logical side's shorthand (CSS Backgrounds 3 §4.1, §4.4; CSS Logical 1)
+  ## and `outline` (CSS UI 4).
+  propName.endsWith("-color") or propName in ["border", "border-top",
+    "border-right", "border-bottom", "border-left", "border-block",
+    "border-inline", "border-block-start", "border-block-end",
+    "border-inline-start", "border-inline-end", "outline"]
+
 proc cssValueShapeDiagnostics(prop: PropertyInfo;
     normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
   ## The single-value rules: the value's kind, unit, range and keyword.
@@ -2119,6 +2141,14 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
   let isBorderWidth = propName == "border-width" or
     (propName.startsWith("border-") and propName.endsWith("-width"))
   let isLineWidth = isBorderWidth and propName != "border-image-width"
+  # The border category lists colours for its colour longhands and its
+  # shorthands; a border property whose own grammar takes none refuses one:
+  # a style is keywords (CSS Backgrounds 3 §4.2), border-spacing lengths and
+  # border-collapse a keyword (CSS Tables 3), border-image* an image,
+  # numbers or keywords (Backgrounds 3 §6), outline-offset a length (CSS UI 4).
+  let colourNotTaken = normalized.kind == cvkColor and
+    (propName.startsWith("border") or category == cpcBorder) and
+    not borderPropertyTakesColour(propName)
   # Text that first reads as a length but is no list of lengths (`2 px`,
   # `opacity 1s`) in a property that takes lengths: a kind sentence would
   # call it a length the property refuses; the reason that says what is
@@ -2130,7 +2160,7 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
       splitCssDimension(it).unit.toLowerAscii() in cssLengthUnits)
   if not spacingLength and ((isRadius and normalized.kind notin {cvkKeyword, cvkLength,
       cvkPercentage, cvkLengthPercentage, cvkTokenReference}) or
-      (isBorderWidth and normalized.kind == cvkColor) or
+      (isBorderWidth and normalized.kind == cvkColor) or colourNotTaken or
       (not isRadius and normalized.kind notin allowed and not (
       propName == "opacity" and normalized.kind == cvkOpacity))):
     # A math function reads as a length-or-percentage before its operands
@@ -4319,27 +4349,82 @@ proc scheduleStagedWrite(editor: EditorVM) =
 func historyEntryOnDisk[T](entry: T): bool =
   entry.lastWrite.recorded and entry.lastWriteApplied
 
-func splitUnsavedHistory[T](undo, redo: seq[T]): tuple[kept, unsaved,
+func undoStillPending[T](entry: T; pending: seq[SourceEditPlan]): bool =
+  ## Whether ``entry`` was undone after its write and that undo is staged but
+  ## not written: the journal holds the plan that restores exactly the lines
+  ## its write replaced (`restorePlan`). A restoring plan is never replaced
+  ## by a later edit (`replacesJournaledPlan`), so it stays pending until it
+  ## is written, a redo withdraws it, or Revert drops it. A redo of the entry
+  ## after its undo was written restores the undo's own write, a different
+  ## receipt, so it is not taken for the undo.
+  let id = entry.sourceEdit.historyId
+  id > 0 and entry.historyEntryOnDisk and pending.anyIt(
+    it.historyId == id and it.restoreWrite.recorded and
+      it.restoreWrite.sequence == entry.lastWrite.sequence)
+
+proc noteUnwrittenUndo[T](unwritten: var seq[T]; entry: T;
+    pending: seq[SourceEditPlan]) =
+  ## Remember ``entry``, just undone, while its undo is pending (see
+  ## `InspectorVM.unwrittenUndos`), and forget the entries whose undo no
+  ## longer is.
+  var kept: seq[T] = @[]
+  for remembered in unwritten:
+    if remembered.sourceEdit.historyId != entry.sourceEdit.historyId and
+        remembered.undoStillPending(pending):
+      kept.add remembered
+  if entry.undoStillPending(pending):
+    kept.add entry
+  unwritten = kept
+
+func unwrittenUndosToPutBack[T](redo, unwritten: seq[T];
+    pending: seq[SourceEditPlan]): seq[T] =
+  ## The entries whose undo Revert/Discard drops unwritten, so that the file
+  ## keeps their edit and the model must show it again, in the order the
+  ## edits were made (most recently undone first: undo walks back from the
+  ## latest edit), so that putting them back in this order redoes them as
+  ## they were made.
+  ##
+  ## Those on top of the redo stack whose write is on disk, and those a later
+  ## edit took off the redo stack (it ended redo) while their undo is still
+  ## pending (``unwritten``, from `noteUnwrittenUndo`). ``pending`` is the
+  ## journal before Revert empties it.
+  var r = redo.high
+  while r >= 0 and redo[r].historyEntryOnDisk:
+    result.add redo[r]
+    dec r
+  var added = false
+  for entry in unwritten:
+    let id = entry.sourceEdit.historyId
+    if result.anyIt(it.sourceEdit.historyId == id) or
+        not entry.undoStillPending(pending):
+      continue
+    result.add entry
+    added = true
+  if added:
+    result.sort(proc(a, b: T): int =
+      cmp(a.sourceEdit.historyId, b.sourceEdit.historyId))
+
+func splitUnsavedHistory[T](undo, redo: seq[T]; unwritten: seq[T] = @[];
+    pending: seq[SourceEditPlan] = @[]): tuple[kept, unsaved,
     reapply: seq[T]] =
   ## What Revert/Discard throws away from a component-property, foundation or
   ## vector history now that it survives writes.
   ##
   ## ``unsaved``: undo-stack entries above the last one whose write is on
-  ## disk, top first; their model changes are reverted. ``reapply``: redo-stack
-  ## entries whose undo never reached disk, most recently undone first; the
-  ## discarded undo is reversed so the model again matches the file. Everything
-  ## else on the redo stack stops being redoable, which is what discarding it
-  ## means. Same rule as `discardCssPropertyEdits`: written work is kept.
+  ## disk, top first; their model changes are reverted. ``reapply``: the
+  ## entries whose undo never reached disk (`unwrittenUndosToPutBack`), in
+  ## the order they were made; the discarded undo is reversed so the model
+  ## again matches the file. Everything else on the redo stack stops being
+  ## redoable, which is what discarding it means. Same rule as
+  ## `discardCssPropertyEdits`: written work is kept. Without ``unwritten``
+  ## and ``pending`` (the `isDirty` memos) only the redo stack is read.
   var top = undo.len
   while top > 0 and not undo[top - 1].historyEntryOnDisk:
     dec top
   result.kept = undo[0 ..< top]
   for i in countdown(undo.high, top):
     result.unsaved.add undo[i]
-  var r = redo.high
-  while r >= 0 and redo[r].historyEntryOnDisk:
-    result.reapply.add redo[r]
-    dec r
+  result.reapply = unwrittenUndosToPutBack(redo, unwritten, pending)
 
 type
   EditorHistoryKind* = enum
@@ -4810,9 +4895,15 @@ proc runEditorCommand*(editor: EditorVM;
     # The inspector's half also asks the preview to show what the file holds
     # again, as undoing each withdrawn edit would: its edits are the ones the
     # preview shows before they are written.
+    #
+    # An undo staged but not written is found from the journal as it was
+    # before Revert, since a later edit may have taken its entry off the
+    # redo stack (`unwrittenUndosToPutBack`).
+    let pending = editor.inspector.pendingSourceEdits.val
     editor.inspector.discardCssPropertyEdits()
     let foundationSplit = splitUnsavedHistory(editor.foundations.undoStack.val,
-      editor.foundations.redoStack.val)
+      editor.foundations.redoStack.val, editor.foundations.unwrittenUndos,
+      pending)
     if foundationSplit.unsaved.len > 0 or foundationSplit.reapply.len > 0:
       var updatedTokens = editor.foundations.tokens.val
       var selectedKey = ""
@@ -4831,7 +4922,7 @@ proc runEditorCommand*(editor: EditorVM;
       editor.foundations.tokens.val = updatedTokens
       editor.foundations.selectedTokenKey.val = selectedKey
     let variantSplit = splitUnsavedHistory(editor.variants.undoStack.val,
-      editor.variants.redoStack.val)
+      editor.variants.redoStack.val, editor.variants.unwrittenUndos, pending)
     if variantSplit.unsaved.len > 0 or variantSplit.reapply.len > 0:
       var updatedVariants = editor.variants.variants.val
       var selected = editor.variants.selectedVariant.val
@@ -4852,7 +4943,8 @@ proc runEditorCommand*(editor: EditorVM;
       editor.variants.variants.val = updatedVariants
       editor.variants.selectedVariant.val = selected
     let vectorSplit = splitUnsavedHistory(editor.vectorEditor.undoStack.val,
-      editor.vectorEditor.redoStack.val)
+      editor.vectorEditor.redoStack.val, editor.vectorEditor.unwrittenUndos,
+      pending)
     # Each reverted or reapplied edit leaves its own symbol's document (the
     # last one per symbol wins, as for the tokens and variants above); the
     # open document follows only an edit of the open symbol.
@@ -4862,14 +4954,17 @@ proc runEditorCommand*(editor: EditorVM;
       editor.followVectorSymbolDocument(history.afterDocument)
     editor.foundations.undoStack.val = foundationSplit.kept & foundationSplit.reapply
     editor.foundations.redoStack.val = @[]
+    editor.foundations.unwrittenUndos = @[]
     editor.foundations.impacts.val = @[]
     editor.foundations.diagnostics.val = @[]
     editor.variants.undoStack.val = variantSplit.kept & variantSplit.reapply
     editor.variants.redoStack.val = @[]
+    editor.variants.unwrittenUndos = @[]
     editor.variants.diagnostics.val = @[]
     editor.variants.stateDiagnostics.val = @[]
     editor.vectorEditor.undoStack.val = vectorSplit.kept & vectorSplit.reapply
     editor.vectorEditor.redoStack.val = @[]
+    editor.vectorEditor.unwrittenUndos = @[]
     editor.inspector.conflicts.val = @[]
     editor.inspector.editDiagnostics.val = @[]
     editor.chat.accumulatedEdits.val = @[]
@@ -5421,8 +5516,7 @@ func replacesJournaledPlan(plan, existing: SourceEditPlan): bool =
   ## file no sequence of separate writes produces (a removal and a later
   ## value become one in-place rewrite; a value is checked against one that
   ## was never written), and undoing either entry then has to restore
-  ## against text that never existed. isonim-pm issue 2026-10-23-undo-is-
-  ## refused-after-a-batched-write-to-a-single-line-rule.
+  ## against text that never existed.
   ##
   ## Replacing stays for plans of one entry (an entry that re-journals its own
   ## plan) and for plans no history entry owns.
@@ -5732,11 +5826,10 @@ func shorthandSidesAsWritten*(value: string): seq[string] =
   ## The four side values of a shorthand, each as written, in CSS clockwise
   ## order, or nothing when which side gets what cannot be read from the
   ## text. Beyond `shorthandSideValues` it takes a single value of any form
-  ## -- `var(--space)`, `calc(1rem + 2px)` -- as every side's (isonim-pm
-  ## issue 2026-10-23-a-shorthand-set-to-a-variable-leaves-the-box-model-
-  ## sides-stale), and a 2-4 value list whose values are functions other
-  ## than a substitution (`var()` and the like may stand for several
-  ## values, so their positions are not known). An elliptical radius (`/`)
+  ## -- `var(--space)`, `calc(1rem + 2px)` -- as every side's, and a 2-4
+  ## value list whose values are functions other than a substitution
+  ## (`var()` and the like may stand for several values, so their
+  ## positions are not known). An elliptical radius (`/`)
   ## is not read.
   let text = value.strip()
   if text.len == 0 or '/' in text:
@@ -5763,18 +5856,15 @@ func withShorthandSides(element: ElementRef; property,
   ## The side rows read the element's side properties, captured off the
   ## rendered DOM; the shorthand row read the edit. After Corner radius 12 the
   ## row said 12 and the preview showed 12px on every corner, while TL/TR/BR/
-  ## BL still said 0 -- before and after the write (isonim-pm issue
-  ## 2026-10-14-consumer-corner-radius-edit-is-previewed-then-refused-only-at-save).
+  ## BL still said 0 -- before and after the write.
   ##
   ## A side follows unless it is its own source declaration, which this edit
   ## did not change: a native catalog states which declaration decides each
   ## side (`sourceOwner`); without that, an authored side is taken to be its
   ## own. A side whose owner is the shorthand follows, authored value
   ## included, so the box model does not show the previous part until the
-  ## catalog is published again (isonim-pm issue 2026-11-04-a-shorthand-edit-
-  ## moves-a-side-another-rule-decides-when-units-differ, case 4). A value
-  ## that is a single variable or function applies to every side, as
-  ## written (`shorthandSidesAsWritten`).
+  ## catalog is published again. A value that is a single variable or
+  ## function applies to every side, as written (`shorthandSidesAsWritten`).
   result = element
   for (shorthand, sides) in shorthandSideProperties:
     if property != shorthand:
@@ -6228,9 +6318,8 @@ proc sourcePlanAdmissionRefusal(editor: EditorVM;
   ## the plan and the schema only, so it is already known when the user
   ## commits. Asked only at the write, the edit was previewed, journaled and
   ## put in history first, and then refused by a status-bar alert while the
-  ## preview kept showing it (isonim-pm issue
-  ## 2026-10-14-consumer-corner-radius-edit-is-previewed-then-refused-only-at-save).
-  ## Editor spec "Saving": an edit no rule owns is refused at the commit.
+  ## preview kept showing it. Editor spec "Saving": an edit no rule owns is
+  ## refused at the commit.
   ##
   ## No adapter means nothing to ask: such an edit is reported as staged but
   ## unwritable where it was made. The native asynchronous source project owns
@@ -7154,6 +7243,8 @@ proc undoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.} =
     inspector.historyNotice.val = "Undone: this " & txn.sourceEdit.property &
       " edit had been replaced by an accepted agent proposal before it was " &
       "saved, so the file keeps the proposal."
+  inspector.unwrittenUndos.noteUnwrittenUndo(inspector.redoStack.val[^1],
+    inspector.pendingSourceEdits.val)
   true
 
 proc redoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.} =
@@ -7314,11 +7405,12 @@ proc discardCssPropertyEdits*(inspector: InspectorVM) =
     changed = true
   # The undos never written, most recently undone first: undo walks back from
   # the latest edit, so that is the earliest of them, and putting them back
-  # in this order redoes them in the order they were made.
-  let redo = inspector.redoStack.val
-  var r = redo.high
-  while r >= 0 and redo[r].historyEntryOnDisk:
-    var txn = redo[r]
+  # in this order redoes them in the order they were made. A later edit
+  # ends redo without writing the undo, so the entries it took off the redo
+  # stack are among them (`unwrittenUndosToPutBack`).
+  for undone in unwrittenUndosToPutBack(inspector.redoStack.val,
+      inspector.unwrittenUndos, inspector.pendingSourceEdits.val):
+    var txn = undone
     # Its write is on disk: a later Revert keeps it.
     txn.saved = true
     shown.add previewValueFor(txn.afterElement, txn.sourceEdit.property,
@@ -7328,11 +7420,11 @@ proc discardCssPropertyEdits*(inspector: InspectorVM) =
     inspector.selectedElement.val = txn.afterElement
     kept.add txn
     changed = true
-    dec r
   if changed:
     inspector.undoStack.val = kept
   inspector.clearSourceEditJournal()
   inspector.redoStack.val = @[]
+  inspector.unwrittenUndos = @[]
   # Last, with nothing left pending, so the preview view's answer finds no
   # write to come (`EditorVM.notePreviewValueApplied`).
   inspector.requestPreviewValues(shown)
@@ -7391,9 +7483,7 @@ proc followUnownedWrite(editor: EditorVM; patch: WorkspaceFilePatch) =
   ##
   ## Without it the inspector kept showing the pending edit the change had
   ## replaced, and undoing every edit returned the model to the value before
-  ## them while the file kept the change (isonim-pm issue 2026-11-15-after-
-  ## an-accepted-agent-proposal-replaces-a-pending-edit-the-inspector-shows-
-  ## a-value-the-file-does-not-hold).
+  ## them while the file kept the change.
   ##
   ## The change is settled exactly as a commit of it is: a simple
   ## shorthand's sides follow it only where its rule's declaration order
@@ -8237,10 +8327,9 @@ proc stagedWriteRefusal(editor: EditorVM): string =
   ## write of the journal goes through one (`requireWorkspaceAdapter`). An
   ## edit staged there was previewed, put in history and left pending, and
   ## since nothing could write it nothing was scheduled: it stayed dirty with
-  ## no report (isonim-pm issue 2026-11-04-a-native-inspector-edit-outside-
-  ## the-rows-that-cannot-be-written-stays-dirty-silently). Editor spec
-  ## "Saving": a refusal the editor can know at the act is made at the act,
-  ## so it is refused before the preview, the history or the journal move.
+  ## no report. Editor spec "Saving": a refusal the editor can know at the
+  ## act is made at the act, so it is refused before the preview, the
+  ## history or the journal move.
   ##
   ## A catalog-only composition (no native inspector, no adapter) is not
   ## refused: it keeps preview-only edits by design and claims no source
@@ -8782,9 +8871,7 @@ func sourceScopeOwner(schema: DesignSystemSchema; element: ElementRef;
   ## shared edit of an unrelated rule on every element with that property,
   ## and a property no identity, edge or component maps has no owner at this
   ## scope (editor spec "Inspector UI for Shared Properties": the shared path
-  ## names the owner of this property; isonim-pm issue 2026-09-26-the-
-  ## consumer-editor-spec-tests-the-inspector-that-was-demolished, "Fallback
-  ## owner").
+  ## names the owner of this property).
   for node in schema.nodes:
     if node.kind.sourceScopeKindForNode() == kind and
         node.identityOwnsProperty(element, prop):
@@ -10764,17 +10851,19 @@ func isTokenAliasValue(value: string): bool =
   value.startsWith("token(") or value.startsWith("$")
 
 func validCssLength(value: string): bool =
+  ## Whether ``value`` is a length a Foundations length token may hold. The
+  ## amount must be a finite number, as the inspector's length check
+  ## requires (`tryParseFloatValue`): `1e999px` overflows to infinity, and
+  ## `infpx` or `nanpx` name no number at all, so each is refused rather
+  ## than written into the token.
   let normalized = value.strip().toLowerAscii()
   if normalized == "0":
     return true
   for suffix in ["px", "rem", "em", "%", "vh", "vw"]:
     if normalized.endsWith(suffix):
-      let number = normalized[0 ..< normalized.len - suffix.len]
-      try:
-        discard parseFloat(number)
-        return true
-      except ValueError:
-        return false
+      var amount = 0.0
+      return tryParseFloatValue(normalized[0 ..< normalized.len - suffix.len],
+        amount)
   false
 
 func tokenMatchesSearch(token: FoundationTokenEntry; query: string): bool =
@@ -11065,6 +11154,8 @@ proc undoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
     result = prev
     result.add entry
   editor.applySourceHistoryStep(step, entry.sourceEdit, replaceExisting = true)
+  editor.foundations.unwrittenUndos.noteUnwrittenUndo(entry,
+    editor.inspector.pendingSourceEdits.val)
   editor.journalSupersededHistoryBelow(editor.foundations.undoStack.val,
     entry.sourceEdit)
   true
@@ -11207,6 +11298,19 @@ func componentPropertyKindLabel*(kind: ComponentPropertyKind): string =
   of cpkDensity: "density"
   of cpkPlatform: "platform"
   of cpkAccessibilityLabel: "accessibility label"
+
+func componentPropertyOptionLabel*(kind: ComponentPropertyKind;
+    option: string): string =
+  ## The words the editor shows for a component property value or option.
+  ## A platform is stored as its stable `PreviewBackend` identifier
+  ## (`pbTui`), which source and stories keep, and shown by the backend's
+  ## display name (`TUI`); the editor shows no internal identifiers. Every
+  ## other kind, and a platform value that names no backend, shows as written.
+  if kind == cpkPlatform:
+    for backend in PreviewBackend:
+      if option == $backend:
+        return backendLabel(backend)
+  option
 
 func componentStateKindLabel*(kind: ComponentStateKind): string =
   case kind
@@ -11686,6 +11790,11 @@ proc ensureComponentPropertySchemaForSelectedStory*(editor: EditorVM): bool {.
   controls.add state("success", cskSuccess, "false", @["false", "true"], 31)
   controls.add state("settlement-ready", cskProjectSpecific, "false",
     @["false", "true"], 32)
+  # Stored as the stable backend identifiers; the view shows each by its
+  # display name (`componentPropertyOptionLabel`).
+  var platformOptions: seq[string] = @[]
+  for backend in PreviewBackend:
+    platformOptions.add $backend
   var all = editor.variants.variants.val
   all.add ComponentVariantDefinition(
     component: story.group,
@@ -11708,9 +11817,7 @@ proc ensureComponentPropertySchemaForSelectedStory*(editor: EditorVM): bool {.
       prop("density", cpkDensity, "comfortable",
         @["compact", "comfortable"], 7),
       prop("platform", cpkPlatform, $editor.platform.val,
-        @["pbWeb", "pbTui", "pbGpui", "pbFreya", "pbCocoa", "pbAndroid",
-          "pbIos"],
-        8),
+        platformOptions, 8),
       prop("ariaLabel", cpkAccessibilityLabel,
         story.group & " " & story.name, @[], 9)
     ],
@@ -11869,20 +11976,31 @@ proc stageComponentVariantJournal(editor: EditorVM;
       sourceEdit: staged)
   editor.variants.redoStack.val = @[]
 
-proc componentWriterRefusal(editor: EditorVM;
+proc componentCommitRefusal(editor: EditorVM;
     variant: ComponentVariantDefinition;
     plan: SourceEditPlan): seq[ComponentVariantDiagnostic] =
-  ## What the project's writer states against ``plan``, the plan of a
-  ## component-variant edit (`writerEditRefusal`), as the diagnostic the edit
-  ## is refused with, or none.
+  ## Why ``plan``, the plan of a component-variant commit (a field, property
+  ## or state value, or a story created for a state), is refused at the act,
+  ## as the diagnostic the commit is refused with, or none.
+  ##
+  ## It asks what the inspector's commit asks (`sourcePlanCommitRefusal`)
+  ## that applies to a component plan: the schema admission
+  ## (`sourcePlanAdmissionRefusal`), then the writer's own statement
+  ## (`writerEditRefusal`). A component plan is never a removal and carries
+  ## no selected element, so the removal and cascade questions do not apply.
   ##
   ## Asked when the edit is committed, before the variant, the journal or the
-  ## history move, as the Foundations page and the inspector's rows ask it. A
-  ## value the writer states it cannot write (a line break in a writer's
-  ## single-line `key=value` entry, say) is then refused at the act with the
-  ## writer's reason, instead of being shown and staged and refused only by
-  ## the write afterwards.
-  let refusal = editor.writerEditRefusal(plan)
+  ## history move, as the Foundations page and the inspector's rows ask it.
+  ## A plan no schema entry represents, or a value the writer states it
+  ## cannot write (a line break in a writer's single-line `key=value` entry,
+  ## say), is then refused at the act with its reason, instead of being shown
+  ## and staged and refused only by the write afterwards (editor spec
+  ## "Saving": a refusal the editor can know at the act is made at the act).
+  ## The admission comes first: the writer's statement is made only about a
+  ## plan the schema resolves.
+  var refusal = editor.sourcePlanAdmissionRefusal(plan)
+  if refusal.len == 0:
+    refusal = editor.writerEditRefusal(plan)
   if refusal.len > 0:
     result.add ComponentVariantDiagnostic(kind: cvdMissingVariantSchema,
       message: refusal & " Nothing was changed.",
@@ -11978,9 +12096,9 @@ proc editComponentVariantField*(editor: EditorVM; component, variantKey, fieldNa
   var plan = variant.sourcePlan(field, newValue)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
-  # And what the project's writer states against writing it
-  # (`componentWriterRefusal`), before anything moves.
-  let refused = editor.componentWriterRefusal(variant, plan)
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
   if refused.len > 0:
     editor.variants.diagnostics.val = refused
     return ComponentVariantEditResult(status: pesRejected,
@@ -12049,9 +12167,9 @@ proc editComponentProperty*(editor: EditorVM; component, variantKey,
   var plan = variant.sourcePlan(prop, newValue, mode)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
-  # And what the project's writer states against writing it
-  # (`componentWriterRefusal`), before anything moves.
-  let refused = editor.componentWriterRefusal(variant, plan)
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
   if refused.len > 0:
     editor.variants.diagnostics.val = refused
     return ComponentVariantEditResult(status: pesRejected,
@@ -12116,9 +12234,9 @@ proc editComponentStateControl*(editor: EditorVM; component, variantKey,
   var plan = variant.sourcePlan(state, newValue, mode)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
-  # And what the project's writer states against writing it
-  # (`componentWriterRefusal`), before anything moves.
-  let refused = editor.componentWriterRefusal(variant, plan)
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
   if refused.len > 0:
     editor.variants.diagnostics.val = refused
     return ComponentVariantEditResult(status: pesRejected,
@@ -12211,6 +12329,14 @@ proc createStoryForComponentState*(editor: EditorVM; component, variantKey,
       variantKey & ":" & stateKey & ":story")
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
+  # Creating the story stages a source edit, so it is a commit like the
+  # value edits above: refused at the act, before the variant, the journal,
+  # the history or the scheduled write move (`componentCommitRefusal`).
+  let refused = editor.componentCommitRefusal(variant, plan)
+  if refused.len > 0:
+    editor.variants.diagnostics.val = refused
+    return ComponentVariantEditResult(status: pesRejected,
+      diagnostics: refused, affectedStory: variant.story)
   let selectedBefore = editor.variants.selectedVariant.val
   var updated = editor.variants.variants.val
   for i, control in updated[variantIndex].stateControls:
@@ -12256,6 +12382,8 @@ proc undoComponentVariantEdit*(editor: EditorVM): bool {.discardable.} =
     result = prev
     result.add entry
   editor.applySourceHistoryStep(step, entry.sourceEdit, replaceExisting = true)
+  editor.variants.unwrittenUndos.noteUnwrittenUndo(entry,
+    editor.inspector.pendingSourceEdits.val)
   editor.journalSupersededHistoryBelow(editor.variants.undoStack.val,
     entry.sourceEdit)
   true
@@ -12768,9 +12896,8 @@ proc withRuleOrderedSides(editor: EditorVM;
   ## its rule declares the side: after `padding: 20px; padding-top: 24px;`
   ## the top is 24px, after `padding-top: 24px; padding: 20px;` it is 20px,
   ## and a side edited in place before the shorthand still renders the
-  ## shorthand's value (isonim-pm issue 2026-10-23-a-shorthand-edit-is-
-  ## shown-on-sides-a-later-longhand-still-overrides). Which one it is is a
-  ## fact of the file the write will produce, so it is read from that file:
+  ## shorthand's value. Which one it is is a fact of the file the write will
+  ## produce, so it is read from that file:
   ## the journal this commit leaves is drafted in memory, exactly as the
   ## write will apply it (`draftWorkspacePlan`; nothing is written), and the
   ## writer reports the rule's declarations before and after
@@ -13237,9 +13364,7 @@ proc settleHistoryCommand(editor: EditorVM; redo: bool;
   ## that side to the shorthand the change wrote, not to the value the
   ## snapshot remembers: on `padding: 20px;` after undoing a written
   ## `padding-top: 24px`, the top renders 20px, not the 18px it was before
-  ## either edit (isonim-pm issue 2026-11-15-after-an-accepted-agent-
-  ## proposal-replaces-a-pending-edit-the-inspector-shows-a-value-the-file-
-  ## does-not-hold, review RV2-1/RV2-2).
+  ## either edit.
   ##
   ## So the sides are settled from the file the command leaves, by the same
   ## step a commit uses (`settleRuleSides`): the journal before and after
@@ -13340,8 +13465,7 @@ proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnost
   ##
   ## It used to simulate only pending restorations, and then only the step's
   ## own plan. The command succeeded and the write refused the transaction:
-  ## history and preview had moved, the plans stayed pending (isonim-pm issue
-  ## 2026-10-13-unsafe-undo-with-a-pending-same-file-edit-is-refused-only-at-save).
+  ## history and preview had moved, the plans stayed pending.
   ##
   ## A command that only withdraws plans adds nothing the write could refuse,
   ## so it is never refused here, even while another pending edit cannot be
@@ -15009,8 +15133,7 @@ proc proposalJournalRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): strin
   ## act is made at the act, so a refused change never reaches the journal).
   ## Asked only at the write, the plans were journaled first, the write
   ## failed, and they stayed pending, failing every later write of the
-  ## user's own edits until Revert (isonim-pm issue 2026-12-02-an-accepted-
-  ## proposal-without-an-owner-key-is-left-pending-and-blocks-later-writes).
+  ## user's own edits until Revert.
   ##
   ## * each plan has an explicit ownership scope and a stable owner key
   ##   (`sourceJournalOwnershipDiagnostics`), in the journal's own words;
@@ -18269,40 +18392,12 @@ proc commitBrowserVectorSvg*(editor: EditorVM;
     exportedSvg: string): VectorOperationResult {.discardable.} =
   ## Commit the vector canvas's SVG export of the open symbol.
   ##
-  ## A native-inspector composition takes the export as the open symbol's
-  ## content directly, without the journal, but only when its writer can
-  ## write a vector edit at all. When it cannot (`stagedWriteRefusal`), the
-  ## export goes to `commitVectorSourceSnapshot`, which refuses it at the act
-  ## with the writer's reason, as a structured vector edit is refused, so the
-  ## document, the symbol list and the canvas are left as they were.
-  if editor.workspacePermissions.val.writeSource and
-      editor.hasAsyncSourceProject and editor.stagedWriteRefusal().len == 0:
-    let normalized = exportedSvg.optimizeVectorSvg
-    if normalized.len > 0 and "<svg" in normalized:
-      # The document first, then the list, as every commit does
-      # (`vectorSymbolContentIsDocument`): the canvas shows this edit
-      # already and is not loaded again from the list.
-      var doc = editor.vectorEditor.document.val
-      if doc.symbols.len > 0:
-        doc.symbols[0].svgContent = normalized
-      editor.vectorEditor.document.val = doc
-      let selected = editor.vectorEditor.selectedSymbol.val
-      var syms = editor.vectorEditor.symbols.val
-      if selected >= 0 and selected < syms.len:
-        syms[selected].svgContent = normalized
-        editor.vectorEditor.symbols.val = syms
-        when defined(js):
-          # Tell the editor host's live vector sync, through the nondet fetch
-          # seam; a failed request changes nothing here.
-          nondet.fetch(HttpRequest(httpMethod: hmPost,
-              url: "/api/editor/vector-symbol",
-              headers: @[HttpHeader(name: "Content-Type", value: "application/json")],
-              body: $(%*{"name": syms[selected].name, "svgContent": normalized}))).onComplete(
-            proc(response: HttpResponse) = discard,
-            proc(message: string) = discard)
-      editor.vectorEditor.diagnostics.val = @[]
-      return VectorOperationResult(ok: true, operation: vokExportSvg,
-        document: doc, diagnostics: @[])
+  ## Every composition commits it as a vector source edit
+  ## (`commitVectorSourceSnapshot`), a native-inspector one included: the
+  ## edit is refused at the act when the writer cannot write it or the
+  ## symbol's file cannot keep its content, and otherwise is one entry on
+  ## the undo timeline (ending redo), journalled and written through the
+  ## project's writer (editor spec "Saving").
   editor.commitVectorSourceSnapshot(vokExportSvg, exportedSvg,
     requireExpectedOldValue = false)
 
@@ -18895,6 +18990,8 @@ proc undoVectorEdit*(editor: EditorVM): bool {.discardable.} =
   # it only when that symbol is the open one.
   editor.followVectorSymbolDocument(tx.beforeDocument)
   editor.applySourceHistoryStep(step, tx.sourceEdit, replaceExisting = false)
+  editor.vectorEditor.unwrittenUndos.noteUnwrittenUndo(tx,
+    editor.inspector.pendingSourceEdits.val)
   editor.vectorEditor.historyStepSymbol = tx.beforeDocument.source.symbolKey
   editor.vectorEditor.historySteps.val = editor.vectorEditor.historySteps.val + 1
   true

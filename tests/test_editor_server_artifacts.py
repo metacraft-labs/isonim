@@ -178,7 +178,7 @@ class EditorServerArtifactsAndLiveTests(unittest.TestCase):
         self.assertIn("Counter Admin", admin_html)
         conn.close()
 
-    def test_project_assets_and_vector_symbol_persistence(self):
+    def test_project_assets_and_no_vector_symbol_sidecar(self):
         assets_dir = self.project_dir / "assets"
         assets_dir.mkdir(parents=True, exist_ok=True)
         (assets_dir / "hero.jpg").write_bytes(b"\xff\xd8\xff\xe0HERO_BYTES")
@@ -195,18 +195,18 @@ class EditorServerArtifactsAndLiveTests(unittest.TestCase):
         r2.read()
         self.assertEqual(r2.status, 404)
 
+        # A vector symbol edit is a source edit, journalled and written
+        # through the project's writer by the editor; the server keeps no
+        # sidecar copy of it under .isonim/vector-symbols.
         svg_payload = json.dumps({
             "name": "SunroomMark",
             "svgContent": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="20" fill="#D98A54"/></svg>',
         }).encode()
         conn.request("POST", "/api/editor/vector-symbol", body=svg_payload, headers={"Content-Type": "application/json"})
         r3 = conn.getresponse()
-        res = json.loads(r3.read().decode())
-        self.assertEqual(r3.status, 200)
-        self.assertTrue(res["ok"])
-        saved = self.project_dir / ".isonim" / "vector-symbols" / "SunroomMark.svg"
-        self.assertTrue(saved.is_file())
-        self.assertIn("#D98A54", saved.read_text(encoding="utf-8"))
+        r3.read()
+        self.assertNotEqual(r3.status, 200)
+        self.assertFalse((self.project_dir / ".isonim" / "vector-symbols").exists())
         conn.close()
 
 

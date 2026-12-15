@@ -1,11 +1,9 @@
 /** A native source project does not offer a shared rule's declaration for an
  * element another declaration decides it for, and the row says which one
- * decides (isonim-pm issue 2026-11-15-an-accepted-edit-of-a-shared-class-
- * changes-nothing-when-another-rule-decides-the-property; editor spec
- * "Saving": an edit changes the one declaration that owns the property for
- * the selected element; "Native project source capabilities": a possible
- * override prevents the producer from presenting an earlier shared rule as
- * that origin).
+ * decides (editor spec "Saving": an edit changes the one declaration that owns
+ * the property for the selected element; "Native project source capabilities":
+ * a possible override prevents the producer from presenting an earlier shared
+ * rule as that origin).
  *
  * The fixture's project opts `width` of the `cardStyles` constant in through
  * `editableStyleSources` (the catalog producer's path). The Card page adds a

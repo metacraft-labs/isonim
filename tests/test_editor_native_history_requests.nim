@@ -1,11 +1,8 @@
 ## What a native-inspector composition sends its source worker for a commit,
 ## an undo and a redo (strict Node JS; `source_browser` is browser-only).
 ##
-## isonim-pm issues 2026-12-01-native-writes-and-agent-proposals-do-not-
-## check-a-priority-changed-since-staging and 2026-12-02-a-native-undo-
-## overwrites-a-value-another-author-wrote-after-the-edit; editor spec
-## "Saving": an undo restores what its write replaced, a redo what it
-## restores, and a change someone else made after the edit was staged --
+## Editor spec "Saving": an undo restores what its write replaced, a redo
+## what it restores, and a change someone else made after the edit was staged --
 ## another value, an `!important` that appeared or disappeared -- is refused
 ## by the write. The worker refuses a request whose expected value or
 ## priority the file no longer holds (tests/test_editor_inspector_source.py,

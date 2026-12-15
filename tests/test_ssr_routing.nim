@@ -299,3 +299,48 @@ suite "SSR Routing — multiple renders":
 
     let html4 = renderRoute(routes, "/nonexistent", rp)
     check "404" in html4
+
+suite "SSR Routing — parent entries and setup":
+  test "a parent with no component and no matching child does not match its own path":
+    let routes = @[
+      SsrRouteEntry(
+        pattern: parsePattern("/users"),
+        layout: UsersLayout,
+        children: @[
+          SsrRouteEntry(pattern: parsePattern("/:id"),
+                        component: proc(): string = "<p>User</p>"),
+        ],
+      ),
+      SsrRouteEntry(pattern: parsePattern("/users"),
+                    component: proc(): string = "<p>Fallback</p>"),
+    ]
+    check matchesRoute(routes, "/users")
+    check renderRoute(routes, "/users") == "<p>Fallback</p>"
+    check not matchesRoute(routes[0 .. 0], "/users")
+    check "404" in renderRoute(routes[0 .. 0], "/users")
+
+  test "an exact match on a parent populates the parent's params":
+    let rp = newRouteParams()
+    let routes = @[
+      SsrRouteEntry(
+        pattern: parsePattern("/org/:orgId"),
+        component: proc(): string = "<p>Org " & rp.get("orgId").val & "</p>",
+        children: @[
+          SsrRouteEntry(pattern: parsePattern("/users/:userId"),
+                        component: proc(): string = "<p>User</p>"),
+        ],
+      ),
+    ]
+    check renderRoute(routes, "/org/5", rp) == "<p>Org 5</p>"
+    check rp.getAll() == @[("orgId", "5")]
+
+  test "setup runs before the matched component renders":
+    var log: seq[string]
+    let routes = @[
+      SsrRouteEntry(pattern: parsePattern("/"),
+                    component: proc(): string =
+                      log.add "component"
+                      "<p>Home</p>"),
+    ]
+    check renderRoute(routes, "/", setup = proc() = log.add "setup") == "<p>Home</p>"
+    check log == @["setup", "component"]

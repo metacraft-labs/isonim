@@ -38,7 +38,7 @@ const receipts=[];
 const server=createServer((req,res)=>res.end('<!doctype html><main>Timer observations</main>'));
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=await chromium.launch({executablePath:process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE});
-const traces={positive:['start','registered','zero','micro','fractional','tick1','tick2'],nested:['outer','micro','nested'],error:['error','after-error'],premature:['dispose-refused'],two:['first','second'],pending:[],'cancel-mismatch':['required'],'task-kind':['required'],'after-fire':['fired'],'ne-cancel':['remaining'],'ne-every':['ne1','ne2'],'switch-nil':['owned-after-nil'],'switch-test':['owned-after-test'],'switch-real':['owned-after-real'],'switch-custom':['owned-after-custom'],priority:['fake','explicit']};
+const traces={positive:['start','registered','zero','micro','fractional','tick1','tick2'],nested:['outer','micro','nested'],error:['error','after-error'],premature:['dispose-refused'],two:['first','second'],pending:[],'cancel-mismatch':['required'],'task-kind':['required'],'after-fire':['fired'],'ne-cancel':['remaining'],'ne-every':['ne1','ne2'],'switch-nil':['owned-after-nil'],'switch-test':['owned-after-test'],'switch-real':['owned-after-real'],'switch-custom':['owned-after-custom'],priority:['fake','explicit'],deferred:['effect:0','write','after-write','effect:1']};
 const modes=inverse==='counter'?['two']:inverse==='interval'?['positive']:inverse==='dispatch'?['positive']:inverse==='raw'?['pending']:Object.keys(traces);
 const early=process.env.REPLAY_TIMERS_EARLY==='1';
 const newPage=async(content)=>{const p=await browser.newPage();await p.goto('http://127.0.0.1:'+server.address().port);await p.addScriptTag({content:owned});if(content)await p.addScriptTag({content});return p;};
@@ -61,12 +61,14 @@ try{
   if(mode==='error')assert.equal(nativeErrors.length,1,'actual native callback error');
   else assert.deepEqual(nativeErrors,[]);
   const regs=observed.records.filter(r=>r.record==='TaskReg'),tasks=observed.records.filter(r=>r.record==='Task');
+  // The deferred drain is a microtask of the timer task: one task, one dispatch.
+  if(mode==='deferred'){assert.equal(regs.length,1);assert.equal(tasks.length,1);assert.equal(observed.dispatch.selected,'1');}
   if(mode==='positive'){assert.deepEqual(regs.map(r=>r.delay_ms),[100,0,3,4,4]);assert.equal(tasks.length,4);assert(regs.every(r=>r.kind===1));assert.equal(new Set(regs.map(r=>r.task_id)).size,5);}
   await native.close();
   const page=await newPage('');
   const setup=await page.evaluate(({context,observed,mode,inverse,program})=>{
    timerTrace=[];timerContext=context;globalThis.xrReadBootContext=context;installTimerOwner(observed.log);(0,eval)(program);timerSelectReplay();
-   const nativeOff=__ctReplay.offTask;offCalls=[];__ctReplay.offTask=function(id){offCalls.push(String(id));return nativeOff.call(this,id);};
+   const nativeOff=__ctReplay.offTask;offCalls=[];__ctReplay.offTask=function(id){offCalls.push(String(id));return nativeOff.call(this,id);};const nativeReg=__ctReplay.registerTask;regCalls=[];__ctReplay.registerTask=function(id,kind,delay){regCalls.push(String(id));return nativeReg.call(this,id,kind,delay);};
    rawTimers=0;for(const name of ['setTimeout','setInterval','clearTimeout','clearInterval'])window[name]=()=>{rawTimers++;throw Error('RAW timer');};
    performance.now=()=>{throw Error('RAW clock');};
    const control=JSON.parse(timerNeutral());
@@ -97,9 +99,10 @@ try{
   if(mode==='two'){assert.deepEqual(setup.handles,{first:1,second:1});assert.deepEqual(regs.map(r=>r.task_id),['1','2'],'public/clock handles differ from shared owner identity');}
   if(mode==='positive')assert.deepEqual(setup.trace,['start','registered']);
   await page.waitForFunction(()=>['done','diverged'].includes(__ctReplay.status().state));
-  const outcome=await page.evaluate(()=>({trace:timerTrace.slice(),dispatch:JSON.parse(timerDispatches()),rawTimers,offCalls:offCalls.slice(),status:__ctReplay.status()}));
+  const outcome=await page.evaluate(()=>({trace:timerTrace.slice(),dispatch:JSON.parse(timerDispatches()),rawTimers,offCalls:offCalls.slice(),regCalls:regCalls.slice(),status:__ctReplay.status()}));
   receipts.at(-1).outcome=outcome;
   assert.equal(outcome.rawTimers,0);
+  if(mode==='deferred')assert.deepEqual(outcome.regCalls,regs.map(r=>r.task_id),'the deferred drain registers no task of its own');
   if(inverse==='dispatch'){
    assert.deepEqual(outcome.trace,observed.trace);assert.equal(outcome.status.state,'done');assert.equal(outcome.status.checkpoints,1);assert.equal(outcome.offCalls.length,1,'only explicit cancellation survived; four fired callbacks leaked owner handlers');
    console.log('missing dispatch unregister REJECTED: four actual owner callbacks retained; native trace/checkpoint and neutral clock/context PASS');await page.close();continue;

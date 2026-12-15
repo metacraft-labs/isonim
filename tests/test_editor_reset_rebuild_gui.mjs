@@ -1,11 +1,9 @@
 /** A written Reset (or any removal) stays removed when the preview frame is
  * rebuilt without a write: View, then Edit (Chromium).
  *
- * isonim-pm issue 2026-11-18-after-a-reset-the-preview-shows-the-removed-
- * declaration-again-on-view-then-edit; editor spec "Visual box model" ("The
- * preview shows the same values, before the write and after it, and through
- * undo and redo") and "Saving" (Reset "removes the one declaration that sets
- * the property").
+ * Editor spec "Visual box model" ("The preview shows the same values, before
+ * the write and after it, and through undo and redo") and "Saving" (Reset
+ * "removes the one declaration that sets the property").
  *
  * A removal showed itself, so its write requests no reload, and the frame is
  * rebuilt from the editor's preview document from before the write. The

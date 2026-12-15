@@ -71,9 +71,14 @@ proc startCheckpoints*(clock: ClockBase; hook: proc(checkpoint: SignalCheckpoint
         session.emitCheckpoint(), 0)
   # Do not leave an unreturned session attached when scheduling refuses or
   # fails. Use the same cancellation and observer cleanup as an explicit stop.
+  # `finally` with a flag, not a bare `except:`: Nim compiles a bare `except:`
+  # that catches a Defect into a report of an unhandled Defect and a process
+  # exit, so the Defect would never reach the caller. `finally` catches
+  # nothing, and every exception leaves as the same object.
+  var armed = false
   try:
     armIdle()
-  except:
-    session.stop()
-    raise
+    armed = true
+  finally:
+    if not armed: session.stop()
   session
