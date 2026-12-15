@@ -17,10 +17,12 @@ import isonim/viewmodel  # AsyncState (asIdle/asLoading/asReady/asError)
 import isonim/editor/viewmodels
 import isonim/editor/control
 import isonim/editor/types
+import isonim/editor/workspace_controls
 import isonim/editor/preview_zoom
 import isonim/editor/preview_identity
 import isonim/editor/element_semantics
 import isonim/editor/views/choice_row
+import isonim/editor/views/settings_controls
 import isonim/editor/views/storyboard
 import isonim/editor/views/component_detail
 import isonim/editor/views/component_edit
@@ -400,33 +402,37 @@ proc quickNavHandler(vm: EditorVM; kind: StoryKind): proc() =
     dispatchSidebarSectionScroll(quickNavSectionId(captured))
 
 proc matchesSidebarSearch(query: string; group: StoryGroup): bool =
-  ## M-EVP-9: a group is visible if any of its stories matches (or if
-  ## the query is empty). We DON'T treat the group description as a
-  ## match — story names are the user-facing filter target per the
-  ## spec ("Search input filters story names in real time"). Group
-  ## name still matches because it functions as the component path.
-  if query.len == 0:
+  ## M-EVP-9: a group is visible if any of its stories or folder taxonomy paths
+  ## matches (or if the query is empty).
+  let q = query.strip().toLowerAscii()
+  if q.len == 0:
     return true
-  let q = query.toLowerAscii()
   if q in group.name.toLowerAscii():
     return true
   for item in group.items:
     if q in item.name.toLowerAscii():
       return true
+    for fp in item.folderPaths:
+      if q in fp.toLowerAscii():
+        return true
 
 proc matchesSidebarSearch(query: string; group: StoryGroup;
-    item: StoryItem): bool =
-  ## M-EVP-9: a story is visible if its name matches OR its
-  ## component-path (group name) matches OR the query is empty. The
-  ## group description is intentionally NOT consulted — otherwise a
-  ## stray word in the description ("colors, typography, spacing")
-  ## would surface every sibling item under the group as a "match".
-  if query.len == 0:
+    item: StoryItem; placementFolder: string = ""): bool =
+  ## M-EVP-9: a story placement is visible if its name, its group name, or its
+  ## folder taxonomy path matches (or if the query is empty).
+  let q = query.strip().toLowerAscii()
+  if q.len == 0:
     return true
-  let q = query.toLowerAscii()
   if q in group.name.toLowerAscii():
     return true
-  q in item.name.toLowerAscii()
+  if q in item.name.toLowerAscii():
+    return true
+  if placementFolder.len > 0 and q in placementFolder.toLowerAscii():
+    return true
+  for fp in item.folderPaths:
+    if q in fp.toLowerAscii():
+      return true
+  false
 
 proc isSelectedStory(vm: EditorVM; story: StoryRef): bool =
   let selected = vm.selectedStory.val
@@ -437,7 +443,7 @@ proc isActiveInspectorSection(vm: EditorVM; section: InspectorSection): bool =
   vm.inspector.activeSection.val == section
 
 proc bindSidebarStoryState[R, E](r: R; node: E; vm: EditorVM;
-    story: StoryRef) =
+    story: StoryRef; leftPadPx: int = 28) =
   ## M-EVP-4: sidebar row selection state. The selected row carries the
   ## indigo `accent` as a left border AND an accent-tinted background
   ## (`accentSoft`). Every row — selected or not — declares a
@@ -445,19 +451,12 @@ proc bindSidebarStoryState[R, E](r: R; node: E; vm: EditorVM;
   ## not shift horizontally when selection toggles. Unselected rows
   ## use ``transparent``, which renders nothing but reserves the same
   ## width.
-  ##
-  ## M-EVP-12 fix-cycle 1: bumped from 3 px to 4 px so the accent
-  ## reads as the dominant selection cue at full-window screenshot
-  ## scale; the previous 3 px stripe was easy to miss against the
-  ## `accentSoft` background tint at 1920×1080.
   let captured = story
+  let padCss = "7px 12px 7px " & $leftPadPx & "px"
   createRenderEffect proc() =
     let isSelected = vm.isSelectedStory(captured)
     r.setAttribute(node, "aria-current", if isSelected: "true" else: "false")
-    # Padding identical between states; the 4 px transparent / accent
-    # border-left handles the visual indent rhythm. Vertical padding
-    # mirrors the v4 polish (7 px) so the row reads at ~32 px tall.
-    r.setStyle(node, "padding", "7px 12px 7px 28px")
+    r.setStyle(node, "padding", padCss)
     r.setStyle(node, "background-color",
         if isSelected: accentSoft else: "transparent")
     r.setStyle(node, "border-left-width", "4px")
@@ -479,43 +478,59 @@ proc bindSidebarSectionState[R, E](r: R; header, disclosure, chevron, body,
   createRenderEffect proc() =
     let expanded = vm.sidebar.sections.val.isExpanded(captured)
     let active = vm.activeView.val == sectionView(captured)
-    # A section is empty by the same rule that disables its quick-nav icon
-    # (M-EVP-9), so the two never disagree. It reads ``groups``, so a
-    # workspace whose groups change (a catalog refresh) updates the note.
+    let q = vm.sidebar.searchQuery.val.strip()
+    var hasSearchMatch = false
+    if q.len > 0:
+      for g in vm.sidebar.groups.val:
+        if g.name != "Toggle Setting Flow" and groupInSection(g, captured) and
+            matchesSidebarSearch(q, g):
+          hasSearchMatch = true
+          break
+    let effectiveExpanded = expanded or hasSearchMatch
     let empty = not vm.sidebar.categoryHasStories(
       sectionToQuickNavKind(captured))
     r.setAttribute(header, "data-section-empty",
         if empty: "true" else: "false")
     r.setStyle(emptyNote, "display", if empty: "block" else: "none")
     r.setAttribute(disclosure, "aria-expanded",
-        if expanded: "true" else: "false")
-    if expanded: r.paintCtIcon(chevron, ctUiChevronDown)
+        if effectiveExpanded: "true" else: "false")
+    if effectiveExpanded: r.paintCtIcon(chevron, ctUiChevronDown)
     else: r.paintCtIcon(chevron, ctUiChevronRight)
     r.setStyle(header, "background-color",
-      if active: accentSoft elif expanded: bgSurface else: "transparent")
-    r.setStyle(body, "display", if expanded: "flex" else: "none")
+      if active: accentSoft elif effectiveExpanded: bgSurface else: "transparent")
+    r.setStyle(body, "display", if effectiveExpanded: "flex" else: "none")
 
 proc bindSidebarGroupState[R, E](r: R; header, body, chevron: E;
     vm: EditorVM; groupName: string) =
+  ## Auto-expands matching collapsed groups during sidebar search so filtered
+  ## stories are immediately visible on screen, restoring the user's manual
+  ## expansion state once the search box is cleared.
   let captured = groupName
   createRenderEffect proc() =
     var expanded = false
+    var searchAutoExpand = false
+    let q = vm.sidebar.searchQuery.val.strip()
     for group in vm.sidebar.groups.val:
       if group.name == captured:
         expanded = group.expanded
-    r.setAttribute(header, "aria-expanded", if expanded: "true" else: "false")
-    if expanded: r.paintCtIcon(chevron, ctUiChevronDown)
+        if q.len > 0 and matchesSidebarSearch(q, group):
+          searchAutoExpand = true
+    let effectiveExpanded = expanded or searchAutoExpand
+    r.setAttribute(header, "aria-expanded",
+        if effectiveExpanded: "true" else: "false")
+    if effectiveExpanded: r.paintCtIcon(chevron, ctUiChevronDown)
     else: r.paintCtIcon(chevron, ctUiChevronRight)
-    r.setStyle(body, "display", if expanded: "flex" else: "none")
+    r.setStyle(body, "display", if effectiveExpanded: "flex" else: "none")
 
 proc bindSidebarItemFilter[R, E](r: R; node: E; vm: EditorVM;
-    group: StoryGroup; item: StoryItem) =
+    group: StoryGroup; item: StoryItem; placementFolder: string = "") =
   let capturedGroup = group
   let capturedItem = item
+  let capturedFolder = placementFolder
   createRenderEffect proc() =
     r.setStyle(node, "display",
       if matchesSidebarSearch(vm.sidebar.searchQuery.val, capturedGroup,
-          capturedItem): "flex" else: "none")
+          capturedItem, capturedFolder): "flex" else: "none")
 
 proc bindQuickNavIcon[R, E](r: R; node: E; vm: EditorVM; kind: StoryKind) =
   ## M-EVP-9: keep each quick-nav icon's enabled/active state in sync
@@ -1900,6 +1915,159 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
           });
         })(""", host, ", ", wanted, ");"].}
 
+proc folderToggleHandler(vm: EditorVM; folderKey: string): proc() =
+  let captured = folderKey
+  result = proc() = vm.sidebar.toggleFolder(captured)
+
+proc renderSidebarStoryRow[R, E](r: R; vm: EditorVM; group: StoryGroup;
+    item: StoryItem; itemIdx: int; leftPadPx: int = 28;
+    placementFolder: string = ""): E =
+  let iName = $item.name
+  let iGroup = $item.group
+  let iKind = item.kind
+  let story = StoryRef(group: iGroup, name: iName, kind: iKind, index: itemIdx)
+  let selectStory = storySelectHandler(vm, story)
+  let selected = vm.isSelectedStory(story)
+  let storyBackground = if selected: accentSoft else: "transparent"
+  let storyBorderColor = if selected: accent else: "transparent"
+  let storyWeight = if selected: "500" else: "400"
+  var storyNode: E
+  var storyEditBtn: E
+  let isVector = iKind == skVectorSymbol
+  let padCss = "7px 12px 7px " & $leftPadPx & "px"
+
+  result = ui(r):
+    tdiv(display = "flex", flex_direction = "row",
+          align_items = "center",
+          ref = storyNode,
+          `role` = "button", tabindex = "0",
+          `aria-label` = "Select story " & iGroup & " / " & iName,
+          `data-story-row` = iGroup & "/" & iName,
+          `aria-current` = (if selected: "true" else: "false"),
+          onclick = selectStory,
+          onkeydown = selectStory,
+          padding = padCss,
+          border_radius = "4px", cursor = "pointer",
+          transition = "background-color 0.1s, border-left-color 0.1s",
+          background_color = storyBackground,
+          border_left_width = "4px",
+          border_left_style = "solid",
+          border_left_color = storyBorderColor):
+      span(font_size = sidebarBodyFont, line_height = "1.4",
+            flex = "1", min_width = "0",
+            overflow = "hidden",
+            text_overflow = "ellipsis",
+            white_space = "nowrap",
+            color = (if selected: textPrimary else: textSecondary),
+            font_weight = storyWeight):
+        text iName
+      if isVector:
+        tdiv(ref = storyEditBtn,
+              `data-vector-edit` = "true",
+              `data-vector-edit-target` = iGroup & "/" & iName,
+              `role` = "button", tabindex = "0",
+              `aria-label` = "Edit vector symbol " & iName,
+              margin_left = "8px",
+              flex_shrink = "0",
+              padding = "2px 6px",
+              border_radius = "3px",
+              font_size = sidebarCaptionFont,
+              color = textSecondary,
+              background_color = bgSurface,
+              border = "1px solid " & border,
+              cursor = "pointer"):
+          text "Edit"
+  if placementFolder.len > 0:
+    r.setAttribute(storyNode, "data-story-folder", placementFolder)
+  r.bindSidebarStoryState(storyNode, vm, story, leftPadPx = leftPadPx)
+  r.bindSidebarItemFilter(storyNode, vm, group, item, placementFolder = placementFolder)
+  if isVector:
+    let openVec = openVectorEditorHandler(vm, story)
+    r.addEventListener(storyEditBtn, "click", openVec)
+    r.addEventListener(storyEditBtn, "keydown", openVec)
+    when isDomViewHost(E):
+      let listenOn = previewListenOn
+      {.emit: ["""(function (button, listenOn) {
+        listenOn(button, 'click', function (e) {
+          e.stopPropagation();
+        });
+        listenOn(button, 'keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+        });
+      })(""", storyEditBtn, ", ", listenOn, ");"].}
+
+proc renderSidebarFolderNode[R, E](r: R; vm: EditorVM; group: StoryGroup;
+    folder: StoryFolderNode; baseIndentPx: int = 24): E =
+  let folderKey = group.name & "/" & folder.path
+  let hdrPadLeft = baseIndentPx + folder.depth * 12
+  let childStoryPadLeft = hdrPadLeft + 16
+  let countLabel = $folderStoryCount(folder)
+  let toggleFolder = folderToggleHandler(vm, folderKey)
+
+  var folderWrap: E
+  var folderHeader: E
+  var folderChevron: E
+  var folderBody: E
+
+  result = ui(r):
+    tdiv(ref = folderWrap,
+         `data-sidebar-folder` = folderKey,
+         display = "flex", flex_direction = "column", gap = "1px"):
+      tdiv(ref = folderHeader,
+           `role` = "button", tabindex = "0",
+           `aria-label` = "Toggle folder " & folder.path,
+           `aria-expanded` = "false",
+           onclick = toggleFolder,
+           onkeydown = toggleFolder,
+           display = "flex", align_items = "center", gap = "6px",
+           padding = "6px 8px 6px " & $hdrPadLeft & "px",
+           border_radius = "4px", cursor = "pointer",
+           user_select = "none"):
+        span(ref = folderChevron,
+             `aria-hidden` = "true",
+             color = textMuted,
+             display = "inline-flex", align_items = "center",
+             width = "14px", height = "14px", flex_shrink = "0")
+        span(font_size = sidebarBodyFont, font_weight = "500",
+             color = textSecondary,
+             white_space = "nowrap", overflow = "hidden",
+             text_overflow = "ellipsis", flex = "1", min_width = "0"):
+          text folder.name
+        span(font_size = "10px", color = textDim,
+             background_color = bgSurface,
+             padding = "1px 5px", border_radius = "999px",
+             flex_shrink = "0"):
+          text countLabel
+      tdiv(ref = folderBody,
+           display = "none", flex_direction = "column", gap = "1px")
+
+  for child in folder.children:
+    r.appendChild(folderBody,
+      renderSidebarFolderNode[R, E](r, vm, group, child, baseIndentPx = baseIndentPx))
+  for entry in folder.items:
+    r.appendChild(folderBody,
+      renderSidebarStoryRow[R, E](r, vm, group, entry.item, entry.itemIndex,
+        leftPadPx = childStoryPadLeft, placementFolder = folder.path))
+
+  let capWrap = folderWrap
+  let capHdr = folderHeader
+  let capBody = folderBody
+  let capChev = folderChevron
+  let capKey = folderKey
+  let capFolder = folder
+  let capGroupName = group.name
+  createRenderEffect proc() =
+    let q = vm.sidebar.searchQuery.val.strip()
+    let matches = folderMatchesSearch(capFolder, capGroupName, q)
+    r.setStyle(capWrap, "display", if matches: "flex" else: "none")
+    let manualExpanded = vm.sidebar.isFolderExpanded(capKey)
+    let effectiveExpanded = manualExpanded or (q.len > 0 and matches)
+    r.setAttribute(capHdr, "aria-expanded",
+      if effectiveExpanded: "true" else: "false")
+    if effectiveExpanded: r.paintCtIcon(capChev, ctUiChevronDown)
+    else: r.paintCtIcon(capChev, ctUiChevronRight)
+    r.setStyle(capBody, "display", if effectiveExpanded: "flex" else: "none")
+
 proc bindSidebarSectionGroups[R, E](r: R; host: E; vm: EditorVM;
     section: SidebarSection) =
   ## Reactively mount the story groups belonging to ``section`` inside ``host``.
@@ -1930,6 +2098,9 @@ proc bindSidebarSectionGroups[R, E](r: R; host: E; vm: EditorVM;
           structureKey.add(item.group)
           structureKey.add('/')
           structureKey.add(item.name)
+          for fp in item.folderPaths:
+            structureKey.add('|')
+            structureKey.add(fp)
           structureKey.add('\x1f')
         structureKey.add('\x1d')
     if mountedOnce and structureKey == lastStructureKey:
@@ -2019,95 +2190,19 @@ proc bindSidebarSectionGroups[R, E](r: R; host: E; vm: EditorVM;
                   tdiv(ref = groupBody,
                         display = (
                             if gExpanded or gFlat: "flex" else: "none"),
-                        flex_direction = "column", gap = "1px"):
-                    var itemIdx = 0
-                    for item in gItems:
-                      let iName = $item.name
-                      let iGroup = $item.group
-                      let iKind = item.kind
-                      let story = StoryRef(group: iGroup, name: iName,
-                                            kind: iKind, index: itemIdx)
-                      let selectStory = storySelectHandler(capturedVm, story)
-                      let selected = capturedVm.isSelectedStory(story)
-                      let storyBackground =
-                        if selected: accentSoft else: "transparent"
-                      let storyBorderColor =
-                        if selected: accent else: "transparent"
-                      let storyWeight =
-                        if selected: "500" else: "400"
-                      var storyNode: E
-                      var storyEditBtn: E
-                      let isVector = iKind == skVectorSymbol
-
-                      tdiv(display = "flex", flex_direction = "row",
-                            align_items = "center",
-                            ref = storyNode,
-                            `role` = "button", tabindex = "0",
-                            `aria-label` = "Select story " & iGroup &
-                              " / " & iName,
-                            `data-story-row` = iGroup & "/" & iName,
-                            `aria-current` = (
-                                if selected: "true" else: "false"),
-                            onclick = selectStory,
-                            onkeydown = selectStory,
-                            padding = "10px 12px 10px 28px",
-                            border_radius = "4px", cursor = "pointer",
-                            transition = "background-color 0.1s, border-left-color 0.1s",
-                            background_color = storyBackground,
-                            border_left_width = "3px",
-                            border_left_style = "solid",
-                            border_left_color = storyBorderColor):
-                        span(font_size = sidebarBodyFont, line_height = "1.4",
-                              flex = "1", min_width = "0",
-                              overflow = "hidden",
-                              text_overflow = "ellipsis",
-                              white_space = "nowrap",
-                              color = (
-                                  if selected: textPrimary
-                                  else: textSecondary),
-                              font_weight = storyWeight):
-                          text iName
-                        if isVector:
-                          tdiv(ref = storyEditBtn,
-                                `data-vector-edit` = "true",
-                                `data-vector-edit-target` =
-                                  iGroup & "/" & iName,
-                                `role` = "button", tabindex = "0",
-                                `aria-label` =
-                                  "Edit vector symbol " & iName,
-                                margin_left = "8px",
-                                flex_shrink = "0",
-                                padding = "2px 6px",
-                                border_radius = "3px",
-                                font_size = sidebarCaptionFont,
-                                color = textSecondary,
-                                background_color = bgSurface,
-                                border = "1px solid " & border,
-                                cursor = "pointer"):
-                            text "Edit"
-                      block:
-                        r.bindSidebarStoryState(storyNode, capturedVm, story)
-                        r.bindSidebarItemFilter(storyNode, capturedVm, group, item)
-                        if isVector:
-                          let openVec = openVectorEditorHandler(capturedVm, story)
-                          r.addEventListener(storyEditBtn, "click", openVec)
-                          r.addEventListener(storyEditBtn, "keydown", openVec)
-                          when isDomViewHost(E):
-                            # The edit action's own activation does not
-                            # also select the row. Registered through the
-                            # nondet listen seam (`previewListenOn`).
-                            let listenOn = previewListenOn
-                            {.emit: ["""(function (button, listenOn) {
-                              listenOn(button, 'click', function (e) {
-                                e.stopPropagation();
-                              });
-                              listenOn(button, 'keydown', function (e) {
-                                if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
-                              });
-                            })(""", storyEditBtn, ", ", listenOn, ");"].}
-                      itemIdx += 1
+                        flex_direction = "column", gap = "1px")
                 else:
                   tdiv(ref = groupBody, display = "none")
+            if gShowsStories:
+              let tree = buildStoryFolderTree(group)
+              for entry in tree.rootItems:
+                r.appendChild(groupBody,
+                  renderSidebarStoryRow[R, E](r, capturedVm, group,
+                    entry.item, entry.itemIndex, leftPadPx = 28))
+              for folder in tree.folders:
+                r.appendChild(groupBody,
+                  renderSidebarFolderNode[R, E](r, capturedVm, group,
+                    folder, baseIndentPx = (if gFlat: 16 else: 24)))
             r.appendChild(captHost, renderedGroup)
             r.bindSidebarGroupFilter(groupNode, capturedVm, group)
             if gShowsStories and not gFlat:
@@ -4688,408 +4783,6 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
     r.setStyle(group, "pointer-events",
       if fullScreen and not revealed: "none" else: "auto")
   group
-
-proc workspaceSettingIconSvg(name: string): string =
-  ## Canonical crisp 16x16 stroke SVGs for common workspace-wide top-bar knobs
-  ## (light/dark theme icons, language globe, multi-theme palette, sliders).
-  case name.toLowerAscii
-  of "moon":
-    """<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.6 5.6 0 1 0 7.1 7.1Z"/></svg>"""
-  of "sun":
-    """<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>"""
-  of "globe":
-    """<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a9.2 9.2 0 0 1 0 12M8 2a9.2 9.2 0 0 0 0 12"/></svg>"""
-  of "palette":
-    """<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2a6 6 0 1 0 0 12c.9 0 1.4-.5 1.4-1.2 0-.4-.1-.7-.3-1-.2-.3-.3-.6-.3-1 0-.7.5-1.2 1.2-1.2h1.4A2.6 2.6 0 0 0 14 7c0-2.8-2.7-5-6-5Z"/><circle cx="5.5" cy="7" r=".7" fill="currentColor"/><circle cx="7.5" cy="4.8" r=".7" fill="currentColor"/><circle cx="10.5" cy="5.5" r=".7" fill="currentColor"/></svg>"""
-  of "sliders":
-    """<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.4" fill="currentColor"/></svg>"""
-  else:
-    ""
-
-proc setWorkspaceIconHtml[E](node: E; svg: string) =
-  when isDomViewHost(E):
-    let s = cstring(svg)
-    {.emit: ["if (", node, ") { ", node, ".innerHTML = ", s, "; }"].}
-  else:
-    discard node
-    discard svg
-
-proc effectiveWorkspaceControlKind(sp: WorkspaceSettingSpec): WorkspaceSettingControlKind =
-  if sp.controlKind != wskAuto:
-    return sp.controlKind
-  if sp.options.len > 2:
-    return wskDropdown
-  for opt in sp.options:
-    if opt.icon.len > 0:
-      return wskIconToggle
-  wskSegmented
-
-proc renderWorkspaceSettingsCluster[R, E](r: R; vm: EditorVM): E =
-  ## Project-defined workspace-wide setting pickers rendered in the central
-  ## top-bar area beside the screen-size strip. Follows IsoNim workspace
-  ## control guidelines:
-  ##   - 2 choices with icons (e.g. Dark/Light Moon & Sun): compact icon toggle
-  ##   - 2 choices without icons: compact segmented pills
-  ##   - >2 choices or `wskDropdown` (e.g. multi-theme, language): labeled
-  ##     dropdown picker with live search filter
-  let cluster = ui(r):
-    tdiv(`data-toolbar-cluster` = "workspace-settings",
-         `data-workspace-settings-cluster` = "true",
-         display = "none", align_items = "center",
-         gap = "8px", flex_shrink = "0")
-
-  let capturedVm = vm
-  var disposeInner: proc() = nil
-
-  createRenderEffect proc() =
-    let specs = capturedVm.workspaceSettingSpecs.val
-    if disposeInner != nil:
-      disposeInner()
-      disposeInner = nil
-    r.clearChildren(cluster)
-    if specs.len == 0:
-      r.setStyle(cluster, "display", "none")
-      return
-    r.setStyle(cluster, "display", "inline-flex")
-
-    let sep = ui(r):
-      tdiv(width = "1px", height = "16px",
-           background_color = border, flex_shrink = "0")
-    r.appendChild(cluster, sep)
-
-    createDetachedRoot(proc(dispose: proc()) =
-      disposeInner = dispose
-      for specIdx in 0 ..< specs.len:
-        closureScope:
-          let sp = specs[specIdx]
-          let kind = effectiveWorkspaceControlKind(sp)
-          let curVal = capturedVm.workspaceSettingValues.value.getOrDefault(
-            sp.key, sp.defaultValue)
-
-          var itemWrap: E
-          discard ui(r):
-            tdiv(ref = itemWrap,
-                 `data-workspace-setting` = sp.key,
-                 `data-workspace-setting-kind` = $kind,
-                 display = "inline-flex", align_items = "center",
-                 gap = "4px", flex_shrink = "0", position = "relative")
-          r.appendChild(cluster, itemWrap)
-
-          if kind == wskCustom and sp.customControlMount != nil:
-            when isDomViewHost(E):
-              let mountHost = cast[WorkspaceCustomControlHost](itemWrap)
-              sp.customControlMount(
-                mountHost,
-                proc(): string =
-                  capturedVm.workspaceSettingValues.val.getOrDefault(sp.key, sp.defaultValue),
-                proc(nextVal: string) =
-                  capturedVm.setWorkspaceSetting(sp.key, nextVal))
-          elif kind == wskIconToggle:
-            # Compact iconic toggle trough (e.g. Moon | Sun for Dark / Light).
-            var trough: E
-            discard ui(r):
-              tdiv(ref = trough,
-                   role = "group",
-                   `aria-label` = sp.label,
-                   display = "inline-flex", align_items = "center",
-                   gap = "1px",
-                   background_color = bgSurface,
-                   border = "1px solid " & border,
-                   border_radius = "6px", padding = "1px 2px")
-            r.appendChild(itemWrap, trough)
-            var btnNodes: seq[tuple[val: string, el: E]] = @[]
-            for optIdx in 0 ..< sp.options.len:
-              closureScope:
-                let optVal = sp.options[optIdx].value
-                let optLbl = sp.options[optIdx].label
-                let svg = workspaceSettingIconSvg(sp.options[optIdx].icon)
-                var btn: E
-                discard ui(r):
-                  tdiv(ref = btn,
-                       role = "button", tabindex = "0",
-                       `aria-label` = sp.label & ": " & optLbl,
-                       title = sp.label & ": " & optLbl,
-                       `data-workspace-setting-key` = sp.key,
-                       `data-workspace-setting-option` = optVal,
-                       display = "inline-flex", align_items = "center",
-                       justify_content = "center",
-                       min_width = "24px", height = "22px",
-                       padding = "0 5px", border_radius = "4px",
-                       cursor = "pointer", user_select = "none",
-                       font_size = "11px", font_weight = "500")
-                if svg.len > 0:
-                  setWorkspaceIconHtml(btn, svg)
-                else:
-                  r.setTextContent(btn, optLbl)
-                r.addEventListener(btn, "click", proc() =
-                  capturedVm.setWorkspaceSetting(sp.key, optVal))
-                r.appendChild(trough, btn)
-                btnNodes.add((optVal, btn))
-
-            let capturedBtns = btnNodes
-            createRenderEffect proc() =
-              let vals = capturedVm.workspaceSettingValues.val
-              let activeVal = vals.getOrDefault(sp.key, sp.defaultValue)
-              for entry in capturedBtns:
-                let active = entry.val == activeVal
-                r.setAttribute(entry.el, "aria-pressed", if active: "true" else: "false")
-                r.setStyle(entry.el, "background-color",
-                  if active: "var(--isonim-bg-active-pill, rgba(255,255,255,0.12))" else: "transparent")
-                r.setStyle(entry.el, "color",
-                  if active: textPrimary else: textSecondary)
-
-          elif kind == wskDropdown:
-            # Labeled dropdown picker with live search filter (>2 choices or language).
-            let dropdownOpen = createSignal(false)
-            let searchQuery = createSignal("")
-            var triggerBtn: E
-            var valueLabelEl: E
-            var leadIconEl: E
-            let leadSvg = workspaceSettingIconSvg(sp.icon)
-            discard ui(r):
-              tdiv(ref = triggerBtn,
-                   role = "button", tabindex = "0",
-                   `aria-haspopup` = "listbox",
-                   `aria-expanded` = "false",
-                   `aria-label` = sp.label,
-                   title = sp.label,
-                   `data-workspace-setting-trigger` = sp.key,
-                   display = "inline-flex", align_items = "center",
-                   gap = "5px", height = "24px",
-                   padding = "0 7px",
-                   background_color = bgSurface,
-                   border = "1px solid " & border,
-                   border_radius = "6px",
-                   font_size = "11px", line_height = "1",
-                   color = textPrimary,
-                   cursor = "pointer", user_select = "none"):
-                if leadSvg.len > 0:
-                  tspan(ref = leadIconEl, display = "inline-flex",
-                        align_items = "center", color = textSecondary)
-                tspan(font_size = "10px", font_weight = "600",
-                      color = textSecondary, white_space = "nowrap"):
-                  text sp.label
-                tspan(ref = valueLabelEl, font_weight = "600",
-                      color = textPrimary, white_space = "nowrap"):
-                  text curVal
-                r.newCtIconHost(ctUiChevronDown, "12px")
-            if leadSvg.len > 0:
-              setWorkspaceIconHtml(leadIconEl, leadSvg)
-            r.appendChild(itemWrap, triggerBtn)
-
-            var popupEl: E
-            var searchInputEl: E
-            var listEl: E
-            discard ui(r):
-              tdiv(ref = popupEl,
-                   `data-workspace-setting-dropdown` = sp.key,
-                   position = "fixed", left = "0", top = "0",
-                   min_width = "168px", max_width = "240px",
-                   padding = "6px",
-                   background_color = "var(--isonim-bg-popup, #FCFBF8)",
-                   border = "1px solid var(--isonim-border-popup, #E5E0D7)",
-                   border_radius = "6px",
-                   box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
-                   z_index = "55",
-                   display = "none", flex_direction = "column", gap = "4px"):
-                input(ref = searchInputEl,
-                      `type` = "text",
-                      placeholder = "Search " & sp.label & "…",
-                      `aria-label` = "Search " & sp.label,
-                      `data-workspace-setting-search` = sp.key,
-                      width = "100%", box_sizing = "border-box",
-                      padding = "4px 7px",
-                      font_size = "11px", font_family = "inherit",
-                      color = textPrimary,
-                      background_color = bgSurface,
-                      border = "1px solid " & border,
-                      border_radius = "4px", outline = "none")
-                tdiv(ref = listEl, role = "listbox",
-                     `aria-label` = sp.label & " options",
-                     display = "flex", flex_direction = "column",
-                     gap = "1px", max_height = "220px", overflow_y = "auto")
-            r.appendChild(itemWrap, popupEl)
-
-            let openSig = dropdownOpen
-            let querySig = searchQuery
-            let trigEl = triggerBtn
-            let popEl = popupEl
-            let srchEl = searchInputEl
-            let lstEl = listEl
-            let valLblEl = valueLabelEl
-
-            r.addEventListener(trigEl, "click", proc() =
-              let next = not openSig.value
-              if next:
-                querySig.val = ""
-                when isDomViewHost(E):
-                  {.emit: ["if (", srchEl, ") { ", srchEl, ".value = ''; }"].}
-              openSig.val = next)
-
-            when isDomViewHost(E):
-              let onInputCb = proc(q: cstring) =
-                querySig.val = $q
-              let closeCb = proc() =
-                openSig.val = false
-              {.emit: ["""
-                (function (trig, pop, inp, onInp, onClose) {
-                  if (inp) {
-                    inp.addEventListener('input', function () { onInp(inp.value || ''); });
-                    inp.addEventListener('keydown', function (e) {
-                      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
-                    });
-                  }
-                  var onDown = function (e) {
-                    if (pop.style.display === 'none') return;
-                    if (trig.contains(e.target) || pop.contains(e.target)) return;
-                    onClose();
-                  };
-                  var onKey = function (e) {
-                    if (e.key === 'Escape' && pop.style.display !== 'none') {
-                      e.preventDefault(); onClose();
-                    }
-                  };
-                  document.addEventListener('mousedown', onDown, true);
-                  window.addEventListener('keydown', onKey, true);
-                  pop.__wsCleanup = function () {
-                    document.removeEventListener('mousedown', onDown, true);
-                    window.removeEventListener('keydown', onKey, true);
-                  };
-                })(""", trigEl, ", ", popEl, ", ", srchEl, ", ", onInputCb, ", ", closeCb, ");"].}
-              onCleanup proc() =
-                {.emit: ["if (", popEl, " && ", popEl, ".__wsCleanup) ", popEl, ".__wsCleanup();"].}
-
-            createRenderEffect proc() =
-              let open = openSig.val
-              r.setAttribute(trigEl, "aria-expanded", if open: "true" else: "false")
-              if open:
-                when isDomViewHost(E):
-                  var pl = 0.0
-                  var pt = 0.0
-                  {.emit: ["""
-                    if (""", trigEl, """ && """, trigEl, """.getBoundingClientRect) {
-                      var b = """, trigEl, """.getBoundingClientRect();
-                      """, pl, """ = Math.max(8, Math.min(b.left, window.innerWidth - 190));
-                      """, pt, """ = b.bottom + 4;
-                    }
-                  """].}
-                  r.setStyle(popEl, "left", $pl & "px")
-                  r.setStyle(popEl, "top", $pt & "px")
-                r.setStyle(popEl, "display", "flex")
-                when isDomViewHost(E):
-                  {.emit: ["setTimeout(function(){ try { if (", srchEl, ") ", srchEl, ".focus(); } catch(e){} }, 0);"].}
-              else:
-                r.setStyle(popEl, "display", "none")
-
-            createRenderEffect proc() =
-              let vals = capturedVm.workspaceSettingValues.val
-              let activeVal = vals.getOrDefault(sp.key, sp.defaultValue)
-              let q = querySig.val.strip().toLowerAscii
-              var activeLabel = activeVal
-              for opt in sp.options:
-                if opt.value == activeVal:
-                  activeLabel = opt.label
-                  break
-              r.setTextContent(valLblEl, activeLabel)
-              r.clearChildren(lstEl)
-              for optIdx in 0 ..< sp.options.len:
-                let opt = sp.options[optIdx]
-                if q.len > 0 and q notin opt.label.toLowerAscii and q notin opt.value.toLowerAscii:
-                  continue
-                closureScope:
-                  let optVal = sp.options[optIdx].value
-                  let optLbl = sp.options[optIdx].label
-                  let isSel = optVal == activeVal
-                  var rowEl: E
-                  discard ui(r):
-                    tdiv(ref = rowEl,
-                         role = "option",
-                         `aria-selected` = (if isSel: "true" else: "false"),
-                         `data-workspace-setting-key` = sp.key,
-                         `data-workspace-setting-option` = optVal,
-                         display = "flex", align_items = "center",
-                         justify_content = "space-between",
-                         gap = "8px", padding = "5px 8px",
-                         font_size = "11px",
-                         font_weight = (if isSel: "600" else: "500"),
-                         color = textPrimary,
-                         background_color = (if isSel: "var(--isonim-bg-active-pill, rgba(255,255,255,0.08))" else: "transparent"),
-                         border_radius = "4px", cursor = "pointer",
-                         white_space = "nowrap"):
-                      tspan():
-                        text optLbl
-                      tspan(font_size = "10px",
-                            color = (if isSel: textPrimary else: "transparent")):
-                        text "✓"
-                  r.addEventListener(rowEl, "click", proc() =
-                    capturedVm.setWorkspaceSetting(sp.key, optVal)
-                    openSig.val = false)
-                  r.appendChild(lstEl, rowEl)
-
-          else:
-            # Compact segmented pills with subtle prefix label (2 choices).
-            var labels = newSeqOfCap[string](sp.options.len)
-            for opt in sp.options:
-              labels.add opt.label
-            var initIdx = 0
-            for idx, opt in sp.options:
-              if opt.value == curVal:
-                initIdx = idx
-                break
-            var choiceHost: E
-            let segWrap = ui(r):
-              tdiv(display = "inline-flex", align_items = "center", gap = "4px"):
-                span(font_size = "10px", font_weight = "600",
-                     letter_spacing = "0.03em",
-                     color = textSecondary, white_space = "nowrap",
-                     user_select = "none"):
-                  text sp.label
-                tdiv(ref = choiceHost,
-                     display = "inline-flex", align_items = "center",
-                     background_color = bgSurface,
-                     border = "1px solid " & border,
-                     border_radius = "6px", padding = "1px 2px")
-            r.appendChild(itemWrap, segWrap)
-
-            let choiceVm = createSegmentedChoiceVM(labels, initialIndex = initIdx)
-            r.mountSegmentedChoice(choiceHost, choiceVm,
-              proc(i: int) {.closure.} =
-                if i >= 0 and i < sp.options.len:
-                  capturedVm.setWorkspaceSetting(sp.key, sp.options[i].value),
-              variant = cgvTransparent,
-              quietActive = true,
-              onPillMounted = proc(pill: E; i: int) =
-                if i >= 0 and i < sp.options.len:
-                  r.setAttribute(pill, "data-workspace-setting-key", sp.key)
-                  r.setAttribute(pill, "data-workspace-setting-option", sp.options[i].value)
-                  r.setAttribute(pill, "aria-label", sp.label & ": " & sp.options[i].label))
-
-            createRenderEffect proc() =
-              let vals = capturedVm.workspaceSettingValues.val
-              let activeVal = vals.getOrDefault(sp.key, sp.defaultValue)
-              for idx, opt in sp.options:
-                if opt.value == activeVal:
-                  if choiceVm.activeIndex.value != idx:
-                    choiceVm.activate(idx)
-                  break
-
-          # Conditional visibility for dependent settings (`visibleWhenKey`).
-          let wrappedItem = itemWrap
-          if sp.visibleWhenKey.len > 0:
-            createRenderEffect proc() =
-              let vals = capturedVm.workspaceSettingValues.val
-              let condVal = vals.getOrDefault(sp.visibleWhenKey, "")
-              let vis = condVal == sp.visibleWhenValue
-              r.setStyle(wrappedItem, "display", if vis: "inline-flex" else: "none")
-              r.setAttribute(wrappedItem, "data-workspace-setting-visible",
-                if vis: "true" else: "false"))
-
-  onCleanup proc() =
-    if disposeInner != nil:
-      disposeInner()
-      disposeInner = nil
-
-  cluster
 
 proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
     floatingHost: E = default(E)): E =

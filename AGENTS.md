@@ -241,17 +241,31 @@ When user requests refine editor behavior, check the relevant spec first. If the
 request changes the intended behavior, update the spec in the specs repo in the
 same change set.
 
-## Workspace-Wide Editor Controls
+## Workspace-Wide & Story-Scoped Editor Controls
 
-Projects integrating the IsoNim Editor declare workspace-wide settings via
-`EditorWorkspace.workspaceSettings` (`WorkspaceSettingSpec`). Standard ready-to-use
-constructors live in `isonim/editor/workspace_controls.nim` (re-exported by
-`isonim/editor`) so project editors can instantiate them by filling in the blanks,
-while retaining full freedom to mount custom pickers via `customWorkspaceSetting`:
+Projects integrating the IsoNim Editor declare truly universal global settings via
+`EditorWorkspace.workspaceSettings` (`WorkspaceSettingSpec`) and story-specific
+settings via `StoryItem.settings` + `EditorWorkspace.onStorySettingChanged`.
+Standard ready-to-use constructors live in `isonim/editor/workspace_controls.nim`
+(re-exported by `isonim/editor`):
 
-- **Light / Dark theme (2 options)**: `lightDarkThemeSetting(...)` (Moon/Sun icon toggle).
-- **Multi-theme (3+ options)**: `multiThemeSetting(...)` (palette icon + searchable dropdown).
-- **Language / Locale picker**: `languagePickerSetting(...)` (globe icon + searchable dropdown).
-- **More than 2 choices**: `searchableDropdownSetting(...)` (or `wskAuto` when `options.len > 2`).
-- **Binary visual toggle**: `segmentedToggleSetting(...)`, with `visibleWhenKey` / `visibleWhenValue` for dependent sub-knobs.
-- **Custom picker escape hatch**: `customWorkspaceSetting(...)` (`wskCustom` + `customControlMount`).
+- **Top-bar discipline & hierarchical Settings Menu**: keep at most 1–2 universal
+  quick-toggles (`wspTopBar`, such as `lightDarkThemeSetting`) in the top bar.
+  Organize complex or secondary global settings into the hierarchical searchable
+  **Workspace Settings Menu** using `workspaceSettingsMenuGroup("Section", [...])`
+  (nestable via `"Parent / Child"` group paths) or `placement = wspMenu`.
+- **Story-scoped settings**: attach feature-specific controls to the relevant
+  stories via `StoryItem.settings` so they render only when viewing those stories.
+- **Hierarchical story folders & multi-placement taxonomies**: organize large
+  component/panel catalogs with nested folders via `StoryItem.folderPaths`
+  (or `withFolderPaths(["By Feature / Omniscience", "By Editor Backend / Monaco"])`).
+  Listing multiple paths places the same canonical story across multiple taxonomy
+  branches; sidebar search automatically expands matching collapsed groups and
+  nested folders so filtered results are immediately visible.
+- **Canonical helpers**:
+  - `lightDarkThemeSetting(...)` — Moon/Sun icon toggle (`wspTopBar`).
+  - `multiThemeSetting(...)` — palette icon + searchable dropdown.
+  - `languagePickerSetting(...)` — globe icon + searchable dropdown.
+  - `searchableDropdownSetting(...)` — labeled searchable dropdown (>2 options).
+  - `segmentedToggleSetting(...)` — compact segmented pills + `visibleWhenKey`/`visibleWhenValue`.
+  - `customWorkspaceSetting(...)` — custom control escape hatch (`wskCustom` + `customControlMount`).

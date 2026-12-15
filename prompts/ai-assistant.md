@@ -901,32 +901,50 @@ objects are supplied in `current` instead. Use the actual complete values.
 
 ---
 
-## Workspace-Wide Top-Bar Controls & Picker Guidelines
+## Workspace-Wide & Story-Scoped Settings Guidelines
 
-When a project needs settings that apply across **all displayed stories** (theme,
-locale/language, density, brand preset, or global visual-rendering knobs), declare
-them on `EditorWorkspace.workspaceSettings` (`seq[WorkspaceSettingSpec]`) with an
-`onWorkspaceSettingChanged` hook. The editor automatically surfaces them in the
-**central top-bar area** beside the screen-size selector and propagates choices to
-every preview frame.
+Use **scope discipline** so global settings stay truly universal and never fight
+for top-bar real estate:
+
+1. **Global workspace settings (`EditorWorkspace.workspaceSettings`)**: reserve
+   for settings that genuinely apply across the whole product or design system
+   (theme, locale/language, UI density, accessibility modes, global feature
+   flags).
+   - Keep **at most 1–2 high-frequency universal quick toggles** directly in the
+     central top bar (`placement = wspTopBar`, such as `lightDarkThemeSetting`
+     or `languagePickerSetting`).
+   - Organize all other global settings — including complex, deeply nested
+     trees — into the hierarchical **Workspace Settings Menu** using
+     `workspaceSettingsMenuGroup("Section", [...])` (nestable to arbitrary depth
+     via `"Parent / Child"` group paths) or `placement = wspMenu`. Settings in
+     the menu automatically get grouped headings, a modified-count badge,
+     multi-modification behavior, a `"Reset"` action, and live search when 4+
+     settings are present.
+2. **Story-scoped settings (`StoryItem.settings`)**: place component-, panel-,
+   or feature-specific knobs (e.g. a visualization highlight style, border
+   thickness, code folding, or fixture variant) on the **relevant stories**
+   rather than in global workspace settings. Story settings reuse the exact same
+   `WorkspaceSettingSpec` constructors and render cleanly in the story's own
+   settings bar above the preview frame (hidden on stories with no settings).
 
 Follow these canonical control and icon conventions so every project's IsoNim
 Editor instance feels cohesive:
 
-| Common workspace-wide knob | Standard helper (`isonim/editor`) | Canonical icon(s) & behavior |
+| Common setting knob | Standard helper (`isonim/editor`) | Canonical icon(s) & behavior |
 | --- | --- | --- |
-| **Light / Dark theme (2 modes)** | `lightDarkThemeSetting(...)` | Compact Moon (`"moon"`) / Sun (`"sun"`) icon toggle (`reloadsPreview: true`). Never use a text-only dropdown for a 2-way theme switch. |
-| **Multi-theme (3+ themes)** | `multiThemeSetting(...)` | Labeled dropdown with `"palette"` icon and live search filter (`reloadsPreview: true`). |
-| **Language / Locale picker** | `languagePickerSetting(...)` | Labeled searchable dropdown with `"globe"` icon (`reloadsPreview: true`), even when only a few locales exist. |
+| **Light / Dark theme (2 modes)** | `lightDarkThemeSetting(...)` | Compact Moon (`"moon"`) / Sun (`"sun"`) icon toggle (`placement = wspTopBar`, `reloadsPreview = true`). Never use a text-only dropdown for a 2-way theme switch. |
+| **Multi-theme (3+ themes)** | `multiThemeSetting(...)` | Labeled dropdown with `"palette"` icon and live search filter (`reloadsPreview = true`). |
+| **Language / Locale picker** | `languagePickerSetting(...)` | Labeled searchable dropdown with `"globe"` icon (`reloadsPreview = true`), even when only a few locales exist. |
 | **Any choice with >2 options** | `searchableDropdownSetting(...)` | Labeled dropdown picker with live search filter (`wskAuto` also selects this whenever `options.len > 2`). |
-| **Binary visual / layout toggle** | `segmentedToggleSetting(...)` | Compact labeled segmented pills (e.g. `If: Background | Underline`). |
-| **Dependent secondary knob** | `visibleWhenKey` / `visibleWhenValue` | Hide secondary controls until their parent mode is active (e.g. show `Border` thickness only when `If` is `Underline`) so the top bar stays uncluttered. |
-| **Bespoke / project-specific picker** | `customWorkspaceSetting(...)` | Full freedom to mount a custom control (`wskCustom` + `customControlMount`) whenever the workspace needs a control beyond the standard helpers. |
+| **Binary visual / layout toggle** | `segmentedToggleSetting(...)` | Compact labeled segmented pills (ideal for story-scoped or menu binary toggles). |
+| **Organized global menu section** | `workspaceSettingsMenuGroup("Group", [...])` | Routes settings into the hierarchical Settings Menu popover (`wspMenu`); nestable for multi-level menus (`"Editor / Diff"`). |
+| **Dependent secondary knob** | `visibleWhenKey` / `visibleWhenValue` | Hide secondary controls until their parent mode is active (works both inline and inside the Settings Menu). |
+| **Bespoke / project-specific picker** | `customWorkspaceSetting(...)` | Full freedom to mount a custom control (`wskCustom` + `customControlMount`) in the top bar, Settings Menu, or story bar. |
 
 Propagation rule:
 - Use `reloadsPreview: true` when a switch changes stylesheets, fonts, or renderer
   palettes (such as Theme or Locale) so every story iframe re-renders cleanly.
-- Use `reloadsPreview: false` plus live `documentElement` attribute sync in
-  `onWorkspaceSettingChanged` for CSS-only toggles so active stories update
-  instantaneously without flicker while newly opened stories still receive the
-  setting in their initial preview document.
+- Use `reloadsPreview: false` plus live `documentElement` attribute / event sync
+  in `onWorkspaceSettingChanged` / `onStorySettingChanged` for live toggles so
+  active stories update instantaneously without flicker while newly opened
+  stories still receive the setting in their initial preview document.

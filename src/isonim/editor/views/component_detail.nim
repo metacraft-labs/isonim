@@ -15,6 +15,7 @@ import isonim/editor/streaming_preview
 import isonim/editor/views/canvas_mount
 import isonim/editor/views/component_edit
 import isonim/editor/views/choice_row
+import isonim/editor/views/settings_controls
 import isonim/editor/views/preview_mount
 import isonim/editor/views/ct_icons
 
@@ -841,6 +842,7 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
   r.installPreviewSelectionBridge(projectFrame, vm)
   # Mount the shared canvas+overlay subtree into the preview row.
   r.appendChild(previewRow, canvasWrapper)
+  r.appendChild(projectPreviewSection, renderStorySettingsBar[R, E](r, vm))
   r.appendChild(projectPreviewSection, previewRowNode)
   # M-EVP-12 fix-cycle 2: Selection breadcrumb panel — production
   # parity with the iframe path's `#isonim-editor-selection-breadcrumb`,

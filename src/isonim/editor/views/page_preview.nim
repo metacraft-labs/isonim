@@ -15,6 +15,7 @@ import isonim/editor/streaming_preview
 import isonim/editor/views/canvas_mount
 import isonim/editor/views/component_edit  # editablePreviewDocument (edit overlay)
 import isonim/editor/views/preview_mount   # the workspace's mount hook, shared with detail/edit
+import isonim/editor/views/settings_controls
 
 when defined(js):
   import std/jsffi as jsffi
@@ -322,6 +323,7 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
       text rendererFellBackText
   discard rendererFellBackNode
   r.appendChild(zoomStage, rendererFellBackNote)
+  r.appendChild(container, renderStorySettingsBar[R, E](r, vm))
   r.appendChild(container, frameHostNode)
   # Pages use the same overlay and guarded rendered-property selection path
   # as component previews. A layer record alone has no computed properties.

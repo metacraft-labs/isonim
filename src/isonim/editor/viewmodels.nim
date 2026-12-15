@@ -107,6 +107,10 @@ type
       ## search query becomes non-empty. Restored when the query is
       ## cleared so the user's manual collapse / expand state isn't
       ## lost by the filter's auto-expand behaviour.
+    expandedFolders*: Signal[Table[string, bool]]
+      ## Set of expanded sidebar folder keys (`"<group>/<folderPath>"`).
+      ## Folders also auto-expand transiently whenever `searchQuery` matches
+      ## a story inside them, without mutating this manual set.
     filteredItems*: Memo[seq[StoryGroup]]
 
   StoryboardCommandKind* = enum
@@ -740,11 +744,15 @@ type
     workspacePermissions*: Signal[EditorWorkspacePermissions]
     workspaceSettingSpecs*: Signal[seq[WorkspaceSettingSpec]]
       ## Project-defined workspace-wide setting pickers rendered in the central
-      ## top bar beside the screen-size selector.
+      ## top bar and/or organized Settings Menu popover.
     workspaceSettingValues*: Signal[Table[string, string]]
       ## Active workspace-wide setting values keyed by `WorkspaceSettingSpec.key`.
     workspaceSettingChangedHook*: WorkspaceSettingChangedHook
       ## Optional project callback notified whenever a workspace setting changes.
+    storySettingValues*: Signal[Table[string, Table[string, string]]]
+      ## Active per-story setting values keyed by `storySettingsKey(story)` -> `settingKey`.
+    storySettingChangedHook*: StorySettingChangedHook
+      ## Optional project callback notified whenever a story-scoped setting changes.
     sourceAdapterReady*: Signal[bool]
     workspaceEditStage*: Signal[WorkspaceEditStage]
     locallyEditedTokens*: Signal[seq[string]]
@@ -5155,6 +5163,25 @@ proc toggleGroup*(sidebar: SidebarVM; groupName: string) =
     for i in 0 ..< result.len:
       if result[i].name == groupName:
         result[i].expanded = not result[i].expanded
+
+proc toggleFolder*(sidebar: SidebarVM; folderKey: string) =
+  sidebar.expandedFolders.update proc(prev: Table[string, bool]): Table[string, bool] =
+    result = prev
+    if result.getOrDefault(folderKey, false):
+      result.del folderKey
+    else:
+      result[folderKey] = true
+
+proc setFolderExpanded*(sidebar: SidebarVM; folderKey: string; expanded: bool) =
+  sidebar.expandedFolders.update proc(prev: Table[string, bool]): Table[string, bool] =
+    result = prev
+    if expanded:
+      result[folderKey] = true
+    else:
+      result.del folderKey
+
+proc isFolderExpanded*(sidebar: SidebarVM; folderKey: string): bool =
+  sidebar.expandedFolders.val.getOrDefault(folderKey, false)
 
 proc setSearch*(sidebar: SidebarVM; query: string) =
   ## M-EVP-9: update the live search query. When the query transitions
@@ -16109,6 +16136,7 @@ proc createSidebarVM*(): SidebarVM =
   let searchQuery = createSignal("")
   let activeCategory = createSignal(none(StoryKind))
   let priorExpansion = createSignal(none(SidebarSectionExpansion))
+  let expandedFolders = createSignal(initTable[string, bool]())
 
   let filteredItems = createMemo[seq[StoryGroup]](proc(): seq[StoryGroup] =
     let query = searchQuery.val.toLowerAscii()
@@ -16123,8 +16151,15 @@ proc createSidebarVM*(): SidebarVM =
         description: g.description,
         expanded: g.expanded)
       for item in g.items:
-        if query in item.name.toLowerAscii() or
-            query in item.description.toLowerAscii():
+        var matched = query in item.name.toLowerAscii() or
+            query in item.description.toLowerAscii() or
+            query in g.name.toLowerAscii()
+        if not matched:
+          for fp in item.folderPaths:
+            if query in fp.toLowerAscii():
+              matched = true
+              break
+        if matched:
           filtered.items.add item
       if filtered.items.len > 0:
         result.add filtered
@@ -16136,6 +16171,7 @@ proc createSidebarVM*(): SidebarVM =
     searchQuery: searchQuery,
     activeCategory: activeCategory,
     priorExpansion: priorExpansion,
+    expandedFolders: expandedFolders,
     filteredItems: filteredItems)
 
 proc createStoryboardVM*(): StoryboardVM =
@@ -19440,6 +19476,8 @@ proc createEditorVM*(): EditorVM =
   let workspacePermissions = createSignal(defaultWorkspacePermissions())
   let workspaceSettingSpecs = createSignal[seq[WorkspaceSettingSpec]](@[])
   let workspaceSettingValues = createSignal[Table[string, string]](initTable[string, string]())
+  let storySettingValues = createSignal[Table[string, Table[string, string]]](
+    initTable[string, Table[string, string]]())
   let sourceAdapterReady = createSignal(false)
   let workspaceEditStage = createSignal(wesClean)
   let workspaceEditDiagnostics = createSignal[seq[WorkspaceEditDiagnostic]](@[])
@@ -19568,6 +19606,8 @@ proc createEditorVM*(): EditorVM =
     workspaceSettingSpecs: workspaceSettingSpecs,
     workspaceSettingValues: workspaceSettingValues,
     workspaceSettingChangedHook: nil,
+    storySettingValues: storySettingValues,
+    storySettingChangedHook: nil,
     sourceAdapterReady: sourceAdapterReady,
     workspaceEditStage: workspaceEditStage,
     locallyEditedTokens: createSignal[seq[string]](@[]),
@@ -19708,4 +19748,154 @@ proc setWorkspaceSetting*(vm: EditorVM; key, value: string) =
   if vm.workspaceSettingChangedHook != nil:
     vm.workspaceSettingChangedHook(key, value)
   if reloads:
+    vm.preview.sourceGeneration.val = vm.preview.sourceGeneration.value + 1
+
+proc resetWorkspaceSettings*(vm: EditorVM; keys: seq[string] = @[]) =
+  ## Reset all workspace-wide settings (or only those listed in `keys`) back to
+  ## their declared `defaultValue`. Fires `workspaceSettingChangedHook` for
+  ## each changed key and bumps `sourceGeneration` once if any changed key
+  ## declares `reloadsPreview`.
+  var next = vm.workspaceSettingValues.value
+  var changedKeys: seq[tuple[k, v: string]] = @[]
+  var needsReload = false
+  for spec in vm.workspaceSettingSpecs.value:
+    if keys.len > 0 and spec.key notin keys:
+      continue
+    var defVal = spec.defaultValue
+    if defVal.len == 0 and spec.options.len > 0:
+      defVal = spec.options[0].value
+    if next.getOrDefault(spec.key, "") != defVal:
+      next[spec.key] = defVal
+      changedKeys.add((spec.key, defVal))
+      if spec.reloadsPreview:
+        needsReload = true
+  if changedKeys.len == 0:
+    return
+  vm.workspaceSettingValues.val = next
+  vm.persistWorkspaceSettings(next)
+  if vm.workspaceSettingChangedHook != nil:
+    for entry in changedKeys:
+      vm.workspaceSettingChangedHook(entry.k, entry.v)
+  if needsReload:
+    vm.preview.sourceGeneration.val = vm.preview.sourceGeneration.value + 1
+
+proc storySettingsKey*(story: StoryRef): string =
+  story.group & "/" & story.name
+
+proc storySettingSpecsFor*(vm: EditorVM; story: StoryRef): seq[WorkspaceSettingSpec] =
+  ## Look up the declared per-story settings for `story` from the sidebar groups.
+  for group in vm.sidebar.groups.val:
+    if group.name != story.group:
+      continue
+    for item in group.items:
+      if item.name == story.name:
+        return item.settings
+  @[]
+
+proc activeStorySettingSpecs*(vm: EditorVM): seq[WorkspaceSettingSpec] =
+  ## Declared per-story settings for the currently selected story (empty if none).
+  vm.storySettingSpecsFor(vm.selectedStory.val)
+
+proc initStorySettings*(vm: EditorVM; onChanged: StorySettingChangedHook = nil) =
+  ## Seed default per-story setting values for every story that declares
+  ## `StoryItem.settings`, preserving any existing session values for matching
+  ## valid options.
+  vm.storySettingChangedHook = onChanged
+  let existing = vm.storySettingValues.value
+  var merged = initTable[string, Table[string, string]]()
+  for group in vm.sidebar.groups.value:
+    for item in group.items:
+      if item.settings.len == 0:
+        continue
+      let skey = group.name & "/" & item.name
+      var storyVals = initTable[string, string]()
+      let prevStory = existing.getOrDefault(skey, initTable[string, string]())
+      for spec in item.settings:
+        var chosen = spec.defaultValue
+        if prevStory.hasKey(spec.key):
+          let cand = prevStory[spec.key]
+          if spec.options.len == 0:
+            chosen = cand
+          else:
+            for opt in spec.options:
+              if opt.value == cand:
+                chosen = cand
+                break
+        if chosen.len == 0 and spec.options.len > 0:
+          chosen = spec.options[0].value
+        storyVals[spec.key] = chosen
+      merged[skey] = storyVals
+  vm.storySettingValues.val = merged
+
+proc storySetting*(vm: EditorVM; story: StoryRef; key: string; fallback = ""): string =
+  ## Reactively read the active value of per-story setting `key` for `story`.
+  let allVals = vm.storySettingValues.val
+  let skey = storySettingsKey(story)
+  if allVals.hasKey(skey) and allVals[skey].hasKey(key):
+    return allVals[skey][key]
+  for spec in vm.storySettingSpecsFor(story):
+    if spec.key == key:
+      if spec.defaultValue.len > 0: return spec.defaultValue
+      if spec.options.len > 0: return spec.options[0].value
+  fallback
+
+proc setStorySetting*(vm: EditorVM; story: StoryRef; key, value: string) =
+  ## Update a story-scoped setting for `story`, notify `storySettingChangedHook`,
+  ## and bump `sourceGeneration` when the setting declares `reloadsPreview`.
+  let specs = vm.storySettingSpecsFor(story)
+  var specFound = false
+  var reloads = false
+  for spec in specs:
+    if spec.key == key:
+      specFound = true
+      reloads = spec.reloadsPreview
+      var valid = false
+      for opt in spec.options:
+        if opt.value == value:
+          valid = true
+          break
+      if not valid and spec.options.len > 0:
+        return
+      break
+  let skey = storySettingsKey(story)
+  var allVals = vm.storySettingValues.value
+  var storyVals = allVals.getOrDefault(skey, initTable[string, string]())
+  if storyVals.getOrDefault(key, "") == value and specFound:
+    return
+  storyVals[key] = value
+  allVals[skey] = storyVals
+  vm.storySettingValues.val = allVals
+  if vm.storySettingChangedHook != nil:
+    vm.storySettingChangedHook(story, key, value)
+  if reloads:
+    vm.preview.sourceGeneration.val = vm.preview.sourceGeneration.value + 1
+
+proc resetStorySettings*(vm: EditorVM; story: StoryRef; keys: seq[string] = @[]) =
+  ## Reset story-scoped settings for `story` back to their declared defaults.
+  let specs = vm.storySettingSpecsFor(story)
+  if specs.len == 0: return
+  let skey = storySettingsKey(story)
+  var allVals = vm.storySettingValues.value
+  var storyVals = allVals.getOrDefault(skey, initTable[string, string]())
+  var changedKeys: seq[tuple[k, v: string]] = @[]
+  var needsReload = false
+  for spec in specs:
+    if keys.len > 0 and spec.key notin keys:
+      continue
+    var defVal = spec.defaultValue
+    if defVal.len == 0 and spec.options.len > 0:
+      defVal = spec.options[0].value
+    if storyVals.getOrDefault(spec.key, "") != defVal:
+      storyVals[spec.key] = defVal
+      changedKeys.add((spec.key, defVal))
+      if spec.reloadsPreview:
+        needsReload = true
+  if changedKeys.len == 0:
+    return
+  allVals[skey] = storyVals
+  vm.storySettingValues.val = allVals
+  if vm.storySettingChangedHook != nil:
+    for entry in changedKeys:
+      vm.storySettingChangedHook(story, entry.k, entry.v)
+  if needsReload:
     vm.preview.sourceGeneration.val = vm.preview.sourceGeneration.value + 1

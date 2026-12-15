@@ -71,6 +71,9 @@ type
     onWorkspaceSettingChanged*: WorkspaceSettingChangedHook
       ## Optional callback fired whenever any workspace setting initializes or
       ## changes.
+    onStorySettingChanged*: StorySettingChangedHook
+      ## Optional callback fired whenever a story-scoped setting (`StoryItem.settings`)
+      ## changes.
     variableBindings*: seq[PersistedPropertyBinding]
       ## VBIND-M5: persisted design-system variable bindings for this
       ## workspace, loaded from the JSON sidecar
@@ -157,6 +160,7 @@ proc newEditorWorkspace*(title: string;
                           workspaceSettings: seq[WorkspaceSettingSpec] = @[];
                           workspaceSettingsForcedDefaults: seq[string] = @[];
                           onWorkspaceSettingChanged: WorkspaceSettingChangedHook = nil;
+                          onStorySettingChanged: StorySettingChangedHook = nil;
                           variableBindings: seq[PersistedPropertyBinding] = @[];
                           variableBindingHistory:
                             seq[PropertyBindingHistoryEntry] = @[]):
@@ -197,6 +201,7 @@ proc newEditorWorkspace*(title: string;
     workspaceSettings: workspaceSettings,
     workspaceSettingsForcedDefaults: workspaceSettingsForcedDefaults,
     onWorkspaceSettingChanged: onWorkspaceSettingChanged,
+    onStorySettingChanged: onStorySettingChanged,
     variableBindings: variableBindings,
     variableBindingHistory: variableBindingHistory
   )
@@ -368,6 +373,7 @@ proc loadProjectData*(vm: EditorVM; workspace: EditorWorkspace) =
     workspace.workspaceSettings,
     workspace.onWorkspaceSettingChanged,
     workspace.workspaceSettingsForcedDefaults)
+  vm.initStorySettings(workspace.onStorySettingChanged)
   # Last, and after `preview.hook`: every assignment above writes a SIGNAL, so
   # the reactive graph already knows about it. `preview.hook` is a plain field
   # holding a closure, so replacing it changes what the preview would render

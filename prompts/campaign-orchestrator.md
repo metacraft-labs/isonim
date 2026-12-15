@@ -934,26 +934,27 @@ large.
 
 ---
 
-## N. Workspace-Wide Top-Bar Controls & Picker Guidelines
+## N. Workspace-Wide & Story-Scoped Settings Guidelines
 
-When a project exposes workspace-wide settings in its IsoNim Editor instance
-(`EditorWorkspace.workspaceSettings`), the editor renders them in the central
-top-bar area beside the screen-size selector and propagates changes across all
-displayed stories. Enforce these control and icon defaults in reviews and fixes:
+Enforce strict scope and top-bar hygiene in reviews and fixes:
 
-- **2-mode Light / Dark theme**: instantiate `lightDarkThemeSetting(...)`
-  (Moon & Sun icon toggle, `reloadsPreview: true`).
-- **Multi-theme (3+ themes)**: instantiate `multiThemeSetting(...)` (palette
-  icon + labeled searchable dropdown).
-- **Language / Locale picker**: instantiate `languagePickerSetting(...)` (globe
-  icon + labeled searchable dropdown).
-- **>2 choices**: instantiate `searchableDropdownSetting(...)` (or `wskAuto`,
-  which selects a searchable dropdown whenever `options.len > 2`).
-- **Binary visual toggle**: instantiate `segmentedToggleSetting(...)` and gate
-  dependent sub-controls with `visibleWhenKey` / `visibleWhenValue`.
-- **Custom workspace pickers**: projects retain full freedom to instantiate
-  `customWorkspaceSetting(...)` (`wskCustom` + `customControlMount`) whenever a
-  bespoke picker is warranted.
-- **Propagation**: propagate changes to every displayed story (`reloadsPreview: true`
-  for stylesheet/palette switches; live iframe attribute sync + initial HTML
-  stamping for CSS-only switches).
+- **Global vs story scope**: put ONLY truly universal settings (Theme, Language,
+  Density, global flags) in `EditorWorkspace.workspaceSettings`. Put feature- or
+  component-specific settings (highlight modes, border thicknesses, folding
+  toggles) on the **relevant stories** via `StoryItem.settings` +
+  `onStorySettingChanged`, which render in a dedicated story bar above the
+  preview frame only when that story is active.
+- **No fighting for top-bar space**: pin at most 1–2 universal quick-toggles
+  (`wspTopBar`, e.g. `lightDarkThemeSetting`) in the top bar. Organize all
+  secondary or complex global settings into the hierarchical **Workspace Settings
+  Menu** via `workspaceSettingsMenuGroup("Section", [...])` (nestable via
+  `"Parent / Child"` paths) or `placement = wspMenu`.
+- **Canonical controls & icons**:
+  - **2-mode Light / Dark theme**: `lightDarkThemeSetting(...)` (Moon & Sun icons).
+  - **Multi-theme (3+ themes)**: `multiThemeSetting(...)` (palette icon + searchable dropdown).
+  - **Language / Locale picker**: `languagePickerSetting(...)` (globe icon + searchable dropdown).
+  - **>2 choices**: `searchableDropdownSetting(...)` (or `wskAuto` with `options.len > 2`).
+  - **Binary visual toggle**: `segmentedToggleSetting(...)` with `visibleWhenKey` / `visibleWhenValue` for dependent sub-controls.
+  - **Custom pickers**: `customWorkspaceSetting(...)` (`wskCustom` + `customControlMount`).
+- **Propagation**: `reloadsPreview: true` for stylesheet/palette switches; live
+  iframe attribute/event sync + initial HTML stamping for live switches.

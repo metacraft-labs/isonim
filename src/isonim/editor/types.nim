@@ -66,6 +66,18 @@ type
       ## single-story pilots are byte-unchanged. This is a general
       ## framework capability; no project-specific category names are
       ## hard-coded in the editor.
+    settings*: seq[WorkspaceSettingSpec]
+      ## Optional story-scoped settings surfaced ONLY when this story is
+      ## active (in the story's own settings bar/menu — never crowding the
+      ## global workspace top bar). Reuses `WorkspaceSettingSpec` and the
+      ## standard constructors in `workspace_controls.nim`.
+    folderPaths*: seq[string]
+      ## Optional hierarchical folder / taxonomy paths within this story's
+      ## group (separated by `" / "`, e.g., `@["Omniscience / Display Modes",
+      ## "By Editor Backend / Monaco"]`). Empty places the story directly under
+      ## its group (legacy flat behavior). Listing multiple paths places the
+      ## exact same story in multiple branches of the sidebar hierarchy to
+      ## support multi-criteria taxonomies.
 
   StoryRenderMetadata* = object
     ## Project-owned render metadata for a story, separate from sidebar copy.
@@ -169,18 +181,33 @@ type
     delete*: bool
 
   WorkspaceSettingControlKind* = enum
-    ## Presentation style for a project-defined workspace-wide top-bar picker.
+    ## Presentation style for a project-defined workspace or story setting.
     ## `wskAuto` applies the IsoNim control guidelines automatically:
     ##   - 2 choices with icons  -> compact icon toggle (e.g. Moon / Sun theme toggle)
     ##   - 2 choices without icons -> compact segmented pills
     ##   - >2 choices            -> labeled dropdown picker with search
-    ## `wskCustom` lets a workspace mount its own bespoke top-bar picker via
+    ## `wskCustom` lets a workspace mount its own bespoke control via
     ## `customControlMount`.
     wskAuto
     wskSegmented
     wskIconToggle
     wskDropdown
     wskCustom
+
+  WorkspaceSettingPlacement* = enum
+    ## Where a workspace-wide setting is placed so projects with complex global
+    ## settings never fight for top-bar space:
+    ##   - `wspAuto` (default): placed directly in the central top bar only when
+    ##     ungrouped (`group.len == 0`) and within the compact top-bar budget;
+    ##     grouped or overflow settings automatically live inside the organized
+    ##     Workspace Settings Menu popover.
+    ##   - `wspTopBar`: pinned directly in the central top bar (reserve for 1-2
+    ##     truly universal quick-toggles such as Dark/Light Theme or Language).
+    ##   - `wspMenu`: placed inside the organized Workspace Settings Menu popover
+    ##     (grouped by `group`, supporting arbitrary nesting via `" / "`).
+    wspAuto
+    wspTopBar
+    wspMenu
 
   WorkspaceCustomControlHost* = RootRef
     ## Opaque host element handed to a `wskCustom` control mount (the DOM
@@ -190,13 +217,13 @@ type
       host: WorkspaceCustomControlHost;
       getValue: proc(): string;
       setValue: proc(v: string)) {.closure.}
-    ## Escape hatch allowing a project to mount any bespoke top-bar picker when
+    ## Escape hatch allowing a project to mount any bespoke picker when
     ## the standard controls (`wskIconToggle`, `wskSegmented`, `wskDropdown`)
     ## do not fit the project's needs.
 
   WorkspaceSettingOption* = object
-    ## One selectable option for a project-defined workspace-wide picker in
-    ## the editor's central top bar (e.g., `"dark"` -> `"Dark"`).
+    ## One selectable option for a project-defined workspace or story setting
+    ## (e.g., `"dark"` -> `"Dark"`).
     value*: string
     label*: string
     icon*: string
@@ -204,14 +231,22 @@ type
       ## `"sliders"`).
 
   WorkspaceSettingSpec* = object
-    ## Project-defined workspace-wide setting surfaced as a picker in the
-    ## central top bar beside the screen-size selector and propagated to
-    ## every displayed story.
+    ## Project-defined setting spec reused for both workspace-wide settings
+    ## (top bar + organized Settings Menu) and story-scoped settings (`StoryItem.settings`).
     key*: string
     label*: string
     defaultValue*: string
     options*: seq[WorkspaceSettingOption]
     controlKind*: WorkspaceSettingControlKind
+    placement*: WorkspaceSettingPlacement
+      ## Top-bar vs organized Settings Menu placement (`wspAuto` by default).
+    group*: string
+      ## Optional hierarchical menu section path separated by `" / "`
+      ## (e.g., `"Appearance"`, `"Editor / Diff"`, `"Debugging / Omniscience"`).
+      ## Any non-empty `group` automatically organizes the setting inside the
+      ## Settings Menu (unless explicitly overridden with `wspTopBar`).
+    description*: string
+      ## Optional concise helper caption shown inside the Settings Menu row.
     icon*: string
       ## Optional leading icon key for the picker trigger (e.g. `"globe"` for a
       ## language picker, `"palette"` for a multi-theme picker).
@@ -219,19 +254,21 @@ type
       ## Force search input in dropdowns (also enabled automatically for
       ## `wskDropdown` and `wskAuto` with >2 options).
     visibleWhenKey*: string
-      ## Optional conditional visibility: show this picker only when the
+      ## Optional conditional visibility: show this setting only when the
       ## setting named `visibleWhenKey` currently equals `visibleWhenValue`.
     visibleWhenValue*: string
     reloadsPreview*: bool
       ## When true (default), changing this setting bumps
       ## `vm.preview.sourceGeneration` so every preview frame re-renders from
-      ## `previewHook`. When false, `onWorkspaceSettingChanged` applies the
-      ## change live in place (e.g., DOM attributes on live preview iframes)
-      ## while future story switches still read the updated value.
+      ## `previewHook`. When false, `onWorkspaceSettingChanged` /
+      ## `onStorySettingChanged` applies the change live in place (e.g., DOM
+      ## attributes on live preview iframes) while future story switches still
+      ## read the updated value.
     customControlMount*: WorkspaceCustomControlMount
       ## Optional custom mount invoked when `controlKind == wskCustom`.
 
   WorkspaceSettingChangedHook* = proc(key, value: string) {.closure.}
+  StorySettingChangedHook* = proc(story: StoryRef; key, value: string) {.closure.}
 
   EditorCommandState* = object
     kind*: EditorCommandKind
