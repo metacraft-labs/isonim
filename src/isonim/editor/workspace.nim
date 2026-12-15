@@ -62,6 +62,15 @@ type
       ## listed backends appear in the left-edge strip and the VM's active
       ## platform is forced into the allowed set at workspace-apply time.
     panels*: PanelVisibility
+    workspaceSettings*: seq[WorkspaceSettingSpec]
+      ## Project-defined workspace-wide setting pickers shown in the central
+      ## top bar beside the screen-size selector and propagated to all stories.
+    workspaceSettingsForcedDefaults*: seq[string]
+      ## Setting keys whose declared `defaultValue` should win over persisted
+      ## storage on initial load (e.g., an explicit URL parameter override).
+    onWorkspaceSettingChanged*: WorkspaceSettingChangedHook
+      ## Optional callback fired whenever any workspace setting initializes or
+      ## changes.
     variableBindings*: seq[PersistedPropertyBinding]
       ## VBIND-M5: persisted design-system variable bindings for this
       ## workspace, loaded from the JSON sidecar
@@ -145,6 +154,9 @@ proc newEditorWorkspace*(title: string;
                           platform = pbWeb;
                           allowedPlatforms: set[PreviewBackend] = {};
                           panels = defaultPanelVisibility();
+                          workspaceSettings: seq[WorkspaceSettingSpec] = @[];
+                          workspaceSettingsForcedDefaults: seq[string] = @[];
+                          onWorkspaceSettingChanged: WorkspaceSettingChangedHook = nil;
                           variableBindings: seq[PersistedPropertyBinding] = @[];
                           variableBindingHistory:
                             seq[PropertyBindingHistoryEntry] = @[]):
@@ -182,6 +194,9 @@ proc newEditorWorkspace*(title: string;
     platform: platform,
     allowedPlatforms: allowedPlatforms,
     panels: panels,
+    workspaceSettings: workspaceSettings,
+    workspaceSettingsForcedDefaults: workspaceSettingsForcedDefaults,
+    onWorkspaceSettingChanged: onWorkspaceSettingChanged,
     variableBindings: variableBindings,
     variableBindingHistory: variableBindingHistory
   )
@@ -349,6 +364,10 @@ proc loadProjectData*(vm: EditorVM; workspace: EditorWorkspace) =
   vm.sourceAdapterReady.val = workspace.sourceAdapterReady or
     not workspace.editAdapter.isNil
   vm.allowedPlatforms = workspace.allowedPlatforms
+  vm.initWorkspaceSettings(
+    workspace.workspaceSettings,
+    workspace.onWorkspaceSettingChanged,
+    workspace.workspaceSettingsForcedDefaults)
   # Last, and after `preview.hook`: every assignment above writes a SIGNAL, so
   # the reactive graph already knows about it. `preview.hook` is a plain field
   # holding a closure, so replacing it changes what the preview would render

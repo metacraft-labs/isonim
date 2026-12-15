@@ -240,3 +240,18 @@ repo list says which one and what is in it, so this file does not name it.
 When user requests refine editor behavior, check the relevant spec first. If the
 request changes the intended behavior, update the spec in the specs repo in the
 same change set.
+
+## Workspace-Wide Editor Controls
+
+Projects integrating the IsoNim Editor declare workspace-wide settings via
+`EditorWorkspace.workspaceSettings` (`WorkspaceSettingSpec`). Standard ready-to-use
+constructors live in `isonim/editor/workspace_controls.nim` (re-exported by
+`isonim/editor`) so project editors can instantiate them by filling in the blanks,
+while retaining full freedom to mount custom pickers via `customWorkspaceSetting`:
+
+- **Light / Dark theme (2 options)**: `lightDarkThemeSetting(...)` (Moon/Sun icon toggle).
+- **Multi-theme (3+ options)**: `multiThemeSetting(...)` (palette icon + searchable dropdown).
+- **Language / Locale picker**: `languagePickerSetting(...)` (globe icon + searchable dropdown).
+- **More than 2 choices**: `searchableDropdownSetting(...)` (or `wskAuto` when `options.len > 2`).
+- **Binary visual toggle**: `segmentedToggleSetting(...)`, with `visibleWhenKey` / `visibleWhenValue` for dependent sub-knobs.
+- **Custom picker escape hatch**: `customWorkspaceSetting(...)` (`wskCustom` + `customControlMount`).

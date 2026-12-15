@@ -931,3 +931,29 @@ rather than `inject` during a running campaign.
 Re-read these whenever you doubt your operating contract. The cost
 of reading is small; the cost of acting on a wrong assumption is
 large.
+
+---
+
+## N. Workspace-Wide Top-Bar Controls & Picker Guidelines
+
+When a project exposes workspace-wide settings in its IsoNim Editor instance
+(`EditorWorkspace.workspaceSettings`), the editor renders them in the central
+top-bar area beside the screen-size selector and propagates changes across all
+displayed stories. Enforce these control and icon defaults in reviews and fixes:
+
+- **2-mode Light / Dark theme**: instantiate `lightDarkThemeSetting(...)`
+  (Moon & Sun icon toggle, `reloadsPreview: true`).
+- **Multi-theme (3+ themes)**: instantiate `multiThemeSetting(...)` (palette
+  icon + labeled searchable dropdown).
+- **Language / Locale picker**: instantiate `languagePickerSetting(...)` (globe
+  icon + labeled searchable dropdown).
+- **>2 choices**: instantiate `searchableDropdownSetting(...)` (or `wskAuto`,
+  which selects a searchable dropdown whenever `options.len > 2`).
+- **Binary visual toggle**: instantiate `segmentedToggleSetting(...)` and gate
+  dependent sub-controls with `visibleWhenKey` / `visibleWhenValue`.
+- **Custom workspace pickers**: projects retain full freedom to instantiate
+  `customWorkspaceSetting(...)` (`wskCustom` + `customControlMount`) whenever a
+  bespoke picker is warranted.
+- **Propagation**: propagate changes to every displayed story (`reloadsPreview: true`
+  for stylesheet/palette switches; live iframe attribute sync + initial HTML
+  stamping for CSS-only switches).

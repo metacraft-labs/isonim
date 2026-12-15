@@ -738,6 +738,13 @@ type
       ## query whether or not they remember it, and the editor saying so is
       ## the difference between a scoped change and a surprise.
     workspacePermissions*: Signal[EditorWorkspacePermissions]
+    workspaceSettingSpecs*: Signal[seq[WorkspaceSettingSpec]]
+      ## Project-defined workspace-wide setting pickers rendered in the central
+      ## top bar beside the screen-size selector.
+    workspaceSettingValues*: Signal[Table[string, string]]
+      ## Active workspace-wide setting values keyed by `WorkspaceSettingSpec.key`.
+    workspaceSettingChangedHook*: WorkspaceSettingChangedHook
+      ## Optional project callback notified whenever a workspace setting changes.
     sourceAdapterReady*: Signal[bool]
     workspaceEditStage*: Signal[WorkspaceEditStage]
     locallyEditedTokens*: Signal[seq[string]]
@@ -19431,6 +19438,8 @@ proc createEditorVM*(): EditorVM =
       ResponsiveBreakpoint(label: "", condition: "", minWidth: -1,
                            maxWidth: -1))
   let workspacePermissions = createSignal(defaultWorkspacePermissions())
+  let workspaceSettingSpecs = createSignal[seq[WorkspaceSettingSpec]](@[])
+  let workspaceSettingValues = createSignal[Table[string, string]](initTable[string, string]())
   let sourceAdapterReady = createSignal(false)
   let workspaceEditStage = createSignal(wesClean)
   let workspaceEditDiagnostics = createSignal[seq[WorkspaceEditDiagnostic]](@[])
@@ -19556,6 +19565,9 @@ proc createEditorVM*(): EditorVM =
     previewRenderedWidth: previewRenderedWidth,
     activeBreakpoint: activeBreakpoint,
     workspacePermissions: workspacePermissions,
+    workspaceSettingSpecs: workspaceSettingSpecs,
+    workspaceSettingValues: workspaceSettingValues,
+    workspaceSettingChangedHook: nil,
     sourceAdapterReady: sourceAdapterReady,
     workspaceEditStage: workspaceEditStage,
     locallyEditedTokens: createSignal[seq[string]](@[]),
@@ -19605,3 +19617,95 @@ proc createEditorVM*(): EditorVM =
         nondet.storageSet("isonim-editor-ai-drawer",
           $(%*{"open": open, "activeChatId": active}))
       except: discard # Preserve optional preferences even for native JS storage errors.
+
+proc workspaceSettingsStorageKey*(workspaceId: string): string =
+  "isonim-editor-workspace-settings:" & (if workspaceId.len > 0: workspaceId else: "default")
+
+proc workspaceSetting*(vm: EditorVM; key: string; fallback = ""): string =
+  ## Read the active value of workspace-wide setting `key` reactively.
+  let vals = vm.workspaceSettingValues.val
+  if vals.hasKey(key): vals[key] else: fallback
+
+proc persistWorkspaceSettings(vm: EditorVM; vals: Table[string, string]) =
+  when defined(js):
+    try:
+      var obj = newJObject()
+      for k, v in vals:
+        obj[k] = %v
+      nondet.storageSet(workspaceSettingsStorageKey(vm.workspaceId), $obj)
+    except: discard
+  else:
+    discard vm
+    discard vals
+
+proc initWorkspaceSettings*(vm: EditorVM;
+                            specs: seq[WorkspaceSettingSpec];
+                            onChanged: WorkspaceSettingChangedHook = nil;
+                            forceDefaults: seq[string] = @[]) =
+  ## Install project-defined workspace settings onto `vm`, restoring persisted
+  ## values from storage when they still match a declared option (unless listed
+  ## in `forceDefaults`, e.g., an explicit URL query override).
+  vm.workspaceSettingSpecs.val = specs
+  vm.workspaceSettingChangedHook = onChanged
+  var merged = initTable[string, string]()
+  let existing = vm.workspaceSettingValues.value
+  var stored = initTable[string, string]()
+  when defined(js):
+    try:
+      let raw = nondet.storageGet(workspaceSettingsStorageKey(vm.workspaceId))
+      if raw.len > 0:
+        let node = parseJson(raw)
+        if node.kind == JObject:
+          for k, v in node:
+            if v.kind == JString:
+              stored[k] = v.getStr
+    except: discard
+
+  for spec in specs:
+    var chosen = spec.defaultValue
+    if spec.key notin forceDefaults:
+      var candidate = ""
+      if existing.hasKey(spec.key):
+        candidate = existing[spec.key]
+      elif stored.hasKey(spec.key):
+        candidate = stored[spec.key]
+      if candidate.len > 0:
+        for opt in spec.options:
+          if opt.value == candidate:
+            chosen = candidate
+            break
+    if chosen.len == 0 and spec.options.len > 0:
+      chosen = spec.options[0].value
+    merged[spec.key] = chosen
+  vm.workspaceSettingValues.val = merged
+  if onChanged != nil:
+    for spec in specs:
+      onChanged(spec.key, merged.getOrDefault(spec.key, spec.defaultValue))
+
+proc setWorkspaceSetting*(vm: EditorVM; key, value: string) =
+  ## Update a workspace-wide setting, persist it, notify the project hook,
+  ## and reload previews when the setting declares `reloadsPreview`.
+  var specFound = false
+  var reloads = true
+  for spec in vm.workspaceSettingSpecs.value:
+    if spec.key == key:
+      specFound = true
+      reloads = spec.reloadsPreview
+      var valid = false
+      for opt in spec.options:
+        if opt.value == value:
+          valid = true
+          break
+      if not valid and spec.options.len > 0:
+        return
+      break
+  var next = vm.workspaceSettingValues.value
+  if next.getOrDefault(key, "") == value and specFound:
+    return
+  next[key] = value
+  vm.workspaceSettingValues.val = next
+  vm.persistWorkspaceSettings(next)
+  if vm.workspaceSettingChangedHook != nil:
+    vm.workspaceSettingChangedHook(key, value)
+  if reloads:
+    vm.preview.sourceGeneration.val = vm.preview.sourceGeneration.value + 1

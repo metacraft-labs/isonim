@@ -7,7 +7,9 @@
 import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/workspace
+import isonim/editor/workspace_controls
 
 export types
 export viewmodels
 export workspace
+export workspace_controls

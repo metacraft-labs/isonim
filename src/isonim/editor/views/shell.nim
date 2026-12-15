@@ -4689,6 +4689,408 @@ proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
       if fullScreen and not revealed: "none" else: "auto")
   group
 
+proc workspaceSettingIconSvg(name: string): string =
+  ## Canonical crisp 16x16 stroke SVGs for common workspace-wide top-bar knobs
+  ## (light/dark theme icons, language globe, multi-theme palette, sliders).
+  case name.toLowerAscii
+  of "moon":
+    """<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.2 9.9A5.5 5.5 0 0 1 6.1 2.8a5.6 5.6 0 1 0 7.1 7.1Z"/></svg>"""
+  of "sun":
+    """<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>"""
+  of "globe":
+    """<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2a9.2 9.2 0 0 1 0 12M8 2a9.2 9.2 0 0 0 0 12"/></svg>"""
+  of "palette":
+    """<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2a6 6 0 1 0 0 12c.9 0 1.4-.5 1.4-1.2 0-.4-.1-.7-.3-1-.2-.3-.3-.6-.3-1 0-.7.5-1.2 1.2-1.2h1.4A2.6 2.6 0 0 0 14 7c0-2.8-2.7-5-6-5Z"/><circle cx="5.5" cy="7" r=".7" fill="currentColor"/><circle cx="7.5" cy="4.8" r=".7" fill="currentColor"/><circle cx="10.5" cy="5.5" r=".7" fill="currentColor"/></svg>"""
+  of "sliders":
+    """<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5.5" cy="4.5" r="1.4" fill="currentColor"/><circle cx="10.5" cy="8" r="1.4" fill="currentColor"/><circle cx="6.5" cy="11.5" r="1.4" fill="currentColor"/></svg>"""
+  else:
+    ""
+
+proc setWorkspaceIconHtml[E](node: E; svg: string) =
+  when isDomViewHost(E):
+    let s = cstring(svg)
+    {.emit: ["if (", node, ") { ", node, ".innerHTML = ", s, "; }"].}
+  else:
+    discard node
+    discard svg
+
+proc effectiveWorkspaceControlKind(sp: WorkspaceSettingSpec): WorkspaceSettingControlKind =
+  if sp.controlKind != wskAuto:
+    return sp.controlKind
+  if sp.options.len > 2:
+    return wskDropdown
+  for opt in sp.options:
+    if opt.icon.len > 0:
+      return wskIconToggle
+  wskSegmented
+
+proc renderWorkspaceSettingsCluster[R, E](r: R; vm: EditorVM): E =
+  ## Project-defined workspace-wide setting pickers rendered in the central
+  ## top-bar area beside the screen-size strip. Follows IsoNim workspace
+  ## control guidelines:
+  ##   - 2 choices with icons (e.g. Dark/Light Moon & Sun): compact icon toggle
+  ##   - 2 choices without icons: compact segmented pills
+  ##   - >2 choices or `wskDropdown` (e.g. multi-theme, language): labeled
+  ##     dropdown picker with live search filter
+  let cluster = ui(r):
+    tdiv(`data-toolbar-cluster` = "workspace-settings",
+         `data-workspace-settings-cluster` = "true",
+         display = "none", align_items = "center",
+         gap = "8px", flex_shrink = "0")
+
+  let capturedVm = vm
+  var disposeInner: proc() = nil
+
+  createRenderEffect proc() =
+    let specs = capturedVm.workspaceSettingSpecs.val
+    if disposeInner != nil:
+      disposeInner()
+      disposeInner = nil
+    r.clearChildren(cluster)
+    if specs.len == 0:
+      r.setStyle(cluster, "display", "none")
+      return
+    r.setStyle(cluster, "display", "inline-flex")
+
+    let sep = ui(r):
+      tdiv(width = "1px", height = "16px",
+           background_color = border, flex_shrink = "0")
+    r.appendChild(cluster, sep)
+
+    createDetachedRoot(proc(dispose: proc()) =
+      disposeInner = dispose
+      for specIdx in 0 ..< specs.len:
+        closureScope:
+          let sp = specs[specIdx]
+          let kind = effectiveWorkspaceControlKind(sp)
+          let curVal = capturedVm.workspaceSettingValues.value.getOrDefault(
+            sp.key, sp.defaultValue)
+
+          var itemWrap: E
+          discard ui(r):
+            tdiv(ref = itemWrap,
+                 `data-workspace-setting` = sp.key,
+                 `data-workspace-setting-kind` = $kind,
+                 display = "inline-flex", align_items = "center",
+                 gap = "4px", flex_shrink = "0", position = "relative")
+          r.appendChild(cluster, itemWrap)
+
+          if kind == wskCustom and sp.customControlMount != nil:
+            when isDomViewHost(E):
+              let mountHost = cast[WorkspaceCustomControlHost](itemWrap)
+              sp.customControlMount(
+                mountHost,
+                proc(): string =
+                  capturedVm.workspaceSettingValues.val.getOrDefault(sp.key, sp.defaultValue),
+                proc(nextVal: string) =
+                  capturedVm.setWorkspaceSetting(sp.key, nextVal))
+          elif kind == wskIconToggle:
+            # Compact iconic toggle trough (e.g. Moon | Sun for Dark / Light).
+            var trough: E
+            discard ui(r):
+              tdiv(ref = trough,
+                   role = "group",
+                   `aria-label` = sp.label,
+                   display = "inline-flex", align_items = "center",
+                   gap = "1px",
+                   background_color = bgSurface,
+                   border = "1px solid " & border,
+                   border_radius = "6px", padding = "1px 2px")
+            r.appendChild(itemWrap, trough)
+            var btnNodes: seq[tuple[val: string, el: E]] = @[]
+            for optIdx in 0 ..< sp.options.len:
+              closureScope:
+                let optVal = sp.options[optIdx].value
+                let optLbl = sp.options[optIdx].label
+                let svg = workspaceSettingIconSvg(sp.options[optIdx].icon)
+                var btn: E
+                discard ui(r):
+                  tdiv(ref = btn,
+                       role = "button", tabindex = "0",
+                       `aria-label` = sp.label & ": " & optLbl,
+                       title = sp.label & ": " & optLbl,
+                       `data-workspace-setting-key` = sp.key,
+                       `data-workspace-setting-option` = optVal,
+                       display = "inline-flex", align_items = "center",
+                       justify_content = "center",
+                       min_width = "24px", height = "22px",
+                       padding = "0 5px", border_radius = "4px",
+                       cursor = "pointer", user_select = "none",
+                       font_size = "11px", font_weight = "500")
+                if svg.len > 0:
+                  setWorkspaceIconHtml(btn, svg)
+                else:
+                  r.setTextContent(btn, optLbl)
+                r.addEventListener(btn, "click", proc() =
+                  capturedVm.setWorkspaceSetting(sp.key, optVal))
+                r.appendChild(trough, btn)
+                btnNodes.add((optVal, btn))
+
+            let capturedBtns = btnNodes
+            createRenderEffect proc() =
+              let vals = capturedVm.workspaceSettingValues.val
+              let activeVal = vals.getOrDefault(sp.key, sp.defaultValue)
+              for entry in capturedBtns:
+                let active = entry.val == activeVal
+                r.setAttribute(entry.el, "aria-pressed", if active: "true" else: "false")
+                r.setStyle(entry.el, "background-color",
+                  if active: "var(--isonim-bg-active-pill, rgba(255,255,255,0.12))" else: "transparent")
+                r.setStyle(entry.el, "color",
+                  if active: textPrimary else: textSecondary)
+
+          elif kind == wskDropdown:
+            # Labeled dropdown picker with live search filter (>2 choices or language).
+            let dropdownOpen = createSignal(false)
+            let searchQuery = createSignal("")
+            var triggerBtn: E
+            var valueLabelEl: E
+            var leadIconEl: E
+            let leadSvg = workspaceSettingIconSvg(sp.icon)
+            discard ui(r):
+              tdiv(ref = triggerBtn,
+                   role = "button", tabindex = "0",
+                   `aria-haspopup` = "listbox",
+                   `aria-expanded` = "false",
+                   `aria-label` = sp.label,
+                   title = sp.label,
+                   `data-workspace-setting-trigger` = sp.key,
+                   display = "inline-flex", align_items = "center",
+                   gap = "5px", height = "24px",
+                   padding = "0 7px",
+                   background_color = bgSurface,
+                   border = "1px solid " & border,
+                   border_radius = "6px",
+                   font_size = "11px", line_height = "1",
+                   color = textPrimary,
+                   cursor = "pointer", user_select = "none"):
+                if leadSvg.len > 0:
+                  tspan(ref = leadIconEl, display = "inline-flex",
+                        align_items = "center", color = textSecondary)
+                tspan(font_size = "10px", font_weight = "600",
+                      color = textSecondary, white_space = "nowrap"):
+                  text sp.label
+                tspan(ref = valueLabelEl, font_weight = "600",
+                      color = textPrimary, white_space = "nowrap"):
+                  text curVal
+                r.newCtIconHost(ctUiChevronDown, "12px")
+            if leadSvg.len > 0:
+              setWorkspaceIconHtml(leadIconEl, leadSvg)
+            r.appendChild(itemWrap, triggerBtn)
+
+            var popupEl: E
+            var searchInputEl: E
+            var listEl: E
+            discard ui(r):
+              tdiv(ref = popupEl,
+                   `data-workspace-setting-dropdown` = sp.key,
+                   position = "fixed", left = "0", top = "0",
+                   min_width = "168px", max_width = "240px",
+                   padding = "6px",
+                   background_color = "var(--isonim-bg-popup, #FCFBF8)",
+                   border = "1px solid var(--isonim-border-popup, #E5E0D7)",
+                   border_radius = "6px",
+                   box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
+                   z_index = "55",
+                   display = "none", flex_direction = "column", gap = "4px"):
+                input(ref = searchInputEl,
+                      `type` = "text",
+                      placeholder = "Search " & sp.label & "…",
+                      `aria-label` = "Search " & sp.label,
+                      `data-workspace-setting-search` = sp.key,
+                      width = "100%", box_sizing = "border-box",
+                      padding = "4px 7px",
+                      font_size = "11px", font_family = "inherit",
+                      color = textPrimary,
+                      background_color = bgSurface,
+                      border = "1px solid " & border,
+                      border_radius = "4px", outline = "none")
+                tdiv(ref = listEl, role = "listbox",
+                     `aria-label` = sp.label & " options",
+                     display = "flex", flex_direction = "column",
+                     gap = "1px", max_height = "220px", overflow_y = "auto")
+            r.appendChild(itemWrap, popupEl)
+
+            let openSig = dropdownOpen
+            let querySig = searchQuery
+            let trigEl = triggerBtn
+            let popEl = popupEl
+            let srchEl = searchInputEl
+            let lstEl = listEl
+            let valLblEl = valueLabelEl
+
+            r.addEventListener(trigEl, "click", proc() =
+              let next = not openSig.value
+              if next:
+                querySig.val = ""
+                when isDomViewHost(E):
+                  {.emit: ["if (", srchEl, ") { ", srchEl, ".value = ''; }"].}
+              openSig.val = next)
+
+            when isDomViewHost(E):
+              let onInputCb = proc(q: cstring) =
+                querySig.val = $q
+              let closeCb = proc() =
+                openSig.val = false
+              {.emit: ["""
+                (function (trig, pop, inp, onInp, onClose) {
+                  if (inp) {
+                    inp.addEventListener('input', function () { onInp(inp.value || ''); });
+                    inp.addEventListener('keydown', function (e) {
+                      if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+                    });
+                  }
+                  var onDown = function (e) {
+                    if (pop.style.display === 'none') return;
+                    if (trig.contains(e.target) || pop.contains(e.target)) return;
+                    onClose();
+                  };
+                  var onKey = function (e) {
+                    if (e.key === 'Escape' && pop.style.display !== 'none') {
+                      e.preventDefault(); onClose();
+                    }
+                  };
+                  document.addEventListener('mousedown', onDown, true);
+                  window.addEventListener('keydown', onKey, true);
+                  pop.__wsCleanup = function () {
+                    document.removeEventListener('mousedown', onDown, true);
+                    window.removeEventListener('keydown', onKey, true);
+                  };
+                })(""", trigEl, ", ", popEl, ", ", srchEl, ", ", onInputCb, ", ", closeCb, ");"].}
+              onCleanup proc() =
+                {.emit: ["if (", popEl, " && ", popEl, ".__wsCleanup) ", popEl, ".__wsCleanup();"].}
+
+            createRenderEffect proc() =
+              let open = openSig.val
+              r.setAttribute(trigEl, "aria-expanded", if open: "true" else: "false")
+              if open:
+                when isDomViewHost(E):
+                  var pl = 0.0
+                  var pt = 0.0
+                  {.emit: ["""
+                    if (""", trigEl, """ && """, trigEl, """.getBoundingClientRect) {
+                      var b = """, trigEl, """.getBoundingClientRect();
+                      """, pl, """ = Math.max(8, Math.min(b.left, window.innerWidth - 190));
+                      """, pt, """ = b.bottom + 4;
+                    }
+                  """].}
+                  r.setStyle(popEl, "left", $pl & "px")
+                  r.setStyle(popEl, "top", $pt & "px")
+                r.setStyle(popEl, "display", "flex")
+                when isDomViewHost(E):
+                  {.emit: ["setTimeout(function(){ try { if (", srchEl, ") ", srchEl, ".focus(); } catch(e){} }, 0);"].}
+              else:
+                r.setStyle(popEl, "display", "none")
+
+            createRenderEffect proc() =
+              let vals = capturedVm.workspaceSettingValues.val
+              let activeVal = vals.getOrDefault(sp.key, sp.defaultValue)
+              let q = querySig.val.strip().toLowerAscii
+              var activeLabel = activeVal
+              for opt in sp.options:
+                if opt.value == activeVal:
+                  activeLabel = opt.label
+                  break
+              r.setTextContent(valLblEl, activeLabel)
+              r.clearChildren(lstEl)
+              for optIdx in 0 ..< sp.options.len:
+                let opt = sp.options[optIdx]
+                if q.len > 0 and q notin opt.label.toLowerAscii and q notin opt.value.toLowerAscii:
+                  continue
+                closureScope:
+                  let optVal = sp.options[optIdx].value
+                  let optLbl = sp.options[optIdx].label
+                  let isSel = optVal == activeVal
+                  var rowEl: E
+                  discard ui(r):
+                    tdiv(ref = rowEl,
+                         role = "option",
+                         `aria-selected` = (if isSel: "true" else: "false"),
+                         `data-workspace-setting-key` = sp.key,
+                         `data-workspace-setting-option` = optVal,
+                         display = "flex", align_items = "center",
+                         justify_content = "space-between",
+                         gap = "8px", padding = "5px 8px",
+                         font_size = "11px",
+                         font_weight = (if isSel: "600" else: "500"),
+                         color = textPrimary,
+                         background_color = (if isSel: "var(--isonim-bg-active-pill, rgba(255,255,255,0.08))" else: "transparent"),
+                         border_radius = "4px", cursor = "pointer",
+                         white_space = "nowrap"):
+                      tspan():
+                        text optLbl
+                      tspan(font_size = "10px",
+                            color = (if isSel: textPrimary else: "transparent")):
+                        text "✓"
+                  r.addEventListener(rowEl, "click", proc() =
+                    capturedVm.setWorkspaceSetting(sp.key, optVal)
+                    openSig.val = false)
+                  r.appendChild(lstEl, rowEl)
+
+          else:
+            # Compact segmented pills with subtle prefix label (2 choices).
+            var labels = newSeqOfCap[string](sp.options.len)
+            for opt in sp.options:
+              labels.add opt.label
+            var initIdx = 0
+            for idx, opt in sp.options:
+              if opt.value == curVal:
+                initIdx = idx
+                break
+            var choiceHost: E
+            let segWrap = ui(r):
+              tdiv(display = "inline-flex", align_items = "center", gap = "4px"):
+                span(font_size = "10px", font_weight = "600",
+                     letter_spacing = "0.03em",
+                     color = textSecondary, white_space = "nowrap",
+                     user_select = "none"):
+                  text sp.label
+                tdiv(ref = choiceHost,
+                     display = "inline-flex", align_items = "center",
+                     background_color = bgSurface,
+                     border = "1px solid " & border,
+                     border_radius = "6px", padding = "1px 2px")
+            r.appendChild(itemWrap, segWrap)
+
+            let choiceVm = createSegmentedChoiceVM(labels, initialIndex = initIdx)
+            r.mountSegmentedChoice(choiceHost, choiceVm,
+              proc(i: int) {.closure.} =
+                if i >= 0 and i < sp.options.len:
+                  capturedVm.setWorkspaceSetting(sp.key, sp.options[i].value),
+              variant = cgvTransparent,
+              quietActive = true,
+              onPillMounted = proc(pill: E; i: int) =
+                if i >= 0 and i < sp.options.len:
+                  r.setAttribute(pill, "data-workspace-setting-key", sp.key)
+                  r.setAttribute(pill, "data-workspace-setting-option", sp.options[i].value)
+                  r.setAttribute(pill, "aria-label", sp.label & ": " & sp.options[i].label))
+
+            createRenderEffect proc() =
+              let vals = capturedVm.workspaceSettingValues.val
+              let activeVal = vals.getOrDefault(sp.key, sp.defaultValue)
+              for idx, opt in sp.options:
+                if opt.value == activeVal:
+                  if choiceVm.activeIndex.value != idx:
+                    choiceVm.activate(idx)
+                  break
+
+          # Conditional visibility for dependent settings (`visibleWhenKey`).
+          let wrappedItem = itemWrap
+          if sp.visibleWhenKey.len > 0:
+            createRenderEffect proc() =
+              let vals = capturedVm.workspaceSettingValues.val
+              let condVal = vals.getOrDefault(sp.visibleWhenKey, "")
+              let vis = condVal == sp.visibleWhenValue
+              r.setStyle(wrappedItem, "display", if vis: "inline-flex" else: "none")
+              r.setAttribute(wrappedItem, "data-workspace-setting-visible",
+                if vis: "true" else: "false"))
+
+  onCleanup proc() =
+    if disposeInner != nil:
+      disposeInner()
+      disposeInner = nil
+
+  cluster
+
 proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
     floatingHost: E = default(E)): E =
   ## Shared preview-pane top toolbar that sits above every view in the
@@ -5459,6 +5861,8 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
   # It is not pinned over the row (see renderPreviewZoomCluster).
   let zoomCluster = renderPreviewZoomCluster[R, E](r, vm)
   r.appendChild(toolbar, zoomCluster)
+  let workspaceSettingsCluster = renderWorkspaceSettingsCluster[R, E](r, vm)
+  r.appendChild(toolbar, workspaceSettingsCluster)
   createRenderEffect proc() =
     r.setStyle(fullScreenButton, "display",
       if vm.previewFullScreenShown(): "inline-flex" else: "none")
@@ -5488,7 +5892,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
       if fullScreen:
         r.appendChild(floatingHost, zoomCluster)
       else:
-        r.insertBefore(toolbar, zoomCluster, trailingSpacer)
+        r.insertBefore(toolbar, zoomCluster, workspaceSettingsCluster)
 
   # Phase I (2026-05-28): the Surface (Preview / Spec) cluster is
   # gone; the Mode cluster now carries four options — Spec / View /

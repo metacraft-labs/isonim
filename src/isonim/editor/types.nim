@@ -168,6 +168,71 @@ type
     duplicate*: bool
     delete*: bool
 
+  WorkspaceSettingControlKind* = enum
+    ## Presentation style for a project-defined workspace-wide top-bar picker.
+    ## `wskAuto` applies the IsoNim control guidelines automatically:
+    ##   - 2 choices with icons  -> compact icon toggle (e.g. Moon / Sun theme toggle)
+    ##   - 2 choices without icons -> compact segmented pills
+    ##   - >2 choices            -> labeled dropdown picker with search
+    ## `wskCustom` lets a workspace mount its own bespoke top-bar picker via
+    ## `customControlMount`.
+    wskAuto
+    wskSegmented
+    wskIconToggle
+    wskDropdown
+    wskCustom
+
+  WorkspaceCustomControlHost* = RootRef
+    ## Opaque host element handed to a `wskCustom` control mount (the DOM
+    ## container element on JS, nil on native).
+
+  WorkspaceCustomControlMount* = proc(
+      host: WorkspaceCustomControlHost;
+      getValue: proc(): string;
+      setValue: proc(v: string)) {.closure.}
+    ## Escape hatch allowing a project to mount any bespoke top-bar picker when
+    ## the standard controls (`wskIconToggle`, `wskSegmented`, `wskDropdown`)
+    ## do not fit the project's needs.
+
+  WorkspaceSettingOption* = object
+    ## One selectable option for a project-defined workspace-wide picker in
+    ## the editor's central top bar (e.g., `"dark"` -> `"Dark"`).
+    value*: string
+    label*: string
+    icon*: string
+      ## Optional canonical icon key (`"moon"`, `"sun"`, `"globe"`, `"palette"`,
+      ## `"sliders"`).
+
+  WorkspaceSettingSpec* = object
+    ## Project-defined workspace-wide setting surfaced as a picker in the
+    ## central top bar beside the screen-size selector and propagated to
+    ## every displayed story.
+    key*: string
+    label*: string
+    defaultValue*: string
+    options*: seq[WorkspaceSettingOption]
+    controlKind*: WorkspaceSettingControlKind
+    icon*: string
+      ## Optional leading icon key for the picker trigger (e.g. `"globe"` for a
+      ## language picker, `"palette"` for a multi-theme picker).
+    searchable*: bool
+      ## Force search input in dropdowns (also enabled automatically for
+      ## `wskDropdown` and `wskAuto` with >2 options).
+    visibleWhenKey*: string
+      ## Optional conditional visibility: show this picker only when the
+      ## setting named `visibleWhenKey` currently equals `visibleWhenValue`.
+    visibleWhenValue*: string
+    reloadsPreview*: bool
+      ## When true (default), changing this setting bumps
+      ## `vm.preview.sourceGeneration` so every preview frame re-renders from
+      ## `previewHook`. When false, `onWorkspaceSettingChanged` applies the
+      ## change live in place (e.g., DOM attributes on live preview iframes)
+      ## while future story switches still read the updated value.
+    customControlMount*: WorkspaceCustomControlMount
+      ## Optional custom mount invoked when `controlKind == wskCustom`.
+
+  WorkspaceSettingChangedHook* = proc(key, value: string) {.closure.}
+
   EditorCommandState* = object
     kind*: EditorCommandKind
     label*: string
