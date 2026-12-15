@@ -38,8 +38,8 @@ suite "Chat view callback ownership":
     let input=find(panel,"aria-label","Agent prompt")
     let send=find(panel,"aria-label","Send agent prompt")
     let cancel=find(panel,"aria-label","Cancel agent prompt")
-    let close=find(panel,"aria-label","Close conversation")
-    check input!=nil and send!=nil and cancel!=nil and close!=nil
+    # Close lives on the chat tab (shell), covered by test_editor_shell_chat_lifetime.
+    check input!=nil and send!=nil and cancel!=nil
     # Backend identity initialization is not a new editor conversation.
     chat.controlConversationId.val="backend-initialized-later"
     r.setInputValue(input,"first prompt");input.fireEvent("input");send.fireEvent("click")
@@ -50,11 +50,10 @@ suite "Chat view callback ownership":
     check vm.agentControlApproval.val!=beforeApproval
     let width=vm.rightPanelWidth.val;find(panel,"aria-label","Widen right panel").fireEvent("click")
     check vm.rightPanelWidth.val==width+40
-    close.fireEvent("click");check closes==1
     r.setInputValue(input,"retained draft");input.fireEvent("input")
     let before=snapshot(vm)
     let stale= @[input.eventListeners["input"][0],input.eventListeners["change"][0],
-      send.eventListeners["click"][0],cancel.eventListeners["click"][0],close.eventListeners["click"][0],
+      send.eventListeners["click"][0],cancel.eventListeners["click"][0],
       find(panel,"data-editor-control-approval","true").eventListeners["change"][0],
       find(panel,"aria-label","Widen right panel").eventListeners["click"][0],
       find(panel,"aria-label","Insert suggested prompt").eventListeners["click"][0]]
@@ -62,7 +61,7 @@ suite "Chat view callback ownership":
     r.setInputValue(input,"retired input")
     for callback in stale:callback()
     check snapshot(vm)==before;check prompts== @["first prompt"]
-    check cancels==1 and closes==1;check vm.chat==chat
+    check cancels==1 and closes==0;check vm.chat==chat
 
   test "foreign conversation or replaced object cannot authorize an old view":
     let vm=createEditorVM();let r=MockRenderer();let original=vm.chat;let id=vm.activeChatId.val

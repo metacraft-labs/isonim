@@ -6736,6 +6736,30 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
               text title
         r.appendChild(tabList, tabEl)
         discard labelHost
+        # The active tab carries the conversation's close ×: always
+        # visible, a bare icon (no fill), dims on hover like every
+        # icon button. It closes the conversation on THIS tab, by id;
+        # ``listen`` retires it when the strip is rebuilt. A real
+        # <button>, so Enter / Space press it natively.
+        if isActive:
+          let closeEl = ui(r):
+            button(`type` = "button",
+                 `data-agent-close` = "true",
+                 `data-ai-assistant-tab-close` = sessionId,
+                 title = "Close conversation",
+                 `aria-label` = "Close conversation",
+                 display = "inline-flex", align_items = "center",
+                 justify_content = "center",
+                 width = "16px", height = "16px", min_width = "16px",
+                 padding = "0", margin_left = "2px",
+                 border = "none", border_radius = "3px",
+                 background_color = "transparent",
+                 color = textSecondary,
+                 cursor = "pointer", flex_shrink = "0"):
+              r.newCtIconHost(ctUiCloseSm, "14px")
+          r.appendChild(tabEl, closeEl)
+          let closeVm = cvm
+          listen(closeEl, "click", proc() = discard closeVm.closeChat(sessionId))
 
         let click = tabClickHandler(cvm, sessionId)
         listen(tabEl, "click", click)
