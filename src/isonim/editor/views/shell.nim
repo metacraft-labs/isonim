@@ -11,7 +11,7 @@ import isonim/editor/views/view_lifecycle
 import std/[json, math, options, sets, strutils, tables]
 
 import isonim/core/[signals, computation, owner]
-from isonim/core/batch import untrack
+from isonim/core/batch import batch, untrack
 import isonim/dsl/ui
 import isonim/viewmodel  # AsyncState (asIdle/asLoading/asReady/asError)
 import isonim/editor/viewmodels
@@ -453,14 +453,21 @@ proc bindSidebarStoryState[R, E](r: R; node: E; vm: EditorVM;
   ## width.
   let captured = story
   let padCss = "7px 12px 7px " & $leftPadPx & "px"
+  var lastState: int8 = -1
   createRenderEffect proc() =
     let isSelected = vm.isSelectedStory(captured)
+    let nextState: int8 = if isSelected: 1 else: 0
+    if nextState == lastState:
+      return
+    let firstRun = lastState < 0
+    lastState = nextState
     r.setAttribute(node, "aria-current", if isSelected: "true" else: "false")
-    r.setStyle(node, "padding", padCss)
+    if firstRun:
+      r.setStyle(node, "padding", padCss)
+      r.setStyle(node, "border-left-width", "4px")
+      r.setStyle(node, "border-left-style", "solid")
     r.setStyle(node, "background-color",
         if isSelected: accentSoft else: "transparent")
-    r.setStyle(node, "border-left-width", "4px")
-    r.setStyle(node, "border-left-style", "solid")
     r.setStyle(node, "border-left-color",
         if isSelected: accent else: "transparent")
 
@@ -1230,38 +1237,23 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
   ## sides of the boundary and a row click resolves to the element the bridge
   ## would have selected.
   let capturedVm = vm
-  var knownIds: seq[string] = @[]
+  var knownIds = initHashSet[LayerIdKey]()
     ## Ids this reader has already seen. The seeding rule below is "open a
     ## shallow node the first time it appears", and that word `first` is what
     ## needs remembering -- without it, every poll would re-open whatever the
     ## user had just collapsed.
-  let ingest = proc(rows: cstring) =
-    let parsed = previewDomLayerRows($rows,
-      capturedVm.inspector.selectedElement.val.id,
-      capturedVm.inspector.hoveredElementId.val,
-      capturedVm.inspector.expandedLayerIds.val)
-    # Seed the shallow levels open the FIRST time each node is seen.
-    #
-    # `expandedLayerIds` is a list of explicitly-expanded ids, so an untouched
-    # tree would render as a single root row -- technically a tree, useless as
-    # a panel. Seeding only ids we have not seen before is what preserves a
-    # collapse the user performed: a node they folded is already known, so it
-    # is not re-seeded on the next publish and stays folded.
-    #
-    # How deep to seed is a budget, not a constant. A fixed depth of 2 reads
-    # as "shallow" on exactly the trees where it matters: a page composed of
-    # `div.w > section > div > ...` wrappers spends its first three levels on
-    # containers and shows seven rows, while a flat one shows fifty. The rule
-    # is instead "open as many whole levels as fit in `seedBudget` visible
-    # rows", which gives a comparable amount of tree whatever the nesting
-    # style, and still stops well short of `everything` -- opening every node
-    # buries the page structure in leaf spans.
+  type ParsedRowsBox = ref object
+    rows: seq[ElementLayerRow]
+  proc ingestParsed(parsedIn: var seq[ElementLayerRow]) =
+    let box = ParsedRowsBox()
+    swap(box.rows, parsedIn)
     const seedBudget = 120
     var perDepth: seq[int] = @[]
-    for row in parsed:
-      while perDepth.len <= row.depth:
+    for i in 0 ..< box.rows.len:
+      let d = box.rows[i].depth
+      while perDepth.len <= d:
         perDepth.add 0
-      perDepth[row.depth] += 1
+      perDepth[d] += 1
     # Opening every node down to depth `k` makes every row of depth <= k+1
     # visible, so the affordable `k` is one less than the deepest level whose
     # running total still fits. Floor of 2 so a tree that is wide at the top
@@ -1273,24 +1265,118 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
       if visible > seedBudget:
         break
       seedDepth = max(seedDepth, d - 1)
+    if knownIds.len > 10_000:
+      knownIds.clear()
     var seeded = capturedVm.inspector.expandedLayerIds.val
+    var seededSet = initHashSet[LayerIdKey](seeded.len)
+    for sid in seeded:
+      seededSet.incl LayerIdKey(sid)
     var changed = false
-    for row in parsed:
-      if row.childCount > 0 and row.depth <= seedDepth and
-          row.id notin knownIds:
-        knownIds.add row.id
-        if row.id notin seeded:
-          seeded.add row.id
+    for i in 0 ..< box.rows.len:
+      let rk = LayerIdKey(box.rows[i].id)
+      if rk notin knownIds:
+        knownIds.incl rk
+        if box.rows[i].childCount > 0 and box.rows[i].depth <= seedDepth and
+            rk notin seededSet:
+          seeded.add box.rows[i].id
+          seededSet.incl rk
           changed = true
-      elif row.id notin knownIds:
-        knownIds.add row.id
-    if changed:
-      capturedVm.inspector.expandedLayerIds.val = seeded
 
-    # The reader decides when an empty tree is real (see `emptyPolls`), so an
-    # empty arriving here is deliberate and is published. The flicker guard
-    # lives at the producer, where the timing information is.
-    capturedVm.inspector.setSelectionTree(parsed)
+    # Batch both signal updates so downstream layer memos/views run once.
+    batch proc() =
+      if changed:
+        capturedVm.inspector.expandedLayerIds.val = seeded
+      # The reader decides when an empty tree is real (see `emptyPolls`), so an
+      # empty arriving here is deliberate and is published. The flicker guard
+      # lives at the producer, where the timing information is.
+      capturedVm.inspector.setSelectionTree(box.rows)
+  when isDomViewHost(E):
+    var knownJsIds: JsObject
+    {.emit: [knownJsIds, " = new Set();"].}
+    let ingest = proc(rows: JsObject) =
+      var seeded = capturedVm.inspector.expandedLayerIds.val
+      var seededJs: JsObject
+      {.emit: [seededJs, " = new Set();"].}
+      for i in 0 ..< seeded.len:
+        let cs = seeded[i].cstring
+        {.emit: [seededJs, ".add(", cs, ");"].}
+      var newlyAdded: JsObject
+      {.emit: ["""
+        (function (rawRows, known, seededSet) {
+          var added = [];
+          if (!Array.isArray(rawRows) || rawRows.length === 0) {
+            """, newlyAdded, """ = added;
+            return;
+          }
+          var perDepth = [];
+          for (var i = 0; i < rawRows.length; i++) {
+            var d = rawRows[i].depth | 0;
+            while (perDepth.length <= d) perDepth.push(0);
+            perDepth[d]++;
+          }
+          var seedDepth = 2, visible = 0;
+          for (var d = 0; d < perDepth.length; d++) {
+            visible += perDepth[d];
+            if (visible > 120) break;
+            if (d - 1 > seedDepth) seedDepth = d - 1;
+          }
+          if (known.size > 10000) known.clear();
+          for (var i = 0; i < rawRows.length; i++) {
+            var r = rawRows[i];
+            var id = r.id;
+            if (!id) continue;
+            if (!known.has(id)) {
+              known.add(id);
+              if ((r.childCount | 0) > 0 && (r.depth | 0) <= seedDepth && !seededSet.has(id)) {
+                seededSet.add(id);
+                added.push(id);
+              }
+            }
+          }
+          """, newlyAdded, """ = added;
+        })(""", rows, ", ", knownJsIds, ", ", seededJs, ");"].}
+      var addedLen = 0
+      {.emit: [addedLen, " = ", newlyAdded, ".length;"].}
+      let changed = addedLen > 0
+      if changed:
+        for i in 0 ..< addedLen:
+          var cs: cstring
+          {.emit: [cs, " = ", newlyAdded, "[", i, "];"].}
+          seeded.add $cs
+      let box = ParsedRowsBox()
+      var parsed = previewDomLayerRowsJs(rows,
+        capturedVm.inspector.selectedElement.val.id,
+        capturedVm.inspector.hoveredElementId.val,
+        seeded)
+      swap(box.rows, parsed)
+      batch proc() =
+        if changed:
+          capturedVm.inspector.expandedLayerIds.val = seeded
+        capturedVm.inspector.setSelectionTree(box.rows, alreadyStyled = true)
+      let rev = capturedVm.inspector.layersRevision
+      {.emit: ["""
+        (function (model, rev, rawRows) {
+          var list = Array.isArray(rawRows) ? new Array(rawRows.length) : [];
+          for (var i = 0; i < list.length; i++) {
+            var r = rawRows[i];
+            list[i] = {
+              id: r.id || '',
+              parentId: r.parentId || '',
+              label: r.label || r.tag || 'element',
+              tag: r.tag || 'element',
+              sourceFile: r.sourceFile || '',
+              sourceLine: r.sourceLine || 0
+            };
+          }
+          (window.__isonimControlElementsByVm ||= new WeakMap()).set(model, {rev: rev, elements: list});
+        })(""", capturedVm, ", ", rev, ", ", rows, ");"].}
+  else:
+    let ingest = proc(rows: cstring) =
+      var parsed = previewDomLayerRows($rows,
+        capturedVm.inspector.selectedElement.val.id,
+        capturedVm.inspector.hoveredElementId.val,
+        capturedVm.inspector.expandedLayerIds.val)
+      ingestParsed(parsed)
   let walkSource: cstring = cstring(sceneGraphWalkJs)
   let frameSelector: cstring = cstring(selectedStoryPreviewFrameSelector)
   when isDomViewHost(E):
@@ -1308,7 +1394,7 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
         // know the reader has looked at the current frames, rather than
         // waiting a guessed interval.
         const record = {owners: new Set(), preferred: host, closed: false,
-          frame: null, doc: null, docObserver: null, roots: new Map(), polls: 0};
+          frame: null, doc: null, docObserver: null, roots: new Map(), polls: 0, dirty: true};
         runtime.records.set(model, record);
         window.__isonimSceneGraphReaderInstalled = true;
         // The walk is a Nim const shared with the injected preview bridge.
@@ -1360,16 +1446,17 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
           for (var i = 0; i < frames.length; i++) {
             try {
               var f = frames[i];
-              var d = f.contentDocument;
-              if (!d || !d.body) continue;
-              var n = d.body.querySelectorAll('*').length;
-              if (n === 0) continue;
               var rect = f.getBoundingClientRect();
               var visible = rect.width > 1 && rect.height > 1 &&
                 f.offsetParent !== null;
               if (!visible) continue;
-              var score = n;
+              var d = f.contentDocument;
+              if (!d || !d.body || !d.body.firstElementChild) continue;
+              var score = 1;
               if (preferredRoot && preferredRoot.contains(f)) score += 10000000;
+              if (best !== null) {
+                score = d.body.querySelectorAll('*').length + (preferredRoot && preferredRoot.contains(f) ? 10000000 : 0);
+              }
               if (score > bestScore) { bestScore = score; best = d; }
             } catch (e) {}
           }
@@ -1388,22 +1475,43 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
         // is the threshold -- a reload is far quicker than that, and a story
         // that genuinely renders nothing never stops being empty.
         var emptyPolls = 0;
+        function rowsSignature(rows) {
+          var parts = new Array(rows.length);
+          for (var i = 0; i < rows.length; i++) {
+            var r = rows[i];
+            parts[i] = r.id + '\x1f' + r.parentId + '\x1f' + r.label + '\x1f' +
+              r.sourceKey + '\x1f' + r.schemaKey + '\x1f' + r.sourceFile + '\x1f' +
+              r.sourceLine + '\x1f' + r.depth + '\x1f' + r.childCount;
+          }
+          return parts.join('\x1e');
+        }
         function tick(notificationOnly) {
           if (record.closed) return;
           if (notificationOnly !== true) record.polls++;
           updateRoots();
           try {
             var doc = previewDoc();
+            var docChanged = record.doc !== doc;
             observeDocument(doc);
             if (!doc) {
               // Notifications do not shorten the two real-poll empty guard.
               if (notificationOnly !== true) emptyPolls++;
               if (emptyPolls === 2 && lastSignature !== 'EMPTY') {
                 lastSignature = 'EMPTY';
-                ingest('[]');
+                record.dirty = false;
+                ingest([]);
               }
               return;
             }
+            if (notificationOnly !== true && record.frame !== null) {
+              // A mutation already scheduled a post-paint walk; don't preempt
+              // the active frame paint from the 700ms background interval.
+              return;
+            }
+            if (!docChanged && !record.dirty && lastSignature && lastSignature !== 'EMPTY') {
+              return;
+            }
+            record.dirty = false;
             var rows = build(doc);
             // An empty loaded document can contain injected editor chrome.
             // Its DOM count is nonzero while the shared walk has no layers;
@@ -1411,7 +1519,7 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
             if (!rows.length) {
               if (notificationOnly !== true) emptyPolls++;
               if (emptyPolls === 2 && lastSignature !== 'EMPTY') {
-                lastSignature = 'EMPTY'; ingest('[]');
+                lastSignature = 'EMPTY'; ingest([]);
               }
               return;
             }
@@ -1422,20 +1530,27 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
             // Interior identities, labels and source metadata can change
             // while count/first/middle/last remain the same. Hover/selection
             // belong to the VM and must not create a publication feedback loop.
-            var sig = JSON.stringify(rows.map(function (row) {
-              const value = Object.assign({}, row);
-              delete value.hovered; delete value.selected;
-              return value;
-            }));
+            var sig = rowsSignature(rows);
             if (sig === lastSignature) return;
             lastSignature = sig;
-            ingest(JSON.stringify(rows));
+            ingest(rows);
           } catch (e) {}
         }
         function schedule() {
+          record.dirty = true;
           if (record.closed || record.frame !== null) return;
+          // Run after the newly mounted preview has painted two frames so
+          // multi-thousand-element layouts never stall interactive switching
+          // on the Layers sidebar walk.
           record.frame = requestAnimationFrame(function () {
-            record.frame = null; tick(true);
+            if (record.closed) { record.frame = null; return; }
+            record.frame = requestAnimationFrame(function () {
+              if (record.closed) { record.frame = null; return; }
+              record.frame = setTimeout(function () {
+                record.frame = null;
+                tick(true);
+              }, 80);
+            });
           });
         }
         function relevantMutation(mutation, walker) {
@@ -1475,18 +1590,34 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
           for (const root of roots) {
             if (record.roots.has(root)) continue;
             const observer = new MutationObserver(function (mutations) {
-              if (record.closed) return;
+              if (record.closed || record.frame !== null) return;
               // Layers rebuilding and overlay chrome are outside the frame
               // visibility ancestry, so they cannot schedule another walk.
-              const frames = Array.from(root.querySelectorAll('iframe'));
-              const changed = mutations.some(function (mutation) {
+              const frames = root.querySelectorAll('iframe');
+              if (!frames.length) return;
+              var changed = false;
+              for (var mi = 0; mi < mutations.length && !changed; mi++) {
+                var mutation = mutations[mi];
                 if (mutation.type === 'attributes') {
-                  return frames.some(frame => mutation.target === frame || mutation.target.contains(frame));
+                  for (var fi = 0; fi < frames.length; fi++) {
+                    if (mutation.target === frames[fi] || mutation.target.contains(frames[fi])) {
+                      changed = true;
+                      break;
+                    }
+                  }
+                } else {
+                  var added = mutation.addedNodes;
+                  for (var ai = 0; ai < added.length && !changed; ai++) {
+                    var n = added[ai];
+                    if (n.nodeType === 1 && (n.tagName === 'IFRAME' || n.querySelector('iframe'))) changed = true;
+                  }
+                  var removed = mutation.removedNodes;
+                  for (var ri = 0; ri < removed.length && !changed; ri++) {
+                    var rn = removed[ri];
+                    if (rn.nodeType === 1 && (rn.tagName === 'IFRAME' || rn.querySelector('iframe'))) changed = true;
+                  }
                 }
-                return [...mutation.addedNodes, ...mutation.removedNodes].some(function (node) {
-                  return node.nodeType === 1 && (node.tagName === 'IFRAME' || node.querySelector('iframe'));
-                });
-              });
+              }
               if (changed) schedule();
             });
             observer.observe(root, {subtree: true, childList: true, attributes: true,
@@ -1514,7 +1645,7 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
           if (record.owners.size) { updateRoots(); observeDocument(previewDoc()); schedule(); return; }
           record.closed = true;
           clearInterval(interval); clearTimeout(timer);
-          if (record.frame !== null) cancelAnimationFrame(record.frame);
+          if (record.frame !== null) clearTimeout(record.frame);
           record.frame = null;
           if (record.docObserver) record.docObserver.disconnect();
           record.docObserver = null; record.doc = null;
@@ -1758,28 +1889,46 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
     # subtree searchable and keeps the selection valid while hidden.
     let expanded = capturedVm.inspector.expandedLayerIds.val
     let searching = capturedVm.inspector.layerSearch.val.strip.len > 0
-    var collapsedIds: seq[string] = @[]
+    var expandedSet = initHashSet[LayerIdKey](expanded.len)
+    for eid in expanded:
+      expandedSet.incl LayerIdKey(eid)
     var rows: seq[ElementLayerRow] = @[]
-    for i in 0 ..< allRows.len:
-      let row = allRows[i]
-      var hiddenByAncestor = false
-      # Walk up to find a collapsed ancestor.
-      var cursor = row.parentId
-      while not searching and cursor.len > 0:
-        if cursor in collapsedIds:
-          hiddenByAncestor = true
-          break
-        var found = false
-        for j in 0 ..< allRows.len:
-          if allRows[j].id == cursor:
-            cursor = allRows[j].parentId
-            found = true
+    if searching:
+      rows = allRows
+    elif allRows.len > 0:
+      # O(N) visibility filtering using fast 32-bit hash index + memoized state.
+      var indexById = initTable[LayerIdKey, int](allRows.len)
+      for i in 0 ..< allRows.len:
+        let key = LayerIdKey(allRows[i].id)
+        if key notin indexById:
+          indexById[key] = i
+      var visState = newSeq[int8](allRows.len) # 0=unknown, 1=visible, -1=hidden
+      for i in 0 ..< allRows.len:
+        var cur = i
+        var path: seq[int] = @[]
+        var visible = true
+        while true:
+          if allRows[cur].parentId.len == 0:
             break
-        if not found: break
-      if hiddenByAncestor: continue
-      if not searching and row.childCount > 0 and row.id notin expanded:
-        collapsedIds.add row.id
-      rows.add row
+          let pIdx = indexById.getOrDefault(LayerIdKey(allRows[cur].parentId), -1)
+          if pIdx < 0:
+            break
+          if allRows[pIdx].childCount > 0 and LayerIdKey(allRows[pIdx].id) notin expandedSet:
+            visible = false
+            break
+          if visState[pIdx] != 0:
+            visible = visState[pIdx] == 1
+            break
+          if pIdx == cur or pIdx in path:
+            break
+          path.add cur
+          cur = pIdx
+        let mark: int8 = if visible: 1 else: -1
+        visState[i] = mark
+        for p in path:
+          visState[p] = mark
+        if visible:
+          rows.add allRows[i]
     r.setTextContent(countEl,
       if allRows.len == 0: "" else: $allRows.len)
     while true:
@@ -1810,7 +1959,7 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
       let rowChildCount = rows[i].childCount
       let rowSelected = rows[i].selected
       let rowHovered = rows[i].hovered
-      let rowExpanded = rowChildCount == 0 or rowId in expanded or
+      let rowExpanded = rowChildCount == 0 or LayerIdKey(rowId) in expandedSet or
         (searching and rows[i].expanded)
       let indent = 8 + rowDepth * 12
       let bg = if rowSelected: accentSoft
@@ -1927,7 +2076,7 @@ proc renderSidebarStoryRow[R, E](r: R; vm: EditorVM; group: StoryGroup;
   let iKind = item.kind
   let story = StoryRef(group: iGroup, name: iName, kind: iKind, index: itemIdx)
   let selectStory = storySelectHandler(vm, story)
-  let selected = vm.isSelectedStory(story)
+  let selected = untrack(proc(): bool = vm.isSelectedStory(story))
   let storyBackground = if selected: accentSoft else: "transparent"
   let storyBorderColor = if selected: accent else: "transparent"
   let storyWeight = if selected: "500" else: "400"

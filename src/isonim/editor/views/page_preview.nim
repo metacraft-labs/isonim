@@ -388,6 +388,9 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
   # does not depend on which of the two effects runs first after a story switch.
   var pageMountStory: StoryRef
   var pageMountRequested = false
+  var pageMountGeneration = -1
+  var lastPageShellKey = ""
+  var pageReuseShell = false
 
   createRenderEffect proc() =
     let preview = vm.preview.current.val
@@ -438,11 +441,56 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
     if useCanvas:
       # Hide iframe + fallback; the canvas wrapper takes over. Retire any
       # mounted root the web document left behind.
+      lastPageShellKey = ""
+      pageReuseShell = false
+      pageMountGeneration = -1
       discard requestedPreviewMountDocument(previewFrame, mountState, "")
       r.setAttribute(previewFrame, "srcdoc", "")
       r.setStyle(fallbackPanel, "display", "none")
       r.setStyle(previewFrame, "display", "none")
+    elif preview.reuseDocumentShell:
+      pageReuseShell = true
+      let viewActive = vm.activeView.val == evPagePreview
+      if vm.platform.val == pbWeb and preview.documentHtml.len > 0:
+        if viewActive:
+          let srcdoc =
+            if vm.editMode.val == emView:
+              preview.documentHtml
+            else:
+              editablePreviewDocument(preview.documentHtml, preview.metadata,
+                vm.editMode.val)
+          let pageStory = vm.selectedStory.val
+          let reloadGen = vm.livePreviewReloadGeneration.val
+          let shellKey = $reloadGen & "\n" & srcdoc
+          if shellKey.len != lastPageShellKey.len or shellKey != lastPageShellKey:
+            lastPageShellKey = shellKey
+            r.setAttribute(previewFrame, "srcdoc",
+              requestedPreviewMountDocument(previewFrame, mountState,
+                identifiedPreviewDocument(srcdoc, pageStory, reloadGen)))
+          r.setStyle(fallbackPanel, "display", "none")
+          r.setStyle(previewFrame, "display", "block")
+          pageMountStory = pageStory
+          pageMountGeneration = reloadGen
+          pageMountRequested = true
+          pageSrcdocGeneration.update(proc(previous: int): int = previous + 1)
+        else:
+          # Hidden view: keep any loaded shell warm without rewriting srcdoc,
+          # and let the mount effect unmount any previously mounted page story.
+          pageSrcdocGeneration.update(proc(previous: int): int = previous + 1)
+      else:
+        if viewActive:
+          lastPageShellKey = ""
+          pageMountGeneration = -1
+          discard requestedPreviewMountDocument(previewFrame, mountState, "")
+          r.setAttribute(previewFrame, "srcdoc", "")
+          r.setStyle(fallbackPanel, "display", "flex")
+          r.setStyle(previewFrame, "display", "none")
+        else:
+          pageSrcdocGeneration.update(proc(previous: int): int = previous + 1)
     elif vm.platform.val == pbWeb and preview.documentHtml.len > 0:
+      lastPageShellKey = ""
+      pageReuseShell = false
+      pageMountGeneration = -1
       # CHRM-M5 Fix B: ``documentHtml`` is now Web-only. The Web
       # composition root renders inside the iframe via srcdoc
       # because there's no streaming launcher for Web (the editor
@@ -480,6 +528,9 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
       pageMountRequested = true
       pageSrcdocGeneration.update(proc(previous: int): int = previous + 1)
     else:
+      lastPageShellKey = ""
+      pageReuseShell = false
+      pageMountGeneration = -1
       discard requestedPreviewMountDocument(previewFrame, mountState, "")
       r.setAttribute(previewFrame, "srcdoc", "")
       r.setStyle(fallbackPanel, "display", "flex")
@@ -607,7 +658,10 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
         false, proc(): bool =
           vm.platform.val == pbWeb and
             vm.activeView.val == evPagePreview and
-            vm.selectedStory.value == pageStory)
+            vm.selectedStory.value == pageStory,
+        generation = pageMountGeneration)
+    elif pageReuseShell and lastPageShellKey.len > 0:
+      unmountMountedStory(previewFrame, mountState)
     else:
       mountState.cancelPendingPreviewMount()
 

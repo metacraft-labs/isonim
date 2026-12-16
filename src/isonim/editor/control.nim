@@ -37,7 +37,7 @@ proc sourceRefusalText*(diagnostic: string): string =
 proc controlStoryId*(story: StoryRef): string =
   storyIdFor(story)
 
-proc controlState*(vm: EditorVM): JsonNode =
+proc controlState*(vm: EditorVM; includeElements = true): JsonNode =
   var stories = newJArray()
   for group in vm.sidebar.groups.val:
     for index, item in group.items:
@@ -45,9 +45,12 @@ proc controlState*(vm: EditorVM): JsonNode =
       stories.add(%* {"id": controlStoryId(story), "group": story.group,
         "name": story.name, "kind": $story.kind})
   var elements = newJArray()
-  for row in vm.inspector.layers.val:
-    elements.add(%* {"id": row.id, "parentId": row.parentId, "label": row.label,
-      "tag": row.tag, "sourceFile": row.sourceFile, "sourceLine": row.sourceLine})
+  if includeElements:
+    let layerRows = vm.inspector.layers.val
+    for i in 0 ..< layerRows.len:
+      elements.add(%* {"id": layerRows[i].id, "parentId": layerRows[i].parentId,
+        "label": layerRows[i].label, "tag": layerRows[i].tag,
+        "sourceFile": layerRows[i].sourceFile, "sourceLine": layerRows[i].sourceLine})
   var capabilities = %*["state", "stories", "elements", "open-story", "viewport",
     "open-panel", "close-panel", "select", "command", "wait"]
   if vm.controlFocusAdapter != nil: capabilities.add %"focus"
@@ -85,18 +88,95 @@ proc controlState*(vm: EditorVM): JsonNode =
     "fixtures": fixtures, "buildDiagnostics": %vm.workspaceEditDiagnostics.val,
     "conversations": conversations, "capabilities": capabilities, "stories": stories, "elements": elements}
 
+proc hashMixStr(h1, h2: var uint32; s: string) {.inline.} =
+  # Fast dual 32-bit FNV-1a mixer (avoids 64-bit BigInt emulation on JS and
+  # avoids allocating a multi-megabyte JSON string for control fingerprinting).
+  when defined(js):
+    var a = cast[int32](h1)
+    var b = cast[int32](h2)
+    let n = s.len
+    var i = 0
+    while i < n:
+      {.emit: [
+        a, " = Math.imul(", a, " ^ ", s, "[", i, "], 16777619) | 0;",
+        b, " = Math.imul(", b, " ^ (", s, "[", i, "] + 31), 2246822519) | 0;"
+      ].}
+      inc i
+    {.emit: [a, " = Math.imul(", a, " ^ 0xff, 16777619) | 0;"].}
+    h1 = cast[uint32](a)
+    h2 = cast[uint32](b)
+  else:
+    for ch in s:
+      let v = uint32(ord(ch))
+      h1 = (h1 xor v) * 16777619'u32
+      h2 = (h2 xor (v + 31'u32)) * 2246822519'u32
+    h1 = (h1 xor 0xff'u32) * 16777619'u32
+
+proc hashMixInt(h1, h2: var uint32; v: int) {.inline.} =
+  let u = uint32(v)
+  when defined(js):
+    var a = cast[int32](h1)
+    var b = cast[int32](h2)
+    let x = cast[int32](u)
+    {.emit: [
+      a, " = Math.imul(", a, " ^ ", x, ", 16777619) | 0;",
+      b, " = Math.imul(", b, " ^ (", x, " ^ 0x9e3779b9), 2246822519) | 0;"
+    ].}
+    h1 = cast[uint32](a)
+    h2 = cast[uint32](b)
+  else:
+    h1 = (h1 xor u) * 16777619'u32
+    h2 = (h2 xor (u xor 0x9e3779b9'u32)) * 2246822519'u32
+
+proc hashMixJson(h1, h2: var uint32; node: JsonNode) =
+  if node == nil:
+    hashMixInt(h1, h2, 0)
+    return
+  hashMixInt(h1, h2, ord(node.kind) + 1)
+  case node.kind
+  of JNull: discard
+  of JBool: hashMixInt(h1, h2, if node.bval: 1 else: 0)
+  of JInt: hashMixInt(h1, h2, int(node.num))
+  of JFloat: hashMixStr(h1, h2, $node.fnum)
+  of JString: hashMixStr(h1, h2, node.str)
+  of JArray:
+    hashMixInt(h1, h2, node.elems.len)
+    for item in node.elems:
+      hashMixJson(h1, h2, item)
+  of JObject:
+    hashMixInt(h1, h2, node.fields.len)
+    for k, v in node.fields:
+      hashMixStr(h1, h2, k)
+      hashMixJson(h1, h2, v)
+
+proc computeControlFingerprint(vm: EditorVM; state: JsonNode;
+    includeElements = true): string =
+  var h1: uint32 = 2166136261'u32
+  var h2: uint32 = 3735928559'u32
+  for k, v in state.fields:
+    if k == "revision" or k == "conversations":
+      continue
+    if not includeElements and k == "elements":
+      continue
+    hashMixStr(h1, h2, k)
+    hashMixJson(h1, h2, v)
+  if not includeElements:
+    hashMixStr(h1, h2, "layersRevision")
+    hashMixInt(h1, h2, vm.inspector.layersRevision)
+    hashMixInt(h1, h2, vm.inspector.layers.value.len)
+  hashMixStr(h1, h2, "adapterReady")
+  hashMixInt(h1, h2, if vm.sourceAdapterReady.val: 1 else: 0)
+  hashMixStr(h1, h2, "pendingEdits")
+  hashMixJson(h1, h2, %vm.inspector.pendingSourceEdits.val)
+  hashMixStr(h1, h2, "selectedElement")
+  hashMixJson(h1, h2, %vm.inspector.selectedElement.val)
+  $h1 & ":" & $h2
+
 proc refreshControlRevision*(vm: EditorVM): int =
   ## Read production signals on every admission/application/approval. Human UI
   ## actions share these signals, so a request cannot rely on an old RPC-only counter.
-  var state = vm.controlState()
-  state.delete("revision")
-  # Session activity is observable but is not a change to the target view/project.
-  state.delete("conversations")
-  state["permissions"] = %vm.workspacePermissions.val
-  state["adapterReady"] = %vm.sourceAdapterReady.val
-  state["pendingEdits"] = %vm.inspector.pendingSourceEdits.val
-  state["selectedElement"] = %vm.inspector.selectedElement.val
-  let fingerprint = $state
+  let state = vm.controlState()
+  let fingerprint = computeControlFingerprint(vm, state)
   if vm.controlFingerprint.len == 0:
     vm.controlFingerprint = fingerprint
   elif vm.controlFingerprint != fingerprint:
@@ -104,9 +184,16 @@ proc refreshControlRevision*(vm: EditorVM): int =
     vm.controlFingerprint = fingerprint
   vm.controlRevision
 
-proc controlSnapshot*(vm: EditorVM): JsonNode =
-  discard vm.refreshControlRevision()
-  vm.controlState()
+proc controlSnapshot*(vm: EditorVM; includeElements = true): JsonNode =
+  result = vm.controlState(includeElements = includeElements)
+  let fingerprint = computeControlFingerprint(vm, result,
+    includeElements = includeElements)
+  if vm.controlFingerprint.len == 0:
+    vm.controlFingerprint = fingerprint
+  elif vm.controlFingerprint != fingerprint:
+    inc vm.controlRevision
+    vm.controlFingerprint = fingerprint
+  result["revision"] = %vm.controlRevision
 
 proc validateCommandPayload(node: JsonNode) =
   if node == nil or node.kind != JObject:

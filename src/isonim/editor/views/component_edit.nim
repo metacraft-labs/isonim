@@ -6994,6 +6994,7 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
   # Bumped whenever the iframe is actually reloaded, so the restore effect
   # below re-runs even when the selected id has not changed.
   let srcdocGeneration = createSignal(0)
+  var lastEditShellKey = ""
   # The frame's document goes with this view: a report a read in it made
   # (`previewCaptureFault`) goes too, rather than outliving its page.
   onCleanup(proc() = vm.withdrawPreviewCaptureFault())
@@ -7002,6 +7003,57 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
     let previewState = vm.preview.current.val
     let reloadGeneration = vm.livePreviewReloadGeneration.val
     let metadata = previewState.metadata
+    let editActive = vm.activeView.val == evComponentEdit
+    if previewState.reuseDocumentShell:
+      if vm.platform.val != pbWeb:
+        if lastSrcdoc.len > 0 or lastEditShellKey.len > 0:
+          lastSrcdoc = ""
+          lastEditShellKey = ""
+          r.setAttribute(projectFrame, "srcdoc",
+            requestedPreviewMountDocument(projectFrame, mountState, ""))
+          untrack(proc() = vm.withdrawPreviewCaptureFault())
+          srcdocGeneration.update(proc(previous: int): int = previous + 1)
+        mountState.cancelPendingPreviewMount()
+      elif not editActive:
+        if lastEditShellKey.len > 0:
+          unmountMountedStory(projectFrame, mountState)
+        else:
+          mountState.cancelPendingPreviewMount()
+      else:
+        let previewDocument =
+          if previewState.documentHtml.len > 0 or
+              previewState.bodyText.len == 0:
+            componentEditPreviewDocument(previewState, ElementRef())
+          else:
+            componentEditPreviewDocument(previewState,
+              vm.inspector.selectedElement.val)
+        let baseDoc =
+          if vm.editMode.val == emView:
+            previewDocument
+          else:
+            editablePreviewDocument(previewDocument, metadata, vm.editMode.val)
+        let shellKey = $reloadGeneration & "\n" & baseDoc
+        let srcdocChanged =
+          shellKey.len != lastEditShellKey.len or shellKey != lastEditShellKey
+        let mountStory = vm.selectedStory.val
+        if srcdocChanged:
+          let nextSrcdoc = identifiedPreviewDocument(baseDoc, mountStory, reloadGeneration)
+          lastEditShellKey = shellKey
+          lastSrcdoc = nextSrcdoc
+          r.setAttribute(projectFrame, "srcdoc",
+            requestedPreviewMountDocument(projectFrame, mountState, nextSrcdoc))
+          untrack(proc() = vm.withdrawPreviewCaptureFault())
+          srcdocGeneration.update(proc(previous: int): int = previous + 1)
+        mountPreviewInto(projectFrame, mountStory, vm.previewMount,
+                         mountState, srcdocChanged, proc(): bool =
+                           vm.platform.val == pbWeb and vm.activeView.val == evComponentEdit and
+                           vm.selectedStory.val == mountStory,
+                         generation = reloadGeneration)
+      r.setStyle(projectFrame, "min-height", "320px")
+      r.setStyle(projectFrame, "overflow", "hidden")
+      return
+
+    lastEditShellKey = ""
     # CHRM-M5b: the editable preview iframe is an HTML-only surface
     # (the editor injects an HTML selection bridge into the project
     # documentHtml via `editablePreviewDocument`). The HTML iframe
@@ -7050,36 +7102,7 @@ proc renderComponentEditView*[R, E](r: R; vm: EditorVM): E =
       # the document producer. Preserve notification without self-invalidation.
       srcdocGeneration.update(proc(previous: int): int = previous + 1)
 
-    # Mount the project's UI into the frame, when the project offers one.
-    #
-    # The alternative -- and what this replaces -- is the project serialising
-    # its UI to a string and the editor injecting it. A string cannot be
-    # edited: changing a value in it means rewriting the source that produced
-    # it and recompiling, which is why every fast path before this one was a
-    # way of patching the rendered output behind the project's back.
-    #
-    # A mounted tree needs none of that. The values in it are cells (see
-    # `dsl/isomorphic` and `editor/editable_cells`), so an edit is a signal
-    # write and the framework's own reactivity updates the node that showed
-    # it. The editor stops being a thing that rewrites the project's markup.
-    #
-    # Still inside the iframe, deliberately. The frame is what keeps the
-    # project's CSS off the editor's chrome, and what makes the preview's width
-    # the width media queries are evaluated against -- both of which a div in
-    # the editor's own document would lose.
-    # Only the ACTIVE view mounts and restores.
-    #
-    # Both preview views are mounted at once and display-toggled, so without
-    # this the hidden one also mounts the story and also calls
-    # `restorePreviewSelection` on its own frame. That frame's bridge answers
-    # by dispatching a selection back into the same VM, the other view sees a
-    # new selection and restores in turn, and the selection oscillates between
-    # elements -- observed cycling between `h1.tagline` and two of its spans,
-    # and eventually wedging the tab.
-    #
-    # Reading `activeView` also makes this effect re-run on a view switch,
-    # which is what mounts the story into the view the user just moved to.
-    if vm.platform.val == pbWeb and vm.activeView.val == evComponentEdit:
+    if vm.platform.val == pbWeb and editActive:
       let mountStory = vm.selectedStory.val
       mountPreviewInto(projectFrame, mountStory, vm.previewMount,
                        mountState, srcdocChanged, proc(): bool =

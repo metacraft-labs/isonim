@@ -7,6 +7,7 @@ Consumers only provide their static directory, project root, and listen port.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import functools
 import http.client
@@ -469,6 +470,15 @@ class EditorHTTPServer(http.server.ThreadingHTTPServer):
         super().server_close()
 
 
+_COMPRESSIBLE_SUFFIXES = frozenset({
+    ".js", ".mjs", ".css", ".html", ".json", ".svg", ".txt", ".xml", ".wasm",
+})
+_IMMUTABLE_PREFIXES = ("/public/third_party/", "/vendor/", "/fonts/", "/public/fonts/")
+_GZIP_CACHE_LOCK = threading.Lock()
+_GZIP_CACHE: dict[tuple[str, int, int], bytes] = {}
+_GZIP_CACHE_MAX_ENTRIES = 64
+
+
 class EditorHandler(http.server.SimpleHTTPRequestHandler):
     daemon_url: str
     frontend_url: str = ""
@@ -727,6 +737,79 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                         return self.serve_file_with_range(found, head_only=head_only)
         self.send_error(404, "Live preview not published yet")
 
+    def serve_static_cached(self, path: str, head_only: bool = False) -> bool:
+        fs_path = Path(self.translate_path(path))
+        if not fs_path.is_file():
+            return False
+        try:
+            st = fs_path.stat()
+        except OSError:
+            return False
+        etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        cache_control = (
+            "public, max-age=3600"
+            if path.startswith(_IMMUTABLE_PREFIXES)
+            else "public, max-age=0, must-revalidate"
+        )
+        inm = self.headers.get("If-None-Match", "")
+        if etag in inm:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+        ctype = self.guess_type(str(fs_path))
+        accept_enc = self.headers.get("Accept-Encoding", "")
+        use_gzip = (
+            "gzip" in accept_enc
+            and st.st_size >= 1024
+            and fs_path.suffix.lower() in _COMPRESSIBLE_SUFFIXES
+        )
+        if use_gzip:
+            cache_key = (str(fs_path), st.st_mtime_ns, st.st_size)
+            with _GZIP_CACHE_LOCK:
+                payload = _GZIP_CACHE.get(cache_key)
+            if payload is None:
+                try:
+                    raw = fs_path.read_bytes()
+                except OSError:
+                    return False
+                payload = gzip.compress(raw, compresslevel=4)
+                with _GZIP_CACHE_LOCK:
+                    if len(_GZIP_CACHE) >= _GZIP_CACHE_MAX_ENTRIES:
+                        _GZIP_CACHE.clear()
+                    _GZIP_CACHE[cache_key] = payload
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Last-Modified", self.date_time_string(st.st_mtime))
+            self.end_headers()
+            if not head_only:
+                try:
+                    self.wfile.write(payload)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            return True
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", cache_control)
+        self.send_header("Content-Length", str(st.st_size))
+        self.send_header("Last-Modified", self.date_time_string(st.st_mtime))
+        self.end_headers()
+        if not head_only:
+            try:
+                with fs_path.open("rb") as fh:
+                    shutil.copyfileobj(fh, self.wfile, length=65536)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        return True
+
     def do_HEAD(self) -> None:
         path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/artifacts/"):
@@ -741,6 +824,9 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             return self.serve_file_with_range(target, head_only=True)
         if path == "/live" or path.startswith("/live/"):
             return self.serve_live_request(path, head_only=True)
+        if path not in ("/", "/index.html") and not self.frontend_url:
+            if self.serve_static_cached(path, head_only=True):
+                return
         super().do_HEAD()
 
     def do_GET(self) -> None:
@@ -844,6 +930,8 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
+            return
+        if self.serve_static_cached(path, head_only=False):
             return
         super().do_GET()
 

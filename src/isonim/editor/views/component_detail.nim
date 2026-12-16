@@ -901,6 +901,7 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
   r.appendChild(content, genericContent)
 
   var lastProjectSrcdoc = ""
+  var lastProjectShellKey = ""
   var lastRestoredDetailSelection = ""
   let mountState = newPreviewMountState()
   # The selected element is read in its own effect below rather than in the
@@ -958,61 +959,83 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
     r.setAttribute(projectFrame, "title", "Component preview " & title)
     r.setAttribute(projectFrame, "height", "1")
     let reloadGeneration = vm.livePreviewReloadGeneration.val
-    # CHRM-M5 Fix B: explicitly gate the iframe-srcdoc path on
-    # ``platform == pbWeb``. Pre-CHRM-M5 this branch fired
-    # whenever ``not useCanvas`` and ``showProject`` held, which
-    # already collapsed to Web in practice (``useCanvas`` is
-    # ``showProject and platform != pbWeb``). The explicit gate
-    # documents the post-CHRM-M5 invariant that the
-    # ``documentHtml`` srcdoc path is Web-only — every non-Web
-    # backend uses the canvas live stream above; if the canvas
-    # isn't active the section stays hidden via ``showProject``.
-    let nextProjectSrcdoc =
+    let detailActive = vm.activeView.val == evComponentDetail
+    var projectSrcdocChanged = false
+    if preview.reuseDocumentShell:
       if showProject and vm.platform.val == pbWeb:
-        identifiedPreviewDocument(detailPreviewDocument(preview.documentHtml,
-          preview.metadata, vm.editMode.val), story, reloadGeneration)
+        if detailActive:
+          let baseDoc = detailPreviewDocument(preview.documentHtml,
+            preview.metadata, vm.editMode.val)
+          let shellKey = $reloadGeneration & "\n" & baseDoc
+          projectSrcdocChanged =
+            shellKey.len != lastProjectShellKey.len or shellKey != lastProjectShellKey
+          if projectSrcdocChanged:
+            let nextProjectSrcdoc = identifiedPreviewDocument(baseDoc, story, reloadGeneration)
+            r.setAttribute(projectFrame, "srcdoc",
+              requestedPreviewMountDocument(projectFrame, mountState, nextProjectSrcdoc))
+            lastProjectShellKey = shellKey
+            lastProjectSrcdoc = nextProjectSrcdoc
+            detailSrcdocGeneration.update(proc(previous: int): int = previous + 1)
+          mountPreviewInto(projectFrame, story, vm.previewMount, mountState,
+                           projectSrcdocChanged, proc(): bool =
+                             vm.platform.val == pbWeb and vm.activeView.val == evComponentDetail and
+                             vm.selectedStory.val == story,
+                           generation = reloadGeneration)
+        elif lastProjectShellKey.len > 0:
+          unmountMountedStory(projectFrame, mountState)
+        else:
+          mountState.cancelPendingPreviewMount()
       else:
-        ""
-    # Length first: `!=` on a Nim string walks two char arrays element by
-    # element, and two documents of different length cannot be equal.
-    let projectSrcdocChanged =
-      nextProjectSrcdoc.len != lastProjectSrcdoc.len or
-      nextProjectSrcdoc != lastProjectSrcdoc
-    if projectSrcdocChanged:
-      r.setAttribute(projectFrame, "srcdoc",
-        requestedPreviewMountDocument(projectFrame, mountState, nextProjectSrcdoc))
-      lastProjectSrcdoc = nextProjectSrcdoc
-      # Notify restoration without subscribing this producer to its own
-      # output. Reading .val here would rebuild the document/panel again.
-      detailSrcdocGeneration.update(proc(previous: int): int = previous + 1)
-
-    # Mount the project's UI, exactly as the edit view does.
-    #
-    # This view is where the editor LANDS, so a project that supplies a mount
-    # hook and an empty shell -- which is what adopting mounting means --
-    # showed a blank white rectangle here until this existed. The edit view had
-    # it and this one did not, which is the same way these two views drifted
-    # apart before; `views/preview_mount` is now the single copy of the rule.
-    # Only the ACTIVE view mounts and restores.
-    #
-    # Both preview views are mounted at once and display-toggled, so without
-    # this the hidden one also mounts the story and also calls
-    # `restorePreviewSelection` on its own frame. That frame's bridge answers
-    # by dispatching a selection back into the same VM, the other view sees a
-    # new selection and restores in turn, and the selection oscillates between
-    # elements -- observed cycling between `h1.tagline` and two of its spans,
-    # and eventually wedging the tab.
-    #
-    # Reading `activeView` also makes this effect re-run on a view switch,
-    # which is what mounts the story into the view the user just moved to.
-    if showProject and vm.platform.val == pbWeb and
-        vm.activeView.val == evComponentDetail:
-      mountPreviewInto(projectFrame, story, vm.previewMount, mountState,
-                       projectSrcdocChanged, proc(): bool =
-                         vm.platform.val == pbWeb and vm.activeView.val == evComponentDetail and
-                         vm.selectedStory.val == story)
+        if vm.platform.val != pbWeb or detailActive:
+          if lastProjectSrcdoc.len > 0 or lastProjectShellKey.len > 0:
+            r.setAttribute(projectFrame, "srcdoc",
+              requestedPreviewMountDocument(projectFrame, mountState, ""))
+            lastProjectSrcdoc = ""
+            lastProjectShellKey = ""
+            detailSrcdocGeneration.update(proc(previous: int): int = previous + 1)
+          mountState.cancelPendingPreviewMount()
+        elif lastProjectShellKey.len > 0:
+          unmountMountedStory(projectFrame, mountState)
+        else:
+          mountState.cancelPendingPreviewMount()
     else:
-      mountState.cancelPendingPreviewMount()
+      lastProjectShellKey = ""
+      # CHRM-M5 Fix B: explicitly gate the iframe-srcdoc path on
+      # ``platform == pbWeb``. Pre-CHRM-M5 this branch fired
+      # whenever ``not useCanvas`` and ``showProject`` held, which
+      # already collapsed to Web in practice (``useCanvas`` is
+      # ``showProject and platform != pbWeb``). The explicit gate
+      # documents the post-CHRM-M5 invariant that the
+      # ``documentHtml`` srcdoc path is Web-only — every non-Web
+      # backend uses the canvas live stream above; if the canvas
+      # isn't active the section stays hidden via ``showProject``.
+      let nextProjectSrcdoc =
+        if showProject and vm.platform.val == pbWeb:
+          identifiedPreviewDocument(detailPreviewDocument(preview.documentHtml,
+            preview.metadata, vm.editMode.val), story, reloadGeneration)
+        else:
+          ""
+      # Length first: `!=` on a Nim string walks two char arrays element by
+      # element, and two documents of different length cannot be equal.
+      projectSrcdocChanged =
+        nextProjectSrcdoc.len != lastProjectSrcdoc.len or
+        nextProjectSrcdoc != lastProjectSrcdoc
+      if projectSrcdocChanged:
+        r.setAttribute(projectFrame, "srcdoc",
+          requestedPreviewMountDocument(projectFrame, mountState, nextProjectSrcdoc))
+        lastProjectSrcdoc = nextProjectSrcdoc
+        # Notify restoration without subscribing this producer to its own
+        # output. Reading .val here would rebuild the document/panel again.
+        detailSrcdocGeneration.update(proc(previous: int): int = previous + 1)
+
+      # Mount the project's UI, exactly as the edit view does.
+      if showProject and vm.platform.val == pbWeb and detailActive:
+        mountPreviewInto(projectFrame, story, vm.previewMount, mountState,
+                         projectSrcdocChanged, proc(): bool =
+                           vm.platform.val == pbWeb and vm.activeView.val == evComponentDetail and
+                           vm.selectedStory.val == story)
+      else:
+        mountState.cancelPendingPreviewMount()
     r.setStyle(projectFrame, "width", "100%")
     r.setStyle(projectFrame, "min-height", "1px")
     r.setStyle(projectFrame, "overflow", "hidden")
@@ -1115,84 +1138,92 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
                       previewViewportHeight(vp))
 
     when isDomViewHost(E):
-      let frame = projectFrame
-      let variantScript = vm.componentPreviewVariantScript(preview)
-      {.emit: ["""
-        (function (frame, sourceRaw) {
-          const source = Array.isArray(sourceRaw)
-            ? String.fromCharCode.apply(null, sourceRaw)
-            : String(sourceRaw || '');
-          if (!frame) return;
-          const apply = () => {
-            if (!source) return;
-            try {
-              const doc = frame.contentDocument;
-              if (!doc) return;
-              Function('doc', source)(doc);
-            } catch (_) {
-              // Preview variant metadata is best-effort; broken consumer
-              // selectors must not break the editor shell.
-            }
-          };
-          frame.__isonimApplyPreviewVariants = apply;
-          if (!frame.__isonimPreviewVariantListenerInstalled) {
-            frame.__isonimPreviewVariantListenerInstalled = true;
-            frame.addEventListener('load', () => {
-              if (frame.__isonimApplyPreviewVariants) {
-                frame.__isonimApplyPreviewVariants();
+      if detailActive:
+        let frame = projectFrame
+        let variantScript = vm.componentPreviewVariantScript(preview)
+        {.emit: ["""
+          (function (frame, sourceRaw) {
+            const source = Array.isArray(sourceRaw)
+              ? String.fromCharCode.apply(null, sourceRaw)
+              : String(sourceRaw || '');
+            if (!frame) return;
+            const apply = () => {
+              if (!source) return;
+              try {
+                const doc = frame.contentDocument;
+                if (!doc) return;
+                Function('doc', source)(doc);
+              } catch (_) {
+                // Preview variant metadata is best-effort; broken consumer
+                // selectors must not break the editor shell.
               }
-            });
-          }
-          globalThis.__isonimFrameView(frame, apply);
-        })(""", frame, ", ", variantScript, """);
-      """].}
-      {.emit: ["""
-        const frame = """, frame,
-          """;
-        if (frame && !frame.__isonimAutoHeightInstalled) {
-          frame.__isonimAutoHeightInstalled = true;
-          frame.style.overflow = 'hidden';
-          frame.setAttribute('scrolling', 'no');
-          const resizeFrame = () => {
-            try {
-              const doc = frame.contentDocument;
-              if (!doc) return;
-              const body = doc.body;
-              const html = doc.documentElement;
-              if (!body || !html) return;
-              body.style.overflow = 'hidden';
-              html.style.overflow = 'hidden';
-              const height = Math.max(
-                body.scrollHeight, body.offsetHeight,
-                html.clientHeight, html.scrollHeight, html.offsetHeight
-              );
-              frame.style.height = `${height}px`;
-              frame.setAttribute('height', String(height));
-            } catch (_) {
-              // Cross-origin frames keep their declared height.
+            };
+            frame.__isonimApplyPreviewVariants = apply;
+            if (!frame.__isonimPreviewVariantListenerInstalled) {
+              frame.__isonimPreviewVariantListenerInstalled = true;
+              frame.addEventListener('load', () => {
+                if (frame.__isonimApplyPreviewVariants) {
+                  frame.__isonimApplyPreviewVariants();
+                }
+              });
             }
-          };
-          frame.addEventListener('load', resizeFrame);
-          globalThis.__isonimFrameView(frame, resizeFrame);
-        } else if (frame) {
-          globalThis.__isonimFrameView(frame, () => {
-            try {
-              const doc = frame.contentDocument;
-              const body = doc?.body;
-              const html = doc?.documentElement;
-              if (!body || !html) return;
-              body.style.overflow = 'hidden';
-              html.style.overflow = 'hidden';
-              const height = Math.max(
-                body.scrollHeight, body.offsetHeight,
-                html.clientHeight, html.scrollHeight, html.offsetHeight
-              );
-              frame.style.height = `${height}px`;
-              frame.setAttribute('height', String(height));
-            } catch (_) {}
-          });
-        }
-      """].}
+            globalThis.__isonimFrameView(frame, apply);
+          })(""", frame, ", ", variantScript, """);
+        """].}
+        {.emit: ["""
+          const frame = """, frame,
+            """;
+          if (frame && !frame.__isonimAutoHeightInstalled) {
+            frame.__isonimAutoHeightInstalled = true;
+            frame.style.overflow = 'hidden';
+            frame.setAttribute('scrolling', 'no');
+            const resizeFrame = () => {
+              try {
+                const doc = frame.contentDocument;
+                if (!doc) return;
+                const body = doc.body;
+                const html = doc.documentElement;
+                if (!body || !html) return;
+                body.style.overflow = 'hidden';
+                html.style.overflow = 'hidden';
+                const height = Math.max(
+                  body.scrollHeight, body.offsetHeight,
+                  html.clientHeight, html.scrollHeight, html.offsetHeight
+                );
+                if (height > 0) {
+                  frame.style.height = `${height}px`;
+                  frame.setAttribute('height', String(height));
+                }
+                if (typeof ResizeObserver !== 'undefined' && !doc.__isonimDetailHeightObserver) {
+                  const ro = new ResizeObserver(() => {
+                    try {
+                      const b = doc.body;
+                      const h = doc.documentElement;
+                      if (!b || !h) return;
+                      const nextH = Math.max(
+                        b.scrollHeight, b.offsetHeight,
+                        h.scrollHeight, h.offsetHeight
+                      );
+                      if (nextH > 0 && `${nextH}px` !== frame.style.height) {
+                        frame.style.height = `${nextH}px`;
+                        frame.setAttribute('height', String(nextH));
+                      }
+                    } catch (_) {}
+                  });
+                  ro.observe(body);
+                  doc.__isonimDetailHeightObserver = ro;
+                }
+              } catch (_) {
+                // Cross-origin frames keep their declared height.
+              }
+            };
+            frame.__isonimResizeDetailFrame = resizeFrame;
+            frame.addEventListener('load', resizeFrame);
+            globalThis.__isonimFrameView(frame, resizeFrame);
+          } else if (frame && frame.__isonimResizeDetailFrame) {
+            globalThis.__isonimFrameView(frame, frame.__isonimResizeDetailFrame);
+          }
+        """].}
 
   # M-EVP-10 + M-EVP-13: overlay render-effect — hover label,
   # selection outline, breadcrumb, and (in emEdit) the 8 handles. The

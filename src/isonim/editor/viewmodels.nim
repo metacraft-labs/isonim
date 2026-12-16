@@ -5,7 +5,7 @@
 ## Created via withViewModel inside createRoot.
 
 import isonim/core/nondet as nondet
-import std/[algorithm, hashes, json, math, options, sequtils, strutils, tables]
+import std/[algorithm, hashes, json, math, options, sequtils, sets, strutils, tables]
 from std/unicode import runeLen, runeSubStr, Rune, toUTF8
 import isonim/core/[signals, computation, batch]
 import isonim/viewmodel
@@ -33,6 +33,30 @@ when defined(js):
   # `Element` only. A plain `import std/dom` collides with this module's own
   # `NodeType`, and a whole DOM namespace is more than one field's type needs.
   from std/dom import Element
+  from std/jsffi import JsObject
+
+type
+  LayerIdKey* = distinct string
+    ## Fast hash key for layer IDs. On the JS backend, `std/hashes.hash(string)`
+    ## runs 64-bit `hashFarm` via emulated `BigInt` arithmetic, costing seconds
+    ## on thousands of long CSS-path IDs; 32-bit FNV-1a with `Math.imul` avoids
+    ## `BigInt` allocations while keeping full string equality on lookup.
+
+proc `==`*(a, b: LayerIdKey): bool {.inline.} =
+  string(a) == string(b)
+
+proc hash*(k: LayerIdKey): Hash {.inline.} =
+  when defined(js):
+    let s = string(k)
+    var h: int32 = -2128831035'i32
+    let n = s.len
+    var i = 0
+    while i < n:
+      {.emit: [h, " = Math.imul(", h, " ^ ", s, "[", i, "], 16777619) | 0;"].}
+      inc i
+    Hash(h)
+  else:
+    hashes.hash(string(k))
 
 ## Where a project mounts a story's UI, and the hook that does it.
 ##
@@ -216,6 +240,7 @@ type
       ## recognised as part of the same walk rather than as a new
       ## selection from outside.
     layers*: Signal[seq[ElementLayerRow]]
+    layersRevision*: int
     layerSearch*: Signal[string]
     sectionSearch*: Signal[string]
     preSearchExpandedSections*: seq[InspectorSection]
@@ -3532,8 +3557,8 @@ func rowToElement(row: ElementLayerRow; previous: ElementRef): ElementRef =
     depth: row.depth)
 
 func rowIndex(rows: seq[ElementLayerRow]; id: string): int =
-  for i, row in rows:
-    if row.id == id:
+  for i in 0 ..< rows.len:
+    if rows[i].id == id:
       return i
   -1
 
@@ -3579,6 +3604,9 @@ proc parseLayerTreeRows(raw: string; selectedId, hoveredId: string;
       return @[]
   if parsed.kind != JArray:
     return @[]
+  var expandedSet = initHashSet[LayerIdKey](expandedIds.len)
+  for eid in expandedIds:
+    expandedSet.incl LayerIdKey(eid)
   for item in parsed.elems:
     if item.kind != JObject:
       continue
@@ -3598,20 +3626,100 @@ proc parseLayerTreeRows(raw: string; selectedId, hoveredId: string;
       sourceLine: item{"sourceLine"}.getInt(0),
       depth: item{"depth"}.getInt(0),
       childCount: childCount,
-      expanded: childCount > 0 and (id in expandedIds or item{"expanded"}.getBool(true)),
+      expanded: childCount > 0 and (LayerIdKey(id) in expandedSet or item{"expanded"}.getBool(true)),
       selected: id == selectedId,
       hovered: id == hoveredId,
       hidden: item{"hidden"}.getBool(false),
       locked: item{"locked"}.getBool(false))
 
+when defined(js):
+  proc previewDomLayerRowsJs*(raw: JsObject; selectedId, hoveredId: string;
+      expandedIds: seq[string]): seq[ElementLayerRow] =
+    ## Direct JS-array ingestion for the browser scene-graph reader, avoiding a
+    ## multi-megabyte `JSON.stringify` + pure-Nim `parseJson` roundtrip.
+    var n = 0
+    {.emit: [n, " = Array.isArray(", raw, ") ? ", raw, ".length : 0;"].}
+    if n <= 0:
+      return @[]
+    var expandedSet = initHashSet[LayerIdKey](expandedIds.len)
+    for eid in expandedIds:
+      expandedSet.incl LayerIdKey(eid)
+    result = newSeqOfCap[ElementLayerRow](n)
+    # Intern repeated JS strings (`parentId` matches a previously converted `id`,
+    # and `tag`/`sourceFile`/`schemaKey` repeat across thousands of rows) so
+    # `cstrToNimstr` does not allocate redundant byte arrays.
+    var strCache: JsObject
+    {.emit: [strCache, " = new Map();"].}
+    proc internCstr(cache: JsObject; c: cstring): string =
+      if c.len == 0: return ""
+      var hit: bool
+      var cached: string
+      {.emit: [
+        "var _v = ", cache, ".get(", c, ");",
+        "if (_v !== undefined) { ", hit, " = true; ", cached, " = _v; } else { ", hit, " = false; }"
+      ].}
+      if hit: return cached
+      result = $c
+      {.emit: [cache, ".set(", c, ", ", result, ");"].}
+    var i = 0
+    while i < n:
+      var idC, parentIdC, labelC, tagC, sourceKeyC, schemaKeyC, domPathC, sourceFileC: cstring
+      var sourceLine, depth, childCount: int
+      var expandedRaw, hiddenRaw, lockedRaw: bool
+      {.emit: ["""
+        var _it = """, raw, """[""", i, """];
+        if (_it) {
+          """, idC, """ = String(_it.id || '');
+          """, parentIdC, """ = String(_it.parentId || '');
+          """, tagC, """ = String(_it.tag || 'element');
+          """, labelC, """ = String(_it.label || _it.tag || 'element');
+          """, sourceKeyC, """ = String(_it.sourceKey || _it.id || '');
+          """, schemaKeyC, """ = String(_it.schemaKey || '');
+          """, domPathC, """ = String(_it.domPath || '');
+          """, sourceFileC, """ = String(_it.sourceFile || '');
+          """, sourceLine, """ = (_it.sourceLine | 0);
+          """, depth, """ = (_it.depth | 0);
+          """, childCount, """ = (_it.childCount | 0);
+          """, expandedRaw, """ = (_it.expanded !== false);
+          """, hiddenRaw, """ = Boolean(_it.hidden);
+          """, lockedRaw, """ = Boolean(_it.locked);
+        } else {
+          """, idC, """ = '';
+        }
+      """].}
+      if idC.len > 0:
+        let id = internCstr(strCache, idC)
+        result.add ElementLayerRow(
+          id: id,
+          parentId: internCstr(strCache, parentIdC),
+          label: $labelC,
+          tag: internCstr(strCache, tagC),
+          sourceKey: internCstr(strCache, sourceKeyC),
+          schemaKey: internCstr(strCache, schemaKeyC),
+          domPath: $domPathC,
+          sourceFile: internCstr(strCache, sourceFileC),
+          sourceLine: sourceLine,
+          depth: depth,
+          childCount: childCount,
+          expanded: childCount > 0 and (LayerIdKey(id) in expandedSet or expandedRaw),
+          selected: id == selectedId,
+          hovered: id == hoveredId,
+          hidden: hiddenRaw,
+          locked: lockedRaw)
+      inc i
+
 func withLayerSelection(rows: seq[ElementLayerRow]; selectedId,
     hoveredId: string; expandedIds: seq[string]): seq[ElementLayerRow] =
+  var expandedSet = initHashSet[LayerIdKey](expandedIds.len)
+  for eid in expandedIds:
+    expandedSet.incl LayerIdKey(eid)
+  result = newSeqOfCap[ElementLayerRow](rows.len)
   for row in rows:
     var copy = row
     copy.selected = copy.id == selectedId
     copy.hovered = copy.id == hoveredId
     if copy.childCount > 0:
-      copy.expanded = copy.id in expandedIds or row.expanded
+      copy.expanded = LayerIdKey(copy.id) in expandedSet or row.expanded
     result.add copy
 
 func breadcrumbTrailFrom(element: ElementRef): seq[BreadcrumbEntry] =
@@ -3706,13 +3814,19 @@ proc breadcrumbPath*(inspector: InspectorVM): tuple[
   let own = element.breadcrumbTrailFrom()
   (own, own.high)
 
-proc setSelectionTree*(inspector: InspectorVM; rows: seq[ElementLayerRow]) =
-  let selectedId = inspector.selectedElement.val.fallbackElementId()
-  inspector.layers.val = rows.withLayerSelection(selectedId,
-    inspector.hoveredElementId.val, inspector.expandedLayerIds.val)
+proc setSelectionTree*(inspector: InspectorVM; rows: seq[ElementLayerRow];
+    alreadyStyled = false) =
+  inc inspector.layersRevision
+  if alreadyStyled:
+    inspector.layers.val = rows
+  else:
+    let selectedId = inspector.selectedElement.val.fallbackElementId()
+    inspector.layers.val = rows.withLayerSelection(selectedId,
+      inspector.hoveredElementId.val, inspector.expandedLayerIds.val)
   inspector.pruneBreadcrumbTrail(rows)
 
 proc refreshLayerFlags(inspector: InspectorVM) =
+  inc inspector.layersRevision
   inspector.layers.val = inspector.layers.val.withLayerSelection(
     inspector.selectedElement.val.fallbackElementId(),
     inspector.hoveredElementId.val,
@@ -16298,54 +16412,92 @@ proc createInspectorVM*(designSystemSchema: Signal[DesignSystemSchema] = nil;
       ElementLayerRow] =
     let query = layerSearch.val.strip.toLowerAscii()
     let allRows = layers.val
+    if allRows.len == 0:
+      return @[]
+
+    var indexById = initTable[LayerIdKey, int](allRows.len)
+    for i in 0 ..< allRows.len:
+      let key = LayerIdKey(allRows[i].id)
+      if key notin indexById:
+        indexById[key] = i
+
+    if query.len == 0:
+      # Fast path: if every non-leaf row is expanded, all rows are visible.
+      var hasCollapsed = false
+      for i in 0 ..< allRows.len:
+        if not allRows[i].expanded and allRows[i].childCount > 0:
+          hasCollapsed = true
+          break
+      if not hasCollapsed:
+        # Still guard against synthetic test rows where a parent has childCount==0
+        var anyCollapsedParent = false
+        for i in 0 ..< allRows.len:
+          if allRows[i].parentId.len > 0:
+            let pIdx = indexById.getOrDefault(LayerIdKey(allRows[i].parentId), -1)
+            if pIdx >= 0 and not allRows[pIdx].expanded:
+              anyCollapsedParent = true
+              break
+        if not anyCollapsedParent:
+          return allRows
+
+      # Memoized O(N) ancestor expansion check (replaces O(N^2 * depth) linear scan).
+      var parentExpState = newSeq[int8](allRows.len) # 0=unknown, 1=expanded, -1=collapsed
+      result = newSeqOfCap[ElementLayerRow](allRows.len)
+      for i in 0 ..< allRows.len:
+        var cur = i
+        var path: seq[int] = @[]
+        var ok = true
+        while true:
+          if allRows[cur].parentId.len == 0:
+            break
+          let pIdx = indexById.getOrDefault(LayerIdKey(allRows[cur].parentId), -1)
+          if pIdx < 0:
+            break
+          if not allRows[pIdx].expanded:
+            ok = false
+            break
+          if parentExpState[pIdx] != 0:
+            ok = parentExpState[pIdx] == 1
+            break
+          if pIdx == cur or pIdx in path:
+            break
+          path.add cur
+          cur = pIdx
+        let mark: int8 = if ok: 1 else: -1
+        parentExpState[i] = mark
+        for p in path:
+          parentExpState[p] = mark
+        if ok:
+          result.add allRows[i]
+      return
 
     func matches(row: ElementLayerRow): bool =
-      if query.len == 0:
-        return true
       row.label.toLowerAscii().contains(query) or
         row.tag.toLowerAscii().contains(query) or
         row.sourceFile.toLowerAscii().contains(query) or
         row.schemaKey.toLowerAscii().contains(query)
 
-    func parentExpanded(row: ElementLayerRow): bool =
-      if query.len > 0:
-        return true
-      var parentId = row.parentId
-      while parentId.len > 0:
-        var found = false
-        for parent in allRows:
-          if parent.id == parentId:
-            if not parent.expanded:
-              return false
-            parentId = parent.parentId
-            found = true
-            break
-        if not found:
-          return true
-      true
-
-    var visibleIds: seq[string] = @[]
-    if query.len > 0:
-      for row in allRows:
-        if not row.matches(): continue
-        if row.id notin visibleIds: visibleIds.add row.id
-        var parentId = row.parentId
-        var visited: seq[string] = @[]
-        while parentId.len > 0 and parentId notin visited:
-          visited.add parentId
-          if parentId notin visibleIds: visibleIds.add parentId
-          let index = allRows.rowIndex(parentId)
-          if index < 0: break
-          parentId = allRows[index].parentId
+    var visibleIds = initHashSet[LayerIdKey]()
+    var expandedParents = initHashSet[LayerIdKey]()
     for row in allRows:
-      if (query.len > 0 and row.id in visibleIds) or
-          (query.len == 0 and row.parentExpanded()):
+      if not row.matches(): continue
+      visibleIds.incl LayerIdKey(row.id)
+      var parentId = row.parentId
+      var visited = initHashSet[LayerIdKey]()
+      while parentId.len > 0 and LayerIdKey(parentId) notin visited:
+        let pk = LayerIdKey(parentId)
+        visited.incl pk
+        visibleIds.incl pk
+        expandedParents.incl pk
+        let index = indexById.getOrDefault(pk, -1)
+        if index < 0: break
+        parentId = allRows[index].parentId
+    for row in allRows:
+      let rk = LayerIdKey(row.id)
+      if rk in visibleIds:
         var displayed = row
-        if query.len > 0:
-          for child in allRows:
-            if child.parentId == row.id and child.id in visibleIds:
-              displayed.expanded = true
-              break
+        if rk in expandedParents:
+          displayed.expanded = true
         result.add displayed
   )
 

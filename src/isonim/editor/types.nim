@@ -2723,6 +2723,12 @@ type
       ## ``component_detail``) ignore it for non-Web.
     metadata*: StoryRenderMetadata
     variantMutations*: seq[PreviewVariantMutation]
+    reuseDocumentShell*: bool
+      ## Opt-in for `previewMount`-based projects whose `documentHtml` is a
+      ## reusable shell (styles + runtime scripts): keeps the loaded iframe
+      ## document alive across story switches when the shell itself is
+      ## unchanged, swapping only the mounted DOM via `previewMount` and
+      ## updating rendered-story identity metadata in place.
 
   ProjectPreviewHook* = proc(story: StoryRef;
                             platform: Platform): ProjectPreview {.closure.}

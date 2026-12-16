@@ -148,8 +148,35 @@ proc requestedPreviewMountDocument*[E](frame: E; state: PreviewMountState;
   stampedPreviewDocument(html, "<meta name=\"isonim-mount-document\" content=\"" &
     $state.documentGeneration & "\">")
 
+proc unmountMountedStory*[E](frame: E; state: PreviewMountState) =
+  ## Dispose the currently mounted story root and remove only the nodes it
+  ## added to `frame.contentDocument.body`, keeping the loaded document shell
+  ## warm so returning to this view can remount in-place without reloading.
+  state.cancelPendingPreviewMount()
+  if not state.dispose.isNil:
+    state.dispose()
+    state.dispose = nil
+  state.lastStory = StoryRef()
+  state.mountedDocumentGeneration = 0
+  when isDomViewHost(E):
+    {.emit: ["""
+      (function (frame) {
+        try {
+          const w = frame && frame.contentWindow;
+          const body = frame && frame.contentDocument && frame.contentDocument.body;
+          if (!w || !body) return;
+          const previous = w.__isonimMountedNodes || [];
+          previous.forEach(function (node) {
+            if (node.parentNode === body) body.removeChild(node);
+          });
+          w.__isonimMountedNodes = [];
+        } catch (_) {}
+      })(""", frame, ");"].}
+  else:
+    discard frame
+
 proc mountNow[E](frame: E; story: StoryRef; hook: PreviewMountHook;
-                 state: PreviewMountState) =
+                 state: PreviewMountState; generation: int = -1) =
   when isDomViewHost(E):
     var body: PreviewMountHost = nil
     {.emit: [body, " = ", frame, ".contentDocument && ",
@@ -215,6 +242,30 @@ proc mountNow[E](frame: E; story: StoryRef; hook: PreviewMountHook;
       "  if (w) w.__isonimMountedNodes = added;",
       "})(", frame, ", ", body, ", ", host, ");"].}
 
+    if generation >= 0:
+      let storyLabel = cstring(story.group & " / " & story.name)
+      let genStr = cstring($generation)
+      {.emit: ["""
+        (function (frame, storyLabel, genStr) {
+          try {
+            const doc = frame.contentDocument;
+            if (!doc || !doc.head) return;
+            function upsert(name, value) {
+              var meta = doc.querySelector('meta[name="' + name + '"]');
+              if (!meta) {
+                meta = doc.createElement('meta');
+                meta.setAttribute('name', name);
+                doc.head.insertBefore(meta, doc.head.firstChild);
+              }
+              if (meta.getAttribute('content') !== value) {
+                meta.setAttribute('content', value);
+              }
+            }
+            upsert('isonim-rendered-story', storyLabel);
+            upsert('isonim-rendered-generation', genStr);
+          } catch (_) {}
+        })(""", frame, ", ", storyLabel, ", ", genStr, ");"].}
+
     # Re-apply pending stylesheet declarations, AFTER the mount.
     #
     # The injected bridge also does this on frame start, and that is too early
@@ -244,7 +295,8 @@ proc mountNow[E](frame: E; story: StoryRef; hook: PreviewMountHook;
 
 proc mountPreviewInto*[E](frame: E; story: StoryRef; hook: PreviewMountHook;
                           state: PreviewMountState; reloaded: bool;
-                          stillCurrent: proc(): bool = nil) =
+                          stillCurrent: proc(): bool = nil;
+                          generation: int = -1) =
   ## Request only one mount of this story in this exact loaded document.
   if state.ownerDisposed or hook.isNil: return
   if not reloaded and story == state.lastStory and
@@ -254,6 +306,7 @@ proc mountPreviewInto*[E](frame: E; story: StoryRef; hook: PreviewMountHook;
   let mine = state.generation
   let revision = state.documentGeneration
   let current = stillCurrent
+  let gen = generation
   # Runs at once when the document has loaded, else from the effect in
   # `newPreviewMountState` once it has; a new document request clears it.
   state.pendingMount = proc() =
@@ -263,7 +316,7 @@ proc mountPreviewInto*[E](frame: E; story: StoryRef; hook: PreviewMountHook;
     # under ARC and ORC frees the frame, story and state it captured, which
     # the rest of this body reads. `running` owns them until it returns.
     let running {.used.} = move(state.pendingMount)
-    mountNow(frame, story, hook, state)
+    mountNow(frame, story, hook, state, gen)
     state.mountedDocumentGeneration = revision
   # Logical renderer hosts retain their prior non-DOM behavior. A real host
   # reaches this fast path only after its matching actual document load.

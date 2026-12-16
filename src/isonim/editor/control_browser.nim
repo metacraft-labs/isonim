@@ -24,7 +24,75 @@ const AckTimeoutMs = 5000
   ## An ACK with no answer by then is abandoned and counts as lost, so a hung
   ## request cannot hold back the re-send of its outcome.
 
-proc fetchRpc(bridge: BrowserControlBridge; methodName: string; params: JsonNode;
+proc jsonNodeToJs(node: JsonNode): JsObject =
+  ## Fast conversion to native JS values so `JSON.stringify` runs in V8 C++
+  ## instead of pure-Nim byte-array `escapeJson` + `toJSStr`.
+  if node == nil:
+    {.emit: [result, " = null;"].}
+    return
+  case node.kind
+  of JNull:
+    {.emit: [result, " = null;"].}
+  of JBool:
+    let b = node.bval
+    {.emit: [result, " = ", b, ";"].}
+  of JInt:
+    let v = float64(node.num)
+    {.emit: [result, " = ", v, ";"].}
+  of JFloat:
+    let v = node.fnum
+    {.emit: [result, " = ", v, ";"].}
+  of JString:
+    let s = node.str.cstring
+    {.emit: [result, " = ", s, ";"].}
+  of JArray:
+    {.emit: [result, " = [];"].}
+    for item in node.elems:
+      let jsItem = jsonNodeToJs(item)
+      {.emit: [result, ".push(", jsItem, ");"].}
+  of JObject:
+    {.emit: [result, " = {};"].}
+    for k, v in node.fields:
+      let jk = k.cstring
+      let jv = jsonNodeToJs(v)
+      {.emit: [result, "[", jk, "] = ", jv, ";"].}
+
+proc controlSnapshotJs(vm: EditorVM): JsObject =
+  ## Fast JS-native snapshot for `editor.register` and `editor.poll`.
+  ## Builds the small metadata object without allocating thousands of Nim
+  ## `JsonNode`s for `elements`, then attaches the native JS elements array
+  ## cached by `installSceneGraphReader` (or converts directly on cache miss).
+  let meta = vm.controlSnapshot(includeElements = false)
+  result = jsonNodeToJs(meta)
+  let rev = vm.inspector.layersRevision
+  var hit = false
+  {.emit: ["""
+    (function (stateObj, model, rev) {
+      var cache = window.__isonimControlElementsByVm;
+      var entry = cache && cache.get(model);
+      if (entry && entry.rev === rev && Array.isArray(entry.elements)) {
+        stateObj.elements = entry.elements;
+        """, hit, """ = true;
+      }
+    })(""", result, ", ", vm, ", ", rev, ");"].}
+  if not hit:
+    var jsElems: JsObject
+    {.emit: [jsElems, " = [];"].}
+    let layerRows = vm.inspector.layers.value
+    for i in 0 ..< layerRows.len:
+      let id = layerRows[i].id.cstring
+      let parentId = layerRows[i].parentId.cstring
+      let label = layerRows[i].label.cstring
+      let tag = layerRows[i].tag.cstring
+      let sourceFile = layerRows[i].sourceFile.cstring
+      let sourceLine = layerRows[i].sourceLine
+      {.emit: [jsElems, ".push({id:", id, ",parentId:", parentId, ",label:", label,
+        ",tag:", tag, ",sourceFile:", sourceFile, ",sourceLine:", sourceLine, "});"].}
+    {.emit: ["""
+      """, result, """.elements = """, jsElems, """;
+      (window.__isonimControlElementsByVm ||= new WeakMap()).set(""", vm, ", {rev:", rev, ", elements:", jsElems, "});"].}
+
+proc fetchRpcJs(bridge: BrowserControlBridge; methodName: string; jsParams: JsObject;
     done: proc(reply: JsonNode) {.closure.}; timeoutMs = 0) =
   if bridge.disposed and methodName != "editor.disconnect": return
   let url = (bridge.endpoint & "/api/editor/rpc").cstring
@@ -34,8 +102,9 @@ proc fetchRpc(bridge: BrowserControlBridge; methodName: string; params: JsonNode
     {.emit: [bootstrap, " = (document.querySelector('meta[name=isonim-editor-bootstrap]') || {}).content || '';"].}
     auth = $bootstrap
   let token = auth.cstring
-  let body = $(%* {"jsonrpc": "2.0", "id": "browser", "method": methodName, "params": params})
-  let raw = body.cstring
+  let methodC = methodName.cstring
+  var raw: cstring
+  {.emit: [raw, " = JSON.stringify({jsonrpc:'2.0',id:'browser',method:", methodC, ",params:", jsParams, "});"].}
   proc receive(value: cstring) =
     if bridge.disposed: return
     try: done(parseJson($value))
@@ -61,6 +130,10 @@ proc fetchRpc(bridge: BrowserControlBridge; methodName: string; params: JsonNode
         """, settle, """(body);
       }).catch(function(){""", settle, """('null');});
   """].}
+
+proc fetchRpc(bridge: BrowserControlBridge; methodName: string; params: JsonNode;
+    done: proc(reply: JsonNode) {.closure.}; timeoutMs = 0) =
+  bridge.fetchRpcJs(methodName, jsonNodeToJs(params), done, timeoutMs)
 
 proc scope(bridge: BrowserControlBridge): JsonNode =
   parseJson(bridge.scopeJson)
@@ -441,6 +514,37 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
     )
   vm.controlConnected = false
   var registering = false
+  var pollStateDirty = true
+  # Mark the poll snapshot dirty only when a signal reflected in `controlState`
+  # changes. Idle 200ms heartbeats then send only the 80-byte scope object,
+  # avoiding multi-megabyte JSON serialization on every tick.
+  createEffect proc() =
+    discard vm.sidebar.groups.val
+    discard vm.inspector.layers.val
+    discard vm.inspector.selectedElement.val
+    discard vm.inspector.pendingSourceEdits.val
+    discard vm.selectedStory.val
+    discard vm.activeView.val
+    discard vm.editMode.val
+    discard vm.panels.val
+    discard vm.surfaceSig.val
+    discard vm.rightSidebarTab.val
+    discard vm.controlFocusTarget.val
+    discard vm.controlHighlightTarget.val
+    discard vm.viewport.val
+    discard vm.agentControlApproval.val
+    discard vm.workspaceEditStage.val
+    discard vm.workspaceEditDiagnostics.val
+    discard vm.livePreviewReloadGeneration.val
+    discard vm.workspacePermissions.val
+    discard vm.sourceAdapterReady.val
+    discard vm.platform.val
+    discard vm.activeChatId.val
+    for session in vm.chats.val:
+      discard session.title.val
+      discard session.vm.controlConversationId.val
+      discard session.vm.connectionState.val
+    pollStateDirty = true
   proc register()
   proc pollBrowser()
   proc schedulePoll() =
@@ -450,7 +554,8 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
   proc register() =
     if registering or bridge.disposed: return
     registering = true
-    var params = %* {"workspace": vm.workspaceId, "state": vm.controlSnapshot()}
+    pollStateDirty = false
+    var params = %* {"workspace": vm.workspaceId}
     # Name the identity this tab leaves, with its credential, so the server
     # retires it even if the fire-and-forget disconnect was lost. Kept on every
     # retry until a registration succeeds and replaces it.
@@ -458,11 +563,15 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
       var replaces = bridge.scope()
       replaces["browserToken"] = %bridge.browserToken
       params["replaces"] = replaces
-    bridge.fetchRpc("editor.register", params,
+    let jsParams = jsonNodeToJs(params)
+    let jsState = vm.controlSnapshotJs()
+    {.emit: [jsParams, ".state = ", jsState, ";"].}
+    bridge.fetchRpcJs("editor.register", jsParams,
       proc(reply: JsonNode) =
         registering = false
         let registration = reply{"result"}
         if registration == nil or registration.kind != JObject:
+          pollStateDirty = true
           schedulePoll()
           return
         bridge.browserToken = registration{"browserToken"}.getStr()
@@ -487,16 +596,22 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
       bridge.fetchRpc("editor.disconnect", bridge.scope(), proc(reply: JsonNode) = discard)
       bridge.connected = false
       vm.controlConnected = false
+      pollStateDirty = true
     if not bridge.connected:
       register()
       return
-    var params = bridge.scope()
-    params["state"] = vm.controlSnapshot()
-    bridge.fetchRpc("editor.poll", params, proc(reply: JsonNode) =
+    let jsParams = jsonNodeToJs(bridge.scope())
+    let sentState = pollStateDirty
+    if sentState:
+      pollStateDirty = false
+      let jsState = untrack(proc(): JsObject = vm.controlSnapshotJs())
+      {.emit: [jsParams, ".state = ", jsState, ";"].}
+    bridge.fetchRpcJs("editor.poll", jsParams, proc(reply: JsonNode) =
       if reply{"result"} == nil:
         # A transport loss preserves this mounted tab's identity and provider
         # scope. An authenticated poll can renew its expired lease. A real RPC
         # rejection still revokes this binding and registers a replacement.
+        if sentState: pollStateDirty = true
         if reply != nil and reply{"error"} != nil: bridge.connected = false
         vm.controlConnected = false
         schedulePoll()
