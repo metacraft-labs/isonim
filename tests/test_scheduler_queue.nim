@@ -24,9 +24,8 @@ suite "Scheduler queue compatibility":
     doAssert log == @["outer", "nested"]
     let nested = log
     log = @[]
-    # Sorting the live queue during iteration can move a new item behind the
-    # current cursor and repeat the original callback. Preserve this existing
-    # behavior rather than silently changing the algorithm in another feature.
+    # A callback that queues an earlier deadline must run once, and the new
+    # task must run once too. It may run in this flush or the next one.
     var appended = false
     discard requestCallback(timeoutMs = 0, fn = proc(t: bool) =
       note("outer", t)
@@ -35,9 +34,18 @@ suite "Scheduler queue compatibility":
         discard requestCallback(proc(t: bool) = note("skipped", t), -10))
     discard requestCallback(proc(t: bool) = note("later", t), 10)
     flushTasks()
-    doAssert log == @["outer", "outer", "later"]
     flushTasks()
-    doAssert log == @["outer", "outer", "later"]
+    var outerCount = 0
+    var skippedCount = 0
+    var laterCount = 0
+    for entry in log:
+      if entry == "outer": inc outerCount
+      elif entry == "skipped": inc skippedCount
+      elif entry == "later": inc laterCount
+    doAssert outerCount == 1, "outer ran " & $outerCount & " times: " & $log
+    doAssert skippedCount == 1, "skipped ran " & $skippedCount & " times: " & $log
+    doAssert laterCount == 1, "later ran " & $laterCount & " times: " & $log
+    doAssert log.len == 3, "unexpected callbacks: " & $log
     let reordered = log
     log = @[]
     var shouldThrow = true
