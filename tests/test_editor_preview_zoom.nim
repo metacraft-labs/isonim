@@ -34,6 +34,16 @@ proc findByAttr(node: MockNode; name, value: string): MockNode =
     if found != nil:
       return found
 
+proc findByClass(node: MockNode; className: string): MockNode =
+  ## The first element whose ``class`` attribute contains ``className``.
+  if node.kind == mnkElement and
+      node.attributes.getOrDefault("class").contains(className):
+    return node
+  for child in node.children:
+    let found = findByClass(child, className)
+    if found != nil:
+      return found
+
 proc renderedPage(vm: EditorVM): MockNode =
   ## The page preview root, as the shell mounts it.
   let r = MockRenderer()
@@ -120,15 +130,18 @@ suite "Preview zoom (PSZ-M1) - pure model":
       check stageW > 1000
       check stageH > 700
       check stage.styles["flex-shrink"] == "0"
-      # The scroll host is the first child of the page root and scrolls on
-      # both axes (overflow auto), and it contains the stage.
-      check page.children.len > 0
-      check page.children[0].styles["overflow"] == "auto"
-      check findByAttr(page.children[0], "data-preview-zoom-stage", "true") != nil
-      # PSZ-AREQ2: the scroll host carries the scrollbar-token class, so the
-      # editor-wide rule in browser.nim (``.editor-preview-scroll``) styles its
-      # bars. ``overflow: auto`` above shows them while the stage overflows.
-      check page.children[0].attributes["class"].contains("editor-preview-scroll")
+      # The scroll host scrolls on both axes (overflow auto) and contains
+      # the stage. The story settings bar is mounted before it, so the host
+      # is the element whose class is ``editor-preview-scroll``, not a fixed
+      # child index.
+      let scroll = findByClass(page, "editor-preview-scroll")
+      check scroll != nil
+      check scroll.styles["overflow"] == "auto"
+      check findByAttr(scroll, "data-preview-zoom-stage", "true") != nil
+      # PSZ-AREQ2: that class is what the editor-wide rule in browser.nim
+      # (``.editor-preview-scroll``) styles. ``overflow: auto`` above shows
+      # the bars while the stage overflows.
+      check scroll.attributes["class"].contains("editor-preview-scroll")
       dispose()
 
   test "test_preview_zoom_100_scrolls (zoomed out frame is centred, not scrolled)":

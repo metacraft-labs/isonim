@@ -632,6 +632,7 @@ test-c: build-tailwind
     {{rq}} nim c -r --out:build/tests/test_editor_variable_picker_vm tests/test_editor_variable_picker_vm.nim
     {{rq}} nim c -r --out:build/tests/test_editor_vendor_dist_check tests/test_editor_vendor_dist_check.nim
     {{rq}} nim c -r --out:build/tests/test_editor_viewport_resize_publisher tests/test_editor_viewport_resize_publisher.nim
+    {{rq}} nim c -r --out:build/tests/test_editor_workspace_settings tests/test_editor_workspace_settings.nim
     # Every tests/test_*.nim is run by some recipe, or is listed with the
     # reason it is not.
     {{rq}} nim c -r --out:build/tests/test_just_recipes_run_every_suite tests/test_just_recipes_run_every_suite.nim
@@ -666,6 +667,10 @@ test-js: build-tailwind
     {{rq}} nim js -r --out:build/test_credential_comparison_is_constant_time.js tests/test_credential_comparison_is_constant_time.nim
     {{rq}} nim js -d:nodejs --out:build/test_editor_workspace_refresh.js tests/test_editor_workspace_refresh.nim
     python3 tools/run_nim_js_test.py build/test_editor_workspace_refresh.js
+    # The C half of this headless suite is in test-c, with the other editor
+    # ViewModel and layout suites.
+    {{rq}} nim js -d:nodejs --out:build/tests/test_editor_workspace_settings.js tests/test_editor_workspace_settings.nim
+    python3 tools/run_nim_js_test.py build/tests/test_editor_workspace_settings.js
     {{rq}} nim js -r --out:build/test_editor_control.js tests/test_editor_control.nim
     {{rq}} nim js -r tests/test_choice_row_activation.nim
     {{rq}} nim js -r tests/test_editor_view_builders_bind_at_definition.nim
