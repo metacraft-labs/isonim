@@ -24,21 +24,41 @@ suite "Scheduler queue compatibility":
     doAssert log == @["outer", "nested"]
     let nested = log
     log = @[]
-    # Sorting the live queue during iteration can move a new item behind the
-    # current cursor and repeat the original callback. Preserve this existing
-    # behavior rather than silently changing the algorithm in another feature.
+    # A callback queues a task that expires before both itself and the task
+    # still pending. Each runs once, and the new one runs in the same flush,
+    # ahead of the pending task with the later deadline.
     var appended = false
     discard requestCallback(timeoutMs = 0, fn = proc(t: bool) =
       note("outer", t)
       if not appended:
         appended = true
-        discard requestCallback(proc(t: bool) = note("skipped", t), -10))
+        discard requestCallback(proc(t: bool) = note("earlier", t), -10))
     discard requestCallback(proc(t: bool) = note("later", t), 10)
     flushTasks()
-    doAssert log == @["outer", "outer", "later"]
+    doAssert log == @["outer", "earlier", "later"], $log
     flushTasks()
-    doAssert log == @["outer", "outer", "later"]
+    doAssert log == @["outer", "earlier", "later"], $log
     let reordered = log
+    log = @[]
+    # A callback that queues an earlier task and then raises: the next flush
+    # runs both, in expiration order, and neither is lost.
+    var raiseOnce = true
+    discard requestCallback(timeoutMs = 0, fn = proc(t: bool) =
+      note("queue-then-throw", t)
+      if raiseOnce:
+        raiseOnce = false
+        discard requestCallback(proc(t: bool) = note("queued-before-error", t), -10)
+        raise newException(ValueError, "after queuing"))
+    try:
+      flushTasks()
+      doAssert false
+    except ValueError as e:
+      doAssert e.msg == "after queuing"
+    doAssert log == @["queue-then-throw"], $log
+    flushTasks()
+    doAssert log == @["queue-then-throw", "queued-before-error", "queue-then-throw"], $log
+    flushTasks()
+    doAssert log.len == 3, $log
     log = @[]
     var shouldThrow = true
     discard requestCallback(proc(t: bool) = note("prior", t), 10)
