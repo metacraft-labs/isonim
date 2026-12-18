@@ -2,15 +2,17 @@
 ## isolate instances. Only an application acknowledgement completes an operation.
 import std/[asyncdispatch, asynchttpserver, json, locks, os, strutils, sysrand, tables, times, monotimes, sets]
 import ../../server/constant_time
+import ../../i18n/sha256 as digestlib
 
 # Credentials. The bootstrap secret and each browser token are held by value
-# and compared with `constantTimeEquals`, never with `==` or `!=`: an early-exit
-# comparison answers faster the more leading bytes of a guess are right, which
-# leaks the secret to a client that can time its requests. Agent control tokens
-# are different: they are found by hash-table lookup (`reg.tokens`), keyed by
-# the token itself. The lookup hashes the presented token and compares it only
-# with the entries in its bucket; it is not constant-time either, and making it
-# so would mean keying the table by something other than the secret.
+# and compared with `constantTimeEquals`, never with `==` or `!=`. Agent
+# control tokens are not table keys either: each scope is stored under the
+# SHA-256 digest of its token, and admission confirms that digest with
+# `constantTimeEquals`. An early-exit comparison answers faster the more
+# leading bytes of a guess are right, which leaks the secret to a client that
+# can time its requests. A hash-table lookup does that comparison on its key,
+# so the key is the digest. The raw token is never stored and never logged:
+# the registry keeps only its digest, and hands the token to the caller once.
 
 
 const
@@ -59,6 +61,13 @@ proc validNativeRestoreWrite*(value: JsonNode): bool =
 type
   ControlScope* = object
     workspace*, instance*, epoch*, conversation*, token*: string
+  IssuedAgentToken = object
+    ## An agent credential as the registry keeps it. `digest` is the SHA-256
+    ## of the raw token and is the table key; admission confirms it with
+    ## `constantTimeEquals`. `scope.token` is always empty: the secret is
+    ## handed back to the caller and never kept.
+    digest: string
+    scope: ControlScope
   ControlInstance = ref object
     scope: ControlScope
     browserToken: string
@@ -70,7 +79,7 @@ type
   EditorControlRegistry* = ref object
     lock: Lock
     instances: OrderedTable[string, ControlInstance]
-    tokens: Table[string, ControlScope]
+    tokens: Table[string, IssuedAgentToken]
     endpoint*: string
     browserBootstrap: string
   ControlError* = object of CatchableError
@@ -83,7 +92,7 @@ proc credential(): string =
 
 proc newEditorControlRegistry*(browserBootstrap = getEnv("ISONIM_EDITOR_BROWSER_BOOTSTRAP")): EditorControlRegistry =
   result = EditorControlRegistry(instances: initOrderedTable[string, ControlInstance](),
-    tokens: initTable[string, ControlScope](), browserBootstrap: browserBootstrap)
+    tokens: initTable[string, IssuedAgentToken](), browserBootstrap: browserBootstrap)
   initLock(result.lock)
 
 proc rpcError(id: JsonNode; code: int; message: string): JsonNode =
@@ -117,11 +126,35 @@ proc browserAuthorized(instance: ControlInstance; token: string) =
   if token.len == 0 or not constantTimeEquals(token, instance.browserToken):
     raise newException(ControlError, "browser_credential_required")
 
+proc tokenDigest(token: string): string =
+  ## Lower-hex SHA-256 of an agent control token. Registry keys are this
+  ## digest; the raw token is never stored and never logged.
+  digestlib.toHex(digestlib.sha256(token))
+
+proc rememberAgent(reg: EditorControlRegistry; digest: string; scope: ControlScope) =
+  ## Stores ``scope`` under ``digest``, the digest of its token, without the
+  ## token itself.
+  var kept = scope
+  kept.token = ""
+  reg.tokens[digest] = IssuedAgentToken(digest: digest, scope: kept)
+
+proc storedAgent(reg: EditorControlRegistry; digest: string): IssuedAgentToken =
+  ## The grant keyed by ``digest`` (the digest of a presented token),
+  ## confirmed in constant time. A miss or a mismatched digest yields an
+  ## empty `digest`, which callers reject.
+  var issued = reg.tokens.getOrDefault(digest)
+  if not constantTimeEquals(digest, issued.digest):
+    issued = IssuedAgentToken()
+  result = issued
+
 proc agentAuthorized(reg: EditorControlRegistry; instance: ControlInstance;
     token: string): ControlScope =
-  # Hash-table lookup by the token itself; see the note on credentials above.
-  if not reg.tokens.hasKey(token): raise newException(ControlError, "invalid_control_credential")
-  result = reg.tokens[token]
+  ## The scope of the agent credential ``token`` (its `token` field empty),
+  ## admitted for ``instance``. The token is hashed once, before the table
+  ## is touched.
+  let issued = reg.storedAgent(tokenDigest(token))
+  if issued.digest.len == 0: raise newException(ControlError, "invalid_control_credential")
+  result = issued.scope
   if result.workspace != instance.scope.workspace or result.instance != instance.scope.instance or
       result.epoch != instance.scope.epoch:
     raise newException(ControlError, "credential_scope_mismatch")
@@ -150,10 +183,10 @@ proc retire(reg: EditorControlRegistry; instance: ControlInstance) =
   ## Revokes an instance for good: it can no longer be polled, renewed or
   ## targeted, and every agent credential scoped to it is withdrawn.
   instance.connected = false
-  var tokens: seq[string]
-  for key, scope in reg.tokens:
-    if scope.instance == instance.scope.instance: tokens.add key
-  for key in tokens: reg.tokens.del(key)
+  var digests: seq[string]
+  for digest, issued in reg.tokens:
+    if issued.scope.instance == instance.scope.instance: digests.add digest
+  for digest in digests: reg.tokens.del(digest)
 
 proc retireReplaced(reg: EditorControlRegistry; replaced: JsonNode) =
   ## A tab that re-registers names the identity it leaves (``replaces``), with
@@ -182,26 +215,28 @@ proc bindConversation*(reg: EditorControlRegistry; scope: ControlScope; conversa
     result = scope
     result.conversation = conversation
     result.token = credential()
-    reg.tokens[result.token] = result
+    reg.rememberAgent(tokenDigest(result.token), result)
   finally: release(reg.lock)
 
 proc rebindConversation*(reg: EditorControlRegistry; scope: ControlScope; conversation: string): ControlScope =
   acquire(reg.lock)
   try:
-    if not reg.tokens.hasKey(scope.token): raise newException(ControlError, "revoked_control_scope")
+    let digest = tokenDigest(scope.token)
+    if reg.storedAgent(digest).digest.len == 0:
+      raise newException(ControlError, "revoked_control_scope")
     result = scope
     result.conversation = conversation
-    reg.tokens[scope.token] = result
+    reg.rememberAgent(digest, result)
   finally: release(reg.lock)
 
 proc revokeConversation*(reg: EditorControlRegistry; conversation: string) {.gcsafe.} =
   {.cast(gcsafe).}:
     acquire(reg.lock)
     try:
-      var tokens: seq[string]
-      for token, scope in reg.tokens:
-        if scope.conversation == conversation: tokens.add token
-      for token in tokens: reg.tokens.del(token)
+      var digests: seq[string]
+      for digest, issued in reg.tokens:
+        if issued.scope.conversation == conversation: digests.add digest
+      for digest in digests: reg.tokens.del(digest)
       for instance in reg.instances.values:
         for id, operation in instance.operations.mpairs:
           if operation{"request", "conversation"}.getStr() == conversation and
@@ -248,6 +283,7 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
   acquire(reg.lock)
   try:
     var output: JsonNode
+    var agentScope: ControlScope  # set once, by the one agent admission below
     if methodName == "editor.register":
       if reg.browserBootstrap.len == 0 or not constantTimeEquals(token, reg.browserBootstrap):
         raise newException(ControlError, "browser_bootstrap_required")
@@ -261,7 +297,7 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
         connected: true, touched: getMonoTime(), snapshot: params{"state"},
         operations: initOrderedTable[string, JsonNode](), acknowledgedOperations: initHashSet[string]())
       reg.instances[scope.instance] = instance
-      reg.tokens[scope.token] = scope
+      reg.rememberAgent(tokenDigest(scope.token), scope)
       output = %* {"workspace": scope.workspace, "instance": scope.instance, "epoch": scope.epoch,
         "browserToken": browserToken, "controlToken": scope.token, "leaseSeconds": BrowserLeaseSeconds}
     else:
@@ -278,7 +314,7 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
         instance.browserAuthorized(token)
         # Only after the exact browser credential matched.
         if renews: instance.touched = getMonoTime()
-      else: discard reg.agentAuthorized(instance, token)
+      else: agentScope = reg.agentAuthorized(instance, token)
       case methodName
       of "editor.state", "editor.capabilities", "editor.stories", "editor.elements":
         if instance.snapshot == nil: raise newException(ControlError, "instance_not_ready")
@@ -398,7 +434,7 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
           operation["sourcePhase"] = %"waiting"
         output = operation["request"]
       of "editor.command":
-        let scope = reg.agentAuthorized(instance, token)
+        let scope = agentScope
         let commandId = params{"commandId"}.getStr()
         if commandId.len == 0: raise newException(ControlError, "missing_command_id")
         for key, value in params:
@@ -423,7 +459,7 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
       of "editor.wait":
         let commandId = params{"operationId"}.getStr()
         if not instance.operations.hasKey(commandId): raise newException(ControlError, "unknown_operation")
-        let scope = reg.agentAuthorized(instance, token)
+        let scope = agentScope
         output = instance.operations[commandId]
         if output{"request", "conversation"}.getStr() != scope.conversation:
           raise newException(ControlError, "operation_scope_mismatch")
