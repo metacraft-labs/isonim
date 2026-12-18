@@ -9,11 +9,19 @@
 ## * on the C backend, the real registry refuses a bootstrap secret and a
 ##   browser token that differ from the right one in a single byte at each of
 ##   those positions, and admits the right ones;
+## * on the C backend, an agent control token is refused when one byte is
+##   flipped, when it is truncated and when it is extended, and the exact
+##   token is admitted with the scope it was issued for;
 ## * a structure check reads the registry's source and fails when a credential
-##   (the bootstrap secret or a browser token) is compared with `==` or `!=`.
-##   The behaviour of `!=` and of the helper is the same, so only the structure
-##   check tells them apart; its self-test runs the checker on the early-exit
-##   forms so it cannot pass by matching nothing;
+##   (the bootstrap secret, a browser token, or an agent control token) is
+##   compared with `==` or `!=`, and when the agent-token table is keyed by
+##   the raw credential (`tokens[token]`, `hasKey(token)`, `del(token)`, or
+##   the same on `scope.token` / `result.token`). A hash-table lookup compares
+##   keys with `==` and returns at the first mismatching byte, so a table
+##   keyed by the secret is not constant-time either. The behaviour of a
+##   wrong token is the same either way, so only the structure check tells
+##   them apart; its self-test runs the checker on the early-exit forms so it
+##   cannot pass by matching nothing;
 ## * a structure check reads the helper's own source. An early exit inside the
 ##   helper (`if a[i] != b[i]: return false`) keeps every answer right and is
 ##   invisible to the behaviour tests, so the checker requires the shape that
@@ -46,21 +54,67 @@ proc stripOuterParens(operand: string): string =
     result = result[1 .. ^1]; dec depth
   result = result.strip()
 
+proc isRawAgentToken(expr: string): bool =
+  ## The presented agent credential (`token`) or a field that holds one
+  ## (`scope.token`, `result.token`). A digest of that credential is not the
+  ## raw value: the registry may key and compare by `digest`, `x.digest` or
+  ## `tokenDigest(...)`. `browserToken` has no `.token` field access.
+  let expr = stripOuterParens(expr)
+  if expr == "digest" or expr.endsWith(".digest") or expr.startsWith("tokenDigest("):
+    return false
+  if expr == "token": return true
+  var i = 0
+  while i < expr.len:
+    let at = expr.find(".token", i)
+    if at < 0: break
+    let after = at + ".token".len
+    if after >= expr.len or expr[after] notin IdentChars: return true
+    i = at + 1
+
 proc isCredential(operand: string): bool =
   ## An operand that holds a credential: the presented `token`, a stored
-  ## browser token or the bootstrap secret, read from a field or a JSON key.
+  ## browser token, the bootstrap secret, or an agent token held on a scope.
   ## A length (`x.len`) is not a credential and may be compared freely.
   let operand = stripOuterParens(operand)
   if operand.endsWith(".len") or operand.endsWith(".len()"): return false
-  operand == "token" or "browserToken" in operand or "browserBootstrap" in operand
+  operand == "token" or "browserToken" in operand or "browserBootstrap" in operand or
+    isRawAgentToken(operand)
+
+proc tokenTableKeys(line: string): seq[string] =
+  ## Key expressions of `tokens.hasKey(...)`, `tokens[...]` and `tokens.del(...)`.
+  ## A hash-table operation compares that key with `==`.
+  for marker in [".tokens.hasKey(", ".tokens[", ".tokens.del("]:
+    let openCh = marker[^1]
+    let closeCh = if openCh == '(': ')' else: ']'
+    var start = 0
+    while start < line.len:
+      let at = line.find(marker, start)
+      if at < 0: break
+      var i = at + marker.len
+      var depth = 1
+      let begin = i
+      while i < line.len and depth > 0:
+        if line[i] == openCh: inc depth
+        elif line[i] == closeCh:
+          dec depth
+          if depth == 0: break
+        inc i
+      if i < line.len and depth == 0:
+        result.add stripOuterParens(line[begin ..< i])
+        start = i + 1
+      else:
+        start = at + marker.len
 
 proc credentialComparisons*(source: string): seq[string] =
-  ## Every line of `source` that compares a credential with `==` or `!=`.
-  ## A line is split into clauses at the boolean keywords, and each side of a
-  ## comparison is checked with `isCredential`. Comment lines are skipped.
+  ## Every line of `source` that compares a credential with `==` or `!=`, or
+  ## that keys the agent-token table by the raw credential (`hasKey`, `[]`
+  ## or `del`). A line is split into clauses at the boolean keywords, and
+  ## each side of a comparison is checked with `isCredential`. Comment lines
+  ## are skipped. A line is reported once.
   for raw in source.splitLines():
     let line = raw.strip()
     if line.len == 0 or line.startsWith("#"): continue
+    var flagged = false
     var clauses = " " & line.strip(leading = false, chars = {':'}) & " "
     for keyword in [" or ", " and ", " not ", " if ", " elif ", " while ", " return ", " = "]:
       clauses = clauses.replace(keyword, "\0")
@@ -69,7 +123,13 @@ proc credentialComparisons*(source: string): seq[string] =
         let at = clause.find(op)
         if at < 0: continue
         if isCredential(clause[0 ..< at]) or isCredential(clause[at + op.len .. ^1]):
-          result.add line
+          flagged = true
+    if not flagged:
+      for key in tokenTableKeys(line):
+        if isRawAgentToken(key) or isCredential(key):
+          flagged = true
+          break
+    if flagged: result.add line
 
 proc indentOf(line: string): int =
   while result < line.len and line[result] == ' ': inc result
@@ -180,12 +240,21 @@ suite "credential_comparison_is_constant_time":
     check constantTimeEquals("", "")
 
   test "no credential comparison in the registry uses == or !=":
-    check credentialComparisons(registrySource).len == 0
+    # Agent tokens included: a `tokens.hasKey(token)` / `tokens[scope.token]`
+    # line is a comparison of the raw credential, because the table matches
+    # keys with `==`.
+    let violations = credentialComparisons(registrySource)
+    check violations.len == 0
     # The checks the registry makes, so a refactor that drops them does not
-    # pass this test by having nothing left to compare.
-    check registrySource.count("constantTimeEquals(") >= 3
+    # pass this test by having nothing left to compare. Agent admission
+    # confirms the SHA-256 digest of the presented token against the digest
+    # stored under that key.
+    check registrySource.count("constantTimeEquals(") >= 4
     check "constantTimeEquals(token, reg.browserBootstrap)" in registrySource
     check "constantTimeEquals(token, instance.browserToken)" in registrySource
+    check "constantTimeEquals(digest, issued.digest)" in registrySource
+    check "proc tokenDigest" in registrySource
+    check "sha256(" in registrySource
 
   test "the helper itself has no early exit":
     check earlyExitViolations(helperSource).len == 0
@@ -223,10 +292,29 @@ suite "credential_comparison_is_constant_time":
     check credentialComparisons("  if instance.browserToken == token: discard").len == 1
     check credentialComparisons("""  if replaced{"browserToken"}.getStr() != instance.browserToken: return""").len == 1
     check credentialComparisons("  if (token == reg.browserBootstrap) and ready: discard").len == 1
-    # Lengths, unrelated values and comments are not credential comparisons.
+    # The agent-token table keyed by the raw credential, or an agent token
+    # compared with `==` / `hasKey` / `[]` / `del` on the raw value.
+    check credentialComparisons("  if not reg.tokens.hasKey(token): raise").len == 1
+    check credentialComparisons("  result = reg.tokens[token]").len == 1
+    check credentialComparisons("  reg.tokens[result.token] = result").len == 1
+    check credentialComparisons("  if not reg.tokens.hasKey(scope.token): raise").len == 1
+    check credentialComparisons("  reg.tokens[scope.token] = result").len == 1
+    check credentialComparisons("  reg.tokens[scope.token] = scope").len == 1
+    check credentialComparisons("  for token in tokens: reg.tokens.del(token)").len == 1
+    check credentialComparisons("  if scope.token == presented: discard").len == 1
+    check credentialComparisons("  if token != issued.scope.token: discard").len == 1
+    # Lengths, unrelated values, digest keys and comments are not raw-credential comparisons.
     check credentialComparisons("  if token.len == 0 or not constantTimeEquals(token, instance.browserToken):").len == 0
     check credentialComparisons("  if workspace.len == 0: raise").len == 0
     check credentialComparisons("# never compare token != instance.browserToken").len == 0
+    check credentialComparisons("# reg.tokens.hasKey(token)").len == 0
+    check credentialComparisons("  if not reg.tokens.hasKey(digest): raise").len == 0
+    check credentialComparisons("  let issued = reg.tokens[digest]").len == 0
+    check credentialComparisons("  reg.tokens[digest] = IssuedAgentToken(digest: digest, scope: scope)").len == 0
+    check credentialComparisons("  if not constantTimeEquals(digest, issued.digest): raise").len == 0
+    check credentialComparisons("  let digest = tokenDigest(scope.token)").len == 0
+    check credentialComparisons("  let digest = tokenDigest(result.token)").len == 0
+    check credentialComparisons("  for digest in digests: reg.tokens.del(digest)").len == 0
 
 when not defined(js):
   import std/json
@@ -240,6 +328,11 @@ when not defined(js):
     reg.rpcDispatch(%* {"jsonrpc": "2.0", "id": 2, "method": "editor.poll",
       "params": {"workspace": browser["workspace"], "instance": browser["instance"],
         "epoch": browser["epoch"]}}, token)
+
+  proc agentCommand(reg: EditorControlRegistry; browser: JsonNode; token, id: string): JsonNode =
+    reg.rpcDispatch(%* {"jsonrpc": "2.0", "id": id, "method": "editor.command",
+      "params": {"workspace": browser["workspace"], "instance": browser["instance"],
+        "epoch": browser["epoch"], "commandId": id, "command": "select"}}, token)
 
   suite "credential_comparison_is_constant_time: the registry":
     const secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -261,3 +354,31 @@ when not defined(js):
       for wrong in ["", token[0 .. ^2], token & "0"]:
         check reg.poll(browser, wrong)["error"]["message"].getStr == "browser_credential_required"
       check reg.poll(browser, token).hasKey("result")
+
+    test "an agent token is refused flipped, truncated or extended, and admitted with its scope":
+      let reg = newEditorControlRegistry(secret)
+      let browser = reg.register(secret)["result"]
+      let node = %* {"workspace": browser["workspace"], "instance": browser["instance"],
+        "epoch": browser["epoch"]}
+      let browserScope = reg.validateBrowserScope(node, browser["browserToken"].getStr())
+      let chatA = reg.bindConversation(browserScope, "chat-a")
+      let chatB = reg.bindConversation(browserScope, "chat-b")
+      let token = chatA.token
+      for position in [0, token.len div 2, token.len - 1]:
+        check reg.agentCommand(browser, token.flipAt(position), "flip-" & $position)["error"]["message"].getStr ==
+          "invalid_control_credential"
+      for wrong in ["", token[0 .. ^2], token & "0"]:
+        check reg.agentCommand(browser, wrong, "bad-" & $wrong.len)["error"]["message"].getStr ==
+          "invalid_control_credential"
+      let admittedA = reg.agentCommand(browser, chatA.token, "cmd-a")
+      check admittedA.hasKey("result")
+      check admittedA["result"]["request"]["conversation"].getStr == "chat-a"
+      check admittedA["result"]["request"]["workspace"].getStr == chatA.workspace
+      check admittedA["result"]["request"]["instance"].getStr == chatA.instance
+      check admittedA["result"]["request"]["epoch"].getStr == chatA.epoch
+      let admittedB = reg.agentCommand(browser, chatB.token, "cmd-b")
+      check admittedB.hasKey("result")
+      check admittedB["result"]["request"]["conversation"].getStr == "chat-b"
+      check admittedB["result"]["request"]["workspace"].getStr == chatB.workspace
+      check admittedB["result"]["request"]["instance"].getStr == chatB.instance
+      check admittedB["result"]["request"]["epoch"].getStr == chatB.epoch
