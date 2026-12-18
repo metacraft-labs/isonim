@@ -42,19 +42,42 @@ proc cancelCallback*(task: Task) =
   task.cancelled = true
   task.fn = nil
 
+proc copyQueue(source: seq[Task]): seq[Task] =
+  result = newSeq[Task](source.len)
+  for index, task in source:
+    result[index] = task
+
 proc flushTasks*() =
-  ## Processes all pending tasks in priority order.
+  ## Processes pending tasks in priority order.
   ## Call explicitly to run the queued callbacks.
+  ##
+  ## Each pass iterates a snapshot. ``requestCallback`` appends to the live
+  ## queue and sorts it, so walking that queue by index would run the current
+  ## callback again when a new task sorts ahead of it, and the trailing
+  ## ``setLen(0)`` would then drop the new task. Tasks queued during a pass
+  ## land in the emptied queue and run on the next pass of this flush.
   if isPerformingWork: return
   isPerformingWork = true
   try:
-    var i = 0
-    while i < taskQueue.len:
-      let task = taskQueue[i]
-      if not task.cancelled and task.fn != nil:
-        let didTimeout = false  # simplified; real timeout check uses clock
-        task.fn(didTimeout)
-      inc i
-    taskQueue.setLen(0)
+    while taskQueue.len > 0:
+      let batch = copyQueue(taskQueue)
+      taskQueue.setLen(0)
+      var index = 0
+      try:
+        while index < batch.len:
+          let task = batch[index]
+          if not task.cancelled and task.fn != nil:
+            let didTimeout = false  # simplified; real timeout check uses clock
+            task.fn(didTimeout)
+          inc index
+      except CatchableError:
+        # The snapshot was removed before the callbacks ran. Put it back,
+        # including callbacks that already ran, so a later flush retries the
+        # batch, and keep every task this pass queued.
+        var restored = copyQueue(batch)
+        for task in taskQueue:
+          restored.add(task)
+        taskQueue = restored
+        raise
   finally:
     isPerformingWork = false
