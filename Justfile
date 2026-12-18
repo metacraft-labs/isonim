@@ -466,6 +466,7 @@ test-c: build-tailwind
     {{rq}} nim c -r -d:isonimInternalFlushObservation --out:build/tests/test_internal_flush_observation tests/test_internal_flush_observation.nim
     {{rq}} nim c -r tests/test_branded_task_app.nim
     {{rq}} nim c -r tests/test_clock.nim
+    {{rq}} nim c -r --out:build/test_scheduler_queue tests/test_scheduler_queue.nim
     {{rq}} nim c -r tests/test_nondet_seams.nim
     python3 tests/test_core_layering.py
     {{rq}} nim c -r tests/test_context.nim
@@ -781,6 +782,8 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_async_timing_js.js
     {{rq}} nim js -r -d:isonimInternalFlushObservation --out:build/tests/test_internal_flush_observation.js tests/test_internal_flush_observation.nim
     {{rq}} nim js -r tests/test_clock.nim
+    {{rq}} nim js --out:build/test_scheduler_queue.js tests/test_scheduler_queue.nim
+    python3 tools/run_nim_js_test.py build/test_scheduler_queue.js
     {{rq}} nim js tests/test_nondet_seams.nim
     python3 tools/run_nim_js_test.py tests/test_nondet_seams.js
     {{rq}} nim js --out:build/nondet_partial_window_boot.js tests/fixtures/nondet_partial_window_boot.nim
