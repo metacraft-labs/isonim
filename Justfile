@@ -606,6 +606,7 @@ test-c: build-tailwind
     {{rq}} nim c -r --out:build/tests/test_editor_allowed_platforms tests/test_editor_allowed_platforms.nim
     {{rq}} nim c -r --out:build/tests/test_editor_choice_group_no_setstyle tests/test_editor_choice_group_no_setstyle.nim
     {{rq}} nim c -r --out:build/tests/test_editor_chrome_layout tests/test_editor_chrome_layout.nim
+    {{rq}} nim c -r --out:build/tests/test_editor_vector_keydown tests/test_editor_vector_keydown.nim
     {{rq}} nim c -r --out:build/tests/test_editor_in_pane_mode_row_removed tests/test_editor_in_pane_mode_row_removed.nim
     {{rq}} nim c -r --out:build/tests/test_editor_no_document_html_for_non_web tests/test_editor_no_document_html_for_non_web.nim
     {{rq}} nim c -r --out:build/tests/test_editor_page_layout_invariance tests/test_editor_page_layout_invariance.nim
@@ -668,6 +669,7 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_editor_workspace_refresh.js
     {{rq}} nim js -r --out:build/test_editor_control.js tests/test_editor_control.nim
     {{rq}} nim js -r tests/test_choice_row_activation.nim
+    {{rq}} nim js -r --out:build/test_editor_vector_keydown.js tests/test_editor_vector_keydown.nim
     {{rq}} nim js -r tests/test_editor_view_builders_bind_at_definition.nim
     {{rq}} nim js -r tests/test_editor_vm_view_builders_bind_at_definition.nim
     {{rq}} nim js -r tests/test_ui_block_effects_bind_at_definition.nim
