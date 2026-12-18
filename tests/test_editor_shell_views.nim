@@ -845,11 +845,30 @@ suite "Editor Shell Views (M2)":
       if layer != nil and dot != nil:
         check layer.attributes["aria-selected"] == "false"
         check dot.attributes["aria-selected"] == "true"
-        layer.fireEvent("keydown")
+        # A layer row is a role="button": Tab and an arrow key move past it
+        # without selecting it or cancelling the key; Enter selects it and
+        # cancels the key, as does Space (which would otherwise scroll).
+        for key in ["Tab", "ArrowDown", "Escape"]:
+          let inert = MockEvent(`type`: "keydown", key: key)
+          layer.fireEventWith("keydown", inert)
+          check inert.defaultPrevented == false
+          check layer.attributes["aria-selected"] == "false"
+          check dot.attributes["aria-selected"] == "true"
+        let enter = MockEvent(`type`: "keydown", key: "Enter")
+        layer.fireEventWith("keydown", enter)
+        check enter.defaultPrevented == true
         check layer.attributes["aria-selected"] == "true"
         check dot.attributes["aria-selected"] == "false"
         # Selecting a layer of the open symbol keeps that symbol open.
         check vm.vectorEditor.selectedSymbol.val == 1
+        let dotRow = findByAttr(vector, "aria-label", "Select vector layer Dot")
+        check dotRow != nil
+        if dotRow != nil:
+          let space = MockEvent(`type`: "keydown", key: " ")
+          dotRow.fireEventWith("keydown", space)
+          check space.defaultPrevented == true
+          check dotRow.attributes["aria-selected"] == "true"
+          check vm.vectorEditor.selectedSymbol.val == 1
 
       # Phase A demolition (2026-05-28): the inspector's 12 sub-tabs
       # ("Show Fill inspector section" / …) are gone. The sidebar
