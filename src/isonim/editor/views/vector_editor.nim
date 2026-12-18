@@ -12,6 +12,7 @@ import isonim/dsl/ui
 import isonim/editor/viewmodels
 import isonim/editor/types
 import isonim/editor/views/ct_icons
+import isonim/editor/views/choice_row
 import isonim/editor/vector_readout
 
 when defined(js):
@@ -267,7 +268,9 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         # M-EVP-8: wire the back affordance + reactive symbol-name label.
         let close = proc() = vm.closeVectorEditor()
         r.addEventListener(backBtn, "click", close)
-        r.addEventListener(backBtn, "keydown", close)
+        # A role="button" has no keyboard activation of its own. Enter and
+        # Space run the action and cancel that key; Tab and arrows do not.
+        r.bindChoiceKeyboard(backBtn, true, close)
         let capturedVm = vm
         createRenderEffect proc() =
           let target = capturedVm.vectorEditorTarget.val
@@ -316,7 +319,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
     r.setAttribute(toolBtn, "tabindex", "0")
     r.setAttribute(toolBtn, "aria-label", "Select " & tName & " vector tool")
     r.addEventListener(toolBtn, "click", chooseTool)
-    r.addEventListener(toolBtn, "keydown", chooseTool)
+    r.bindChoiceKeyboard(toolBtn, true, chooseTool)
     r.bindVectorToolState(toolBtn, vm, toolKind)
     r.appendChild(toolPalette, toolBtn)
 
@@ -344,10 +347,10 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       if vm.vectorEditor.showGrid.val: bgSurface else: "transparent")
     r.setStyle(gridBtn, "color",
       if vm.vectorEditor.showGrid.val: accent else: textMuted)
-  r.addEventListener(gridBtn, "click", proc() =
-    vm.vectorEditor.showGrid.val = not vm.vectorEditor.showGrid.val)
-  r.addEventListener(gridBtn, "keydown", proc() =
-    vm.vectorEditor.showGrid.val = not vm.vectorEditor.showGrid.val)
+  let toggleGrid = proc() =
+    vm.vectorEditor.showGrid.val = not vm.vectorEditor.showGrid.val
+  r.addEventListener(gridBtn, "click", toggleGrid)
+  r.bindChoiceKeyboard(gridBtn, true, toggleGrid)
   r.appendChild(toolPalette, gridBtn)
 
   let snapBtn = ui(r):
@@ -366,10 +369,10 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
       if vm.vectorEditor.snapToGrid.val: bgSurface else: "transparent")
     r.setStyle(snapBtn, "color",
       if vm.vectorEditor.snapToGrid.val: accent else: textMuted)
-  r.addEventListener(snapBtn, "click", proc() =
-    vm.vectorEditor.snapToGrid.val = not vm.vectorEditor.snapToGrid.val)
-  r.addEventListener(snapBtn, "keydown", proc() =
-    vm.vectorEditor.snapToGrid.val = not vm.vectorEditor.snapToGrid.val)
+  let toggleSnap = proc() =
+    vm.vectorEditor.snapToGrid.val = not vm.vectorEditor.snapToGrid.val
+  r.addEventListener(snapBtn, "click", toggleSnap)
+  r.bindChoiceKeyboard(snapBtn, true, toggleSnap)
   r.appendChild(toolPalette, snapBtn)
 
   r.appendChild(mainArea, toolPalette)
@@ -1006,10 +1009,12 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
   block:
     let capturedVm = vm
     # Wire prev/next/jump handlers once.
-    r.addEventListener(carouselPrev, "click", proc() = capturedVm.prevVectorUsage())
-    r.addEventListener(carouselPrev, "keydown", proc() = capturedVm.prevVectorUsage())
-    r.addEventListener(carouselNext, "click", proc() = capturedVm.nextVectorUsage())
-    r.addEventListener(carouselNext, "keydown", proc() = capturedVm.nextVectorUsage())
+    let prevUsage = proc() = capturedVm.prevVectorUsage()
+    let nextUsage = proc() = capturedVm.nextVectorUsage()
+    r.addEventListener(carouselPrev, "click", prevUsage)
+    r.bindChoiceKeyboard(carouselPrev, true, prevUsage)
+    r.addEventListener(carouselNext, "click", nextUsage)
+    r.bindChoiceKeyboard(carouselNext, true, nextUsage)
 
     proc normalizeVectorUsageSvg(rawSvg: string): string =
       let trimmed = rawSvg.strip()
@@ -1241,10 +1246,10 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                   cursor = "pointer",
                   background_color =
                     (if isActive: accent else: borderFaint))
-          r.addEventListener(dotNode, "click", proc() =
-            capturedVm.vectorEditorUsageIndex.val = capturedIdx)
-          r.addEventListener(dotNode, "keydown", proc() =
-            capturedVm.vectorEditorUsageIndex.val = capturedIdx)
+          let jump = proc() =
+            capturedVm.vectorEditorUsageIndex.val = capturedIdx
+          r.addEventListener(dotNode, "click", jump)
+          r.bindChoiceKeyboard(dotNode, true, jump)
           r.appendChild(carouselDots, dot)
 
         for i in 0 ..< count:
