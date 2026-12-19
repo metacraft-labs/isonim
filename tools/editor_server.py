@@ -315,11 +315,13 @@ def await_daemon(process, lines, timeout):
     raise TimeoutError("Editor daemon did not become ready; see startup output")
 
 
-# The front proxy listens on the loopback interface unless the caller asks for
-# another one. The page it serves carries the browser bootstrap secret, which
-# lets whoever reads it register an editor instance and obtain control
-# credentials for the workspace, so the secret must only reach clients on this
-# host.
+# The front proxy listens on the loopback interface only, and refuses any other
+# address before it binds (`require_loopback_bind`). The page it serves carries
+# the browser bootstrap secret, which registers an editor instance and obtains
+# control credentials for the workspace, and the proxy presents the tui-term
+# launcher's launch token on the page's behalf. From another machine, reach it
+# through an SSH port forward (`ssh -L <port>:127.0.0.1:<port> <host>`), which
+# keeps the page's origin a loopback one.
 DEFAULT_BIND = "127.0.0.1"
 
 
@@ -340,14 +342,63 @@ def is_loopback_bind(bind: str) -> bool:
         return False
 
 
-def served_bootstrap(bind: str, browser_bootstrap: str) -> str:
-    """The bootstrap secret a front proxy listening on ``bind`` may serve.
+def require_loopback_bind(bind: str) -> None:
+    """Raise ``ValueError`` unless ``bind`` is a loopback address."""
+    if not is_loopback_bind(bind):
+        raise ValueError(f"--bind {bind!r} is not a loopback address; the editor listens on loopback "
+                         "only (from another machine: ssh -L <port>:127.0.0.1:<port> <host>)")
 
-    A non-loopback listener still serves the editor, but without the secret:
-    remote clients get the page and the agent API, never the credential that
-    registers a browser instance.
+
+def own_origins(bind: str, port: int) -> frozenset[str]:
+    """The page origins of a front proxy listening on ``bind``:``port``.
+
+    The listen address as a browser writes it, and ``localhost``; for the
+    ``localhost`` bind, ``127.0.0.1`` too. Never derived from a request's
+    ``Host`` header.
     """
-    return browser_bootstrap if is_loopback_bind(bind) else ""
+    host = bind.lower()
+    names = {f"[{host}]" if ":" in host else host, "localhost"}
+    if host == "localhost":
+        names.add("127.0.0.1")
+    return frozenset(f"http://{name}:{port}" for name in names)
+
+
+# The tui-term launcher (isonim-examples `isonim-examples-tui-term`) requires
+# its launch token on every upgrade, as the subprotocol
+# `isonim-tui-serve.token.<64 hex>`. The editor tab offers none, so the proxy
+# adds it to the `/tui-bridge` upgrades it forwards, from the file the launcher
+# wrote with `--token-file`, read at each upgrade.
+TUI_TERM_TOKEN_PROTOCOL_PREFIX = "isonim-tui-serve.token."
+TUI_TERM_TOKEN_TEXT = re.compile(r"\A[0-9a-f]{64}\n\Z")
+
+
+def read_tui_term_token(path: str) -> str | None:
+    """The launch token in the launcher's token file, or None.
+
+    None when no file is configured, it cannot be read, or it does not hold
+    exactly a token and a newline. Never raises, and never puts the token in
+    a message.
+    """
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as file:
+            data = file.read(4096)
+    except OSError:
+        return None
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    return text[:-1] if TUI_TERM_TOKEN_TEXT.match(text) else None
+
+
+def with_launch_token(offered: str | None, token: str) -> str:
+    """The subprotocols to forward: the browser's, without any token entry
+    of its own, then this launcher's token."""
+    entries = [entry.strip() for entry in (offered or "").split(",")]
+    kept = [entry for entry in entries if entry and not entry.startswith(TUI_TERM_TOKEN_PROTOCOL_PREFIX)]
+    return ", ".join(kept + [TUI_TERM_TOKEN_PROTOCOL_PREFIX + token])
 
 
 def inject_origin_meta(html, browser_bootstrap=""):
@@ -483,6 +534,9 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
     daemon_url: str
     frontend_url: str = ""
     browser_bootstrap: str = ""
+    # Set by `serve_proxy` once the listener is bound (`own_origins`).
+    own_origins: frozenset = frozenset()
+    tui_term_token_file: str = ""
     source_root: Path | None = None
     source_binary: Path | None = None
     source_lock = threading.Lock()
@@ -810,7 +864,29 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                 pass
         return True
 
+    def refused_by_origin(self) -> bool:
+        """Answer 403 to a request this proxy serves only to its own page.
+
+        A WebSocket upgrade must carry exactly one ``Origin``, this proxy's
+        own; an ``/api/`` request may carry none (a command-line client), but
+        not another. Every browser sends ``Origin`` on a WebSocket handshake.
+        """
+        path = urllib.parse.urlsplit(self.path).path
+        origins = self.headers.get_all("Origin") or []
+        own = len(origins) == 1 and origins[0] in self.own_origins
+        if self.headers.get("Upgrade", "").lower() == "websocket":
+            allowed = own
+        elif path.startswith("/api/"):
+            allowed = own or not origins
+        else:
+            return False
+        if not allowed:
+            self.send_error(403, "Origin not allowed")
+        return not allowed
+
     def do_HEAD(self) -> None:
+        if self.refused_by_origin():
+            return
         path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/artifacts/"):
             target = self.resolve_artifact_file(path[len("/artifacts/"):])
@@ -830,6 +906,8 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
         super().do_HEAD()
 
     def do_GET(self) -> None:
+        if self.refused_by_origin():
+            return
         path = urllib.parse.urlsplit(self.path).path
         if path in ("/favicon.ico", "/__isonim/hmr") and not (Path(self.directory) / path.lstrip("/")).is_file():
             self.send_response(204)
@@ -916,7 +994,15 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             # not a frontend is kept behind this server.
             port = bridge_port(path)
             if port is not None:
-                return self.pipe_upgrade('127.0.0.1', port, '/', f'127.0.0.1:{port}', 'Launcher unavailable')
+                protocols = None
+                if TUI_BRIDGE_PATH.match(path):
+                    token = read_tui_term_token(self.tui_term_token_file)
+                    if token is None:
+                        return self.send_error(502, "tui-term launcher has no launch token (start it with "
+                                               "--token-file and pass the file to this server)")
+                    protocols = with_launch_token(self.headers.get("Sec-WebSocket-Protocol"), token)
+                return self.pipe_upgrade('127.0.0.1', port, '/', f'127.0.0.1:{port}', 'Launcher unavailable',
+                                         protocols)
         if self.frontend_url:
             if self.headers.get("Upgrade", "").lower() == "websocket":
                 return self.upgrade_frontend()
@@ -1022,6 +1108,8 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(data)
 
     def do_POST(self) -> None:
+        if self.refused_by_origin():
+            return
         if self.path == "/api/editor/publish":
             ok, payload = self.materialize_live_site()
             data = json.dumps(payload).encode()
@@ -1052,18 +1140,22 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
         endpoint = urllib.parse.urlsplit(self.frontend_url)
         return self.pipe_upgrade(endpoint.hostname, endpoint.port, self.path, endpoint.netloc, 'Editor frontend unavailable')
 
-    def pipe_upgrade(self, host, port, target, host_header, unavailable):
+    def pipe_upgrade(self, host, port, target, host_header, unavailable, protocols=None):
         """Forward a WebSocket upgrade to ``host:port`` and pipe raw bytes both ways.
 
         The upstream sees this request line (``target``) and Host header, and
-        every other header as the browser sent it. After the upstream's 101
-        response, frames are opaque to this server.
+        every other header as the browser sent it, except
+        ``Sec-WebSocket-Protocol`` when ``protocols`` replaces it. After the
+        upstream's 101 response, frames are opaque to this server.
         """
         upstream = None
         try:
             upstream = socket.create_connection((host, port), timeout=5)
             headers = dict(self.headers)
             headers['Host'] = host_header
+            if protocols is not None:
+                headers = {k: v for k, v in headers.items() if k.lower() != 'sec-websocket-protocol'}
+                headers['Sec-WebSocket-Protocol'] = protocols
             head = f'{self.command} {target} HTTP/1.1\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in headers.items()) + '\r\n'
             upstream.sendall(head.encode())
             while True:
@@ -1081,6 +1173,8 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             if upstream: upstream.close()
 
     def do_OPTIONS(self) -> None:
+        if self.refused_by_origin():
+            return
         path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/api/"):
             try:
@@ -1096,7 +1190,9 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
 def serve(directory: Path, project_root: Path, port: int, bind: str = DEFAULT_BIND,
           daemon_url: str = "", command: list[str] | None = None,
           config: Path | None = None, daemon_binary: Path | None = None,
-          startup_timeout: float = 1800, frontend_command: list[str] | None = None) -> None:
+          startup_timeout: float = 1800, frontend_command: list[str] | None = None,
+          tui_term_token_file: str = "") -> None:
+    require_loopback_bind(bind)
     directory, project_root = directory.resolve(), project_root.resolve()
     if not (directory / "index.html").is_file():
         raise ValueError(f"Editor index missing: {directory / 'index.html'}")
@@ -1134,12 +1230,15 @@ def serve(directory: Path, project_root: Path, port: int, bind: str = DEFAULT_BI
                             lines.put(line)
                 threading.Thread(target=relay, daemon=True).start()
                 ready_url = await_daemon(daemon, lines, startup_timeout)
-                serve_frontend(directory, project_root, port, bind, ready_url, command, daemon, frontend_command, browser_bootstrap, daemon_binary)
+                serve_frontend(directory, project_root, port, bind, ready_url, command, daemon, frontend_command, browser_bootstrap, daemon_binary,
+                               tui_term_token_file)
         else:
-            serve_frontend(directory, project_root, port, bind, daemon_url, command, frontend_command=frontend_command, browser_bootstrap=os.environ.get("ISONIM_EDITOR_BROWSER_BOOTSTRAP", ""), source_binary=daemon_binary)
+            serve_frontend(directory, project_root, port, bind, daemon_url, command, frontend_command=frontend_command, browser_bootstrap=os.environ.get("ISONIM_EDITOR_BROWSER_BOOTSTRAP", ""), source_binary=daemon_binary,
+                           tui_term_token_file=tui_term_token_file)
 
 
-def serve_frontend(directory, project_root, port, bind, daemon_url, command, daemon=None, frontend_command=None, browser_bootstrap="", source_binary=None):
+def serve_frontend(directory, project_root, port, bind, daemon_url, command, daemon=None, frontend_command=None, browser_bootstrap="", source_binary=None,
+                   tui_term_token_file=""):
     if frontend_command:
         # An existing write/live-reload frontend remains private behind the
         # common origin. A bind collision is a startup error, never a fallback.
@@ -1147,10 +1246,6 @@ def serve_frontend(directory, project_root, port, bind, daemon_url, command, dae
             probe.bind(('127.0.0.1', 0))
             frontend_port = probe.getsockname()[1]
         env = {**os.environ, 'PORT': str(frontend_port), 'ISONIM_EDITOR_BIND': '127.0.0.1'}
-        # The frontend listens on loopback, but this proxy forwards its pages
-        # to whoever reaches `bind`; it gets the secret only when they are local.
-        if not is_loopback_bind(bind):
-            env.pop("ISONIM_EDITOR_BROWSER_BOOTSTRAP", None)
         with owned_process(frontend_command, cwd=project_root, env=env) as frontend:
             frontend_url = f'http://127.0.0.1:{frontend_port}'
             deadline = time.monotonic() + 30
@@ -1162,17 +1257,16 @@ def serve_frontend(directory, project_root, port, bind, daemon_url, command, dae
                         if response.status == 200: break
                 except OSError: time.sleep(.1)
             else: raise TimeoutError('Editor frontend did not become ready')
-            return serve_proxy(directory, port, bind, daemon_url, daemon, frontend_url, frontend, browser_bootstrap, project_root, source_binary)
+            return serve_proxy(directory, port, bind, daemon_url, daemon, frontend_url, frontend, browser_bootstrap, project_root, source_binary,
+                               tui_term_token_file)
 
     if command:
         endpoint = urllib.parse.urlsplit(daemon_url)
         env = {**os.environ, "ISONIM_DAEMON_HOST": endpoint.hostname,
                 "ISONIM_DAEMON_PORT": str(endpoint.port), "PORT": str(port),
                 "ISONIM_EDITOR_BIND": bind, "EDITOR_STATIC_ROOT": str(directory)}
-        # A custom frontend listening beyond loopback must not be handed the
-        # bootstrap secret it could serve to the network.
-        if not is_loopback_bind(bind):
-            env.pop("ISONIM_EDITOR_BROWSER_BOOTSTRAP", None)
+        if tui_term_token_file:
+            env["ISONIM_TUI_TERM_TOKEN_FILE"] = tui_term_token_file
         with owned_process(command, cwd=project_root, env=env) as frontend:
             while frontend.poll() is None:
                 if daemon and daemon.poll() is not None:
@@ -1181,7 +1275,8 @@ def serve_frontend(directory, project_root, port, bind, daemon_url, command, dae
             if frontend.returncode:
                 raise RuntimeError(f"Editor frontend exited with {frontend.returncode}")
         return
-    return serve_proxy(directory, port, bind, daemon_url, daemon, browser_bootstrap=browser_bootstrap, source_root=project_root, source_binary=source_binary)
+    return serve_proxy(directory, port, bind, daemon_url, daemon, browser_bootstrap=browser_bootstrap, source_root=project_root, source_binary=source_binary,
+                       tui_term_token_file=tui_term_token_file)
 
 
 class EditorHTTPServer6(EditorHTTPServer):
@@ -1189,25 +1284,25 @@ class EditorHTTPServer6(EditorHTTPServer):
     address_family = socket.AF_INET6
 
 
-def instance_handler(bind, daemon_url, frontend_url='', browser_bootstrap='', source_root=None, source_binary=None):
-    """The request handler class for one front proxy listening on ``bind``.
-
-    The bootstrap secret is decided here, from the listen address, so every
-    page path (static index and proxied frontend) obeys the same rule.
-    """
-    if browser_bootstrap and not is_loopback_bind(bind):
-        print(f"editor_server: listen address {bind!r} is not loopback; the browser bootstrap secret is not served, "
-              "so remote pages cannot register an editor instance", file=sys.stderr, flush=True)
+def instance_handler(bind, daemon_url, frontend_url='', browser_bootstrap='', source_root=None, source_binary=None,
+                     tui_term_token_file=''):
+    """The request handler class for one front proxy listening on ``bind``
+    (loopback: ``serve_proxy`` refuses any other address)."""
     return type("InstanceHandler", (EditorHandler,), {"daemon_url": daemon_url, "frontend_url": frontend_url,
-        "browser_bootstrap": served_bootstrap(bind, browser_bootstrap), "source_root": source_root,
-        "source_binary": source_binary or REPO / "build/bin/isonim-review", "source_lock": threading.Lock(), "source_results": {}})
+        "browser_bootstrap": browser_bootstrap, "source_root": source_root,
+        "source_binary": source_binary or REPO / "build/bin/isonim-review", "source_lock": threading.Lock(), "source_results": {},
+        "tui_term_token_file": tui_term_token_file})
 
 
-def serve_proxy(directory, port, bind, daemon_url, daemon=None, frontend_url='', frontend=None, browser_bootstrap='', source_root=None, source_binary=None):
-    handler = instance_handler(bind, daemon_url, frontend_url, browser_bootstrap, source_root, source_binary)
+def serve_proxy(directory, port, bind, daemon_url, daemon=None, frontend_url='', frontend=None, browser_bootstrap='', source_root=None, source_binary=None,
+                tui_term_token_file=''):
+    require_loopback_bind(bind)
+    handler = instance_handler(bind, daemon_url, frontend_url, browser_bootstrap, source_root, source_binary,
+                               tui_term_token_file)
     server_class = EditorHTTPServer6 if ":" in bind else EditorHTTPServer
     with server_class(
             (bind, port), functools.partial(handler, directory=str(directory))) as server:
+        handler.own_origins = own_origins(bind, server.server_port)
         host = f"[{bind}]" if ":" in bind else bind
         print(f"Editor listening on http://{host}:{server.server_port}/", flush=True)
         server.timeout = 0.2
@@ -1225,9 +1320,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--project-root", required=True, type=Path)
     parser.add_argument("--port", required=True, type=int)
     parser.add_argument("--bind", default=DEFAULT_BIND,
-                        help="Listen address (default: %(default)s, loopback only). Another address "
-                             "serves the editor without the browser bootstrap secret, so pages loaded "
-                             "from other hosts cannot register an editor instance.")
+                        help="Listen address (default: %(default)s). Loopback only: localhost, 127.0.0.0/8 "
+                             "or ::1; any other address is refused. From another machine, use "
+                             "ssh -L <port>:127.0.0.1:<port> <host>.")
+    parser.add_argument("--tui-term-token-file", default=os.environ.get("ISONIM_TUI_TERM_TOKEN_FILE", ""),
+                        help="The tui-term launcher's --token-file, read at each /tui-bridge upgrade "
+                             "(default: $ISONIM_TUI_TERM_TOKEN_FILE)")
     parser.add_argument("--daemon-url", default="")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--daemon-binary", type=Path, help="Use an already built editor daemon")
@@ -1244,6 +1342,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         serve(args.directory, args.project_root, args.port, args.bind, args.daemon_url,
-              args.command, args.config, args.daemon_binary, args.startup_timeout, args.frontend_command)
+              args.command, args.config, args.daemon_binary, args.startup_timeout, args.frontend_command,
+              args.tui_term_token_file)
     except (OSError, ValueError, RuntimeError, TimeoutError) as error:
         parser.exit(1, f"editor_server: {error}\n")

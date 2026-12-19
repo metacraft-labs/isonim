@@ -1223,6 +1223,7 @@ test-design-review-harbor-persistent provider harbor="../agent-harbor":
 test-editor-server: isonim-review-build
     python3 tests/test_editor_server.py
     python3 tests/test_editor_server_binds_loopback_by_default.py
+    python3 tests/test_editor_server_tui_bridge_token.py
     python3 tests/test_editor_native_acp_shutdown.py
 
 # Explicit required sibling: the launcher's consumer-bridge contract against
@@ -1248,6 +1249,7 @@ test-design-review-chat: isonim-review-build fake-acp-agent-build
     {{rq}} nim js -r tests/test_editor_agent_harbor.nim
     python3 tests/test_editor_server.py
     python3 tests/test_editor_server_binds_loopback_by_default.py
+    python3 tests/test_editor_server_tui_bridge_token.py
     python3 tests/test_agent_session_launcher.py
     python3 tests/test_agent_session_launcher_extra_prompts.py
     python3 tests/test_harbor_route_lifecycle.py
@@ -1668,9 +1670,9 @@ test-design-review-gallery-production: _require-dev-chromium node-deps isonim-re
     python3 tools/run_nim_js_test.py build/test_design_review_late_answers.js
     {{rq}} node --test tests/e2e_design_review_history_button_in_real_editor.mjs
 
-# Build and serve the editor on loopback. Another address (`just editor-serve
-# 0.0.0.0`) serves it without the browser bootstrap secret, so pages loaded
-# from other hosts cannot register an editor instance.
+# Build and serve the editor on loopback. `bind` may name another loopback
+# address; any other is refused. From another machine:
+# `ssh -L 8090:127.0.0.1:8090 <host>`.
 editor-serve bind="127.0.0.1": editor-build
     @echo "Serving editor on http://{{bind}}:8090"
     python3 tools/editor_server.py --directory build/editor --project-root examples/wanderlust --port 8090 --bind "{{bind}}"
@@ -2295,7 +2297,7 @@ source-editor-build: node-deps
     cp node_modules/paper/dist/paper-core.min.js build/editor-source/paper-core.min.js
     cp node_modules/svgo/dist/svgo.browser.js build/editor-source/svgo.browser.js
 
-# Serves on loopback; see editor-serve for another address.
+# Serves on loopback only; see editor-serve.
 source-editor-serve bind="127.0.0.1": isonim-review-build source-editor-build
     python3 tools/editor_server.py --directory build/editor-source --project-root examples/source_project --port 8095 --bind "{{bind}}"
 

@@ -461,13 +461,24 @@ For an already running REST service, set `ISONIM_HARBOR_URL`; optional
 software (default `claude`). These settings stay in the daemon process.
 
 `tools/editor_server.py` accepts `--bind`, `--port`, `--directory`, and
-`--project-root`. It listens on `127.0.0.1` unless `--bind` names another
-address. The page it serves carries a bootstrap secret that lets the page
-register an editor instance and receive control credentials for the
-workspace, so the secret is served only when the listen address is loopback
-(`localhost`, `127.0.0.0/8` or `::1`). On any other address, such as
-`--bind 0.0.0.0` for access from another machine or a container, the editor is
-served without it, and pages loaded that way cannot register an instance.
+`--project-root`. It listens on loopback only: `--bind` defaults to
+`127.0.0.1` and may name another loopback address (`localhost`,
+`127.0.0.0/8` or `::1`); any other address is refused before anything starts.
+The page it serves carries a bootstrap secret that lets the page register an
+editor instance and receive control credentials for the workspace. From
+another machine, reach the editor through an SSH port forward
+(`ssh -L 8090:127.0.0.1:8090 <host>`).
+
+It forwards a WebSocket upgrade (the `/bridge/<backend>` and `/tui-bridge`
+launcher routes, and a kept frontend's) only when its `Origin` is the
+editor's own, `http://127.0.0.1:<port>` or `http://localhost:<port>`, and
+refuses an `/api/` request that carries another `Origin`. The tui-term
+launcher requires its launch token on every upgrade: start it with
+`--token-file <path>` and `--allowed-origin http://127.0.0.1:<port>`, and
+give the same path to the editor server with `--tui-term-token-file <path>`
+(or `ISONIM_TUI_TERM_TOKEN_FILE`). The server reads the file at each
+`/tui-bridge` upgrade, adds the token to the request it forwards, and never
+logs it; without a token file the route answers `502`.
 
 It retains `~/.isonim/config.toml` and accepts an explicit `--config`; it
 overrides only the daemon's loopback listener and project root.
