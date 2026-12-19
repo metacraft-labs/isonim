@@ -203,6 +203,7 @@ class ControlEnvironmentTests(unittest.TestCase):
             code = "import json,os,sys; print(json.dumps({'args':sys.argv[1:], 'env':dict(os.environ)}))"
             args = ["", "spaces and punctuation: ' \" $()", "unicode α", "line\nbreak"]
             env = {**os.environ, "ISONIM_EDITOR_BROWSER_BOOTSTRAP": "browser-only-marker",
+                    "ISONIM_REVIEW_TOKEN_FILE": str(Path(temp) / "review-token"),
                     "AH_HOME": str(Path(temp) / "real-ah-home"), "UNRELATED_PROVIDER_SETTING": "kept"}
             result = subprocess.run([sys.executable, str(WRAPPER), "--environment", str(path), "--",
                 sys.executable, "-c", code, *args], env=env, capture_output=True, text=True, timeout=5)
@@ -211,6 +212,7 @@ class ControlEnvironmentTests(unittest.TestCase):
             self.assertEqual(data["args"], args)
             for key, value in values.items(): self.assertEqual(data["env"][key], value)
             self.assertNotIn("ISONIM_EDITOR_BROWSER_BOOTSTRAP", data["env"])
+            self.assertNotIn("ISONIM_REVIEW_TOKEN_FILE", data["env"])
             self.assertEqual(data["env"]["AH_HOME"], env["AH_HOME"])
             self.assertEqual(data["env"]["UNRELATED_PROVIDER_SETTING"], "kept")
             self.assertTrue(data["env"]["PATH"].startswith(values["ISONIM_EDITOR_CLI_DIR"] + os.pathsep))

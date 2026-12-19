@@ -126,9 +126,10 @@ async function selectInboxStory(page) {
 
 test("e2e_gallery_renders_real_captures_after_history_button_click", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders,
+  const ctx = await b.newContext({
     viewport: { width: 1440, height: 900 },
   });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   // Surface JS errors as test failures.
   const errors = [];
@@ -206,9 +207,10 @@ test("e2e_gallery_renders_real_captures_after_history_button_click", async () =>
 
 test("e2e_history_button_data_history_visible_true_before_click", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders,
+  const ctx = await b.newContext({
     viewport: { width: 1440, height: 900 },
   });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   await page.goto(harness.editorUrl, { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(500);

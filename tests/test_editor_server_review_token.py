@@ -14,13 +14,17 @@ The claims, against the real launcher command line:
    but a token is a 502 and nothing reaches the daemon, whatever the client
    sent.
 3. The token is in none of the proxy's output and none of its replies.
-4. With the real daemon (`build/bin/isonim-review`, which the proxy starts
+4. A daemon URL whose host is not `localhost` or a loopback IP address as
+   written gets no token: the request is a 502 and nothing is forwarded.
+   The test writes 127.0.0.1 as one number (`2130706433`), which reaches
+   the capture server, so the proxy reading the host would show.
+5. With the real daemon (`build/bin/isonim-review`, which the proxy starts
    and gives a token file in a fresh private directory): a request through
    the proxy is admitted by the daemon, the same request straight to the
    daemon without the token is refused (401), and the directory is gone
    once the proxy has stopped.
 
-The daemon of claims 1-3 is a capture server on an ephemeral 127.0.0.1 port
+The daemon of claims 1-4 is a capture server on an ephemeral 127.0.0.1 port
 given with `--daemon-url`. Every listener is on 127.0.0.1.
 """
 import http.client
@@ -113,11 +117,11 @@ class ReviewTokenInjection(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def start(self, args=(), env=None):
+    def start(self, args=(), env=None, daemon_host='127.0.0.1'):
         port = free_port()
         command = [sys.executable, str(LAUNCHER), '--directory', str(self.directory),
                    '--project-root', str(self.directory), '--port', str(port), '--bind', '127.0.0.1',
-                   '--daemon-url', f'http://127.0.0.1:{self.daemon.server_port}', *args]
+                   '--daemon-url', f'http://{daemon_host}:{self.daemon.server_port}', *args]
         environment = dict(os.environ)
         environment.pop('ISONIM_REVIEW_TOKEN_FILE', None)
         environment.update(env or {})
@@ -196,6 +200,22 @@ class ReviewTokenInjection(unittest.TestCase):
                 self.assertEqual(self.daemon.tokens, [])
         # Positive control: the same proxy setup with the good file.
         port = self.start(('--daemon-token-file', str(good)))
+        self.assertEqual(ask(port)[0], 200)
+        self.assertEqual(self.daemon.tokens, [[token]])
+
+    def test_a_daemon_url_that_is_not_loopback_gets_no_token(self):
+        token_file = self.directory / 'review.token'
+        token = self.remember(write_token(token_file))
+        for host in ('2130706433', '127.1'):
+            with self.subTest(host=host):
+                port = self.start(('--daemon-token-file', str(token_file)), daemon_host=host)
+                for method in ('GET', 'POST', 'OPTIONS'):
+                    status, reply = ask(port, method)
+                    type(self).texts.append(reply)
+                    self.assertEqual(status, 502, (host, method))
+                self.assertEqual(self.daemon.tokens, [])
+        # Positive control: the same proxy setup with the loopback address.
+        port = self.start(('--daemon-token-file', str(token_file)))
         self.assertEqual(ask(port)[0], 200)
         self.assertEqual(self.daemon.tokens, [[token]])
 

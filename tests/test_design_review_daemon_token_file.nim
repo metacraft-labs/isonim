@@ -22,8 +22,14 @@
 ##      with a message saying so.
 ##   4. `readReviewToken` accepts only a regular file of this user, mode
 ##      0600, not a symbolic link, holding exactly a token.
+##   5. A client reads the token only for a daemon URL whose host is
+##      `localhost` or a loopback IP address (`reviewTokenForUrl`,
+##      `withReviewToken`); for any other host it raises before reading the
+##      file, and the CLI (`campaign list --daemon`) exits 2 with the reason
+##      (no trace), without sending a request and without the token in its
+##      output.
 
-import std/[os, osproc, posix, strtabs, strutils, tempfiles, times, unittest]
+import std/[httpcore, os, osproc, posix, strtabs, strutils, tempfiles, times, unittest]
 
 import isonim/editor/design_review/daemon_token
 
@@ -216,3 +222,44 @@ suite "isonim-review daemon: the launch token file (SEC-972)":
       expect ReviewTokenError:
         discard readReviewToken(dir / name)
     removeReviewToken()
+
+  test "test_a_client_reads_the_token_only_for_a_loopback_daemon_url":
+    let dir = privateDir()
+    defer: removeDir(dir)
+    let file = dir / "token"
+    let token = mintReviewToken()
+    publishReviewToken(file, token)
+    let saved = getEnv(ReviewTokenFileEnv)
+    putEnv(ReviewTokenFileEnv, file)
+    defer:
+      if saved.len > 0: putEnv(ReviewTokenFileEnv, saved) else: delEnv(ReviewTokenFileEnv)
+    # Positive control: every loopback form gets the token.
+    for url in ["http://127.0.0.1:8113", "http://localhost:8113", "http://LOCALHOST:8113",
+                "http://127.0.0.2:8113", "http://[::1]:8113", "http://127.0.0.1:8113/base"]:
+      checkpoint(url)
+      check isLoopbackDaemonUrl(url)
+      check reviewTokenForUrl(url) == token
+      check withReviewToken(url, [])[ReviewTokenHeader] == token
+    # A numeric host that resolves to 127.0.0.1 is still not a loopback
+    # address as written, so it gets no token either.
+    for url in ["http://192.0.2.1:8113", "http://10.0.2.2:8113", "http://0.0.0.0:8113",
+                "http://example.invalid:8113", "http://[2001:db8::1]:8113",
+                "http://2130706433:8113", "http://127.0.0.1.example.invalid:8113",
+                "http://localhost.example.invalid:8113", "http://:8113", "not a url"]:
+      checkpoint(url)
+      check not isLoopbackDaemonUrl(url)
+      expect ReviewTokenError:
+        discard reviewTokenForUrl(url)
+      expect ReviewTokenError:
+        discard withReviewToken(url, [])
+    # The CLI: refused before any request (the address is unroutable TEST-NET,
+    # so a request would hang until its timeout rather than fail fast).
+    let started = epochTime()
+    let (o, code) = execCmdEx(quoteShellCommand([CliPath, "campaign", "list",
+      "--daemon", "http://192.0.2.1:8113"]) & " 2>&1")
+    check code == 2
+    check "not loopback" in o
+    check "Traceback" notin o and "unhandled exception" notin o
+    check token notin o
+    check epochTime() - started < 5
+

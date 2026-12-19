@@ -137,7 +137,8 @@ async function openEmptyGallery(page) {
 
 test("empty-state panel renders when the active brief has no captures", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await openEmptyGallery(page);
@@ -157,7 +158,8 @@ test("empty-state panel renders when the active brief has no captures", async ()
 
 test("empty-state heading reads 'No captures yet'", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await openEmptyGallery(page);
@@ -179,7 +181,8 @@ test("empty-state heading reads 'No captures yet'", async () => {
 
 test("empty-state subtitle contains 'Run a capture sweep'", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await openEmptyGallery(page);
@@ -200,7 +203,8 @@ test("empty-state subtitle contains 'Run a capture sweep'", async () => {
 
 test("status footer text matches '<briefId> · 0 captures'", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await openEmptyGallery(page);

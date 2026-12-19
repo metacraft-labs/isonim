@@ -800,6 +800,7 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_daemon_agent_routes",    {drNeedsReview, drNeedsFakeAcp}),
   dr("test_design_review_daemon_cors",            {drNeedsReview, drNeedsFakeAcp}),
   dr("test_design_review_daemon_route_guard",     {drNeedsReview}),
+  dr("test_design_review_agent_methods_fail_cleanly", {drNeedsReview, drNeedsFakeAcp}),
   dr("test_design_review_daemon_token_file",      {drNeedsReview}),
   dr("test_editor_agent_route_ownership",         {}),
   dr("test_editor_scenario_protocol",             {}),

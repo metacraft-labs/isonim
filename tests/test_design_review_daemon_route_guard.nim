@@ -121,7 +121,7 @@ suite "isonim-review daemon: every route's guard (SEC-972)":
     let registered = parseJson(ask(f.port, "POST", ControlRoute,
       [(ReviewTokenHeader, token), ("X-IsoNim-Control", Bootstrap)],
       rpcBody("editor.register", %* {"workspace": "guard", "state": {"revision": 0,
-        "capabilities": {}, "stories": [], "elements": []}})
+        "capabilities": [], "stories": [], "elements": []}})
     ).split("\r\n\r\n", 1)[1])
     control = registered["result"]["controlToken"].getStr()
     scope = %* {"workspace": registered["result"]["workspace"],

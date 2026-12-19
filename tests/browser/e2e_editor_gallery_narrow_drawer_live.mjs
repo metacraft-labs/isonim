@@ -94,9 +94,10 @@ async function selectInboxStory(page) {
 
 test("narrow viewport — sidebar history button is reachable (visible and clickable)", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders,
+  const ctx = await b.newContext({
     viewport: { width: 375, height: 812 },
   });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await page.goto(harness.editorUrl, { waitUntil: "domcontentloaded" });
@@ -140,9 +141,10 @@ test("narrow viewport — sidebar history button is reachable (visible and click
 
 test("narrow viewport — clicking history button mounts gallery in drawer mode", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders,
+  const ctx = await b.newContext({
     viewport: { width: 375, height: 812 },
   });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await page.goto(harness.editorUrl, { waitUntil: "domcontentloaded" });
@@ -215,9 +217,10 @@ test("narrow viewport — clicking history button mounts gallery in drawer mode"
 
 test("narrow viewport — close affordance dismisses drawer without dropping the chrome", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders,
+  const ctx = await b.newContext({
     viewport: { width: 375, height: 812 },
   });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await page.goto(harness.editorUrl, { waitUntil: "domcontentloaded" });

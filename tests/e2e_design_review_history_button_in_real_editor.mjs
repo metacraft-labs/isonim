@@ -69,7 +69,8 @@ test.after(async () => {
 
 test("e2e_history_button_mounted_in_real_editor_bundle", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   // Surface JS errors so we catch regressions where the daemon-
   // discovery path throws.
@@ -127,7 +128,8 @@ test("e2e_history_button_click_in_real_editor_opens_gallery_host", async () => {
   // ``data-gallery-host-open``, and (b) the gallery overlay descendant
   // is present so the user actually sees the panel.
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   await page.goto(harness.editorUrl);
   // The gallery host starts hidden (display:none until the daemon-

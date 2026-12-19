@@ -30,7 +30,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { REVIEW_TOKEN_HEADER } from "./review_daemon_token.mjs";
+import { REVIEW_TOKEN_HEADER, sendReviewTokenToDaemon } from "./review_daemon_token.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // tests/browser/lib/design_review_harness.mjs → projectRoot = isonim/
@@ -193,8 +193,8 @@ export async function applyMig(pgUrl, opts = {}) {
  *   (which it allocated unless the caller passed one in) and the
  *   private directory of the daemon's launch token file.
  *   ``daemonHeaders`` carries the launch token, which every daemon
- *   request but ``/health`` needs: a page that calls the daemon gets it
- *   from its browser context (``newContext({ extraHTTPHeaders })``).
+ *   request but ``/health`` needs: a page that calls the daemon gets it on
+ *   its requests to the daemon only (``sendDaemonToken``).
  */
 export async function startDaemon(args) {
   const {
@@ -532,6 +532,10 @@ export async function bootFullHarness(opts = {}) {
     storeDir: daemon.storeDir,
     daemonHttpPort: daemon.httpPort,
     daemonHeaders: daemon.daemonHeaders,
+    // Gives a browser context the launch token on its requests to this
+    // daemon, and on no other request.
+    sendDaemonToken: (context) => sendReviewTokenToDaemon(
+      context, daemon.httpPort, daemon.daemonHeaders[REVIEW_TOKEN_HEADER]),
     editorUrl: server.editorUrl,
     teardownAll,
     seedCaptures,

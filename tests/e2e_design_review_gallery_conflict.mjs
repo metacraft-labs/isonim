@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reviewTokenCurlArgs, reviewTokenHeaders } from "./browser/lib/review_daemon_token.mjs";
+import { reviewTokenCurlArgs, sendReviewTokenToDaemon } from "./browser/lib/review_daemon_token.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(__dirname, "..");
@@ -237,7 +237,8 @@ test("e2e_layout_conflict_surfaced_in_ui", async () => {
   assert.equal(JSON.parse(v2R).version, 2);
   // Step 3: tab-2 still thinks it's on v1 → conflict on save.
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: reviewTokenHeaders(httpPort) });
+  const ctx = await b.newContext();
+  await sendReviewTokenToDaemon(ctx, httpPort);
   const page = await ctx.newPage();
   await page.goto(`http://127.0.0.1:${PAGE_PORT}/?layoutId=${layoutId}&ver=1`);
   await page.evaluate(() => window.__saveStale());

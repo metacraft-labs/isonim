@@ -1302,6 +1302,17 @@ test-design-review-chat: isonim-review-build fake-acp-agent-build
         -d:chronicles_sinks=textlines[stderr] \
         -d:chronicles_runtime_filtering=on \
         -d:chronicles_log_level=TRACE \
+        --hints:off tests/test_design_review_agent_methods_fail_cleanly.nim
+    {{rq}} nim c -r --path:. --path:src \
+        --path:vendor/db_connector/src --path:vendor/chronicles \
+        --path:vendor/serialization --path:vendor/json_serialization \
+        --path:../nim-faststreams --path:../nim-stew \
+        --path:../nim-acp/src --path:../nim-agent-harbor/src \
+        --path:../nim-agents/src \
+        -d:nimOldCaseObjects \
+        -d:chronicles_sinks=textlines[stderr] \
+        -d:chronicles_runtime_filtering=on \
+        -d:chronicles_log_level=TRACE \
         --hints:off tests/test_design_review_daemon_token_file.nim
     {{rq}} nim c -r --path:. --path:src \
         --path:vendor/db_connector/src --path:vendor/chronicles \
@@ -1655,6 +1666,7 @@ test-design-review-gallery: _require-dev-chromium node-deps isonim-review-build
         --path:../nim-everywhere/src --hints:off \
         tests/test_design_review_api_brief_has_history.nim
     {{rq}} node --test tests/e2e_design_review_gallery_overlay.mjs
+    {{rq}} node --test tests/test_review_token_reaches_only_the_daemon.mjs
 
 # REV-M8: Layout-persistence API + CLI + drag/multi-select VM tests.
 test-design-review-layouts: _require-dev-chromium node-deps isonim-review-build

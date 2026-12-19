@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reviewTokenHeaders } from "./browser/lib/review_daemon_token.mjs";
+import { sendReviewTokenToDaemon } from "./browser/lib/review_daemon_token.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(__dirname, "..");
@@ -217,7 +217,8 @@ test("e2e_promote_layout_visible_to_second_user", async () => {
   );
   // Bob opens page and lists layouts — must see the workspace row.
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ extraHTTPHeaders: reviewTokenHeaders(httpPort) });
+  const ctx = await b.newContext();
+  await sendReviewTokenToDaemon(ctx, httpPort);
   const page = await ctx.newPage();
   await page.goto(`http://127.0.0.1:${PAGE_PORT}/?brief=render.x&user=bob`);
   await page.waitForFunction(
