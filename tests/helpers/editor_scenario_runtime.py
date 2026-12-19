@@ -6,6 +6,7 @@ and artifacts contain no credentials. Failure logs, catalog/source diff and real
 provider identity/prompt traces are retained. Cleanup targets owned descendants.
 """
 import hashlib
+import html as html_module
 from contextlib import closing
 import json
 import os
@@ -183,7 +184,7 @@ class Runtime:
             self.host=None;self.hostOrigin=None;self.scope=None
             if host=='native':
                 html=urllib.request.urlopen(self.origin).read().decode()
-                bootstrap=json.loads(re.search(r'controlMeta.content=("[^"]+")',html)[1])
+                bootstrap=html_module.unescape(re.search(r'<meta name="isonim-editor-bootstrap" content="([^"]+)">',html)[1])
                 self.bootstrap=bootstrap
                 nativeenv=dict(self.env); nativeenv['ISONIM_EDITOR_BROWSER_BOOTSTRAP']=bootstrap
                 self.host=self.spawn([str(ROOT/'build/bin/editor-scenario-host'),self.origin,str(self.private/'registration.json')],'host',nativeenv)

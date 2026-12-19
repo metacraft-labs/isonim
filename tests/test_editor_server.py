@@ -205,8 +205,8 @@ class LauncherTests(unittest.TestCase):
         child, port, output = self.external()
         status, html = request(port)
         self.assertEqual(status, 200)
-        self.assertIn(b'apiMeta.content=location.origin', html)
-        self.assertNotIn(b'127.0.0.1', html)
+        # The page names the proxy's own origin, never the daemon's.
+        self.assertIn(f'<meta name="isonim-review-api" content="http://127.0.0.1:{port}">'.encode(), html)
         self.assertNotIn(str(self.peer.server_port).encode(), html)
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
         connection.request('GET', '/api/stream')
@@ -300,8 +300,9 @@ class LauncherTests(unittest.TestCase):
         status, html = request(port)
         self.assertEqual(status, 200)
         self.assertIn(b'Native', html)
-        self.assertIn(b'apiMeta.content=location.origin', html)
-        self.assertNotIn(b'127.0.0.1', html)
+        self.assertIn(f'<meta name="isonim-review-api" content="http://127.0.0.1:{port}">'.encode(), html)
+        frontend_port = int((self.directory/'frontend-port').read_text())
+        self.assertNotIn(f':{frontend_port}'.encode(), html)
         value = {'token': 'edited'}
         status, saved = request(port, '/__isonim_save', 'POST', value)
         self.assertEqual(status, 201)
@@ -310,14 +311,13 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(request(port, '/api/failure')[0], 409)
         with socket.create_connection(('127.0.0.1', port), timeout=2) as connection:
             # The proxy forwards an upgrade only from its own page's origin.
-            connection.sendall(b'GET /__isonim_reload HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
-                               + f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
+            connection.sendall(f'GET /__isonim_reload HTTP/1.1\r\nHost: localhost:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                               f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
             head = b''
             while b'\r\n\r\n' not in head: head += connection.recv(4096)
             self.assertIn(b'101 Switching Protocols', head)
             connection.sendall(b'ping')
             self.assertEqual(connection.recv(4), b'ping')
-        frontend_port = int((self.directory/'frontend-port').read_text())
         child.terminate(); self.assertEqual(child.wait(10), 143)
         with self.assertRaises(OSError): request(frontend_port)
         with self.assertRaises(OSError): request(port)
@@ -391,8 +391,8 @@ class LauncherTests(unittest.TestCase):
                         stream.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
                 thread = threading.Thread(target=upgrade_peer, daemon=True); thread.start()
                 with socket.create_connection(('127.0.0.1', port), timeout=2) as client:
-                    client.sendall(b'GET /bridge/gpui HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
-                                   + f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
+                    client.sendall(f'GET /bridge/gpui HTTP/1.1\r\nHost: localhost:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                                   f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
                     self.assertIn(b'101 Switching Protocols', client.recv(4096))
                 thread.join(2)
                 self.assertIn(b'GET / HTTP/1.1', captured[0])
@@ -428,10 +428,10 @@ class LauncherTests(unittest.TestCase):
                     seen['frame'] = received
             thread = threading.Thread(target=launcher, daemon=True); thread.start()
             with socket.create_connection(('127.0.0.1', port), timeout=10) as client:
-                client.sendall(b'GET /bridge/gpui HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\n'
-                               b'Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
-                               b'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
-                               + f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
+                client.sendall(f'GET /bridge/gpui HTTP/1.1\r\nHost: localhost:{port}\r\nUpgrade: websocket\r\n'
+                               'Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
+                               'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+                               f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
                 reply = b''
                 while b'\r\n\r\n' not in reply:
                     reply += client.recv(4096)

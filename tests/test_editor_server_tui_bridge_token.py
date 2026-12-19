@@ -24,14 +24,33 @@ real launcher command line:
    `ISONIM_TUI_TERM_TOKEN_FILE` both name it. A missing or malformed file
    is a 502 and nothing is forwarded. Other bridges get no token.
 4. The token is in none of the server's output and none of its replies.
+5. Every request whose `Host` is not exactly one of the proxy's own
+   (`127.0.0.1:<port>`, `localhost:<port>`, any letter case), or that has
+   no `Host` or two, is a 421 before anything else, whatever its method and
+   path (the page, the source catalog, `/artifacts/`, `/assets/`, `/live`,
+   `/api/`, an upgrade), with or without an own `Origin`: nothing reaches
+   the daemon, a launcher or a kept frontend, and no page or bootstrap
+   secret is served.
+6. A POST or OPTIONS request with a foreign `Origin` is a 403 on every path,
+   not only `/api/`, and a kept frontend sees nothing; one with the
+   proxy's own `Origin` is forwarded with that `Origin`.
+7. The page's `isonim-review-api` meta tag names the proxy's own origin the
+   page was asked for, never a `Host` value, and the bootstrap meta tag
+   carries the secret HTML-escaped.
+8. A token file that is a symlink, or is not mode 0600, is a 502 that
+   forwards nothing, as a malformed one is.
 
 The launcher is a capture server on 127.0.0.1:8112, the tui-term bridge port
-(`BRIDGE_PORTS`), and the daemon a capture server on an ephemeral port given
-with `--daemon-url`. No other substitutes.
+(`BRIDGE_PORTS`), the daemon a capture server on an ephemeral port given
+with `--daemon-url`, and the kept frontend (claims 5 and 6) a capture
+server the proxy starts with `--frontend-command`, which listens on the
+127.0.0.1 port the proxy gives it. No other substitutes.
 """
 import http.server
+import json
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -157,6 +176,48 @@ def upgrade(port, path, origins=(), protocols=None):
     return exchange(port, request + '\r\n')
 
 
+def request(port, method='GET', path='/', hosts=None, origins=()):
+    """A raw request: ``hosts`` None sends the proxy's own Host, a tuple
+    sends each (none for ``()``)."""
+    if hosts is None:
+        hosts = (f'127.0.0.1:{port}',)
+    text = f'{method} {path} HTTP/1.1\r\n'
+    for host in hosts:
+        text += f'Host: {host}\r\n'
+    for origin in origins:
+        text += f'Origin: {origin}\r\n'
+    if method not in ('GET', 'HEAD'):
+        text += 'Content-Length: 0\r\n'
+    return exchange(port, text + 'Connection: close\r\n\r\n')
+
+
+def status_of(reply):
+    return reply.split('\r\n')[0].split(' ')[1] if reply else ''
+
+
+# The kept frontend's stand-in: listens on 127.0.0.1:$PORT, answers 200 with
+# a page, and appends each request's method, path and Origin to the file
+# named by argv[1].
+CAPTURE_FRONTEND = r"""
+import http.server, json, os, sys
+log = sys.argv[1]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def answer(self):
+        with open(log, 'a') as f:
+            f.write(json.dumps([self.command, self.path, self.headers.get('Origin')]) + '\n')
+        body = b'<html><head></head><body>frontend</body></html>'
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    do_GET = do_POST = do_OPTIONS = answer
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_forever()
+"""
+
+
 def api_get(port, origins=()):
     request = f'GET /api/editor/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n'
     for origin in origins:
@@ -193,17 +254,30 @@ class TuiBridgeTokenTests(unittest.TestCase):
         self.token_file.chmod(0o600)
         return token
 
-    def start(self, by_flag=True):
+    def frontend_seen(self):
+        log = self.directory / 'frontend.log'
+        if not log.exists():
+            return []
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def start(self, by_flag=True, frontend=False, bootstrap=None):
         port = free_port()
         args = [sys.executable, str(LAUNCHER), '--directory', str(self.directory),
                 '--project-root', str(self.directory), '--port', str(port), '--bind', '127.0.0.1',
                 '--daemon-url', f'http://127.0.0.1:{self.daemon.server_port}']
         env = dict(os.environ)
         env.pop('ISONIM_TUI_TERM_TOKEN_FILE', None)
+        env.pop('ISONIM_EDITOR_BROWSER_BOOTSTRAP', None)
+        if bootstrap is not None:
+            env['ISONIM_EDITOR_BROWSER_BOOTSTRAP'] = bootstrap
         if by_flag:
             args += ['--tui-term-token-file', str(self.token_file)]
         else:
             env['ISONIM_TUI_TERM_TOKEN_FILE'] = str(self.token_file)
+        if frontend:
+            script = self.directory / 'capture_frontend.py'
+            script.write_text(CAPTURE_FRONTEND)
+            args += ['--frontend-command', sys.executable, str(script), str(self.directory / 'frontend.log')]
         output = tempfile.TemporaryFile(mode='w+')
         child = subprocess.Popen(args, stdout=output, stderr=output, env=env)
 
@@ -292,9 +366,104 @@ class TuiBridgeTokenTests(unittest.TestCase):
                     self.token_file.unlink(missing_ok=True)
                 else:
                     self.token_file.write_text(text)
+                    self.token_file.chmod(0o600)
                 self.assertIn(' 502 ', self.ask(port, '/tui-bridge', (own,)).split('\r\n')[0])
         time.sleep(.1)
         self.assertEqual(self.launcher.heads, [])
+
+    def test_a_request_to_another_host_is_a_421_before_anything_else(self):
+        secret = secrets.token_hex(16)
+        (self.directory / 'artifacts').mkdir()
+        (self.directory / 'artifacts' / 'x.txt').write_text('artifact')
+        for frontend in (False, True):
+            with self.subTest(frontend=frontend):
+                port = self.start(frontend=frontend, bootstrap=secret)
+                own = f'http://127.0.0.1:{port}'
+                foreign = (('evil.example',), (f'evil.example:{port}',), (f'127.0.0.1:{port + 1}',),
+                           ('127.0.0.1',), (f'127.0.0.2:{port}',), (f'[::1]:{port}',),
+                           (f'127.0.0.1:{port}.evil.example',), ('',), (),
+                           (f'127.0.0.1:{port}', 'evil.example'))
+                paths = ('/', '/index.html', '/api/editor/state', '/api/editor/source/catalog',
+                         '/artifacts/x.txt', '/assets/x', '/live', '/live/x', '/other')
+                for hosts in foreign:
+                    for method in ('GET', 'HEAD', 'POST', 'OPTIONS'):
+                        for path in paths:
+                            for origins in ((), (own,)):
+                                reply = request(port, method, path, hosts, origins)
+                                type(self).texts.append(reply)
+                                self.assertEqual(status_of(reply), '421', (hosts, method, path, reply))
+                                self.assertNotIn(secret, reply)
+                                self.assertNotIn('Editor', reply)
+                    upgrade_text = ('GET /tui-bridge HTTP/1.1\r\n' + ''.join(f'Host: {h}\r\n' for h in hosts) +
+                                    f'Origin: {own}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                                    'Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n')
+                    self.assertEqual(status_of(exchange(port, upgrade_text)), '421', hosts)
+                time.sleep(.1)
+                self.assertEqual(self.daemon.seen, [])
+                self.assertEqual(self.launcher.heads, [])
+                # The startup probe is the frontend's only request so far.
+                self.assertEqual([seen[1] for seen in self.frontend_seen()], ['/'] if frontend else [])
+                # The own hosts, in any letter case, are served.
+                for host in (f'127.0.0.1:{port}', f'localhost:{port}', f'LocalHost:{port}'):
+                    self.assertEqual(status_of(request(port, 'GET', '/', (host,))), '200', host)
+                    self.assertEqual(status_of(request(port, 'GET', '/api/editor/state', (host,))), '200', host)
+                (self.directory / 'frontend.log').unlink(missing_ok=True)
+                self.daemon.seen.clear()
+
+    def test_a_non_get_request_from_another_origin_is_refused_on_every_path(self):
+        port = self.start(frontend=True)
+        own = f'http://127.0.0.1:{port}'
+        (self.directory / 'frontend.log').unlink(missing_ok=True)
+        for method in ('POST', 'OPTIONS'):
+            for path in ('/', '/index.html', '/save', '/api/editor/state', '/api/editor/publish'):
+                for origin in ('http://evil.example', 'null', f'http://127.0.0.1:{port + 1}'):
+                    with self.subTest(method=method, path=path, origin=origin):
+                        self.assertEqual(status_of(request(port, method, path, origins=(origin,))), '403')
+        time.sleep(.1)
+        self.assertEqual(self.frontend_seen(), [])
+        self.assertEqual(self.daemon.seen, [])
+        # The proxy's own origin is forwarded to the frontend, with it.
+        self.assertEqual(status_of(request(port, 'POST', '/save', origins=(own,))), '200')
+        self.assertEqual(status_of(request(port, 'POST', '/save')), '200')
+        self.assertEqual(self.frontend_seen(), [['POST', '/save', own], ['POST', '/save', None]])
+        # A plain GET of the page from another origin is not refused for it.
+        self.assertEqual(status_of(request(port, 'GET', '/', origins=('http://evil.example',))), '200')
+
+    def test_the_page_names_its_own_origin_never_a_host_value(self):
+        secret = 'a"b<c>&' + secrets.token_hex(8)
+        escaped = secret.replace('&', '&amp;').replace('"', '&quot;').replace('<', '&lt;').replace('>', '&gt;')
+        for frontend in (False, True):
+            with self.subTest(frontend=frontend):
+                port = self.start(frontend=frontend, bootstrap=secret)
+                for host in (f'127.0.0.1:{port}', f'localhost:{port}', f'LOCALHOST:{port}'):
+                    page = request(port, 'GET', '/', (host,))
+                    self.assertEqual(status_of(page), '200', page)
+                    metas = re.findall(r'<meta name="isonim-review-api" content="([^"]*)">', page)
+                    self.assertEqual(metas, [f'http://{host.lower()}'], page)
+                    if not frontend:
+                        self.assertIn(f'<meta name="isonim-editor-bootstrap" content="{escaped}">', page)
+                        self.assertNotIn(secret, page)
+
+    def test_a_token_file_that_is_a_symlink_or_not_0600_is_a_502(self):
+        port = self.start()
+        own = f'http://127.0.0.1:{port}'
+        target = self.directory / 'real.token'
+        target.write_text(self.token + '\n')
+        target.chmod(0o600)
+        for label in ('symlink', '0644', '0400', '0660'):
+            with self.subTest(label):
+                self.token_file.unlink(missing_ok=True)
+                if label == 'symlink':
+                    self.token_file.symlink_to(target)
+                else:
+                    self.token_file.write_text(self.token + '\n')
+                    self.token_file.chmod(int(label, 8))
+                self.assertIn(' 502 ', self.ask(port, '/tui-bridge', (own,)).split('\r\n')[0])
+        time.sleep(.1)
+        self.assertEqual(self.launcher.heads, [])
+        self.token_file.unlink()
+        self.write_token()
+        self.assertIn(' 101 ', self.ask(port, '/tui-bridge', (own,)).split('\r\n')[0])
 
     def test_zz_no_output_and_no_reply_carries_a_token(self):
         # Runs last (unittest orders by name) over every earlier case's output.

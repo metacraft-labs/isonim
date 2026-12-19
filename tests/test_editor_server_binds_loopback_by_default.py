@@ -10,6 +10,11 @@ real launcher module:
 * the loopback decision for each address form (IPv4 127.0.0.0/8, ``::1``,
   ``localhost``, wildcard, empty, routable IPv4/IPv6, other host names), and
   `require_loopback_bind` refusing every address that is not loopback;
+* ``localhost`` is accepted only when it resolves to loopback addresses
+  alone: this host's resolver is used for the positive case, and, since a
+  test cannot reconfigure the resolver, a fresh copy of the module whose
+  ``socket.getaddrinfo`` answers a non-loopback address (or nothing) for
+  the negative ones;
 * the launcher started with default arguments reports a loopback listener and
   serves the secret there (the positive control for the refusals);
 * the launcher given a non-loopback ``--bind`` exits non-zero with a message
@@ -107,6 +112,36 @@ class LoopbackDefaultTests(unittest.TestCase):
                 self.assertFalse(LAUNCHER_MODULE.is_loopback_bind(bind))
                 with self.assertRaisesRegex(ValueError, 'not a loopback address'):
                     LAUNCHER_MODULE.require_loopback_bind(bind)
+
+    def test_localhost_must_resolve_to_loopback_only(self):
+        self.assertTrue(LAUNCHER_MODULE.resolves_to_loopback_only('localhost'))
+        module = load_launcher()
+        real = socket.getaddrinfo
+
+        class Resolver:
+            def __init__(self, answers):
+                self.answers = answers
+
+            def __getattr__(self, name):
+                return getattr(socket, name)
+
+            def getaddrinfo(self, host, *args, **kwargs):
+                if self.answers is None:
+                    raise socket.gaierror('no such name')
+                return [(socket.AF_INET6 if ':' in a else socket.AF_INET, socket.SOCK_STREAM, 6, '', (a, 0))
+                        for a in self.answers]
+
+        for answers in (['192.0.2.1'], ['127.0.0.1', '192.0.2.1'], ['::1', '2001:db8::1'], [], None):
+            with self.subTest(answers=answers):
+                module.socket = Resolver(answers)
+                for bind in ('localhost', 'LocalHost'):
+                    with self.assertRaisesRegex(ValueError, 'does not resolve to loopback'):
+                        module.require_loopback_bind(bind)
+                # A numeric loopback address needs no resolution.
+                module.require_loopback_bind('127.0.0.1')
+        module.socket = Resolver(['127.0.0.1', '::1', '::1%lo'])
+        module.require_loopback_bind('localhost')
+        self.assertIs(socket.getaddrinfo, real)
 
     def test_launcher_with_default_arguments_listens_on_loopback_and_serves_the_secret_there(self):
         port = free_port()
