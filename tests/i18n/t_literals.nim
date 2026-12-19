@@ -1,7 +1,7 @@
 ## t_literals: T and Tn produce a Msg keyed as the shared key derivation says,
 ## with its arguments bound by name or captured from the call site. C and JS.
 
-import std/[unittest, times]
+import std/[unittest, times, strutils]
 import isonim/i18n/[msg, msgkey]
 
 proc keyOf(m: Msg): MsgId = m.id
@@ -46,6 +46,17 @@ suite "T and Tn":
     let n = 1
     check Tn("{$n} file", "{$n} files", n = n).source ==
       ".input {$n :number}\n.match $n\none {{{$n} file}}\n* {{{$n} files}}"
+
+  test "Tn's counting argument: the one variable both forms use, or countArg":
+    let n = 2
+    let dir = "/tmp"
+    # Argument order does not choose the counting argument.
+    check keyOf(Tn("{$n} file", "{$n} files", n = n)) ==
+      pluralKey("", "n", "{$n} file", "{$n} files")
+    let m = Tn("{$n} file in {$dir}", "{$n} files in {$dir}", countArg = "n",
+               dir = dir, n = n)
+    check keyOf(m) == pluralKey("", "n", "{$n} file in {$dir}", "{$n} files in {$dir}")
+    check m.source.startsWith(".input {$n :number}\n.match $n\n")
 
   test "the same literal at two sites is one message":
     proc a(): Msg = T("Close", ctx = "dialog")

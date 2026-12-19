@@ -12,7 +12,9 @@
 ## share a key.
 
 import std/[macros, macrocache, strutils, algorithm, times, json]
-import ./msgkey, ./decimal, ./sha256, ./mf2/scan
+import ./msgkey, ./decimal, ./mf2/scan
+when defined(isonimI18nExtract):
+  import ./sha256
 
 export MsgId, decimal, times
 
@@ -64,7 +66,7 @@ proc msgArg*(name: string, v: DateTime): MsgArg =
 
 const
   keyRegistry = CacheTable"isonim.i18n.keys"
-  reservedNames = ["ctx", "comment", "id", "vars"]
+  reservedNames = ["ctx", "comment", "id", "vars", "countArg"]
 
 proc site(n: NimNode): string =
   let li = n.lineInfoObj
@@ -103,7 +105,7 @@ proc literalText(n: NimNode, what: string): string =
   n.strVal
 
 type Options = object
-  ctx, comment, id: string
+  ctx, comment, id, countArg: string
   hasId: bool
   vars: seq[(string, string)]          # name, :function
   named: seq[(string, NimNode)]
@@ -119,6 +121,9 @@ proc readOptions(args: NimNode, what: string): Options =
     of "id":
       result.id = literalText(a[1], what & "'s id")
       result.hasId = true
+    of "countArg":
+      if what != "Tn": error("countArg is an option of Tn, not of " & what, a)
+      result.countArg = literalText(a[1], "Tn's countArg")
     of "vars":
       if a[1].kind != nnkTableConstr:
         error(what & ": vars is a table of names and kinds: vars = {\"gender\": String}", a[1])
@@ -238,21 +243,32 @@ macro T*(text: string, args: varargs[untyped]): Msg =
 
 macro Tn*(singular, plural: string, args: varargs[untyped]): Msg =
   ## A plural message from its two source forms, as gettext's `ngettext`:
-  ## `Tn("{$count} file", "{$count} files", count = n)`. The first named
-  ## argument is the counting one; the message is
+  ## `Tn("{$count} file", "{$count} files", count = n)`. The counting
+  ## argument is the one variable both forms use; when they share none or
+  ## several, `countArg = "count"` names it. The message is
   ## `.input {$count :number}` `.match $count` `one {{…}}` `* {{…}}`.
   let one = literalText(singular, "Tn")
   let other = literalText(plural, "Tn")
   let opts = readOptions(args, "Tn")
-  if opts.named.len == 0:
-    error("Tn needs the counting argument: Tn(\"{$count} file\", \"{$count} files\", count = n)", singular)
-  let count = opts.named[0][0]
-  for (form, n) in [(one, singular), (other, plural)]:
+  var used: array[2, seq[string]]
+  for k, (form, n) in [(one, singular), (other, plural)]:
     try:
-      if scanMf2(form).complex:
+      let sc = scanMf2(form)
+      if sc.complex:
         error("Tn: each form is a simple pattern, not " & form.escape, n)
+      for (name, _) in parameters(sc): used[k].add name
     except Mf2ScanError as e:
       error("Tn: " & form.escape & " is not MessageFormat 2: " & e.msg, n)
+  var count = opts.countArg
+  if count.len == 0:
+    var shared: seq[string]
+    for v in used[0]:
+      if v in used[1]: shared.add v
+    if shared.len != 1:
+      error("Tn: " & (if shared.len == 0: "the two forms share no variable"
+                      else: "the two forms share " & shared.join(", ")) &
+            "; name the counting one with countArg = \"…\"", singular)
+    count = shared[0]
   var source = ".input {$" & count & " :number}\n.match $" & count &
                "\none {{" & one & "}}\n* {{" & other & "}}"
   if opts.vars.len > 0:
