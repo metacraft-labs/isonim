@@ -49,6 +49,8 @@ tests/test_server_function_async
 tests/test_ssr_routing
 tests/test_form_actions
 tests/test_rpc_dispatch
+tests/test_server_context
+tests/test_server_request_response
 tests/test_traceparent_meta
 tests/routing/t_manifest_streaming_buffered
 tests/routing/t_manifest_mapped_exceptions
