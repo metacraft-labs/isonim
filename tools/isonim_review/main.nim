@@ -28,6 +28,7 @@
 import std/[os, strutils, strformat, tables]
 
 import isonim/editor/design_review/brief_format
+import isonim/i18n/cli as i18nCli
 import isonim/editor/design_review/brief_index
 import isonim/editor/design_review/log_setup
 
@@ -806,6 +807,7 @@ proc main(): int =
     return cmdHarborPreparation(rawArgs[1], rawArgs[2])
   of "source-project": return cmdSourceProject(rawArgs[1 .. ^1])
   of "editor": return cmdEditor(rawArgs[1 .. ^1])
+  of "i18n": return i18nCli.cmdI18n(rawArgs[1 .. ^1])
   of "briefs":
     if rawArgs.len < 2 or rawArgs[1] != "check":
       stderr.write("isonim-review briefs: unknown sub-subcommand\n")
