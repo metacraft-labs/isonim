@@ -84,15 +84,17 @@ proc register(k: KeyBytes, identity, signature, shown, where, source: string) =
   ## key, one explicit ID with two texts, or the same message with another
   ## signature is a compile error naming both sites.
   let rk = registryKey(k)
+  # The source is compared as its key hashes it (NFC, CR LF as LF), so two
+  # spellings of one text are one message, not "two texts".
   let record = identity & "\x1F" & signature & "\x1F" & where & "\x1F" & shown &
-               "\x1F" & source
+               "\x1F" & normalizeText(source)
   if rk in keyRegistry:
     let prev = keyRegistry[rk].strVal.split('\x1F')
     if prev[0] != identity:
       error("message key collision: " & shown.escape & " (" & where &
             ") and " & prev[3].escape & " (" & prev[2] & ") have the key " &
             rk & "; give one of them an explicit id = \"…\"")
-    if prev[4] != source:
+    if prev[4] != normalizeText(source):
       error("the explicit id \"" & identity.split('\x00')[^1] & "\" names two texts: " &
             shown.escape & " (" & where & ") and " & prev[3].escape & " (" &
             prev[2] & "); one id is one message")

@@ -3,6 +3,7 @@
 
 import std/[unittest, times, strutils]
 import isonim/i18n/[msg, msgkey]
+import ./literal_helper
 
 proc keyOf(m: Msg): MsgId = m.id
 
@@ -50,13 +51,22 @@ suite "T and Tn":
   test "Tn's counting argument: the one variable both forms use, or countArg":
     let n = 2
     let dir = "/tmp"
-    # Argument order does not choose the counting argument.
-    check keyOf(Tn("{$n} file", "{$n} files", n = n)) ==
-      pluralKey("", "n", "{$n} file", "{$n} files")
+    # The first named argument is not the counting one: `user` comes first
+    # but only the plural form uses it, so `n` (used by both) counts.
+    let user = "Ana"
+    let byUse = Tn("{$n} file", "{$n} files of {$user}", user = user, n = n)
+    check keyOf(byUse) == pluralKey("", "n", "{$n} file", "{$n} files of {$user}")
+    check byUse.source.startsWith(".input {$n :number}\n.match $n\n")
     let m = Tn("{$n} file in {$dir}", "{$n} files in {$dir}", countArg = "n",
                dir = dir, n = n)
     check keyOf(m) == pluralKey("", "n", "{$n} file in {$dir}", "{$n} files in {$dir}")
     check m.source.startsWith(".input {$n :number}\n.match $n\n")
+
+  test "the same literal in two modules is one message":
+    check keyOf(helperClose()) == keyOf(T("Close", ctx = "dialog"))
+
+  test "one explicit id spelled in NFC and decomposed is one message":
+    check keyOf(T("Café", id = "cafe-label")) == keyOf(T("Cafe\u0301", id = "cafe-label"))
 
   test "the same literal at two sites is one message":
     proc a(): Msg = T("Close", ctx = "dialog")

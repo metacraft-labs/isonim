@@ -54,3 +54,8 @@ proc cmdI18n*(args: seq[string]): int =
   except ExtractError as e:
     stderr.write "isonim i18n extract: " & e.msg & "\n"
     1
+  except OSError, IOError:
+    # A file-system error (a catalog directory not writable, a vanished
+    # file) is reported, not printed as a traceback.
+    stderr.write "isonim i18n extract: " & getCurrentExceptionMsg() & "\n"
+    1

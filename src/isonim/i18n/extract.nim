@@ -185,7 +185,7 @@ proc collect*(mainFile, recordDir: string, nimExe = "nim",
   if code != 0:
     raise newException(ExtractError, "the program does not compile:\n" & output)
 
-proc privateTempDir(): string =
+proc privateTempDir*(): string =
   ## A fresh directory for the extraction records: created under a random,
   ## never reused name, then checked to be a directory (not a link) owned by
   ## this user and restricted to its owner before anything is written to it.
@@ -204,8 +204,12 @@ proc replaceFile(path, text: string) =
   ## Writes `text` beside `path` and renames it over `path`, so a reader sees
   ## the old file or the new one, never a partial one.
   let tmp = path & ".tmp-" & $getCurrentProcessId()
-  writeFile(tmp, text)
-  moveFile(tmp, path)
+  try:
+    writeFile(tmp, text)
+    moveFile(tmp, path)
+  except CatchableError:
+    if fileExists(tmp): removeFile(tmp)
+    raise
 
 proc extractLiterals*(mainFile, catalogDir, root: string, nimExe = "nim",
                       extraArgs: seq[string] = @[],
