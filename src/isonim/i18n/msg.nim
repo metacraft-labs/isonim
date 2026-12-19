@@ -79,18 +79,25 @@ proc registryKey(k: KeyBytes): string =
   if isonimI18nKeyBits >= 64: hex
   else: hex[0 ..< max(1, isonimI18nKeyBits div 4)]
 
-proc register(k: KeyBytes, identity, signature, shown, where: string) =
+proc register(k: KeyBytes, identity, signature, shown, where, source: string) =
   ## Records the key of one expansion; a different identity under the same
-  ## key, or the same message with another signature, is a compile error
-  ## naming both sites.
+  ## key, one explicit ID with two texts, or the same message with another
+  ## signature is a compile error naming both sites.
   let rk = registryKey(k)
-  let record = identity & "\x1F" & signature & "\x1F" & where & "\x1F" & shown
+  let record = identity & "\x1F" & signature & "\x1F" & where & "\x1F" & shown &
+               "\x1F" & source
   if rk in keyRegistry:
     let prev = keyRegistry[rk].strVal.split('\x1F')
     if prev[0] != identity:
       error("message key collision: " & shown.escape & " (" & where &
             ") and " & prev[3].escape & " (" & prev[2] & ") have the key " &
             rk & "; give one of them an explicit id = \"…\"")
+    if prev[4] != source:
+      error("the explicit id \"" & identity.split('\x00')[^1] & "\" names two texts: " &
+            shown.escape & " (" & where & ") and " & prev[3].escape & " (" &
+            prev[2] & "); one id is one message")
+    # Defensive: one text has one signature (kinds come from its
+    # annotations), so this holds whenever the texts above agree.
     if prev[1] != signature:
       error("the message " & shown.escape & " has the arguments (" & signature &
             ") here (" & where & ") but (" & prev[1] & ") at " & prev[2])
@@ -169,7 +176,7 @@ proc buildMsg(source, shownText: string, key: KeyBytes, form: MsgForm,
     if not found:
       error(what & ": the argument `" & n & "` matches no placeholder or " &
             "declared variable of " & shownText.escape, v)
-  register(key, identity, signature.join(","), shownText, site(at))
+  register(key, identity, signature.join(","), shownText, site(at), source)
   when defined(isonimI18nExtract):
     if form != mfVerbatim:
       if isonimI18nExtractDir.len == 0:
