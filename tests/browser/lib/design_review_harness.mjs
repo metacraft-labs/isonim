@@ -198,6 +198,7 @@ export async function startDaemon(args) {
     cliPath = DEFAULT_CLI_PATH,
     migDir = DEFAULT_MIG_DIR,
     basePort = 18635,
+    allowedOrigins = [],
   } = args;
   const [host, port] = pgUrl.split(":");
   const httpPort = pickPort(basePort);
@@ -218,6 +219,9 @@ export async function startDaemon(args) {
         ISONIM_REVIEW_PGHOST: host,
         ISONIM_REVIEW_PGPORT: String(port),
         ISONIM_REVIEW_PORT: String(httpPort),
+        // The page origins that call the daemon directly (cross-origin);
+        // any other `Origin` is refused.
+        ISONIM_REVIEW_ALLOWED_ORIGINS: allowedOrigins.join(" "),
       },
       stdio: "ignore",
     },
@@ -445,12 +449,19 @@ export async function bootFullHarness(opts = {}) {
   let daemon, serving, server;
   try {
     await applyMig(pg.pgUrl, { cliPath, migDir });
-    daemon = await startDaemon({ pgUrl: pg.pgUrl, cliPath, migDir });
+    // The page server's port is chosen first: its origin is the one the
+    // daemon admits.
+    const port = editorPort || pickPort(18495);
+    daemon = await startDaemon({
+      pgUrl: pg.pgUrl,
+      cliPath,
+      migDir,
+      allowedOrigins: [`http://127.0.0.1:${port}`],
+    });
     serving = await prepareEditorServingDir({
       daemonHttpPort: daemon.httpPort,
       editorBuild,
     });
-    const port = editorPort || pickPort(18495);
     server = await startEditorServer({
       servingDir: serving.servingDir,
       port,

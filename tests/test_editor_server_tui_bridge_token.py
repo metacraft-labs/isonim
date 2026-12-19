@@ -39,6 +39,7 @@ real launcher command line:
    carries the secret HTML-escaped.
 8. A token file that is a symlink, or is not mode 0600, is a 502 that
    forwards nothing, as a malformed one is.
+9. An `/api/` request reaches the daemon without the browser's `Origin`.
 
 The launcher is a capture server on 127.0.0.1:8112, the tui-term bridge port
 (`BRIDGE_PORTS`), the daemon a capture server on an ephemeral port given
@@ -328,6 +329,8 @@ class TuiBridgeTokenTests(unittest.TestCase):
         for origins in ((f'http://127.0.0.1:{port}',), ()):
             self.assertIn(' 200 ', api_get(port, origins).split('\r\n')[0])
         self.assertEqual([path for path, _ in self.daemon.seen], ['/api/editor/state'] * 2)
+        # The daemon is never handed the browser's Origin.
+        self.assertEqual([origin for _, origin in self.daemon.seen], [None, None])
 
     def test_the_tui_bridge_upgrade_carries_the_launch_token_read_at_request_time(self):
         port = self.start()

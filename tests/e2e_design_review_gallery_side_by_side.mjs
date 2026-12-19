@@ -103,6 +103,8 @@ function startDaemon() {
         ISONIM_REVIEW_PGHOST: "127.0.0.1",
         ISONIM_REVIEW_PGPORT: String(pgPort),
         ISONIM_REVIEW_PORT: String(httpPort),
+        // The page calls the daemon directly: its origin must be allowed.
+        ISONIM_REVIEW_ALLOWED_ORIGINS: `http://127.0.0.1:${PAGE_PORT}`,
       },
       stdio: "ignore",
     },
