@@ -8,7 +8,7 @@ const
   here = currentSourcePath().parentDir
   caseDir = here / "compile_fail" / "literals"
   srcDir = here / ".." / ".." / "src"
-  expectedCases = 10
+  expectedCases = 11
 
 proc check(file: string): (int, string) =
   var flags = ""

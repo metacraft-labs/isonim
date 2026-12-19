@@ -27,6 +27,12 @@ type
     s: string
     p: int
     res: Mf2Scan
+    seen: seq[string]       ## variables declared or used so far
+    annotated: seq[string]  ## variables a declaration annotates with a function
+
+const knownFunctions* = ["string", "number", "integer", "percent", "currency",
+                         "date", "time", "datetime"]
+  ## The functions a message may call; any other is an Unknown Function error.
 
 proc fail(sc: Scanner, msg: string) {.noreturn.} =
   var e = newException(Mf2ScanError, msg & " at offset " & $sc.p)
@@ -73,7 +79,9 @@ proc variable(sc: var Scanner): string =
   sc.expect("$")
   sc.name
 
-proc literal(sc: var Scanner) =
+proc literal(sc: var Scanner): string {.discardable.} =
+  ## A quoted or unquoted literal; returns its value (`|1|` and `1` are the
+  ## same value).
   if sc.peek == '|':
     inc sc.p
     while true:
@@ -81,17 +89,27 @@ proc literal(sc: var Scanner) =
       let c = sc.peek
       if c == '\\':
         if sc.peek(1) notin {'\\', '|', '{', '}'}: sc.fail("invalid escape")
+        result.add sc.peek(1)
         sc.p += 2
       elif c == '|': inc sc.p; break
-      else: inc sc.p
+      else:
+        result.add c
+        inc sc.p
   elif sc.peek in nameChars:
-    while not sc.atEnd and sc.peek in nameChars + {'+'}: inc sc.p
+    while not sc.atEnd and sc.peek in nameChars + {'+'}:
+      result.add sc.peek
+      inc sc.p
   else: sc.fail("expected a literal")
 
-proc literalOrVariable(sc: var Scanner, uses: var seq[VarUse]) =
+proc noteUse(sc: var Scanner, name: string) =
+  if name notin sc.seen: sc.seen.add name
+
+proc literalOrVariable(sc: var Scanner) =
   if sc.peek == '$':
     let at = sc.p
-    uses.add VarUse(name: sc.variable, offset: at)
+    let name = sc.variable
+    sc.res.uses.add VarUse(name: name, offset: at)
+    sc.noteUse(name)
   else: sc.literal
 
 proc attributes(sc: var Scanner) =
@@ -110,19 +128,28 @@ proc attributes(sc: var Scanner) =
     else: sc.p = save2
 
 proc options(sc: var Scanner) =
+  var names: seq[string]
   while true:
     let save = sc.p
     discard sc.skipWs
     if sc.peek notin nameStart: sc.p = save; return
-    discard sc.identifier
+    let at = sc.p
+    let name = sc.identifier
+    if name in names:
+      sc.p = at
+      sc.fail("Duplicate Option Name: " & name)
+    names.add name
     discard sc.skipWs
     sc.expect("=")
     discard sc.skipWs
-    sc.literalOrVariable(sc.res.uses)
+    sc.literalOrVariable
 
-proc expression(sc: var Scanner, target: var string) =
+proc expression(sc: var Scanner, target: var string, fn: var string,
+                declaring = false) =
   ## `{ operand? (:function options)? attributes }` or markup. A variable
-  ## operand is recorded with its function; `target` receives its name.
+  ## operand is recorded with its function; `target` receives its name and
+  ## `fn` the function. With `declaring` (an `.input`), the operand is a
+  ## declaration, not a use.
   sc.expect("{")
   discard sc.skipWs
   if sc.peek in {'#', '/'}:
@@ -138,7 +165,11 @@ proc expression(sc: var Scanner, target: var string) =
   if sc.peek == '$':
     let at = sc.p
     target = sc.variable
+    if declaring and target in sc.seen:
+      sc.p = at
+      sc.fail("Duplicate Declaration: $" & target)
     sc.res.uses.add VarUse(name: target, offset: at)
+    sc.noteUse(target)
     operandIdx = sc.res.uses.high
   elif sc.peek != ':':
     sc.literal
@@ -146,7 +177,11 @@ proc expression(sc: var Scanner, target: var string) =
   discard sc.skipWs
   if sc.peek == ':':
     inc sc.p
-    let fn = sc.identifier
+    let at = sc.p
+    fn = sc.identifier
+    if fn notin knownFunctions:
+      sc.p = at
+      sc.fail("Unknown Function: :" & fn)
     if operandIdx >= 0: sc.res.uses[operandIdx].function = fn
     sc.options
   else:
@@ -164,8 +199,8 @@ proc pattern(sc: var Scanner, quoted: bool) =
       if sc.peek(1) notin {'\\', '{', '}', '|'}: sc.fail("invalid escape")
       sc.p += 2
     of '{':
-      var ignored = ""
-      sc.expression(ignored)
+      var ignored, ignoredFn = ""
+      sc.expression(ignored, ignoredFn)
     of '}': sc.fail("unescaped '}' in a pattern")
     else: inc sc.p
 
@@ -181,44 +216,77 @@ proc complexMessage(sc: var Scanner) =
     if sc.s.continuesWith(".input", sc.p):
       sc.p += ".input".len
       discard sc.skipWs
-      var t = ""
-      sc.expression(t)
+      var t, fn = ""
+      sc.expression(t, fn, declaring = true)
       if t.len == 0: sc.fail(".input takes a variable expression")
+      if fn.len > 0: sc.annotated.add t
     elif sc.s.continuesWith(".local", sc.p):
       sc.p += ".local".len
       if not sc.skipWs: sc.fail("expected whitespace after .local")
-      sc.res.locals.add sc.variable
+      let at = sc.p
+      let name = sc.variable
       discard sc.skipWs
       sc.expect("=")
       discard sc.skipWs
-      var t = ""
-      sc.expression(t)
+      var t, fn = ""
+      sc.expression(t, fn)
+      if name in sc.seen:
+        sc.p = at
+        sc.fail("Duplicate Declaration: $" & name)
+      sc.seen.add name
+      sc.res.locals.add name
+      if fn.len > 0 or (t.len > 0 and t in sc.annotated): sc.annotated.add name
     else: break
   discard sc.skipWs
   if sc.s.continuesWith("{{", sc.p):
     sc.quotedPattern
   elif sc.s.continuesWith(".match", sc.p):
     sc.p += ".match".len
-    var selectors = 0
+    var selectors: seq[string]
     while true:
       let save = sc.p
       if not sc.skipWs or sc.peek != '$': sc.p = save; break
       let at = sc.p
-      sc.res.uses.add VarUse(name: sc.variable, offset: at)
-      inc selectors
-    if selectors == 0: sc.fail(".match needs a selector")
-    var variants = 0
+      let name = sc.variable
+      if name notin sc.annotated:
+        sc.p = at
+        sc.fail("Missing Selector Annotation: $" & name &
+                " needs a function, from an .input or .local declaration")
+      sc.res.uses.add VarUse(name: name, offset: at)
+      sc.noteUse(name)
+      selectors.add name
+    if selectors.len == 0: sc.fail(".match needs a selector")
+    var variants: seq[seq[string]]
+    var fallback = false
     while true:
       discard sc.skipWs
       if sc.atEnd: break
-      for k in 0 ..< selectors:
-        if k > 0 and not sc.skipWs: sc.fail("expected whitespace between keys")
-        if sc.peek == '*': inc sc.p
-        else: sc.literal
+      let at = sc.p
+      var keys: seq[string]
+      while sc.peek == '*' or sc.peek == '|' or sc.peek in nameChars:
+        if sc.peek == '*':
+          inc sc.p
+          keys.add "*\x00"
+        else: keys.add sc.literal
+        let save = sc.p
+        if not sc.skipWs: break
+        if sc.s.continuesWith("{{", sc.p): sc.p = save; break
+      if keys.len != selectors.len:
+        sc.p = at
+        sc.fail("Variant Key Mismatch: " & $keys.len & " keys for " &
+                $selectors.len & " selectors")
+      if keys in variants:
+        sc.p = at
+        sc.fail("Duplicate Variant")
+      variants.add keys
+      var allStar = true
+      for k in keys:
+        if k != "*\x00": allStar = false
+      if allStar: fallback = true
       discard sc.skipWs
       sc.quotedPattern
-      inc variants
-    if variants == 0: sc.fail(".match needs a variant")
+    if variants.len == 0: sc.fail(".match needs a variant")
+    if not fallback: sc.fail("Missing Fallback Variant: no variant whose keys are all *")
   else: sc.fail("expected a quoted pattern or .match")
   discard sc.skipWs
   if not sc.atEnd: sc.fail("unexpected text after the message body")
