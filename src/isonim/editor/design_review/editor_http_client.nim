@@ -19,6 +19,7 @@ import std/[options, strutils]
 
 when not defined(js):
   import std/[httpclient, json]
+  import ./daemon_token
 
 import isonim/editor/views/gallery_overlay
 
@@ -149,7 +150,8 @@ when not defined(js):
     try:
       let client = newHttpClient(timeout = timeoutMs)
       defer: client.close()
-      let resp = client.request(url, httpMethod = HttpGet)
+      let resp = client.request(url, httpMethod = HttpGet,
+                                headers = withReviewToken(url, []))
       let code = try: parseInt(resp.status.split(' ')[0]) except ValueError: 0
       let kind =
         if code == 409: hcConflict
@@ -164,7 +166,7 @@ when not defined(js):
     try:
       let client = newHttpClient(timeout = timeoutMs)
       defer: client.close()
-      let h = newHttpHeaders([("Content-Type", "application/json")])
+      let h = withReviewToken(url, [("Content-Type", "application/json")])
       let resp = client.request(url, httpMethod = HttpPost,
                                 body = body, headers = h)
       let code = try: parseInt(resp.status.split(' ')[0]) except ValueError: 0

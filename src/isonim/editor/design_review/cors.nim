@@ -9,21 +9,25 @@
 ## * A request with no `Origin` gets no CORS headers and is served.
 ## * A request whose single `Origin` is exactly one of the allowed origins is
 ##   served, and its responses (preflight, JSON, PNG, SSE) name that origin in
-##   `Access-Control-Allow-Origin`, with `Vary: Origin`. Never `*`.
+##   `Access-Control-Allow-Origin`. Never `*`.
+## * Every response carries `Vary: Origin`, granted or not, so no cache
+##   reuses one origin's answer for another (the capture PNGs are cached for
+##   a year).
 ## * Any other request carrying `Origin` (a foreign one, `null`, an empty
 ##   one, a comma list) is refused with `403` before any route runs, and its
 ##   reply carries no CORS header. (`asynchttpserver` keeps the last of
 ##   repeated `Origin` lines; a browser sends one.)
 ##
 ## `*`, `null` and anything that is not `scheme://host[:port]` are not
-## accepted as allowed origins; the comparison is exact.
+## accepted as allowed origins; the comparison is exact. The list is read
+## once, by `loadAllowedOrigins` when the daemon starts.
 
 import std/[asynchttpserver, os, strutils]
 
 const
   AllowedOriginsEnv* = "ISONIM_REVIEW_ALLOWED_ORIGINS"
   CorsAllowMethods = "GET, POST, OPTIONS"
-  CorsAllowHeaders = "Content-Type, X-IsoNim-Control"
+  CorsAllowHeaders = "Content-Type, X-IsoNim-Control, X-IsoNim-Review-Token"
 
 proc isOrigin(value: string): bool =
   ## `scheme://host[:port]`, lower-case scheme, no path, query or fragment.
@@ -37,14 +41,22 @@ proc isOrigin(value: string): bool =
     if c in {'/', '?', '#', '@', ' ', '\t', ',', '*'}: return false
   true
 
+var loadedOrigins: seq[string]
+  ## Set by `loadAllowedOrigins`, before the daemon serves.
+
+proc loadAllowedOrigins*() =
+  ## Read `$ISONIM_REVIEW_ALLOWED_ORIGINS` (once, at start): the origins it
+  ## names, malformed entries (`*` and `null` included) dropped.
+  var origins: seq[string]
+  for entry in getEnv(AllowedOriginsEnv).replace(',', ' ').splitWhitespace():
+    if isOrigin(entry) and entry notin origins:
+      origins.add entry
+  loadedOrigins = origins
+
 proc allowedOrigins*(): seq[string] {.gcsafe.} =
-  ## The origins `$ISONIM_REVIEW_ALLOWED_ORIGINS` names, malformed entries
-  ## (`*` and `null` included) dropped. Read at each call, so a test or a
-  ## supervisor sets it in the daemon's environment.
+  ## The origins `loadAllowedOrigins` read; none before it ran.
   {.cast(gcsafe).}:
-    for entry in getEnv(AllowedOriginsEnv).replace(',', ' ').splitWhitespace():
-      if isOrigin(entry) and entry notin result:
-        result.add entry
+    result = loadedOrigins
 
 proc requestOrigins(req: Request): seq[string] =
   if req.headers.isNil or not req.headers.hasKey("Origin"):
@@ -70,17 +82,22 @@ proc corsHeaders*(req: Request): seq[(string, string)] {.gcsafe.} =
   let origin = grantedOrigin(req)
   if origin.len == 0: return @[]
   @[("Access-Control-Allow-Origin", origin),
-    ("Vary", "Origin"),
     ("Access-Control-Allow-Methods", CorsAllowMethods),
     ("Access-Control-Allow-Headers", CorsAllowHeaders)]
 
+proc responseHeaders*(req: Request): seq[(string, string)] {.gcsafe.} =
+  ## `Vary: Origin`, which every response carries, and `corsHeaders(req)`.
+  result = @[("Vary", "Origin")]
+  result.add corsHeaders(req)
+
 proc corsHeaderLines*(req: Request): string {.gcsafe.} =
-  ## `corsHeaders` as raw header lines, for the hand-written SSE preludes.
-  for (name, value) in corsHeaders(req):
+  ## `responseHeaders` as raw header lines, for the hand-written SSE
+  ## preludes.
+  for (name, value) in responseHeaders(req):
     result.add name & ": " & value & "\c\L"
 
 proc withCors*(req: Request; headers: openArray[(string, string)]): HttpHeaders {.gcsafe.} =
-  ## `headers` plus `corsHeaders(req)`.
+  ## `headers` plus `responseHeaders(req)`.
   var all = @headers
-  all.add corsHeaders(req)
+  all.add responseHeaders(req)
   newHttpHeaders(all)

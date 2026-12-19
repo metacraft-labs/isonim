@@ -148,6 +148,33 @@ proc storedAgent(reg: EditorControlRegistry; digest: string): IssuedAgentToken =
     issued = IssuedAgentToken()
   result = issued
 
+const AgentRpcMethods* = ["editor.state", "editor.capabilities", "editor.stories",
+    "editor.elements", "editor.instances", "editor.command", "editor.wait"]
+  ## The RPC methods an agent control credential may call without the
+  ## daemon's launch token (SEC-972): an explicit allow-list. Every other
+  ## method (`editor.register`, which mints credentials, and the browser
+  ## methods) and every other route need the launch token, which agents
+  ## never hold.
+
+proc agentRpcAdmitted*(reg: EditorControlRegistry; body, credential: string): bool {.gcsafe.} =
+  ## Whether a `/api/editor/rpc` request without the launch token is admitted:
+  ## its body is one JSON-RPC call of a method in `AgentRpcMethods` and
+  ## `credential` (its `X-IsoNim-Control`) is an agent credential this
+  ## registry issued, found by its digest and confirmed in constant time. The
+  ## RPC's own per-method checks still run afterwards.
+  if credential.len == 0: return false
+  var request: JsonNode
+  try: request = parseJson(body)
+  except CatchableError: return false
+  if request.kind != JObject or request{"method"} == nil or
+     request{"method"}.kind != JString or
+     request{"method"}.getStr() notin AgentRpcMethods:
+    return false
+  {.cast(gcsafe).}:
+    acquire(reg.lock)
+    try: result = reg.storedAgent(tokenDigest(credential)).digest.len > 0
+    finally: release(reg.lock)
+
 proc agentAuthorized(reg: EditorControlRegistry; instance: ControlInstance;
     token: string): ControlScope =
   ## The scope of the agent credential ``token`` (its `token` field empty),
@@ -534,7 +561,7 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
 proc makeControlHandler*(reg: EditorControlRegistry): proc(req: Request): Future[void] {.gcsafe.} =
   result = proc(req: Request): Future[void] {.async, gcsafe.} =
     if req.reqMethod != HttpPost:
-      await req.respond(Http405, "{}")
+      await req.respond(Http405, "{}", req.withCors([]))
       return
     var output: JsonNode
     {.cast(gcsafe).}:

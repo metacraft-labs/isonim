@@ -37,6 +37,7 @@ import isonim/editor/design_review/brief_format
 import isonim/editor/design_review/brief_index
 import isonim/editor/design_review/campaign_format
 import isonim/editor/design_review/campaign_pin
+import isonim/editor/design_review/daemon_token
 import isonim/editor/design_review/log_setup
 import isonim/editor/design_review/workspace_gate
 
@@ -201,6 +202,7 @@ proc streamCampaignSse(daemonUrl, path, body: string;
     else: parsed.path
   var req = "POST " & base & path & " HTTP/1.1\c\L"
   req.add "Host: " & parsed.host & ":" & $parsed.port & "\c\L"
+  req.add ReviewTokenHeader & ": " & reviewTokenForUrl(daemonUrl) & "\c\L"
   req.add "Content-Type: application/json\c\L"
   req.add "Content-Length: " & $body.len & "\c\L"
   req.add "Accept: text/event-stream\c\L"
@@ -384,7 +386,8 @@ proc httpGet(daemonUrl, path: string; timeoutMs = 10_000):
     tuple[code: int; body: string] =
   let client = newHttpClient(timeout = timeoutMs)
   defer: client.close()
-  let resp = client.request(daemonUrl & path, httpMethod = HttpGet)
+  let resp = client.request(daemonUrl & path, httpMethod = HttpGet,
+                            headers = withReviewToken(daemonUrl, []))
   let status = parseInt(resp.status.split(' ')[0])
   return (code: status, body: resp.body)
 
@@ -392,7 +395,7 @@ proc httpPostJson(daemonUrl, path, body: string; timeoutMs = 10_000):
     tuple[code: int; body: string] =
   let client = newHttpClient(timeout = timeoutMs)
   defer: client.close()
-  let headers = newHttpHeaders([("Content-Type", "application/json")])
+  let headers = withReviewToken(daemonUrl, [("Content-Type", "application/json")])
   let resp = client.request(daemonUrl & path,
                             httpMethod = HttpPost,
                             body = body, headers = headers)

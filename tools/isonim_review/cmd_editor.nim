@@ -1,6 +1,6 @@
 ## Thin native CLI for the daemon's JSON-RPC editor command surface. Credentials
 ## come from the launch environment and are never printed in help/state/errors.
-import std/[asyncdispatch, httpclient, json, os, strutils, times, monotimes]
+import std/[asyncdispatch, httpclient, json, os, strutils, times, monotimes, uri]
 
 const EditorUsage* = """
 isonim editor <operation> [options]
@@ -30,8 +30,14 @@ type
     ## async traceback appended to ``msg`` in builds without ``-d:release``.
 
 proc exchange(url, token: string; body: JsonNode; timeout: int): Future[JsonNode] {.async.} =
+  # The daemon answers only a `Host` naming it (SEC-972). Under Harbor's
+  # sandbox `url` names the gateway that forwards to the daemon's loopback
+  # port, so the daemon's own name is written: `localhost:<port>`, which it
+  # answers on any loopback bind.
+  let port = parseUri(url).port
   let client = newAsyncHttpClient(headers = newHttpHeaders([
-    ("Content-Type", "application/json"), ("X-IsoNim-Control", token)]))
+    ("Content-Type", "application/json"), ("X-IsoNim-Control", token),
+    ("Host", "localhost:" & (if port.len > 0: port else: "80"))]))
   defer: client.close()
   proc deliver(): Future[string] {.async.} =
     let response = await client.request(url & "/api/editor/rpc", HttpPost, $body)

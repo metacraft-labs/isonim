@@ -262,6 +262,15 @@ PS_PREFLIGHT_SECONDS = 3 * max(SHUTDOWN_POLICY["supervisor_margin_seconds"], SHU
 
 
 @contextmanager
+def removed_on_exit(directory):
+    """Remove ``directory`` (the daemon's private token directory) on exit."""
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+@contextmanager
 def owned_process(args, require_clean_exit=False, **kwargs):
     ps_executable = shutil.which("ps")
     if not ps_executable:
@@ -297,7 +306,43 @@ def owned_process(args, require_clean_exit=False, **kwargs):
             raise RuntimeError(f"Owned editor daemon did not exit cleanly: {process.returncode}")
 
 
-def await_daemon(process, lines, timeout):
+# The review daemon requires its launch token on every request but `/health`
+# (`spec/isonim-editor.md` § Network access, SEC-972), in this header. The
+# proxy reads it from the daemon's token file at each request it forwards
+# and never takes a client's.
+REVIEW_TOKEN_HEADER = "X-IsoNim-Review-Token"
+REVIEW_TOKEN_TEXT = re.compile(r"\A[0-9a-f]{64}\n?\Z")
+
+
+def review_token_file_for(daemon_url: str, explicit: str = "") -> str:
+    """The daemon's token file: ``explicit``, else ``$ISONIM_REVIEW_TOKEN_FILE``,
+    else the daemon's default for the URL's port
+    (``<runtime>/isonim-review/token-<port>``, ``<runtime>`` being
+    ``$XDG_RUNTIME_DIR`` or ``~/.isonim/run``)."""
+    if explicit:
+        return explicit
+    if os.environ.get("ISONIM_REVIEW_TOKEN_FILE"):
+        return os.environ["ISONIM_REVIEW_TOKEN_FILE"]
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or os.path.join(os.path.expanduser("~"), ".isonim", "run")
+    port = urllib.parse.urlsplit(daemon_url).port or 80
+    return os.path.join(runtime, "isonim-review", f"token-{port}")
+
+
+def read_review_token(path: str) -> str | None:
+    """The launch token in the review daemon's token file, or None.
+
+    None when no file is configured, it cannot be read, it is a symlink, it
+    is not a regular file of this user of mode 0600, or it does not hold
+    exactly a token (and an optional newline). Never raises, and never puts
+    the token in a message.
+    """
+    text = read_private_file(path)
+    if text is None or not REVIEW_TOKEN_TEXT.match(text):
+        return None
+    return text.rstrip("\n")
+
+
+def await_daemon(process, lines, timeout, token_file=""):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -309,7 +354,11 @@ def await_daemon(process, lines, timeout):
         if line.startswith("READY "):
             port = int(line.split()[1])
             endpoint = f"http://127.0.0.1:{port}"
-            req = urllib.request.Request(endpoint + "/api/agent/sessions", method="OPTIONS")
+            token = read_review_token(token_file)
+            if token is None:
+                raise RuntimeError("Editor daemon wrote no readable token file")
+            req = urllib.request.Request(endpoint + "/api/agent/sessions", method="OPTIONS",
+                                         headers={REVIEW_TOKEN_HEADER: token})
             with urllib.request.urlopen(req, timeout=5) as response:
                 if response.status != 204:
                     raise RuntimeError("Editor daemon readiness check failed")
@@ -441,6 +490,13 @@ def read_tui_term_token(path: str) -> str | None:
     it), or it does not hold exactly a token and a newline. Never raises,
     and never puts the token in a message.
     """
+    text = read_private_file(path)
+    return text[:-1] if text is not None and TUI_TERM_TOKEN_TEXT.match(text) else None
+
+
+def read_private_file(path: str) -> str | None:
+    """The ASCII text of a token file, or None: no path, unreadable, a
+    symlink, or not a regular file of this user of mode 0600. Never raises."""
     if not path:
         return None
     try:
@@ -457,10 +513,9 @@ def read_tui_term_token(path: str) -> str | None:
     finally:
         os.close(fd)
     try:
-        text = data.decode("ascii")
+        return data.decode("ascii")
     except UnicodeDecodeError:
         return None
-    return text[:-1] if TUI_TERM_TOKEN_TEXT.match(text) else None
 
 
 def with_launch_token(offered: str | None, token: str) -> str:
@@ -608,6 +663,7 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
     own_hosts: frozenset = frozenset()
     own_origins: frozenset = frozenset()
     tui_term_token_file: str = ""
+    review_token_file: str = ""
     source_root: Path | None = None
     source_binary: Path | None = None
     source_lock = threading.Lock()
@@ -621,6 +677,13 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
         # Forward only the editor control credential, never backend credentials.
         if self.headers.get("X-IsoNim-Control"):
             headers["X-IsoNim-Control"] = self.headers["X-IsoNim-Control"]
+        # The daemon's launch token, read now from its token file; a client's
+        # is never forwarded (the headers are built here, not copied).
+        if target_url is None or target_url == self.daemon_url:
+            token = read_review_token(self.review_token_file)
+            if token is None:
+                return self.send_error(502, "Editor daemon token unavailable")
+            headers[REVIEW_TOKEN_HEADER] = token
         # The page's `Origin` goes to a kept frontend, so it can check it
         # too, only when it is exactly this proxy's own. `refused` lets a
         # GET or HEAD outside `/api/` through with any `Origin` (a page may
@@ -1137,7 +1200,8 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                 admission["admit"] = admit
                 request = urllib.request.Request(self.daemon_url + "/api/editor/rpc",
                     data=json.dumps({"jsonrpc": "2.0", "id": "source", "method": "editor.source-authorize", "params": admission}).encode(),
-                    headers={"Content-Type": "application/json", "X-IsoNim-Control": self.headers.get("X-IsoNim-Control", "")})
+                    headers={"Content-Type": "application/json", "X-IsoNim-Control": self.headers.get("X-IsoNim-Control", ""),
+                             REVIEW_TOKEN_HEADER: read_review_token(self.review_token_file) or ""})
                 with urllib.request.urlopen(request, timeout=3) as response:
                     authorization = json.load(response)
                 if "error" in authorization: raise ValueError(authorization["error"]["message"])
@@ -1289,7 +1353,7 @@ def serve(directory: Path, project_root: Path, port: int, bind: str = DEFAULT_BI
           daemon_url: str = "", command: list[str] | None = None,
           config: Path | None = None, daemon_binary: Path | None = None,
           startup_timeout: float = 1800, frontend_command: list[str] | None = None,
-          tui_term_token_file: str = "") -> None:
+          tui_term_token_file: str = "", daemon_token_file: str = "") -> None:
     require_loopback_bind(bind)
     directory, project_root = directory.resolve(), project_root.resolve()
     if not (directory / "index.html").is_file():
@@ -1314,11 +1378,15 @@ def serve(directory: Path, project_root: Path, port: int, bind: str = DEFAULT_BI
                     "--default-assistant-prompt", str(REPO / "prompts" / "ai-assistant.md")]
             if config:
                 args += ["--config", str(config.resolve())]
+            # The daemon's token file, in a fresh private (0700) directory.
+            token_dir = tempfile.mkdtemp(prefix="isonim-review-")
+            review_token_file = os.path.join(token_dir, "token")
+            args += ["--token-file", review_token_file]
             env = dict(os.environ)
             browser_bootstrap = secrets.token_hex(32)
             env["ISONIM_EDITOR_BROWSER_BOOTSTRAP"] = browser_bootstrap
-            with owned_process(args, require_clean_exit=True, cwd=project_root, env=env, stderr=subprocess.PIPE,
-                                text=True, bufsize=1) as daemon:
+            with removed_on_exit(token_dir), owned_process(args, require_clean_exit=True, cwd=project_root, env=env,
+                                                           stderr=subprocess.PIPE, text=True, bufsize=1) as daemon:
                 lines = queue.Queue()
                 def relay():
                     for line in daemon.stderr:
@@ -1327,16 +1395,17 @@ def serve(directory: Path, project_root: Path, port: int, bind: str = DEFAULT_BI
                         if line.startswith("READY "):
                             lines.put(line)
                 threading.Thread(target=relay, daemon=True).start()
-                ready_url = await_daemon(daemon, lines, startup_timeout)
+                ready_url = await_daemon(daemon, lines, startup_timeout, review_token_file)
                 serve_frontend(directory, project_root, port, bind, ready_url, command, daemon, frontend_command, browser_bootstrap, daemon_binary,
-                               tui_term_token_file)
+                               tui_term_token_file, review_token_file)
         else:
             serve_frontend(directory, project_root, port, bind, daemon_url, command, frontend_command=frontend_command, browser_bootstrap=os.environ.get("ISONIM_EDITOR_BROWSER_BOOTSTRAP", ""), source_binary=daemon_binary,
-                           tui_term_token_file=tui_term_token_file)
+                           tui_term_token_file=tui_term_token_file,
+                           review_token_file=review_token_file_for(daemon_url, daemon_token_file))
 
 
 def serve_frontend(directory, project_root, port, bind, daemon_url, command, daemon=None, frontend_command=None, browser_bootstrap="", source_binary=None,
-                   tui_term_token_file=""):
+                   tui_term_token_file="", review_token_file=""):
     if frontend_command:
         # An existing write/live-reload frontend remains private behind the
         # common origin. A bind collision is a startup error, never a fallback.
@@ -1356,7 +1425,7 @@ def serve_frontend(directory, project_root, port, bind, daemon_url, command, dae
                 except OSError: time.sleep(.1)
             else: raise TimeoutError('Editor frontend did not become ready')
             return serve_proxy(directory, port, bind, daemon_url, daemon, frontend_url, frontend, browser_bootstrap, project_root, source_binary,
-                               tui_term_token_file)
+                               tui_term_token_file, review_token_file)
 
     if command:
         endpoint = urllib.parse.urlsplit(daemon_url)
@@ -1365,6 +1434,10 @@ def serve_frontend(directory, project_root, port, bind, daemon_url, command, dae
                 "ISONIM_EDITOR_BIND": bind, "EDITOR_STATIC_ROOT": str(directory)}
         if tui_term_token_file:
             env["ISONIM_TUI_TERM_TOKEN_FILE"] = tui_term_token_file
+        # The frontend proxies to the daemon itself (editor-server.mjs reads
+        # this variable).
+        if review_token_file:
+            env["ISONIM_REVIEW_TOKEN_FILE"] = review_token_file
         with owned_process(command, cwd=project_root, env=env) as frontend:
             while frontend.poll() is None:
                 if daemon and daemon.poll() is not None:
@@ -1374,7 +1447,7 @@ def serve_frontend(directory, project_root, port, bind, daemon_url, command, dae
                 raise RuntimeError(f"Editor frontend exited with {frontend.returncode}")
         return
     return serve_proxy(directory, port, bind, daemon_url, daemon, browser_bootstrap=browser_bootstrap, source_root=project_root, source_binary=source_binary,
-                       tui_term_token_file=tui_term_token_file)
+                       tui_term_token_file=tui_term_token_file, review_token_file=review_token_file)
 
 
 class EditorHTTPServer6(EditorHTTPServer):
@@ -1383,20 +1456,21 @@ class EditorHTTPServer6(EditorHTTPServer):
 
 
 def instance_handler(bind, daemon_url, frontend_url='', browser_bootstrap='', source_root=None, source_binary=None,
-                     tui_term_token_file=''):
+                     tui_term_token_file='', review_token_file=''):
     """The request handler class for one front proxy listening on ``bind``
     (loopback: ``serve_proxy`` refuses any other address)."""
     return type("InstanceHandler", (EditorHandler,), {"daemon_url": daemon_url, "frontend_url": frontend_url,
         "browser_bootstrap": browser_bootstrap, "source_root": source_root,
         "source_binary": source_binary or REPO / "build/bin/isonim-review", "source_lock": threading.Lock(), "source_results": {},
-        "tui_term_token_file": tui_term_token_file})
+        "tui_term_token_file": tui_term_token_file,
+        "review_token_file": review_token_file or review_token_file_for(daemon_url)})
 
 
 def serve_proxy(directory, port, bind, daemon_url, daemon=None, frontend_url='', frontend=None, browser_bootstrap='', source_root=None, source_binary=None,
-                tui_term_token_file=''):
+                tui_term_token_file='', review_token_file=''):
     address = require_loopback_bind(bind)
     handler = instance_handler(bind, daemon_url, frontend_url, browser_bootstrap, source_root, source_binary,
-                               tui_term_token_file)
+                               tui_term_token_file, review_token_file)
     server_class = EditorHTTPServer6 if ":" in address else EditorHTTPServer
     with server_class(
             (address, port), functools.partial(handler, directory=str(directory))) as server:
@@ -1427,6 +1501,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="The tui-term launcher's --token-file, read at each /tui-bridge upgrade "
                              "(default: $ISONIM_TUI_TERM_TOKEN_FILE)")
     parser.add_argument("--daemon-url", default="")
+    parser.add_argument("--daemon-token-file", default="",
+                        help="With --daemon-url: the daemon's launch token file, read at each request "
+                             "(default: $ISONIM_REVIEW_TOKEN_FILE, else the daemon's default for the URL's port)")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--daemon-binary", type=Path, help="Use an already built editor daemon")
     parser.add_argument("--startup-timeout", type=float, default=1800)
@@ -1443,6 +1520,6 @@ if __name__ == "__main__":
     try:
         serve(args.directory, args.project_root, args.port, args.bind, args.daemon_url,
               args.command, args.config, args.daemon_binary, args.startup_timeout, args.frontend_command,
-              args.tui_term_token_file)
+              args.tui_term_token_file, args.daemon_token_file)
     except (OSError, ValueError, RuntimeError, TimeoutError) as error:
         parser.exit(1, f"editor_server: {error}\n")

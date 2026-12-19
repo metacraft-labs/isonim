@@ -21,6 +21,7 @@
 
 import std/[httpclient, json, net, strutils]
 
+import isonim/editor/design_review/daemon_token
 import isonim/editor/design_review/log_setup
 
 import ./config
@@ -110,7 +111,7 @@ proc createSession*(daemonUrl: string): string =
   ## POST /api/agent/sessions and return the session id.
   let client = newHttpClient(timeout = 30_000)
   defer: client.close()
-  let headers = newHttpHeaders([("Content-Type", "application/json")])
+  let headers = withReviewToken(daemonUrl, [("Content-Type", "application/json")])
   let resp = client.request(daemonUrl & "/api/agent/sessions",
                             httpMethod = HttpPost,
                             body = "{}", headers = headers)
@@ -133,7 +134,7 @@ proc cancelSession*(daemonUrl, sessionId: string) =
   try:
     let client = newHttpClient(timeout = 5_000)
     defer: client.close()
-    let headers = newHttpHeaders([("Content-Type", "application/json")])
+    let headers = withReviewToken(daemonUrl, [("Content-Type", "application/json")])
     let body = $(%* {"sessionId": sessionId})
     discard client.request(daemonUrl & "/api/agent/cancel",
                            httpMethod = HttpPost, body = body, headers = headers)
@@ -202,6 +203,7 @@ proc submitPromptStream*(
     else: parsed.path
   var req = "POST " & base & "/api/agent/prompts HTTP/1.1\c\L"
   req.add "Host: " & parsed.host & ":" & $parsed.port & "\c\L"
+  req.add ReviewTokenHeader & ": " & reviewTokenForUrl(daemonUrl) & "\c\L"
   req.add "Content-Type: application/json\c\L"
   req.add "Content-Length: " & $body.len & "\c\L"
   req.add "Accept: text/event-stream\c\L"

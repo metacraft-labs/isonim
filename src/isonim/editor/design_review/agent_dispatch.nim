@@ -32,6 +32,7 @@ import ./brief_format
 import ./brief_at_revision
 import ./pin_db
 import ./workspace_pin
+import ./daemon_token
 import ./log_setup
 import ./reviewer_output
 import ./db
@@ -139,7 +140,7 @@ proc daemonBackend*(daemonUrl: string;
     let httpClient = newHttpClient(timeout = timeout)
     defer: httpClient.close()
     if resolvedSession.len == 0:
-      let headers = newHttpHeaders([("Content-Type", "application/json")])
+      let headers = withReviewToken(url, [("Content-Type", "application/json")])
       let resp = httpClient.request(url & "/api/agent/sessions",
                                     httpMethod = HttpPost,
                                     body = "{}", headers = headers)
@@ -164,7 +165,7 @@ proc daemonBackend*(daemonUrl: string;
       }],
       "pngPaths": pngPathsJson,
     })
-    let headers = newHttpHeaders([
+    let headers = withReviewToken(url, [
       ("Content-Type", "application/json"),
       ("Accept", "text/event-stream"),
     ])
