@@ -35,7 +35,8 @@ export function buildEditor() {
   }
 }
 
-export async function startPageServer(port) {
+// `extraArgs` go to tools/editor_server.py after the harness's own.
+export async function startPageServer(port, extraArgs = []) {
   const logDir = mkdtempSync(join(tmpdir(), "psz-live-server-"));
   state.logPath = join(logDir, "editor_server.log");
   state.exitCode = null;
@@ -49,6 +50,7 @@ export async function startPageServer(port) {
       "--daemon-binary", daemonBinary,
       "--port", String(port),
       "--bind", "127.0.0.1",
+      ...extraArgs,
     ],
     { cwd: isonimRoot, stdio: ["ignore", logFd, logFd], detached: true },
   );

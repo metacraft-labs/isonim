@@ -1651,6 +1651,11 @@ package isonim:
       extraInputs = @["tests/test_editor_server_binds_loopback_by_default.py", "tools/editor_server.py",
         "tools/editor_shutdown.json"]))
     testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_editor_server_tui_bridge_token.py",
+      actionId = "isonim.chat_execute.editor_server_tui_bridge_token",
+      extraInputs = @["tests/test_editor_server_tui_bridge_token.py", "tools/editor_server.py",
+        "tools/editor_shutdown.json"]))
+    testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_agent_session_launcher.py",
       actionId = "isonim.chat_execute.launcher",
       extraInputs = @["tests/test_agent_session_launcher.py", "tools/agent_session_launcher.py"]))

@@ -309,7 +309,9 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(json.loads((self.directory/'saved.json').read_text()), value)
         self.assertEqual(request(port, '/api/failure')[0], 409)
         with socket.create_connection(('127.0.0.1', port), timeout=2) as connection:
-            connection.sendall(b'GET /__isonim_reload HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+            # The proxy forwards an upgrade only from its own page's origin.
+            connection.sendall(b'GET /__isonim_reload HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                               + f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
             head = b''
             while b'\r\n\r\n' not in head: head += connection.recv(4096)
             self.assertIn(b'101 Switching Protocols', head)
@@ -389,7 +391,8 @@ class LauncherTests(unittest.TestCase):
                         stream.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
                 thread = threading.Thread(target=upgrade_peer, daemon=True); thread.start()
                 with socket.create_connection(('127.0.0.1', port), timeout=2) as client:
-                    client.sendall(b'GET /bridge/gpui HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+                    client.sendall(b'GET /bridge/gpui HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                                   + f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
                     self.assertIn(b'101 Switching Protocols', client.recv(4096))
                 thread.join(2)
                 self.assertIn(b'GET / HTTP/1.1', captured[0])
@@ -427,7 +430,8 @@ class LauncherTests(unittest.TestCase):
             with socket.create_connection(('127.0.0.1', port), timeout=10) as client:
                 client.sendall(b'GET /bridge/gpui HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\n'
                                b'Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
-                               b'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n')
+                               b'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+                               + f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
                 reply = b''
                 while b'\r\n\r\n' not in reply:
                     reply += client.recv(4096)
@@ -445,7 +449,8 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(seen['frame'], b'ping')
         # A backend the table does not name is not bridged.
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
-        connection.request('GET', '/bridge/nosuchbackend', headers={'Upgrade': 'websocket', 'Connection': 'Upgrade'})
+        connection.request('GET', '/bridge/nosuchbackend', headers={'Upgrade': 'websocket', 'Connection': 'Upgrade',
+                                                                     'Origin': f'http://127.0.0.1:{port}'})
         self.assertEqual(connection.getresponse().status, 404)
         connection.close()
 

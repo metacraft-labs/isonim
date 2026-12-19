@@ -29,19 +29,22 @@
 // isonim-examples sources; its path is PSZ_M3_TUI_LAUNCHER) and headless
 // Chromium. Nothing is mocked.
 //
-// The one piece this file adds is a same-origin proxy. The editor reaches the
-// TUI launcher at ``ws://<page host>/tui-bridge``; the editor server here does
-// not proxy that path, so this file forwards the page to the editor server and
-// the WebSocket upgrade of ``/tui-bridge`` to the launcher's port. Nothing in
-// the editor is changed to make this work.
+// The editor reaches the TUI launcher at ``ws://<page host>/tui-bridge``, which
+// the editor server proxies to the tui-term bridge port, 8112 (``BRIDGE_PORTS``
+// in tools/editor_server.py; ISONIM_BROWSER_PORT_OFFSET does not move it). The
+// launcher requires its launch token on every upgrade and the page offers none:
+// the launcher writes the token to a file (``--token-file``), the editor server
+// reads it at each upgrade (``--tui-term-token-file``) and adds it to the
+// request it forwards, and the launcher admits the editor page's origin
+// (``--allowed-origin``). Nothing in the editor page is changed for this.
 //
 // Run with:
 //   repro exec -- bash -lc 'export PLAYWRIGHT_CHROMIUM_EXECUTABLE="$(command -v chromium)"; export PSZ_M3_TUI_LAUNCHER=<path>; cd tests/browser && PSZ_M3_CAPTURE_DIR=<dir> node --test e2e_tui_cells_viewport_zoom_live.mjs'
 
 import { spawn } from "node:child_process";
-import http from "node:http";
 import net from "node:net";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -56,8 +59,9 @@ import {
 // ISONIM_BROWSER_PORT_OFFSET shifts every port, as in playwright.config.ts.
 const PORT_OFFSET = Number(process.env.ISONIM_BROWSER_PORT_OFFSET ?? 0);
 const EDITOR_PORT = 18664 + PORT_OFFSET;
-const PROXY_PORT = 18665 + PORT_OFFSET;
-const LAUNCHER_PORT = 18666 + PORT_OFFSET;
+const LAUNCHER_PORT = 8112;
+const TOKEN_DIR = mkdtempSync(join(tmpdir(), "psz-m3-tui-term-"));
+const TOKEN_FILE = join(TOKEN_DIR, "tui-term.token");
 const LAUNCHER = process.env.PSZ_M3_TUI_LAUNCHER || "";
 const CAPTURE_DIR = process.env.PSZ_M3_CAPTURE_DIR || "";
 // The TUI 80x24 viewport on a page story. The streamed page preview takes its
@@ -117,38 +121,7 @@ function glyphEdges(page) {
   });
 }
 
-let proxy = null;
 let launcher = null;
-
-function startProxy() {
-  const server = http.createServer((req, res) => {
-    const up = http.request({
-      host: "127.0.0.1", port: EDITOR_PORT, path: req.url,
-      method: req.method, headers: req.headers,
-    }, (ures) => {
-      res.writeHead(ures.statusCode, ures.headers);
-      ures.pipe(res);
-    });
-    up.on("error", () => { res.statusCode = 502; res.end(); });
-    req.pipe(up);
-  });
-  server.on("upgrade", (req, socket, head) => {
-    if (!req.url.startsWith("/tui-bridge")) { socket.destroy(); return; }
-    const up = net.connect(LAUNCHER_PORT, "127.0.0.1", () => {
-      let text = "GET / HTTP/1.1\r\n";
-      for (let i = 0; i < req.rawHeaders.length; i += 2) {
-        text += `${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}\r\n`;
-      }
-      up.write(text + "\r\n");
-      if (head && head.length) up.write(head);
-      socket.pipe(up).pipe(socket);
-    });
-    up.on("error", () => socket.destroy());
-    socket.on("error", () => up.destroy());
-  });
-  return new Promise((resolve) =>
-    server.listen(PROXY_PORT, "127.0.0.1", () => resolve(server)));
-}
 
 async function waitForPort(port, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
@@ -167,10 +140,19 @@ async function startLauncher() {
   launcher = spawn(LAUNCHER, [
     "--port", String(LAUNCHER_PORT), "--demo", "task",
     "--cols", "80", "--rows", "24",
+    "--token-file", TOKEN_FILE,
+    "--allowed-origin", `http://127.0.0.1:${EDITOR_PORT}`,
   ], { stdio: ["ignore", "pipe", "pipe"] });
   launcher.stdout.on("data", (b) => process.stderr.write(`[tui-term] ${b}`));
   launcher.stderr.on("data", (b) => process.stderr.write(`[tui-term] ${b}`));
   await waitForPort(LAUNCHER_PORT, 20000);
+  // The token file is written after the port opens, before the launcher
+  // reports that it is listening.
+  const deadline = Date.now() + 10000;
+  while (!existsSync(TOKEN_FILE)) {
+    if (Date.now() > deadline) throw new Error("the launcher wrote no token file");
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 
 // Measures what the reviewer sees in the page preview.
@@ -208,16 +190,15 @@ test.before(async () => {
     throw new Error("PSZ_M3_TUI_LAUNCHER must name the built isonim-examples-tui-term binary");
   }
   buildEditor();
-  await startPageServer(EDITOR_PORT);
-  proxy = await startProxy();
+  await startPageServer(EDITOR_PORT, ["--tui-term-token-file", TOKEN_FILE]);
   await startLauncher();
 });
 
 test.after(async () => {
   await closeBrowser();
   stopPageServer();
-  if (proxy) proxy.close();
   if (launcher) launcher.kill("SIGTERM");
+  rmSync(TOKEN_DIR, { recursive: true, force: true });
 });
 
 // Opens the page story on the TUI backend in a window of the given size, and
@@ -227,7 +208,7 @@ async function openTuiPage(width, height) {
   const ctx = await b.newContext({ viewport: { width, height } });
   const page = await ctx.newPage();
   page.on("pageerror", (e) => process.stderr.write(`[pageerror] ${e.message}\n`));
-  await page.goto(`http://127.0.0.1:${PROXY_PORT}${STORY}&zoom=fit`);
+  await page.goto(`http://127.0.0.1:${EDITOR_PORT}${STORY}&zoom=fit`);
   await page.waitForSelector('[data-preview-zoom-cluster="true"]', { state: "attached", timeout: 15000 });
   await page.locator('[data-preview-backend="tui"]').click();
   try {
