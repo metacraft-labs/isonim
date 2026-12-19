@@ -344,34 +344,66 @@ def is_loopback_bind(bind: str) -> bool:
         return False
 
 
+def loopback_addresses_of(name: str) -> list[str]:
+    """The addresses ``name`` resolves to, in the resolver's order, if
+    every one is a loopback address; otherwise (none, unresolvable, or any
+    that is not loopback) the empty list. Scope ids are dropped."""
+    try:
+        infos = socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return []
+    addresses = []
+    for info in infos:
+        address = info[4][0].split("%", 1)[0]
+        try:
+            if not ipaddress.ip_address(address).is_loopback:
+                return []
+        except ValueError:
+            return []
+        if address not in addresses:
+            addresses.append(address)
+    return addresses
+
+
 def resolves_to_loopback_only(name: str) -> bool:
     """Whether every address ``name`` resolves to is a loopback address.
 
     False when it resolves to none, or cannot be resolved.
     """
-    try:
-        infos = socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)
-    except OSError:
-        return False
-    addresses = {info[4][0] for info in infos}
-    try:
-        return bool(addresses) and all(ipaddress.ip_address(a.split("%", 1)[0]).is_loopback for a in addresses)
-    except ValueError:
-        return False
+    return bool(loopback_addresses_of(name))
 
 
-def require_loopback_bind(bind: str) -> None:
-    """Raise ``ValueError`` unless ``bind`` is a loopback address.
+def require_loopback_bind(bind: str) -> str:
+    """The address to listen on for ``--bind bind``; ``ValueError`` unless
+    it is a loopback address.
 
-    ``localhost`` qualifies only when this host resolves it to loopback
-    addresses alone, since the listener binds what it resolves to.
+    A numeric address is its own. ``localhost`` qualifies only when this
+    host resolves it to loopback addresses alone, and then the address to
+    listen on is the checked one (an IPv4 one if there is one), so the
+    listener never resolves the name again.
     """
     if not is_loopback_bind(bind):
         raise ValueError(f"--bind {bind!r} is not a loopback address; the editor listens on loopback "
                          "only (from another machine: ssh -L <port>:127.0.0.1:<port> <host>)")
-    if bind.lower() == "localhost" and not resolves_to_loopback_only(bind):
+    if bind.lower() != "localhost":
+        return bind
+    addresses = loopback_addresses_of(bind)
+    if not addresses:
         raise ValueError("--bind localhost does not resolve to loopback addresses only on this host; "
                          "pass --bind 127.0.0.1")
+    return next((a for a in addresses if ":" not in a), addresses[0])
+
+
+def require_loopback_listener(server) -> None:
+    """Raise ``ValueError`` unless ``server`` is bound to a loopback address
+    (checked after binding, whatever it was asked to bind)."""
+    address = str(server.server_address[0]).split("%", 1)[0]
+    try:
+        loopback = ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback:
+        raise ValueError(f"the editor listener is bound to {address!r}, not a loopback address")
 
 
 def own_hosts(bind: str, port: int) -> frozenset[str]:
@@ -589,13 +621,16 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
         # Forward only the editor control credential, never backend credentials.
         if self.headers.get("X-IsoNim-Control"):
             headers["X-IsoNim-Control"] = self.headers["X-IsoNim-Control"]
-        # The page's `Origin`, which `refused` has already checked (it is
-        # this proxy's own when present), goes to a kept frontend so it can
-        # check it too, and never to the daemon or an app backend: the
-        # daemon refuses any origin it was not told to allow, and to it this
-        # proxy is a same-host client.
-        if self.headers.get("Origin") and target_url is not None and target_url == self.frontend_url:
-            headers["Origin"] = self.headers["Origin"]
+        # The page's `Origin` goes to a kept frontend, so it can check it
+        # too, only when it is exactly this proxy's own. `refused` lets a
+        # GET or HEAD outside `/api/` through with any `Origin` (a page may
+        # load this one's assets), and that one is not forwarded. Nothing
+        # goes to the daemon: it refuses any origin it was not told to
+        # allow, and to it this proxy is a same-host client.
+        origins = self.headers.get_all("Origin") or []
+        if (target_url is not None and target_url == self.frontend_url
+                and len(origins) == 1 and origins[0] in self.own_origins):
+            headers["Origin"] = origins[0]
         headers_sent = False
         try:
             conn.request(self.command, self.path, body, headers)
@@ -1359,14 +1394,15 @@ def instance_handler(bind, daemon_url, frontend_url='', browser_bootstrap='', so
 
 def serve_proxy(directory, port, bind, daemon_url, daemon=None, frontend_url='', frontend=None, browser_bootstrap='', source_root=None, source_binary=None,
                 tui_term_token_file=''):
-    require_loopback_bind(bind)
+    address = require_loopback_bind(bind)
     handler = instance_handler(bind, daemon_url, frontend_url, browser_bootstrap, source_root, source_binary,
                                tui_term_token_file)
-    server_class = EditorHTTPServer6 if ":" in bind else EditorHTTPServer
+    server_class = EditorHTTPServer6 if ":" in address else EditorHTTPServer
     with server_class(
-            (bind, port), functools.partial(handler, directory=str(directory))) as server:
-        handler.own_hosts = own_hosts(bind, server.server_port)
-        handler.own_origins = own_origins(bind, server.server_port)
+            (address, port), functools.partial(handler, directory=str(directory))) as server:
+        require_loopback_listener(server)
+        handler.own_hosts = own_hosts(bind, server.server_port) | own_hosts(address, server.server_port)
+        handler.own_origins = own_origins(bind, server.server_port) | own_origins(address, server.server_port)
         host = f"[{bind}]" if ":" in bind else bind
         print(f"Editor listening on http://{host}:{server.server_port}/", flush=True)
         server.timeout = 0.2
