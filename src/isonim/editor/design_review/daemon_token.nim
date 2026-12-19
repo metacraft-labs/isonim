@@ -23,7 +23,7 @@
 ## if it is a regular file of the reader's user with mode 0600 holding
 ## exactly the 64 digits and an optional newline.
 
-import std/[httpcore, os, oserrors, posix, strutils, sysrand, uri]
+import std/[httpcore, net, os, oserrors, posix, strutils, sysrand, uri]
 import ../../server/constant_time
 
 const
@@ -184,10 +184,32 @@ proc daemonUrlPort*(daemonUrl: string): int =
   elif parsed.scheme == "https": 443
   else: 80
 
+proc isLoopbackAddress*(address: string): bool =
+  ## An IP address in `127.0.0.0/8` or `::1`, written as one (a zone after
+  ## `%` aside).
+  try:
+    let ip = parseIpAddress(address.split('%')[0])
+    case ip.family
+    of IpAddressFamily.IPv4: ip.address_v4[0] == 127
+    of IpAddressFamily.IPv6: ip == parseIpAddress("::1")
+  except ValueError:
+    false
+
+proc isLoopbackDaemonUrl*(daemonUrl: string): bool =
+  ## Whether `daemonUrl`'s host is `localhost` or a loopback IP address. The
+  ## daemon listens on loopback only, and its launch token is sent to no
+  ## other host.
+  let host = parseUri(daemonUrl).hostname
+  host.toLowerAscii == "localhost" or isLoopbackAddress(host)
+
 proc reviewTokenForUrl*(daemonUrl: string): string =
   ## The launch token of the daemon at `daemonUrl`, from
   ## `$ISONIM_REVIEW_TOKEN_FILE`, else the default file for its port.
-  ## Raises `ReviewTokenError`.
+  ## Raises `ReviewTokenError`, without reading any file, when `daemonUrl`
+  ## is not a loopback URL (`isLoopbackDaemonUrl`).
+  if not isLoopbackDaemonUrl(daemonUrl):
+    raise newException(ReviewTokenError, "daemon URL " & daemonUrl &
+      " is not loopback; the review daemon's launch token is sent only to a loopback daemon")
   readReviewToken(reviewTokenFileFor("", daemonUrlPort(daemonUrl)))
 
 proc withReviewToken*(daemonUrl: string;

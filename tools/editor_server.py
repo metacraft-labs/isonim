@@ -328,6 +328,31 @@ def review_token_file_for(daemon_url: str, explicit: str = "") -> str:
     return os.path.join(runtime, "isonim-review", f"token-{port}")
 
 
+def is_loopback_url(url: str) -> bool:
+    """Whether ``url``'s host is ``localhost`` or a loopback IP address, as
+    written (a name or number that only resolves to one is not)."""
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def daemon_review_token(daemon_url: str, path: str) -> str | None:
+    """The launch token to send to the daemon at ``daemon_url``: the one in
+    ``path`` (``read_review_token``), and None, without reading it, when the
+    URL is not loopback. The daemon listens on loopback only; its token goes
+    to no other host."""
+    if not is_loopback_url(daemon_url):
+        return None
+    return read_review_token(path)
+
+
 def read_review_token(path: str) -> str | None:
     """The launch token in the review daemon's token file, or None.
 
@@ -680,7 +705,7 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
         # The daemon's launch token, read now from its token file; a client's
         # is never forwarded (the headers are built here, not copied).
         if target_url is None or target_url == self.daemon_url:
-            token = read_review_token(self.review_token_file)
+            token = daemon_review_token(self.daemon_url, self.review_token_file)
             if token is None:
                 return self.send_error(502, "Editor daemon token unavailable")
             headers[REVIEW_TOKEN_HEADER] = token
@@ -1198,10 +1223,13 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             def authorize(admit=False):
                 admission = dict(params)
                 admission["admit"] = admit
+                headers = {"Content-Type": "application/json", "X-IsoNim-Control": self.headers.get("X-IsoNim-Control", "")}
+                token = daemon_review_token(self.daemon_url, self.review_token_file)
+                if token is not None:
+                    headers[REVIEW_TOKEN_HEADER] = token
                 request = urllib.request.Request(self.daemon_url + "/api/editor/rpc",
                     data=json.dumps({"jsonrpc": "2.0", "id": "source", "method": "editor.source-authorize", "params": admission}).encode(),
-                    headers={"Content-Type": "application/json", "X-IsoNim-Control": self.headers.get("X-IsoNim-Control", ""),
-                             REVIEW_TOKEN_HEADER: read_review_token(self.review_token_file) or ""})
+                    headers=headers)
                 with urllib.request.urlopen(request, timeout=3) as response:
                     authorization = json.load(response)
                 if "error" in authorization: raise ValueError(authorization["error"]["message"])

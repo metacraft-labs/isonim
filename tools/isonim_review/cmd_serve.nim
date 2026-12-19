@@ -321,16 +321,6 @@ proc acceptLoop(srv: ReviewServer;
       if srv.stopRequested: return
       raise
 
-proc isLoopbackAddress(address: string): bool =
-  ## An IP address in `127.0.0.0/8` or `::1`.
-  try:
-    let ip = parseIpAddress(address.split('%')[0])
-    case ip.family
-    of IpAddressFamily.IPv4: ip.address_v4[0] == 127
-    of IpAddressFamily.IPv6: ip == parseIpAddress("::1")
-  except ValueError:
-    false
-
 proc loopbackListenAddress*(bindAddr: string): string =
   ## The address to listen on for `bindAddr`: a loopback IP address is its
   ## own, `localhost` is `127.0.0.1`. Raises `ValueError` for any other.

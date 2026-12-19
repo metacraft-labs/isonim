@@ -863,4 +863,10 @@ proc main(): int =
     return 2
 
 when isMainModule:
-  quit(main())
+  # A daemon client that cannot send the launch token (no usable token file,
+  # or a daemon URL that is not loopback) stops with the reason, never a
+  # trace.
+  try: quit(main())
+  except ReviewTokenError as e:
+    stderr.writeLine("isonim-review: " & e.msg)
+    quit(2)
