@@ -1224,6 +1224,7 @@ test-editor-server: isonim-review-build
     python3 tests/test_editor_server.py
     python3 tests/test_editor_server_binds_loopback_by_default.py
     python3 tests/test_editor_server_tui_bridge_token.py
+    python3 tests/test_editor_server_review_token.py
     python3 tests/test_editor_native_acp_shutdown.py
 
 # Explicit required sibling: the launcher's consumer-bridge contract against
@@ -1250,6 +1251,7 @@ test-design-review-chat: isonim-review-build fake-acp-agent-build
     python3 tests/test_editor_server.py
     python3 tests/test_editor_server_binds_loopback_by_default.py
     python3 tests/test_editor_server_tui_bridge_token.py
+    python3 tests/test_editor_server_review_token.py
     python3 tests/test_agent_session_launcher.py
     python3 tests/test_agent_session_launcher_extra_prompts.py
     python3 tests/test_harbor_route_lifecycle.py
@@ -1279,6 +1281,28 @@ test-design-review-chat: isonim-review-build fake-acp-agent-build
         -d:chronicles_runtime_filtering=on \
         -d:chronicles_log_level=TRACE \
         --hints:off tests/test_design_review_daemon_cors.nim
+    {{rq}} nim c -r --path:. --path:src \
+        --path:vendor/db_connector/src --path:vendor/chronicles \
+        --path:vendor/serialization --path:vendor/json_serialization \
+        --path:../nim-faststreams --path:../nim-stew \
+        --path:../nim-acp/src --path:../nim-agent-harbor/src \
+        --path:../nim-agents/src \
+        -d:nimOldCaseObjects \
+        -d:chronicles_sinks=textlines[stderr] \
+        -d:chronicles_runtime_filtering=on \
+        -d:chronicles_log_level=TRACE \
+        --hints:off tests/test_design_review_daemon_route_guard.nim
+    {{rq}} nim c -r --path:. --path:src \
+        --path:vendor/db_connector/src --path:vendor/chronicles \
+        --path:vendor/serialization --path:vendor/json_serialization \
+        --path:../nim-faststreams --path:../nim-stew \
+        --path:../nim-acp/src --path:../nim-agent-harbor/src \
+        --path:../nim-agents/src \
+        -d:nimOldCaseObjects \
+        -d:chronicles_sinks=textlines[stderr] \
+        -d:chronicles_runtime_filtering=on \
+        -d:chronicles_log_level=TRACE \
+        --hints:off tests/test_design_review_daemon_token_file.nim
     {{rq}} nim c -r --path:. --path:src \
         --path:vendor/db_connector/src --path:vendor/chronicles \
         --path:vendor/serialization --path:vendor/json_serialization \

@@ -18,6 +18,7 @@ import std/[net, os, osproc, posix, strtabs, strutils, times]
 import std/httpclient
 
 import isonim/editor/design_review/workspace_pin
+import isonim/editor/design_review/daemon_token
 
 import ./design_review_pg_fixture
 import ./daemon_ready_handshake
@@ -203,7 +204,7 @@ proc campaignPost*(f: CampaignFixture; path, body: string;
     tuple[code: int; body: string] =
   let client = newHttpClient(timeout = timeoutMs)
   defer: client.close()
-  let headers = newHttpHeaders([("Content-Type", "application/json")])
+  let headers = withReviewToken(f.baseUrl, [("Content-Type", "application/json")])
   let resp = client.request(f.baseUrl & path, httpMethod = HttpPost,
                             body = body, headers = headers)
   (code: parseInt(resp.status.split(' ')[0]), body: resp.body)
@@ -212,7 +213,8 @@ proc campaignGet*(f: CampaignFixture; path: string; timeoutMs = 10_000):
     tuple[code: int; body: string] =
   let client = newHttpClient(timeout = timeoutMs)
   defer: client.close()
-  let resp = client.request(f.baseUrl & path, httpMethod = HttpGet)
+  let resp = client.request(f.baseUrl & path, httpMethod = HttpGet,
+                            headers = withReviewToken(f.baseUrl, []))
   (code: parseInt(resp.status.split(' ')[0]), body: resp.body)
 
 proc rawPostStream*(baseUrl, path, body: string;
@@ -230,6 +232,7 @@ proc rawPostStream*(baseUrl, path, body: string;
   sock.connect(host, Port(port), timeout = 5_000)
   var req = "POST " & path & " HTTP/1.1\c\L"
   req.add "Host: " & host & ":" & $port & "\c\L"
+  req.add "X-IsoNim-Review-Token: " & reviewTokenForUrl("http://" & host & ":" & $port) & "\c\L"
   req.add "Content-Type: application/json\c\L"
   req.add "Content-Length: " & $body.len & "\c\L"
   req.add "Accept: text/event-stream\c\L"

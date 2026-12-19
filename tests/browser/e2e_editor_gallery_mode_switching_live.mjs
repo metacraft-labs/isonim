@@ -144,7 +144,7 @@ async function openGalleryWithCaptures(page) {
 
 test("gallery default mode is grid after open", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   try {
     await openGalleryWithCaptures(page);
@@ -178,7 +178,7 @@ test("gallery default mode is grid after open", async () => {
 
 test("clicking the Full-tab chip flips mode to full-tab and surfaces the host", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   try {
     await openGalleryWithCaptures(page);
@@ -236,7 +236,7 @@ test("clicking the Full-tab chip flips mode to full-tab and surfaces the host", 
 
 test("clicking the Grid chip flips mode back to grid", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   try {
     await openGalleryWithCaptures(page);
@@ -287,7 +287,7 @@ test("clicking the Grid chip flips mode back to grid", async () => {
 
 test("Compare chip with <2 tiles selected does not flip mode (aria-disabled='true')", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   try {
     await openGalleryWithCaptures(page);

@@ -10,6 +10,7 @@ because this test isolates ownership; the registered source GUI suite exercises
 actual mounted views, state snapshots and renderer integration.
 """
 import http.client,json,os,sys,queue,signal,subprocess,tempfile,threading,unittest
+from helpers.review_daemon_token import headers as review_headers
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent.parent
 
@@ -33,7 +34,7 @@ class NativeAcpShutdown(unittest.TestCase):
                     self.assertIsNone(daemon.poll(),''.join(log))
                 def rpc(method,params,token):
                     connection=http.client.HTTPConnection('127.0.0.1',port,timeout=10)
-                    connection.request('POST','/api/editor/rpc',json.dumps({'jsonrpc':'2.0','id':1,'method':method,'params':params}),{'Content-Type':'application/json','X-IsoNim-Control':token})
+                    connection.request('POST','/api/editor/rpc',json.dumps({'jsonrpc':'2.0','id':1,'method':method,'params':params}),review_headers(port,{'Content-Type':'application/json','X-IsoNim-Control':token},{**os.environ,'HOME':str(root)}))
                     response=connection.getresponse();result=json.loads(response.read());connection.close()
                     self.assertNotIn('error',result)
                     return result['result']
@@ -41,11 +42,11 @@ class NativeAcpShutdown(unittest.TestCase):
                 target={key:scope[key] for key in ('workspace','instance','epoch')}
                 for _ in range(2):
                     connection=http.client.HTTPConnection('127.0.0.1',port,timeout=10)
-                    connection.request('POST','/api/agent/sessions',json.dumps({'editor':target}),{'Content-Type':'application/json','X-IsoNim-Control':scope['browserToken']})
+                    connection.request('POST','/api/agent/sessions',json.dumps({'editor':target}),review_headers(port,{'Content-Type':'application/json','X-IsoNim-Control':scope['browserToken']},{**os.environ,'HOME':str(root)}))
                     response=connection.getresponse();self.assertEqual(response.status,200)
                     session=json.loads(response.read())['sessionId'];connection.close()
                     connection=http.client.HTTPConnection('127.0.0.1',port,timeout=10)
-                    connection.request('POST','/api/agent/prompts',json.dumps({'sessionId':session,'messages':[{'role':'user','content':[{'type':'text','text':'Complete one turn and remain available.'}]}]}),{'Content-Type':'application/json','Connection':'close'})
+                    connection.request('POST','/api/agent/prompts',json.dumps({'sessionId':session,'messages':[{'role':'user','content':[{'type':'text','text':'Complete one turn and remain available.'}]}]}),review_headers(port,{'Content-Type':'application/json','Connection':'close'},{**os.environ,'HOME':str(root)}))
                     response=connection.getresponse();self.assertEqual(response.status,200)
                     stream=response.read().decode();connection.close()
                     self.assertIn('CONTROL_SCOPE_OK',stream);self.assertIn('event: end',stream)

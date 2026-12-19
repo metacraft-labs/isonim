@@ -9,6 +9,7 @@
 import std/[options, json, net, os, strutils, times, unittest]
 
 import helpers/agent_routes_fixture
+import isonim/editor/design_review/daemon_token
 
 # --------------------------------------------------------------------------- #
 #  POST /api/agent/sessions                                                   #
@@ -43,6 +44,7 @@ proc rawPostStream(baseUrl, path, body: string;
   sock.connect(host, Port(port), timeout = 5_000)
   var req = "POST " & path & " HTTP/1.1\c\L"
   req.add "Host: " & host & ":" & $port & "\c\L"
+  req.add "X-IsoNim-Review-Token: " & reviewTokenForUrl("http://" & host & ":" & $port) & "\c\L"
   req.add "Content-Type: application/json\c\L"
   req.add "Content-Length: " & $body.len & "\c\L"
   req.add "Accept: text/event-stream\c\L"

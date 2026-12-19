@@ -35,6 +35,7 @@ from helpers.editor_context_evidence import resolve_context, identity as context
 from helpers.editor_workspace_roles import source_role
 import urllib.error
 import urllib.request
+from helpers.review_daemon_token import headers as review_headers
 from helpers.harbor_consumer import resolved_harbor_executable
 from helpers.editor_process_observer import (
     process_observer, optional_sibling_available, capture_owned, reap_owned,
@@ -222,6 +223,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                     break
             self.assertIsNotNone(base, 'bounded daemon readiness failed')
             self.base = base
+            self.daemon_env = env
             native = processes()[child.pid]
             self.assertEqual(native[2][0], str(daemon))
             loaded = Path(f'/proc/{child.pid}/exe') if sys.platform == 'linux' else Path(native[3])
@@ -530,7 +532,8 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
 
     def post(self, path, payload, expected=200, timeout=60):
         request = urllib.request.Request(self.base + path, json.dumps(payload).encode(),
-                                         {'Content-Type': 'application/json'})
+                                         review_headers(self.base.rsplit(':', 1)[1], {'Content-Type': 'application/json'},
+                                                        self.daemon_env))
         try:
             response = urllib.request.urlopen(request, timeout=timeout)
         except urllib.error.HTTPError as error:
@@ -557,7 +560,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                        'availableTailwindClasses': ['p-4'], 'tailwindClassTotal': 1}
             self.submitted_contexts[name] = context
             client.request('POST', '/api/agent/prompts', json.dumps({'sessionId': draft, 'text': text, 'context': context}),
-                           {'Content-Type': 'application/json'})
+                           review_headers(port, {'Content-Type': 'application/json'}, self.daemon_env))
             response = client.getresponse()
             self.assertEqual(response.status, 200)
             self.assertEqual(response.getheader('Content-Type'), 'text/event-stream; charset=utf-8')

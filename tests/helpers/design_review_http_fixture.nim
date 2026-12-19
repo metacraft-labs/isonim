@@ -12,6 +12,7 @@ import std/[json, os, osproc, posix, strtabs, strutils, times, monotimes, tempfi
 import std/httpclient
 
 import ./design_review_pg_fixture
+import isonim/editor/design_review/daemon_token
 import ./daemon_ready_handshake
 import ./owned_cli_pg_fixture
 import ./owned_cli_test_capture
@@ -83,7 +84,7 @@ proc finishHttpDaemon(child: OwnedChild; drainer: DaemonStderrDrainer) =
     try: stderr.writeLine("Secondary HTTP daemon cleanup: " & failure.msg)
     except Exception: discard
 
-proc startServeAndSeed*(): ServeFixture =
+proc startServeAndSeed*(extraEnv: openArray[(string, string)] = []): ServeFixture =
   ## Boot a fresh Postgres + apply migrations + start the daemon.
   ## Returns the fixture; caller is responsible for ``shutdown``.
   if not fileExists(CliPath):
@@ -112,6 +113,7 @@ proc startServeAndSeed*(): ServeFixture =
     # previous TOCTOU port-probe + curl-poll pattern.
     let environ = fixtureCliEnvironment(pg.port)
     environ["ISONIM_REVIEW_PORT"] = "0"
+    for (name, value) in extraEnv: environ[name] = value
 
     # Write a config file the daemon reads so cfg.store.path is set to
     # our ephemeral store dir (env doesn't override it; only the TOML
@@ -204,7 +206,8 @@ proc httpGet*(f: ServeFixture; path: string):
   ## with no follow-redirect (we don't issue any).
   let client = newHttpClient(timeout = 5000)
   defer: client.close()
-  let resp = client.request(f.baseUrl & path, httpMethod = HttpGet)
+  let resp = client.request(f.baseUrl & path, httpMethod = HttpGet,
+                            headers = withReviewToken(f.baseUrl, []))
   let body = resp.body
   let ct = if resp.headers.hasKey("Content-Type"):
              $resp.headers["Content-Type"]
@@ -222,7 +225,7 @@ proc httpPost*(f: ServeFixture; path, body: string):
   ## Minimal POST wrapper — REV-M8 layout endpoints take JSON bodies.
   let client = newHttpClient(timeout = 5000)
   defer: client.close()
-  let headers = newHttpHeaders([("Content-Type", "application/json")])
+  let headers = withReviewToken(f.baseUrl, [("Content-Type", "application/json")])
   let resp = client.request(f.baseUrl & path, httpMethod = HttpPost,
                             body = body, headers = headers)
   let respBody = resp.body

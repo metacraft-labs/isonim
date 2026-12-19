@@ -27,6 +27,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { reviewTokenHeaders } from "./browser/lib/review_daemon_token.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(__dirname, "..");
@@ -284,7 +285,7 @@ test.after(async () => {
 test("e2e_drag_rearrange_persists_after_reload", async () => {
   cleanupTruncate();
   const b = await ensureBrowser();
-  const ctx = await b.newContext();
+  const ctx = await b.newContext({ extraHTTPHeaders: reviewTokenHeaders(httpPort) });
   const page = await ctx.newPage();
   await page.goto(`http://127.0.0.1:${PAGE_PORT}/`);
   // Wait for initial load (no layout → "loaded:empty").

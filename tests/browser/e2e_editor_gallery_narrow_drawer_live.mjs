@@ -94,7 +94,7 @@ async function selectInboxStory(page) {
 
 test("narrow viewport — sidebar history button is reachable (visible and clickable)", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({
+  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders,
     viewport: { width: 375, height: 812 },
   });
   const page = await ctx.newPage();
@@ -140,7 +140,7 @@ test("narrow viewport — sidebar history button is reachable (visible and click
 
 test("narrow viewport — clicking history button mounts gallery in drawer mode", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({
+  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders,
     viewport: { width: 375, height: 812 },
   });
   const page = await ctx.newPage();
@@ -215,7 +215,7 @@ test("narrow viewport — clicking history button mounts gallery in drawer mode"
 
 test("narrow viewport — close affordance dismisses drawer without dropping the chrome", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({
+  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders,
     viewport: { width: 375, height: 812 },
   });
   const page = await ctx.newPage();

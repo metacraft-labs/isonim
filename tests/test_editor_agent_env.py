@@ -20,6 +20,7 @@ import threading
 import time
 import unittest
 import importlib.util
+from helpers.review_daemon_token import headers as review_headers
 
 REPO = Path(__file__).resolve().parents[1]
 WRAPPER = REPO / "tools/editor_agent_env.py"
@@ -161,7 +162,7 @@ class ControlEnvironmentTests(unittest.TestCase):
                     connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
                     try:
                         connection.request('POST', path, json.dumps(body),
-                            {'Content-Type':'application/json','X-IsoNim-Control':token})
+                            review_headers(port, {'Content-Type':'application/json','X-IsoNim-Control':token}, env))
                         response = connection.getresponse()
                         return response.status, json.loads(response.read())
                     finally: connection.close()

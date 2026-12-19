@@ -7,7 +7,8 @@
 ##      request without `Origin` gets no CORS header, one with any `Origin`
 ##      is refused.
 ##   2. With it, exactly the listed origins are granted, each named back
-##      exactly (never `*`) with `Vary: Origin`. A foreign origin, `null`,
+##      exactly (never `*`); every response carries `Vary: Origin`, granted
+##      or not. A foreign origin, `null`,
 ##      an empty one, another port, another scheme, a different case, a
 ##      trailing slash, two `Origin` values and a comma list are refused and
 ##      get no CORS header.
@@ -15,8 +16,10 @@
 ##   4. The real daemon (`isonim-review serve --agent-routes-only`, bound on
 ##      127.0.0.1) applies it before any route: a refused `Origin` is a 403
 ##      with no CORS header on every route, the preflight and `/health`
-##      included; an allowed one gets its origin back on the preflight and
-##      the JSON routes; no `Origin` gets no CORS header and is served.
+##      included; an allowed one gets its origin back on the preflight
+##      (without the launch token) and on the JSON routes (with it); no
+##      `Origin` gets no CORS header and is served (with the launch token,
+##      `/health` without); every reply carries `Vary: Origin`.
 ##   5. The CORS headers come from `cors.nim` only: no source writes
 ##      `Access-Control-Allow-Origin: *`.
 ##
@@ -27,6 +30,7 @@
 import std/[asynchttpserver, net, os, strutils, times, unittest, uri]
 
 import isonim/editor/design_review/cors
+import isonim/editor/design_review/daemon_token
 import ./helpers/agent_routes_fixture
 
 const
@@ -44,9 +48,11 @@ proc withAllowed(value: string; body: proc ()) =
   let saved = getEnv(AllowedOriginsEnv)
   let had = existsEnv(AllowedOriginsEnv)
   putEnv(AllowedOriginsEnv, value)
+  loadAllowedOrigins()
   try: body()
   finally:
     if had: putEnv(AllowedOriginsEnv, saved) else: delEnv(AllowedOriginsEnv)
+    loadAllowedOrigins()
 
 const Foreign = [
   @["http://evil.example"], @["null"], @[""], @["http://127.0.0.1:18998"],
@@ -67,8 +73,10 @@ proc rawExchange(port: int; text: string): string =
     result.add chunk
 
 proc ask(port: int; meth, path: string; origins: openArray[string];
-         body = ""): string =
+         body = ""; token = ""): string =
   var text = meth & " " & path & " HTTP/1.1\r\nHost: 127.0.0.1:" & $port & "\r\n"
+  if token.len > 0:
+    text.add ReviewTokenHeader & ": " & token & "\r\n"
   for origin in origins:
     text.add "Origin: " & origin & "\r\n"
   if meth == "OPTIONS":
@@ -104,7 +112,7 @@ suite "isonim-review daemon: cross-origin access (SEC-972)":
         check not originRefused(req)
         let headers = corsHeaders(req)
         check ("Access-Control-Allow-Origin", origin) in headers
-        check ("Vary", "Origin") in headers
+        check ("Vary", "Origin") in responseHeaders(req)
         for (name, value) in headers:
           check value != "*"
       for origins in Foreign:
@@ -112,7 +120,8 @@ suite "isonim-review daemon: cross-origin access (SEC-972)":
         let req = request(origins)
         check originRefused(req)
         check corsHeaders(req).len == 0
-        check corsHeaderLines(req) == ""
+        check responseHeaders(req) == @[("Vary", "Origin")]
+        check corsHeaderLines(req) == "Vary: Origin\r\n"
 
   test "test_a_wildcard_or_malformed_entry_grants_nothing":
     withAllowed("* null http://ok.example/path ftp://x.example http://") do ():
@@ -126,6 +135,7 @@ suite "isonim-review daemon: cross-origin access (SEC-972)":
       extraEnv = [(AllowedOriginsEnv, Page & " " & OtherPage)])
     defer: fixture.shutdown()
     let port = fixture.port
+    let token = reviewTokenForUrl(fixture.baseUrl)
     const rpc = """{"jsonrpc":"2.0","id":1,"method":"editor.poll","params":{}}"""
     let routes = [("GET", "/health", ""), ("OPTIONS", "/api/agent/sessions", ""),
                   ("OPTIONS", "/api/editor/rpc", ""),
@@ -142,25 +152,28 @@ suite "isonim-review daemon: cross-origin access (SEC-972)":
         # `Origin`, and cannot add another); two different ones are covered.
         if origins == @[Page, Page]: continue
         checkpoint(meth & " " & path & " " & $origins)
-        let reply = ask(port, meth, path, origins, body)
+        let reply = ask(port, meth, path, origins, body, token)
         check status(reply) == "403"
         check "access-control" notin reply.toLowerAscii
+        check header(reply, "Vary") == @["Origin"]
     # An allowed origin is named back exactly, with Vary.
     for origin in [Page, OtherPage]:
       let preflight = ask(port, "OPTIONS", "/api/agent/sessions", [origin])
       check status(preflight) == "204"
       check header(preflight, "Access-Control-Allow-Origin") == @[origin]
       check "Origin" in header(preflight, "Vary")
-      let control = ask(port, "POST", "/api/editor/rpc", [origin], rpc)
+      let control = ask(port, "POST", "/api/editor/rpc", [origin], rpc, token)
       check status(control) == "200"
       check header(control, "Access-Control-Allow-Origin") == @[origin]
+      check header(control, "Vary") == @["Origin"]
     # No Origin: served, no CORS header.
     for (meth, path, body) in [("GET", "/health", ""),
                                ("OPTIONS", "/api/agent/sessions", ""),
                                ("POST", "/api/editor/rpc", rpc)]:
-      let reply = ask(port, meth, path, [], body)
+      let reply = ask(port, meth, path, [], body, if path == "/health": "" else: token)
       check status(reply) in ["200", "204", "503"]
       check "access-control" notin reply.toLowerAscii
+      check header(reply, "Vary") == @["Origin"]
 
   test "test_cors_headers_come_only_from_the_allow_list":
     var offenders: seq[string]

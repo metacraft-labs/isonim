@@ -29,6 +29,7 @@
 
 import std/[json, os, osproc, posix, strtabs, strutils, times, unittest, monotimes, options]
 import std/httpclient
+import isonim/editor/design_review/daemon_token
 
 import helpers/design_review_pg_fixture
 import helpers/owned_cli_pg_fixture
@@ -291,7 +292,7 @@ proc httpPostFixture(baseUrl, path, body: string):
     tuple[code: int; body: string] =
   let client = newHttpClient(timeout = 5000)
   defer: client.close()
-  let headers = newHttpHeaders([("Content-Type", "application/json")])
+  let headers = withReviewToken(baseUrl, [("Content-Type", "application/json")])
   let resp = client.request(baseUrl & path, httpMethod = HttpPost,
                             body = body, headers = headers)
   (code: parseInt(resp.status.split(' ')[0]), body: resp.body)
@@ -300,7 +301,8 @@ proc httpGetFixture(baseUrl, path: string):
     tuple[code: int; body: string] =
   let client = newHttpClient(timeout = 5000)
   defer: client.close()
-  let resp = client.request(baseUrl & path, httpMethod = HttpGet)
+  let resp = client.request(baseUrl & path, httpMethod = HttpGet,
+                            headers = withReviewToken(baseUrl, []))
   (code: parseInt(resp.status.split(' ')[0]), body: resp.body)
 
 # ---------------------------------------------------------------------------

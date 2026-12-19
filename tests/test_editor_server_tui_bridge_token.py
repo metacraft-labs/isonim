@@ -239,6 +239,11 @@ class TuiBridgeTokenTests(unittest.TestCase):
         (self.directory / 'index.html').write_text('<html><head></head><body>Editor</body></html>')
         self.token_file = self.directory / 'tui-term.token'
         self.token = self.write_token()
+        # The review daemon's launch token file (the proxy adds its token to
+        # every `/api/` request; `test_editor_server_review_token.py`).
+        self.review_token_file = self.directory / 'review.token'
+        self.review_token_file.write_text(secrets.token_hex(32) + '\n')
+        self.review_token_file.chmod(0o600)
         try:
             self.launcher = CaptureLauncher(TUI_TERM_PORT)
         except OSError as error:
@@ -268,7 +273,8 @@ class TuiBridgeTokenTests(unittest.TestCase):
         port = free_port()
         args = [sys.executable, str(LAUNCHER), '--directory', str(self.directory),
                 '--project-root', str(self.directory), '--port', str(port), '--bind', '127.0.0.1',
-                '--daemon-url', f'http://127.0.0.1:{self.daemon.server_port}']
+                '--daemon-url', f'http://127.0.0.1:{self.daemon.server_port}',
+                '--daemon-token-file', str(self.review_token_file)]
         env = dict(os.environ)
         env.pop('ISONIM_TUI_TERM_TOKEN_FILE', None)
         env.pop('ISONIM_EDITOR_BROWSER_BOOTSTRAP', None)

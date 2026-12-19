@@ -44,6 +44,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import secrets
 import shutil
 import socket
 import subprocess
@@ -170,6 +171,13 @@ class LauncherTests(unittest.TestCase):
 
     def launch(self, extra=(), env=None):
         port = free_port()
+        if '--daemon-url' in extra and 'ISONIM_REVIEW_TOKEN_FILE' not in (env or {}):
+            # The stand-in daemon's launch token file, which the proxy reads.
+            token_dir = Path(tempfile.mkdtemp(prefix='isonim-review-token-'))
+            self.addCleanup(shutil.rmtree, token_dir, True)
+            (token_dir / 'token').write_text(secrets.token_hex(32) + '\n')
+            (token_dir / 'token').chmod(0o600)
+            env = dict(env or {}, ISONIM_REVIEW_TOKEN_FILE=str(token_dir / 'token'))
         output = tempfile.TemporaryFile(mode='w+')
         child = subprocess.Popen([sys.executable, str(LAUNCHER),
             '--directory', str(self.directory), '--project-root', str(self.directory),
@@ -486,7 +494,9 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.created_payload['workspace_path'], str(self.directory))
         ready = next(line for line in lines.splitlines() if line.startswith('READY '))
         daemon_port = int(ready.split()[1])
-        self.assertEqual(request(daemon_port, '/api/agent/sessions', 'OPTIONS')[0], 204)
+        # The daemon is alive behind the proxy (`/health` needs no launch token;
+        # without Postgres it answers 503).
+        self.assertIn(request(daemon_port, '/health')[0], (200, 503))
         child.terminate(); self.assertEqual(child.wait(10), 143)
         self.assertTrue(self.stopped.wait(2), 'active provider was not closed on launcher shutdown')
         response.close(); connection.close()

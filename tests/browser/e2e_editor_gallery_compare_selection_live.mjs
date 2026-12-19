@@ -143,7 +143,7 @@ async function openGalleryWithCaptures(page) {
 
 test("cmd-clicking two tiles mirrors selection onto data-design-review-gallery-compare-ids", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   try {
     await openGalleryWithCaptures(page);
@@ -215,7 +215,7 @@ test("cmd-clicking two tiles mirrors selection onto data-design-review-gallery-c
 
 test("clicking the Compare chip with 2 selected flips mode and renders compare body", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   try {
     await openGalleryWithCaptures(page);
@@ -290,7 +290,7 @@ test("clicking the Compare chip with 2 selected flips mode and renders compare b
 
 test("Clear-selection chip clears compare-ids and returns to grid mode", async () => {
   const b = await ensureBrowser();
-  const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  const ctx = await b.newContext({ extraHTTPHeaders: harness.daemonHeaders, viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
   try {
     await openGalleryWithCaptures(page);

@@ -38,6 +38,7 @@ import time
 import unittest
 
 from helpers.repro_workspace_fixture import create_workspace, install_cli
+from helpers.review_daemon_token import headers as review_headers
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = Path(os.environ.get('ISONIM_TEST_CLI', str(ROOT / 'build/bin/isonim')))
@@ -47,6 +48,8 @@ def request(port, path, data=None, token='', timeout=2):
     conn = http.client.HTTPConnection('127.0.0.1', port, timeout=timeout)
     try:
         headers = {'Content-Type': 'application/json', 'X-IsoNim-Control': token}
+        if path != '/health':
+            headers = review_headers(port, headers)
         conn.request('GET' if data is None else 'POST', path,
                      None if data is None else json.dumps(data), headers)
         response = conn.getresponse()
@@ -322,7 +325,9 @@ server.serve_forever()
             self.assertEqual(json.loads((self.repo / 'authority.json').read_text()),
                              {'ISONIM_EDITOR_BROWSER_BOOTSTRAP':False,'ISONIM_INTERNAL_HARBOR_EPOCH':False})
             aborted = socket.create_connection(('127.0.0.1',port),timeout=1)
-            aborted.sendall(b'POST /api/agent/sessions HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}')
+            aborted.sendall(f'POST /api/agent/sessions HTTP/1.1\r\nHost: localhost:{port}\r\n'
+                            f'X-IsoNim-Review-Token: {review_headers(port)["X-IsoNim-Review-Token"]}\r\n'
+                            'Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{}'.encode())
             # The production handler emits this safe lifecycle diagnostic only
             # after validating admission and before awaiting shared preparation.
             # The two earlier requests are already waiting; the third record

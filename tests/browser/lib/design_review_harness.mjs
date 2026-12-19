@@ -30,6 +30,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { REVIEW_TOKEN_HEADER } from "./review_daemon_token.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // tests/browser/lib/design_review_harness.mjs → projectRoot = isonim/
@@ -187,9 +188,13 @@ export async function applyMig(pgUrl, opts = {}) {
  * @param {string} [args.cliPath] override the ``isonim-review`` binary
  * @param {string} [args.migDir]  override the migrations directory
  * @param {number} [args.basePort=18635] starting port for port probing
- * @returns {Promise<{httpPort: number, storeDir: string, daemonProc: import("node:child_process").ChildProcess, configPath: string, teardown: () => void}>}
+ * @returns {Promise<{httpPort: number, storeDir: string, daemonProc: import("node:child_process").ChildProcess, configPath: string, tokenFile: string, daemonHeaders: object, teardown: () => void}>}
  *   ``teardown`` SIGTERMs the daemon and rm -rf's the store dir
- *   (which it allocated unless the caller passed one in).
+ *   (which it allocated unless the caller passed one in) and the
+ *   private directory of the daemon's launch token file.
+ *   ``daemonHeaders`` carries the launch token, which every daemon
+ *   request but ``/health`` needs: a page that calls the daemon gets it
+ *   from its browser context (``newContext({ extraHTTPHeaders })``).
  */
 export async function startDaemon(args) {
   const {
@@ -210,9 +215,13 @@ export async function startDaemon(args) {
     `isonim-revm8e-config-${Date.now()}-${httpPort}.toml`,
   );
   writeFileSync(configPath, `[store]\npath = "${storeDir}"\n`);
+  // A private (0700) directory of its own for the launch token file.
+  const tokenDir = mkdtempSync(join(tmpdir(), "isonim-revm8e-token-"));
+  const tokenFile = join(tokenDir, "token");
   const daemonProc = spawn(
     cliPath,
-    ["serve", "--migrations", migDir, "--config", configPath],
+    ["serve", "--migrations", migDir, "--config", configPath,
+     "--token-file", tokenFile],
     {
       env: {
         ...process.env,
@@ -245,9 +254,15 @@ export async function startDaemon(args) {
     } catch {}
     throw new Error("daemon failed");
   }
+  const daemonHeaders = {
+    [REVIEW_TOKEN_HEADER]: readFileSync(tokenFile, "ascii").trim(),
+  };
   const teardown = _registerTeardown(() => {
     try {
       daemonProc.kill("SIGTERM");
+    } catch {}
+    try {
+      rmSync(tokenDir, { recursive: true, force: true });
     } catch {}
     if (ownsStoreDir) {
       try {
@@ -258,7 +273,15 @@ export async function startDaemon(args) {
       rmSync(configPath, { force: true });
     } catch {}
   });
-  return { httpPort, storeDir, daemonProc, configPath, teardown };
+  return {
+    httpPort,
+    storeDir,
+    daemonProc,
+    configPath,
+    tokenFile,
+    daemonHeaders,
+    teardown,
+  };
 }
 
 /**
@@ -508,6 +531,7 @@ export async function bootFullHarness(opts = {}) {
     pgPort: pg.pgPort,
     storeDir: daemon.storeDir,
     daemonHttpPort: daemon.httpPort,
+    daemonHeaders: daemon.daemonHeaders,
     editorUrl: server.editorUrl,
     teardownAll,
     seedCaptures,

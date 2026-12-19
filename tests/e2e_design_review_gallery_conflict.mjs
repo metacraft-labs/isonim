@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { reviewTokenCurlArgs, reviewTokenHeaders } from "./browser/lib/review_daemon_token.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(__dirname, "..");
@@ -219,7 +220,7 @@ test("e2e_layout_conflict_surfaced_in_ui", async () => {
   // dialog in the UI.
   // Step 1: seed v1.
   const seedR = execSync(
-    `curl -s -X POST http://127.0.0.1:${httpPort}/api/design-review/save-layout ` +
+    `curl -s -X POST ${reviewTokenCurlArgs(httpPort)} http://127.0.0.1:${httpPort}/api/design-review/save-layout ` +
       `-H 'Content-Type: application/json' ` +
       `-d '{"briefId":"render.conflict","scope":"user","ownerUserId":"alice","name":"shared","layout":{"v":1},"expectedVersion":null}'`,
     { stdio: "pipe" },
@@ -228,7 +229,7 @@ test("e2e_layout_conflict_surfaced_in_ui", async () => {
   const layoutId = seed.layout_id;
   // Step 2: bump to v2 (this is what tab-1 would have done).
   const v2R = execSync(
-    `curl -s -X POST http://127.0.0.1:${httpPort}/api/design-review/save-layout ` +
+    `curl -s -X POST ${reviewTokenCurlArgs(httpPort)} http://127.0.0.1:${httpPort}/api/design-review/save-layout ` +
       `-H 'Content-Type: application/json' ` +
       `-d '{"briefId":"render.conflict","scope":"user","ownerUserId":"alice","name":"shared","layout":{"v":2},"expectedVersion":1,"layoutId":"${layoutId}"}'`,
     { stdio: "pipe" },
@@ -236,7 +237,7 @@ test("e2e_layout_conflict_surfaced_in_ui", async () => {
   assert.equal(JSON.parse(v2R).version, 2);
   // Step 3: tab-2 still thinks it's on v1 → conflict on save.
   const b = await ensureBrowser();
-  const ctx = await b.newContext();
+  const ctx = await b.newContext({ extraHTTPHeaders: reviewTokenHeaders(httpPort) });
   const page = await ctx.newPage();
   await page.goto(`http://127.0.0.1:${PAGE_PORT}/?layoutId=${layoutId}&ver=1`);
   await page.evaluate(() => window.__saveStale());

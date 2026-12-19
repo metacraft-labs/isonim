@@ -799,6 +799,8 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   # Chat / agent-routes / campaigns — serve daemon + fake-acp-agent stdio.
   dr("test_design_review_daemon_agent_routes",    {drNeedsReview, drNeedsFakeAcp}),
   dr("test_design_review_daemon_cors",            {drNeedsReview, drNeedsFakeAcp}),
+  dr("test_design_review_daemon_route_guard",     {drNeedsReview}),
+  dr("test_design_review_daemon_token_file",      {drNeedsReview}),
   dr("test_editor_agent_route_ownership",         {}),
   dr("test_editor_scenario_protocol",             {}),
   dr("test_design_review_cli_chat",               {drNeedsReview, drNeedsFakeAcp}),
@@ -1601,7 +1603,8 @@ package isonim:
       source = "tests/test_editor_native_acp_shutdown.py",
       actionId = "isonim.source_execute.native_acp_shutdown",
       after = @[controlCliEdge],
-      extraInputs = @["tests/test_editor_native_acp_shutdown.py", "tests/helpers/editor_control_peer.py",
+      extraInputs = @["tests/test_editor_native_acp_shutdown.py", "tests/helpers/review_daemon_token.py",
+        "tests/helpers/editor_control_peer.py",
         "tools/editor_agent_env.py", "build/bin/isonim"]))
     testExecuteActions.add(node(
       args = @["tests/test_editor_source_gui.mjs"],
@@ -1614,7 +1617,8 @@ package isonim:
       source = "tests/test_editor_agent_env.py",
       actionId = "isonim.control_execute.agent_env",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tools/editor_agent_env.py", "tests/test_editor_agent_env.py", drReviewBin]))
+      extraInputs = @["tools/editor_agent_env.py", "tests/test_editor_agent_env.py",
+        "tests/helpers/review_daemon_token.py", drReviewBin]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_cli_wait.py",
       actionId = "isonim.control_execute.cli_wait",
@@ -1657,6 +1661,12 @@ package isonim:
       extraInputs = @["tests/test_editor_server_tui_bridge_token.py", "tools/editor_server.py",
         "tools/editor_shutdown.json"]))
     testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_editor_server_review_token.py",
+      actionId = "isonim.chat_execute.editor_server_review_token",
+      after = @[reviewToolEdge.action],
+      extraInputs = @["tests/test_editor_server_review_token.py", "tools/editor_server.py",
+        "tools/editor_shutdown.json", drReviewBin]))
+    testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_agent_session_launcher.py",
       actionId = "isonim.chat_execute.launcher",
       extraInputs = @["tests/test_agent_session_launcher.py", "tools/agent_session_launcher.py"]))
@@ -1664,7 +1674,8 @@ package isonim:
       source = "tests/test_harbor_route_lifecycle.py",
       actionId = "isonim.chat_execute.route_lifecycle",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tests/test_harbor_route_lifecycle.py", "tests/helpers/editor_context_snapshot.nim",
+      extraInputs = @["tests/test_harbor_route_lifecycle.py", "tests/helpers/review_daemon_token.py",
+        "tests/helpers/editor_context_snapshot.nim",
         "tests/helpers/editor_context_evidence.py", "tests/helpers/editor_context_wire.nim",
         "tests/test_design_review_class_quota.nim", "tools/tailwind-extract.mjs", "package.json", "src", drReviewBin]))
     fullWorkspaceActions.add(pythonUnittest.run(
@@ -1681,7 +1692,8 @@ package isonim:
       source = "tests/test_design_review_harbor_preparation.py",
       actionId = "isonim.chat_execute.harbor_preparation",
       after = @[controlCliEdge],
-      extraInputs = @["tests/test_design_review_harbor_preparation.py", "tests/helpers/repro_workspace_fixture.py",
+      extraInputs = @["tests/test_design_review_harbor_preparation.py", "tests/helpers/review_daemon_token.py",
+        "tests/helpers/repro_workspace_fixture.py",
         "isonim.nimble", "tools/isonim_review", drReviewBin, "build/bin/isonim"]))
     # The same suite from inside a workspace that declares another Harbor: it
     # declares its own fixture Harbor rather than rely on having no workspace.
@@ -1690,7 +1702,8 @@ package isonim:
       actionId = "isonim.chat_execute.harbor_preparation_workspace",
       after = @[controlCliEdge],
       extraInputs = @["tests/test_design_review_harbor_preparation_workspace.py",
-        "tests/test_design_review_harbor_preparation.py", "tests/helpers/repro_workspace_fixture.py",
+        "tests/test_design_review_harbor_preparation.py", "tests/helpers/review_daemon_token.py",
+        "tests/helpers/repro_workspace_fixture.py",
         "tests/helpers/editor_workspace_roles.py", "isonim.nimble", "tools/isonim_review", drReviewBin,
         "build/bin/isonim"]))
 
@@ -1698,7 +1711,7 @@ package isonim:
       source = "tests/test_editor_harbor_scenario.py",
       actionId = "isonim.chat_execute.harbor_scenario",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tests/test_editor_harbor_scenario.py",
+      extraInputs = @["tests/test_editor_harbor_scenario.py", "tests/helpers/review_daemon_token.py",
         "tests/helpers/editor_context_evidence.py",
         "tests/helpers/editor_process_observer.py",
         "tests/scenarios/agent-harbor/editor-session-continuity.yaml", drReviewBin]))
