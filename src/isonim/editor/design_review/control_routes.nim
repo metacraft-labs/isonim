@@ -345,12 +345,21 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
       else: agentScope = reg.agentAuthorized(instance, token)
       case methodName
       of "editor.state", "editor.capabilities", "editor.stories", "editor.elements":
-        if instance.snapshot == nil: raise newException(ControlError, "instance_not_ready")
-        case methodName
-        of "editor.capabilities": output = instance.snapshot{"capabilities"}
-        of "editor.stories": output = instance.snapshot{"stories"}
-        of "editor.elements": output = instance.snapshot{"elements"}
-        else: output = instance.snapshot
+        # The tab's last state, which only the tab writes (at registration
+        # any JSON, later only an object): each method reads only what that
+        # state holds, and answers an error, never a result it does not have.
+        let snapshot = instance.snapshot
+        if snapshot == nil or snapshot.kind != JObject:
+          raise newException(ControlError, "instance_not_ready")
+        if methodName == "editor.state":
+          output = snapshot
+        else:
+          # `capabilities`, `stories` and `elements` are arrays.
+          let key = methodName["editor.".len .. ^1]
+          let value = snapshot{key}
+          if value == nil or value.kind != JArray:
+            raise newException(ControlError, "instance_state_incomplete: " & key)
+          output = value
       of "editor.instances":
         # Discovery remains credential-scoped; no other tab's state or credential leaks.
         output = %* [{"workspace": instance.scope.workspace, "instance": instance.scope.instance,
