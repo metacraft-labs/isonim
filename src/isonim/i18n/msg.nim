@@ -11,8 +11,8 @@
 ## argument is bound twice or to nothing, and that no two different messages
 ## share a key.
 
-import std/[macros, macrocache, strutils, algorithm, times]
-import ./msgkey, ./decimal, ./mf2/scan
+import std/[macros, macrocache, strutils, algorithm, times, json]
+import ./msgkey, ./decimal, ./sha256, ./mf2/scan
 
 export MsgId, decimal, times
 
@@ -44,6 +44,11 @@ type
 const isonimI18nKeyBits* {.intdefine.} = 64
   ## Test-only: the number of key bits the collision registry compares, so a
   ## test can force two known texts to collide. Never set it in a build.
+
+const isonimI18nExtractDir* {.strdefine.} = ""
+  ## With `-d:isonimI18nExtract`, the directory each `T`/`Tn` expansion writes
+  ## its extraction record to (one JSON file per message and call site); the
+  ## extractor compiles the program without linking and merges them.
 
 proc verbatim*(s: string): Msg =
   ## A `Msg` that renders `s` unchanged in every locale and is listed nowhere
@@ -160,6 +165,18 @@ proc buildMsg(source, shownText: string, key: KeyBytes, form: MsgForm,
       error(what & ": the argument `" & n & "` matches no placeholder or " &
             "declared variable of " & shownText.escape, v)
   register(key, identity, signature.join(","), shownText, site(at))
+  when defined(isonimI18nExtract):
+    if form != mfVerbatim:
+      if isonimI18nExtractDir.len == 0:
+        error("-d:isonimI18nExtract needs -d:isonimI18nExtractDir=<dir>", at)
+      var record = %*{"key": keyHex(key), "form": $form,
+                      "hasCtx": opts.ctx.len > 0, "ctx": opts.ctx,
+                      "msgid": source, "comment": opts.comment,
+                      "site": site(at), "params": signature}
+      if opts.hasId: record["id"] = %opts.id
+      let siteHash = toHex(sha256(site(at)))[0 ..< 12]
+      writeFile(isonimI18nExtractDir & "/" & keyHex(key) & "-" & siteHash & ".json",
+                $record & "\n")
   var argList = newNimNode(nnkBracket)
   var checks = newStmtList()
   for (n, k) in params:

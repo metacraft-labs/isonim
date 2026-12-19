@@ -916,7 +916,8 @@ test-rxcore:
 
 # Covers CLDR 49 plural samples, number and date formatting, fallback
 # chains, pseudo-locales, SHA-256, NFC, message keys, the MessageFormat 2
-# scanner, T and Tn with their compile errors, the PO container, and their
+# scanner, T and Tn with their compile errors, the PO container, the
+# extractor, and their
 # byte-identical output across the backends (t_backend_parity builds its
 # renderer for both backends itself, so it runs on C only).
 # Run the i18n module's tests on the C and JS backends
@@ -946,6 +947,7 @@ test-i18n:
     {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_literal_compile_errors.nim
     {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_po.nim
     {{rq}} nim js -r -d:nodejs --outdir:build/i18n tests/i18n/t_po.nim
+    {{rq}} nim c -r --outdir:build/i18n tests/i18n/t_extractor.nim
 
 # Run only DSL/html/components tests
 test-dsl: build-tailwind

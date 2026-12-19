@@ -1,0 +1,38 @@
+msgid ""
+msgstr ""
+"Language: de\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"X-L10N-Format: messageformat-2\n"
+
+#: app.nim:13
+msgid ""
+".input {$count :number}\n"
+".match $count\n"
+"one {{{$count} file}}\n"
+"* {{{$count} files}}"
+msgstr ""
+
+#. A toolbar button.
+#: app.nim:12
+msgid "Discard"
+msgstr ""
+
+#: app.nim:10 app.nim:16
+#, fuzzy
+#| msgid "Save the draft"
+msgid "Save the draft now"
+msgstr "Entwurf speichern"
+
+#: app.nim:14
+msgctxt "id:composer-save"
+msgid "Save"
+msgstr ""
+
+#. Opens the selected file.
+#: app.nim:11
+msgctxt "verb"
+msgid "Open"
+msgstr "Öffnen"
+
+#~ msgid "Removed feature"
+#~ msgstr "Entfernte Funktion"
