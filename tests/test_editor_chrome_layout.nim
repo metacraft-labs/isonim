@@ -850,7 +850,7 @@ suite "M-EVP-3 preview chrome bar density":
       check paddingRightPx >= 12
       dispose()
 
-  test "toolbar contains exactly the three chip clusters tagged for visual separation":
+  test "toolbar contains exactly the six chip clusters tagged for visual separation":
     createRoot do (dispose: proc()):
       let r = MockRenderer()
       let vm = createEditorVM()
@@ -890,8 +890,9 @@ suite "M-EVP-3 preview chrome bar density":
         findAllByAttr(bar, clusterAttr, "backend") &
         findAllByAttr(bar, clusterAttr, "viewport") &
         findAllByAttr(bar, clusterAttr, "zoom") &
+        findAllByAttr(bar, clusterAttr, "workspace-settings") &
         findAllByAttr(bar, clusterAttr, "mode")
-      check clusters.len == 5
+      check clusters.len == 6
 
       # Every cluster must be a direct child of the toolbar — if a
       # future refactor nests them inside an intermediate wrapper the
@@ -905,13 +906,26 @@ suite "M-EVP-3 preview chrome bar density":
       # state for a control to report and nothing to press. Failures go to
       # the status bar.
       # PSZ-M1 adds the preview zoom cluster beside the viewport strip.
-      let clusterKinds = @["backend", "history", "viewport", "zoom", "mode"]
+      # Workspace-wide settings follow zoom, still ahead of the right-docked
+      # mode cluster: ``[backend, history, viewport, zoom,
+      # workspace-settings, mode]``.
+      let clusterKinds = @["backend", "history", "viewport", "zoom",
+        "workspace-settings", "mode"]
       var directChildClusters: seq[string] = @[]
       for child in bar.children:
         let kind = child.attributes.getOrDefault(clusterAttr)
         if kind.len > 0:
           directChildClusters.add kind
       check directChildClusters == clusterKinds
+
+      # The workspace-settings cluster holds only what the workspace
+      # declares (``EditorWorkspace.workspaceSettings``). This VM declares
+      # none, so the cluster is in the row but takes no space in it.
+      let workspaceSettingsCluster =
+        findByAttr(bar, clusterAttr, "workspace-settings")
+      check workspaceSettingsCluster != nil
+      if workspaceSettingsCluster != nil:
+        check workspaceSettingsCluster.styles.getOrDefault("display") == "none"
 
       # The Mode cluster still declares its right-dock contract via
       # ``data-toolbar-cluster-docked="right"``. Phase Q replaces the
