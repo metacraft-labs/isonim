@@ -120,15 +120,22 @@ suite "Preview zoom (PSZ-M1) - pure model":
       check stageW > 1000
       check stageH > 700
       check stage.styles["flex-shrink"] == "0"
-      # The scroll host is the first child of the page root and scrolls on
-      # both axes (overflow auto), and it contains the stage.
-      check page.children.len > 0
-      check page.children[0].styles["overflow"] == "auto"
-      check findByAttr(page.children[0], "data-preview-zoom-stage", "true") != nil
+      # The scroll host is the one child of the page root that holds the
+      # stage, and it scrolls on both axes (overflow auto). The story
+      # settings bar is mounted before it, so it is found by what it holds,
+      # not by a fixed child index.
+      var hosts: seq[MockNode] = @[]
+      for child in page.children:
+        if findByAttr(child, "data-preview-zoom-stage", "true") != nil:
+          hosts.add child
+      require hosts.len == 1
+      let scroll = hosts[0]
+      check scroll.styles.getOrDefault("overflow") == "auto"
       # PSZ-AREQ2: the scroll host carries the scrollbar-token class, so the
       # editor-wide rule in browser.nim (``.editor-preview-scroll``) styles its
       # bars. ``overflow: auto`` above shows them while the stage overflows.
-      check page.children[0].attributes["class"].contains("editor-preview-scroll")
+      check "editor-preview-scroll" in
+        scroll.attributes.getOrDefault("class").splitWhitespace
       dispose()
 
   test "test_preview_zoom_100_scrolls (zoomed out frame is centred, not scrolled)":
