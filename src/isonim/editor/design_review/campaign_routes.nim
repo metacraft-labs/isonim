@@ -56,6 +56,7 @@ import ./agent_routes
 import ./campaign_db
 import ./campaign_format
 import ./campaign_pin
+import ./cors
 import ./db as dr_db
 import ./log_setup
 import ./workspace_pin
@@ -458,15 +459,13 @@ proc assembleFirstPrompt*(orchestratorPrompt: string;
 # prelude is identical to the agent route's prelude.
 # ---------------------------------------------------------------------------
 
-proc cmpSseHeader(): string =
+proc cmpSseHeader(req: Request): string =
   result = "HTTP/1.1 200 OK\c\L"
   result.add "Content-Type: " & SseContentType & "\c\L"
   result.add "Cache-Control: no-store\c\L"
   result.add "Connection: close\c\L"
   result.add "X-Accel-Buffering: no\c\L"
-  result.add "Access-Control-Allow-Origin: *\c\L"
-  result.add "Access-Control-Allow-Methods: GET, POST, OPTIONS\c\L"
-  result.add "Access-Control-Allow-Headers: Content-Type\c\L"
+  result.add corsHeaderLines(req)
   result.add "\c\L"
 
 proc trySend(sock: AsyncSocket; payload: string): Future[bool] {.async.} =
@@ -888,7 +887,7 @@ proc handleStart*(reg: CampaignRegistry; req: Request) {.async, gcsafe.} =
         campaignId = campaignId, reason = e.msg
 
   # Phase 3: assemble and emit the composite prompt.  Stream SSE.
-  let prelude = cmpSseHeader()
+  let prelude = cmpSseHeader(req)
   if not await trySend(req.client, prelude):
     return
 

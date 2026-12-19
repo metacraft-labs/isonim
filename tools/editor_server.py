@@ -590,8 +590,11 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
         if self.headers.get("X-IsoNim-Control"):
             headers["X-IsoNim-Control"] = self.headers["X-IsoNim-Control"]
         # The page's `Origin`, which `refused` has already checked (it is
-        # this proxy's own when present), so the upstream can check it too.
-        if self.headers.get("Origin"):
+        # this proxy's own when present), goes to a kept frontend so it can
+        # check it too, and never to the daemon or an app backend: the
+        # daemon refuses any origin it was not told to allow, and to it this
+        # proxy is a same-host client.
+        if self.headers.get("Origin") and target_url is not None and target_url == self.frontend_url:
             headers["Origin"] = self.headers["Origin"]
         headers_sent = False
         try:

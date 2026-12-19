@@ -3,6 +3,7 @@
 import std/[asyncdispatch, asynchttpserver, json, locks, os, strutils, sysrand, tables, times, monotimes, sets]
 import ../../server/constant_time
 import ../../i18n/sha256 as digestlib
+import ./cors
 
 # Credentials. The bootstrap secret and each browser token are held by value
 # and compared with `constantTimeEquals`, never with `==` or `!=`. Agent
@@ -539,6 +540,5 @@ proc makeControlHandler*(reg: EditorControlRegistry): proc(req: Request): Future
     {.cast(gcsafe).}:
       try: output = reg.rpcDispatch(parseJson(req.body), req.headers.getOrDefault("X-IsoNim-Control"))
       except CatchableError: output = rpcError(newJNull(), -32700, "parse_error")
-    await req.respond(Http200, $output, newHttpHeaders([
-      ("Content-Type", "application/json"), ("Cache-Control", "no-store"),
-      ("Access-Control-Allow-Origin", "*"), ("Access-Control-Allow-Headers", "Content-Type, X-IsoNim-Control")]))
+    await req.respond(Http200, $output, req.withCors([
+      ("Content-Type", "application/json"), ("Cache-Control", "no-store")]))

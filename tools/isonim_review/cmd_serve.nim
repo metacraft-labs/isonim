@@ -36,6 +36,7 @@ import ./harbor_preparation
 import ./cmd_db_health
 
 import isonim/editor/design_review/control_routes
+import isonim/editor/design_review/cors
 import isonim/editor/design_review/agent_routes
 import isonim/editor/design_review/api_handlers
 import isonim/editor/design_review/api_handlers_briefs
@@ -203,6 +204,14 @@ proc dispatch(srv: ReviewServer; req: Request) {.async, gcsafe.} =
   let startedAt = epochTime()
   info "http request", topics = "http",
     httpMethod = $req.reqMethod, path = path
+  # Cross-origin access first (`cors.nim`): a request carrying an `Origin`
+  # that is not exactly one allowed origin reaches no route, the preflight
+  # and `/health` included, and its reply carries no CORS header.
+  if originRefused(req):
+    await respond(req, Http403, $(%* {"error": "origin_not_allowed"}))
+    info "http response", topics = "http", path = path, status = 403,
+      durationMs = int((epochTime() - startedAt) * 1000)
+    return
   # CORS preflight — Chromium fires an OPTIONS before any POST with
   # ``Content-Type: application/json``.  Handle it uniformly for every
   # ``/api/design-review/*`` route so the per-handler logic stays clean.

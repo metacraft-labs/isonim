@@ -13,7 +13,11 @@
 ##      other than the default ``127.0.0.1:8113``.
 ##   3. ``window.location.origin`` rewritten to ``http://127.0.0.1:8113``
 ##      (the REV-M4 default port).  Fits the local-dev case where the
-##      editor and the daemon both run on the same workstation.
+##      editor and the daemon both run on the same workstation; the page
+##      then calls the daemon cross-origin, which the daemon answers only
+##      when the page's origin is in its ``$ISONIM_REVIEW_ALLOWED_ORIGINS``
+##      (``cors.nim``). The front proxies' meta tag names their own origin
+##      instead, so their pages never need it.
 ##
 ## ``discoverDaemonBaseUrl`` returns ``("", false)`` when none of these
 ## inputs yields a non-empty URL — callers (the history-button mount,

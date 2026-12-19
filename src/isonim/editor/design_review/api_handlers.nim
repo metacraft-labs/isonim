@@ -41,6 +41,7 @@ import std/[asyncdispatch, asynchttpserver, json, os, strutils, tables, uri]
 import db_connector/db_postgres
 
 import ./capture_store
+import ./cors
 import ./db
 
 # ---------------------------------------------------------------------------
@@ -70,16 +71,14 @@ proc queryFor*(req: Request): Table[string, string] =
 
 # ---------------------------------------------------------------------------
 # Response helpers — uniform headers so the gallery UI's fetch calls
-# don't have to sniff the bytes.
+# don't have to sniff the bytes. CORS headers only for an allowed origin
+# (`cors.nim`).
 # ---------------------------------------------------------------------------
 
 proc respondJson*(req: Request; code: HttpCode; body: JsonNode) {.async, gcsafe.} =
-  let headers = newHttpHeaders([
+  let headers = req.withCors([
     ("Content-Type", "application/json"),
     ("Cache-Control", "no-store"),
-    ("Access-Control-Allow-Origin", "*"),
-    ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
-    ("Access-Control-Allow-Headers", "Content-Type"),
   ])
   await req.respond(code, $body, headers)
 
@@ -91,13 +90,10 @@ proc respondPng*(req: Request; pngBody: string) {.async, gcsafe.} =
   ## Stream PNG bytes with the immutable cache header.  Content-
   ## addressed → safe to cache forever; ``max-age=31536000`` is the
   ## one-year value the gallery overlay relies on for tile thumbnails.
-  let headers = newHttpHeaders([
+  let headers = req.withCors([
     ("Content-Type", "image/png"),
     ("Cache-Control", "immutable, max-age=31536000"),
     ("Content-Length", $pngBody.len),
-    ("Access-Control-Allow-Origin", "*"),
-    ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
-    ("Access-Control-Allow-Headers", "Content-Type"),
   ])
   await req.respond(Http200, pngBody, headers)
 
@@ -107,16 +103,13 @@ proc respondCorsPreflight*(req: Request) {.async, gcsafe.} =
   ## header isn't on the CORS-safelisted list.  The save-layout +
   ## promote-layout routes are both POSTs; without this the editor's
   ## fetch calls fail with "TypeError: Failed to fetch" before the
-  ## actual request lands.  Empty body, 204 No Content, full allow
-  ## headers so Chromium accepts the follow-up request.
-  let headers = newHttpHeaders([
-    ("Access-Control-Allow-Origin", "*"),
-    ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
-    ("Access-Control-Allow-Headers", "Content-Type"),
-    ("Access-Control-Max-Age", "600"),
-    ("Cache-Control", "no-store"),
-    ("Content-Length", "0"),
-  ])
+  ## actual request lands.  Empty body, 204 No Content; the allow
+  ## headers only for an allowed origin (`cors.nim`), so a page from
+  ## any other origin gets no grant.
+  var fields = @[("Cache-Control", "no-store"), ("Content-Length", "0")]
+  if grantedOrigin(req).len > 0:
+    fields.add ("Access-Control-Max-Age", "600")
+  let headers = req.withCors(fields)
   await req.respond(Http204, "", headers)
 
 # ---------------------------------------------------------------------------
