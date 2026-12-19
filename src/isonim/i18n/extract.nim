@@ -7,7 +7,9 @@
 ## output), so every `T` and `Tn` expansion, including those produced by
 ## templates and macros, writes its record; the records are merged by key.
 
-import std/[os, osproc, json, strutils, algorithm, tables]
+import std/[os, osproc, json, strutils, algorithm, tables, tempfiles]
+when defined(posix):
+  import std/posix
 import ./po
 
 type
@@ -44,11 +46,19 @@ proc readRecords*(dir, root: string): seq[LiteralRecord] =
     let site = relativeSite(j["site"].getStr, root)
     if site notin r.sites: r.sites.add site
     let c = j["comment"].getStr
-    if c.len > 0 and c notin r.comments: r.comments.add c
+    # Kept with its site, so the order depends on the sites, not on the
+    # record files' names (which hash the absolute path).
+    if c.len > 0: r.comments.add site & "\x00" & c
     byKey[key] = r
   for r in byKey.values:
     var x = r
     x.sites.sort()
+    x.comments.sort()
+    var ordered: seq[string]
+    for sc in x.comments:
+      let c = sc.split('\x00', 1)[1]
+      if c notin ordered: ordered.add c
+    x.comments = ordered
     result.add x
   result.sort(proc (a, b: LiteralRecord): int =
     let (ah, ac) = identityCtx(a)
@@ -103,16 +113,19 @@ proc mergeCatalog*(old, tmpl: PoCatalog, language: string): PoCatalog =
   for ti, t in tmpl.entries:
     if t.isHeader: matched[ti] = true; placed.add t; continue
     var e = t
-    for oi, o in old.entries:
-      if used[oi] or o.obsolete: continue
-      if o.hasCtx == t.hasCtx and o.ctx == t.ctx and o.msgid == t.msgid:
-        e.msgstr = o.msgstr
-        e.flags = o.flags
-        e.hasPrevCtx = o.hasPrevCtx; e.prevCtx = o.prevCtx
-        e.hasPrevId = o.hasPrevId; e.prevId = o.prevId
-        e.translatorComments = o.translatorComments
-        used[oi] = true; matched[ti] = true
-        break
+    # A live entry first; an obsolete one comes back when its message does.
+    for revive in [false, true]:
+      if matched[ti]: break
+      for oi, o in old.entries:
+        if used[oi] or o.obsolete != revive: continue
+        if o.hasCtx == t.hasCtx and o.ctx == t.ctx and o.msgid == t.msgid:
+          e.msgstr = o.msgstr
+          e.flags = o.flags
+          e.hasPrevCtx = o.hasPrevCtx; e.prevCtx = o.prevCtx
+          e.hasPrevId = o.hasPrevId; e.prevId = o.prevId
+          e.translatorComments = o.translatorComments
+          used[oi] = true; matched[ti] = true
+          break
     if not matched[ti] and t.typedId.len > 0:
       for oi, o in old.entries:
         if used[oi] or o.obsolete or o.ctx != t.ctx: continue
@@ -172,29 +185,59 @@ proc collect*(mainFile, recordDir: string, nimExe = "nim",
   if code != 0:
     raise newException(ExtractError, "the program does not compile:\n" & output)
 
+proc privateTempDir(): string =
+  ## A fresh directory for the extraction records: created under a random,
+  ## never reused name, then checked to be a directory (not a link) owned by
+  ## this user and restricted to its owner before anything is written to it.
+  result = createTempDir("isonim-i18n-extract-", "")
+  if getFileInfo(result, followSymlink = false).kind != pcDir:
+    raise newException(ExtractError, result & " is not a directory")
+  setFilePermissions(result, {fpUserRead, fpUserWrite, fpUserExec},
+                     followSymlinks = false)
+  when defined(posix):
+    var st: Stat
+    if lstat(result.cstring, st) != 0 or st.st_uid != getuid() or
+       (int(st.st_mode) and 0o077) != 0:
+      raise newException(ExtractError, result & " is not private to this user")
+
+proc replaceFile(path, text: string) =
+  ## Writes `text` beside `path` and renames it over `path`, so a reader sees
+  ## the old file or the new one, never a partial one.
+  let tmp = path & ".tmp-" & $getCurrentProcessId()
+  writeFile(tmp, text)
+  moveFile(tmp, path)
+
 proc extractLiterals*(mainFile, catalogDir, root: string, nimExe = "nim",
                       extraArgs: seq[string] = @[],
                       sourceLocale = "en"): seq[string] =
   ## Writes `<catalogDir>/templates/literals.pot` from the program's literals
-  ## and merges every `<catalogDir>/<locale>/literals.po` against it.
-  ## Returns the files written.
-  let recordDir = getTempDir() / ("isonim-i18n-extract-" & $getCurrentProcessId())
-  removeDir(recordDir)
+  ## and merges every `<catalogDir>/<locale>/literals.po` against it. Every
+  ## catalog is read and merged before any file is written, so a catalog that
+  ## does not parse leaves all of them unchanged. Returns the files written.
+  let recordDir = privateTempDir()
+  var outputs: seq[(string, string)]
   try:
     collect(mainFile, recordDir, nimExe, extraArgs)
     let tmpl = templateCatalog(readRecords(recordDir, root), sourceLocale)
-    let pot = catalogDir / "templates" / "literals.pot"
-    createDir(pot.parentDir)
-    writeFile(pot, $tmpl & "\n")
-    result.add pot
+    outputs.add (catalogDir / "templates" / "literals.pot", $tmpl & "\n")
+    var locales: seq[string]
     for kind, path in walkDir(catalogDir):
-      if kind != pcDir or path.extractFilename == "templates": continue
+      if kind == pcDir and path.extractFilename != "templates" and
+         fileExists(path / "literals.po"):
+        locales.add path
+    locales.sort()
+    for path in locales:
       let po = path / "literals.po"
-      if not fileExists(po): continue
-      let merged = mergeCatalog(parsePo(readFile(po)), tmpl, path.extractFilename)
-      var text = $merged
+      var old: PoCatalog
+      try: old = parsePo(readFile(po))
+      except PoError as e:
+        raise newException(ExtractError, po & ": " & e.msg & "; no file was changed")
+      var text = $mergeCatalog(old, tmpl, path.extractFilename)
       if not text.endsWith("\n"): text.add "\n"
-      writeFile(po, text)
-      result.add po
+      outputs.add (po, text)
   finally:
     removeDir(recordDir)
+  createDir(catalogDir / "templates")
+  for (path, text) in outputs:
+    replaceFile(path, text)
+    result.add path

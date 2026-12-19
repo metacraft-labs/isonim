@@ -47,6 +47,56 @@ suite "extractor":
       check e.msgid != "Ancient"         # already obsolete: dropped
     check kept and carried and obsolete
 
+  test "an obsolete translation comes back when its literal returns":
+    let d2 = getTempDir() / ("t_extractor-" & $getCurrentProcessId() & "-revive")
+    removeDir(d2)
+    copyDir(fixture, d2)
+    run(d2)          # "Removed feature" becomes obsolete
+    check "#~ msgid \"Removed feature\"" in readFile(d2 / "locales" / "de" / "literals.po")
+    let f = open(d2 / "app.nim", fmAppend)
+    f.write "discard T\"Removed feature\"\n"
+    f.close()
+    run(d2)
+    let c = parsePo(readFile(d2 / "locales" / "de" / "literals.po"))
+    var revived = false
+    for e in c.entries:
+      if e.msgid == "Removed feature":
+        revived = not e.obsolete and e.msgstr == "Entfernte Funktion"
+    check revived
+    removeDir(d2)
+
+  test "a catalog that does not parse leaves every file unchanged":
+    let d3 = getTempDir() / ("t_extractor-" & $getCurrentProcessId() & "-broken")
+    removeDir(d3)
+    copyDir(fixture, d3)
+    createDir(d3 / "locales" / "fr")
+    writeFile(d3 / "locales" / "fr" / "literals.po", "msgid \"a\"\nmsgid_plural \"b\"\n")
+    let deBefore = readFile(d3 / "locales" / "de" / "literals.po")
+    var failed = false
+    try: run(d3)
+    except ExtractError: failed = true
+    check failed
+    check readFile(d3 / "locales" / "de" / "literals.po") == deBefore
+    check not fileExists(d3 / "locales" / "templates" / "literals.pot")
+    for f in walkDirRec(d3 / "locales"):
+      check ".tmp-" notin f
+    removeDir(d3)
+
+  test "comment order does not depend on where the checkout is":
+    var pots: seq[string]
+    for name in ["a-short", "zz-a-much-longer-checkout-path"]:
+      let d4 = getTempDir() / ("t_extractor-" & $getCurrentProcessId() & "-" & name)
+      removeDir(d4)
+      copyDir(fixture, d4)
+      let f = open(d4 / "app.nim", fmAppend)
+      f.write "discard T(\"Discard\", comment = \"Throws the draft away.\")\n"
+      f.close()
+      run(d4)
+      pots.add readFile(d4 / "locales" / "templates" / "literals.pot")
+      removeDir(d4)
+    check pots[0] == pots[1]
+    check "#. A toolbar button.\n#. Throws the draft away.\n#: app.nim:12 app.nim:20" in pots[0]
+
   test "a second extraction drops the obsolete entry":
     run(dir)
     let again = readFile(dir / "locales" / "de" / "literals.po")
