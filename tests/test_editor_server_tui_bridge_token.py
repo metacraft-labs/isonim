@@ -40,6 +40,9 @@ real launcher command line:
 8. A token file that is a symlink, or is not mode 0600, is a 502 that
    forwards nothing, as a malformed one is.
 9. An `/api/` request reaches the daemon without the browser's `Origin`.
+   A kept frontend receives the `Origin` only when it is exactly the
+   proxy's own: a GET or HEAD outside `/api/` with a foreign one, or with
+   two, is served without it.
 
 The launcher is a capture server on 127.0.0.1:8112, the tui-term bridge port
 (`BRIDGE_PORTS`), the daemon a capture server on an ephemeral port given
@@ -431,6 +434,24 @@ class TuiBridgeTokenTests(unittest.TestCase):
         self.assertEqual(self.frontend_seen(), [['POST', '/save', own], ['POST', '/save', None]])
         # A plain GET of the page from another origin is not refused for it.
         self.assertEqual(status_of(request(port, 'GET', '/', origins=('http://evil.example',))), '200')
+
+    def test_only_the_own_origin_is_forwarded_to_the_frontend(self):
+        port = self.start(frontend=True)
+        own = f'http://127.0.0.1:{port}'
+        (self.directory / 'frontend.log').unlink(missing_ok=True)
+        # A GET outside /api/ is served whatever its Origin (the page may be
+        # loaded from anywhere), but a foreign one, or two, never reach the
+        # frontend.
+        foreign = (('http://evil.example',), ('null',), (f'http://127.0.0.1:{port + 1}',), (own, own),
+                   (own, 'http://evil.example'))
+        for origins in foreign:
+            for path in ('/', '/index.html', '/app.js'):
+                with self.subTest(path=path, origins=origins):
+                    self.assertEqual(status_of(request(port, 'GET', path, origins=origins)), '200')
+        # Positive control: the own origin, alone, is forwarded.
+        self.assertEqual(status_of(request(port, 'GET', '/app.js', origins=(own,))), '200')
+        seen = self.frontend_seen()
+        self.assertEqual([entry[2] for entry in seen], [None] * (3 * len(foreign)) + [own], seen)
 
     def test_the_page_names_its_own_origin_never_a_host_value(self):
         secret = 'a"b<c>&' + secrets.token_hex(8)

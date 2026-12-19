@@ -25,6 +25,11 @@ real launcher module:
   empty forms are covered by the next two cases;
 * `serve` refuses a non-loopback address before it builds or starts anything
   (a daemon binary that records being run is never run);
+* ``localhost`` is listened on at the address it was checked to resolve to
+  (an IPv4 one if any), never by name, so it is not resolved again; and a
+  listener that reports a non-loopback address after binding is refused
+  and closed (a fresh copy of the module with a recording listener, bound
+  on 127.0.0.1 whatever it is asked);
 * `serve_proxy` refuses one before its listener is constructed. To observe
   that without opening a socket on a network interface, a fresh copy of the
   launcher module has its listener class replaced by one that records being
@@ -198,6 +203,76 @@ class LoopbackDefaultTests(unittest.TestCase):
                     LAUNCHER_MODULE.serve(self.directory, self.directory, 0, bind,
                                           daemon_binary=daemon, startup_timeout=5)
                 self.assertFalse(marker.exists(), 'the daemon was started')
+
+    def test_localhost_listens_on_the_checked_address_never_the_name(self):
+        module = load_launcher()
+        asked = queue.Queue()
+
+        class Resolver:
+            def __init__(self, answers):
+                self.answers = answers
+
+            def __getattr__(self, name):
+                return getattr(socket, name)
+
+            def getaddrinfo(self, host, *args, **kwargs):
+                return [(socket.AF_INET6 if ':' in a else socket.AF_INET, socket.SOCK_STREAM, 6, '', (a, 0))
+                        for a in self.answers]
+
+        class RecordingListener(module.EditorHTTPServer):
+            address_family = socket.AF_INET
+
+            def __init__(self, address, handler):
+                asked.put(address[0])
+                super().__init__(('127.0.0.1', 0), handler)
+
+        module.EditorHTTPServer = RecordingListener
+        module.EditorHTTPServer6 = RecordingListener
+        exited = subprocess.Popen([sys.executable, '-c', 'pass'])
+        exited.wait(10)
+        for answers, address in ((['127.0.0.1'], '127.0.0.1'), (['::1', '127.0.0.2'], '127.0.0.2'),
+                                 (['::1'], '::1')):
+            with self.subTest(answers=answers):
+                module.socket = Resolver(answers)
+                self.assertEqual(module.require_loopback_bind('localhost'), address)
+                with self.assertRaisesRegex(RuntimeError, 'daemon exited'):
+                    module.serve_proxy(self.directory, 0, 'localhost', f'http://127.0.0.1:{free_port()}',
+                                       daemon=exited, browser_bootstrap=SECRET)
+                self.assertEqual(asked.get(timeout=10), address)
+        self.assertTrue(asked.empty())
+
+    def test_serve_proxy_refuses_a_listener_not_bound_to_loopback(self):
+        module = load_launcher()
+        bound = queue.Queue()
+
+        class OffLoopbackListener(module.EditorHTTPServer):
+            address_family = socket.AF_INET
+
+            def __init__(self, address, handler):
+                super().__init__(('127.0.0.1', 0), handler)
+
+            def server_bind(self):
+                # Listens on 127.0.0.1 and reports what a re-resolved name
+                # could have bound instead.
+                super().server_bind()
+                bound.put(self.server_port)
+                self.server_address = ('192.0.2.1', self.server_port)
+
+        module.EditorHTTPServer = OffLoopbackListener
+        exited = subprocess.Popen([sys.executable, '-c', 'pass'])
+        exited.wait(10)
+        with self.assertRaisesRegex(ValueError, "bound to '192.0.2.1', not a loopback address"):
+            module.serve_proxy(self.directory, 0, '127.0.0.1', f'http://127.0.0.1:{free_port()}',
+                               daemon=exited, browser_bootstrap=SECRET)
+        # The refused listener is closed: nothing answers on its port.
+        port = bound.get(timeout=10)
+        with socket.socket() as probe:
+            self.assertNotEqual(probe.connect_ex(('127.0.0.1', port)), 0)
+        # Positive control: one reporting its real loopback address is kept.
+        module.EditorHTTPServer = load_launcher().EditorHTTPServer
+        with self.assertRaisesRegex(RuntimeError, 'daemon exited'):
+            module.serve_proxy(self.directory, 0, '127.0.0.1', f'http://127.0.0.1:{free_port()}',
+                               daemon=exited, browser_bootstrap=SECRET)
 
     def test_serve_proxy_refuses_a_non_loopback_bind_before_listening(self):
         module = load_launcher()
