@@ -469,16 +469,25 @@ editor instance and receive control credentials for the workspace. From
 another machine, reach the editor through an SSH port forward
 (`ssh -L 8090:127.0.0.1:8090 <host>`).
 
-It forwards a WebSocket upgrade (the `/bridge/<backend>` and `/tui-bridge`
-launcher routes, and a kept frontend's) only when its `Origin` is the
-editor's own, `http://127.0.0.1:<port>` or `http://localhost:<port>`, and
-refuses an `/api/` request that carries another `Origin`. The tui-term
+`--bind localhost` is accepted only when `localhost` resolves to loopback
+addresses alone. Every request must name the editor's own host
+(`127.0.0.1:<port>` or `localhost:<port>`; `[::1]:<port>` for an IPv6
+bind) in a single `Host` header, whatever its path, or it is answered
+`421` before anything else, so the page and its secret are served only
+under the editor's own name. It forwards a WebSocket upgrade (the
+`/bridge/<backend>` and `/tui-bridge` launcher routes, and a kept
+frontend's) only when its `Origin` is the editor's own,
+`http://127.0.0.1:<port>` or `http://localhost:<port>`, and refuses
+(`403`) an `/api/` request, and any request other than GET and HEAD, that
+carries another `Origin`. The page's `isonim-review-api` meta tag names
+the editor's own origin the page was asked for, HTML-escaped. The tui-term
 launcher requires its launch token on every upgrade: start it with
 `--token-file <path>` and `--allowed-origin http://127.0.0.1:<port>`, and
 give the same path to the editor server with `--tui-term-token-file <path>`
 (or `ISONIM_TUI_TERM_TOKEN_FILE`). The server reads the file at each
 `/tui-bridge` upgrade, adds the token to the request it forwards, and never
-logs it; without a token file the route answers `502`.
+logs it; without a token file, or with one that is a symlink, is not
+this user's or is not mode 0600, the route answers `502`.
 
 It retains `~/.isonim/config.toml` and accepts an explicit `--config`; it
 overrides only the daemon's loopback listener and project root.

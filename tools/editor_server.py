@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import html
 import json
 import functools
 import http.client
@@ -22,6 +23,7 @@ import re
 import select
 import socket
 import signal
+import stat
 import secrets
 import threading
 import sys
@@ -342,25 +344,52 @@ def is_loopback_bind(bind: str) -> bool:
         return False
 
 
+def resolves_to_loopback_only(name: str) -> bool:
+    """Whether every address ``name`` resolves to is a loopback address.
+
+    False when it resolves to none, or cannot be resolved.
+    """
+    try:
+        infos = socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    addresses = {info[4][0] for info in infos}
+    try:
+        return bool(addresses) and all(ipaddress.ip_address(a.split("%", 1)[0]).is_loopback for a in addresses)
+    except ValueError:
+        return False
+
+
 def require_loopback_bind(bind: str) -> None:
-    """Raise ``ValueError`` unless ``bind`` is a loopback address."""
+    """Raise ``ValueError`` unless ``bind`` is a loopback address.
+
+    ``localhost`` qualifies only when this host resolves it to loopback
+    addresses alone, since the listener binds what it resolves to.
+    """
     if not is_loopback_bind(bind):
         raise ValueError(f"--bind {bind!r} is not a loopback address; the editor listens on loopback "
                          "only (from another machine: ssh -L <port>:127.0.0.1:<port> <host>)")
+    if bind.lower() == "localhost" and not resolves_to_loopback_only(bind):
+        raise ValueError("--bind localhost does not resolve to loopback addresses only on this host; "
+                         "pass --bind 127.0.0.1")
 
 
-def own_origins(bind: str, port: int) -> frozenset[str]:
-    """The page origins of a front proxy listening on ``bind``:``port``.
-
-    The listen address as a browser writes it, and ``localhost``; for the
-    ``localhost`` bind, ``127.0.0.1`` too. Never derived from a request's
-    ``Host`` header.
-    """
+def own_hosts(bind: str, port: int) -> frozenset[str]:
+    """The ``Host`` values a front proxy listening on ``bind``:``port``
+    answers: the listen address as a browser writes it, and ``localhost``;
+    for the ``localhost`` bind, ``127.0.0.1`` too. Lower case."""
     host = bind.lower()
     names = {f"[{host}]" if ":" in host else host, "localhost"}
     if host == "localhost":
         names.add("127.0.0.1")
-    return frozenset(f"http://{name}:{port}" for name in names)
+    return frozenset(f"{name}:{port}" for name in names)
+
+
+def own_origins(bind: str, port: int) -> frozenset[str]:
+    """The page origins of a front proxy listening on ``bind``:``port``:
+    ``http://`` and each of ``own_hosts``. Never derived from a request's
+    ``Host`` header."""
+    return frozenset(f"http://{host}" for host in own_hosts(bind, port))
 
 
 # The tui-term launcher (isonim-examples `isonim-examples-tui-term`) requires
@@ -375,17 +404,26 @@ TUI_TERM_TOKEN_TEXT = re.compile(r"\A[0-9a-f]{64}\n\Z")
 def read_tui_term_token(path: str) -> str | None:
     """The launch token in the launcher's token file, or None.
 
-    None when no file is configured, it cannot be read, or it does not hold
-    exactly a token and a newline. Never raises, and never puts the token in
-    a message.
+    None when no file is configured, it cannot be read, it is a symlink, it
+    is not a regular file of this user of mode 0600 (as the launcher writes
+    it), or it does not hold exactly a token and a newline. Never raises,
+    and never puts the token in a message.
     """
     if not path:
         return None
     try:
-        with open(path, "rb") as file:
-            data = file.read(4096)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
     except OSError:
         return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o600:
+            return None
+        data = os.read(fd, 4096)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
     try:
         text = data.decode("ascii")
     except UnicodeDecodeError:
@@ -401,17 +439,16 @@ def with_launch_token(offered: str | None, token: str) -> str:
     return ", ".join(kept + [TUI_TERM_TOKEN_PROTOCOL_PREFIX + token])
 
 
-def inject_origin_meta(html, browser_bootstrap=""):
-    meta = ('<script>const apiMeta=document.createElement("meta");'
-            'apiMeta.name="isonim-review-api";apiMeta.content=location.origin;'
-            'document.head.appendChild(apiMeta);</script>')
+def inject_origin_meta(page, api_origin, browser_bootstrap=""):
+    """``page`` with the ``isonim-review-api`` meta tag naming ``api_origin``
+    (one of this proxy's ``own_origins``, never a request's ``Host``) and,
+    when set, the ``isonim-editor-bootstrap`` one; both HTML-escaped."""
+    meta = f'<meta name="isonim-review-api" content="{html.escape(api_origin, quote=True)}">'
     if browser_bootstrap:
-        meta += ('<script>const controlMeta=document.createElement("meta");'
-                  'controlMeta.name="isonim-editor-bootstrap";controlMeta.content='
-                  + json.dumps(browser_bootstrap) + ';document.head.appendChild(controlMeta);</script>')
-    html = re.sub(r'<meta\b[^>]*\bname=["\']isonim-review-api["\'][^>]*>',
-                  '', html, flags=re.IGNORECASE)
-    return re.sub(r'</head>', meta + '</head>', html, count=1, flags=re.IGNORECASE).encode()
+        meta += f'<meta name="isonim-editor-bootstrap" content="{html.escape(browser_bootstrap, quote=True)}">'
+    page = re.sub(r'<meta\b[^>]*\bname=["\'](?:isonim-review-api|isonim-editor-bootstrap)["\'][^>]*>',
+                  '', page, flags=re.IGNORECASE)
+    return re.sub(r'</head>', lambda _: meta + '</head>', page, count=1, flags=re.IGNORECASE).encode()
 
 
 class SourceReadTransient(Exception):
@@ -534,7 +571,9 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
     daemon_url: str
     frontend_url: str = ""
     browser_bootstrap: str = ""
-    # Set by `serve_proxy` once the listener is bound (`own_origins`).
+    # Set by `serve_proxy` once the listener is bound (`own_hosts`,
+    # `own_origins`).
+    own_hosts: frozenset = frozenset()
     own_origins: frozenset = frozenset()
     tui_term_token_file: str = ""
     source_root: Path | None = None
@@ -550,13 +589,17 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
         # Forward only the editor control credential, never backend credentials.
         if self.headers.get("X-IsoNim-Control"):
             headers["X-IsoNim-Control"] = self.headers["X-IsoNim-Control"]
+        # The page's `Origin`, which `refused` has already checked (it is
+        # this proxy's own when present), so the upstream can check it too.
+        if self.headers.get("Origin"):
+            headers["Origin"] = self.headers["Origin"]
         headers_sent = False
         try:
             conn.request(self.command, self.path, body, headers)
             response = conn.getresponse()
             page = None
             if inject_meta and response.status == 200 and 'text/html' in response.getheader('Content-Type', ''):
-                page = inject_origin_meta(response.read().decode(), self.browser_bootstrap)
+                page = inject_origin_meta(response.read().decode(), self.request_origin, self.browser_bootstrap)
             self.send_response(response.status)
             self.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
             for name in ("Content-Length", "Allow", "Retry-After"):
@@ -864,19 +907,36 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                 pass
         return True
 
-    def refused_by_origin(self) -> bool:
-        """Answer 403 to a request this proxy serves only to its own page.
+    @property
+    def request_origin(self) -> str:
+        """The member of ``own_origins`` this request was made to (its
+        ``Host``, which ``refused`` has checked, selects it); never a value
+        taken from the request."""
+        asked = "http://" + self.headers.get("Host", "").lower()
+        return next(origin for origin in self.own_origins if origin == asked)
 
-        A WebSocket upgrade must carry exactly one ``Origin``, this proxy's
-        own; an ``/api/`` request may carry none (a command-line client), but
-        not another. Every browser sends ``Origin`` on a WebSocket handshake.
+    def refused(self) -> bool:
+        """Answer a request this proxy serves only to its own page, first.
+
+        The ``Host`` must be exactly one of ``own_hosts`` (letter case
+        aside), sent once; anything else is ``421``, whatever the path: a
+        page that reached this port under another name is not this proxy's
+        page. Then ``Origin``: a WebSocket upgrade must carry exactly one,
+        this proxy's own; an ``/api/`` request, and any request that is not
+        a GET or HEAD, may carry none (a command-line client), but not
+        another (``403``). Every browser sends ``Origin`` on a WebSocket
+        handshake and on a cross-origin request that is not a GET or HEAD.
         """
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) != 1 or hosts[0].lower() not in self.own_hosts:
+            self.send_error(421, "Misdirected Request: not this server's host")
+            return True
         path = urllib.parse.urlsplit(self.path).path
         origins = self.headers.get_all("Origin") or []
         own = len(origins) == 1 and origins[0] in self.own_origins
         if self.headers.get("Upgrade", "").lower() == "websocket":
             allowed = own
-        elif path.startswith("/api/"):
+        elif path.startswith("/api/") or self.command not in ("GET", "HEAD"):
             allowed = own or not origins
         else:
             return False
@@ -885,7 +945,7 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
         return not allowed
 
     def do_HEAD(self) -> None:
-        if self.refused_by_origin():
+        if self.refused():
             return
         path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/artifacts/"):
@@ -906,7 +966,7 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
         super().do_HEAD()
 
     def do_GET(self) -> None:
-        if self.refused_by_origin():
+        if self.refused():
             return
         path = urllib.parse.urlsplit(self.path).path
         if path in ("/favicon.ico", "/__isonim/hmr") and not (Path(self.directory) / path.lstrip("/")).is_file():
@@ -1009,7 +1069,7 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             return self.api_request(self.frontend_url, inject_meta=path in ("/", "/index.html"))
         if path in ("/", "/index.html"):
             data = (Path(self.directory) / "index.html").read_text()
-            data = inject_origin_meta(data, self.browser_bootstrap)
+            data = inject_origin_meta(data, self.request_origin, self.browser_bootstrap)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
@@ -1108,7 +1168,7 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(data)
 
     def do_POST(self) -> None:
-        if self.refused_by_origin():
+        if self.refused():
             return
         if self.path == "/api/editor/publish":
             ok, payload = self.materialize_live_site()
@@ -1173,7 +1233,7 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             if upstream: upstream.close()
 
     def do_OPTIONS(self) -> None:
-        if self.refused_by_origin():
+        if self.refused():
             return
         path = urllib.parse.urlsplit(self.path).path
         if path.startswith("/api/"):
@@ -1302,6 +1362,7 @@ def serve_proxy(directory, port, bind, daemon_url, daemon=None, frontend_url='',
     server_class = EditorHTTPServer6 if ":" in bind else EditorHTTPServer
     with server_class(
             (bind, port), functools.partial(handler, directory=str(directory))) as server:
+        handler.own_hosts = own_hosts(bind, server.server_port)
         handler.own_origins = own_origins(bind, server.server_port)
         host = f"[{bind}]" if ":" in bind else bind
         print(f"Editor listening on http://{host}:{server.server_port}/", flush=True)
