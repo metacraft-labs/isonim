@@ -3,6 +3,7 @@
 ## MessageFormat 2. C and JS backends, and the same cases in the Nim VM.
 
 import std/[unittest, strutils]
+from std/unicode import Rune, toUTF8
 import isonim/i18n/mf2/scan
 
 proc params(src: string): seq[(string, ArgKind)] = parameters(scanMf2(src))
@@ -16,6 +17,16 @@ const tnText = ".input {$count :number}\n.match $count\none {{{$count} reply}}\n
 
 const vmParams = params(tnText)
 const vmRefused = refused("Hello {$name")
+
+proc localAfter(mark: string): string =
+  ## A .local whose required whitespace is `mark` alone.
+  ".local" & mark & "$n = {$count :number}\n{{x}}"
+
+# U+200E, U+200F and U+061C from their code points, pinned to the bytes the
+# scanner carried before they were written as escapes.
+let bidiMarks = [Rune(0x200E).toUTF8, Rune(0x200F).toUTF8, Rune(0x061C).toUTF8]
+const vmBidiAccepted = not refused(localAfter("\xE2\x80\x8E")) and
+  not refused(localAfter("\xE2\x80\x8F")) and not refused(localAfter("\xD8\x9C"))
 
 suite "MessageFormat 2 scanner":
   test "simple messages":
@@ -81,6 +92,15 @@ suite "MessageFormat 2 scanner":
 
   test "a selector annotated through a chain of .local declarations":
     check not refused(".input {$x :number}\n.local $y = {$x}\n.match $y\none {{a}}\n* {{b}}")
+
+  test "bidi marks count as whitespace, byte for byte":
+    check bidiMarks == ["\xE2\x80\x8E", "\xE2\x80\x8F", "\xD8\x9C"]
+    for mark in bidiMarks:
+      check params(localAfter(mark)) == @[("count", akNumber)]
+    # Negative control: a format character that is not a bidi mark
+    # (U+200D ZERO WIDTH JOINER) is not whitespace.
+    check refused(localAfter(Rune(0x200D).toUTF8))
+    check vmBidiAccepted
 
   test "the same results in the Nim VM":
     check vmParams == @[("count", akNumber)]

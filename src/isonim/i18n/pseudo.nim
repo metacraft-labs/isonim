@@ -35,10 +35,10 @@ type
     text*: string   ## message text, or a formatted placeholder value
 
 const
-  rlo = "‮"
-  pdf = "‬"
-  fsi = "⁨"
-  pdi = "⁩"
+  rlo = "\u{202E}"
+  pdf = "\u{202C}"
+  fsi = "\u{2068}"
+  pdi = "\u{2069}"
   filler = "one two three four five six seven eight nine ten "
   lower = ["å", "ƀ", "ç", "ð", "é", "ƒ", "ĝ", "ĥ", "î", "ĵ", "ķ", "ļ", "ɱ",
            "ñ", "ö", "þ", "ǫ", "ŕ", "š", "ţ", "û", "ṽ", "ŵ", "ẋ", "ý", "ž"]

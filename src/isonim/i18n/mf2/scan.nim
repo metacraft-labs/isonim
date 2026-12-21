@@ -53,8 +53,8 @@ proc skipWs(sc: var Scanner): bool =
   let start = sc.p
   while not sc.atEnd:
     if sc.peek in wsChars: inc sc.p
-    elif sc.s.continuesWith("‎", sc.p) or sc.s.continuesWith("‏", sc.p): sc.p += 3
-    elif sc.s.continuesWith("؜", sc.p): sc.p += 2
+    elif sc.s.continuesWith("\u{200E}", sc.p) or sc.s.continuesWith("\u{200F}", sc.p): sc.p += 3
+    elif sc.s.continuesWith("\u{061C}", sc.p): sc.p += 2
     else: break
   sc.p > start
 

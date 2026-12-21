@@ -3,6 +3,7 @@
 ## them), on the C and JS backends.
 
 import std/[unittest, strutils, json, tables]
+from std/unicode import Rune, toUTF8
 import isonim/i18n/[pseudo, locale]
 
 const
@@ -92,3 +93,18 @@ suite "pseudo-locale tags":
     check pseudoKind(toLocale("de")) == pkNone
     check direction(toLocale("ar-XB")) == rtl
     check pluralDataLocale(toLocale("ar-XB")) == "en"
+
+suite "ar-XB bidi controls":
+  test "RLO, PDF, FSI and PDI are the UTF-8 bytes of their code points":
+    # The expectation is built from code points, and pinned to the bytes the
+    # source carried before its controls were written as escapes, so a wrong
+    # escape in pseudo.nim fails here and not only in the vectors.
+    let (rlo, pdf, fsi, pdi) = (Rune(0x202E).toUTF8, Rune(0x202C).toUTF8,
+                                Rune(0x2068).toUTF8, Rune(0x2069).toUTF8)
+    check rlo == "\xE2\x80\xAE"
+    check pdf == "\xE2\x80\xAC"
+    check fsi == "\xE2\x81\xA8"
+    check pdi == "\xE2\x81\xA9"
+    check pseudoMessage(pkMirrored,
+      [textPart("a"), placeholder("b"), textPart("c")]) ==
+      rlo & "a" & pdf & fsi & "b" & pdi & rlo & "c" & pdf

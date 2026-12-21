@@ -6,19 +6,27 @@
 ## Intl.NumberFormat (ICU 76, CLDR 46), which agrees for all of them.
 
 import std/unittest
+from std/unicode import Rune, toUTF8
 import isonim/i18n/[numfmt, locale, plural, decimal]
 
 const
   nbsp = " "
   nnbsp = " "
-  lrm = "‎"
-  rlm = "‏"
+  lrm = "\u{200E}"
+  rlm = "\u{200F}"
 
 proc fmt(tag: string, n: I18nNumber, o = NumberOptions()): string =
   formatNumber(toLocale(tag), n, o)
 
 proc cur(code: string, display = cdSymbol): NumberOptions =
   NumberOptions(style: nsCurrency, currency: code, currencyDisplay: display)
+
+suite "bidi marks":
+  test "lrm and rlm are the UTF-8 bytes of U+200E and U+200F":
+    check lrm == Rune(0x200E).toUTF8
+    check rlm == Rune(0x200F).toUTF8
+    check lrm == "\xE2\x80\x8E"
+    check rlm == "\xE2\x80\x8F"
 
 suite "decimal":
   test "grouping and decimal symbols per locale":
