@@ -256,7 +256,7 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
     proc stillMounted(): bool = not bridge.disposed
     let live = stillMounted
     {.emit: ["""
-      (function(live, shell, selected) {
+      (function(live, shell, selected, boxOf, nextFrame) {
         var reveal = function() {
           if (!live() || !shell.isConnected) return;
           var rows = Array.from(shell.querySelectorAll('[data-story-row][aria-current="true"]'))
@@ -267,12 +267,11 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
           if (!row) return;
           var tree = shell.querySelector('[data-sidebar-story-tree="true"]');
           if (tree && tree.contains(row)) {
-            var tr = tree.getBoundingClientRect();
-            var rr = row.getBoundingClientRect();
+            var tr = boxOf(tree);
+            var rr = boxOf(row);
             var pad = 24;
-            if (rr.top < tr.top + pad || rr.bottom > tr.bottom - pad) {
-              var targetTop = tree.scrollTop + (rr.top - tr.top) - Math.max(0, (tr.height - rr.height) / 2);
-              tree.scrollTop = Math.max(0, targetTop);
+            if (rr.y < tr.y + pad || rr.y + rr.height > tr.y + tr.height - pad) {
+              tree.scrollBy(0, (rr.y - tr.y) - Math.max(0, (tr.height - rr.height) / 2));
             }
           } else {
             row.scrollIntoView({block:'center', inline:'nearest'});
@@ -280,11 +279,9 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
         };
         queueMicrotask(function() {
           reveal();
-          if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(reveal);
-          }
+          nextFrame(reveal);
         });
-      })(""", live, ", ", shell, ", ", selected, ");"].}
+      })(""", live, ", ", shell, ", ", selected, ", ", measureBox, ", ", nextFrame, ");"].}
   vm.controlFocusAdapter = proc(target: string): bool =
     let shell = root
     let name = target.cstring

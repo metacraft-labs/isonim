@@ -8,6 +8,7 @@ import nim_agents/activity_presentation
 import isonim/editor/control
 
 import isonim/core/[signals, computation, owner, batch]
+import isonim/core/nondet as nondet
 import isonim/viewmodel
 import isonim/dsl/ui
 import isonim/editor/views/ct_icons
@@ -949,10 +950,12 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
           el.style.height = 'auto';
           el.style.height = Math.min(el.scrollHeight + 2, 180) + 'px';
         }
-        el.addEventListener('input', fit);
         el.__isonimFitComposer = fit;
-        requestAnimationFrame(fit);
       })(""", promptInput, ",", liveView, ");"].}
+    let fitComposer = proc() =
+      {.emit: [promptInput, ".__isonimFitComposer();"].}
+    listen(promptInput, "input", fitComposer)
+    discard nondet.requestFrame(fitComposer)
   r.appendChild(inputArea, inputRow)
   # Closing a conversation (also the recovery when a stream is
   # interrupted) is the × on the active chat tab (shell.nim).

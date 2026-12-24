@@ -13,6 +13,7 @@
 import std/[strutils, tables]
 
 import isonim/core/[computation, owner, signals]
+import isonim/core/nondet as nondet
 import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/viewmodels
@@ -20,6 +21,23 @@ import isonim/editor/workspace_controls
 import isonim/editor/views/widgets/choice_group
 import isonim/editor/views/ct_icons
 import isonim/editor/views/view_lifecycle
+
+when defined(js):
+  import std/jsffi as jsffi
+  # The dropdowns' listeners and box reads go through the nondet seams.
+  proc settingsListenOn(node: jsffi.JsObject; event: cstring;
+      handler: proc(ev: jsffi.JsObject); capture: bool): nondet.ListenerDisposer =
+    ## The listen seam; the returned disposer removes the registration. It is
+    ## registered with no owner, because each dropdown's own cleanup removes
+    ## its listeners. The event name is a cstring because a captured Nim string
+    ## reaches the listener encoded.
+    var disposer: nondet.ListenerDisposer
+    runWithOwner(nil, proc() =
+      disposer = nondet.listen[jsffi.JsObject](node, $event, handler, capture))
+    disposer
+  proc settingsBoxOf(el: jsffi.JsObject): nondet.Rect =
+    ## The measure seam: the element's bounding rectangle.
+    nondet.measure(el)
 
 const
   scBgSurface = "var(--isonim-bg-surface, #F2EFE9)"
@@ -274,13 +292,15 @@ proc renderSingleSettingControl[R, E](
         querySig.val = $q
       let closeCb = proc() =
         openSig.val = false
+      let listenOn = settingsListenOn
       {.emit: ["""
-        (function (trig, pop, inp, onInp, onClose) {
+        (function (trig, pop, inp, onInp, onClose, listenOn) {
+          var disposers = [];
           if (inp) {
-            inp.addEventListener('input', function () { onInp(inp.value || ''); });
-            inp.addEventListener('keydown', function (e) {
+            disposers.push(listenOn(inp, 'input', function () { onInp(inp.value || ''); }, false));
+            disposers.push(listenOn(inp, 'keydown', function (e) {
               if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); }
-            });
+            }, false));
           }
           var onDown = function (e) {
             if (pop.style.display === 'none') return;
@@ -292,13 +312,12 @@ proc renderSingleSettingControl[R, E](
               e.preventDefault(); e.stopPropagation(); onClose();
             }
           };
-          document.addEventListener('mousedown', onDown, true);
-          window.addEventListener('keydown', onKey, true);
+          disposers.push(listenOn(document, 'mousedown', onDown, true));
+          disposers.push(listenOn(window, 'keydown', onKey, true));
           pop.__wsCleanup = function () {
-            document.removeEventListener('mousedown', onDown, true);
-            window.removeEventListener('keydown', onKey, true);
+            disposers.splice(0).forEach(function (dispose) { dispose(); });
           };
-        })(""", trigEl, ", ", popEl, ", ", srchEl, ", ", onInputCb, ", ", closeCb, ");"].}
+        })(""", trigEl, ", ", popEl, ", ", srchEl, ", ", onInputCb, ", ", closeCb, ", ", listenOn, ");"].}
       onCleanup proc() =
         {.emit: ["if (", popEl, " && ", popEl, ".__wsCleanup) ", popEl, ".__wsCleanup();"].}
 
@@ -309,11 +328,12 @@ proc renderSingleSettingControl[R, E](
         when isDomViewHost(E):
           var pl = 0.0
           var pt = 0.0
+          let boxOf = settingsBoxOf
           {.emit: ["""
-            if (""", trigEl, """ && """, trigEl, """.getBoundingClientRect) {
-              var b = """, trigEl, """.getBoundingClientRect();
-              """, pl, """ = Math.max(8, Math.min(b.left, window.innerWidth - 190));
-              """, pt, """ = b.bottom + 4;
+            if (""", trigEl, """) {
+              var b = """, boxOf, """(""", trigEl, """);
+              """, pl, """ = Math.max(8, Math.min(b.x, window.innerWidth - 190));
+              """, pt, """ = b.y + b.height + 4;
             }
           """].}
           r.setStyle(popEl, "left", $pl & "px")
@@ -636,19 +656,21 @@ proc renderSettingsMenuButton[R, E](
       querySig.val = $q
     let closeCb = proc() =
       openSig.val = false
+    let listenOn = settingsListenOn
+    {.emit: [popEl, ".__menuDisposers = [];"].}
     if showSearch:
       {.emit: ["""
-        if (""", searchEl, """) {
-          """, searchEl, """.addEventListener('input', function () {
-            """, onInputCb, """(""", searchEl, """.value || '');
-          });
-          """, searchEl, """.addEventListener('keydown', function (e) {
-            if (e.key === 'Escape') { e.preventDefault(); """, closeCb, """(); }
-          });
-        }
-      """].}
+        (function (pop, inp, onInp, onClose, listenOn) {
+          if (!inp) return;
+          pop.__menuDisposers.push(listenOn(inp, 'input', function () {
+            onInp(inp.value || '');
+          }, false));
+          pop.__menuDisposers.push(listenOn(inp, 'keydown', function (e) {
+            if (e.key === 'Escape') { e.preventDefault(); onClose(); }
+          }, false));
+        })(""", popEl, ", ", searchEl, ", ", onInputCb, ", ", closeCb, ", ", listenOn, ");"].}
     {.emit: ["""
-      (function (trig, pop, onClose) {
+      (function (trig, pop, onClose, listenOn) {
         var onDown = function (e) {
           if (pop.style.display === 'none') return;
           if (trig.contains(e.target) || pop.contains(e.target)) return;
@@ -663,13 +685,12 @@ proc renderSettingsMenuButton[R, E](
             e.preventDefault(); onClose();
           }
         };
-        document.addEventListener('mousedown', onDown, true);
-        window.addEventListener('keydown', onKey, true);
+        pop.__menuDisposers.push(listenOn(document, 'mousedown', onDown, true));
+        pop.__menuDisposers.push(listenOn(window, 'keydown', onKey, true));
         pop.__menuCleanup = function () {
-          document.removeEventListener('mousedown', onDown, true);
-          window.removeEventListener('keydown', onKey, true);
+          pop.__menuDisposers.splice(0).forEach(function (dispose) { dispose(); });
         };
-      })(""", trigEl, ", ", popEl, ", ", closeCb, ");"].}
+      })(""", trigEl, ", ", popEl, ", ", closeCb, ", ", listenOn, ");"].}
     onCleanup proc() =
       {.emit: ["if (", popEl, " && ", popEl, ".__menuCleanup) ", popEl, ".__menuCleanup();"].}
 
@@ -681,11 +702,12 @@ proc renderSettingsMenuButton[R, E](
       when isDomViewHost(E):
         var pl = 0.0
         var pt = 0.0
+        let boxOf = settingsBoxOf
         {.emit: ["""
-          if (""", trigEl, """ && """, trigEl, """.getBoundingClientRect) {
-            var b = """, trigEl, """.getBoundingClientRect();
-            """, pl, """ = Math.max(8, Math.min(b.left, window.innerWidth - 330));
-            """, pt, """ = b.bottom + 5;
+          if (""", trigEl, """) {
+            var b = """, boxOf, """(""", trigEl, """);
+            """, pl, """ = Math.max(8, Math.min(b.x, window.innerWidth - 330));
+            """, pt, """ = b.y + b.height + 5;
           }
         """].}
         r.setStyle(popEl, "left", $pl & "px")
