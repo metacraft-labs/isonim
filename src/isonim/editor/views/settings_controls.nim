@@ -340,7 +340,8 @@ proc renderSingleSettingControl[R, E](
           r.setStyle(popEl, "top", $pt & "px")
         r.setStyle(popEl, "display", "flex")
         when isDomViewHost(E):
-          {.emit: ["setTimeout(function(){ try { if (", srchEl, ") ", srchEl, ".focus(); } catch(e){} }, 0);"].}
+          discard nondet.scheduleAt(0, proc() =
+            {.emit: ["try { if (", srchEl, ") ", srchEl, ".focus(); } catch(e){}"].})
       else:
         r.setStyle(popEl, "display", "none")
 
@@ -715,7 +716,8 @@ proc renderSettingsMenuButton[R, E](
       r.setStyle(popEl, "display", "flex")
       if showSearch:
         when isDomViewHost(E):
-          {.emit: ["setTimeout(function(){ try { if (", searchEl, ") ", searchEl, ".focus(); } catch(e){} }, 0);"].}
+          discard nondet.scheduleAt(0, proc() =
+            {.emit: ["try { if (", searchEl, ") ", searchEl, ".focus(); } catch(e){}"].})
     else:
       r.setStyle(popEl, "display", "none")
 

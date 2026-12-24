@@ -2190,7 +2190,7 @@ _require-dev-chromium:
     fi
 
 # Build everything, then run the six static in-repo Playwright projects (51 tests).
-test-browser-all: node-deps browser-test-deps test-editor-vector-canvas-gui test-editor-agent-highlight-fallback-gui
+test-browser-all: node-deps browser-test-deps test-editor-vector-canvas-gui test-editor-agent-highlight-fallback-gui test-editor-settings-controls-gui
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_example_reset_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_undo_batch_gui.mjs
     cd tests/browser && PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} npx playwright test --project=demo-app --project=hmr --project=hmr-parametric --project=hmr-transport --project=web-worker --project=worker-steps --project=editor-example
@@ -2500,6 +2500,15 @@ deferred-flush-paint-build:
 
 test-deferred-flush-paint: _require-dev-chromium node-deps deferred-flush-paint-build
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_deferred_flush_paint.mjs
+
+# The workspace settings dropdowns in headless Chromium: placement, focus, what
+# closes them, and the removal of their document and window listeners.
+editor-settings-controls-build:
+    mkdir -p build/editor-settings-controls
+    {{rq}} nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-settings-controls/page.js tests/helpers/editor_settings_controls_page.nim
+
+test-editor-settings-controls-gui: _require-dev-chromium node-deps editor-settings-controls-build
+    {{rq}} timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_settings_controls_gui.mjs
 
 # Functional inspector popup geometry, focus and private-source acceptance.
 editor-popup-build:
