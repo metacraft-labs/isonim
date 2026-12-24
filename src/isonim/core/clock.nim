@@ -17,6 +17,11 @@ type
     when defined(isonimRecordable):
       maintenance: bool
 
+  ClockKind = enum
+    ## Which of this module's clocks an object is, readable without its
+    ## runtime type (see `adoptReloadedClock`).
+    ckOther, ckReal, ckTest
+
   ClockBase* = ref object of RootObj
     ## Base type for all clocks.
     dispatchSequence*: uint64
@@ -24,6 +29,7 @@ type
       randomDrawCount*: uint64
       checkpointDispatch*: proc()
     lastTimerId: int
+    kind: ClockKind
     ## Boundary backend state shared by RealClock and TestClock.
     when defined(isonimNondetCoverage):
       seamCalls*: Table[string, int] ## Explicit test coverage instrumentation only.
@@ -159,10 +165,37 @@ proc setTime*(clock: TestClock; t: float64) =
     clock.currentTime = t
 
 proc newTestClock*(startTime: float64 = 0.0): TestClock =
-  TestClock(scripted: true, currentTime: startTime, scheduled: @[], nextId: 1)
+  TestClock(kind: ckTest, scripted: true, currentTime: startTime, scheduled: @[], nextId: 1)
 
 proc newRealClock*(): RealClock =
-  RealClock()
+  RealClock(kind: ckReal)
+
+when defined(js) and not defined(isonimDirectNondet):
+  proc takeTypeOf(clock, fresh: ClockBase) {.importjs: "(#.m_type = #.m_type)".}
+
+  proc adoptReloadedClock() =
+    ## A hot reload evaluates the page's bundle again in the same page.
+    ## `currentClock` keeps its object, but the second evaluation creates new
+    ## runtime type objects, and Nim's method dispatch compares those by
+    ## identity. Without this, no method matches the kept clock and every call
+    ## returns 0 without an error: timers never run and the time stands at 0.
+    ## Giving the clock the new type object of its own kind keeps it, its
+    ## timers and their ids working. A clock this module did not make
+    ## (`ckOther`) is left as it is, so it still stops working.
+    ##
+    ## Limit: the global's name holds a number that depends on the whole
+    ## bundle. A source edit can change it, and then the reload installs a new
+    ## clock. One-shot timers of the old clock still run, once. They can no
+    ## longer be cancelled, and a repeating timer stops after its next run.
+    ## The new clock counts its ids from 1 again, so an id kept from before the
+    ## reload can name one of the new timers: do not carry ids across a reload.
+    if currentClock == nil: return
+    case currentClock.kind
+    of ckReal: takeTypeOf(currentClock, newRealClock())
+    of ckTest: takeTypeOf(currentClock, newTestClock())
+    of ckOther: discard
+
+  adoptReloadedClock()
 
 when defined(isonimRecordable):
   proc scheduleCheckpointMaintenance*(clock: ClockBase; cb: proc(); delayMs: float64): proc() =

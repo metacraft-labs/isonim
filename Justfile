@@ -2492,6 +2492,16 @@ test-dev-shell:
     {{rq}} bash tests/test_dev_shell_linked_worktree.sh
     {{rq}} bash tests/test_dev_shell_keeps_repro_hooks.sh
 
+# The clock seams across a hot reload: the page, and the same page after an
+# edit that changes the names in its bundle.
+nondet-reload-build:
+    mkdir -p build/nondet-reload
+    {{rq}} nim js --path:src --path:../nim-everywhere/src -o:build/nondet-reload/page.js tests/helpers/nondet_reload_page.nim
+    {{rq}} nim js -d:nondetReloadEdited --path:src --path:../nim-everywhere/src -o:build/nondet-reload/edited.js tests/helpers/nondet_reload_page.nim
+
+test-nondet-reload-gui: _require-dev-chromium node-deps nondet-reload-build
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_nondet_reload_gui.mjs
+
 # The opt-in deferred flush drains before the next paint, in headless
 # Chromium: the page alone, and with the nondeterminism seam's clock hook.
 deferred-flush-paint-build:
@@ -2512,7 +2522,7 @@ test-editor-settings-controls-gui: _require-dev-chromium node-deps editor-settin
     {{rq}} timeout --signal=TERM --kill-after=15s 180s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_settings_controls_gui.mjs
 
 # Functional inspector popup geometry, focus and private-source acceptance.
-editor-popup-build:
+editor-popup-build: nondet-reload-build
     mkdir -p build/editor-popup
     {{rq}} nim js -d:isonimCatalogOnlyPopup --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-popup/editor.js tests/helpers/editor_popup_workspace.nim
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" --check build/editor-popup/editor.js
@@ -2526,6 +2536,7 @@ test-editor-popup: _require-dev-chromium node-deps isonim-review-build editor-po
     {{rq}} nim c -r --out:build/test_signals_popup tests/test_signals.nim
     {{rq}} nim js -r --out:build/test_signals_popup.js tests/test_signals.nim
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_core_owner_hmr.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_nondet_reload_gui.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_popover_geometry.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_selection_restore_gui.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_history_focus_resize_gui.mjs
