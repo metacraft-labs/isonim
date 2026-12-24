@@ -175,6 +175,9 @@ type
     numericCssValue*: proc(value: string): string {.closure.}
     numericFormat*: proc(value: float): string {.closure.}
     readOnlyReason*: proc(): string {.closure.}
+    unmeasured*: proc(): string {.closure.}
+      ## Why the row's value was not read (``InspectorRowWiring.unmeasured``):
+      ## a numeric row then shows nothing rather than a number no one saw.
     cssProperty*: string
       ## The CSS property this row edits (``"padding-top"``,
       ## ``"font-size"``, …). The row had no representation for this
@@ -426,6 +429,7 @@ proc propertyRowNumeric*(name: string;
     onVariableNameClick: onVariableNameClick,
     numericCssValue: wiring.numericCssValue, numericFormat: wiring.numericFormat,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
     commitMessage: wiring.commitMessage,
@@ -454,6 +458,7 @@ proc propertyRowColor*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
     commitMessage: wiring.commitMessage,
@@ -482,6 +487,7 @@ proc propertyRowChoice*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
     commitMessage: wiring.commitMessage,
@@ -509,6 +515,7 @@ proc propertyRowText*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
     commitMessage: wiring.commitMessage,
@@ -536,6 +543,7 @@ proc propertyRowBoolean*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
     commitMessage: wiring.commitMessage,
@@ -1386,13 +1394,19 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
             else: unparsedSource.val = source
         proc shown(value: float): string =
           writtenNumberText(cfg, untrack(proc(): WrittenNumber = written.val), value)
+        proc unread(): bool =
+          ## The capture did not read the value (``unmeasured``): nothing is
+          ## shown for it.
+          cfg.unmeasured != nil and cfg.unmeasured().len > 0
         proc shownNow(): string =
           ## What the field shows for the row's committed state: an authored
           ## or typed value that is not a number as written, else the number.
           let raw = untrack(proc(): string = unparsedSource.val)
           if raw.len > 0: raw
+          elif untrack(unread): ""
           else: shown(untrack(proc(): float = cfg.numericValue.val))
-        r.setInputValue(inputNode, shown(cfg.numericValue.val))
+        r.setInputValue(inputNode,
+          if untrack(unread): "" else: shown(cfg.numericValue.val))
 
         # Reactive bind — when ``numericValue`` mutates externally the
         # input mirrors it (e.g. variable updates, undo). When the user
@@ -1402,6 +1416,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
           let v = cfg.numericValue.val
           let spelled = written.val
           let displayed = if unparsedSource.val.len > 0: unparsedSource.val
+                          elif unread(): ""
                           else: writtenNumberText(cfg, spelled, v)
           r.setInputValue(inputNode, displayed)
           r.setAttribute(inputNode, "data-committed-value", displayed)

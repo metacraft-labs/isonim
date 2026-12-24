@@ -333,6 +333,67 @@ suite "the box model disclosure":
         "Border 1"
       check textOf(findByAttr(panel, "data-box-model-size", "true")) ==
         "420 \xC3\x97 53"
+      # Everything was measured: no note.
+      check display(findByAttr(panel, "data-box-model-unmeasured", "true")) == "none"
+      dispose()
+
+  test "a value the capture did not read at rest is shown as not measured":
+    # The preview's capture leaves a state rule in force while a running
+    # transition depends on it, and does not read what that rule may change
+    # (`@withheld`, editor spec "Visual box model": the content box and the
+    # sides are read at rest): the property carries the reason and no value,
+    # the field shows nothing, the size shows `-`, and an edit that starts
+    # from the field is refused with the reason. The reason is said in words
+    # under the box, with what it applies to, since the fields and the size
+    # show nothing (spec: a refused edit explains the refusal).
+    const reason = "Not measured: the page is animating something this " &
+      "value depends on."
+    let captured = previewDomElementRef(
+      StoryRenderMetadata(sourceFile: DemoFoundationSource, sourceLine: 9),
+      "article", "component-edit-preview", "destination-card", "", "",
+      "article.destination-card", DemoFoundationSource, 9,
+      "block", "static", "", "", "18px", "4px 8px", "420px", "",
+      "", "1px", "", "", "", "", "", "", "", "420", "",
+      "", "card", "card", "classes.destination-card", "", "",
+      computedStyles = "padding-top=;height=",
+      sideRules = "@withheld\tpadding-top\x1fheight\x1fpadding-bottom\t" & reason)
+    var byName = initTable[string, PropertyInfo]()
+    for prop in captured.properties: byName[prop.name] = prop
+    for name in ["padding-top", "height", "padding-bottom"]:
+      check byName.hasKey(name)
+      check byName[name].value == ""
+      check byName[name].unmeasured == reason
+    # Values it did read are as captured.
+    check byName["width"].value == "420px"
+    check byName["width"].unmeasured == ""
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      var element = boxElement()
+      for prop in element.properties.mitems:
+        if prop.name in ["padding-top", "height"]:
+          prop.value = ""
+          prop.unmeasured = reason
+      let vm = boxVm(foundation, element = element)
+      let panel = renderInspectorPanel[MockRenderer, MockNode](r, vm)
+      let top = panel.field("Padding top")
+      need(top)
+      check r.inputOf(top) == ""
+      check attr(top, "title") == reason
+      check textOf(findByAttr(panel, "data-box-model-size", "true")) ==
+        "420 \xC3\x97 -"
+      let note = findByAttr(panel, "data-box-model-unmeasured", "true")
+      check textOf(note) == reason & " (Padding top, Height)"
+      check display(note) == "block"
+      r.typeInto(top, "30")
+      top.press("Enter")
+      check textOf(panel.boxMessage) == "Padding top: " & reason
+      check vm.stacks == (0, 0)
+      check foundation[] == DemoFoundationInitialSource
+      # A side that was read stays editable.
+      check r.inputOf(panel.field("Padding left")) == "18"
+      check not panel.field("Padding left").hasAttr("readonly")
       dispose()
 
   test "a side the selection exposes only through its shorthand is shown and read-only":

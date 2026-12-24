@@ -24,6 +24,12 @@
  * preview's scale: the drag must report the same start to the editor, show
  * the same value while the pointer moves, and write the same rule.
  *
+ * While the page runs an animation, a drag or a command that would start
+ * from a value a state rule left in force may change is refused with the
+ * reason, and a resize is refused only where a running transition could see
+ * the trial size or change what it measures; the animations run on either
+ * way.
+ *
  * No mocks. The host (`tests/helpers/editor_shorthand_order_workspace.nim`)
  * is the editor example with its real writer, preview document and browser
  * selection bridge, with the card rule's `width` mapped. The page is served
@@ -610,6 +616,108 @@ try {
     // The faults are reported on purpose; nothing else may throw.
     // (None reaches the page as an exception any more: the gesture that
     // asked for the read catches it once it is reported.)
+  }
+
+  // 10. While the page runs an animation (editor spec "Visual box
+  // model"): a state rule a running animation
+  // depends on stays in force while it runs, and what it may change is not
+  // measured, so a drag or a context command that would start from it is
+  // refused with the reason beside the selection, and nothing is sent or
+  // written. A resize is refused only where a running transition could see
+  // the trial size or change what it measures (one inside the element or on
+  // it, one beside it in a flex row, and any animation inside it that a
+  // `@container` rule on its size runs);
+  // with a progress bar elsewhere on the page and a spinner inside the card
+  // it runs as with nothing running. Either way every animation of the
+  // page runs on: the same object, at its own time, with the same effect,
+  // and no transition or animation event.
+  if(run('running')){
+    const notMeasured='Not measured: the page is animating something this value depends on.';
+    const notResized='Not resized: the page is animating something this element\'s size depends on. Try again when it has stopped.';
+    const spin='@keyframes atrestspin { to { transform: rotate(360deg); } }\n.destination-card > :first-child { display: inline-block; animation: atrestspin 120s linear infinite; }\n';
+    const watch=()=>card().evaluate(()=>{window.__atRestEvents=[];for(const t of ['transitionrun','transitionstart','transitionend','transitioncancel','animationstart','animationcancel','animationend'])window.addEventListener(t,e=>window.__atRestEvents.push(t+':'+(e.propertyName||e.animationName)),true);
+      const all=document.getAnimations();window.__atRestSnap={list:all,effects:all.map(a=>a.effect),times:all.map(a=>a.currentTime),tl:document.timeline.currentTime};return all.map(a=>(a.transitionProperty||a.animationName)+':'+a.playState);});
+    const ranOn=()=>card().evaluate(()=>{const s=window.__atRestSnap;const now=document.getAnimations();const moved=document.timeline.currentTime-s.tl;
+      return {same:s.list.map((a,i)=>now.includes(a)&&a.playState==='running'&&a.effect===s.effects[i]&&Math.abs((a.currentTime-s.times[i])-moved)<1),events:window.__atRestEvents.slice()};});
+    const allOn=(list)=>({same:list.map(()=>true),events:[]});
+    const message=()=>frame().locator('#isonim-editor-box-drag-message').evaluate(n=>n.textContent).catch(()=>'');
+    // The control: a resize with nothing running.
+    await open(base);
+    const control=await drag('Resize selected element',-12,0,'up',['width']);
+    assert.notEqual(control.rule,'nothing','control: the resize writes');
+    // A drag and a command against a value a rule left in force may change
+    // while a state makes it match (the pointer in the preview hovers the
+    // body): the card's own top padding (its rule matches the card the
+    // spinner is laid out in), and the card's box as drawn (a transform).
+    for(const [what,css] of [['padding','body:hover .destination-card { padding-top: 18px; }\n'],
+      ['transform','body:hover .destination-card { transform: translateX(2px); }\n']]){
+      await open(base,spin+css);
+      const running=await watch();
+      assert.deepEqual(running,['atrestspin:running'],what+': the spinner runs');
+      const r=await drag('Adjust padding top',0,12,'up',['padding-top']);
+      assert.deepEqual(starts(r.sent),[],what+': the press starts no drag');
+      assert.equal(r.rule,'nothing',what+': nothing is written');
+      assert.equal(await message(),notMeasured,what+': the reason is beside the selection');
+      const m=await menu('Paste styles');
+      assert.deepEqual(context(m.sent),[],what+': the command is not sent');
+      assert.equal(m.rule,'nothing',what+': the command writes nothing');
+      assert.equal(await message(),notMeasured,what+': the command\'s reason is beside the selection');
+      assert.deepEqual(await ranOn(),allOn(running),what+': every animation runs on');
+      cases.push(what+' a running animation depends on: a drag and a command are refused with the reason, and the animation runs on');
+    }
+    // A layout transition inside the card, and one on the card itself: the
+    // resize is refused, before anything is done to the card's own
+    // transitions.
+    for(const [what,start,css] of [['inside',n=>{const k=n.firstElementChild;k.style.transition='width 120s linear';k.style.width='40px';getComputedStyle(k).width;k.style.width='80px';getComputedStyle(k).width;}],
+      ['on the card',n=>{n.style.transition='padding-bottom 120s linear';getComputedStyle(n).paddingBottom;n.style.paddingBottom='30px';getComputedStyle(n).paddingBottom;}],
+      // A flex item beside the card: its width sizes the card's.
+      ['beside the card in a flex row',n=>{const s=document.createElement('div');s.className='atrest-sib';n.after(s);getComputedStyle(s).width;s.style.width='80px';getComputedStyle(s).width;},
+        ':has(> .destination-card) { display: flex; }\n.atrest-sib { flex: none; width: 40px; height: 10px; transition: width 120s linear; }\n'],
+      // The card a size container, and an animation inside it that a
+      // `@container` rule on the card's width runs: a trial width can
+      // end it and start it again.
+      ['inside the card a container query runs',n=>{},
+        '.destination-card { container-type: inline-size; }\n@keyframes atrestfade { to { opacity: 0.5; } }\n@container (min-width: 400px) { .destination-card > :first-child { animation: atrestspin 120s linear infinite, atrestfade 120s linear infinite; } }\n']]){
+      await open(base,spin+(css||''));
+      await card().evaluate(start);
+      await p.waitForTimeout(300);
+      const moving=await watch();
+      assert.equal(moving.length,2,what+': the spinner and the transition run: '+moving);
+      const refused=await drag('Resize selected element',-12,0,'up',['width']);
+      assert.equal(refused.rule,'nothing',what+': the resize writes nothing');
+      assert.deepEqual(starts(refused.sent),[],what+': the press starts no resize');
+      assert.equal(await message(),notResized,what+': the reason is beside the selection');
+      assert.deepEqual(await ranOn(),allOn(moving),what+': every animation runs on');
+      cases.push('a layout transition '+what+': the resize is refused with the reason, and it runs on');
+    }
+    // A transform animation on the card's parent: a transform where
+    // the card is laid out scales the handle's pointer distance, so the
+    // resize is refused, as for any animation there that moves more than
+    // paint.
+    {
+      await open(base,spin+'@keyframes atrestsway { to { transform: translateX(3px); } }\n:has(> .destination-card) { animation: atrestsway 120s linear infinite; }\n');
+      await p.waitForTimeout(300);
+      const moving=await watch();
+      assert.deepEqual(moving.slice().sort(),['atrestspin:running','atrestsway:running'],'ancestor transform: the spinner and the parent\'s animation run');
+      const refused=await drag('Resize selected element',-12,0,'up',['width']);
+      assert.equal(refused.rule,'nothing','ancestor transform: the resize writes nothing');
+      assert.deepEqual(starts(refused.sent),[],'ancestor transform: the press starts no resize');
+      assert.equal(await message(),notResized,'ancestor transform: the reason is beside the selection');
+      assert.deepEqual(await ranOn(),allOn(moving),'ancestor transform: every animation runs on');
+      cases.push('a transform animation on the card\'s parent: the resize is refused with the reason, and it runs on');
+    }
+    // A progress bar elsewhere, and the spinner (a transform) inside the
+    // card: the resize runs as the control's, and both run on while it does.
+    await open(base,spin+'.atrest-bar { position: fixed; left: 0; bottom: 0; height: 4px; width: 10px; background: #333; transition: width 120s linear; }\n');
+    await card().evaluate(()=>{const b=document.createElement('div');b.className='atrest-bar';document.body.appendChild(b);getComputedStyle(b).width;b.style.width='300px';getComputedStyle(b).width;});
+    await p.waitForTimeout(300);
+    const elsewhere=await watch();
+    assert.deepEqual(elsewhere.slice().sort(),['atrestspin:running','width:running'],'elsewhere: the spinner and the bar run');
+    const allowed=await drag('Resize selected element',-12,0,'up',['width'],undefined,undefined,ranOn);
+    assert.deepEqual(allowed.during.extra,allOn(elsewhere),'elsewhere: every animation runs on through the press and the moves');
+    assert.deepEqual(allowed.during.width,control.during.width,'elsewhere: the preview shows the control\'s size');
+    assert.equal(allowed.rule,control.rule,'elsewhere: the release writes the control\'s size');
+    cases.push('a progress bar elsewhere and a spinner inside the card: the resize runs as with nothing running, and they run on');
   }
 
   assert.deepEqual(errors,[]);

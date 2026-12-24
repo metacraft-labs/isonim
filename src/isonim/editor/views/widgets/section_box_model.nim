@@ -556,7 +556,7 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
   ## wirings, in `boxSides` order, which the padding sides commit through.
   var toggle, toggleText, chevron, panel, message, scopeHost, scopeNote: E
   var marginCells, paddingCells: array[4, E]
-  var marginAllCell, borderCaption, contentHost, contentSize: E
+  var marginAllCell, borderCaption, contentHost, contentSize, unmeasuredNote: E
   let host = ui(r):
     tdiv(`data-box-model-host` = "true",
          display = "flex", flex_direction = "column", gap = "4px",
@@ -645,6 +645,9 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
           tdiv()
           tdiv(ref = marginCells[2], display = "flex", justify_content = "center")
           tdiv()
+        tdiv(ref = unmeasuredNote, `data-box-model-unmeasured` = "true",
+             role = "note", display = "none",
+             font_size = "10px", color = textMuted, overflow_wrap = "anywhere")
         tdiv(ref = scopeHost, `data-box-model-scopes` = "true",
              display = "flex", flex_direction = "column", min_width = "0")
         tdiv(ref = scopeNote, `data-box-model-scope` = "true", role = "note",
@@ -738,8 +741,28 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
     let width = vm.boxPropertyValue("width")
     let height = vm.boxPropertyValue("height")
     r.setTextContent(contentSize,
-      (if width.isSome: boxModelDisplayValue(width.get) else: "-") & " \xC3\x97 " &
-      (if height.isSome: boxModelDisplayValue(height.get) else: "-"))
+      (if width.isSome and width.get.len > 0: boxModelDisplayValue(width.get)
+       else: "-") & " \xC3\x97 " &
+      (if height.isSome and height.get.len > 0: boxModelDisplayValue(height.get)
+       else: "-"))
+  # What the preview's capture did not measure (``PropertyInfo.unmeasured``):
+  # its field and the size show nothing for it, so the reason is said here
+  # in words, with what it applies to (editor spec: a refused edit explains
+  # the refusal).
+  createRenderEffect proc() =
+    var labels: seq[string]
+    var reason = ""
+    for name in ["margin-top", "margin-right", "margin-bottom", "margin-left",
+        "padding-top", "padding-right", "padding-bottom", "padding-left",
+        "width", "height"]:
+      let prop = vm.inspectorProperty(name)
+      if prop.isSome and prop.get.unmeasured.len > 0:
+        labels.add(if name in ["width", "height"]: name.capitalizeAscii
+                   else: boxModelFieldLabel(name))
+        if reason.len == 0: reason = prop.get.unmeasured
+    let text = if labels.len == 0: "" else: reason & " (" & labels.join(", ") & ")"
+    r.setTextContent(unmeasuredNote, text)
+    r.setStyle(unmeasuredNote, "display", if text.len > 0: "block" else: "none")
 
   # The scope the field last focused commits at, and its owner: the box model
   # has no per-row scope slot, so it shows the active field's.

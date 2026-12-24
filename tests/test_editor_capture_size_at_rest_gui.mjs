@@ -14,13 +14,17 @@
  *    (the hover rule renders, the card is taller), the card captured again
  *    shows the width and height it has with the pointer elsewhere.
  * 2. The same with the description's growth transitioned, captured while
- *    the transition runs: the capture reads where the page settles at rest.
+ *    the transition runs: the hover rule the running transition depends on
+ *    stays in force (holding it at rest would cancel the transition), and
+ *    it sets a layout property, so the card's width and height are not
+ *    measured: they are withheld, and the editor says why in words.
  * 3. The description, whose sibling (the title) grows while hovered in a
  *    flex column of fixed height: with the pointer on the title, the
  *    description captured again shows its height at rest.
  * Each case compares with the same capture with the pointer off the page
- * (the control), and checks that the capture changed nothing the preview
- * renders: the hovered element still renders its hover value after it.
+ * (the control; case 2's hovered capture withholds instead), and checks
+ * that the capture changed nothing the preview renders: the hovered element
+ * still renders its hover value after it.
  *
  * No mocks. The host (`tests/helpers/editor_shorthand_order_workspace.nim`)
  * is the editor example with its real writer, preview document and browser
@@ -112,6 +116,8 @@ try {
     return {before,after:await captured()};
   }
   const height=(node)=>node.evaluate(n=>getComputedStyle(n).height);
+  // Why the capture did not read ``name`` (`PropertyInfo.unmeasured`).
+  const unmeasured=(name)=>p.evaluate((name)=>{const str=(v)=>typeof v==='string'?v:(v?String.fromCharCode(...v):'');const q=globalThis.__isonimEditorVm.inspector.selectedElement.value.properties.find(x=>str(x.name)===name);return q?str(q.unmeasured):null;},name);
 
   // 1 and 2. A child grows while hovered.
   for(const [name,css] of [
@@ -128,11 +134,18 @@ try {
     if(css.includes('transition'))await p.waitForTimeout(400);
     const hovered=await height(card());
     const r=await recapture(card);
-    assert.deepEqual(r.after,control,name+': hovered, the card is captured at its size at rest ('+rest+'), not as it renders ('+hovered+')');
+    if(!css.includes('transition'))assert.deepEqual(r.after,control,name+': hovered, the card is captured at its size at rest ('+rest+'), not as it renders ('+hovered+')');
+    else{
+      // A running transition depends on the hover rule, which sets a layout
+      // property: the size is withheld, with the reason, not read at the
+      // transition's end or as it renders.
+      assert.deepEqual(r.after,{size:'- \u00d7 -',width:'',height:''},name+': hovered while the transition runs, the card\'s width and height are withheld (it renders '+hovered+')');
+      for(const prop of ['width','height'])assert.ok(/^Not measured: /.test(await unmeasured(prop)||''),name+': the '+prop+' says why it was not measured: '+(await unmeasured(prop)));
+    }
     assert.equal(await text().evaluate(n=>n.matches(':hover')),true,name+': the pointer is still on the child');
     if(!css.includes('transition'))assert.equal(await height(card()),hovered,name+': the capture changes nothing the preview renders');
     else assert.notEqual(await height(card()),rest,name+': the capture leaves the transition running');
-    cases.push(name+': the card is captured at its size at rest');
+    cases.push(name+(css.includes('transition')?': the card\'s size is withheld, with the reason':': the card is captured at its size at rest'));
   }
 
   // 3. A sibling grows while hovered, in a flex column of fixed height.

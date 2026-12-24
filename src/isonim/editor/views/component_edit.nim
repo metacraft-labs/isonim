@@ -963,13 +963,26 @@ __ISONIM_SCENE_GRAPH_WALK__
       edge: el.getBoundingClientRect()[a.edge]
     };
   }
+  // Whether ``object`` implements the interface ``name``, whatever realm
+  // made its JS wrapper. Chromium gives a DOM object one wrapper, made in
+  // the realm that first touches it: an element the editor's own frame
+  // reached first (its scene-graph reader walks the preview's document)
+  // has the editor's prototypes, and so does what is reached through it --
+  // a shadow root its `attachShadow` returns, that root's `getAnimations()`
+  // and their CSS transitions, its style sheets' rules. `instanceof` against
+  // this realm's constructor misses those, so that a running transition was
+  // not seen as one and a value it moves was read mid-flight. The
+  // interface's `Symbol.toStringTag` is the same in every realm.
+  function isInterface(object, name) {
+    try { return Object.prototype.toString.call(object) === '[object ' + name + ']'; } catch (e) { return false; }
+  }
   // Why the preview's `axis` does not follow a drag, from what holds it.
   function heldReason(el, axis, start) {
     // A CSS animation of the size overrides every declaration that is not
     // `!important`, the preview's included, and the forced trial below would
     // then name an `!important` rule that does not exist.
     const animations = el.getAnimations ? el.getAnimations().filter(function (an) {
-      if (typeof CSSTransition !== 'undefined' && an instanceof CSSTransition) return false;
+      if (isInterface(an, 'CSSTransition')) return false;
       const effect = an.effect;
       return !!(effect && effect.getKeyframes) && effect.getKeyframes().some(function (k) {
         return Object.prototype.hasOwnProperty.call(k, axis);
@@ -1451,23 +1464,26 @@ __ISONIM_SCENE_GRAPH_WALK__
   // with the reason.
   function startResizeDrag(handleEl, axis, selected, event) {
     hideBoxMessage();
-    const transitions = holdTransitions(selected);
     // The start, the trial sizes and the `min-*`/`max-*` limits are read at
     // rest (`readAtRest`): the size the element has with no hover, focus or
     // fragment-target rule applying, which its row shows, and the limits
     // that clamp what the edit writes (`restLimits`). A limit only a state
     // sets (a fragment target or an ancestor's hover the drag leaves in
     // place, or the element's focus, which this handle does not take)
-    // clamps the preview while it applies, not the edit.
+    // clamps the preview while it applies, not the edit. The element's
+    // transitions are held (`holdTransitions`) only once the read is not
+    // refused: a refused press leaves what runs on it running.
     let plan;
+    let transitions = null;
     try {
       plan = readAtRest(selected, function () {
+        transitions = holdTransitions(selected);
         const planned = planResize(selected, axis);
         if (!planned.refusal) planned.limits = restLimits(selected, axis);
         return planned;
-      }, 'drag');
+      }, 'drag', true);
     } catch (error) {
-      transitions.release();
+      if (transitions) transitions.release();
       throw error;
     }
     if (plan.refusal) {
@@ -1965,7 +1981,8 @@ __ISONIM_SCENE_GRAPH_WALK__
   // ambiguous and reported unmeasured. One `side<TAB>rule[<TAB>specified]`
   // line per side -- `specified` being the deciding block's text for the side
   // when it is not a plain length (read into `authoredValue`, so a field and a
-  // canvas handle see `var(--space)` rather than the `16px` it resolves to);
+  // canvas handle see `var(--space)` rather than the `16px` it resolves to;
+  // a math function only as the rule's source text, `verifiedSourceText`);
   // the rule is `style` for the inline style, `none` when nothing declares
   // the side. And one
   // `@matched<TAB>names` line with every matching rule's name, separated by
@@ -2129,53 +2146,88 @@ __ISONIM_SCENE_GRAPH_WALK__
     }
     return false;
   }
+  // The text of ``rule``'s own block in the source of the `<style>` element
+  // that holds it, between its braces: `text` with comments blanked out (so
+  // a selector or an unbalanced brace in one is not read as a rule), and
+  // `raw` as written, at the same offsets. Null for a sheet with no text of
+  // its own (a `<link>`ed or a constructed sheet), for a rule inside an
+  // at-rule block or nested in another rule, and unless exactly one
+  // top-level block there has the rule's selector as written.
+  function ruleSourceBody(rule) {
+    const node = rule.parentStyleSheet && rule.parentStyleSheet.ownerNode;
+    const raw = node && node.textContent;
+    if (!raw || rule.parentRule) return null;
+    const text = raw.replace(/\/\*[\s\S]*?\*\//g, (comment) => ' '.repeat(comment.length));
+    const selector = authoredSelector(rule);
+    // Top-level occurrences only (the rule has no parent): one inside an
+    // at-rule block is another rule.
+    const depthAt = (at) => {
+      let depth = 0;
+      for (let i = 0; i < at; i++) {
+        if (text[i] === '{') depth++;
+        else if (text[i] === '}') depth--;
+      }
+      return depth;
+    };
+    const starts = [];
+    for (let at = text.indexOf(selector); at >= 0; at = text.indexOf(selector, at + 1)) {
+      const after = text.slice(at + selector.length).match(/^\s*\{/);
+      const before = at === 0 ? '' : text[at - 1];
+      if (after && (before === '' || /[\s};]/.test(before)) && depthAt(at) === 0) {
+        starts.push(at + selector.length + after[0].length);
+      }
+    }
+    if (starts.length !== 1) return null;
+    const end = text.indexOf('}', starts[0]);
+    if (end < 0) return null;
+    return { text: text.slice(starts[0], end), raw: raw.slice(starts[0], end) };
+  }
+  // The declarations of a block's text (`ruleSourceBody`), split at the
+  // semicolons outside parentheses and strings: each one's lower-cased
+  // name, its value without `!important` (comments blanked), whether it is
+  // `!important`, and whether a comment sits in its value.
+  function sourceDeclarations(body) {
+    const declarations = [];
+    let depth = 0, quote = '', start = 0;
+    const text = body.text + ';';
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (quote) {
+        if (c === '\\') i++;
+        else if (c === quote) quote = '';
+        continue;
+      }
+      if (c === '"' || c === "'") quote = c;
+      else if (c === '(') depth++;
+      else if (c === ')') depth--;
+      else if (c === ';' && depth === 0) {
+        const declaration = text.slice(start, i);
+        const colon = declaration.indexOf(':');
+        if (colon >= 0) {
+          let value = declaration.slice(colon + 1).trim();
+          const important = /!\s*important\s*$/i.test(value);
+          value = value.replace(/\s*!\s*important\s*$/i, '');
+          // A comment before the name (`/* spacing */ padding-top: ...`) or
+          // between it and the colon leaves the value as written; one in the
+          // value does not.
+          const from = start + colon + 1;
+          declarations.push({ name: declaration.slice(0, colon).trim().toLowerCase(), value: value,
+            important: important,
+            commented: body.raw.slice(from, Math.min(i, body.raw.length)) !== text.slice(from, i) });
+        }
+        start = i + 1;
+      }
+    }
+    return declarations;
+  }
   function sourceSpecified(rule, shorthand, side, element) {
     try {
-      const node = rule.parentStyleSheet && rule.parentStyleSheet.ownerNode;
-      const raw = node && node.textContent;
-      if (!raw || rule.parentRule) return '';
-      // Comments out, so a selector or an unbalanced brace in one is not
-      // read as a rule.
-      const text = raw.replace(/\/\*[\s\S]*?\*\//g, (comment) => ' '.repeat(comment.length));
-      const selector = authoredSelector(rule);
-      // Top-level occurrences only (the rule has no parent): one inside an
-      // at-rule block is another rule.
-      const depthAt = (at) => {
-        let depth = 0;
-        for (let i = 0; i < at; i++) {
-          if (text[i] === '{') depth++;
-          else if (text[i] === '}') depth--;
-        }
-        return depth;
-      };
-      const starts = [];
-      for (let at = text.indexOf(selector); at >= 0; at = text.indexOf(selector, at + 1)) {
-        const after = text.slice(at + selector.length).match(/^\s*\{/);
-        const before = at === 0 ? '' : text[at - 1];
-        if (after && (before === '' || /[\s};]/.test(before)) && depthAt(at) === 0) {
-          starts.push(at + selector.length + after[0].length);
-        }
-      }
-      if (starts.length !== 1) return '';
-      const body = text.slice(starts[0], text.indexOf('}', starts[0]));
-      const declarations = [];
-      let depth = 0, current = '';
-      for (const c of body + ';') {
-        if (c === '(') depth++;
-        if (c === ')') depth--;
-        if (c === ';' && depth === 0) { declarations.push(current); current = ''; }
-        else current += c;
-      }
+      const body = ruleSourceBody(rule);
+      if (!body) return '';
       let winner = null;
-      for (const declaration of declarations) {
-        const colon = declaration.indexOf(':');
-        if (colon < 0) continue;
-        const name = declaration.slice(0, colon).trim().toLowerCase();
-        if (name !== side && name !== shorthand) continue;
-        let value = declaration.slice(colon + 1).trim();
-        const important = /!\s*important\s*$/i.test(value);
-        value = value.replace(/\s*!\s*important\s*$/i, '');
-        if (!winner || important || !winner.important) winner = {name, value, important};
+      for (const declaration of sourceDeclarations(body)) {
+        if (declaration.name !== side && declaration.name !== shorthand) continue;
+        if (!winner || declaration.important || !winner.important) winner = declaration;
       }
       if (!winner) return '';
       const value = winner.name === side ? winner.value :
@@ -2223,6 +2275,94 @@ __ISONIM_SCENE_GRAPH_WALK__
       // style -- which variable the block names cannot be told; nor while a
       // sheet cannot be read, which could declare one.
       if (customPropertyUses(reference[1], element)) return '';
+      return value;
+    } catch (e) { return ''; }
+  }
+  // A value whose text the stylesheet does not keep: a math function
+  // without a substitution in it. The CSSOM serialises a math function
+  // simplified (`calc(2px + 3px)` reads back as `calc(5px)`, and
+  // `calc(1.50em + 2px)` as `calc(1.5em + 2px)`), so its text there is a
+  // rewritten form, never what was written; a value with a `var()`, `env()`
+  // or `attr()` is kept as its tokens are written.
+  const MATH_FUNCTION = /(^|[^\w-])(-webkit-)?(calc|min|max|clamp|round|mod|rem|abs|sign|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp)\(/i;
+  const SUBSTITUTION_FUNCTION = /(^|[^\w-])(var|env|attr)\(/i;
+  function serialisationRewrites(text) {
+    return MATH_FUNCTION.test(String(text || '')) && !SUBSTITUTION_FUNCTION.test(String(text || ''));
+  }
+  window.__isonimSerialisationRewrites = serialisationRewrites;
+  // The shorthand of ``ISONIM_SHORTHAND_SIDES`` that ``side`` is a side of,
+  // or ''.
+  function shorthandOfSide(side) {
+    for (const shorthand of Object.keys(ISONIM_SHORTHAND_SIDES)) {
+      if (ISONIM_SHORTHAND_SIDES[shorthand].indexOf(side) >= 0) return shorthand;
+    }
+    return '';
+  }
+  // Side ``index`` (top, right, bottom, left; or the corners from the top
+  // left) of a shorthand's value as written, by the one-to-four-value rule:
+  // its values split at the spaces outside parentheses. '' for a value of
+  // more than four, or with a `/` (an elliptical corner).
+  function shorthandPart(value, index) {
+    const parts = [];
+    let depth = 0, current = '';
+    for (const c of String(value).trim()) {
+      if (c === '(') depth++;
+      if (c === ')') depth--;
+      if (depth === 0 && c === '/') return '';
+      if (depth === 0 && /\s/.test(c)) {
+        if (current) parts.push(current);
+        current = '';
+      } else current += c;
+    }
+    if (current) parts.push(current);
+    const pick = { 1: [0, 0, 0, 0], 2: [0, 1, 0, 1], 3: [0, 1, 2, 1], 4: [0, 1, 2, 3] }[parts.length];
+    return pick && index >= 0 && index < 4 ? parts[pick[index]] : '';
+  }
+  window.__isonimShorthandPart = shorthandPart;
+  // The text ``property`` (a property, or a side) has in ``rule``'s source
+  // (`ruleSourceBody`), where the block the preview renders is that text:
+  // the source block, parsed afresh in a scratch sheet, gives the property
+  // the same value and priority as the live block (so a block a script
+  // changed in place to something else is not read as its source), and so
+  // does the declaration the text is taken from on its own. A side only a
+  // shorthand declares is its part of the shorthand (`padding: 1px
+  // calc(2px + 3px)` gives `padding-right` `calc(2px + 3px)`), checked the
+  // same way. '' where it cannot be told: no source text (`ruleSourceBody`),
+  // a block with a nested rule, a comment in the value.
+  function verifiedSourceText(rule, property) {
+    try {
+      const body = ruleSourceBody(rule);
+      if (!body || body.text.indexOf('{') >= 0) return '';
+      const shorthand = shorthandOfSide(property);
+      const parsed = (text) => {
+        const scratch = new CSSStyleSheet();
+        scratch.replaceSync('x{' + text + '}');
+        return scratch.cssRules.length ? scratch.cssRules[0].style : null;
+      };
+      // The cascade within the block, as the browser runs it: a declaration
+      // it drops as invalid (`calc(2px + )`) is no candidate; an
+      // `!important` one wins over a normal one, otherwise the later one.
+      let winner = null;
+      for (const declaration of sourceDeclarations(body)) {
+        if (declaration.name !== property && declaration.name !== shorthand) continue;
+        const alone = parsed(declaration.name + ':' + declaration.value);
+        if (!alone || !alone.length) continue;
+        if (!winner || declaration.important || !winner.important) winner = declaration;
+      }
+      if (!winner || winner.commented || !winner.value) return '';
+      const value = winner.name === property ? winner.value :
+        shorthandPart(winner.value, ISONIM_SHORTHAND_SIDES[shorthand].indexOf(property));
+      if (!value) return '';
+      const live = rule.style;
+      const renders = (text) => {
+        const style = parsed(text);
+        return !!style && style.getPropertyValue(property) !== '' &&
+          style.getPropertyValue(property) === live.getPropertyValue(property) &&
+          style.getPropertyPriority(property) === live.getPropertyPriority(property);
+      };
+      const priority = winner.important ? ' !important' : '';
+      if (!renders(body.text) || !renders(winner.name + ':' + winner.value + priority)) return '';
+      if (value !== winner.value && !renders(property + ':' + value + priority)) return '';
       return value;
     } catch (e) { return ''; }
   }
@@ -2389,102 +2529,368 @@ __ISONIM_SCENE_GRAPH_WALK__
     try { owner = sheet.ownerNode; } catch (e) {}
     return !!(owner && owner.id && owner.id.indexOf('isonim-editor') === 0);
   }
-  // The rules whose selector names a user state, wherever in the document
-  // they apply: not only a rule that matches the element or an ancestor
-  // (whose inherited and custom properties reach it) changes what the
-  // element shows, but one on a descendant or a sibling, or on any other
-  // element the layout sizes it by, changes its used width and height (a
-  // child's `:hover` rule that makes the child taller makes the card
-  // taller). Each is held at rest, so the element is read as it renders with
-  // no user state anywhere on the page. A rule nested in a style rule or
-  // under `@scope` is taken like any other. `unread` counts the sheets that
-  // could not be read (a cross-origin sheet), whose state rules stay as they
-  // are.
+  // Every rule whose selector names a user state, in every sheet that can
+  // style the document: a state anywhere can change what ``el`` renders --
+  // its own or an ancestor's (inherited and custom properties reach it), a
+  // descendant's (`.card:hover > * { padding-top: 40px }` makes the card
+  // taller) or a sibling's or any other element's (a hovered neighbour that
+  // grows stretches the row the element is laid out in). The sheets are the
+  // document's, and those of each shadow root in it (an open one, and a
+  // closed one the preview's hook kept: `hostedShadowRoot`), the editor's
+  // own aside. `unread` counts the sheets that could not be read (a
+  // cross-origin sheet), whose state rules stay as they are. Each entry
+  // says which tree's sheet holds it (`root`: the document or a shadow
+  // root) and whether its selector is relative to another (`relative`: a
+  // rule nested in a style rule or under `@scope`), for `keepsRunning`.
+  // `containers` is set when a sheet has a `@container` rule or a container
+  // query unit, through which a size the hold changes anywhere can change
+  // any element's style.
   function userStateRules() {
     const found = [];
     found.unread = 0;
-    const visit = (rules) => {
+    found.containers = false;
+    const containerUnits = /[0-9.](cqw|cqh|cqi|cqb|cqmin|cqmax)\b/i;
+    const visit = (rules, root, relative) => {
       for (const rule of rules) {
+        const kind = rule.constructor && rule.constructor.name;
+        if (kind === 'CSSContainerRule') found.containers = true;
         if (rule.type === CSSRule.STYLE_RULE) {
+          if (rule.style && containerUnits.test(rule.style.cssText)) found.containers = true;
           const original = rule.selectorText;
           const rest = selectorAtRest(original);
-          if (rest !== null) found.push({ rule: rule, original: original, rest: rest });
-          if (rule.cssRules && rule.cssRules.length) visit(rule.cssRules);
+          if (rest !== null) {
+            found.push({ rule: rule, original: original, rest: rest, root: root, relative: relative });
+          }
+          if (rule.cssRules && rule.cssRules.length) visit(rule.cssRules, root, true);
         } else if (rule.type === CSSRule.IMPORT_RULE) {
           let imported = null;
           try { imported = rule.styleSheet && rule.styleSheet.cssRules; } catch (e) {}
-          if (imported) visit(imported); else found.unread++;
+          if (imported) visit(imported, root, relative); else found.unread++;
+        } else if (rule.cssRules) {
+          visit(rule.cssRules, root, relative || kind === 'CSSScopeRule');
+        }
+      }
+    };
+    const sheets = new Map();
+    for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets || [])]) {
+      if (!sheets.has(sheet)) sheets.set(sheet, document);
+    }
+    const visitRoots = (scope) => {
+      for (const node of scope.querySelectorAll('*')) {
+        const hosted = hostedShadowRoot(node);
+        if (!hosted) continue;
+        for (const sheet of [...(hosted.styleSheets || []), ...(hosted.adoptedStyleSheets || [])]) {
+          if (!sheets.has(sheet)) sheets.set(sheet, hosted);
+        }
+        visitRoots(hosted);
+      }
+    };
+    visitRoots(document);
+    const editorSheets = window.__isonimEditorSheets;
+    for (const [sheet, root] of sheets) {
+      if (sheet.disabled || editorOwnedSheet(sheet) || (editorSheets && editorSheets.has(sheet))) continue;
+      let rules = null;
+      try { rules = sheet.cssRules; } catch (e) { found.unread++; continue; }
+      visit(rules, root, false);
+    }
+    return found;
+  }
+  function runningTransition(animation) {
+    return isInterface(animation, 'CSSTransition') &&
+      (animation.playState === 'running' || animation.playState === 'paused');
+  }
+  function liveCssAnimation(animation) {
+    return isInterface(animation, 'CSSAnimation') &&
+      animation.playState !== 'idle';
+  }
+  // Every animation of the page: the document's, and those of each shadow
+  // root it can reach (an open one, and a closed one the preview's hook
+  // kept: `hostedShadowRoot`), which `document.getAnimations()` leaves out.
+  function pageAnimations() {
+    const found = [];
+    const seen = new Set();
+    const add = (list) => {
+      for (const animation of list) {
+        if (!seen.has(animation)) { seen.add(animation); found.push(animation); }
+      }
+    };
+    try { add(document.getAnimations()); } catch (e) {}
+    const visit = (scope) => {
+      for (const node of scope.querySelectorAll('*')) {
+        const hosted = hostedShadowRoot(node);
+        if (!hosted) continue;
+        try { add(hosted.getAnimations()); } catch (e) {}
+        visit(hosted);
+      }
+    };
+    visit(document);
+    return found;
+  }
+  // The element a node's box is laid out in, across shadow boundaries (a
+  // slotted node's slot, a shadow root's host): one whose style changes
+  // can change the node's, through inheritance or `display`.
+  function flatParent(node) {
+    if (node.assignedSlot) return node.assignedSlot;
+    if (node.parentElement) return node.parentElement;
+    const parentNode = node.parentNode;
+    return parentNode && parentNode.host ? parentNode.host : null;
+  }
+  // Whether ``node`` is a size container (`container-type` other than
+  // `normal`): queries and container-relative lengths inside it read its
+  // size. One that cannot be read counts as one.
+  function sizeContainer(node) {
+    try {
+      const type = window.getComputedStyle(node).getPropertyValue('container-type');
+      return !!type && type !== 'normal';
+    } catch (e) { return true; }
+  }
+  // ``node`` and every element its box is laid out in.
+  function flatChain(node) {
+    const chain = [];
+    for (let at = node; at && at.nodeType === 1; at = flatParent(at)) chain.push(at);
+    return chain;
+  }
+  // Whether holding the state rule ``entry`` at rest (`userStateRules`)
+  // leaves the style of every element in ``kept`` as it is. A rule's
+  // selector, as written or at rest, that matches none of them gives none
+  // of them a declaration, in either form; the style of an element is
+  // decided by the rules that match it and, through inheritance (custom
+  // properties included) and `display`, by those that match the elements
+  // its box is laid out in, all of which ``kept`` holds (`flatChain`). A
+  // pseudo-element's rule is judged by its originating element. What
+  // cannot be judged that way changes them as far as this can tell: a
+  // relative selector (nested, under `@scope`), a shadow tree's rule where
+  // one of them is in that tree, its host or slotted into it, a `::part()`
+  // or `::slotted()` selector, a selector `matches` rejects, and any rule
+  // when the page has container queries (`containers`).
+  function keepsRunning(entry, kept, containers) {
+    if (!kept.length) return true;
+    if (containers || entry.relative) return false;
+    const strip = (text) => text.replace(/::?(before|after|marker|placeholder|backdrop|first-line|first-letter|selection|file-selector-button|target-text|spelling-error|grammar-error|view-transition[\w-]*)(\([^()]*\))?/gi, '');
+    const written = entry.original;
+    if (/::(part|slotted)\b|:host-context\b/i.test(written)) {
+      if (kept.some((node) => node.getRootNode() !== document)) return false;
+    }
+    if (entry.root !== document) {
+      const root = entry.root;
+      return !kept.some((node) => node.getRootNode() === root || node === root.host ||
+        (node.assignedSlot && node.assignedSlot.getRootNode() === root));
+    }
+    const original = strip(written);
+    const rest = strip(entry.rest);
+    try {
+      return !kept.some((node) => node.getRootNode() === document &&
+        (node.matches(original) || node.matches(rest)));
+    } catch (e) {
+      return false;
+    }
+  }
+  // Every longhand a rule and the rules nested in it declare, and whether
+  // any of them is a custom property (which any value may read).
+  function declaredLonghands(rule, into) {
+    if (rule.style) {
+      for (let i = 0; i < rule.style.length; i++) {
+        const name = rule.style[i];
+        into.names.add(name);
+        if (name.indexOf('--') === 0) into.custom = true;
+      }
+    }
+    if (rule.cssRules) {
+      for (const inner of rule.cssRules) declaredLonghands(inner, into);
+    }
+    return into;
+  }
+  // The longhands that only paint: none changes the geometry of any box,
+  // makes a box a containing block or a stacking context that lays boxes
+  // out differently (`filter`, `backdrop-filter`, `transform`,
+  // `perspective`, `will-change`, `contain` do), or starts an animation.
+  // This is an allowlist, so it fails safe: every other property -- one it
+  // does not know, a custom property, `visibility` (`collapse` removes a
+  // table row or a flex item), `animation-*` and `transition-*` (judged by
+  // what they move: `movedLonghands`) -- counts as one that may change
+  // layout (`paintOnly`).
+  const PAINT_ONLY = /^(color|opacity|cursor|caret-color|accent-color|fill|fill-opacity|stroke|stroke-opacity|stop-color|stop-opacity|flood-color|flood-opacity|lighting-color|box-shadow|text-shadow|outline-color|outline-style|outline-width|outline-offset|background-color|background-image|background-position-x|background-position-y|background-size|background-repeat|background-origin|background-clip|background-attachment|background-blend-mode|border-(top|right|bottom|left|block-start|block-end|inline-start|inline-end)-color|text-decoration-color|text-decoration-line|text-decoration-style|text-decoration-thickness|text-decoration-skip-ink|text-underline-offset|text-emphasis-color|column-rule-color|scrollbar-color|pointer-events|user-select)$/;
+  // Whether every longhand of ``name`` (a longhand or a shorthand) only
+  // paints.
+  const paintOnlyKnown = new Map();
+  function paintOnly(name) {
+    if (paintOnlyKnown.has(name)) return paintOnlyKnown.get(name);
+    let longhands = [name];
+    try {
+      const probe = document.createElement('div').style;
+      probe.setProperty(name, 'inherit');
+      if (probe.length) longhands = Array.from({ length: probe.length }, (_, i) => probe[i]);
+    } catch (e) {}
+    const result = longhands.every((longhand) => PAINT_ONLY.test(longhand));
+    paintOnlyKnown.set(name, result);
+    return result;
+  }
+  // The longhands of every `@keyframes` rule of the page (the document's
+  // and each shadow root's it can reach), by name; `null` when a sheet
+  // cannot be read (its keyframes are unknown). A name in more than one
+  // scope gets the union.
+  function pageKeyframes() {
+    const found = new Map();
+    let unread = false;
+    const visit = (rules) => {
+      for (const rule of rules) {
+        if (rule.type === CSSRule.KEYFRAMES_RULE) {
+          const into = found.get(rule.name) || { names: new Set(), custom: false };
+          found.set(rule.name, into);
+          for (const frame of rule.cssRules) {
+            for (let i = 0; i < frame.style.length; i++) {
+              const name = frame.style[i];
+              // Not animated: how a keyframe eases, and how it composes.
+              if (/^animation-(timing-function|composition)$/.test(name)) continue;
+              into.names.add(name);
+              if (name.indexOf('--') === 0) into.custom = true;
+            }
+          }
+        } else if (rule.type === CSSRule.IMPORT_RULE) {
+          let imported = null;
+          try { imported = rule.styleSheet && rule.styleSheet.cssRules; } catch (e) {}
+          if (imported) visit(imported); else unread = true;
         } else if (rule.cssRules) {
           visit(rule.cssRules);
         }
       }
     };
-    const sheets = [...document.styleSheets, ...(document.adoptedStyleSheets || [])];
-    for (const sheet of sheets) {
-      if (sheet.disabled || editorOwnedSheet(sheet)) continue;
-      let rules = null;
-      try { rules = sheet.cssRules; } catch (e) { found.unread++; continue; }
-      visit(rules);
+    const sheetsOf = (root) => [...(root.styleSheets || []), ...(root.adoptedStyleSheets || [])];
+    const roots = [document];
+    const visitRoots = (scope) => {
+      for (const node of scope.querySelectorAll('*')) {
+        const hosted = hostedShadowRoot(node);
+        if (!hosted) continue;
+        roots.push(hosted);
+        visitRoots(hosted);
+      }
+    };
+    visitRoots(document);
+    for (const root of roots) {
+      for (const sheet of sheetsOf(root)) {
+        let rules = null;
+        try { rules = sheet.cssRules; } catch (e) { unread = true; continue; }
+        visit(rules);
+      }
     }
-    return found;
+    return unread ? null : found;
   }
-  // A selector for ``node`` by its position (`:root > :nth-child(2) > ...`),
-  // or '' for a node outside the document's own tree.
-  function positionSelector(node) {
-    if (!node || node.nodeType !== 1 || node.getRootNode() !== document) return '';
-    const steps = [];
-    for (let at = node; at && at !== document.documentElement; at = at.parentElement) {
-      if (!at.parentElement) return '';
-      steps.unshift(':nth-child(' + (Array.prototype.indexOf.call(at.parentElement.children, at) + 1) + ')');
-    }
-    return [':root'].concat(steps).join(' > ');
-  }
-  function runningTransition(animation) {
-    return typeof CSSTransition !== 'undefined' && animation instanceof CSSTransition &&
-      (animation.playState === 'running' || animation.playState === 'paused');
-  }
-  // Where each transition running on ``el`` ends: its property (a longhand,
-  // as `transitionProperty` names it) to its last keyframe's value. The
-  // value a transition moves to is the one the element has at rest.
-  function transitionEnds(el) {
-    const ends = new Map();
-    if (typeof el.getAnimations !== 'function') return ends;
-    try {
-      for (const animation of el.getAnimations()) {
-        if (!runningTransition(animation) || !animation.transitionProperty) continue;
-        const frames = animation.effect && animation.effect.getKeyframes ?
-          animation.effect.getKeyframes() : [];
-        const last = frames[frames.length - 1];
-        if (!last) continue;
-        for (const key of Object.keys(last)) {
-          if (key === 'offset' || key === 'computedOffset' || key === 'easing' ||
-              key === 'composite') continue;
-          if (typeof last[key] === 'string' && last[key] !== '') {
-            ends.set(animation.transitionProperty, last[key]);
+  // Adds to ``into`` the longhands the animations and transitions a rule
+  // (and the rules nested in it) sets may move, as it is written and as
+  // the page would be without it. A rule that sets an `animation-*`
+  // longhand can start, restart, change, rename or stop an animation (CSS
+  // Animations 1): the one it names, and the one the element would run
+  // without it, which another rule names. So it counts what every
+  // `@keyframes` rule of the page sets (every CSS animation is one of
+  // them). One that sets a `transition-*` longhand can start a transition
+  // (CSS Transitions 1) of what `transition-property` names, or stop one
+  // that is running (`transition-property: none` while not hovered): so it
+  // counts those and what every running CSS transition of the page moves
+  // (``transitioning``; none starts while the page is held). What cannot be
+  // resolved -- a `var()`, `all`, a transition that does not name its
+  // properties, a keyframes name no rule defines (it may be in a closed
+  // shadow tree), a sheet that cannot be read -- counts as a custom
+  // property does: any value may change.
+  function movedLonghands(rule, into, keyframes, transitioning) {
+    if (rule.style) {
+      const declared = Array.from({ length: rule.style.length }, (_, i) => rule.style[i]);
+      if (declared.some((name) => /^animation(-|$)/.test(name))) {
+        const frames = keyframes();
+        const named = (rule.style.getPropertyValue('animation-name') || '').trim();
+        if (!frames || /\(/.test(named)) {
+          into.custom = true;
+        } else {
+          const names = named ? named.split(',').map((name) => name.trim().replace(/^["']|["']$/g, '')) : null;
+          for (const [, set] of frames) {
+            for (const longhand of set.names) into.names.add(longhand);
+            if (set.custom) into.custom = true;
           }
+          if (names && names.some((name) => name !== 'none' && !frames.has(name))) into.custom = true;
+        }
+      }
+      if (declared.some((name) => /^transition(-|$)/.test(name))) {
+        const listed = (rule.style.getPropertyValue('transition-property') || '').trim();
+        if (!listed || /\(|(^|[\s,])all([\s,]|$)/i.test(listed)) {
+          into.custom = true;
+        } else {
+          for (const item of listed.split(',')) {
+            const name = item.trim();
+            if (!name || name === 'none') continue;
+            if (name.indexOf('--') === 0) into.custom = true;
+            const probe = document.createElement('div').style;
+            try { probe.setProperty(name, 'inherit'); } catch (e) {}
+            if (!probe.length) into.names.add(name);
+            for (let i = 0; i < probe.length; i++) into.names.add(probe[i]);
+          }
+          for (const name of transitioning()) into.names.add(name);
+        }
+      }
+    }
+    if (rule.cssRules) {
+      for (const inner of rule.cssRules) movedLonghands(inner, into, keyframes, transitioning);
+    }
+    return into;
+  }
+  // Properties that move or scale a box as drawn (its client rect), and
+  // make it a containing block only for its own descendants' absolutely
+  // positioned boxes, which never size their ancestors or the boxes beside
+  // them. Used only for a resize (`resizeMoving`), where the element is
+  // never one of the animated box's descendants; anywhere else they count
+  // as layout (an anchor inside the box may size the element).
+  const TRANSFORMING = /^(transform|translate|rotate|scale|transform-origin|transform-box|transform-style|perspective|perspective-origin|offset(-[a-z]+)*)$/;
+  // Properties that are not inherited and that no descendant's value reads
+  // (CSS Cascade 4 section 7; each property's definition). Any other one a
+  // rule sets on an element can change its descendants' values: an
+  // inherited property (`font-size`, which `em` reads, `line-height`, which
+  // `lh` reads, `letter-spacing`, `writing-mode`, `direction`, `color`), a
+  // custom property a `var()` reads, `zoom`, `content-visibility`, and
+  // every property this list does not know.
+  const NOT_INHERITED = /^(display|position|float|clear|z-index|top|right|bottom|left|inset(-[a-z]+)*|width|height|min-[a-z-]+|max-[a-z-]+|inline-size|block-size|margin(-[a-z]+)*|padding(-[a-z]+)*|border(?!-collapse$|-spacing$)(-[a-z]+)*|outline(-[a-z]+)*|box-sizing|box-shadow|background(-[a-z]+)*|opacity|overflow(-[a-z]+)*|transform|translate|rotate|scale|transform-origin|transform-box|transform-style|perspective|perspective-origin|filter|backdrop-filter|mix-blend-mode|isolation|clip|clip-path|mask(-[a-z]+)*|flex(-[a-z]+)*|order|grid(-[a-z]+)*|gap|row-gap|column-gap|align-[a-z]+|justify-[a-z]+|place-[a-z]+|vertical-align|content|counter-[a-z]+|transition(-[a-z]+)*|animation(-[a-z]+)*|will-change|contain|contain-intrinsic-[a-z-]+|container(-[a-z]+)*|aspect-ratio|object-[a-z]+|text-decoration(-line|-color|-style|-thickness)?|text-overflow|resize|appearance|table-layout|columns|column-[a-z-]+|scroll-[a-z-]+|overscroll-[a-z-]+|offset(-[a-z]+)*)$/;
+  // The longhands an animation moves: a CSS transition's property, a CSS
+  // animation's keyframes' (camel-cased by `getKeyframes`; a shorthand one
+  // reports is taken as its longhands, so `paintOnly` judges each).
+  function animatedNames(animation) {
+    if (animation.transitionProperty) return [animation.transitionProperty];
+    const names = new Set();
+    try {
+      for (const frame of animation.effect.getKeyframes()) {
+        for (const key of Object.keys(frame)) {
+          if (['offset', 'easing', 'composite', 'computedOffset'].indexOf(key) >= 0) continue;
+          const name = key.indexOf('--') === 0 ? key : key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
+          const probe = document.createElement('div').style;
+          try { probe.setProperty(name, 'inherit'); } catch (e) {}
+          if (probe.length > 1) for (let i = 0; i < probe.length; i++) names.add(probe[i]);
+          else names.add(name);
         }
       }
     } catch (e) {}
-    return ends;
+    return names.size ? Array.from(names) : ['all'];
   }
   // Holds ``el``'s document at rest for one capture, without changing what
-  // it renders:
+  // it renders, and without changing the style of any element a running
+  // CSS transition or CSS animation depends on, so that every animation of
+  // the page stays the same object, on the same timeline, and no event is
+  // dispatched:
   // - no new transition starts anywhere while it is held: an adopted sheet
   //   gives every element a zero transition duration and delay (which leaves
-  //   a running transition running, where `transition: none` cancels it),
-  //   except an element already running a transition, which keeps its own
-  //   so that a value the hold moves and puts back reverses that transition
-  //   and reverses it again rather than cancelling it;
+  //   a running transition running, where `transition: none` cancels it);
   // - every rule `userStateRules` finds has its selector replaced by its
   //   `selectorAtRest` form (no DOM mutation; the selector is put back, and
   //   checked, by `release`), and the rules are named by the selector as
-  //   written (`authoredSelector`, `window.__isonimRestingSelectorMap`);
-  // - a CSS animation the hold cancelled (a state rule that set its name, or
-  //   hid an ancestor) and that restarts when it ends is set back to the
-  //   time it had.
-  // `value(property)` is the element's value at rest: a property a running
-  // transition sets reads the transition's end. `timings(read)` reads with
-  // the zero durations lifted (for the transition rows themselves).
+  //   written (`authoredSelector`, `window.__isonimRestingSelectorMap`) --
+  //   except a rule that could change the style of an element running an
+  //   animation, or of one its box is laid out in (`keepsRunning`): holding
+  //   it would cancel the animation (CSS Transitions 1 section 3 cancels a
+  //   transition whose property gets another value; a CSS animation ends
+  //   when its name changes or its box goes away), so it stays in force;
+  // - every running transition is moved to its end for the reads and put
+  //   back to its time by `release`, within this task: one no state rule
+  //   in force can change ends at the value its element has at rest.
+  // A value the rules left in force can change is not read
+  // (`hold.withheld`): `value(property)` reads '' for it, and
+  // `withheldProperties()` lists them, with the reason (`hold.reason`).
+  // `timings(read)` reads with the zero durations lifted (for the
+  // transition rows themselves).
   let restingSelectors = null;
   // What a read at rest could not put back (`release` below), once one could
   // not: this document then no longer renders as the page does, so every
@@ -2542,7 +2948,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     let current = true;
     try { current = !bridgeFrame || bridgeFrame.getAttribute('srcdoc') === bridgeSrcdoc; } catch (e) {}
     const faults = fault.rules.concat(fault.others,
-      fault.scrolls.map((name) => 'the scroll position of ' + name));
+      fault.scrolls.map((name) => 'the scroll position of ' + name), fault.restarts || []);
     const message = (fault.refused ?
       'The preview capture was refused: an earlier capture could not put back ' :
       'The preview capture could not put back ') + faults.join(', ') +
@@ -2559,7 +2965,8 @@ __ISONIM_SCENE_GRAPH_WALK__
       parent.dispatchEvent(new CustomEvent('isonim-preview-capture-fault', { detail: {
         action: fault.action, element: fault.element, earlier: fault.earlier || '',
         rules: fault.rules.slice(), others: fault.others.slice(),
-        scrolls: fault.scrolls.slice(), refused: !!fault.refused } }));
+        scrolls: fault.scrolls.slice(), restarts: (fault.restarts || []).slice(),
+        refused: !!fault.refused } }));
     } catch (e) {}
     return message;
   }
@@ -2586,12 +2993,14 @@ __ISONIM_SCENE_GRAPH_WALK__
         scrolls: [], refused: true }));
     }
     const hold = { el: el, unread: 0, refused: 0, restored: true, selfMoving: false,
-      ends: new Map(), still: null, animated: null };
+      still: null, animated: null, kept: [], inForce: [], reason: '' };
     const changed = [];
     const map = new WeakMap();
     const scrolled = [];
     const seeked = [];
+    let atEnds = false;
     const times = new Map();
+    let running = [];
     let adopted = false;
     let released = false;
     let style = null;
@@ -2604,23 +3013,25 @@ __ISONIM_SCENE_GRAPH_WALK__
       adopted = false;
     };
     // Puts back everything the hold changed, in the reverse order, whatever
-    // it had got to (it also runs when the hold itself throws): the times of
-    // the transitions moved to their end, the selectors, the zero-duration
-    // sheet, the scroll offsets, a cancelled animation's time. Runs once.
-    // Whatever does not read back as it was is reported after everything
-    // else has been put back (`reportCaptureFault`). A selector, a
-    // transition's time or the hold's sheet left changed also marks the
-    // document changed (`pageChanged`) and throws, so nothing is selected,
-    // dragged or sent from a page the capture could not restore. A scroll
-    // position left elsewhere changes no value read: it is reported and the
-    // read stands.
+    // it had got to (it also runs when the hold itself throws): the times
+    // of the running transitions, the selectors, the zero-duration sheet,
+    // the scroll offsets. Runs once. Whatever does not read back as it was
+    // is reported after everything else has been put back
+    // (`reportCaptureFault`). A selector, a transition's time or the hold's
+    // sheet left changed also marks the document changed (`pageChanged`) and
+    // throws, so nothing is selected, dragged or sent from a page the
+    // capture could not restore. A scroll position left elsewhere, or an
+    // animation that ran before the read and does not run after it, changes
+    // no value read: it is reported and the read stands.
     hold.release = () => {
       if (released) return;
       released = true;
       const rules = [];
       const others = [];
       const scrolls = [];
-      for (let k = seeked.length - 1; k >= 0; k--) {
+      // The last move to the transitions' ends is put back (`unseekEnds`);
+      // a time that does not take is reported.
+      for (let k = (atEnds ? seeked.length : 0) - 1; k >= 0; k--) {
         const [animation, time] = seeked[k];
         try {
           if (time.start !== null) animation.startTime = time.start;
@@ -2643,6 +3054,19 @@ __ISONIM_SCENE_GRAPH_WALK__
       // held, so the next style change starts from what rendered before.
       try { window.getComputedStyle(el).getPropertyValue('padding-top'); } catch (e) {}
       try { if (adopted) dropStill(); } catch (e) { others.push('the editor\'s hold on the page\'s transitions'); }
+      const restarts = [];
+      try {
+        // `getAnimations()` computes the document's style first.
+        pageAnimations();
+        for (const animation of running) {
+          if (animation.playState === 'idle') {
+            const transition = isInterface(animation, 'CSSTransition');
+            restarts.push('the running ' + ((transition ? animation.transitionProperty : animation.animationName) || '') +
+              (transition ? ' transition' : ' animation') + ' on ' +
+              userName(animation.effect && animation.effect.target));
+          }
+        }
+      } catch (e) {}
       // Laying the document out at rest can clamp a scroll offset only the
       // state's layout allowed (a hover rule that makes the page taller);
       // each is put back, at once whatever the page's `scroll-behavior`, or,
@@ -2664,29 +3088,10 @@ __ISONIM_SCENE_GRAPH_WALK__
         } catch (e) {}
         if (!back) scrolls.push(userName(node));
       }
-      if (changed.length) {
-        try {
-          const used = new Set();
-          for (const animation of document.getAnimations()) {
-            if (times.has(animation) || typeof CSSAnimation === 'undefined' ||
-                !(animation instanceof CSSAnimation)) continue;
-            for (const [old, time] of times) {
-              if (used.has(old) || !(old instanceof CSSAnimation) || old.playState !== 'idle' ||
-                  old.animationName !== animation.animationName || !old.effect || !animation.effect ||
-                  old.effect.target !== animation.effect.target ||
-                  old.effect.pseudoElement !== animation.effect.pseudoElement) continue;
-              used.add(old);
-              if (time.start !== null) animation.startTime = time.start;
-              else if (time.current !== null) animation.currentTime = time.current;
-              break;
-            }
-          }
-        } catch (e) {}
-      }
       hold.restored = rules.length === 0 && others.length === 0;
-      if (!hold.restored || scrolls.length) {
+      if (!hold.restored || scrolls.length || restarts.length) {
         const fault = { action: purpose, element: labelFor(el), rules: rules,
-          others: others, scrolls: scrolls, refused: false };
+          others: others, scrolls: scrolls, restarts: restarts, refused: false };
         if (!hold.restored) markPageChanged(fault);
         const message = reportCaptureFault(fault);
         if (!hold.restored) throw captureFaultError(message);
@@ -2695,30 +3100,33 @@ __ISONIM_SCENE_GRAPH_WALK__
     try {
       // Style computed first, as the page has it: a state the selecting
       // gesture has just set (the pointer arriving) starts its transitions
-      // here, as it would on the next frame, and they are then held as
-      // running ones rather than skipped by the zero durations below.
+      // here, as it would on the next frame, and they are then running ones,
+      // which the hold leaves as they are.
       window.getComputedStyle(el).getPropertyValue('padding-top');
-      let before = [];
-      try { before = document.getAnimations ? document.getAnimations() : []; } catch (e) {}
       const moving = new Set();
-      for (const animation of before) {
+      const kept = new Set();
+      for (const animation of pageAnimations()) {
         times.set(animation, { start: animation.startTime, current: animation.currentTime });
+        if (!runningTransition(animation) && !liveCssAnimation(animation)) continue;
+        running.push(animation);
         const target = animation.effect && animation.effect.target;
-        if (target && runningTransition(animation)) moving.add(target);
+        if (!target) continue;
+        if (runningTransition(animation)) moving.add(target);
+        for (const node of flatChain(target)) kept.add(node);
       }
+      hold.kept = Array.from(kept);
       hold.selfMoving = moving.has(el);
       hold.animated = animatedProperties(el);
-      const keep = [];
-      for (const node of moving) {
-        const selector = positionSelector(node);
-        if (selector) keep.push(':not(' + selector + ')');
-      }
       // `:is()` takes the specificity of its most specific argument, matched
       // or not, so the sheet matches every element with an id selector's
       // weight three times over: it outranks a page's own `!important`
       // transition (`.card { transition: padding 1s !important }`), which a
       // bare `*` would not. Only an inline `!important` transition still wins.
-      const scope = ':is(*, #isonim-editor-still#isonim-editor-still#isonim-editor-still)' + keep.join('');
+      // An element running a transition takes the zero durations too: a
+      // running transition keeps running when its duration changes (only a
+      // change of its value or of `transition-property` cancels it, and the
+      // hold changes neither: `keepsRunning`).
+      const scope = ':is(*, #isonim-editor-still#isonim-editor-still#isonim-editor-still)';
       const stillText = scope + ', ' + scope + '::before, ' + scope +
         '::after { transition-duration: 0s !important; transition-delay: 0s !important; }';
       try {
@@ -2751,6 +3159,10 @@ __ISONIM_SCENE_GRAPH_WALK__
         const rules = userStateRules();
         hold.unread = rules.unread;
         for (const entry of rules) {
+          if (!keepsRunning(entry, hold.kept, rules.containers)) {
+            hold.inForce.push(entry);
+            continue;
+          }
           try { entry.rule.selectorText = entry.rest; } catch (e) {}
           if (entry.rule.selectorText === entry.original) { hold.refused++; continue; }
           changed.push(entry);
@@ -2761,54 +3173,203 @@ __ISONIM_SCENE_GRAPH_WALK__
       window.__isonimRestingSelectorMap = map;
       style = window.getComputedStyle(el);
       style.getPropertyValue('padding-top');
-      hold.ends = transitionEnds(el);
-      // A transition the element's value depends on without being the
-      // element's own longhand -- a registered custom property its `var()`
-      // reads, an ancestor's `font-size` an `em` reads, a descendant's or a
-      // sibling's size its used size follows -- is moved to its end for the
-      // reads (it has no effect after its end, so the element shows the
-      // value at rest) and put back to its time by `release` before
-      // anything else: moved and put back within this task, it renders and
-      // dispatches nothing.
-      if (hold.still) {
-        for (const animation of document.getAnimations()) {
-          if (!runningTransition(animation) || !animation.effect) continue;
-          const target = animation.effect.target;
-          if (!target || animation.effect.pseudoElement) continue;
-          const end = animation.effect.getComputedTiming().endTime;
-          if (!(end > 0) || !isFinite(end)) continue;
-          seeked.push([animation, { start: animation.startTime, current: animation.currentTime }]);
-          animation.currentTime = end;
-        }
-        if (seeked.length) style.getPropertyValue('padding-top');
-      }
     } catch (error) {
       try { hold.release(); } catch (e) {}
       throw error;
     }
-    const scratch = document.createElement('div').style;
-    hold.value = (property) => {
-      if (hold.ends.has(property)) return hold.ends.get(property);
-      const shown = style.getPropertyValue(property) || '';
-      if (!hold.ends.size) return shown;
-      // A shorthand one of whose longhands is moving: its longhands at rest,
-      // serialised as the shorthand, when the same longhands as they render
-      // serialise to what the browser reports (otherwise the reported value).
-      try {
-        scratch.cssText = '';
-        scratch.setProperty(property, shown);
-        const longhands = Array.from(scratch);
-        if (!longhands.some((name) => hold.ends.has(name))) return shown;
-        scratch.cssText = '';
-        for (const name of longhands) scratch.setProperty(name, style.getPropertyValue(name));
-        if (scratch.getPropertyValue(property) !== shown) return shown;
-        for (const name of longhands) {
-          scratch.setProperty(name, hold.ends.has(name) ? hold.ends.get(name) : style.getPropertyValue(name));
-        }
-        return scratch.getPropertyValue(property) || shown;
-      } catch (e) { return shown; }
+    // Every running transition -- the element's own, and any the element's
+    // value or box depends on: a registered custom property its `var()`
+    // reads, an ancestor's `font-size` an `em` reads, a descendant's
+    // padding, a sibling's height, a `::before` -- is moved to its end for
+    // the reads (`seekEnds`, which `value` calls): past its end it no longer
+    // applies, and the style shows the value it moves to, which, where no
+    // state rule left in force can change it, is the value at rest. It is
+    // put back to its time (`unseekEnds`) before the zero durations are
+    // lifted for the timing reads and in `release`. Moved and put back
+    // within this task, it renders and dispatches nothing: Chromium ends a
+    // transition left at its end (`transitionend`) only when a frame is
+    // rendered, not when a probe changes the style within the task.
+    hold.seekEnds = () => {
+      if (atEnds || !hold.still) return;
+      atEnds = true;
+      try { pageAnimations(); } catch (e) {}
+      for (const animation of running) {
+        if (!runningTransition(animation) || !animation.effect || !animation.effect.target) continue;
+        const end = animation.effect.getComputedTiming().endTime;
+        if (!(end > 0) || !isFinite(end)) continue;
+        seeked.push([animation, { start: animation.startTime, current: animation.currentTime }]);
+        try { animation.currentTime = end; } catch (e) {}
+      }
     };
+    hold.unseekEnds = () => {
+      if (!atEnds) return;
+      atEnds = false;
+      for (let k = seeked.length - 1; k >= 0; k--) {
+        const [animation, time] = seeked[k];
+        try {
+          if (time.start !== null) animation.startTime = time.start;
+          else animation.currentTime = time.current;
+        } catch (e) {}
+      }
+      seeked.length = 0;
+    };
+    // Whether a trial size set on the element (a resize's) could change a
+    // running transition or CSS animation, or one could change the size the
+    // trial measures: one that moves anything but paint on the element or
+    // on an element its box is laid out in (a transform there scales the
+    // handle's pointer distance), or that moves a layout property inside
+    // the element (its content sizes it) or on an item beside it in the
+    // same flex or grid container, or any one inside the element where a
+    // size container lies between them (the element itself or one inside
+    // it: a `@container` rule or a container-relative length reads the
+    // size the trial sets, and may change or restart the animation). One
+    // elsewhere -- a progress bar, a spinner, a transform or a colour
+    // inside it with no size container between -- neither sees the trial
+    // nor changes its measure. A CSS
+    // animation on the element itself is left to `planResize`, which
+    // refuses one that decides the dragged size and names it.
+    hold.resizeMoving = () => {
+      const chain = flatChain(el);
+      const parent = flatParent(el);
+      let shared = false;
+      try { shared = !!parent && /flex|grid/.test(window.getComputedStyle(parent).display); } catch (e) { shared = true; }
+      return running.some((animation) => {
+        const target = animation.effect && animation.effect.target;
+        if (!target) return false;
+        if (target === el && !runningTransition(animation)) return false;
+        const names = animatedNames(animation);
+        const painted = names.every((name) => paintOnly(name));
+        const laidOut = names.some((name) => !paintOnly(name) && !TRANSFORMING.test(name));
+        if (chain.indexOf(target) >= 0) return !painted;
+        // Inside the element, through a size container (the element itself
+        // or one between them), anything may change: a `@container` rule or
+        // a container-relative length reads the size the trial sets.
+        let contained = false;
+        for (let at = flatParent(target); at; at = flatParent(at)) {
+          contained = contained || sizeContainer(at);
+          if (at === el) return laidOut || contained;
+        }
+        return shared && flatParent(target) === parent && laidOut;
+      });
+    };
+    // What the state rules left in force can change, so what is not read
+    // (`withheld`). Each declares some longhands. Where a rule matches the
+    // element or an element its box is laid out in (`reachesEl`), it may
+    // set the element's own value of each of them, and, through
+    // inheritance, every value of the element that reads one it passes
+    // down: a property that is not in `NOT_INHERITED` (`font-size`, which
+    // an `em` length reads; `line-height`, which `lh` reads; a custom
+    // property, which a `var()` reads; `writing-mode`, which maps every
+    // side) withholds every value of the element and its box, unless it
+    // only paints (`color`, `visibility`: the element's paint values).
+    // A rule's `animation-*` and `transition-*` longhands count as the
+    // longhands they may move (`movedLonghands`): an animation of
+    // `font-size` an ancestor's state starts is a `font-size` it sets.
+    // A layout property -- any but those that only paint (`paintOnly`:
+    // `filter`, `transform`, `will-change` make a containing block) -- may
+    // change the element's size, its percentage or `auto` sides and where
+    // it is drawn (its client rect), wherever on the page the rule
+    // applies: layout reaches
+    // the element by more paths than this can list (shrink-to-fit
+    // ancestors, floats, anchors, absolutely positioned and table boxes,
+    // `:has()`). What decides whether a rule counts is whether a state
+    // changes what it matches now (`active`): a rule left in force that
+    // matches the same elements as written and at rest -- a hover rule
+    // nothing is hovering -- renders as it would held at rest, so it
+    // changes nothing the capture reads; one whose matches differ (the
+    // pointer is over an element it styles) counts, whatever it styles.
+    const forced = { names: new Set(), custom: false };
+    const passed = { names: new Set(), custom: false };
+    let reachesEl = false;
+    const chain = flatChain(el);
+    const active = (entry) => {
+      // A relative rule, or one whose matches this cannot list
+      // (`::part()`, `::slotted()`, `:host`), or a selector the browser
+      // rejects, counts.
+      if (entry.relative || /::(part|slotted)\b|:host/i.test(entry.original)) return true;
+      const strip = (text) => text.replace(/::?(before|after|marker|placeholder|backdrop|first-line|first-letter|selection|file-selector-button|target-text|spelling-error|grammar-error|view-transition[\w-]*)(\([^()]*\))?/gi, '');
+      try {
+        const written = new Set(entry.root.querySelectorAll(strip(entry.original)));
+        const rest = entry.root.querySelectorAll(strip(entry.rest));
+        if (rest.length !== written.size) return true;
+        for (const node of rest) if (!written.has(node)) return true;
+        return false;
+      } catch (e) {
+        return true;
+      }
+    };
+    let frames;
+    const keyframes = () => (frames === undefined ? (frames = pageKeyframes()) : frames);
+    // What the page's running CSS transitions move (a rule left in force
+    // could stop one).
+    const transitioning = () => running.filter((animation) => runningTransition(animation))
+      .map((animation) => animation.transitionProperty);
+    for (const entry of hold.inForce) {
+      if (!active(entry)) continue;
+      declaredLonghands(entry.rule, forced);
+      movedLonghands(entry.rule, forced, keyframes, transitioning);
+      if (!keepsRunning(entry, chain, false)) {
+        reachesEl = true;
+        declaredLonghands(entry.rule, passed);
+        movedLonghands(entry.rule, passed, keyframes, transitioning);
+      }
+    }
+    const motion = (name) => /^(animation|transition)(-|$)/.test(name);
+    const names = Array.from(forced.names).filter((name) => !motion(name));
+    const layout = forced.custom || names.some((name) => !paintOnly(name));
+    const inherited = Array.from(passed.names).filter((name) => !NOT_INHERITED.test(name));
+    // A size container the element is laid out in (or one a rule left in
+    // force makes): its size, which a layout rule left in force may change,
+    // is what the element's container-relative lengths (`cqw` .. `cqmax`)
+    // and the `@container` rules that apply to it or to an element it
+    // inherits from read. Which values those are does not show in the
+    // computed style (a `5cqw` computes to pixels), so every one is.
+    const queried = layout && (forced.names.has('container-type') || forced.names.has('container') ||
+      chain.slice(1).some((node) => sizeContainer(node)));
+    const everything = passed.custom || queried || inherited.some((name) => !paintOnly(name));
+    const paint = inherited.length > 0;
+    const dependsOnLayout = (property) => {
+      if (/^(width|height|min-|max-|inline-size|block-size|top|right|bottom|left|inset)/.test(property)) return true;
+      if (/^(padding|margin|gap|row-gap|column-gap|border-[a-z-]*radius)/.test(property)) {
+        // A length the layout does not decide (no percentage, no `auto`) is
+        // the computed value itself.
+        try {
+          const typed = el.computedStyleMap();
+          const longhands = [];
+          const probe = document.createElement('div').style;
+          probe.setProperty(property, 'inherit');
+          for (let i = 0; i < probe.length; i++) longhands.push(probe[i]);
+          return (longhands.length ? longhands : [property]).some((name) =>
+            /%|auto/.test(String(typed.getAll(name))));
+        } catch (e) { return true; }
+      }
+      return false;
+    };
+    hold.withheld = (property) => {
+      if (!hold.inForce.length) return false;
+      if (everything) return true;
+      if (property === 'rect') return layout;
+      if (layout && dependsOnLayout(property)) return true;
+      if (!reachesEl) return false;
+      if (paint && paintOnly(property)) return true;
+      const probe = document.createElement('div').style;
+      try { probe.setProperty(property, 'inherit'); } catch (e) {}
+      const longhands = probe.length ? Array.from({ length: probe.length }, (_, i) => probe[i]) : [property];
+      return longhands.some((name) => forced.names.has(name));
+    };
+    // Said in plain words (editor spec: a refused edit explains the
+    // refusal); which rule stays in force is the capture's detail.
+    if (hold.inForce.length) {
+      hold.reason = 'Not measured: the page is animating something this value depends on.';
+    }
+    hold.value = (property) => {
+      if (hold.withheld(property)) return '';
+      hold.seekEnds();
+      return style.getPropertyValue(property) || '';
+    };
+    hold.withheldProperties = (properties) => properties.filter((property) => hold.withheld(property));
     hold.timings = (read) => {
+      hold.unseekEnds();
       if (!hold.still || !adopted) return read();
       // Computed once more while transitions are held, so lifting them
       // does not start one from a value a probe left in the last style.
@@ -2829,9 +3390,30 @@ __ISONIM_SCENE_GRAPH_WALK__
   // are read at rest too. The hold is put back before this returns, or
   // throws (`captureFaultError`, already reported, when the read is refused
   // or leaves the page changed). ``action`` is what the read is for, as the
-  // report names it: 'drag' or 'command'.
-  function readAtRest(el, read, action) {
+  // report names it: 'drag' or 'command'. A read the hold cannot take at
+  // rest -- a state rule a running animation depends on stays in force and
+  // may change the element's values or its box (`hold.withheld`) -- is
+  // refused: the reason is shown beside the selection and nothing starts.
+  // So is one that ``restyles`` the element (a resize's trial sizes) while
+  // a transition or animation runs that the trial could change or that
+  // could change what it measures (`hold.resizeMoving`): a trial size set
+  // on an element a transition runs on would retarget or cancel it, and in
+  // the animations' current frames the trial is not at rest. Any other
+  // running animation leaves the resize as it is.
+  function readAtRest(el, read, action, restyles) {
     const hold = holdAtRest(el, action);
+    const refused = hold.inForce.length && ['padding', 'margin', 'width', 'height', 'gap', 'rect']
+      .some((property) => hold.withheld(property)) ? hold.reason :
+      restyles && hold.resizeMoving() ? 'Not resized: the page is animating something ' +
+        'this element\'s size depends on. Try again when it has stopped.' : '';
+    if (refused) {
+      const reason = refused;
+      hold.release();
+      showBoxMessage(el, reason);
+      const error = new Error(reason);
+      error.isonimCaptureFault = true;
+      throw error;
+    }
     try {
       const value = (name) => hold.value(String(name)) || '';
       const style = new Proxy({}, {
@@ -2841,6 +3423,7 @@ __ISONIM_SCENE_GRAPH_WALK__
           return value(key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
         }
       });
+      if (!restyles) hold.seekEnds();
       return read(style);
     } finally {
       hold.release();
@@ -2871,7 +3454,19 @@ __ISONIM_SCENE_GRAPH_WALK__
       // The probes below run under the capture's hold (`holdAtRest`), which
       // starts no transition and cancels none; without it they do not run.
       if (!hold.still) throw new Error('no hold');
-      const rules = matchingStyleRules(el, hold.still);
+      // A state rule the hold left in force (`holdAtRest`) applies only in
+      // its state: it is not one of the element's rules at rest.
+      const inForce = new Set(hold.inForce.map((entry) => entry.rule));
+      const matching = matchingStyleRules(el, hold.still);
+      const rules = matching.filter((rule) => !inForce.has(rule));
+      rules.unreadable = matching.unreadable;
+      // A probe changes the rule it probes for every element it matches:
+      // one that matches another element a running animation depends on
+      // (`hold.kept`) is not probed, and the side stays unmeasured.
+      const touchesKept = (rule) => hold.kept.some((node) => {
+        if (node === el) return false;
+        try { return node.matches(rule.selectorText); } catch (e) { return true; }
+      });
       const names = rules.map(ruleIdentity);
       const counts = {};
       for (const name of names) counts[name] = (counts[name] || 0) + 1;
@@ -2915,7 +3510,7 @@ __ISONIM_SCENE_GRAPH_WALK__
             let unsafe = false;
             for (const rule of declaring) {
               const style = rule.style;
-              if (!roundTrips(style)) { unsafe = true; continue; }
+              if (touchesKept(rule) || !roundTrips(style)) { unsafe = true; continue; }
               const saved = style.cssText;
               const snapshot = blockSnapshot(style);
               style.setProperty(side, '12345px', important(style) ? 'important' : '');
@@ -2969,9 +3564,25 @@ __ISONIM_SCENE_GRAPH_WALK__
             }
             // Measured by probing a custom property on the element, which
             // would retarget a transition the element is running.
-            if (!specified && block !== el.style && !hold.selfMoving) {
+            // Not where the element, or an element inside it, runs an
+            // animation (`hold.kept`): the probe gives the element a custom
+            // property, which every element inside it inherits.
+            if (!specified && block !== el.style && !hold.selfMoving &&
+                !hold.kept.some((node) => node === el || el.contains(node))) {
               const rule = rules.find((candidate) => ruleIdentity(candidate) === decided);
               if (rule) specified = sourceSpecified(rule, shorthand, side, el);
+            }
+            // A math function as the stylesheet serialises it is a rewritten
+            // form (`calc(5px)` for `calc(2px + 3px)`): the side shows the
+            // rule's source text where it is what renders, and otherwise the
+            // rendered value (editor spec "Numeric Inputs": a value is kept
+            // exactly as authored). The inline style's text is the CSSOM's
+            // own serialisation once a script has set it, so it is never
+            // taken as written.
+            if (serialisationRewrites(specified)) {
+              const rule = block === el.style ? null :
+                rules.find((candidate) => ruleIdentity(candidate) === decided);
+              specified = rule ? verifiedSourceText(rule, side) : '';
             }
             if (/^-?(\d+\.?\d*|\.\d+)(px|rem|em|%|vw|vh|vmin|vmax|ch|ex|pt|cm|mm|in|pc)?$/i.test(specified)) {
               specified = '';
@@ -3011,7 +3622,13 @@ __ISONIM_SCENE_GRAPH_WALK__
         if (!ranked && reachedLogically(physical, rules.map((rule) => rule.style).concat([el.style]))) continue;
         // An animation that sets it overrides the rule.
         if (animated === null || animatedAny(physical, animated)) continue;
-        const text = owners[0].style.getPropertyValue(property).trim();
+        // A math function is sent as the rule's source text where that is
+        // what renders (`verifiedSourceText`), so the writer's
+        // `calc(2px + 3px)` is compared with what the rule holds, not with
+        // its serialisation `calc(5px)`; otherwise as serialised, which
+        // matches the writer's text only where nothing was simplified.
+        let text = owners[0].style.getPropertyValue(property).trim();
+        if (serialisationRewrites(text)) text = verifiedSourceText(owners[0], property) || text;
         if (text) lines.push('@declared\t' + property + '\t' + name + '\t' + text);
       }
       // Read back while the hold still holds transitions, so the next style
@@ -3068,7 +3685,8 @@ __ISONIM_SCENE_GRAPH_WALK__
     // The selection and hover chrome are overlays (`syncOutlines`), so the
     // element's computed style is the document's own. It is read at rest
     // (`holdAtRest`): with no user state on the page and every running
-    // transition at its end.
+    // transition at its end; what a state rule left in force may change is
+    // not read (`hold.withheld`).
     let detail;
     let hold;
     try {
@@ -3080,6 +3698,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     }
     try {
       const value = hold.value;
+      hold.seekEnds();
       const rect = el.getBoundingClientRect();
       const stack = ancestorStack(el).reverse().map(stableSelector);
       const stackIds = ancestorStack(el).reverse().map(identityFor);
@@ -3117,8 +3736,8 @@ __ISONIM_SCENE_GRAPH_WALK__
           lineHeight: value('line-height'),
           boxShadow: value('box-shadow'),
           opacity: value('opacity'),
-          rectWidth: String(Math.round(rect.width)),
-          rectHeight: String(Math.round(rect.height)),
+          rectWidth: hold.withheld('rect') ? '' : String(Math.round(rect.width)),
+          rectHeight: hold.withheld('rect') ? '' : String(Math.round(rect.height)),
           textContent: String(el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 240),
           layerTree: JSON.stringify(layerTree(el)),
           // The authored style provenance the `ui` DSL stamped at macro time.
@@ -3144,6 +3763,19 @@ __ISONIM_SCENE_GRAPH_WALK__
         .map(function (p) {
           return p + '=' + ((p in timings ? timings[p] : value(p)) || '');
         }).join(';');
+      // What the hold could not read at rest (`hold.withheld`): one
+      // `@withheld<TAB>properties<TAB>reason` line, the properties separated
+      // by U+001F, which the editor shows as not measured, with the reason.
+      const withheld = hold.withheldProperties(Array.from(new Set(ISONIM_EDITABLE_PROPS.concat(
+        ['display', 'position', 'background-color', 'color', 'padding', 'margin', 'width',
+          'height', 'border-radius', 'border-width', 'border-style', 'border-color',
+          'font-size', 'font-weight', 'line-height', 'box-shadow', 'opacity']))));
+      // First, so the editor has each property before a side line names
+      // its deciding rule.
+      if (withheld.length) {
+        detail.sideRules = '@withheld\t' + withheld.join('\u001f') + '\t' +
+          hold.reason.replace(/[\t\n]/g, ' ') + (detail.sideRules ? '\n' + detail.sideRules : '');
+      }
     } finally {
       try {
         hold.release();
@@ -3926,6 +4558,11 @@ proc editablePreviewDocument*(documentHtml: string;
   const declarationRuntime = """
 <script>
 (function () {
+  // As the first script's `isInterface`: an object's interface, whatever
+  // realm made its wrapper (`instanceof` misses one the editor's frame made).
+  function isInterface(object, name) {
+    try { return Object.prototype.toString.call(object) === '[object ' + name + ']'; } catch (e) { return false; }
+  }
   var SHORTHANDS = {
     'font-size': ['font'], 'font-family': ['font'], 'font-weight': ['font'],
     'font-style': ['font'], 'line-height': ['font'],
@@ -5007,12 +5644,12 @@ proc editablePreviewDocument*(documentHtml: string;
       var animation = animations[a];
       try {
         if (animation.transitionProperty !== undefined ||
-            (typeof CSSTransition !== 'undefined' && animation instanceof CSSTransition)) continue;
+            isInterface(animation, 'CSSTransition')) continue;
         var effect = animation.effect;
         if (!effect || effect.target !== el || effect.pseudoElement) continue;
         var timing = effect.getComputedTiming();
         if (timing.progress === null || timing.progress === undefined) continue;
-        var css = typeof CSSAnimation !== 'undefined' && animation instanceof CSSAnimation;
+        var css = isInterface(animation, 'CSSAnimation');
         var name = css ? '@animation ' + animation.animationName : '@animation';
         var label = css ? 'the CSS animation `' + animation.animationName + '` sets it'
           : 'a script animation sets it';
@@ -5251,8 +5888,12 @@ proc editablePreviewDocument*(documentHtml: string;
         var kind = rule.constructor && rule.constructor.name;
         if (rule.type === CSSRule.STYLE_RULE) {
           var nested = rule.parentRule && rule.parentRule.type === CSSRule.STYLE_RULE;
-          var parts = rule.selectorText ? splitSelectorList(rule.selectorText) : [];
-          var best = null, unsure = !rule.selectorText, reaches = false;
+          // Judged by its selector as written: the capture holds a shadow
+          // tree's state rules at rest too (`holdAtRest`), and a state in a
+          // shadow tree's selector is not something this can tell.
+          var written = authoredSelector(rule);
+          var parts = written ? splitSelectorList(written) : [];
+          var best = null, unsure = !written, reaches = false;
           for (var p = 0; p < parts.length; p++) {
             var reach = shadowReach(parts[p], context, el);
             if (reach === null || reach === false) continue;
@@ -5260,7 +5901,7 @@ proc editablePreviewDocument*(documentHtml: string;
             if (reach === 'uncertain') { unsure = true; continue; }
             if (!best || laterSpecificity(reach, best)) best = reach;
           }
-          var mentions = mentionsShadow(rule.selectorText);
+          var mentions = mentionsShadow(written);
           if (nested ? (inShadowRule || mentions) : (unknown ? reaches : unsure)) {
             uncertain(rule, layer);
           } else if (!nested && best) {
@@ -5581,7 +6222,7 @@ proc editablePreviewDocument*(documentHtml: string;
             : !!(winner && (!winner.entry || winner.entry.important || winnerContext < tree.index));
           if (!loses) {
             return { undecided: 'a rule in ' + tree.label + ' (`' +
-              String(tree.uncertain[r].rule.selectorText || ruleIdentity(tree.uncertain[r].rule)) +
+              String(authoredSelector(tree.uncertain[r].rule) || ruleIdentity(tree.uncertain[r].rule)) +
               '`) may set it, and the editor cannot tell whether it styles this element' };
           }
         }
@@ -5960,7 +6601,7 @@ proc editablePreviewDocument*(documentHtml: string;
           if (matchMedia(rule.conditionText).matches && important(rule.cssRules)) return true;
         } else if (rule.type === CSSRule.SUPPORTS_RULE) {
           if (CSS.supports(rule.conditionText) && important(rule.cssRules)) return true;
-        } else if (typeof CSSLayerBlockRule !== 'undefined' && rule instanceof CSSLayerBlockRule) {
+        } else if (isInterface(rule, 'CSSLayerBlockRule')) {
           if (important(rule.cssRules)) return true;
         } else if (rule.type === CSSRule.STYLE_RULE && rule.selectorText) {
           var matches = false;
@@ -6259,43 +6900,109 @@ proc editablePreviewDocument*(documentHtml: string;
   # Injected FIRST, before anything of the page's: the hook that keeps the
   # shadow roots the page attaches in `closed` mode, so the cascade
   # resolver can read a closed tree's `:host` and `::slotted()` rules
-  # (`closedRootOf`) and the capture can put back the scroll offsets inside
-  # it (`hostedShadowRoot`). A closed root is `null` to page script once
-  # attached; only a hook in place before the page's own scripts run sees
-  # it. It wraps `Element.prototype.attachShadow` with the same name, arity
-  # and property attributes, returns the root the page asked for unchanged,
-  # and keeps each closed one by its host in a `WeakMap` (a host the page
-  # drops is not kept alive).
+  # (`closedRootOf`), the capture can hold them at rest (`userStateRules`)
+  # and put back the scroll offsets inside it (`hostedShadowRoot`). A
+  # closed root is `null` to page script once attached; only a hook in
+  # place before the page's own scripts run sees it. It wraps
+  # `Element.prototype.attachShadow` with the same name, arity and property
+  # attributes, returns the root the page asked for unchanged, and keeps
+  # each closed one by its host in a `WeakMap` (a host the page drops is
+  # not kept alive).
   #
-  # It is observable in the preview document, and only there (the editor's
-  # own frame and the project's files are untouched): `Function.prototype.
-  # toString` of `attachShadow` shows the wrapper's source, not `[native
-  # code]`; and the getter the editor's scripts read is a non-enumerable,
-  # read-only property of `window` keyed by the registered symbol
-  # `Symbol.for('isonim.editor.closedShadowRoot')` -- no named global, but a
-  # page script that asks the symbol registry for that key can read the
-  # closed root of any host. Not seen: a root the HTML parser attaches from
-  # a declarative `<template shadowrootmode="closed">` (or `setHTMLUnsafe`,
-  # `parseHTMLUnsafe`), and one attached through another realm's
-  # `attachShadow` (an iframe's `Element.prototype.attachShadow.call`).
+  # Not only this frame's: a node of the preview document can carry the
+  # prototype of the frame above it (the editor reached it before the
+  # preview's own scripts had run, and Chromium created its wrapper in the
+  # editor's realm), and the page's `node.attachShadow(...)` then calls that
+  # realm's `attachShadow`, which this frame's wrapper never sees -- the
+  # closed root was then missed now and again, and its `:host(:hover)` rule
+  # read hovered. So the same wrapper is put on the
+  # `attachShadow` of every same-origin frame above it, once per realm (a
+  # marked wrapper is not wrapped again); a root is kept by the preview
+  # document its host is in (the host's `ownerDocument.defaultView`), so an
+  # attach in the editor's own document keeps nothing, and one through the
+  # editor's wrapper after the preview is reloaded is kept by the new
+  # preview. The wrapper of a frame above is made in that frame's realm
+  # (from its own `Function`) and refers to nothing of the preview that made
+  # it, so a reloaded preview is not kept alive by the editor's wrapper;
+  # the preview's own is a plain function of its realm.
+  # Under a content security policy that refuses `eval` (`script-src`
+  # without `'unsafe-eval'`, which a srcdoc preview inherits from the editor
+  # too), the frames above stay unwrapped and the race above can recur; the
+  # preview's own realm is still wrapped.
+  #
+  # It is observable in the preview document and the editor's frames
+  # above it, and nowhere else (the project's files are untouched):
+  # `Function.prototype.toString` of their `attachShadow` shows the
+  # wrapper's source, not `[native code]`; and the getter the editor's
+  # scripts read is a non-enumerable, read-only property of the preview's
+  # `window` keyed by the registered symbol
+  # `Symbol.for('isonim.editor.closedShadowRoot')` (with the keeper,
+  # `Symbol.for('isonim.editor.keepClosedShadowRoot')`) -- no named global,
+  # but a page script that asks the symbol registry for that key can read
+  # the closed root of any host. Not seen: a root the HTML parser attaches
+  # from a declarative `<template shadowrootmode="closed">` (or
+  # `setHTMLUnsafe`, `parseHTMLUnsafe`), and one attached through the
+  # `attachShadow` of a realm that is neither this frame nor one above it
+  # (an iframe's `Element.prototype.attachShadow.call`).
   const closedShadowHook = """
 <script>
 (function () {
   var key = Symbol.for('isonim.editor.closedShadowRoot');
+  var keep = Symbol.for('isonim.editor.keepClosedShadowRoot');
   if (window[key] || typeof Element === 'undefined') return;
-  var descriptor = Object.getOwnPropertyDescriptor(Element.prototype, 'attachShadow');
-  if (!descriptor || typeof descriptor.value !== 'function') return;
-  var attach = descriptor.value;
   var roots = new WeakMap();
-  descriptor.value = ({ attachShadow(init) {
-    var root = attach.apply(this, arguments);
-    try { if (root && root.mode === 'closed') roots.set(this, root); } catch (e) {}
-    return root;
-  } }).attachShadow;
-  Object.defineProperty(Element.prototype, 'attachShadow', descriptor);
+  Object.defineProperty(window, keep, { value: function (host, root) {
+    try { roots.set(host, root); } catch (e) {}
+  } });
   Object.defineProperty(window, key, { value: function (host) {
     try { return roots.get(host) || null; } catch (e) { return null; }
   } });
+  var wrap = function (realm) {
+    try {
+      var proto = realm.Element && realm.Element.prototype;
+      var descriptor = proto && Object.getOwnPropertyDescriptor(proto, 'attachShadow');
+      if (!descriptor || typeof descriptor.value !== 'function' || descriptor.value[keep]) return;
+      var attach = descriptor.value;
+      var source = 'return ({ attachShadow(init) {' +
+        ' var root = attach.apply(this, arguments);' +
+        ' try { if (root && root.mode === "closed") {' +
+        ' var view = this.ownerDocument && this.ownerDocument.defaultView;' +
+        ' var record = view && view[keep];' +
+        ' if (typeof record === "function") record(this, root); } } catch (e) {}' +
+        ' return root; } }).attachShadow;';
+      var wrapper = null;
+      if (realm === window) {
+        // This preview's own realm: a function of this realm, which lives as
+        // long as it does (and needs no `eval`, which a content security
+        // policy without `unsafe-eval` refuses).
+        wrapper = ({ attachShadow(init) {
+          var root = attach.apply(this, arguments);
+          try {
+            if (root && root.mode === 'closed') {
+              var view = this.ownerDocument && this.ownerDocument.defaultView;
+              var record = view && view[keep];
+              if (typeof record === 'function') record(this, root);
+            }
+          } catch (e) {}
+          return root;
+        } }).attachShadow;
+      } else {
+        // A frame above: made in that realm, from its own `Function`, so it
+        // refers to nothing of this preview, which the editor outlives
+        // (every write reloads the preview). Where `Function` is refused (a
+        // policy without `unsafe-eval`), that frame stays unwrapped.
+        try { wrapper = realm.Function('attach', 'keep', source)(attach, keep); } catch (e) {}
+      }
+      if (!wrapper) return;
+      descriptor.value = wrapper;
+      Object.defineProperty(descriptor.value, keep, { value: true });
+      Object.defineProperty(proto, 'attachShadow', descriptor);
+    } catch (e) {}
+  };
+  for (var realm = window; ; realm = realm.parent) {
+    wrap(realm);
+    try { if (realm === realm.parent) break; } catch (e) { break; }
+  }
 })();
 </script>
 """

@@ -621,6 +621,11 @@ type
     numericFormat*: proc(value: float): string {.closure.}
       ## Optional numeric display-to-CSS adapter; nil preserves ordinary rows.
     readOnlyReason*: proc(): string {.closure.}
+    unmeasured*: proc(): string {.closure.}
+      ## Why the preview's capture did not read the row's value at rest
+      ## (``PropertyInfo.unmeasured``), where the source states no
+      ## declaration either: a numeric row then shows nothing. Nil or "":
+      ## the row shows its value.
     commitAsync*: proc(value: string; done: proc(ok: bool) {.closure.}) {.closure.}
     clipboard*: Signal[PropertyClipboardEntry]
       ## The editor's property clipboard, behind the row's Copy property /
@@ -778,6 +783,14 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
   proc readOnlyReason(): string =
     if not vm.workspacePermissions.val.writeSource:
       return "This project is view-only, so changes cannot be saved."
+    # A value the preview's capture did not read at rest (`unmeasured`):
+    # an edit would start from a value no one has seen, unless the source
+    # states the declaration (`authoredValue`), which is the value at rest.
+    block:
+      let unmeasured = vm.inspectorProperty(capturedProperty)
+      if unmeasured.isSome and unmeasured.get.unmeasured.len > 0 and
+          unmeasured.get.authoredValue.len == 0:
+        return unmeasured.get.unmeasured
     let ready = vm.sourceAdapterReady.val
     if not vm.hasAsyncSourceProject:
       discard vm.viewport.val
@@ -851,6 +864,10 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
       if text.len > 0 and parseNumericDimension(text).value.isNone: text
       else: "",
     readOnlyReason: readOnlyReason,
+    unmeasured: proc(): string =
+      let property = vm.inspectorProperty(capturedProperty)
+      if property.isNone or property.get.authoredValue.len > 0: return ""
+      property.get.unmeasured,
     resetReason: proc(): string =
       let reason = readOnlyReason()
       if reason.len > 0: return reason

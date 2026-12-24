@@ -737,6 +737,13 @@ type
       ## statement that the side is its own declaration: a shorthand edit
       ## still moves the side where nothing else says which declaration
       ## decides it.
+    unmeasured*: string
+      ## Why the preview's capture did not read this value at rest, in plain
+      ## words (its `@withheld` line: a state rule a running transition or
+      ## animation depends on stayed in force while the capture read the
+      ## page, and it may change this value), or "".
+      ## ``value`` is then empty: what the page shows is not the value at
+      ## rest, and an edit that starts from it is refused with this reason.
     decidingRule*: string
       ## For a side of a simple shorthand (`padding-top`, a corner radius):
       ## which declaration block decides the rendered value, as the preview's

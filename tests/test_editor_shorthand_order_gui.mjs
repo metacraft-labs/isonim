@@ -39,6 +39,24 @@
  * only while the card is not hovered -- shown on the class scope's chip and
  * proved by what a step writes and renders.
  *
+ * Case 96: a math function is shown as the rule's source text where that
+ * is what renders, and otherwise as the rendered value, never as the
+ * stylesheet's simplified serialisation (`calc(5px)` for `calc(2px + 3px)`).
+ * Editor spec "Numeric Inputs" (a value is kept exactly as authored) and
+ * "Visual box model" (a field shows any function as written).
+ *
+ * Case 97: the content box's size is read at rest while another element's
+ * state applies -- a child's hover rule (in the page's sheet or an adopted
+ * one), a sibling's, a hover rule in a child's open or closed shadow tree --
+ * and the capture leaves every running transition and animation of the page
+ * the same object on the same timeline, with no event dispatched, runs no
+ * page code and makes no request; a value a state rule left in force (one a
+ * running animation depends on) may change is withheld, with the reason.
+ * Editor spec "Visual box model" (each side shows what renders; the content
+ * box shows the element's width and height, read at rest as the capture
+ * reads every value; measured "without changing what the preview
+ * renders").
+ *
  * No mocks. The host (`tests/helpers/editor_shorthand_order_workspace.nim`)
  * is the editor example with its real writer, preview document and browser
  * selection bridge, plus schema entries for the card's sides. The page is
@@ -59,9 +77,10 @@ const pub=mkdtempSync(path.join(process.env.ISONIM_POPUP_ARTIFACTS||tmpdir(),'sh
 copyFileSync(bundle,pub+'/editor.js');
 for(const [from,to] of [['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const index=readFileSync(repo+'/src/isonim/editor/index.html','utf8');
-const page=(rule)=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandCardRule='+JSON.stringify(rule)+';window.__isonimShorthandExtraCss='+JSON.stringify(extraCss)+';window.__isonimShorthandKeepInlineRadius='+JSON.stringify(keepInline)+';window.__isonimShorthandOrderless='+JSON.stringify(orderlessHost)+';window.__isonimShorthandPrefixCss='+JSON.stringify(prefixCss)+';window.__isonimShorthandLink='+JSON.stringify(linkHref)+';window.__isonimShorthandAfterStyleScript='+JSON.stringify(afterStyleScript)+';window.__isonimShorthandCardId='+JSON.stringify(cardId)+';window.__isonimShorthandCardClass='+JSON.stringify(cardClass)+';window.__isonimShorthandStagingOnly='+JSON.stringify(stagingOnly)+';window.__isonimShorthandFailWrites='+JSON.stringify(failWrites)+';window.__isonimShorthandSilentDeclares='+JSON.stringify(silentDeclares)+';</script><script src="editor.js"></script>');
+const page=(rule)=>index.replace('<script src="editor.js"></script>','<script>window.__isonimShorthandCardRule='+JSON.stringify(rule)+';window.__isonimShorthandExtraCss='+JSON.stringify(extraCss)+';window.__isonimShorthandKeepInlineRadius='+JSON.stringify(keepInline)+';window.__isonimShorthandOrderless='+JSON.stringify(orderlessHost)+';window.__isonimShorthandPrefixCss='+JSON.stringify(prefixCss)+';window.__isonimShorthandLink='+JSON.stringify(linkHref)+';window.__isonimShorthandAfterStyleScript='+JSON.stringify(afterStyleScript)+';window.__isonimShorthandCardId='+JSON.stringify(cardId)+';window.__isonimShorthandCardClass='+JSON.stringify(cardClass)+';window.__isonimShorthandStagingOnly='+JSON.stringify(stagingOnly)+';window.__isonimShorthandFailWrites='+JSON.stringify(failWrites)+';window.__isonimShorthandSilentDeclares='+JSON.stringify(silentDeclares)+';window.__isonimShorthandMapped='+JSON.stringify(mappedExtra)+';</script><script src="editor.js"></script>');
 const types={'.js':'text/javascript','.html':'text/html'};
-let rule='',extraCss='',keepInline=false,orderlessHost=false,prefixCss='',linkHref='',afterStyleScript='',cardId='',cardClass='',stagingOnly='',failWrites='',silentDeclares='';
+let rule='',extraCss='',keepInline=false,orderlessHost=false,prefixCss='',linkHref='',afterStyleScript='',cardId='',cardClass='',stagingOnly='',failWrites='',silentDeclares='',mappedExtra='';
+const c2pings=[];
 const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');const name=url.pathname==='/'?'index.html':url.pathname.slice(1);
   if(name==='index.html'){res.writeHead(200,{'content-type':'text/html'});res.end(page(rule));return;}
   // A stylesheet served without CORS, linked from the other host name, so
@@ -70,6 +89,17 @@ const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');cons
   // The same, deciding every side; and a web font's stylesheet (only
   // `@font-face`), linked without `crossorigin` as such sheets often are.
   if(name==='xfull.css'){res.writeHead(200,{'content-type':'text/css'});res.end('.destination-card { padding: 40px !important; }');return;}
+  // A same-origin stylesheet: the preview reads its rules, but it has no
+  // source text in the document (case 96).
+  // Requests a page makes for these (case 97's inert-capture row) are
+  // counted.
+  if(name.startsWith('c2ping')){c2pings.push(name);res.writeHead(404);res.end();return;}
+  if(name==='c2calc.css'){res.writeHead(200,{'content-type':'text/css'});res.end('.destination-card.c2-link { padding-top: calc(2px + 3px); }\n.destination-card.c2-linkvar { padding-top: calc(var(--wl-space-card) + 2px); }');return;}
+  // A same-origin sheet that imports one from the other host name:
+  // the import applies, its rules cannot be read. Every keyframes rule of
+  // its page is in the imported sheet.
+  if(name==='c2imp.css'){res.writeHead(200,{'content-type':'text/css'});res.end('@import url('+otherOrigin+'/xkeys.css);');return;}
+  if(name==='xkeys.css'){res.writeHead(200,{'content-type':'text/css'});res.end('@keyframes c2xblink { to { opacity: 0.5; } }\n@keyframes c2xvar { from { --c2pad: 10px; } to { --c2pad: 30px; } }');return;}
   if(name==='xfont.css'){res.writeHead(200,{'content-type':'text/css'});res.end('@font-face { font-family: WlFont; src: local(Arial); }');return;}
   const file=path.join(pub,path.basename(name));if(!existsSync(file)){res.writeHead(404);res.end();return;}
   res.writeHead(200,{'content-type':types[path.extname(file)]||'application/octet-stream'});res.end(readFileSync(file));});
@@ -93,7 +123,7 @@ try {
   const pending=()=>p.evaluate(()=>window.__isonimEditor.pendingSourceEdits());
   const field=(name)=>p.getByRole('textbox',{name,exact:true});
   async function open(startRule,startCss='',inline=false,noOrder=false,prefix='',link='',script='',id='',cls='',host={}){
-    rule=startRule;extraCss=startCss;keepInline=inline;orderlessHost=noOrder;prefixCss=prefix;linkHref=link;afterStyleScript=script;cardId=id;cardClass=cls;stagingOnly=host.stagingOnly?'1':'';failWrites=host.failWrites?'1':'';silentDeclares=host.silentDeclares?'1':'';await p.goto(origin+'/');
+    rule=startRule;extraCss=startCss;keepInline=inline;orderlessHost=noOrder;prefixCss=prefix;linkHref=link;afterStyleScript=script;cardId=id;cardClass=cls;stagingOnly=host.stagingOnly?'1':'';failWrites=host.failWrites?'1':'';silentDeclares=host.silentDeclares?'1':'';mappedExtra=host.mapped||'';await p.goto(origin+'/');
     await p.getByRole('button',{name:'Open Components section'}).click();
     await p.getByRole('button',{name:'Toggle DestinationCard stories'}).click();
     await p.getByRole('button',{name:'Select story DestinationCard / Default'}).click();
@@ -1350,7 +1380,11 @@ try {
   }
   // 75. The hover itself starts a transition: capturing the card while it
   // runs does not cancel it or make it jump (it goes on moving towards the
-  // hover value from where it was), and the field shows the value at rest.
+  // hover value from where it was). The hover rule it depends on stays in
+  // force while it runs, so the padding is not read at rest: it is withheld,
+  // with the reason, never shown as the value on the way or at its end
+  // (reading it by cancelling and restarting the transition would read
+  // 16px, and change what runs).
   // A normal (not `!important`) transition, more specific than the
   // example's `.long-tail-card { transition-duration: 0s }`: the capture's
   // zero-duration hold outranks it, so the card keeps its transition only
@@ -1363,7 +1397,8 @@ try {
   const top=async()=>parseFloat(await computed('padding-top'));
   const v1=await top();
   await recapture();
-  await assertPoll(()=>atRest('padding-top'),{value:'16px',rule:'.destination-card'},'captured during the hover transition');
+  await assertPoll(()=>atRest('padding-top'),{value:'',rule:'.destination-card'},'captured during the hover transition: withheld, its rule at rest named');
+  assert.ok(/^Not measured: /.test(await p.evaluate(()=>{const str=(v)=>typeof v==='string'?v:(v?String.fromCharCode(...v):'');const q=globalThis.__isonimEditorVm.inspector.selectedElement.value.properties.find(x=>str(x.name)==='padding-top');return q?str(q.unmeasured):'';})),'captured during the hover transition: says why');
   assert.deepEqual(await motion(),inFlight,'the capture leaves the hover transition running');
   const v2=await top();
   assert.ok(v2>=v1&&v2<18,'the transition goes on from where it was: '+v1+' then '+v2);
@@ -1372,16 +1407,21 @@ try {
   assert.ok(v3>v2&&v3<18,'and keeps moving towards the hover value: '+v2+' then '+v3);
   assert.equal(await field('Padding, all sides').inputValue(),'16');
   cases.push('a hover transition running at the capture is not cancelled, and the field shows the value at rest');
-  // 76. A hover rule that starts an animation: holding the rule at rest ends
-  // the animation, and it is put back at the time it had, not restarted.
+  // 76. A hover rule that starts an animation: holding the rule at rest
+  // would end the animation, so the rule stays in force while it runs (the
+  // animation goes on, the same object at its own time), and the padding
+  // the rule sets is not read at rest: it is withheld, its rule at rest
+  // named.
   await open('padding: 16px;','@keyframes cspulse { from { opacity: 1; } to { opacity: 0.5; } }\n.destination-card:hover { padding: 18px; animation: cspulse 60s linear infinite; }\n',false,false,'','','','','',{hover:true,moving:true});
   await card().hover({force:true,position:{x:3,y:3}});
   await p.waitForTimeout(1500);
   const clock=()=>card().evaluate(n=>{const a=n.getAnimations().find(x=>x.animationName==='cspulse');return a?a.currentTime:null;});
   const t1=await clock();
   assert.ok(t1>=1000,'the hover animation runs: '+t1);
+  const pulse=await card().evaluate(n=>{window.__c2pulse=n.getAnimations().find(x=>x.animationName==='cspulse');return !!window.__c2pulse;});
   await recapture();
-  await assertPoll(()=>atRest('padding-top'),{value:'16px',rule:'.destination-card'},'the capture reads the card at rest');
+  await assertPoll(()=>atRest('padding-top'),{value:'',rule:'.destination-card'},'the padding a running animation\'s rule sets is withheld');
+  assert.ok(pulse&&await card().evaluate(n=>n.getAnimations().includes(window.__c2pulse)&&window.__c2pulse.playState==='running'),'the hover animation is the same object, running');
   const t2=await clock();
   assert.ok(t2>=t1,'the animation keeps its time across the capture: '+t1+' then '+t2);
   cases.push('a hover animation keeps its time across the capture');
@@ -1897,6 +1937,462 @@ try {
     assert.equal(await source(),before,what+': nothing written');
     assert.equal(await computed('padding-top'),shown,what+': the preview still shows what renders');
     cases.push('refused at the act where '+what);
+  }
+
+  // 96. A math function as written. The preview's
+  // stylesheet serialises `calc(2px + 3px)` as `calc(5px)` and
+  // `calc(1.50em + 2px)` as `calc(1.5em + 2px)`: the field shows the rule's
+  // source text where it is what renders (with the writer, and from the
+  // preview's own `<style>` text in a host whose writer reads no rules), and
+  // the rendered value where the text cannot be told -- a rule changed in
+  // place by a script, a linked sheet, the inline style, a comment in the
+  // value, a selector whose block the text does not single out. A comment
+  // before the declaration leaves its value as written. A value with a
+  // substitution is kept as the stylesheet keeps it (its tokens as written).
+  {
+    // 96a. The helpers, read as the capture reads a value.
+    await open('padding: 18px;');
+    const rewrites=await card().evaluate(()=>['calc(5px)','calc(1.5em + 2px)','min(1px, 2px)','CLAMP(1px, 2vw, 3px)','-webkit-calc(1px + 2px)','1px calc(2px + 3px)',
+      'calc(var(--a) + 2px)','var(--a)','16px','1.5em','auto','translate(1px)','rem','calc-size(auto)','env(x, calc(1px + 1px))'].map(t=>window.__isonimSerialisationRewrites(t)));
+    assert.deepEqual(rewrites,[true,true,true,true,true,true,false,false,false,false,false,false,false,false,false],'which values the stylesheet rewrites');
+    const parts=await card().evaluate(()=>[['calc(2px + 3px)',0],['1px calc(2px + 3px)',1],['1px calc(2px + 3px)',3],['1px 2px 3px',3],['1px 2px 3px 4px',2],['1px 2px 3px 4px 5px',0],['1px / 2px',0],['calc(1px / 2)',2]].map(([v,i])=>window.__isonimShorthandPart(v,i)));
+    assert.deepEqual(parts,['calc(2px + 3px)','calc(2px + 3px)','calc(2px + 3px)','2px','3px','','','calc(1px / 2)'],'a side of a shorthand as written');
+    cases.push('the values the stylesheet rewrites, and a shorthand\'s sides as written');
+    const inPlace=(prop,value)=>'document.addEventListener(\'DOMContentLoaded\',function(){[...document.styleSheets].flatMap(s=>{try{return [...s.cssRules];}catch(e){return [];}}).find(r=>r.selectorText===\'.destination-card\'&&!r.parentRule).style.setProperty(\''+prop+'\',\''+value+'\');});';
+    const inline='document.addEventListener(\'DOMContentLoaded\',function(){document.querySelector(\'.destination-card\').style.paddingTop=\'calc(2px + 3px)\';});';
+    for(const c of [
+      {what:'a side the rule declares',start:'padding: 18px; padding-top: calc(2px + 3px);',prop:'padding-top',authored:'calc(2px + 3px)',renders:'5px'},
+      {what:'a side of the rule\'s shorthand',start:'padding: 18px calc(2px + 3px);',prop:'padding-right',authored:'calc(2px + 3px)',renders:'5px'},
+      {what:'a side, in a host whose writer reads no rules',start:'padding: 18px; padding-top: calc(2px + 3px);',prop:'padding-top',authored:'calc(2px + 3px)',renders:'5px',orderless:true},
+      {what:'a calc() of another unit, in a host whose writer reads no rules',start:'padding: 18px; padding-top: calc(1.50em + 2px);',prop:'padding-top',authored:'calc(1.50em + 2px)',orderless:true},
+      {what:'the width',start:'padding: 18px; width: calc(100px + 20px);',prop:'width',authored:'calc(100px + 20px)',renders:'120px',mapped:'width'},
+      {what:'a variable inside calc()',start:'padding: 18px; padding-top: calc(var(--wl-space-card) + 2px);',prop:'padding-top',authored:'calc(var(--wl-space-card) + 2px)',renders:'18px'},
+      {what:'the rule changed in place to another calc()',start:'padding: 18px; padding-top: calc(2px + 3px);',script:inPlace('padding-top','calc(1px + 5px)'),prop:'padding-top',authored:'',renders:'6px'},
+      {what:'the rule changed in place to the same calc() written otherwise',start:'padding: 18px; padding-top: calc(2px + 3px);',script:inPlace('padding-top','calc(4px + 1px)'),prop:'padding-top',authored:'calc(2px + 3px)',renders:'5px'},
+      {what:'a calc() in a linked sheet',start:'padding: 18px;',link:origin+'/c2calc.css',cls:'c2-link',prop:'padding-top',authored:'',renders:'5px'},
+      {what:'a variable inside calc() in a linked sheet',start:'padding: 18px;',link:origin+'/c2calc.css',cls:'c2-linkvar',prop:'padding-top',authored:'calc(var(--wl-space-card) + 2px)',renders:'18px'},
+      {what:'a calc() followed in the rule by an invalid one the browser drops',start:'padding: 18px; padding-top: calc(2px + 3px); padding-top: calc(2px + );',prop:'padding-top',authored:'calc(2px + 3px)',renders:'5px',orderless:true},
+      {what:'a side of an !important shorthand after the side',start:'padding: 18px; padding-top: 7px; padding: calc(1px + 1px) 18px !important;',prop:'padding-top',authored:'calc(1px + 1px)',renders:'2px',orderless:true},
+      {what:'a calc() in the inline style',start:'padding: 18px;',script:inline,prop:'padding-top',authored:'',renders:'5px'},
+      {what:'a calc() in a rule with a comment in the declaration',start:'padding: 18px; padding-top: calc(2px /* two */ + 3px);',prop:'padding-top',authored:'',renders:'5px',orderless:true},
+      {what:'a calc() after a comment before the declaration',start:'padding: 18px; /* spacing */ padding-top: calc(2px + 3px);',prop:'padding-top',authored:'calc(2px + 3px)',renders:'5px',orderless:true},
+      {what:'the left side of a three-value shorthand',start:'padding: 18px calc(2px + 3px) 7px;',prop:'padding-left',authored:'calc(2px + 3px)',renders:'5px'},
+      // The card rule's selector also ends another top-level selector in
+      // the same stylesheet text, before it: which block is the card rule's
+      // cannot be told from the text, so its text is not taken.
+      {what:'a rule whose selector text also ends an earlier selector',start:'padding: 18px; padding-top: calc(2px + 3px);',prefix:'.c2-nomatch .destination-card { padding-top: calc(1px + 4px); }\n',prop:'padding-top',authored:'',renders:'5px',orderless:true}]){
+      console.log('case:',c.what);
+      await open(c.start,'',false,!!c.orderless,c.prefix||'',c.link||'',c.script||'','',c.cls||'',{mapped:c.mapped});
+      if(c.renders)assert.equal(await computed(c.prop),c.renders,c.what+': the case renders');
+      await assertPoll(()=>authoredOf(c.prop),c.authored,c.what+': the authored value');
+      if(c.prop!=='width'){
+        const shown=await field(BOX[c.prop]).inputValue();
+        if(c.authored)assert.equal(shown,c.authored,c.what+': the field shows the text as written');
+        else assert.equal(shown,String(parseFloat(c.renders)),c.what+': the field shows the rendered pixels');
+      }
+      cases.push((c.authored?'shown as written: ':'shown as rendered: ')+c.what);
+    }
+  }
+
+  // 97. The content box's size is read at rest while another element's
+  // state applies: a
+  // rule for the card's children while the card is hovered (in the page's
+  // stylesheet, and in a sheet the document adopts), a child's own hover, a
+  // sibling's hover in a row the card is stretched in, a hover rule in a
+  // child's open or closed shadow tree. The model's height and the Height
+  // row are the card's height at rest.
+  //
+  // And the capture changes nothing that runs (editor spec "Visual box
+  // model": which rule decides is measured
+  // "without changing what the preview renders"): every transition and
+  // animation of the page -- on a child, on the card itself, on an element
+  // elsewhere, in a shadow root; of padding, a percentage, a transform, a
+  // width; started by a hover, a class or a popover; one a state rule would
+  // stop (`transition-property: none`) or whose container it would hide;
+  // a CSS animation a hover rule names -- is after the capture the same
+  // Animation object, on the same timeline (its current time has moved
+  // exactly as the document's has), with the same effect, and no
+  // transition or animation event reaches the page. A state rule a
+  // running animation depends on stays in force, so what it may change is
+  // not read: the card's size, where it sets a layout
+  // property (`withheld`: the model's value and the Height row are empty,
+  // and the property says why), a transform included (it can make a
+  // containing block), while a side no layout decides is still read. A
+  // transition no state rule starts is read where it ends (a class's or a
+  // popover's: the page at rest is 93px high with the popover open). And the capture runs no page code and makes no
+  // request: inline handlers, a nested frame, a preload, an image.
+  {
+    const size=()=>card().evaluate(n=>getComputedStyle(n).height);
+    // What a state changes: the card's height and width (and as drawn: a
+    // zoom does not change the computed height), its own top padding, transform and
+    // colour, the width of the other element under the pointer, the
+    // first child's padding, transform and width (a width transition can
+    // run for seconds before it moves the card's height).
+    const look=()=>card().evaluate(n=>{const far=document.querySelector('.c2-far');const twin=document.querySelector('.c2-twin');const k=n.firstElementChild;return [twin?getComputedStyle(twin).paddingLeft:'',getComputedStyle(n).height,getComputedStyle(n).width,Math.round(n.getBoundingClientRect().height),getComputedStyle(n).paddingTop,getComputedStyle(n).transform,getComputedStyle(n).color,far?getComputedStyle(far).width:'',k?getComputedStyle(k).paddingTop+getComputedStyle(k).transform+getComputedStyle(k).width:''].join(' ');});
+    const heightRow=()=>p.locator('[data-property-row-css-property="height"] [data-property-row-input]').first();
+    // The drawn box the selection summarises (`box=WxH`, from the client
+    // rect), or '' where the capture withheld it.
+    const drawnBox=()=>p.evaluate(()=>{const str=(v)=>typeof v==='string'?v:(v?String.fromCharCode(...v):'');return (globalThis.__isonimEditorVm.inspector.selectedElement.value.children||[]).map(str).find(x=>/^box=/.test(x))||'';});
+    const unmeasured=(name)=>p.evaluate((name)=>{const str=(v)=>typeof v==='string'?v:(v?String.fromCharCode(...v):'');const q=globalThis.__isonimEditorVm.inspector.selectedElement.value.properties.find(x=>str(x.name)===name);return q?str(q.unmeasured):null;},name);
+    // Moves the pointer to the point ``pick`` finds, in the preview's own
+    // pixels.
+    async function pointTo(pick){
+      if(pick===offPreview){await p.mouse.move(2,2);return;}
+      const inFrame=await card().evaluate(pick);
+      const f=await p.evaluate(()=>{const n=document.querySelector('iframe[title="Editable component preview"]');const r=n.getBoundingClientRect();return {x:r.x,y:r.y,s:r.width/n.contentWindow.innerWidth};});
+      await p.mouse.move(f.x+inFrame.x*f.s,f.y+inFrame.y*f.s);
+    }
+    const onCard=n=>{const r=n.getBoundingClientRect();for(let y=r.top+1;y<r.bottom;y+=2)for(let x=r.left+1;x<r.right;x+=2)if(document.elementFromPoint(x,y)===n)return {x,y};return {x:r.left+3,y:r.top+3};};
+    const onChild=n=>{const k=n.firstElementChild;const r=k.getBoundingClientRect();return {x:r.left+Math.min(4,r.width/2),y:r.top+Math.min(4,r.height/2)};};
+    const onSibling=n=>{const r=document.querySelector('.c2-sib').getBoundingClientRect();return {x:r.left+5,y:r.top+5};};
+    const onSib2=n=>{const r=document.querySelector('.c2-sib2').getBoundingClientRect();return {x:r.left+5,y:r.top+5};};
+    const onSibk=n=>{const r=document.querySelector('.c2-sibk').getBoundingClientRect();return {x:r.left+5,y:r.top+5};};
+    const onAnc=n=>{const r=document.querySelector('.c2-anc').getBoundingClientRect();return {x:r.left+5,y:r.top+5};};
+    const onSib3=n=>{const r=document.querySelector('.c2-sib3').getBoundingClientRect();return {x:r.left+5,y:r.top+5};};
+    const onSibp=n=>{const r=document.querySelector('.c2-sibp').getBoundingClientRect();return {x:r.left+5,y:r.top+5};};
+    const onFar=n=>{const r=document.querySelector('.c2-far').getBoundingClientRect();return {x:r.left+3,y:r.top+2};};
+    const onShadowIn=n=>{const r=document.querySelector('.c2-host').shadowRoot.querySelector('.c2-in').getBoundingClientRect();return {x:r.left+3,y:r.top+3};};
+    const offPreview=()=>null;
+    // Page scripts: every transition and animation event the page receives
+    // is recorded (`window.__c2events`), and every inline handler the
+    // page's elements carry (`window.__c2handlers`); shadow roots are listed
+    // in `window.__c2roots` for the snapshot below.
+    const recorder='window.__c2events=[];window.__c2handlers=[];window.__c2roots=[];for(const t of [\'transitionrun\',\'transitionstart\',\'transitionend\',\'transitioncancel\',\'animationstart\',\'animationcancel\',\'animationend\'])window.addEventListener(t,function(e){window.__c2events.push(t+\':\'+(e.target.className||e.target.localName)+\':\'+(e.propertyName||e.animationName));},true);';
+    const onload=(body)=>recorder+'document.addEventListener(\'DOMContentLoaded\',function(){'+body+'});';
+    // ``via``: the realm whose `attachShadow` attaches the root -- the
+    // preview's own, or the editor's above it (a preview node whose wrapper
+    // Chromium made in the editor's realm calls that one).
+    const shadowChild=(mode,via)=>onload('const k=document.querySelector(\'.destination-card\').firstElementChild;const r='+(via==='editor'?'parent.Element.prototype.attachShadow.call(k,':'k.attachShadow(')+'{mode:\''+mode+'\'});r.innerHTML=\'<style>:host(:hover) { display: block; padding-top: 80px; }</style><slot></slot>\';window.__c2roots.push(r);');
+    const shadowMoving=onload('const k=document.querySelector(\'.destination-card\').firstElementChild;const r=k.attachShadow({mode:\'open\'});r.innerHTML=\'<style>span { display: block; transition: padding-top 120s linear; } :host(:hover) span { padding-top: 40px; }</style><span><slot></slot></span>\';window.__c2roots.push(r);');
+    // The same shadow tree attached through the editor realm's
+    // `attachShadow` (its wrapper is still the preview's: a returned
+    // object takes the realm of the object it was reached through).
+    const shadowMovingEditor=onload('const k=document.querySelector(\'.destination-card\').firstElementChild;const r=parent.Element.prototype.attachShadow.call(k,{mode:\'open\'});r.innerHTML=\'<style>span { display: block; transition: padding-top 120s linear; } :host(:hover) span { padding-top: 40px; }</style><span><slot></slot></span>\';window.__c2roots.push(r);');
+    // The same shadow tree on a child of the card whose JS wrapper is the
+    // editor realm's, as the flaky row's host sometimes was: an
+    // element made by the editor's document and moved into the card. Its
+    // `attachShadow`, the shadow root and that root's CSS transition are
+    // then the editor realm's too (`__c2realm` says so), and `instanceof`
+    // in the preview's realm does not know them.
+    const shadowWalked=onload('const c=document.querySelector(\'.destination-card\');const k=parent.document.createElement(\'span\');k.className=\'c2-k\';k.textContent=\'k\';c.prepend(k);const r=k.attachShadow({mode:\'open\'});r.innerHTML=\'<style>span { display: block; transition: padding-top 120s linear; } :host(:hover) span { padding-top: 40px; }</style><span><slot></slot></span>\';window.__c2roots.push(r);window.__c2realm=(Object.getPrototypeOf(k)===HTMLSpanElement.prototype?\'preview\':\'editor\')+\'/\'+(r.getAnimations instanceof Function?\'preview\':\'editor\');');
+    // The same host, with a CSS animation its hover names in place of the
+    // transition: that `CSSAnimation` is the editor realm's too.
+    const shadowWalkedAnim=onload('const c=document.querySelector(\'.destination-card\');const k=parent.document.createElement(\'span\');k.className=\'c2-k\';k.textContent=\'k\';c.prepend(k);const r=k.attachShadow({mode:\'open\'});r.innerHTML=\'<style>@keyframes c2wsway { to { transform: translateX(4px); } } span { display: block; } :host(:hover) span { animation: c2wsway 9s linear infinite; padding-top: 40px; }</style><span><slot></slot></span>\';window.__c2roots.push(r);window.__c2realm=(Object.getPrototypeOf(k)===HTMLSpanElement.prototype?\'preview\':\'editor\')+\'/\'+(r.getAnimations instanceof Function?\'preview\':\'editor\');');
+    // A spinner and a font-size animation defined only in the open shadow
+    // tree of an item beside the card.
+    // The same keyframes and spinner in a sheet the document adopts, the
+    // spinner an item beside the card.
+    const adoptedFrames=onload('const c=document.querySelector(\'.destination-card\');const h=document.createElement(\'span\');h.className=\'c2-as\';h.textContent=\'*\';c.after(h);const s=new CSSStyleSheet();s.replaceSync(\'@keyframes c2aturn { to { transform: rotate(360deg); } } @keyframes c2afs { to { font-size: 30px; } } .c2-as { display: inline-block; animation: c2aturn 120s linear infinite; }\');document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];');
+    const shadowFrames=onload('const c=document.querySelector(\'.destination-card\');const h=document.createElement(\'span\');h.className=\'c2-host\';c.after(h);const r=h.attachShadow({mode:\'open\'});r.innerHTML=\'<style>@keyframes c2sturn { to { transform: rotate(360deg); } } @keyframes c2sfs { to { font-size: 30px; } } .c2-ss { display: inline-block; animation: c2sturn 120s linear infinite; }</style><span class="c2-ss">*</span>\';window.__c2roots.push(r);');
+    const sibling=onload('const c=document.querySelector(\'.destination-card\');const s=document.createElement(\'div\');s.className=\'c2-sib\';c.after(s);');
+    const adopted=onload('const s=new CSSStyleSheet();s.replaceSync(\'.destination-card:hover > * { padding-top: 40px; }\');document.adoptedStyleSheets=[...document.adoptedStyleSheets,s];');
+    const far=onload('const s=document.createElement(\'div\');s.className=\'c2-far\';document.body.appendChild(s);');
+    const custom=onload('customElements.define(\'c2-x\',class extends HTMLElement{});const x=document.createElement(\'c2-x\');x.textContent=\'x\';document.querySelector(\'.destination-card\').prepend(x);');
+    const inner=onload('const k=document.querySelector(\'.destination-card\').firstElementChild;const i=document.createElement(\'span\');i.className=\'c2-inner\';i.textContent=\'i\';k.appendChild(i);');
+    const twin=onload('const t=document.createElement(\'div\');t.className=\'destination-card c2-twin c2-big\';t.textContent=\'t\';document.body.appendChild(t);');
+    const spin=onload('const s=document.createElement(\'span\');s.className=\'c2-spin\';s.textContent=\'*\';document.querySelector(\'.destination-card\').after(s);');
+    const spinWrap=onload('const c=document.querySelector(\'.destination-card\');const w=document.createElement(\'div\');w.className=\'c2-wrap\';c.before(w);w.appendChild(c);const s=document.createElement(\'span\');s.className=\'c2-spin\';s.textContent=\'*\';w.appendChild(s);');
+    const farSpin=onload('const s=document.createElement(\'div\');s.className=\'c2-far\';document.body.appendChild(s);const c=document.querySelector(\'.destination-card\');const n=document.createElement(\'span\');n.className=\'c2-spin\';n.textContent=\'*\';c.after(n);');
+    const sibSpin=onload('const c=document.querySelector(\'.destination-card\');const s=document.createElement(\'div\');s.className=\'c2-sib\';c.after(s);const n=document.createElement(\'span\');n.className=\'c2-spin\';n.textContent=\'*\';s.after(n);');
+    // Pages where layout reaches the card from outside its own box: a
+    // spinner keeps every state rule in force (the
+    // page uses container queries), and the hovered element is one the
+    // card's size depends on through a path outside its own box.
+    const shrinkWrap=onload('const c=document.querySelector(\'.destination-card\');const w=document.createElement(\'div\');w.className=\'c2-wrap\';c.before(w);const s=document.createElement(\'div\');s.className=\'c2-sib2\';w.appendChild(s);w.appendChild(c);const n=document.createElement(\'span\');n.className=\'c2-spin\';n.textContent=\'*\';w.appendChild(n);');
+    const flexLabel=onload('const c=document.querySelector(\'.destination-card\');const s=document.createElement(\'div\');s.className=\'c2-sibx\';const k=document.createElement(\'span\');k.className=\'c2-sibk\';s.appendChild(k);c.after(s);const n=document.createElement(\'span\');n.className=\'c2-spin\';n.textContent=\'*\';document.body.appendChild(n);');
+    const anchored=onload('const c=document.querySelector(\'.destination-card\');const a=document.createElement(\'div\');a.className=\'c2-anc\';c.before(a);const n=document.createElement(\'span\');n.className=\'c2-spin\';n.textContent=\'*\';a.after(n);');
+    const floated=onload('const c=document.querySelector(\'.destination-card\');const s=document.createElement(\'div\');s.className=\'c2-sib3\';c.before(s);const n=document.createElement(\'span\');n.className=\'c2-spin\';n.textContent=\'*\';c.after(n);');
+    const besideParent=onload('const c=document.querySelector(\'.destination-card\');const w=document.createElement(\'div\');w.className=\'c2-wrap\';c.before(w);w.appendChild(c);const n=document.createElement(\'span\');n.className=\'c2-spin\';n.textContent=\'*\';w.appendChild(n);const s=document.createElement(\'div\');s.className=\'c2-sibp\';w.after(s);');
+    // Pages for containing blocks: the card absolutely positioned in a positioned
+    // grandparent, inside a wrapper that a state can make its containing
+    // block (`filter`, `transform`, `will-change`), a spinner in the
+    // wrapper; and an item beside the card in a flex row whose own
+    // open shadow tree holds a hover rule and a spinner.
+    const cbWrap=onload('const c=document.querySelector(\'.destination-card\');const g=document.createElement(\'div\');g.className=\'c2-g\';c.before(g);const w=document.createElement(\'div\');w.className=\'c2-wrap\';g.appendChild(w);w.appendChild(c);const s=document.createElement(\'span\');s.className=\'c2-spin\';s.textContent=\'*\';w.appendChild(s);');
+    const shadowSib=onload('const c=document.querySelector(\'.destination-card\');const h=document.createElement(\'div\');h.className=\'c2-host\';c.after(h);const r=h.attachShadow({mode:\'open\'});r.innerHTML=\'<style>@keyframes c2sturn { to { transform: rotate(360deg); } } .c2-in { display: block; width: 40px; height: 10px; } .c2-in:hover { height: 400px; } .c2-ss { display: inline-block; animation: c2sturn 120s linear infinite; }</style><div class="c2-in"><span class="c2-ss">*</span></div>\';window.__c2roots.push(r);');
+    const popover=onload('const pp=document.createElement(\'div\');pp.id=\'c2pp\';pp.popover=\'manual\';pp.textContent=\'p\';document.body.appendChild(pp);');
+    // Page elements whose handlers and requests would show page code run or
+    // a resource fetched again: handlers record into
+    // `window.__c2handlers`, resources are counted by the server.
+    const handler=(name)=>"(window.__c2handlers=window.__c2handlers||[]).push('"+name+"');try{(top.__c2handlers=top.__c2handlers||[]).push('"+name+"')}catch(e){}";
+    const inertHtml='<iframe style="width:1px;height:1px;border:0" srcdoc="x" onload="'+handler('iframe')+'"></iframe><img src="/c2ping-img.png" style="width:1px;height:1px" onerror="'+handler('img')+'"><svg width="1" height="1" onload="'+handler('svg')+'"></svg><details open ontoggle="'+handler('details')+'"><summary>s</summary></details>';
+    const inert=onload("document.querySelector('.destination-card').insertAdjacentHTML('beforeend',"+JSON.stringify(inertHtml)+");const l=document.createElement('link');l.rel='preload';l.as='image';l.href='/c2ping-preload.png';document.head.appendChild(l);");
+    // Every animation of the preview (shadow roots in `__c2roots` too), its
+    // effect object, its current time and the document timeline's; and what
+    // of that holds later. (Keyframes are not compared as text: Chromium
+    // reports a percentage transition's as lengths that follow the layout.)
+    const snapshot=()=>card().evaluate(()=>{const all=[...document.getAnimations()];for(const r of window.__c2roots)all.push(...r.getAnimations());
+      window.__c2snap={list:all,effects:all.map(a=>a.effect),times:all.map(a=>a.currentTime),tl:document.timeline.currentTime};window.__c2events.length=0;
+      return all.map(a=>a.constructor.name+':'+(a.transitionProperty||a.animationName)+':'+a.playState);});
+    const since=()=>card().evaluate(()=>{const s=window.__c2snap;const now=[...document.getAnimations()];for(const r of window.__c2roots)now.push(...r.getAnimations());const moved=document.timeline.currentTime-s.tl;
+      return {running:s.list.map(a=>a.playState),present:s.list.map(a=>now.includes(a)),drift:s.list.map((a,i)=>Math.abs((a.currentTime-s.times[i])-moved)<1),effect:s.list.map((a,i)=>a.effect===s.effects[i]),events:window.__c2events.slice()};});
+    const childClass=(cls)=>card().evaluate((n,cls)=>{const k=n.firstElementChild;getComputedStyle(k).transform;getComputedStyle(k).width;k.classList.add(cls);getComputedStyle(k).transform;},cls);
+    for(const c of [
+      {what:'a rule for the card\'s children while the card is hovered',css:'.destination-card:hover > * { padding-top: 40px; }\n',script:recorder,point:onCard},
+      {what:'a rule for the card\'s children in a sheet the document adopts',script:adopted,point:onCard},
+      {what:'a child\'s own hover rule',css:'.destination-card > :first-child:hover { padding-top: 40px; }\n',script:recorder,point:onChild},
+      {what:'a sibling\'s hover rule in a row the card is stretched in',css:':has(> .destination-card) { display: flex; align-items: stretch; }\n.c2-sib { width: 40px; height: 10px; flex: none; }\n.c2-sib:hover { height: 400px; }\n',script:sibling,point:onSibling},
+      {what:'a hover rule in a child\'s open shadow tree',script:shadowChild('open'),point:onChild},
+      {what:'a hover rule in a child\'s closed shadow tree',script:shadowChild('closed'),point:onChild},
+      {what:'a hover rule in a child\'s closed shadow tree attached through the editor\'s realm',script:shadowChild('closed','editor'),point:onChild},
+      // The same after the preview is reloaded: the editor's
+      // wrapper, installed by the first preview, keeps the new preview's
+      // root in the new preview, is the same wrapper (wrapped once), and is
+      // a function of the editor's realm, not of the replaced preview.
+      // The same in a preview reloaded under a content security policy that
+      // refuses `eval`: the preview's own realm is still wrapped, so
+      // the closed root is kept and its hover rule held at rest.
+      {what:'a hover rule in a child\'s closed shadow tree, the preview reloaded under a policy that refuses eval',script:shadowChild('closed')+'try{eval(\'1\');window.__c2eval=\'allowed\';}catch(e){window.__c2eval=\'refused\';}',point:onChild,reload:'csp'},
+      {what:'a hover rule in a child\'s closed shadow tree attached through the editor\'s realm after the preview reloads',script:shadowChild('closed','editor'),point:onChild,reload:true},
+      {what:'a child\'s transition the card\'s hover set going',css:'.destination-card > * { transition: padding-top 120s linear, padding-bottom 50ms linear; }\n.destination-card:hover > * { padding-top: 120px; padding-bottom: 6px; }\n',script:recorder,point:onCard,moving:'CSSTransition:padding-top:running',withheld:true},
+      {what:'a child\'s percentage transition the card\'s hover set going',css:'.destination-card > * { transition: padding-top 120s linear; }\n.destination-card:hover > * { padding-top: 10%; }\n',script:recorder,point:onCard,moving:'CSSTransition:padding-top:running',withheld:true},
+      // A transform the card's hover sets makes a containing block
+      // and counts as layout: the card's size is withheld.
+      {what:'a child\'s transform transition the card\'s hover set going',css:'.destination-card > * { transition: transform 120s linear; }\n.destination-card:hover > * { transform: translateY(-4px); }\n',script:recorder,point:onCard,moving:'CSSTransition:transform:running',withheld:true},
+      {what:'the card\'s own transition its hover set going',start:'padding: 16px;',css:'.destination-card.long-tail-card { transition: padding-top 120s linear; }\n.destination-card:hover { padding-top: 40px; }\n',script:recorder,point:onCard,moving:'CSSTransition:padding-top:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      {what:'the card\'s own transition, reversed and set going again',start:'padding: 16px;',css:'.destination-card.long-tail-card { transition: padding-top 120s linear; }\n.destination-card:hover { padding-top: 40px; }\n',script:recorder,point:onCard,moving:'CSSTransition:padding-top:running',withheld:true,ownWithheld:'padding-top',selectHover:true,again:true},
+      {what:'the card\'s own transform transition its hover set going',start:'padding: 16px;',css:'.destination-card.long-tail-card { transition: transform 120s linear; }\n.destination-card:hover { transform: translateY(-4px); }\n',script:recorder,point:onCard,moving:'CSSTransition:transform:running',withheld:true,ownPadding:'16px',selectHover:true},
+      {what:'a transition on another element of the page, under the pointer',css:'.c2-far { position: fixed; left: 0; top: 0; z-index: 99; width: 10px; height: 5px; transition: width 120s linear; }\n.c2-far:hover { width: 300px; }\n',script:far,point:onFar,moving:'CSSTransition:width:running',withheld:true},
+      {what:'a child\'s CSS animation the card\'s hover names',css:'@keyframes c2spin { to { transform: rotate(360deg); } }\n@keyframes c2sway { to { transform: translateX(4px); } }\n.destination-card > :first-child { animation: c2spin 3s linear infinite; }\n.destination-card:hover > :first-child { animation-name: c2sway; animation-duration: 9s; padding-top: 40px; }\n',script:recorder,point:onCard,moving:'CSSAnimation:c2sway:running',withheld:true},
+      {what:'a custom element\'s transition the card\'s hover set going',css:'c2-x:defined { display: block; padding-top: 6px; transition: padding-top 120s linear; }\n.destination-card:hover > c2-x { padding-top: 40px; }\n',script:custom,point:onCard,moving:'CSSTransition:padding-top:running',withheld:true},
+      // A rule left in force that would stop a running transition counts
+      // what that transition moves: here a transform, layout.
+      {what:'a running transition a state rule would stop (transition-property: none at rest)',css:'.destination-card > :first-child { transition: transform 120s linear; }\n.destination-card > .c2-moved { transform: translateY(-4px); }\n.destination-card:not(:hover) > * { transition-property: none; }\n',script:recorder,point:onCard,quiet:true,go:'c2-moved',moving:'CSSTransition:transform:running',withheld:true},
+      {what:'a running transition whose container a state rule hides at rest',css:'.c2-inner { display: inline-block; transition: transform 120s linear; }\n.c2-inner.c2-moved { transform: translateY(-4px); }\n.destination-card:not(:hover) > :first-child { display: none; }\n',script:inner,point:onCard,goInner:'c2-moved',moving:'CSSTransition:transform:running',withheld:true},
+      // With a container query on the page, a size the hold changes anywhere
+      // can change any element's style, so every state rule stays in force
+      // while a transition runs: the hover rule for the card's last child,
+      // which a running transition on its first child does not depend on
+      // otherwise, is not held at rest, and the height is withheld.
+      {what:'a running transition on a page with container queries',css:'.destination-card > :first-child { transition: transform 120s linear; }\n.destination-card > .c2-moved { transform: translateY(-4px); }\n.destination-card > :last-child:not(:first-child):hover, .destination-card:hover > :last-child:not(:first-child) { padding-top: 40px; }\n@container (min-width: 1px) { .c2-never { color: red; } }\n',script:recorder,point:onCard,go:'c2-moved',moving:'CSSTransition:transform:running',withheld:true},
+      {what:'a transition in a child\'s shadow tree its host\'s hover set going',script:shadowMoving,point:onChild,moving:'CSSTransition:padding-top:running',withheld:true},
+      // The same tree attached through the editor realm's attachShadow.
+      {what:'a transition in a child\'s shadow tree attached through the editor\'s realm, its host\'s hover set going',script:shadowMovingEditor,point:onChild,moving:'CSSTransition:padding-top:running',withheld:true},
+      // The same tree on a child whose wrapper is the editor realm's:
+      // its running transition is the editor realm's `CSSTransition`, which
+      // the capture must still see as one.
+      {what:'a transition in the shadow tree of a child whose wrapper is the editor realm\'s, its host\'s hover set going',script:shadowWalked,point:onChild,realm:'editor/editor',moving:'CSSTransition:padding-top:running',withheld:true},
+      // The same with a CSS animation the host's hover names: the capture
+      // must see the editor realm's `CSSAnimation` as a running animation.
+      {what:'a CSS animation in the shadow tree of a child whose wrapper is the editor realm\'s, its host\'s hover naming it',script:shadowWalkedAnim,point:onChild,realm:'editor/editor',moving:'CSSAnimation:c2wsway:running',withheld:true},
+      // A probe of which rule decides the card's padding-left would set it on
+      // `.destination-card`, which also decides the side another element
+      // is moving: that rule is not probed (the side is unmeasured).
+      {what:'a transition another element runs of a side the card\'s rule decides',css:'.destination-card.long-tail-card { padding-left: 16px; }\n.c2-twin { transition: padding-left 120s linear; }\n.c2-twin.c2-big { padding-left: 60px; }\n',script:twin,point:offPreview,twinOff:'c2-big',moving:'CSSTransition:padding-left:running'},
+      {what:'a child\'s transform transition a class set going',css:'.destination-card > :first-child { transition: transform 120s linear; }\n.destination-card > .c2-moved { transform: translateY(-4px); }\n',script:recorder,point:offPreview,go:'c2-moved',moving:'CSSTransition:transform:running'},
+      {what:'a child\'s percentage width transition a class set going',css:'.destination-card > :first-child { width: 50%; transition: width 120s linear; }\n.destination-card > .c2-moved { width: 80%; }\n',script:recorder,point:offPreview,go:'c2-moved',moving:'CSSTransition:width:running',atItsEnd:true},
+      {what:'a child\'s transition a popover a script opened set going',css:'.destination-card > :first-child { transition: padding-top 120s linear; }\nbody:has(#c2pp:popover-open) .destination-card > :first-child { padding-top: 40px; }\n',script:popover,point:offPreview,popover:true,moving:'CSSTransition:padding-top:running',atItsEnd:true},
+      // A state rule left in force that passes an inherited value down to
+      // the card: a spinner beside the card keeps the hover rule of the
+      // card's parent in force, and the card's own top padding reads what
+      // that rule sets: `font-size` (an `em`), a custom property (a
+      // `var()`), `line-height` (an `lh`). Every value of the card is
+      // withheld. (The example's own classes set the card's font size and
+      // line height, so the card inherits them here.)
+      {what:'an em padding under a font-size the hover of the card\'s parent sets, a spinner beside the card',start:'padding: 16px; padding-top: 1em; font-size: inherit !important;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card):hover { font-size: 20px !important; }\n',script:spin,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      {what:'a var() padding under a custom property the hover of the card\'s parent sets, a spinner beside the card',start:'padding: 16px; padding-top: var(--c2pad, 14px);',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card):hover { --c2pad: 30px; }\n',script:spin,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      {what:'an lh padding under a line-height the hover of the card\'s parent sets, a spinner beside the card',start:'padding: 16px; padding-top: 1lh; line-height: inherit !important;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card):hover { line-height: 40px !important; }\n',script:spin,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      // A layout property the same rule changes on the parent (its width)
+      // moves a percentage side of the card, which reads the parent's
+      // width: withheld.
+      {what:'a percentage padding under a width the hover of the card\'s parent sets, a spinner beside the card',start:'padding: 16px; padding-top: 5%;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card):hover { width: 300px !important; }\n',script:spin,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      // A query container the card is laid out in, whose size a rule left in
+      // force changes: the card's container-relative lengths and the
+      // `@container` rules that apply to it read that size, and their
+      // computed values do not say so (`5cqw` computes to pixels): every
+      // value of the card is withheld.
+      {what:'a cqw padding in a container the hover of the card\'s parent narrows, a spinner beside the card',start:'padding: 16px; padding-top: 5cqw;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card) { container-type: inline-size; }\n:has(> .destination-card):hover { width: 600px !important; }\n',script:spin,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      {what:'a cqh padding in a container the hover of the card\'s parent heightens, a spinner beside the card',start:'padding: 16px; padding-top: 5cqh;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card) { container-type: size; height: 400px; }\n:has(> .destination-card):hover { height: 600px !important; }\n',script:spin,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      {what:'an @container padding in a container the hover of the card\'s parent narrows, a spinner beside the card',start:'padding: 16px;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card) { container-type: inline-size; }\n:has(> .destination-card):hover { width: 600px !important; }\n@container (max-width: 1000px) { .destination-card.long-tail-card { padding-top: 30px; } }\n',script:spin,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      // A colour the parent's hover passes down: the card's paint
+      // values are withheld -- its colour, and a shadow that reads it
+      // (`currentColor`), which no rule left in force declares -- and its
+      // sides and size are read.
+      {what:'a colour the hover of the card\'s parent passes down, a spinner beside the card',start:'padding: 16px; color: inherit !important; box-shadow: 0 0 0 2px currentColor !important;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card):hover { color: rgb(200, 0, 0) !important; }\n',script:spin,point:onCard,moving:'CSSAnimation:c2turn:running',paintWithheld:['color','box-shadow'],ownPadding:'16px',selectHover:true},
+      // A writing mode and a zoom a wrapper of the card passes down while
+      // it is not hovered. The pointer on the card is the state that
+      // lifts them, so the selecting click lands on a card laid out as it
+      // is then; and a wrapper, not the body, whose writing mode would be
+      // the viewport's and move the whole page. Every value of the card is
+      // withheld.
+      {what:'a writing mode the card\'s wrapper has while not hovered passes down, a spinner beside the card',start:'padding: 16px; writing-mode: inherit !important;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n.c2-wrap:not(:hover) { writing-mode: vertical-rl !important; }\n',script:spinWrap,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      {what:'a zoom the card\'s wrapper has while not hovered sets, a spinner beside the card',start:'padding: 16px;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n.c2-wrap:not(:hover) { zoom: 1.25; }\n',script:spinWrap,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      // Rules no state applies to: a page using container queries
+      // keeps every state rule in force while the spinner runs, but with the
+      // pointer away a hover rule matches what it matches at rest and
+      // changes nothing the card shows: its values are read, under a size
+      // container or not (nothing renders a state: `noState`).
+      {what:'unhovered hover rules, a spinner beside the card, on a page with container queries',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n.c2-far { position: fixed; left: 0; top: 0; z-index: 99; width: 10px; height: 5px; }\n.c2-far:hover { width: 300px; }\n.c2-btn:hover { padding: 30px; }\n@container (min-width: 1px) { .c2-never { color: red; } }\n',script:farSpin,point:offPreview,noState:true,moving:'CSSAnimation:c2turn:running',ownPadding:'16px'},
+      {what:'the same, the card under a size container',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n.c2-far { position: fixed; left: 0; top: 0; z-index: 99; width: 10px; height: 5px; }\n.c2-far:hover { width: 300px; }\n.c2-btn:hover { padding: 30px; }\n@container (min-width: 1px) { .c2-never { color: red; } }\n:has(> .destination-card) { container-type: inline-size; }\n',script:farSpin,point:offPreview,noState:true,moving:'CSSAnimation:c2turn:running',ownPadding:'16px'},
+      // A rule for an item beside the card in a flex row it is stretched in
+      //: it reaches the card's height; withheld.
+      {what:'a hover rule for an item beside the card in a flex row, a spinner beside the card, on a page with container queries',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card) { display: flex; align-items: stretch; }\n.c2-sib { width: 40px; height: 10px; flex: none; }\n.c2-sib:hover { height: 400px; }\n@container (min-width: 1px) { .c2-never { color: red; } }\n',script:sibSpin,point:onSibling,moving:'CSSAnimation:c2turn:running',withheld:true},
+      // A size container two levels above the card, and a rule
+      // left in force that makes the card's parent a size container:
+      // the card's `cqw` padding reads it; withheld.
+      {what:'a cqw padding in a container two levels up the hover of which narrows, a spinner beside the card',start:'padding: 16px; padding-top: 5cqw;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .c2-wrap) { container-type: inline-size; }\n:has(> .c2-wrap):hover { width: 600px !important; }\n',script:spinWrap,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      {what:'a cqw padding in a container a rule left in force makes of the card\'s parent while not hovered, a spinner beside the card',start:'padding: 16px; padding-top: 5cqw;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card) { width: 800px; }\n:has(> .destination-card):not(:hover) { container-type: inline-size; }\n',script:spin,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      // Layout reaching the card from outside its own box: a rule kept
+      // in force that a state makes match now -- the pointer over the
+      // element it styles -- withholds the card's size, wherever that
+      // element is: a block sibling in a shrink-to-fit ancestor, a
+      // descendant of the flex item beside the card, the anchor the card is
+      // sized against, a sibling that floats, a flex item beside the card's
+      // parent.
+      {what:'a block sibling in a shrink-to-fit wrapper that widens on hover, a spinner in it',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n@container (min-width: 1px) { .c2-never { color: red; } }\n.c2-wrap { display: inline-block; }\n.c2-sib2 { width: 100px; height: 12px; }\n.c2-sib2:hover { width: 500px; }\n',script:shrinkWrap,point:onSib2,moving:'CSSAnimation:c2turn:running',withheld:true},
+      {what:'a descendant of the flex item beside the card that widens on that item\'s hover, a spinner',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n@container (min-width: 1px) { .c2-never { color: red; } }\n:has(> .destination-card) { display: flex; width: 600px; }\n.c2-sibx { flex: none; }\n.c2-sibk { display: block; width: 40px; height: 12px; }\n.c2-sibx:hover .c2-sibk { width: 400px; }\n',script:flexLabel,point:onSibk,moving:'CSSAnimation:c2turn:running',withheld:true},
+      {what:'the anchor the card is sized against widening on hover, a spinner',css:'.destination-card.long-tail-card { position: absolute !important; position-anchor: --c2a; width: anchor-size(width) !important; top: anchor(bottom); left: anchor(left); }\n@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n@container (min-width: 1px) { .c2-never { color: red; } }\n.c2-anc { anchor-name: --c2a; width: 120px; height: 12px; }\n.c2-anc:hover { width: 380px; }\n',script:anchored,point:onAnc,moving:'CSSAnimation:c2turn:running',withheld:true},
+      {what:'a sibling that floats on hover beside a flow-root card, a spinner',start:'padding: 16px; display: flow-root;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n@container (min-width: 1px) { .c2-never { color: red; } }\n.c2-sib3 { width: 100px; height: 12px; }\n.c2-sib3:hover { float: left; height: 300px; }\n',script:floated,point:onSib3,moving:'CSSAnimation:c2turn:running',withheld:true},
+      {what:'a flex item beside the card\'s parent widening on hover, a spinner',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n@container (min-width: 1px) { .c2-never { color: red; } }\n:has(> .c2-wrap) { display: flex; width: 700px; }\n.c2-wrap { flex: 1 1 auto; min-width: 0; }\n.c2-sibp { flex: none; width: 40px; height: 12px; }\n.c2-sibp:hover { width: 500px; }\n',script:besideParent,point:onSibp,moving:'CSSAnimation:c2turn:running',withheld:true},
+      // A state rule kept in force whose properties only paint the wrapper
+      // it matches, but make that wrapper the containing block of the
+      // absolutely positioned card: the card is half the wrapper's
+      // width while hovered and half the grandparent's at rest; withheld.
+      {what:'a filter the hover of the card\'s wrapper sets, the card absolutely positioned, a spinner',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n.c2-g { position: relative; width: 600px; }\n.c2-wrap { width: 300px; }\n.c2-g .destination-card.long-tail-card { position: absolute !important; left: 0; top: 0; width: 50% !important; }\n.c2-wrap:hover { filter: blur(0px); }\n',script:cbWrap,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,selectHover:true},
+      {what:'a backdrop filter the hover of the card\'s wrapper sets, the card absolutely positioned, a spinner',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n.c2-g { position: relative; width: 600px; }\n.c2-wrap { width: 300px; }\n.c2-g .destination-card.long-tail-card { position: absolute !important; left: 0; top: 0; width: 50% !important; }\n.c2-wrap:hover { backdrop-filter: blur(0px); }\n',script:cbWrap,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,selectHover:true},
+      {what:'a transform the hover of the card\'s wrapper sets, the card absolutely positioned, a spinner',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n.c2-g { position: relative; width: 600px; }\n.c2-wrap { width: 300px; }\n.c2-g .destination-card.long-tail-card { position: absolute !important; left: 0; top: 0; width: 50% !important; }\n.c2-wrap:hover { transform: translateX(0px); }\n',script:cbWrap,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,selectHover:true},
+      {what:'a will-change the hover of the card\'s wrapper sets, the card absolutely positioned, a spinner',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n.c2-g { position: relative; width: 600px; }\n.c2-wrap { width: 300px; }\n.c2-g .destination-card.long-tail-card { position: absolute !important; left: 0; top: 0; width: 50% !important; }\n.c2-wrap:hover { will-change: transform; }\n',script:cbWrap,point:onCard,moving:'CSSAnimation:c2turn:running',withheld:true,selectHover:true},
+      // An animation a state rule kept in force starts is judged by what
+      // its keyframes set: one of `font-size` on the card's wrapper
+      // moves the card's `em` padding; every value of the card is withheld.
+      {what:'an em padding under a font-size animation the hover of the card\'s wrapper starts, a spinner',start:'padding: 16px; padding-top: 1em; font-size: inherit !important;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n@keyframes c2fs { from { font-size: 14px; } to { font-size: 30px; } }\n.c2-wrap { font-size: 14px; }\n.c2-wrap:hover { animation: c2fs 120s linear infinite; }\n',script:spinWrap,point:onCard,moving:'CSSAnimation:c2fs:running',withheld:true,ownWithheld:'padding-top',selectHover:true},
+      // A state rule in a shadow tree, judged in its own tree:
+      // the hover rule of an element in the open shadow tree of the item
+      // beside the card, kept in force by a spinner in that tree, stretches
+      // the card's row; withheld.
+      {what:'a hover rule in the shadow tree of an item beside the card in a flex row, a spinner in that tree',css:':has(> .destination-card) { display: flex; align-items: stretch; }\n.c2-host { flex: none; }\n',script:shadowSib,point:onShadowIn,moving:'CSSAnimation:c2sturn:running',withheld:true},
+      // A rule left in force that renames or stops an animation counts what
+      // the animation it stops moves, not only the one it starts: the
+      // card's width animation, which its hover renames to an opacity one;
+      // a height animation a hovered wrapper renames. Withheld.
+      {what:'the card\'s own width animation its hover renames to an opacity one',start:'padding: 16px;',css:'@keyframes c2grow { from { width: 200px; } to { width: 400px; } }\n@keyframes c2pulse { from { opacity: 1; } to { opacity: 0.5; } }\n.destination-card.long-tail-card { animation: c2grow 60s linear infinite; }\n.destination-card.long-tail-card:hover { animation-name: c2pulse; }\n',script:recorder,point:onCard,moving:'CSSAnimation:c2pulse:running',withheld:true,selectHover:true},
+      {what:'the card\'s height animation the hover of its wrapper renames to an opacity one, a spinner',start:'padding: 16px;',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n@keyframes c2tall { from { height: 120px; } to { height: 260px; } }\n@keyframes c2pulse { from { opacity: 1; } to { opacity: 0.5; } }\n.destination-card.long-tail-card { animation: c2tall 60s linear infinite; }\n.c2-wrap:hover .destination-card.long-tail-card { animation-name: c2pulse; }\n',script:spinWrap,point:onCard,moving:'CSSAnimation:c2pulse:running',withheld:true,selectHover:true},
+      // What cannot be resolved counts as everything: the hover of the
+      // card's parent, kept in force by a spinner beside the card, sets
+      // `transition: all`, an animation name no rule defines, or
+      // an animation's play state on a page with a stylesheet it cannot
+      // read; or an unnamed animation rule on a page whose keyframes
+      // are in a shadow tree, one of them a font size. The card's own
+      // 16px top padding, which no layout decides, is withheld. (Nothing
+      // these rules set renders: `noState`.)
+      {what:'transition: all the hover of the card\'s parent sets, a spinner beside the card',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card):hover { transition: all 120s linear; }\n',script:spin,point:onCard,noState:true,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top'},
+      {what:'an animation name no rule defines the hover of the card\'s parent sets, a spinner beside the card',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card):hover { animation-name: c2nosuch; }\n',script:spin,point:onCard,noState:true,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top'},
+      {what:'an animation play state the hover of the card\'s parent sets on a page with a stylesheet it cannot read, a spinner beside the card',css:'@keyframes c2turn { to { transform: rotate(360deg); } }\n.c2-spin { display: inline-block; animation: c2turn 120s linear infinite; }\n:has(> .destination-card):hover { animation-play-state: running; }\n',link:'/xfont.css',script:spin,point:onCard,noState:true,moving:'CSSAnimation:c2turn:running',withheld:true,ownWithheld:'padding-top'},
+      {what:'an animation play state the hover of the card\'s parent sets, the keyframes in a shadow tree beside the card',css:':has(> .destination-card):hover { animation-play-state: running; }\n',script:shadowFrames,point:onCard,noState:true,moving:'CSSAnimation:c2sturn:running',withheld:true,ownWithheld:'padding-top'},
+      // The same keyframes in a sheet the document adopts.
+      {what:'an animation play state the hover of the card\'s parent sets, the keyframes in a sheet the document adopts',css:':has(> .destination-card):hover { animation-play-state: running; }\n',script:adoptedFrames,point:onCard,noState:true,moving:'CSSAnimation:c2aturn:running',withheld:true,ownWithheld:'padding-top'},
+      // A keyframes rule that animates a custom property the card's top
+      // padding reads: an unnamed animation rule of the card's
+      // wrapper counts it, a custom property, so every value of the card is
+      // withheld, its padding included. (The spinner's own keyframes only
+      // paint.) And the same keyframes, and the spinner's, behind an
+      // `@import` from the other host name, which cannot be read:
+      // the keyframes are unknown, so every value is withheld.
+      {what:'a custom property a keyframes rule animates, which the card\'s padding reads, under an unnamed animation rule the hover of its wrapper sets',start:'padding: 16px; padding-top: var(--c2pad, 14px);',css:'@keyframes c2blink { to { opacity: 0.5; } }\n@keyframes c2var { from { --c2pad: 10px; } to { --c2pad: 30px; } }\n.c2-spin { display: inline-block; animation: c2blink 120s linear infinite; }\n.c2-wrap:hover { animation-play-state: running; }\n',script:spinWrap,point:onCard,noState:true,moving:'CSSAnimation:c2blink:running',withheld:true,ownWithheld:'padding-top'},
+      {what:'the same keyframes behind an @import from another origin',start:'padding: 16px; padding-top: var(--c2pad, 14px);',css:'.c2-spin { display: inline-block; animation: c2xblink 120s linear infinite; }\n.c2-wrap:hover { animation-play-state: running; }\n',sameLink:'/c2imp.css',script:spinWrap,point:onCard,noState:true,moving:'CSSAnimation:c2xblink:running',withheld:true,ownWithheld:'padding-top'},
+      {what:'page code and resources around a running transition',css:'.destination-card > * { transition: padding-top 120s linear; }\n.destination-card:hover > * { padding-top: 40px; }\n',script:inert,point:onCard,moving:'CSSTransition:padding-top:running',withheld:true,inert:true}]){
+      console.log('case:',c.what);
+      // The selecting click hovers the card: its own hover rule changes its
+      // sides and starts its transition (`selectExactly`).
+      await open(c.start||'padding: 16px;',c.css||'',false,false,'',c.link?otherOrigin+c.link:(c.sameLink?origin+c.sameLink:''),c.script||'','','',{onCard:true,hover:!!c.selectHover,moving:!!c.selectHover});
+      if(c.realm)assert.equal(await card().evaluate(()=>window.__c2realm),c.realm,c.what+': the wrappers are the editor realm\'s');
+      if(c.reload){
+        const wrapped=()=>p.evaluate(()=>{const f=Element.prototype.attachShadow;return {wrapped:!/\[native code\]/.test(String(f)),editorRealm:f.constructor===Function};});
+        assert.deepEqual(await wrapped(),{wrapped:true,editorRealm:true},c.what+': the editor\'s attachShadow is wrapped, in the editor\'s realm');
+        await card().evaluate(()=>{window.__c2replaced=true;});
+        await p.evaluate((csp)=>{window.__c2attach=Element.prototype.attachShadow;const f=document.querySelector('iframe[title="Editable component preview"]');f.srcdoc=(csp?f.srcdoc.replace(/<head([^>]*)>/i,'<head$1><meta http-equiv="Content-Security-Policy" content="script-src \'unsafe-inline\' \'self\'">'):f.srcdoc)+'\n';},c.reload==='csp');
+        await assertPoll(()=>card().evaluate(()=>document.readyState==='complete'&&!window.__c2replaced&&!!window.__c2events).catch(()=>false),true,c.what+': the preview reloaded');
+        await p.waitForTimeout(500);
+        assert.equal(await p.evaluate(()=>Element.prototype.attachShadow===window.__c2attach),true,c.what+': the reload wraps the editor\'s attachShadow no further');
+        assert.deepEqual(await wrapped(),{wrapped:true,editorRealm:true},c.what+': still in the editor\'s realm');
+        if(c.reload==='csp')assert.deepEqual(await card().evaluate(()=>({evalInPage:window.__c2eval,wrapped:!/\[native code\]/.test(String(Element.prototype.attachShadow))})),{evalInPage:'refused',wrapped:true},c.what+': the policy refuses eval, and the preview\'s attachShadow is wrapped');
+        await selectExactly(false,false,{x:3,y:3});
+      }
+      // At rest: the pointer off the preview, and the card's size steady
+      // (a transition the selecting click set going has ended).
+      await p.mouse.move(2,2);
+      let still=await look();
+      for(const deadline=Date.now()+20000;Date.now()<deadline;){await p.waitForTimeout(500);const now=await look();if(now===still)break;still=now;}
+      const rest=await size();
+      await pointTo(c.point);
+      // The pointer's state first, then what a class or a popover sets
+      // going (a class set on an element its state still hides starts no
+      // transition).
+      // (A hover that changes only `transition-property` shows nothing: its
+      // row is judged once the class has set the transition going.)
+      if(c.point!==offPreview&&!c.quiet&&!c.noState)await assertPoll(async()=>(await look())!==still,true,c.what+': the state renders');
+      if(c.go)await childClass(c.go);
+      if(c.goInner)await card().evaluate((n,cls)=>{const i=n.querySelector('.c2-inner');getComputedStyle(i).transform;i.classList.add(cls);getComputedStyle(i).transform;},c.goInner);
+      if(c.popover)await card().evaluate(()=>document.getElementById('c2pp').showPopover());
+      if(c.twinOff)await card().evaluate((n,cls)=>{const t=document.querySelector('.c2-twin');getComputedStyle(t).paddingLeft;t.classList.remove(cls);getComputedStyle(t).paddingLeft;},c.twinOff);
+      if((c.point===offPreview||c.quiet)&&!c.noState)await assertPoll(async()=>(await look())!==still,true,c.what+': the state renders');
+      if(c.moving)await p.waitForTimeout(600);
+      // The pointer leaves while the transition runs (it reverses from
+      // where it was) and comes back (it turns again): the transition now
+      // starts from a value on the way, not from the value at rest.
+      if(c.again){await p.mouse.move(2,2);await p.waitForTimeout(300);await pointTo(c.point);await p.waitForTimeout(300);}
+      const shown=await size();
+      const before=await blocks();
+      const running=await snapshot();
+      if(c.moving)assert.ok(running.includes(c.moving),c.what+': runs before the capture: '+running.join(', '));
+      const pings=c2pings.length;
+      if(c.inert){await p.waitForTimeout(500);assert.ok(c2pings.some(x=>/c2ping-img/.test(x))&&c2pings.some(x=>/c2ping-preload/.test(x)),c.what+': the page itself requested its image and preload: '+c2pings.join(', '));assert.ok((await card().evaluate(()=>window.__c2handlers.slice())).includes('iframe'),c.what+': the page itself ran its frame\'s handler');await card().evaluate(()=>{window.__c2handlers.length=0;});await p.evaluate(()=>{window.__c2handlers=[];});}
+      await recapture();
+      await p.waitForTimeout(500);
+      const captured=(await atRest('height')).value;
+      if(c.withheld){
+        assert.equal(captured,'',c.what+': the captured height is withheld (the state renders '+shown+')');
+        assert.equal(await heightRow().inputValue(),'',c.what+': the Height row is empty');
+        assert.equal((await atRest('width')||{value:'?'}).value,'',c.what+': the captured width is withheld');
+        assert.equal(await drawnBox(),'',c.what+': the drawn box is withheld');
+        assert.ok(/^Not measured: /.test(await unmeasured('height')||''),c.what+': the height says why it was not read: '+(await unmeasured('height')));
+        // In words on the row itself, not only in a tooltip.
+        const said=p.locator('[data-property-row-css-property="height"] [data-property-row-message]').first();
+        assert.equal(((await said.textContent())||'').trim(),await unmeasured('height'),c.what+': the Height row says why');
+        assert.ok(await said.isVisible(),c.what+': the reason is visible on the Height row');
+      }else if(!c.atItsEnd){
+        assert.equal(captured,rest,c.what+': the captured height is the height at rest ('+rest+'; the state renders '+shown+')');
+        assert.equal(await heightRow().inputValue(),String(parseFloat(rest)),c.what+': the Height row');
+        assert.ok(/^box=\d+x\d+$/.test(await drawnBox()),c.what+': the drawn box is read: '+(await drawnBox()));
+      }
+      if(c.ownWithheld){
+        assert.equal((await atRest(c.ownWithheld)).value,'',c.what+': the card\'s own '+c.ownWithheld+' is withheld');
+        assert.ok(/^Not measured: /.test(await unmeasured(c.ownWithheld)||''),c.what+': it says why');
+      }
+      for(const name of c.paintWithheld||[]){
+        const got=await atRest(name);
+        assert.ok(got&&got.value==='',c.what+': the card\'s '+name+' is withheld: '+JSON.stringify(got));
+        assert.ok(/^Not measured: /.test(await unmeasured(name)||''),c.what+': its '+name+' says why');
+      }
+      if(c.ownPadding){
+        assert.equal((await atRest('padding-top')).value,c.ownPadding,c.what+': the captured padding-top is the card\'s at rest');
+        assert.equal(await field('Padding top').inputValue(),String(parseFloat(c.ownPadding)),c.what+': the Padding top field');
+      }
+      const after=await blocks();
+      delete before.sides;delete after.sides;
+      if(c.moving){delete before.animations;delete after.animations;}
+      assert.deepEqual(after,before,c.what+': the capture changed the preview');
+      const later=await since();
+      assert.deepEqual(later,{running:running.map(()=>'running'),present:running.map(()=>true),drift:running.map(()=>true),effect:running.map(()=>true),events:[]},c.what+': every animation runs on as it did ('+running.join(', ')+')');
+      if(c.inert){
+        await p.waitForTimeout(800);
+        assert.deepEqual(await card().evaluate(()=>window.__c2handlers.slice()),[],c.what+': no page handler ran');
+        assert.deepEqual(await p.evaluate(()=>(window.__c2handlers||[]).slice()),[],c.what+': no page handler ran in the editor\'s window');
+        assert.deepEqual(c2pings.slice(pings),[],c.what+': no request was made');
+      }
+      if(c.atItsEnd){
+        // Where a transition no state rule started ends is the page at
+        // rest: the capture read the size it has once the transition has
+        // ended.
+        // (The transitions run for 120 s, so they are finished here, after
+        // every check of what the capture left running.)
+        await card().evaluate(n=>{for(const a of n.firstElementChild.getAnimations())a.finish();});
+        let end=await size();
+        for(const deadline=Date.now()+20000;Date.now()<deadline;){await p.waitForTimeout(500);const now=await size();if(now===end&&(await card().evaluate(n=>n.firstElementChild.getAnimations().length))===0)break;end=now;}
+        assert.equal(captured,end,c.what+': the captured height is where the transition ends ('+end+'; the state renders '+shown+')');
+      }
+      cases.push((c.withheld?'withheld':'read at rest')+', and every animation runs on, under '+c.what);
+    }
   }
 
   assert.deepEqual(errors,[]);

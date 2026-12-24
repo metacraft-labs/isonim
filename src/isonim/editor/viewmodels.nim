@@ -4123,6 +4123,31 @@ proc previewDomElementRef*(metadata: StoryRenderMetadata; tag, testId,
             prop.cascadeUnsureAny = listed(answer[9])
             prop.cascadeDecidersAny = listed(answer[10])
       continue
+    # `@withheld<TAB>properties<TAB>reason`: what the capture did not read
+    # at rest (a state rule a running animation depends on stayed in force),
+    # the properties separated by U+001F. Each is shown empty and marked
+    # (`unmeasured`), never as the value the page shows in that state
+    # (editor spec "Visual box model": sizes and sides are read at rest).
+    if side == "@withheld":
+      let fields = line[tab + 1 .. ^1].split('\t')
+      let reason =
+        if fields.len > 1 and fields[1].strip().len > 0: fields[1].strip()
+        else: "Not measured."
+      for name in fields[0].split('\x1f'):
+        if name.len == 0: continue
+        var found = false
+        for prop in result.properties.mitems:
+          if prop.name == name:
+            prop.value = ""
+            prop.unmeasured = reason
+            found = true
+        if not found:
+          result.properties.add PropertyInfo(name: name, value: "",
+            unmeasured: reason, origin: poInherited,
+            originDetail: "iframe-dom:" & result.schemaKey & ":" & name,
+            sourceFile: result.sourceFile, sourceLine: result.sourceLine,
+            schemaKey: result.schemaKey & "." & name, directStyleAllowed: true)
+      continue
     # `@declared<TAB>property<TAB>rule<TAB>text`: what the deciding rule's
     # block holds for the property in the preview's stylesheet
     # (`previewDeclared`).
