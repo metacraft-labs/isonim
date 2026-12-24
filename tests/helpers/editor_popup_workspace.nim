@@ -44,6 +44,10 @@ proc readOnly(value: bool) =
 proc tokens() =
   editor.foundations.tokens.val = fixtureTokens()
 proc select(id: cstring): bool = editor.selectInspectorElementById($id)
+proc hasLayer(id: cstring): bool =
+  ## Whether `select` can find `id` in the current Layers list.
+  for row in editor.inspector.layers.val:
+    if row.id == $id: return true
 proc openStory(group, name: cstring): bool =
   for entry in editor.sidebar.groups.val:
     for index, story in entry.items:
@@ -119,4 +123,4 @@ proc snapshot(): cstring =
     "sourceInFlight": editor.sourceProjectBuildInFlight, "sourceOperationSerial": editor.sourceProjectOperationSerial,
     "sourceMappingObservers": (if editor.sourceProjectMappings != nil: editor.sourceProjectMappings.observers.len else: 0),
     "sourceGeneration": editor.preview.sourceGeneration.val, "properties": properties}))
-{.emit: ["window.__popupAcceptance = {attemptCatalogOnlyProperty:", attemptCatalogOnlyProperty, ",attemptSelectedNativeProperty:", attemptSelectedNativeProperty, ",catalogOnlyAttempt:", catalogOnlyAttempt, ", observerDetails:", observerDetails, ", openStory:", openStory, ", history:", history, ", clear:", clear, ", activeView:", activeView, ", unmount:", unmount, ", remount:", remount, ", sameClient:", sameClient, ", readOnly:", readOnly, ", tokens:", tokens, ", select:", select, ", propose:", propose, ", snapshot:", snapshot, "};"].}
+{.emit: ["window.__popupAcceptance = {attemptCatalogOnlyProperty:", attemptCatalogOnlyProperty, ",attemptSelectedNativeProperty:", attemptSelectedNativeProperty, ",catalogOnlyAttempt:", catalogOnlyAttempt, ", observerDetails:", observerDetails, ", openStory:", openStory, ", history:", history, ", clear:", clear, ", activeView:", activeView, ", unmount:", unmount, ", remount:", remount, ", sameClient:", sameClient, ", readOnly:", readOnly, ", tokens:", tokens, ", select:", select, ", hasLayer:", hasLayer, ", propose:", propose, ", snapshot:", snapshot, "};"].}

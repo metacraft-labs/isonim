@@ -153,11 +153,21 @@ try{
   const paired=new Map();
   const assertLatest=async(name)=>{
     await ready();
-    await page.evaluate(()=>{
+    // A reload replaces the preview's document more than once, and the Layers
+    // reader can publish an empty list for one that is still loading. A
+    // selection by id fails until the reader has read the final document. The
+    // old rows can stay listed until then, so finding them is not enough: wait
+    // until the reader has read the visible document and has no read due, and
+    // select in that same task.
+    await page.waitForFunction(()=>{
+      const frame=[...document.querySelectorAll('.editor-preview iframe')].find(f=>f.getClientRects().length);
+      const settled=[...window.__isonimSceneGraphReaderRuntime.records.values()].some(reader=>!reader.closed&&reader.frame===null&&!reader.dirty&&reader.doc===frame?.contentDocument);
+      if(!settled||!['secondary-action','action'].every(id=>window.__popupAcceptance.hasLayer(id)))return false;
       window.__auditRestoration();window.__restoreTrace=[];
       window.__queuedFirst=window.__popupAcceptance.select('secondary-action');
       window.__queuedSecond=window.__popupAcceptance.select('action');
       document.querySelector('[data-layer-search]').focus();
+      return true;
     });
     await page.waitForTimeout(80);
     const actual=await page.evaluate(()=>{
