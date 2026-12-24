@@ -11,8 +11,9 @@
 ##   `ssrLoading` does, and nothing is streamed;
 ## - `finishStream` ends a waiting boundary and sends the pending answers as
 ##   absent; a failure after the shell sends no markup, while one during the
-##   shell propagates; every script carries the nonce; a page whose only
-##   boundaries are streamed loading ones carries `$dl` and not `$df`;
+##   shell propagates; every script carries the nonce; a streamed page
+##   carries the swap function `$dl` and not `$df`, the swap of the removed
+##   hand-filled slot;
 ## - a shell that shows an answer complete when its call returned
 ##   (`createServerValue`) sends that answer as an answer in the shell's
 ##   answers script, and never again;
@@ -234,7 +235,7 @@ when not defined(js):
         check all.count("<script") == all.count("<script nonce=\"n1\">")
         dispose()
 
-    test "a page whose only boundaries are streamed loading ones carries $dl, not $df":
+    test "a streamed page carries $dl, not the removed $df":
       let ctx = newFakeAsyncContext()
       ctx.install()
       defer: ctx.uninstall()

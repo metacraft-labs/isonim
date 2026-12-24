@@ -1,202 +1,192 @@
+## The streaming renderer's shared plumbing (`renderToStream` in
+## `isonim/ssr/streaming`), driven by streamed loading boundaries
+## (`streamLoading`): the shell is written first and once, `onCompleteShell`
+## runs when it is written and `onCompleteAll` once every boundary that
+## waited at the shell has sent its content, boundaries are numbered
+## `S:1`, `S:2`, ... in document order, each sent boundary is one chunk
+## after the shell, every script carries the response's nonce, and the
+## `OutputStream`s the chunks are written to. The boundary's own behaviour
+## (keys, answers, hydration, failures) is `tests/test_stream_loading.nim`.
+##
+## C target only: the streaming renderer is server code.
+##
+## MOCK POLICY (workspace rule: every mock justified in the header). One
+## stand-in, the recording service (`helpers/async_recording_service`): its
+## futures are settled by timers on the nim-everywhere clock, driven by
+## `FakeAsyncContext`, so a test chooses when each boundary's value answers
+## and so when, and in which order, its chunk is sent. The streaming
+## renderer, the loading boundary, the async values and the reactive core
+## are the real ones.
+
 import unittest
 import std/[strutils, tables]
+import nim_everywhere
+import nim_everywhere/async_compat
+import isonim/core/owner
+import isonim/services/async_value
 import isonim/ssr/stream
 import isonim/ssr/streaming
 import isonim/ssr/renderer
-import isonim/core/clock
-import isonim/testing/test_utils
+
+import helpers/async_recording_service
+
+proc fetchOf(svc: RecordingService): proc(q: string): PlatformFuture[string] =
+  result = proc(q: string): PlatformFuture[string] = svc.fetch(q)
+
+proc valueOf(svc: RecordingService; question: string): AsyncValue[string] =
+  ## An async value asking `svc` the one question `question`.
+  createAsync(proc(): string = question, svc.fetchOf)
+
+proc shows(av: AsyncValue[string]; tag = "p"): proc(): string =
+  ## A body that waits until `av` answers, then shows the answer in a
+  ## `tag` element. Plain markup, so its chunk can be compared whole.
+  result = proc(): string = "<" & tag & ">" & av.read & "</" & tag & ">"
+
+proc markup(html: string): proc(): string =
+  ## A fallback: `html` as it is.
+  result = proc(): string = html
+
+template withServer(body: untyped) =
+  ## Runs `body` on the fake clock, inside a root that is disposed after
+  ## it: `ctx` is the clock, `svc` a recording service answering each
+  ## question after 10 ms unless `svc.latencies` says otherwise.
+  let ctx {.inject.} = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let svc {.inject.} = newRecordingService()
+  createRoot proc(dispose: proc()) =
+    body
+    dispose()
 
 suite "Streaming SSR":
   test "test_stream_shell_first":
-    ## renderToStream emits shell before Suspense resolves.
-    var shellReceived = false
-    var allReceived = false
-
-    let options = StreamOptions(
-      onCompleteShell: proc() = shellReceived = true,
-      onCompleteAll: proc() = allReceived = true,
-    )
-
-    # Render with one pending Suspense boundary
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ssrElement("div", children =
-        ssrElement("h1", children = "Page Title") &
-        ctx.ssrSuspense(
-          fallback = "<p>Loading...</p>",
-          content = proc(): string =
-            # Content not available yet -- return empty, will resolve later
-            return "<p>Loaded data</p>",
-          boundaryId = "b1",
-        )
-      )
-    , options)
-
-    # Shell was emitted immediately
-    check shellReceived
-    # Not all done yet (boundary b1 is still pending)
-    check not allReceived
-
-    # Shell contains the placeholder markup
-    let shell = sr.ctx.chunks[0]
-    check "<h1>Page Title</h1>" in shell
-    check "pl-b1" in shell
-    check "<p>Loading...</p>" in shell
-    check "<!--!$b1-->" in shell
-    check "$df" in shell  # $df script included
-
-  test "test_stream_suspense_fill":
-    ## After resource resolves, replacement script fills placeholder.
-    var shellReceived = false
-    var allReceived = false
-
-    let options = StreamOptions(
-      onCompleteShell: proc() = shellReceived = true,
-      onCompleteAll: proc() = allReceived = true,
-    )
-
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ssrElement("div", children =
-        ctx.ssrSuspense(
-          fallback = "<span>Loading user...</span>",
-          content = proc(): string =
-            return "<span>User content</span>",
-          boundaryId = "user-1",
-        )
-      )
-    , options)
-
-    check shellReceived
-    check not allReceived
-
-    # Resolve the boundary with actual content
-    sr.ctx.resolveBoundary("user-1", "<span>Alice, age 30</span>")
-
-    check allReceived
-
-    # The replacement chunk should contain template + script
-    let fullOutput = sr.getFullOutput()
-    check "<template id=\"user-1\"><span>Alice, age 30</span></template>" in fullOutput
-    check "<script>$df(\"user-1\")</script>" in fullOutput
-
-  test "test_stream_multiple_suspense":
-    ## Multiple Suspense boundaries fill independently.
-    var shellReceived = false
-    var allReceived = false
-    let options = StreamOptions(
-      onCompleteShell: proc() = shellReceived = true,
-      onCompleteAll: proc() =
-        allReceived = true,
-    )
-
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ssrElement("div", children =
-        ctx.ssrSuspense(
-          fallback = "<p>Loading A...</p>",
-          content = proc(): string = "<p>Content A</p>",
-          boundaryId = "a",
-        ) &
-        ctx.ssrSuspense(
-          fallback = "<p>Loading B...</p>",
-          content = proc(): string = "<p>Content B</p>",
-          boundaryId = "b",
-        ) &
-        ctx.ssrSuspense(
-          fallback = "<p>Loading C...</p>",
-          content = proc(): string = "<p>Content C</p>",
-          boundaryId = "c",
-        )
-      )
-    , options)
-
-    check shellReceived
-    check not allReceived
-    check sr.ctx.boundaries.len == 3
-
-    # Resolve in non-sequential order
-    sr.ctx.resolveBoundary("b", "<p>Resolved B</p>")
-    check not allReceived  # Still waiting for a and c
-
-    sr.ctx.resolveBoundary("a", "<p>Resolved A</p>")
-    check not allReceived  # Still waiting for c
-
-    sr.ctx.resolveBoundary("c", "<p>Resolved C</p>")
-    check allReceived  # All done!
-
-    # Verify each boundary got its own replacement chunk
-    let fullOutput = sr.getFullOutput()
-    check "<template id=\"b\"><p>Resolved B</p></template>" in fullOutput
-    check "<script>$df(\"b\")</script>" in fullOutput
-    check "<template id=\"a\"><p>Resolved A</p></template>" in fullOutput
-    check "<script>$df(\"a\")</script>" in fullOutput
-    check "<template id=\"c\"><p>Resolved C</p></template>" in fullOutput
-    check "<script>$df(\"c\")</script>" in fullOutput
-
-  test "test_render_to_string_async_timeout":
-    ## renderToStringAsync returns partial result after timeout.
-    ## Since we use callback-based resolution (no real async),
-    ## unresolved boundaries keep their fallback content.
-    withFakeTime:
-      let html = renderToStringAsync(proc(ctx: StreamContext): string =
-        ssrElement("div", children =
-          ssrElement("p", children = "Static content") &
-          ctx.ssrSuspense(
-            fallback = "<p>Still loading...</p>",
-            content = proc(): string = "<p>Async content</p>",
-            boundaryId = "timeout-1",
-          )
-        )
-      , timeoutMs = 1000.0)
-
-      # The result contains the shell with fallback content
-      check "<p>Static content</p>" in html
-      check "<p>Still loading...</p>" in html
-      # The fallback is present since boundary was never resolved
-      check "<!--!$timeout-1-->" in html
-
-  test "verify_streaming_ttfb":
-    ## Time-to-first-byte measured and recorded.
-    ## Verifies that the shell callback fires before boundaries resolve,
-    ## demonstrating that TTFB only depends on shell rendering time.
-    var events: seq[string] = @[]
-    var shellTime: float64 = 0.0
-    var allTime: float64 = 0.0
-
-    withFakeTime:
+    ## renderToStream writes the shell, with the fallback in place, before
+    ## the boundary's value answers.
+    withServer:
+      var shellReceived = false
+      var allReceived = false
       let options = StreamOptions(
-        onCompleteShell: proc() =
-          shellTime = tc.currentTime
-          events.add("shell"),
-        onCompleteAll: proc() =
-          allTime = tc.currentTime
-          events.add("all"),
+        onCompleteShell: proc() = shellReceived = true,
+        onCompleteAll: proc() = allReceived = true,
       )
-
-      let sr = renderToStream(proc(ctx: StreamContext): string =
+      let data = svc.valueOf("data")
+      let sr = renderToStream(proc(sc: StreamContext): string =
         ssrElement("div", children =
-          ssrElement("header", children = "Fast shell") &
-          ctx.ssrSuspense(
-            fallback = "<p>Loading data...</p>",
-            content = proc(): string = "<p>Data</p>",
-            boundaryId = "ttfb-1",
-          )
-        )
+          ssrElement("h1", children = "Page Title") &
+          sc.streamLoading(data.shows, markup("<p>Loading...</p>")))
       , options)
 
-      # Shell fires immediately at time 0
+      check shellReceived
+      check not allReceived
+      check sr.ctx.chunks.len == 1
+      let shell = sr.ctx.chunks[0]
+      check "<h1>Page Title</h1>" in shell
+      check "pl-S:1" in shell
+      check "<p>Loading...</p>" in shell
+      check "<!--!$S:1-->" in shell
+      check "function $dl(" in shell
+      check answerFor("data", 1) notin shell
+      ctx.step(20)
+
+  test "test_stream_loading_fill":
+    ## Once the value answers, one chunk carries the content in a template
+    ## and the swap that puts it in place of the fallback.
+    withServer:
+      var allReceived = false
+      let user = svc.valueOf("user")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        ssrElement("div", children =
+          sc.streamLoading(user.shows("span"),
+                           markup("<span>Loading user...</span>")))
+      , StreamOptions(onCompleteAll: proc() = allReceived = true))
+
+      check not allReceived
+      ctx.step(20)
+      check allReceived
+      let fullOutput = sr.getFullOutput()
+      check "<template id=\"S:1\"><span>" & answerFor("user", 1) &
+        "</span></template>" in fullOutput
+      check "<script>$dl(\"S:1\")</script>" in fullOutput
+
+  test "test_stream_multiple_boundaries":
+    ## Several boundaries send their content independently, in the order
+    ## their values answer, and onCompleteAll waits for the last one.
+    withServer:
+      svc.latencies["a"] = 20
+      svc.latencies["b"] = 10
+      svc.latencies["c"] = 30
+      var allReceived = false
+      let a = svc.valueOf("a")
+      let b = svc.valueOf("b")
+      let c = svc.valueOf("c")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        ssrElement("div", children =
+          sc.streamLoading(a.shows, markup("<p>Loading A...</p>")) &
+          sc.streamLoading(b.shows, markup("<p>Loading B...</p>")) &
+          sc.streamLoading(c.shows, markup("<p>Loading C...</p>")))
+      , StreamOptions(onCompleteAll: proc() = allReceived = true))
+
+      check not allReceived
+      check sr.ctx.chunks.len == 1
+      for id in ["S:1", "S:2", "S:3"]:
+        check "<!--!$" & id & "-->" in sr.ctx.chunks[0]
+
+      ctx.step(15)
+      check sr.ctx.chunks.len == 2
+      check "<template id=\"S:2\">" in sr.ctx.chunks[1]
+      check not allReceived  # Still waiting for a and c
+
+      ctx.step(10)
+      check sr.ctx.chunks.len == 3
+      check "<template id=\"S:1\">" in sr.ctx.chunks[2]
+      check not allReceived  # Still waiting for c
+
+      ctx.step(10)
+      check sr.ctx.chunks.len == 4
+      check "<template id=\"S:3\">" in sr.ctx.chunks[3]
+      check allReceived
+
+      let fullOutput = sr.getFullOutput()
+      for (id, q) in [("S:1", "a"), ("S:2", "b"), ("S:3", "c")]:
+        checkpoint id
+        check "<template id=\"" & id & "\"><p>" & answerFor(q, 1) &
+          "</p></template>" in fullOutput
+        check "<script>$dl(\"" & id & "\")</script>" in fullOutput
+
+  test "verify_streaming_ttfb":
+    ## The shell callback runs before any value answers: the first byte
+    ## depends only on rendering the shell, not on the data.
+    withServer:
+      svc.latencyMs = 200
+      var events: seq[string] = @[]
+      var shellTime = -1'i64
+      var allTime = -1'i64
+      let data = svc.valueOf("data")
+      let options = StreamOptions(
+        onCompleteShell: proc() =
+          shellTime = ctx.now
+          events.add("shell"),
+        onCompleteAll: proc() =
+          allTime = ctx.now
+          events.add("all"),
+      )
+      discard renderToStream(proc(sc: StreamContext): string =
+        ssrElement("div", children =
+          ssrElement("header", children = "Fast shell") &
+          sc.streamLoading(data.shows, markup("<p>Loading data...</p>")))
+      , options)
+
+      # The shell is written at once, at time 0.
       check events == @["shell"]
-      check shellTime == 0.0
+      check shellTime == 0
 
-      # Simulate data arriving after 200ms
-      tc.advance(200.0)
-      sr.ctx.resolveBoundary("ttfb-1", "<p>Real data loaded</p>")
-
+      ctx.step(190)
+      check events == @["shell"]
+      # The value answers at 200 ms; its chunk follows within a few turns.
+      ctx.step(20)
       check events == @["shell", "all"]
-      # allTime is recorded as the time when the boundary resolved
-      # (advance moved time to 200ms before resolveBoundary was called)
-      check allTime == 200.0
-
-      # TTFB = shellTime = 0, total time = 200ms
-      # This proves shell is delivered before async data
+      check allTime >= 200
+      check allTime < 210
       check shellTime < allTime
 
 suite "OutputStream":
@@ -246,63 +236,64 @@ suite "OutputStream":
       check s.getOutput() == bigChunk
 
     test "fast_output_stream_streaming_ssr":
-      ## faststreams-backed OutputStream works with the streaming SSR pipeline.
-      var shellReceived = false
-      var allReceived = false
-
-      let options = StreamOptions(
-        onCompleteShell: proc() = shellReceived = true,
-        onCompleteAll: proc() = allReceived = true,
-      )
-
-      # Patch the stream context to use faststreams
-      let sr = renderToStream(proc(ctx: StreamContext): string =
-        ctx.output = newFastOutputStream()
-        ssrElement("div", children =
-          ctx.ssrSuspense(
-            fallback = "<p>Loading...</p>",
-            content = proc(): string = "<p>Content</p>",
-            boundaryId = "fast-1",
-          )
+      ## faststreams-backed OutputStream works with the streaming SSR
+      ## pipeline: the chunk sent after the shell lands in it.
+      withServer:
+        var shellReceived = false
+        var allReceived = false
+        let options = StreamOptions(
+          onCompleteShell: proc() = shellReceived = true,
+          onCompleteAll: proc() = allReceived = true,
         )
-      , options)
+        let data = svc.valueOf("fast")
+        # Patch the stream context to use faststreams
+        let sr = renderToStream(proc(sc: StreamContext): string =
+          sc.output = newFastOutputStream()
+          ssrElement("div", children =
+            sc.streamLoading(data.shows, markup("<p>Loading...</p>")))
+        , options)
 
-      check shellReceived
-      sr.ctx.resolveBoundary("fast-1", "<p>Fast resolved</p>")
-      check allReceived
-      let fullOutput = sr.getFullOutput()
-      check "<template id=\"fast-1\"><p>Fast resolved</p></template>" in fullOutput
+        check shellReceived
+        check not allReceived
+        ctx.step(20)
+        check allReceived
+        let fullOutput = sr.getFullOutput()
+        check "<template id=\"S:1\"><p>" & answerFor("fast", 1) &
+          "</p></template>" in fullOutput
 
   test "stream_scripts_carry_the_csp_nonce":
-    ## Under a nonce-based CSP only nonced inline scripts run, so the $df
-    ## definition and every boundary's $df call carry StreamOptions.nonce.
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ssrElement("div", children =
-        ctx.ssrSuspense(fallback = "<p>Loading</p>",
-          content = proc(): string = "", boundaryId = "n1") &
-        ctx.ssrSuspense(fallback = "<p>Loading</p>",
-          content = proc(): string = "", boundaryId = "n2"))
-    , StreamOptions(nonce: "Zm9vYmFyYmF6"))
-    sr.ctx.resolveBoundary("n1", "<p>one</p>")
-    sr.ctx.resolveBoundary("n2", "<p>two</p>")
-    let output = sr.getFullOutput()
-    check output.count("<script") == 3
-    check output.count("<script nonce=\"Zm9vYmFyYmF6\">") == 3
-    check "<script nonce=\"Zm9vYmFyYmF6\">function $df(id)" in output
-    check "<script nonce=\"Zm9vYmFyYmF6\">$df(\"n2\")</script>" in output
+    ## Under a nonce-based CSP only nonced inline scripts run, so the $dl
+    ## definition and every boundary's $dl call carry StreamOptions.nonce.
+    withServer:
+      let one = svc.valueOf("one")
+      let two = svc.valueOf("two")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        ssrElement("div", children =
+          sc.streamLoading(one.shows, markup("<p>Loading</p>")) &
+          sc.streamLoading(two.shows, markup("<p>Loading</p>")))
+      , StreamOptions(nonce: "Zm9vYmFyYmF6"))
+      ctx.step(20)
+      let output = sr.getFullOutput()
+      check sr.ctx.chunks.len == 3
+      check output.count("<script") == 3
+      check output.count("<script nonce=\"Zm9vYmFyYmF6\">") == 3
+      check "<script nonce=\"Zm9vYmFyYmF6\">function $dl(id)" in output
+      check "<script nonce=\"Zm9vYmFyYmF6\">$dl(\"S:2\")</script>" in output
 
   test "stream_scripts_without_nonce_have_no_nonce_attribute":
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ctx.ssrSuspense(fallback = "<p>Loading</p>",
-        content = proc(): string = "", boundaryId = "m1"))
-    sr.ctx.resolveBoundary("m1", "<p>one</p>")
-    let output = sr.getFullOutput()
-    check output.count("<script>") == 2
-    check "nonce=" notin output
+    withServer:
+      let one = svc.valueOf("one")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        sc.streamLoading(one.shows, markup("<p>Loading</p>")))
+      ctx.step(20)
+      let output = sr.getFullOutput()
+      check sr.ctx.chunks.len == 2
+      check output.count("<script>") == 2
+      check "nonce=" notin output
 
-  test "no_suspense_completes_immediately":
-    ## When there are no Suspense boundaries, both shell and all
-    ## complete callbacks fire during renderToStream.
+  test "no_boundary_completes_immediately":
+    ## When no boundary waits at the shell, both the shell and the
+    ## complete callbacks run during renderToStream.
     var shellReceived = false
     var allReceived = false
 
@@ -321,82 +312,93 @@ suite "OutputStream":
     check sr.ctx.allResolved
     let output = sr.getFullOutput()
     check "<p>Just static content</p>" in output
-    # No $df script needed when no Suspense boundaries
-    check "$df" notin output
+    # No swap function when nothing is streamed
+    check "<script" notin output
 
 suite "Streaming SSR - boundary lifecycle":
-  test "a suspense placeholder is the fallback between its markers":
-    ## `$df` removes everything from the placeholder template up to the end
+  test "a waiting boundary's placeholder is the fallback between its markers":
+    ## `$dl` removes everything from the placeholder template up to the end
     ## comment, so the shell carries both around the fallback.
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ctx.ssrSuspense(fallback = "<p>Loading</p>",
-        content = proc(): string = "", boundaryId = "b1"))
-    check sr.ctx.chunks[0].startsWith(
-      "<template id=\"pl-b1\"></template><!--!$b1--><p>Loading</p>" &
-      "<!--!$/b1--><!--pl-b1-end-->")
+    withServer:
+      let one = svc.valueOf("one")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        sc.streamLoading(one.shows, markup("<p>Loading</p>")))
+      check sr.ctx.chunks[0].startsWith(
+        "<template id=\"pl-S:1\"></template><!--!$S:1--><p>Loading</p>" &
+        "<!--!$/S:1--><!--pl-S:1-end-->")
+      ctx.step(20)
 
-  test "boundaries without an id are numbered S:1, S:2, ...":
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ctx.ssrSuspense(fallback = "a", content = proc(): string = "") &
-      ctx.ssrSuspense(fallback = "b", content = proc(): string = ""))
-    check "<!--!$S:1-->a" in sr.ctx.chunks[0]
-    check "<!--!$S:2-->b" in sr.ctx.chunks[0]
+  test "boundaries are numbered S:1, S:2, ... in document order":
+    withServer:
+      let a = svc.valueOf("a")
+      let b = svc.valueOf("b")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        sc.streamLoading(a.shows, markup("a")) &
+        sc.streamLoading(b.shows, markup("b")))
+      check "<!--!$S:1-->a" in sr.ctx.chunks[0]
+      check "<!--!$S:2-->b" in sr.ctx.chunks[0]
+      check sr.ctx.chunks[0].find("<!--!$S:1-->") <
+        sr.ctx.chunks[0].find("<!--!$S:2-->")
+      ctx.step(20)
 
   test "the shell is written once":
-    var shells = 0
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ctx.ssrSuspense(fallback = "<p>Loading</p>",
-        content = proc(): string = "", boundaryId = "b1")
-    , StreamOptions(onCompleteShell: proc() = inc shells))
-    let before = sr.getFullOutput()
-    sr.ctx.emitShell()
-    check shells == 1
-    check sr.ctx.chunks.len == 1
-    check sr.getFullOutput() == before
+    withServer:
+      var shells = 0
+      let one = svc.valueOf("one")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        sc.streamLoading(one.shows, markup("<p>Loading</p>"))
+      , StreamOptions(onCompleteShell: proc() = inc shells))
+      let before = sr.getFullOutput()
+      sr.ctx.emitShell()
+      check shells == 1
+      check sr.ctx.chunks.len == 1
+      check sr.getFullOutput() == before
+      ctx.step(20)
+      check shells == 1
+      check sr.ctx.chunks[0] == before
 
-  test "each resolved boundary is one chunk, recorded in order":
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ctx.ssrSuspense(fallback = "a", content = proc(): string = "",
-        boundaryId = "x") &
-      ctx.ssrSuspense(fallback = "b", content = proc(): string = "",
-        boundaryId = "y"))
-    sr.ctx.resolveBoundary("y", "<i>Y</i>")
-    sr.ctx.resolveBoundary("x", "<i>X</i>")
-    check sr.ctx.chunks.len == 3
-    check sr.ctx.chunks[1] == "<template id=\"y\"><i>Y</i></template><script>$df(\"y\")</script>"
-    check sr.ctx.chunks[2] == "<template id=\"x\"><i>X</i></template><script>$df(\"x\")</script>"
-    check sr.ctx.chunks.join("") == sr.getFullOutput()
+  test "each sent boundary is one chunk, recorded in order":
+    withServer:
+      svc.latencies["x"] = 20
+      svc.latencies["y"] = 10
+      let x = svc.valueOf("x")
+      let y = svc.valueOf("y")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        sc.streamLoading(x.shows("i"), markup("a")) &
+        sc.streamLoading(y.shows("i"), markup("b")))
+      ctx.step(30)
+      check sr.ctx.chunks.len == 3
+      check sr.ctx.chunks[1] == "<template id=\"S:2\"><i>" & answerFor("y", 1) &
+        "</i></template><script>$dl(\"S:2\")</script>"
+      check sr.ctx.chunks[2] == "<template id=\"S:1\"><i>" & answerFor("x", 1) &
+        "</i></template><script>$dl(\"S:1\")</script>"
+      check sr.ctx.chunks.join("") == sr.getFullOutput()
 
-  test "resolving an unknown boundary writes nothing":
-    var all = 0
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ctx.ssrSuspense(fallback = "a", content = proc(): string = "",
-        boundaryId = "x")
-    , StreamOptions(onCompleteAll: proc() = inc all))
-    let before = sr.getFullOutput()
-    sr.ctx.resolveBoundary("nope", "<i>?</i>")
-    check sr.getFullOutput() == before
-    check sr.ctx.chunks.len == 1
-    check "nope" notin sr.ctx.resolvedBoundaries
-    check all == 0
+  test "onCompleteAll runs once, also when the stream is finished after":
+    withServer:
+      var all = 0
+      let one = svc.valueOf("one")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        sc.streamLoading(one.shows, markup("a"))
+      , StreamOptions(onCompleteAll: proc() = inc all))
+      check all == 0
+      ctx.step(20)
+      check all == 1
+      sr.ctx.finishStream()
+      check all == 1
 
-  test "onCompleteAll runs once, even if a boundary is resolved again":
-    var all = 0
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ctx.ssrSuspense(fallback = "a", content = proc(): string = "",
-        boundaryId = "x")
-    , StreamOptions(onCompleteAll: proc() = inc all))
-    sr.ctx.resolveBoundary("x", "<i>1</i>")
-    sr.ctx.resolveBoundary("x", "<i>2</i>")
-    check all == 1
-    sr.ctx.finishStream()
-    check all == 1
+  test "a boundary that does not wait is not counted":
+    ## Its content is in the shell, so onCompleteAll does not wait for it.
+    withServer:
+      var all = 0
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        sc.streamLoading(markup("<p>now</p>"), markup("<p>Loading</p>"))
+      , StreamOptions(onCompleteAll: proc() = inc all))
+      check sr.ctx.chunks[0] == "<p>now</p>"
+      check all == 1
+      ctx.step(20)
+      check sr.ctx.chunks.len == 1
 
   test "renderToStream makes its context the current one":
     let sr = renderToStream(proc(ctx: StreamContext): string = "<p></p>")
     check currentStreamContext == sr.ctx
-
-  test "renderToStringAsync with no boundaries leaves its render complete":
-    let html = renderToStringAsync(proc(ctx: StreamContext): string = "<p>done</p>")
-    check html == "<p>done</p>"
-    check currentStreamContext.allResolved

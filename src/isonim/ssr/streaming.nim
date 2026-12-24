@@ -19,11 +19,8 @@
 ## (`isonim/ssr/loading`) does, and nothing is streamed. `finishStream` ends
 ## the boundaries still waiting: their fallback stays in the page.
 ##
-## Deprecated: the hand-filled slot. `ssrSuspense` emits a fallback with the
-## shell and ignores its `content`; the caller sends the replacement markup
-## with `resolveBoundary`, and the browser swaps it in (`$df`) without
-## hydrating it. `renderToStringAsync` and the `SuspenseBoundary` name belong
-## to the same API. Use `streamLoading` instead.
+## `onCompleteAll` runs once every streamed boundary whose fallback went into
+## the shell has sent its content, or when the stream is finished.
 
 import std/tables
 import nim_everywhere/time
@@ -49,18 +46,11 @@ type
 
   StreamBoundary = object
     ## A boundary whose fallback went into the shell and whose content is
-    ## sent in a later chunk.
+    ## sent in a later chunk: an entry of `StreamContext.boundaries`.
     id*: string
-      ## The boundary's id in the page (`S:` and a number by default).
+      ## The boundary's id in the page (`S:` and a number).
     placeholder*: string
       ## The fallback markup sent with the shell.
-
-  SuspenseBoundary* {.deprecated:
-      "use streamLoading; the boundary type is internal".} =
-    StreamBoundary
-    ## The entry type of `StreamContext.boundaries`, from the hand-filled
-    ## slot (`ssrSuspense`). Deprecated: stream content with
-    ## `streamLoading`; the type itself is internal.
 
   StreamContext* = ref object
     ## The state of one streamed render.
@@ -69,9 +59,9 @@ type
     shell*: string
       ## The shell's markup, as rendered.
     boundaries*: Table[string, StreamBoundary]
-      ## The boundaries whose fallback is in the shell, by id.
+      ## The streamed boundaries whose fallback is in the shell, by id.
     resolvedBoundaries*: Table[string, string]
-      ## The markup each resolved boundary sent, by id.
+      ## The markup each of those boundaries sent, by id.
     shellEmitted*: bool
       ## True once the shell has been written.
     allResolved*: bool
@@ -94,7 +84,7 @@ type
       ## shell carries the swap function `$dl` when there is one.
 
   StreamResult* = ref object
-    ## What `renderToStream` returns, to resolve boundaries and read the
+    ## What `renderToStream` returns, to finish the stream and read the
     ## output.
     ctx*: StreamContext
       ## The render's context.
@@ -108,26 +98,15 @@ proc scriptOpenTag(nonce: string): string =
   ## scripts that carry it, so every script the streamer emits needs it.
   if nonce.len > 0: "<script nonce=\"" & nonce & "\">" else: "<script>"
 
-proc generateDfScript(nonce: string): string =
-  ## Returns the $df function definition that replaces the placeholders of
-  ## hand-filled slots (`ssrSuspense`) with resolved content on the client.
-  result = scriptOpenTag(nonce) &
-    """function $df(id){var t=document.getElementById(id);""" &
-    """var p=document.getElementById("pl-"+id);""" &
-    """if(t&&p){var c=t.content;var r=document.createRange();""" &
-    """r.setStartBefore(p);var n=p.nextSibling;""" &
-    """while(n&&!(n.nodeType===8&&n.data==="pl-"+id+"-end")){""" &
-    """var next=n.nextSibling;n.parentNode.removeChild(n);n=next;}""" &
-    """p.parentNode.removeChild(p);if(n)n.parentNode.removeChild(n);""" &
-    """r.insertNode(c);t.parentNode.removeChild(t);}}</script>"""
-
 proc generateDlScript(nonce: string): string =
   ## The `$dl` function that swaps a streamed loading boundary's content in:
-  ## like `$df`, but only while the page has not been hydrated (`_$HY.done`)
-  ## and the boundary's placeholder is still there; either way the chunk's
-  ## `<template>` is removed, so a client that hydrated the boundary first
-  ## keeps its own tree. Written without `<`, so no HTML parser can read a
-  ## tag in it.
+  ## it replaces the nodes between the placeholder `<template id="pl-<id>">`
+  ## and the `<!--pl-<id>-end-->` comment with the content of the chunk's
+  ## `<template id="<id>">`, but only while the page has not been hydrated
+  ## (`_$HY.done`) and the placeholder is still there; either way the
+  ## chunk's `<template>` is removed, so a client that hydrated the boundary
+  ## first keeps its own tree. Written without `<`, so no HTML parser can
+  ## read a tag in it.
   result = scriptOpenTag(nonce) &
     "function $dl(id){var t=document.getElementById(id)," &
     "p=document.getElementById(\"pl-\"+id),h=globalThis._$HY;" &
@@ -143,31 +122,12 @@ proc nextBoundaryId*(ctx: StreamContext): string =
   inc ctx.boundaryCounter
   result = "S:" & $ctx.boundaryCounter
 
-proc ssrSuspense*(ctx: StreamContext; fallback: string;
-    content: proc(): string; boundaryId: string = ""): string {.deprecated:
-    "use streamLoading".} =
-  ## Renders a hand-filled slot for streaming SSR.
-  ## Emits the fallback as a placeholder and registers the boundary
-  ## for later resolution (`resolveBoundary`); `content` is not called.
-  ## Deprecated: use `streamLoading`, whose content is sent when its values
-  ## answer and hydrates (module documentation).
-  let id = if boundaryId.len > 0: boundaryId else: ctx.nextBoundaryId()
-  let boundary = StreamBoundary(id: id, placeholder: fallback)
-  ctx.boundaries[id] = boundary
-  # Emit placeholder markers with fallback content
-  result = "<template id=\"pl-" & id & "\"></template>" &
-    "<!--!$" & id & "-->" & fallback &
-    "<!--!$/" & id & "-->" &
-    "<!--pl-" & id & "-end-->"
-
 proc emitShell*(ctx: StreamContext) =
   ## Flushes the shell HTML to the output stream.
   if not ctx.shellEmitted:
     ctx.shellEmitted = true
-    # Include $df script if there are hand-filled slots (the streamed
-    # loading boundaries swap with `$dl`)
-    if ctx.boundaries.len > ctx.loadingIds.len:
-      ctx.shell.add generateDfScript(ctx.nonce)
+    # The swap function, when a streamed loading boundary waited at the
+    # shell.
     if ctx.loadingIds.len > 0:
       ctx.shell.add generateDlScript(ctx.nonce)
     if ctx.answers != nil:
@@ -188,22 +148,6 @@ proc checkAllResolved(ctx: StreamContext) =
   ctx.allResolved = true
   if ctx.onCompleteAll != nil:
     ctx.onCompleteAll()
-
-proc resolveBoundary*(ctx: StreamContext; id: string; html: string) {.
-    deprecated: "use streamLoading, which sends its content itself".} =
-  ## Resolves a hand-filled slot (`ssrSuspense`), emitting the replacement
-  ## chunk. The chunk contains a <template> with the resolved content and
-  ## a <script> that calls $df to swap the placeholder. Deprecated: use
-  ## `streamLoading`, which sends its content when its values answer.
-  if id notin ctx.boundaries:
-    return
-  ctx.resolvedBoundaries[id] = html
-  let chunk = "<template id=\"" & id & "\">" & html & "</template>" &
-    scriptOpenTag(ctx.nonce) & "$df(\"" & id & "\")</script>"
-  ctx.output.write(chunk)
-  ctx.chunks.add(chunk)
-  ctx.output.flush()
-  ctx.checkAllResolved()
 
 proc streamLoading*(ctx: StreamContext; body: proc(): string;
                     fallback: proc(): string): string =
@@ -415,31 +359,6 @@ proc renderToStream*(fn: proc(ctx: StreamContext): string;
       ctx.onCompleteAll()
 
   result = StreamResult(ctx: ctx)
-
-proc renderToStringAsync*(fn: proc(ctx: StreamContext): string;
-    timeoutMs: float64 = 5000.0;
-    options: StreamOptions = StreamOptions()): string {.deprecated:
-    "use renderToStream with streamLoading and finishStream".} =
-  ## Renders the shell, emits it, and returns the output at once, with every
-  ## boundary's fallback in place. It does not wait for any boundary, and
-  ## `timeoutMs` is not read.
-  ##
-  ## Deprecated: use `renderToStream` with `streamLoading` and
-  ## `finishStream`.
-  let ctx = newStreamContext(options)
-  currentStreamContext = ctx
-
-  # Render shell
-  withHydrationKeys(""):
-    ctx.shell = fn(ctx)
-  ctx.emitShell()
-
-  # If no boundaries, done
-  if ctx.boundaries.len == 0:
-    ctx.allResolved = true
-
-  # Return the accumulated output
-  result = ctx.output.getOutput()
 
 proc getFullOutput*(sr: StreamResult): string =
   ## Returns the full accumulated output (shell + all resolved chunks).

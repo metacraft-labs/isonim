@@ -1,5 +1,6 @@
-## The 1.x resource, suspense and transition API stays removed -- C target
-## only (it reads the checkout's files).
+## The 1.x resource, suspense and transition API, and the streaming
+## renderer's hand-filled slot, stay removed -- C target only (it reads the
+## checkout's files).
 ##
 ## IsoNim used to carry a Solid 1.x style resource (`createResource`,
 ## `createDeferredResource`, the server variant `createServerResource`, their
@@ -8,7 +9,12 @@
 ## that was only a batch). Async data now lives in async values
 ## (`createAsync`, `isonim/services/async_value`) and a View shows a value
 ## that is not ready through the loading boundary (`isonim/core/loading`);
-## the old modules were deleted. This gate keeps them deleted:
+## the old modules were deleted. The streaming renderer's hand-filled slot
+## (`ssrSuspense`, whose replacement markup the caller sent with
+## `resolveBoundary`; `renderToStringAsync` and the exported
+## `SuspenseBoundary` with them) was removed the same way: content streamed
+## after the shell is a loading boundary, `streamLoading` in
+## `isonim/ssr/streaming`, which stays. This gate keeps them deleted:
 ##
 ##  1. The modules that held the API do not exist.
 ##  2. No file of the repository mentions one of `removedNames`, or names
@@ -64,7 +70,10 @@ const
     "SuspenseContext", "newSuspenseContext", "registerPending",
     "resolvePending", "inSuspense",
     # core/transition
-    "startTransition", "useTransition", "TransitionState"]
+    "startTransition", "useTransition", "TransitionState",
+    # ssr/streaming's hand-filled slot, replaced by `streamLoading`
+    "ssrSuspense", "resolveBoundary", "renderToStringAsync",
+    "SuspenseBoundary"]
     ## Identifiers of the removed API. The bare type name `Resource` is not
     ## in the list: it is an ordinary English word in this repository's
     ## prose and data (the SSR serializer's "resource data", agent prompt
@@ -216,7 +225,15 @@ suite "stubs_removed -- self-test":
     check scanText("x.nim", "import isonim/core/[types, resource_view]").len == 0
     check scanText("x.mjs", "const startCssTransition = () => 1").len == 0
     check scanText("x.md", "resource and suspense were removed").len == 0
-    check scanText("x.nim", "ssrSuspense(); SuspenseBoundary").len == 0
+    check scanText("x.nim", "ctx.streamLoading(body, fallback)").len == 0
+    check scanText("x.nim", "StreamBoundary(id: id)").len == 0
+
+  test "the hand-filled streaming slot's names are reported":
+    check scanText("x.nim", "ssrSuspense(); SuspenseBoundary").len == 1
+    check scanText("x.nim", "ctx.ssr_suspense(fb, c)").len == 1
+    check scanText("x.nim", "sr.ctx.resolveBoundary(id, html)").len == 1
+    check scanText("x.md", "`renderToStringAsync` returned the shell").len == 1
+    check scanText("x.nim", "var b: Suspense_Boundary").len == 1
 
   test "the shared retired-API lists are covered by this gate's lists":
     for n in legacyNames:

@@ -14,7 +14,7 @@ IsoNim is **cross-platform**: the same component code compiles to browser DOM (J
 - **Cross-platform** -- same DSL renders to web, iOS (UIKit), Android (Material), desktop (Freya), terminal
 - **Karax-style DSL** -- `ui` macro for type-safe, compile-time-checked HTML
 - **Tailwind CSS** -- real Tailwind CLI integration; utility classes work on all platforms
-- **Server-side rendering** -- `uiString`, `renderToString`, and streaming SSR with Suspense
+- **Server-side rendering** -- `uiString`, `renderToString`, and streaming SSR with loading boundaries
 - **Isomorphic components** -- `isomorphicUi` compiles the same code for server and client
 - **Natural control flow** -- standard Nim `if`/`for`/`case` work inside the DSL macro
 - **Natural control flow** -- standard Nim `if`/`else`, `for`, and `case` inside DSL blocks

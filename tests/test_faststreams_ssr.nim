@@ -1,15 +1,58 @@
 ## test_faststreams_ssr.nim
 ##
-## Tests for rendering SSR output to faststreams OutputStreams.
+## Tests for rendering SSR output to faststreams OutputStreams: a page
+## rendered at once, and a streamed page (`renderToStream` over an external
+## faststreams stream) whose shell is written first and whose streamed
+## loading boundaries (`streamLoading`) write their chunks after it.
 ## Compile with: nim c -r -d:useFaststreams -d:isServer tests/test_faststreams_ssr.nim
+##
+## MOCK POLICY (workspace rule: every mock justified in the header). One
+## stand-in, the recording service (`helpers/async_recording_service`): its
+## futures are settled by timers on the nim-everywhere clock, driven by
+## `FakeAsyncContext`, so a test chooses when a boundary's value answers,
+## that is when its chunk is written after the shell. The faststreams
+## streams, the streaming renderer, the loading boundary and the async
+## values are the real ones.
 
 import unittest
 import std/[os, strutils, tables]
 import faststreams/outputs as fsOutputs
+import nim_everywhere
+import nim_everywhere/async_compat
+import isonim/core/owner
+import isonim/services/async_value
 import isonim/ssr/stream
 import isonim/ssr/renderer
 import isonim/ssr/streaming
-import isonim/ssr/markers
+
+import helpers/async_recording_service
+
+proc fetchOf(svc: RecordingService): proc(q: string): PlatformFuture[string] =
+  result = proc(q: string): PlatformFuture[string] = svc.fetch(q)
+
+proc valueOf(svc: RecordingService; question: string): AsyncValue[string] =
+  ## An async value asking `svc` the one question `question`.
+  createAsync(proc(): string = question, svc.fetchOf)
+
+proc shows(av: AsyncValue[string]): proc(): string =
+  ## A body that waits until `av` answers, then shows it in a `<p>`.
+  result = proc(): string = "<p>" & av.read & "</p>"
+
+proc markup(html: string): proc(): string =
+  ## A fallback: `html` as it is.
+  result = proc(): string = html
+
+template withServer(body: untyped) =
+  ## Runs `body` on the fake clock, inside a root disposed after it: `ctx`
+  ## is the clock, `svc` a recording service answering after 10 ms unless
+  ## `svc.latencies` says otherwise.
+  let ctx {.inject.} = newFakeAsyncContext()
+  ctx.install()
+  defer: ctx.uninstall()
+  let svc {.inject.} = newRecordingService()
+  createRoot proc(dispose: proc()) =
+    body
+    dispose()
 
 suite "renderToOutputStream":
   test "renders_html_to_memory_output":
@@ -90,99 +133,91 @@ suite "wrapFastStream":
     check output == "hello world"
 
   test "wrapped_stream_used_in_streaming_ssr":
-    ## A wrapped faststreams OutputStream works with the streaming SSR pipeline.
-    let handle = fsOutputs.memoryOutput()
-    let wrapped = wrapFastStream(handle.s)
-
-    var shellReceived = false
-    var allReceived = false
-
-    let options = StreamOptions(
-      onCompleteShell: proc() = shellReceived = true,
-      onCompleteAll: proc() = allReceived = true,
-    )
-
-    # Manually create a stream context with the wrapped output
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ctx.output = wrapped
-      ssrElement("div", children =
-        ctx.ssrSuspense(
-          fallback = "<p>Loading...</p>",
-          content = proc(): string = "<p>Content</p>",
-          boundaryId = "wrap-1",
-        )
+    ## A wrapped faststreams OutputStream works with the streaming SSR
+    ## pipeline: the shell and the chunk after it both reach it.
+    withServer:
+      let handle = fsOutputs.memoryOutput()
+      let wrapped = wrapFastStream(handle.s)
+      var shellReceived = false
+      var allReceived = false
+      let options = StreamOptions(
+        onCompleteShell: proc() = shellReceived = true,
+        onCompleteAll: proc() = allReceived = true,
       )
-    , options)
+      let data = svc.valueOf("wrap")
+      # Manually point the stream context at the wrapped output
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        sc.output = wrapped
+        ssrElement("div", children =
+          sc.streamLoading(data.shows, markup("<p>Loading...</p>")))
+      , options)
 
-    check shellReceived
-    sr.ctx.resolveBoundary("wrap-1", "<p>Resolved via wrapped stream</p>")
-    check allReceived
+      check shellReceived
+      check not allReceived
+      ctx.step(20)
+      check allReceived
 
-    let fullOutput = sr.getFullOutput()
-    check "<template id=\"wrap-1\"><p>Resolved via wrapped stream</p></template>" in fullOutput
-    check "<script>$df(\"wrap-1\")</script>" in fullOutput
+      let fullOutput = fsOutputs.getOutput(handle.s, string)
+      check fullOutput == sr.ctx.chunks.join("")
+      check "<template id=\"S:1\"><p>" & answerFor("wrap", 1) &
+        "</p></template>" in fullOutput
+      check "<script>$dl(\"S:1\")</script>" in fullOutput
 
 suite "renderToStream with faststreams OutputStream":
   test "shell_emitted_to_external_stream":
     ## renderToStream with a faststreams OutputStream emits the shell
-    ## directly to the provided stream.
-    let handle = fsOutputs.memoryOutput()
-
-    var shellReceived = false
-    var allReceived = false
-    let options = StreamOptions(
-      onCompleteShell: proc() = shellReceived = true,
-      onCompleteAll: proc() = allReceived = true,
-    )
-
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ssrElement("div", children =
-        ssrElement("h1", children = "Streamed") &
-        ctx.ssrSuspense(
-          fallback = "<p>Loading...</p>",
-          content = proc(): string = "<p>Data</p>",
-          boundaryId = "fs-1",
-        )
+    ## directly to the provided stream, before any value answers.
+    withServer:
+      let handle = fsOutputs.memoryOutput()
+      var shellReceived = false
+      var allReceived = false
+      let options = StreamOptions(
+        onCompleteShell: proc() = shellReceived = true,
+        onCompleteAll: proc() = allReceived = true,
       )
-    , handle.s, options)
+      let data = svc.valueOf("fs")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        ssrElement("div", children =
+          ssrElement("h1", children = "Streamed") &
+          sc.streamLoading(data.shows, markup("<p>Loading...</p>")))
+      , handle.s, options)
 
-    check shellReceived
-    check not allReceived
+      check shellReceived
+      check not allReceived
 
-    # Shell should be in the faststreams output
-    let shellOutput = fsOutputs.getOutput(handle.s, string)
-    check "<h1>Streamed</h1>" in shellOutput
-    check "pl-fs-1" in shellOutput
-    check "$df" in shellOutput
+      # The shell is in the faststreams output
+      let shellOutput = fsOutputs.getOutput(handle.s, string)
+      check shellOutput == sr.ctx.chunks[0]
+      check "<h1>Streamed</h1>" in shellOutput
+      check "pl-S:1" in shellOutput
+      check "function $dl(" in shellOutput
+      check answerFor("fs", 1) notin shellOutput
+      ctx.step(20)
 
-  test "boundary_resolution_writes_to_external_stream":
-    ## Resolving a boundary writes replacement chunks to the faststreams stream.
-    let handle = fsOutputs.memoryOutput()
+  test "chunk_after_the_shell_writes_to_external_stream":
+    ## A boundary's chunk, sent after the shell, goes to the faststreams
+    ## stream, which then holds exactly what was sent, in order.
+    withServer:
+      let handle = fsOutputs.memoryOutput()
+      var allReceived = false
+      let data = svc.valueOf("fs-resolve")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        ssrElement("div", children =
+          sc.streamLoading(data.shows, markup("<p>Loading...</p>")))
+      , handle.s, StreamOptions(onCompleteAll: proc() = allReceived = true))
 
-    var allReceived = false
-    let options = StreamOptions(
-      onCompleteAll: proc() = allReceived = true,
-    )
+      let shell = sr.ctx.chunks[0]
+      ctx.step(20)
+      check allReceived
+      check sr.ctx.chunks.len == 2
+      let chunk = "<template id=\"S:1\"><p>" & answerFor("fs-resolve", 1) &
+        "</p></template><script>$dl(\"S:1\")</script>"
+      check sr.ctx.chunks[1] == chunk
+      check fsOutputs.getOutput(handle.s, string) == shell & chunk
 
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ssrElement("div", children =
-        ctx.ssrSuspense(
-          fallback = "<p>Loading...</p>",
-          content = proc(): string = "<p>Content</p>",
-          boundaryId = "fs-resolve",
-        )
-      )
-    , handle.s, options)
-
-    sr.ctx.resolveBoundary("fs-resolve", "<p>Resolved!</p>")
-    check allReceived
-
-    let fullOutput = sr.getFullOutput()
-    check "<template id=\"fs-resolve\"><p>Resolved!</p></template>" in fullOutput
-    check "<script>$df(\"fs-resolve\")</script>" in fullOutput
-
-  test "no_suspense_completes_immediately":
-    ## When there are no Suspense boundaries, both callbacks fire during render.
+  test "no_boundary_completes_immediately":
+    ## When no boundary waits at the shell, both callbacks fire during
+    ## render.
     let handle = fsOutputs.memoryOutput()
 
     var shellReceived = false
@@ -203,41 +238,37 @@ suite "renderToStream with faststreams OutputStream":
 
     let output = fsOutputs.getOutput(handle.s, string)
     check "<p>Static content</p>" in output
-    check "$df" notin output
+    check "<script" notin output
 
-  test "multiple_boundaries_resolve_to_external_stream":
-    ## Multiple Suspense boundaries each write their replacement to the stream.
-    let handle = fsOutputs.memoryOutput()
+  test "multiple_boundaries_write_to_external_stream":
+    ## Several boundaries each write their chunk to the stream, in the
+    ## order their values answer.
+    withServer:
+      svc.latencies["a"] = 20
+      svc.latencies["b"] = 10
+      let handle = fsOutputs.memoryOutput()
+      var allReceived = false
+      let a = svc.valueOf("a")
+      let b = svc.valueOf("b")
+      discard renderToStream(proc(sc: StreamContext): string =
+        ssrElement("div", children =
+          sc.streamLoading(a.shows, markup("<p>Loading A...</p>")) &
+          sc.streamLoading(b.shows, markup("<p>Loading B...</p>")))
+      , handle.s, StreamOptions(onCompleteAll: proc() = allReceived = true))
 
-    var allReceived = false
-    let options = StreamOptions(
-      onCompleteAll: proc() = allReceived = true,
-    )
+      check not allReceived
+      ctx.step(15)
+      check not allReceived
+      ctx.step(10)
+      check allReceived
 
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ssrElement("div", children =
-        ctx.ssrSuspense(
-          fallback = "<p>Loading A...</p>",
-          content = proc(): string = "<p>A</p>",
-          boundaryId = "a",
-        ) &
-        ctx.ssrSuspense(
-          fallback = "<p>Loading B...</p>",
-          content = proc(): string = "<p>B</p>",
-          boundaryId = "b",
-        )
-      )
-    , handle.s, options)
-
-    check not allReceived
-    sr.ctx.resolveBoundary("b", "<p>Resolved B</p>")
-    check not allReceived
-    sr.ctx.resolveBoundary("a", "<p>Resolved A</p>")
-    check allReceived
-
-    let fullOutput = sr.getFullOutput()
-    check "<template id=\"a\"><p>Resolved A</p></template>" in fullOutput
-    check "<template id=\"b\"><p>Resolved B</p></template>" in fullOutput
+      let fullOutput = fsOutputs.getOutput(handle.s, string)
+      let atA = fullOutput.find("<template id=\"S:1\"><p>" & answerFor("a", 1) &
+        "</p></template>")
+      let atB = fullOutput.find("<template id=\"S:2\"><p>" & answerFor("b", 1) &
+        "</p></template>")
+      check atB > 0
+      check atA > atB
 
 suite "faststreams-backed OutputStream flush":
   test "flush_hands_buffered_output_to_the_backend":
@@ -256,13 +287,15 @@ suite "faststreams-backed OutputStream flush":
 
   test "stream_scripts_to_external_stream_carry_the_nonce":
     ## The context built over an external stream keeps StreamOptions.nonce
-    ## for the $df definition and each boundary's swap.
-    let handle = fsOutputs.memoryOutput()
-    let sr = renderToStream(proc(ctx: StreamContext): string =
-      ctx.ssrSuspense(fallback = "<p>Loading</p>",
-        content = proc(): string = "", boundaryId = "n1")
-    , handle.s, StreamOptions(nonce: "Zm9v"))
-    sr.ctx.resolveBoundary("n1", "<p>one</p>")
-    let output = fsOutputs.getOutput(handle.s, string)
-    check output.count("<script") == 2
-    check output.count("<script nonce=\"Zm9v\">") == 2
+    ## for the $dl definition and each boundary's swap.
+    withServer:
+      let handle = fsOutputs.memoryOutput()
+      let one = svc.valueOf("one")
+      discard renderToStream(proc(sc: StreamContext): string =
+        sc.streamLoading(one.shows, markup("<p>Loading</p>"))
+      , handle.s, StreamOptions(nonce: "Zm9v"))
+      ctx.step(20)
+      let output = fsOutputs.getOutput(handle.s, string)
+      check output.count("<script") == 2
+      check output.count("<script nonce=\"Zm9v\">") == 2
+      check "<script nonce=\"Zm9v\">$dl(\"S:1\")</script>" in output

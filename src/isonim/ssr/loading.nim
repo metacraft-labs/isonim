@@ -25,8 +25,7 @@
 ## when the page is rendered, and the client takes it from there. In a
 ## streamed page, `streamLoading` (`isonim/ssr/streaming`) is the loading
 ## boundary that sends its fallback with the shell and its content in a later
-## chunk, keyed as here, so that it hydrates. (The hand-filled streaming slot
-## of that module, `ssrSuspense`, is deprecated in its favour.)
+## chunk, keyed as here, so that it hydrates.
 ##
 ## Imported on its own, so a page that does not use a loading boundary does
 ## not carry it. Not yet a stable API.
