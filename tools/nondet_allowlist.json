@@ -42,6 +42,12 @@
     "reason": "Editor vector-canvas DOM adapter: pointer capture, drag coordinates and focus lifecycle. Existing native scroll/client/offset geometry; not represented by the Rect seam and not claimed replayable."
   },
   {
+    "path": "isonim/src/isonim/editor/browser_vector_adapter.nim",
+    "api": "getComputedStyle",
+    "count": 1,
+    "reason": "Editor vector-canvas DOM adapter: the artboard background reads the editor theme's card colour custom property where the host sits, because a fabric canvas takes a colour and not a var(). Computed style is outside the current Rect seam; not claimed replayable."
+  },
+  {
     "path": "isonim/src/isonim/editor/control_browser.nim",
     "api": "addEventListener",
     "count": 4,
@@ -176,8 +182,8 @@
   {
     "path": "isonim/src/isonim/editor/views/chat_panel.nim",
     "api": "layout read",
-    "count": 6,
-    "reason": "Editor chat-panel DOM adapter: mounted scroll restoration and follow positioning. Existing native scroll/client/offset geometry; not represented by the Rect seam and not claimed replayable."
+    "count": 7,
+    "reason": "Editor chat-panel DOM adapter: mounted scroll restoration and follow positioning. Existing native scroll/client/offset geometry; not represented by the Rect seam and not claimed replayable. The seventh is the prompt field's scrollHeight, which grows the field with its text; no seam reads a scroll height."
   },
   {
     "path": "isonim/src/isonim/editor/views/chat_panel.nim",
@@ -194,7 +200,7 @@
   {
     "path": "isonim/src/isonim/editor/views/component_detail.nim",
     "api": "layout read",
-    "count": 10,
+    "count": 9,
     "reason": "Editor component-detail iframe adapter: load/input integration and embedded document sizing. Existing native scroll/client/offset geometry; not represented by the Rect seam and not claimed replayable."
   },
   {
@@ -266,8 +272,8 @@
   {
     "path": "isonim/src/isonim/editor/views/shell.nim",
     "api": "requestAnimationFrame",
-    "count": 1,
-    "reason": "Editor shell preview iframe sizing and native resize/drag/input lifecycle. DOM layout/focus/scroll placement loop; existing adapter outside recorded application scheduling."
+    "count": 2,
+    "reason": "Editor shell scene graph reader: the two frames that defer its walk until a newly mounted preview has painted. The scene graph reader's deferred walk (two frames, then 80 ms): moved onto the scheduling seam, its delay was accepted but never fired after the editor was unmounted and mounted again, which left the Layers panel stale."
   },
   {
     "path": "isonim/src/isonim/editor/views/shell.nim",
@@ -278,8 +284,8 @@
   {
     "path": "isonim/src/isonim/editor/views/shell.nim",
     "api": "setTimeout",
-    "count": 1,
-    "reason": "Editor shell preview iframe sizing and native resize/drag/input lifecycle. Owned DOM/preview lifecycle debounce; existing adapter outside recorded application scheduling."
+    "count": 2,
+    "reason": "Editor shell preview iframe sizing and native resize/drag/input lifecycle. Owned DOM/preview lifecycle debounce; existing adapter outside recorded application scheduling. The scene graph reader's deferred walk (two frames, then 80 ms) is counted here too: moved onto the scheduling seam, its delay was accepted but never fired after the editor was unmounted and mounted again, which left the Layers panel stale."
   },
   {
     "path": "isonim/src/isonim/editor/views/storyboard.nim",
