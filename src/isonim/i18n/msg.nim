@@ -12,7 +12,7 @@
 ## share a key.
 
 import std/[macros, macrocache, strutils, algorithm, times, json]
-import ./msgkey, ./decimal, ./mf2/scan
+import ./msgkey, ./decimal, ./mf2/scan, ./plural_source
 when defined(isonimI18nExtract):
   import ./sha256
 
@@ -94,6 +94,10 @@ proc register(k: KeyBytes, identity, signature, shown, where, source: string) =
       error("message key collision: " & shown.escape & " (" & where &
             ") and " & prev[3].escape & " (" & prev[2] & ") have the key " &
             rk & "; give one of them an explicit id = \"…\"")
+    if prev[4] != normalizeText(source) and identity.startsWith("tn\x00"):
+      error("two Tn messages with the same forms differ in their vars: " &
+            shown.escape & " (" & where & ") and " & prev[3].escape & " (" &
+            prev[2] & "); give one of them a ctx")
     if prev[4] != normalizeText(source):
       error("the explicit id \"" & identity.split('\x00')[^1] & "\" names two texts: " &
             shown.escape & " (" & where & ") and " & prev[3].escape & " (" &
@@ -125,7 +129,11 @@ proc readOptions(args: NimNode, what: string): Options =
       error(what & ": arguments are named (`name = value`), not `" & a.repr & "`", a)
     let name = $a[0]
     case name
-    of "ctx": result.ctx = literalText(a[1], what & "'s ctx")
+    of "ctx":
+      result.ctx = literalText(a[1], what & "'s ctx")
+      if result.ctx.len == 0:
+        # gettext holds an empty context and none apart; the key does not.
+        error(what & ": a context may not be empty; leave ctx out", a)
     of "comment": result.comment = literalText(a[1], what & "'s comment")
     of "id":
       result.id = literalText(a[1], what & "'s id")
@@ -153,7 +161,7 @@ proc withDeclarations(source: string, vars: seq[(string, string)]): string =
   ## `vars` as `.input` declarations sorted by name, before the pattern
   ## (quoted when it was a simple message).
   if vars.len == 0: return source
-  for (n, fn) in vars: result.add ".input {$" & n & " :" & fn & "}\n"
+  for (n, fn) in vars: result.add inputDeclaration(n, fn)
   let s = scanMf2(source)
   result.add(if s.complex: source else: "{{" & source & "}}")
 
@@ -243,6 +251,11 @@ macro T*(text: string, args: varargs[untyped]): Msg =
   try: source = withDeclarations(raw, opts.vars)
   except Mf2ScanError as e:
     error("T: " & raw.escape & " is not MessageFormat 2: " & e.msg, text)
+  var parts: PluralParts
+  if not opts.hasId and readPluralSource(normalizeText(source), parts):
+    # A catalog reader would take the entry for a Tn message, whose key differs.
+    error("T: this is the message Tn writes; write Tn(" & parts.singular.escape &
+          ", " & parts.plural.escape & ", " & parts.count & " = …)", text)
   if opts.hasId:
     buildMsg(source, raw, idKeyBytes(opts.id), mfTypedId, "id\x00" & opts.id,
              opts, text, "T")
@@ -278,12 +291,10 @@ macro Tn*(singular, plural: string, args: varargs[untyped]): Msg =
                       else: "the two forms share " & shared.join(", ")) &
             "; name the counting one with countArg = \"…\"", singular)
     count = shared[0]
-  var source = ".input {$" & count & " :number}\n.match $" & count &
-               "\none {{" & one & "}}\n* {{" & other & "}}"
-  if opts.vars.len > 0:
-    var decls = ""
-    for (n, fn) in opts.vars: decls.add ".input {$" & n & " :" & fn & "}\n"
-    source = decls & source
+  var declarations = ""
+  for (n, fn) in opts.vars: declarations.add inputDeclaration(n, fn)
+  let source = pluralSource(declarations,
+                            PluralParts(count: count, singular: one, plural: other))
   let shown = one & " / " & other
   if opts.hasId:
     buildMsg(source, shown, idKeyBytes(opts.id), mfTypedId, "id\x00" & opts.id,

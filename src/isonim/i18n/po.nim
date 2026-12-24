@@ -11,6 +11,7 @@
 ## the canonical layout. It runs in the Nim VM and on the C and JS backends.
 
 import std/strutils
+import ./msgkey, ./plural_source
 
 type
   PoError* = object of ValueError
@@ -106,6 +107,7 @@ proc parsePo*(text: string): PoCatalog =
   var e = PoEntry()
   var started = false
   var target = ""            # the field a continuation string appends to
+  var ctxLine = 0
   template finish() =
     if started:
       e.raw = pending
@@ -174,9 +176,11 @@ proc parsePo*(text: string): PoCatalog =
     case kw
     of "msgctxt":
       if target in ["msgctxt", "msgid"]: poError("msgctxt after the entry's msgid", n)
-      e.hasCtx = true; e.ctx = s; target = "msgctxt"
+      e.hasCtx = true; e.ctx = s; target = "msgctxt"; ctxLine = n
     of "msgid":
       if target == "msgid": poError("a second msgid", n)
+      if e.hasCtx and e.ctx.len == 0:
+        poError("an empty msgctxt: leave the line out for a message without a context", ctxLine)
       e.msgid = s; target = "msgid"
     of "msgstr":
       if target != "msgid": poError("msgstr without msgid", n)
@@ -234,3 +238,12 @@ proc containerErrors*(c: PoCatalog): seq[string] =
 proc typedId*(e: PoEntry): string =
   ## The ID of a typed-ID entry, or "" for a literal.
   if e.hasCtx and e.ctx.startsWith("id:"): e.ctx[3 .. ^1] else: ""
+
+proc entryKey*(e: PoEntry): KeyBytes =
+  ## The key of an entry's message, from the entry alone: a typed ID's, a
+  ## `Tn` literal's when the text is what `Tn` writes, else a literal's.
+  var parts: PluralParts
+  if e.typedId.len > 0: idKeyBytes(e.typedId)
+  elif readPluralSource(normalizeText(e.msgid), parts):
+    pluralKeyBytes(e.ctx, parts.count, parts.singular, parts.plural)
+  else: literalKeyBytes(e.ctx, e.msgid)

@@ -65,6 +65,12 @@ proc readRecords*(dir, root: string): seq[LiteralRecord] =
     let (bh, bc) = identityCtx(b)
     result = cmp((ah, ac), (bh, bc))
     if result == 0: result = cmp(a.msgid, b.msgid))
+  for i in 1 ..< result.len:
+    let (a, b) = (result[i - 1], result[i])
+    if identityCtx(a) == identityCtx(b) and a.msgid == b.msgid:
+      raise newException(ExtractError, "two messages have one PO entry, " &
+        b.msgid.escape & ": " & a.sites.join(", ") & " and " & b.sites.join(", ") &
+        "; give one of them a ctx")
 
 proc templateCatalog*(records: seq[LiteralRecord], sourceLocale = "en"): PoCatalog =
   result.entries.add newHeader(sourceLocale)

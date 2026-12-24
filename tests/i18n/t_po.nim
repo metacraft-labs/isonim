@@ -3,7 +3,7 @@
 ## plural forms refused and the header rules. C and JS backends and the VM.
 
 import std/[unittest, strutils]
-import isonim/i18n/po
+import isonim/i18n/[po, msgkey]
 
 const sample = """# French translations.
 msgid ""
@@ -44,7 +44,11 @@ msgstr "Retour \"cité\" et \\ barre"
 #~ msgstr "Parti"
 """
 
+const pluralText = ".input {$n :number}\n.match $n\none {{{$n}}}\n* {{{$n} files}}"
+
 const vmRoundTrip = $parsePo(sample) == sample
+const vmEntryKey = entryKey(PoEntry(msgid: pluralText)) ==
+  pluralKeyBytes("", "n", "{$n}", "{$n} files")
 
 suite "PO container":
   test "writes back exactly what it read":
@@ -90,6 +94,29 @@ suite "PO container":
       except PoError: refused = true
       check refused
 
+  test "an empty msgctxt is refused with its line; a wrapped one is not":
+    for (bad, line) in [("msgctxt \"\"\nmsgid \"Open\"\nmsgstr \"\"", 1),
+                        ("msgid \"a\"\nmsgstr \"b\"\n\nmsgctxt \"\"\n\"\"\nmsgid \"Open\"\nmsgstr \"\"", 4)]:
+      var refusedAt = 0
+      try: discard parsePo(bad)
+      except PoError as e: refusedAt = e.line
+      check refusedAt == line
+    check parsePo("msgctxt \"\"\n\"verb\"\nmsgid \"Open\"\nmsgstr \"\"").entries[0].ctx == "verb"
+
+  test "the key of an entry comes from the entry alone":
+    check entryKey(PoEntry(msgid: "Open")) == literalKeyBytes("", "Open")
+    check entryKey(PoEntry(hasCtx: true, ctx: "verb", msgid: "Open")) == literalKeyBytes("verb", "Open")
+    check entryKey(PoEntry(hasCtx: true, ctx: "id:x", msgid: pluralText)) == idKeyBytes("x")
+    check entryKey(PoEntry(msgid: pluralText)) == pluralKeyBytes("", "n", "{$n}", "{$n} files")
+    check entryKey(PoEntry(msgid: ".input {$g :string}\n" & pluralText)) ==
+      pluralKeyBytes("", "n", "{$n}", "{$n} files")
+    # One more variant, or a selector that is not :number, is not Tn's shape.
+    for other in [pluralText.replace("\n*", "\nfew {{x}}\n*"),
+                  pluralText.replace(":number", ":string"),
+                  pluralText & "\n"]:
+      check other != pluralText
+      check entryKey(PoEntry(msgid: other)) == literalKeyBytes("", other)
+
   test "the header rules":
     check parsePo("msgid \"\"\nmsgstr \"Language: de\\nContent-Type: text/plain; charset=UTF-8\\nPlural-Forms: nplurals=2;\\nX-L10N-Format: messageformat-2\\n\"\n").containerErrors ==
       @["the header has Plural-Forms; plurals live in the pattern"]
@@ -100,3 +127,4 @@ suite "PO container":
 
   test "in the Nim VM":
     check vmRoundTrip
+    check vmEntryKey

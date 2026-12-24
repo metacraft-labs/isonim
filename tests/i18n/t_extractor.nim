@@ -3,10 +3,11 @@
 ## its German catalog with msgmerge's rules. Runs on the C backend; it drives
 ## the compiler.
 
-import std/[unittest, os, strutils]
+import std/[unittest, os, strutils, algorithm, json]
 when defined(posix):
   import std/posix
-import isonim/i18n/[extract, po, cli]
+import isonim/i18n/[extract, po, cli, msg, msgkey]
+import ./fixtures/entry_keys/app as entryKeys
 
 const
   here = currentSourcePath().parentDir
@@ -103,6 +104,45 @@ suite "extractor":
     check ("#. A toolbar button.\n#. Throws the draft away.\n#. Zeta.\n#. Alpha.\n" &
            "#. Mu.\n#. Beta.\n#: app.nim:12 app.nim:20 app.nim:21 app.nim:22 " &
            "app.nim:23 app.nim:24") in pots[0]
+
+  test "the key read back from each PO entry is the key its literal registered":
+    let d8 = getTempDir() / ("t_extractor-" & $getCurrentProcessId() & "-keys")
+    removeDir(d8)
+    copyDir(here / "fixtures" / "entry_keys", d8)
+    run(d8)
+    let c = parsePo(readFile(d8 / "locales" / "templates" / "literals.pot"))
+    var registered, readBack: seq[uint64]
+    for m in entryKeys.messages(): registered.add uint64(m.id)
+    var typed, plural, literal = 0
+    for e in c.entries:
+      if e.isHeader: continue
+      readBack.add uint64(toMsgId(e.entryKey))
+      if e.typedId.len > 0: inc typed
+      elif e.entryKey == literalKeyBytes(e.ctx, e.msgid): inc literal
+      else: inc plural
+    registered.sort()
+    readBack.sort()
+    check readBack == registered
+    # Vacuity guard: every domain is in the template.
+    check (typed, plural, literal) == (2, 3, 5)
+    removeDir(d8)
+
+  test "two keys with one PO identity stop the extraction":
+    let d9 = getTempDir() / ("t_extractor-" & $getCurrentProcessId() & "-identity")
+    removeDir(d9)
+    createDir(d9)
+    proc record(name, key, site: string) =
+      writeFile(d9 / name, $(%*{"key": key, "form": "mfLiteral", "hasCtx": true,
+        "ctx": "verb", "msgid": "Open", "comment": "", "site": site, "params": []}))
+    record("a.json", "00000000000000aa", "a.nim:1")
+    record("b.json", "00000000000000aa", "b.nim:2")
+    check readRecords(d9, "").len == 1       # one message at two sites
+    record("c.json", "00000000000000bb", "c.nim:3")
+    var error = ""
+    try: discard readRecords(d9, "")
+    except ExtractError as e: error = e.msg
+    check "a.nim:1" in error and "c.nim:3" in error
+    removeDir(d9)
 
   test "the records directory is private and freshly named":
     let d = privateTempDir()
