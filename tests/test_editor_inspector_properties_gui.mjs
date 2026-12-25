@@ -11,6 +11,7 @@
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdtempSync,cpSync,readFileSync,writeFileSync,mkdirSync,openSync,copyFileSync} from 'node:fs';
 import {chromium} from '../node_modules/playwright/index.mjs';
+import {stopEditorServer} from './helpers/stop_editor_server.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
@@ -153,5 +154,5 @@ try {
  await page.evaluate(()=>window.__popupAcceptance.readOnly(true));await typed('5px')(row('border-width'));assert.equal(source(),finalSource);assert.equal(catalog(),finalCatalog);assert.equal(proof.sourceRequests.length,requests);await checkPreview();assert.equal(await row('border-width').locator('input').inputValue(),'3');record('nonfinite and readonly refusal retain source/catalog/preview/control/history');
  assert.deepEqual(proof.errors,[]);assert.deepEqual(proof.agentRequests,[]);writeFileSync(root+'/proof.json',JSON.stringify(proof,null,2));console.log('Inspector ordinary properties GUI passed:',root,proof.cases.length);
 } finally {
- if(browser)await browser.close();if(browserServer)await browserServer.close();server.kill('SIGTERM');await new Promise(resolve=>{if(server.exitCode!==null)return resolve();server.once('exit',resolve);setTimeout(()=>{server.kill('SIGKILL');resolve();},15000).unref();});writeFileSync(root+'/proof-final.json',JSON.stringify(proof,null,2));
+ try{if(browser)await browser.close();if(browserServer)await browserServer.close();}finally{await stopEditorServer(server,root+'/server.log');}writeFileSync(root+'/proof-final.json',JSON.stringify(proof,null,2));
 }

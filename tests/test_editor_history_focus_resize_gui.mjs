@@ -28,6 +28,7 @@
 import {spawn, spawnSync} from 'node:child_process';
 import {mkdtempSync, cpSync, writeFileSync, mkdirSync, openSync, copyFileSync, existsSync, readFileSync} from 'node:fs';
 import {chromium} from '../node_modules/playwright/index.mjs';
+import {stopEditorServer} from './helpers/stop_editor_server.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
@@ -204,6 +205,9 @@ try {
   writeFileSync(root + '/proof.json', JSON.stringify(proof, null, 2));
   console.log(JSON.stringify({ok: true, cases: proof.cases.length, artifacts: root}));
 } finally {
-  if (browser) await browser.close();
-  server.kill('SIGTERM');
+  try {
+    if (browser) await browser.close();
+  } finally {
+    await stopEditorServer(server, root + '/server.log');
+  }
 }

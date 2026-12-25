@@ -1367,7 +1367,7 @@ package isonim:
       actionId = "isonim.c3_execute.color_picker_gui",
       after = @[inspectorBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_color_picker_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
         "build/editor-inspector", drReviewBin])
     testExecuteActions.add(c3GuiEdge)
     let c2GuardEdge = sh.shell(
@@ -1383,7 +1383,7 @@ package isonim:
         actionId = "isonim.c2_execute." & stem,
         after = @[inspectorBrowserEdge, reviewToolEdge.action],
         extraInputs = @["tests/" & stem & ".mjs", "tests/helpers/editor_control_peer.py",
-          "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+          "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
           "build/editor-inspector", drReviewBin])
       c2SourceActions.add(edge)
       testExecuteActions.add(edge)
@@ -1811,7 +1811,7 @@ package isonim:
       cacheable = false, actionId = "isonim.flex_metadata_execute.gui",
       after = @[flexMetadataBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_flex_metadata_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
         "build/editor-flex-metadata", drReviewBin])
     testBuildActions.add(flexMetadataBrowserEdge)
     testExecuteActions.add(flexMetadataHeadlessEdge)
@@ -1832,14 +1832,14 @@ package isonim:
       cacheable = false, actionId = "isonim.c4a_execute.compounds",
       after = @[inspectorBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_inspector_compounds_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
         "build/editor-inspector", drReviewBin])
     let c4aGestureEdge = sh.shell(
       command = "timeout --signal=TERM --kill-after=15s 180s \"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_inspector_gestures_gui.mjs",
       cacheable = false, actionId = "isonim.c4a_execute.gestures",
       after = @[inspectorBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_inspector_gestures_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
         "build/editor-inspector", drReviewBin])
     let c4aColorEdge = sh.shell(
       command = "timeout --signal=TERM --kill-after=15s 180s \"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_color_parity.mjs",
@@ -1859,7 +1859,7 @@ package isonim:
         cacheable = false, actionId = "isonim.c4a_execute." & name,
         after = @[tailwindStylesEdge, reviewToolEdge.action],
         extraInputs = @["src", "tests/" & name & ".mjs", "tests/helpers/editor_source_style_workspace.nim",
-          "tests/helpers/editor_control_peer.py", "tools/editor_server.py", "tools/build_source_catalog.py",
+          "tests/helpers/editor_control_peer.py", "tests/helpers/stop_editor_server.mjs", "tools/editor_server.py", "tools/build_source_catalog.py",
           "../web-site-prototypes/grip/isonim", "build/tailwind-styles.json", drReviewBin])
       c4aGuiActions.add(gripEdge)
     for action in c4aGuiActions: testExecuteActions.add(action)

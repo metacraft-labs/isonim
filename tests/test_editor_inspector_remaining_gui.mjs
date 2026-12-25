@@ -12,6 +12,7 @@
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdtempSync,cpSync,readFileSync,writeFileSync,mkdirSync,openSync,copyFileSync} from 'node:fs';
 import {chromium} from '../node_modules/playwright/index.mjs';
+import {stopEditorServer} from './helpers/stop_editor_server.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
@@ -120,4 +121,4 @@ try {
  const finalSource=source(),finalCatalog=catalog();await page.reload();await page.waitForFunction(()=>!!window.__popupAcceptance);await page.locator('[data-toolbar-cluster="mode"] [aria-label="Switch to edit mode"]').click();await select('action');await computed();assert.equal(source(),finalSource);assert.equal(catalog(),finalCatalog);record('remaining native source declarations and sibling values survive real reload');
  await open('layout');const before=await snapshot(),nr=proof.sourceRequests.length;await typed('NaN')(row('height','layout'));assert.equal(source(),finalSource);assert.equal(catalog(),finalCatalog);assert.equal(proof.sourceRequests.length,nr);await computed();assert.equal((await snapshot()).undoCount,before.undoCount);record('remaining numeric nonfinite refusal retains native source/compiler/preview/history');
  assert.deepEqual(proof.errors,[]);assert.deepEqual(proof.agentRequests,[]);writeFileSync(root+'/proof.json',JSON.stringify(proof,null,2));console.log('Inspector remaining GUI passed:',root,proof.cases.length);
-} finally {if(browser)await browser.close();if(browserServer)await browserServer.close();server.kill('SIGTERM');await new Promise(resolve=>{if(server.exitCode!==null)return resolve();server.once('exit',resolve);setTimeout(()=>{server.kill('SIGKILL');resolve();},15000).unref();});writeFileSync(root+'/proof-final.json',JSON.stringify(proof,null,2));}
+} finally {try{if(browser)await browser.close();if(browserServer)await browserServer.close();}finally{await stopEditorServer(server,root+'/server.log');}writeFileSync(root+'/proof-final.json',JSON.stringify(proof,null,2));}

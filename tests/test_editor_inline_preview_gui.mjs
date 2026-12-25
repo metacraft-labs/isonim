@@ -7,6 +7,7 @@
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdtempSync,cpSync,readFileSync,writeFileSync,mkdirSync,openSync,copyFileSync} from 'node:fs';
 import {chromium} from '../node_modules/playwright/index.mjs';
+import {stopEditorServer} from './helpers/stop_editor_server.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
@@ -119,4 +120,4 @@ try {
  await page.locator('[data-preview-viewport-strip-host] [data-choice-group-label="Desktop"]:visible').click();await computed({width:'24px'});await page.waitForFunction(()=>document.querySelector('[data-inspector-section-body="layout"] [data-property-row-css-property="width"]').getAttribute('data-property-row-readonly')==='true');assert.deepEqual(editState(await snapshot()),responsiveBefore);assert.equal(source(),initialSource);assert.equal(catalog(),initialCatalog);assert.equal(proof.sourceRequests.length,0);record('actual viewport toolbar refreshes Local important capability blocked-to-allowed-to-blocked without reselection or edit mutation');
  proof.final={snapshot:await snapshot(),actual:await actual()};
  assert.equal(proof.final.snapshot.stage,'wesDirty','preview-only edits stay unsaved; no automatic write failed them'); assert.deepEqual(proof.errors,[]);assert.deepEqual(proof.agentRequests,[]);writeFileSync(root+'/proof.json',JSON.stringify(proof,null,2));console.log('Catalog inline GUI passed:',root,proof.cases.length);
-} finally {if(browser)await browser.close();if(browserServer)await browserServer.close();server.kill('SIGTERM');await new Promise(resolve=>{if(server.exitCode!==null)return resolve();server.once('exit',resolve);setTimeout(()=>{server.kill('SIGKILL');resolve();},15000).unref();});writeFileSync(root+'/proof-final.json',JSON.stringify(proof,null,2));}
+} finally {try{if(browser)await browser.close();if(browserServer)await browserServer.close();}finally{await stopEditorServer(server,root+'/server.log');}writeFileSync(root+'/proof-final.json',JSON.stringify(proof,null,2));}

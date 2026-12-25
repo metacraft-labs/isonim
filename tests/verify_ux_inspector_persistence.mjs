@@ -21,6 +21,7 @@
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdtempSync,cpSync,readFileSync,writeFileSync,mkdirSync,openSync,copyFileSync,statSync} from 'node:fs';
 import {chromium} from '../node_modules/playwright/index.mjs';
+import {stopEditorServer} from './helpers/stop_editor_server.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {tmpdir} from 'node:os';
@@ -138,7 +139,6 @@ try {
  assert.equal(proof.agentRequests.length,0,'no agent calls');
  console.log('verify_ux_inspector_persistence passed:',root,cases.length);
 } finally {
- if(browser)await browser.close();if(browserServer)await browserServer.close();
- server.kill('SIGTERM');await new Promise(resolve=>{if(server.exitCode!==null)return resolve();server.once('exit',resolve);setTimeout(()=>{server.kill('SIGKILL');resolve();},15000).unref();});
+ try{if(browser)await browser.close();if(browserServer)await browserServer.close();}finally{await stopEditorServer(server,root+'/server.log');}
  writeFileSync(root+'/proof-final.json',JSON.stringify(proof,null,2));
 }
