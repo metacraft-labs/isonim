@@ -2540,7 +2540,13 @@ test-editor-popup: _require-dev-chromium node-deps isonim-review-build editor-po
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_popover_geometry.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_selection_restore_gui.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_history_focus_resize_gui.mjs
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_dispose_gui.mjs
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_popup_gui.mjs
+
+# Closing the whole editor while it is busy leaves no listener, observer, timer
+# or frame behind (also in test-editor-popup).
+test-editor-dispose: _require-dev-chromium node-deps isonim-review-build editor-popup-build
+    {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_dispose_gui.mjs
 
 # Sidebar drags that cross onto the preview iframe, and inspector focus across
 # browser Back/Forward, in the mounted production editor (also in test-editor-popup).

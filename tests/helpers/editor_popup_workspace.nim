@@ -6,9 +6,10 @@
 ## genuine guarded source writes and diagnoses unsupported declarations readonly.
 ## Production attachment defaults to native inspector editing. The controlled
 ## peer only permits daemon startup; actual suites assert zero agent requests.
-import std/[json, options]
+import std/[importutils, json, options]
+from std/tables import len
 import isonim/editor/[browser, source_browser, workspace, viewmodels, types]
-import isonim/core/signals
+import isonim/core/[clock, nondet, signals]
 import isonim/editor/views/widgets/property_commit
 var items: seq[StoryItem] = @[]
 for i in 0 ..< 100:
@@ -124,3 +125,23 @@ proc snapshot(): cstring =
     "sourceMappingObservers": (if editor.sourceProjectMappings != nil: editor.sourceProjectMappings.observers.len else: 0),
     "sourceGeneration": editor.preview.sourceGeneration.val, "properties": properties}))
 {.emit: ["window.__popupAcceptance = {attemptCatalogOnlyProperty:", attemptCatalogOnlyProperty, ",attemptSelectedNativeProperty:", attemptSelectedNativeProperty, ",catalogOnlyAttempt:", catalogOnlyAttempt, ", observerDetails:", observerDetails, ", openStory:", openStory, ", history:", history, ", clear:", clear, ", activeView:", activeView, ", unmount:", unmount, ", remount:", remount, ", sameClient:", sameClient, ", readOnly:", readOnly, ", tokens:", tokens, ", select:", select, ", hasLayer:", hasLayer, ", propose:", propose, ", snapshot:", snapshot, "};"].}
+privateAccess(RealClock)
+proc clockWork(): cstring =
+  ## What the installed clock still has to run: its timers, and the animation
+  ## frames of the nondet seam. Read from the clock's own tables, which hold an
+  ## entry until the callback has run or was cancelled.
+  let clock = RealClock(currentClock)
+  cstring($(%*{"timers": clock.platformTimers.len, "frames": clock.frameCancels.len}))
+proc holdClockWork() =
+  ## Gives the mounted Layers list a long timer and a repeating frame of the
+  ## clock, released the way an editor view releases its own work: by the
+  ## cleanup that closing the UI runs.
+  let timer = nondet.scheduleAt(600_000, proc() = discard)
+  var frame = 0
+  proc tick() = frame = nondet.requestFrame(tick)
+  tick()
+  let release = proc() =
+    nondet.cancel(timer)
+    nondet.cancel(frame)
+  {.emit: ["globalThis.__isonimViewCleanup(document.querySelector('[data-scene-graph-rows]'), ", release, ");"].}
+{.emit: ["Object.assign(window.__popupAcceptance, {clockWork:", clockWork, ", holdClockWork:", holdClockWork, "});"].}
