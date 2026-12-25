@@ -2501,6 +2501,17 @@ func spacedUnitText(raw: string): string =
     parts[0] & parts[1]
   else: ""
 
+const SharedDisplayContentsMessage = "Shared display: contents edits are " &
+  "not allowed because descendants lose layout ownership."
+
+func setsDisplayContents(property: string; value: CSSPropertyValue): bool =
+  ## Whether ``value`` is `display: contents` as CSS reads it: comments are
+  ## not part of a value, and a keyword is the name it spells in any case.
+  ## A value whose keyword only the element can tell (`var()`, `inherit`) is
+  ## not known here to be it.
+  property.normalizedCssName() == "display" and
+    keywordText(value.canonical.withoutCssComments()) == "contents"
+
 proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
     normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
   result = validateCssValue(prop, request, normalized,
@@ -2598,14 +2609,12 @@ proc validateCssValue(prop: PropertyInfo; request: PropertyEditRequest;
       "A CSS-wide keyword (inherit, initial, unset, revert, revert-layer) must be the whole value.")]
   let parseTimeValid = hasVar and (varRelaxed or wideAmongParts)
   result = if parseTimeValid: @[] else: cssValueDiagnostics(prop, normalized)
-  let propName = prop.name.normalizedCssName()
   if normalized.kind == cvkTokenReference and normalized.tokenName.len == 0:
     result.add cssDiagnostic(pedInvalidTokenReference, prop,
       "Token references must name a token.")
-  if propName == "display" and
-      normalized.canonical == "contents" and prop.sharedCount > 0:
+  if prop.sharedCount > 0 and prop.name.setsDisplayContents(normalized):
     result.add cssDiagnostic(pedInvalidPropertyCombination, prop,
-      "Shared display: contents edits are not allowed because descendants lose layout ownership.")
+      SharedDisplayContentsMessage)
   if prop.origin == poSetStyle and not prop.directStyleAllowed:
     result.add cssDiagnostic(pedSchemaViolation, prop,
       "Direct style edits are blocked unless the project source map explicitly allows them.")
@@ -6852,13 +6861,64 @@ proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
     return deciding & " decides " & plan.property & " for this element " &
       "ahead of `" & rule & "`, so " & others
 
+proc planWritesShared(editor: EditorVM; plan: SourceEditPlan): bool =
+  ## Whether the declaration ``plan`` writes is a shared owner's: its scope
+  ## or source scope says so, or the entry the writer resolves it to
+  ## (`resolveWorkspaceSchema`, the entry the write hands it to) is a token,
+  ## one the project's design schema states is a class or token definition,
+  ## or one that states it itself (`WorkspaceEditableSchemaEntry.owner`). The
+  ## entry, not the plan's own schema key: a key the schema does not know is
+  ## resolved by file and property, and then the plan writes whatever that
+  ## entry owns.
+  ##
+  ## An entry that states no owner is taken for shared where the project
+  ## says its declaration is in a style rule -- it writes responsive
+  ## overrides of that rule, or its writer names the rule (`editRule`) --
+  ## since a rule styles whatever its selector matches. Otherwise nothing
+  ## says it is shared, and the plan's own scope stands.
+  if plan.scope == pesShared or plan.sourceScope in {sskSharedClass,
+      sskComponentToken, sskSemanticToken, sskGlobalPrimitiveToken}:
+    return true
+  let adapter = editor.workspaceEditAdapter
+  let resolved = adapter.resolveWorkspaceSchema(plan)
+  if not resolved.ok: return false
+  let entry = resolved.entry
+  if entry.kind == wskToken or entry.owner == weoShared: return true
+  for node in editor.inspector.designSystemSchema.val.nodes:
+    if node.key == entry.key and node.kind in {dsnClassDefinition,
+        dsnFoundation, dsnSemanticToken, dsnComponentToken}:
+      return true
+  if entry.owner == weoElement: return false
+  if entry.breakpointOverrides: return true
+  if adapter.editRule.isNil: return false
+  untrack(proc(): string = adapter.editRule(plan, entry)).len > 0
+
+proc sharedOwnerRefusal(editor: EditorVM; plan: SourceEditPlan): string =
+  ## Why ``plan``'s value is refused for the shared declaration it writes, or
+  ## "". A row's own validation (`validateCssPropertyValue`) knows only what
+  ## the row states of its value's origin (`sharedCount`), and a row read off
+  ## the preview states nothing; where the edit is written is known once it
+  ## is planned (`planWritesShared`). Asked of CSS declarations only, as a
+  ## proposal's value is (`proposalValueRefusal`).
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or editor.hasAsyncSourceProject: return
+  if not plan.property.setsDisplayContents(
+      parseCssPropertyValue(plan.property, plan.newValue)): return
+  let resolved = adapter.resolveWorkspaceSchema(plan)
+  if resolved.ok and resolved.entry.kind in {wskSourceMap, wskToken} and
+      editor.planWritesShared(plan):
+    return SharedDisplayContentsMessage
+
 proc sourcePlanCommitRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   ## Everything a commit of ``plan`` is refused for at the act: the schema
-  ## admission, the writer's own statement, an edit of a rule another
-  ## declaration overrides for the selected element
+  ## admission, a value the shared declaration it writes cannot take
+  ## (`sharedOwnerRefusal`), the writer's own statement, an edit of a rule
+  ## another declaration overrides for the selected element
   ## (`decidedElsewhereRefusal`), and -- for a removal -- whether the write
   ## it joins can find the one declaration to remove (`removalWriteRefusal`).
   result = editor.sourcePlanAdmissionRefusal(plan)
+  if result.len == 0:
+    result = editor.sharedOwnerRefusal(plan)
   if result.len == 0:
     result = editor.writerEditRefusal(plan)
   if result.len == 0:
@@ -15136,25 +15196,6 @@ func sameCssPropertyName(a, b: string): bool =
   if a.startsWith("--") or b.startsWith("--"): a == b
   else: a.toLowerAscii() == b.toLowerAscii()
 
-proc proposalWritesShared(editor: EditorVM; plan: SourceEditPlan): bool =
-  ## Whether the declaration ``plan`` writes is a shared owner's: its scope
-  ## or source scope says so, or the entry the writer resolves it to
-  ## (`resolveWorkspaceSchema`, the entry the write hands it to) is a token
-  ## or one the project's design schema states is a class or token
-  ## definition (`proposalRowInfo`). The entry, not the plan's own schema
-  ## key: a key the schema does not know is resolved by file and property,
-  ## and then the plan writes whatever that entry owns.
-  if plan.scope == pesShared or plan.sourceScope in {sskSharedClass,
-      sskComponentToken, sskSemanticToken, sskGlobalPrimitiveToken}:
-    return true
-  let resolved = editor.workspaceEditAdapter.resolveWorkspaceSchema(plan)
-  if not resolved.ok: return false
-  if resolved.entry.kind == wskToken: return true
-  for node in editor.inspector.designSystemSchema.val.nodes:
-    if node.key == resolved.entry.key and node.kind in {dsnClassDefinition,
-        dsnFoundation, dsnSemanticToken, dsnComponentToken}:
-      return true
-
 proc proposalRowInfo(editor: EditorVM; plan: SourceEditPlan): PropertyInfo =
   ## The property record a typed edit of what ``plan`` writes is judged
   ## with: the inspector's own row when the selected element shows the
@@ -15165,12 +15206,9 @@ proc proposalRowInfo(editor: EditorVM; plan: SourceEditPlan): PropertyInfo =
   ## record is built from what the plan itself states: its file and line,
   ## its token, and whether the declaration it writes is shared
   ## (`sharedCount`, which `display: contents` is refused for). That is a
-  ## fact of where the plan writes, not of the scope it names: a plan whose
-  ## source scope is a shared owner (a class or a token), or whose schema
-  ## key the project's design schema states is a class or token definition,
-  ## writes a declaration every element that owner styles shares, whatever
-  ## its `scope` says. No typed edit can name a local scope and write a
-  ## shared rule, so a proposal that does is judged as the rule's edit.
+  ## fact of where the plan writes, not of the scope it names
+  ## (`planWritesShared`), so it is also added to a row that does not state
+  ## it: a row read off the preview counts no other users of its value.
   ## What only a row knows -- that its value came from a theme token
   ## (token drift), or from a `setStyle` call the source map does not open --
   ## is then not stated; a plan into a source-map or token entry is a rule
@@ -15183,14 +15221,16 @@ proc proposalRowInfo(editor: EditorVM; plan: SourceEditPlan): PropertyInfo =
   ## case-sensitive (CSS Variables 1 §2). The schema key must match
   ## too: the same property of another owner is another declaration, with
   ## other statements.
+  result = PropertyInfo(name: plan.property, directStyleAllowed: true,
+    sourceFile: plan.file, sourceLine: plan.line, schemaKey: plan.schemaKey,
+    tokenName: plan.tokenName)
   for prop in editor.inspector.selectedElement.val.properties:
     if prop.name.sameCssPropertyName(plan.property) and
         plan.schemaKey.len > 0 and prop.schemaKey == plan.schemaKey:
-      return prop
-  PropertyInfo(name: plan.property, directStyleAllowed: true,
-    sourceFile: plan.file, sourceLine: plan.line, schemaKey: plan.schemaKey,
-    tokenName: plan.tokenName,
-    sharedCount: (if editor.proposalWritesShared(plan): 1 else: 0))
+      result = prop
+      break
+  if result.sharedCount == 0 and editor.planWritesShared(plan):
+    result.sharedCount = 1
 
 const EmptyProposalValueReason = "A value cannot be empty: typed into its " &
   "row, an empty value is a Reset, which removes the declaration, and a " &

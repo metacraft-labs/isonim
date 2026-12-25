@@ -936,7 +936,8 @@ proc demoVectorEditAdapter*(vectorSource, foundationSource: ref string): Workspa
   # The class rule's declaration is: removing it leaves the card's padding to
   # the cascade, which is what Reset means. The class rules' writer also
   # writes responsive overrides, into the rule repeated inside a breakpoint's
-  # `@media` block (`setDemoOverride`).
+  # `@media` block (`setDemoOverride`). Each states that it is shared: the
+  # rule styles every element with the class.
   schema.add WorkspaceEditableSchemaEntry(
     key: "classes.destination-card.padding",
     kind: wskSourceMap,
@@ -946,7 +947,8 @@ proc demoVectorEditAdapter*(vectorSource, foundationSource: ref string): Workspa
       kind: skComponent, index: 0),
     property: "padding",
     removable: true,
-    breakpointOverrides: true)
+    breakpointOverrides: true,
+    owner: weoShared)
   result = WorkspaceEditAdapter(schema: schema)
   # The adapter itself, for the writer's reads of its schema as it stands
   # when asked (a host may add entries after this returns).
@@ -956,7 +958,8 @@ proc demoVectorEditAdapter*(vectorSource, foundationSource: ref string): Workspa
       key: "classes.destination-card." & property, kind: wskSourceMap,
       file: DemoFoundationSource, path: "classes.long-tail-card." & property,
       story: StoryRef(group: "DestinationCard", name: "Default", kind: skComponent, index: 0),
-      property: property, removable: true, breakpointOverrides: true)
+      property: property, removable: true, breakpointOverrides: true,
+      owner: weoShared)
   # The foundation file's class rules, read once per selector for the text
   # the adapter holds, and again once that text is another. The editor asks
   # the writer (`editRefusal`, `editRule`, `editRuleDeclares`) about every

@@ -1877,6 +1877,15 @@ type
     wedExternalChange
     wedWorkspaceMismatch
 
+  WorkspaceEntryOwner* = enum
+    ## Whose declaration a schema entry's writer changes
+    ## (`WorkspaceEditableSchemaEntry.owner`).
+    weoUnstated   ## The project does not say.
+    weoShared     ## One that styles every element its owner styles: a class
+                  ## or other style rule, a token.
+    weoElement    ## The one element's own: an inline style, a component's
+                  ## own declaration, a rule only that element can match.
+
   WorkspaceEditableSchemaEntry* = object
     ## Project-owned schema/source map entry used to resolve stable edit keys.
     key*: string
@@ -1905,6 +1914,27 @@ type
       ## it cannot, and the editor refuses a responsive override for the
       ## entry when it is committed, with that reason, instead of handing the
       ## writer a plan it would write into the base rule.
+    owner*: WorkspaceEntryOwner
+      ## Whose declaration this entry's writer changes. ``weoShared`` has
+      ## every edit written through the entry judged as an edit of a shared
+      ## declaration, whatever scope the edit names (`display: contents` is
+      ## refused there). A project's design schema says the same of the
+      ## entries it describes; this says it of any entry.
+      ##
+      ## ``weoUnstated`` (the default) is not a statement that the entry is
+      ## one element's. The editor then goes by what else the project says:
+      ## the design schema, the edit's own scope, ``breakpointOverrides``
+      ## (its declaration is in a rule) and `WorkspaceEditAdapter.editRule`
+      ## (it names the rule). Where none of them says shared, the edit is
+      ## judged by its own scope. An entry that stands for many owners (an
+      ## empty ``property``, a writer that decides per plan) stays unstated.
+      ##
+      ## ``weoElement`` answers for a rule only one element can match, which
+      ## the last two would take for a shared one. It does not overrule a
+      ## token entry, the design schema or an edit that names a shared scope.
+      ##
+      ## Read from the adapter's schema each time an edit is asked about, so
+      ## a project that changes what an entry writes replaces the entry.
 
   WorkspaceEditDiagnostic* = object
     kind*: WorkspaceEditDiagnosticKind

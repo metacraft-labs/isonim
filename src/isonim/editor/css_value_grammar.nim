@@ -1629,7 +1629,7 @@ func customIdentWord(word: string; excluded: openArray[string]): bool =
   ok and lower notin cssWideKeywords and lower != "default" and
     lower notin excluded
 
-func keywordText(word: string): string =
+func keywordText*(word: string): string =
   ## ``word`` as a keyword is matched: an identifier by the name it spells,
   ## escapes resolved, in ASCII lower case (CSS Syntax 3 §4.3.11; CSS Values
   ## 4 §4.1: keywords are ASCII case-insensitive), so `SPAN` and `sp\61n` are

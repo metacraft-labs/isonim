@@ -45,6 +45,13 @@
 ## a host token entry. The example's production writer handles every one of
 ## them; nothing is replaced.
 ##
+## The shared-owner cases add host entries the same way, for the example's own
+## class rule and for a rule of one element added to the source. The example's
+## writer names the rule it writes (`WorkspaceEditAdapter.editRule`), which is
+## an optional statement: cases about what an entry states by itself clear it,
+## as a project's writer that does not make it leaves it. The writer still
+## does all the writing.
+##
 ## Two proposal cases give the example's production adapter a review hook
 ## (`WorkspaceEditAdapter.review`) that rejects one value, as a host's review
 ## policy would (a spacing scale); the example's own review always passes,
@@ -721,7 +728,7 @@ func longTailWith(edits: openArray[(string, string)]): string =
   ## A property is never set again after it is removed here.
   result = DemoFoundationInitialSource
   var current = initTable[string, string]()
-  for (p, v) in DemoLongTailValues:
+  for (p, v) in DemoClassValues:
     current[p] = v
   for (property, value) in edits:
     result = result.replace(" " & property & ": " & current[property] & ";",
@@ -2072,13 +2079,15 @@ suite "An accepted proposal asks the questions its commit would":
   template refusedUnchanged(vm: EditorVM; foundation: ref string;
       id: string; reason: string) =
     block:
+      # Once: a caller may pass the call that makes the proposal.
+      let proposal = id
       let before = foundation[]
-      let accepted = vm.acceptAgentProposedEdit(id)
+      let accepted = vm.acceptAgentProposedEdit(proposal)
       check not accepted.ok
       check accepted.diagnostics.len == 1
       check accepted.diagnostics[0].message == reason & " Nothing was changed."
-      check vm.refusalOf(id) == reason
-      check vm.statusOf(id) == aepsProposed
+      check vm.refusalOf(proposal) == reason
+      check vm.statusOf(proposal) == aepsProposed
       check vm.inspector.pendingSourceEdits.val.len == 0
       check vm.workspaceEditStage.val != wesFailed
       check foundation[] == before
@@ -2683,6 +2692,322 @@ suite "An accepted proposal asks the questions its commit would":
       check vm.inspector.pendingSourceEdits.val.len == 0
       check foundation[] == before
       dispose()
+
+  # Whose declaration a host's entry writes (`WorkspaceEditableSchemaEntry.
+  # owner`), for entries the design schema does not describe.
+
+  const SharedContents = "Shared display: contents edits are not allowed " &
+    "because descendants lose layout ownership."
+  const SharedContentsProposal = "The proposed value of display, " &
+    "`contents`, is refused: " & SharedContents
+  const HostKey = "host.alias.display"
+  const OneCardRule = ".one-card { display: block; }\n"
+
+  proc hostVm(foundation: ref string; owner: WorkspaceEntryOwner;
+      path = "classes.long-tail-card.display"; key = HostKey;
+      namesRule = false; overrides = false): EditorVM =
+    ## The example with a host entry for ``path``. ``namesRule`` keeps the
+    ## writer's `editRule`.
+    result = wanderlustVm(foundation)
+    result.workspaceEditAdapter.schema.add WorkspaceEditableSchemaEntry(
+      key: key, kind: wskSourceMap, file: DemoFoundationSource, path: path,
+      property: "display", removable: true, breakpointOverrides: overrides,
+      owner: owner)
+    if not namesRule: result.workspaceEditAdapter.editRule = nil
+
+  proc hostPlan(value: string; key = HostKey; old = "block"): SourceEditPlan =
+    SourceEditPlan(file: DemoFoundationSource, property: "display",
+      oldValue: old, newValue: value, schemaKey: key, scope: pesLocal,
+      sourceScope: sskLocalInstance, expectedOldValue: old)
+
+  proc showDisplayRow(vm: EditorVM; value = "block"; key = HostKey) =
+    ## The selected element shows ``display`` as a preview capture reports
+    ## it: nothing on the row says how many elements share the value.
+    var element = demoInspectorElement()
+    element.properties.add PropertyInfo(name: "display", value: value,
+      origin: poTailwindClass, originDetail: "class:long-tail-card",
+      sourceFile: DemoFoundationSource, sourceLine: 10, schemaKey: key,
+      directStyleAllowed: true)
+    vm.inspector.selectedElement.val = element
+
+  proc displayRow(vm: EditorVM): string =
+    for prop in vm.inspector.selectedElement.val.properties:
+      if prop.name == "display": return prop.value
+
+  template refusedTyped(vm: EditorVM; foundation: ref string;
+      value = "contents") =
+    ## A typed `display: contents` at the local scope moves nothing.
+    block:
+      let before = foundation[]
+      let undoable = vm.inspector.undoStack.val.len
+      check vm.propertyValueCommitRefusal("display", value,
+        sskLocalInstance) == SharedContents
+      let typed = vm.commitInspectorValue("display", value, sskLocalInstance)
+      check not typed.ok
+      check typed.message == SharedContents & " Nothing was changed."
+      check vm.displayRow == "block"
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.inspector.undoStack.val.len == undoable
+      check foundation[] == before
+
+  test "an entry that states a shared owner refuses display: contents, and takes an ordinary value":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = hostVm(foundation, weoShared)
+      vm.refusedUnchanged(foundation, vm.propose(hostPlan("contents")),
+        SharedContentsProposal)
+      let ordinary = vm.propose(hostPlan("flex"))
+      check vm.acceptAgentProposedEdit(ordinary).ok
+      check vm.refusalOf(ordinary) == ""
+      check foundation[] == longTailWith([("display", "flex")])
+      dispose()
+
+  test "an entry that states no owner is shared where the project says it writes a rule":
+    for (what, namesRule, overrides) in [("the writer names the rule", true, false),
+        ("the entry writes the rule's overrides", false, true)]:
+      checkpoint what
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = hostVm(foundation, weoUnstated, namesRule = namesRule,
+          overrides = overrides)
+        vm.refusedUnchanged(foundation, vm.propose(hostPlan("contents")),
+          SharedContentsProposal)
+        check vm.acceptAgentProposedEdit(vm.propose(hostPlan("flex"))).ok
+        check foundation[] == longTailWith([("display", "flex")])
+        dispose()
+
+  test "an entry nothing says is shared keeps the edit's own scope":
+    # A project that says nothing at all keeps its local edits: its entry may
+    # well be one element's.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = hostVm(foundation, weoUnstated)
+      let id = vm.propose(hostPlan("contents"))
+      check vm.acceptAgentProposedEdit(id).ok
+      check vm.refusalOf(id) == ""
+      check foundation[] == longTailWith([("display", "contents")])
+      dispose()
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = hostVm(foundation, weoUnstated)
+      vm.showDisplayRow()
+      check vm.commitInspectorValue("display", "contents", sskLocalInstance).ok
+      vm.save()
+      check foundation[] == longTailWith([("display", "contents")])
+      dispose()
+
+  test "an entry that states it is one element's takes display: contents":
+    # Its rule can match only that element, so the writer naming the rule
+    # does not make it shared.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource & OneCardRule
+      let vm = hostVm(foundation, weoElement, namesRule = true,
+        path = "classes.one-card.display")
+      let id = vm.propose(hostPlan("contents"))
+      check vm.acceptAgentProposedEdit(id).ok
+      check vm.refusalOf(id) == ""
+      check foundation[] == DemoFoundationInitialSource &
+        OneCardRule.replace("block", "contents")
+      dispose()
+
+  test "a statement that an entry is one element's does not overrule what says it is shared":
+    # The design schema's class definition, and an edit that names a class.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = wanderlustVm(foundation)
+      const ClassKey = "classes.destination-card.display"
+      for entry in vm.workspaceEditAdapter.schema.mitems:
+        if entry.key == ClassKey: entry.owner = weoElement
+      vm.refusedUnchanged(foundation,
+        vm.propose(hostPlan("contents", key = ClassKey)), SharedContentsProposal)
+      dispose()
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = hostVm(foundation, weoElement)
+      var plan = hostPlan("contents")
+      plan.sourceScope = sskSharedClass
+      vm.refusedUnchanged(foundation, vm.propose(plan), SharedContentsProposal)
+      dispose()
+
+  test "a proposal is judged as shared also where the inspector shows its row":
+    # The row does not count who shares the value; the entry says so.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = hostVm(foundation, weoShared)
+      vm.showDisplayRow()
+      vm.refusedUnchanged(foundation, vm.propose(hostPlan("contents")),
+        SharedContentsProposal)
+      dispose()
+
+  test "a typed local edit that lands in a shared rule is refused as a proposal is":
+    for (what, key, owner) in [("the entry states it", HostKey, weoShared),
+        ("the design schema states it", "classes.destination-card.display",
+          weoUnstated)]:
+      checkpoint what
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = hostVm(foundation, owner)
+        for entry in vm.workspaceEditAdapter.schema.mitems:
+          if entry.key == key: entry.owner = owner
+        vm.showDisplayRow(key = key)
+        vm.refusedTyped(foundation)
+        check vm.commitInspectorValue("display", "flex", sskLocalInstance).ok
+        vm.save()
+        check foundation[] == longTailWith([("display", "flex")])
+        dispose()
+
+  test "a typed display: contents is refused however CSS lets it be written":
+    # CSS reads a keyword in any case and drops the comments around it.
+    for value in ["CONTENTS", "Contents", "contents/**/", "/* k */ contents",
+        "/* k */ CONTENTS /* k */"]:
+      checkpoint value
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = hostVm(foundation, weoShared)
+        vm.showDisplayRow()
+        vm.refusedTyped(foundation, value)
+        dispose()
+
+  test "a proposed display: contents is refused however CSS lets it be written":
+    for value in ["CONTENTS", "Contents", "contents/**/", "/* k */ CONTENTS"]:
+      checkpoint value
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = hostVm(foundation, weoShared)
+        vm.refusedUnchanged(foundation, vm.propose(hostPlan(value)),
+          "The proposed value of display, `" & value & "`, is refused: " &
+          SharedContents)
+        dispose()
+
+  test "an escaped keyword and a typed priority are refused by the row's own validation":
+    # `c\6f ntents` spells `contents` to CSS too, but no field takes an
+    # escape in a display keyword, or a priority.
+    for value in ["c\\6fntents", "c\\6f ntents", "\\63 ontents",
+        "contents !important", "contents!important",
+        "contents/**/!important", "CONTENTS ! IMPORTANT"]:
+      checkpoint value
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = hostVm(foundation, weoShared)
+        vm.showDisplayRow()
+        check not vm.commitInspectorValue("display", value,
+          sskLocalInstance).ok
+        check not vm.acceptAgentProposedEdit(vm.propose(hostPlan(value))).ok
+        check vm.displayRow == "block"
+        check vm.inspector.pendingSourceEdits.val.len == 0
+        check foundation[] == DemoFoundationInitialSource
+        dispose()
+
+  test "a typed responsive override of a shared rule does not take display: contents":
+    # Committed as the responsive group commits it, for a row read off the
+    # preview. Which reason it is refused with is not asserted: the shared
+    # scope an override is written at takes no display value yet.
+    for value in ["contents", "CONTENTS"]:
+      checkpoint value
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = wanderlustVm(foundation)
+        vm.responsiveBreakpoints.val =
+          demoResponsiveBreakpoints(DemoFoundationInitialSource)
+        vm.showDisplayRow(key = "classes.destination-card.display")
+        let target = vm.responsiveOverrideTarget("mobile")
+        check target.refusal == ""
+        let undoable = vm.inspector.undoStack.val.len
+        let outcome = vm.commitResponsiveOverride("display", value, "", target)
+        check not outcome.ok
+        check outcome.message.len > 0
+        check vm.displayRow == "block"
+        check vm.inspector.pendingSourceEdits.val.len == 0
+        check vm.inspector.undoStack.val.len == undoable
+        check foundation[] == DemoFoundationInitialSource
+        dispose()
+
+  test "a responsive override of a shared rule is refused as the rule's own edit is":
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = hostVm(foundation, weoShared, overrides = true)
+      proc overridePlan(value: string): SourceEditPlan =
+        result = hostPlan(value, old = "")
+        result.breakpointCondition = DemoCompactCondition
+      vm.refusedUnchanged(foundation, vm.propose(overridePlan("contents")),
+        SharedContentsProposal)
+      check vm.acceptAgentProposedEdit(vm.propose(overridePlan("flex"))).ok
+      check foundation[].contains("display: flex;")
+      check foundation[].contains(" display: block;")
+      dispose()
+
+  test "the entry's statement is read when the edit is asked about":
+    # A project that changes what an entry writes replaces the entry; a
+    # proposal that arrived before is judged by the entry as it is now.
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = hostVm(foundation, weoUnstated)
+      vm.showDisplayRow()
+      let id = vm.propose(hostPlan("contents"))
+      check vm.propertyValueCommitRefusal("display", "contents",
+        sskLocalInstance) == ""
+      vm.workspaceEditAdapter.schema[^1].owner = weoShared
+      vm.refusedUnchanged(foundation, id, SharedContentsProposal)
+      vm.refusedTyped(foundation)
+      dispose()
+
+  test "undo, redo and revert put back a display: contents the shared rule already had":
+    # The author's own declaration, not an edit's: undo gives back exact bytes.
+    let authored = longTailWith([("display", "contents")])
+    let edited = longTailWith([("display", "flex")])
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = authored
+      let vm = hostVm(foundation, weoShared)
+      vm.showDisplayRow("contents")
+      check vm.commitInspectorValue("display", "flex", sskLocalInstance).ok
+      vm.save()
+      check foundation[] == edited
+      check vm.runEditorCommand(eckUndo).status == ecsSucceeded
+      vm.save()
+      check foundation[] == authored
+      check vm.displayRow == "contents"
+      check vm.runEditorCommand(eckRedo).status == ecsSucceeded
+      vm.save()
+      check foundation[] == edited
+      dispose()
+    createRoot proc(dispose: proc()) =
+      let foundation = new(string)
+      foundation[] = authored
+      let vm = hostVm(foundation, weoShared)
+      let id = vm.propose(hostPlan("flex", old = "contents"))
+      check vm.acceptAgentProposedEdit(id).ok
+      check foundation[] == edited
+      check vm.revertAgentProposedEdit(id).ok
+      check foundation[] == authored
+      dispose()
+
+  test "the example states that each of its class-rule entries is shared":
+    let vector = new(string)
+    let foundation = new(string)
+    foundation[] = DemoFoundationInitialSource
+    var classes = 0
+    for entry in demoVectorEditAdapter(vector, foundation).schema:
+      if entry.kind != wskSourceMap: continue
+      checkpoint entry.key
+      check entry.owner == weoShared
+      inc classes
+    check classes == DemoClassValues.len + 1
 
   test "a custom property row is the plan's only under its exact name":
     # CSS Variables 1 §2: custom property names are case-sensitive, so a
