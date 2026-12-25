@@ -39,6 +39,7 @@ concurrency:
 
 jobs:
   test-nginx:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: test-nginx (linux-x64)
     runs-on: [self-hosted, linux, x64]
     # Measured locally: ~12 minutes (the fixture module, four mutant module

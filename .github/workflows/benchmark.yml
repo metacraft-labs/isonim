@@ -31,6 +31,7 @@ concurrency:
 
 jobs:
   size-benchmarks:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Bundle Size Metrics
     # Single Linux Nix class: metric collection auto-pushes to the
     # gh-pages baseline, which must not race across parallel legs.
@@ -124,6 +125,7 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   test-counts:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Test Count Metrics
     # Single Linux Nix class: metric collection auto-pushes to the
     # gh-pages baseline, which must not race across parallel legs.

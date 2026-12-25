@@ -74,6 +74,7 @@ jobs:
   # lane passes. Each heavy command takes a RunQuota lease through the
   # recipes' `{{rq}}` prefix where the runner has RunQuota.
   test:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: Test (${{ join(matrix.runner, '-') }})
     strategy:
       fail-fast: false

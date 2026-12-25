@@ -56,7 +56,7 @@ concurrency:
 jobs:
   smoke:
     name: Smoke (HMR projects, 25 tests)
-    if: github.event_name != 'schedule'
+    if: (github.event_name != 'schedule') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, linux, x64]
     steps:
       - name: Generate CI token
@@ -141,7 +141,7 @@ jobs:
 
   full:
     name: Full (six static in-repo projects, 51 tests)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: [self-hosted, linux, x64]
     steps:
       - name: Generate CI token
