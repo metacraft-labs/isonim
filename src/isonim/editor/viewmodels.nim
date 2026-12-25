@@ -23,6 +23,7 @@ import isonim/editor/numeric_precision
 import isonim/editor/design_review/context_policy
 import isonim/editor/element_semantics
 import isonim/editor/streaming_preview
+import isonim/editor/selection_reread
 import nim_agents/activity
 from nim_everywhere/platform import parseJsonText
 from nim_agents/client import AgentEvent, aekCompleted, aekThoughtChunk
@@ -216,6 +217,9 @@ type
   InspectorVM* = ref object of ViewModel
     designSystemSchema*: Signal[DesignSystemSchema]
     selectedElement*: Signal[ElementRef]
+    reread*: SelectionReread
+      ## When the selection is read again after a read left values out
+      ## (`PropertyInfo.unmeasured`), and whether the inspector offers it.
     previewValueRequest*: Signal[PreviewValueRequest]
       ## Set by undo/redo; applied by the preview view. See
       ## `PreviewValueRequest`.
@@ -3930,6 +3934,34 @@ proc selectInspectorElement*(editor: EditorVM; element: ElementRef;
   editor.recordEditorTiming(epbkElementSelection, 1,
     "element-selection:" & next.id)
   true
+
+proc refreshInspectorSelection*(editor: EditorVM; element: ElementRef): bool =
+  ## The preview read the selected element again: its values replace the ones
+  ## shown. It is no new selection, so the breadcrumb, the open sections and
+  ## the reasons shown for earlier edits stay. False when ``element`` is not
+  ## the selection.
+  let current = editor.inspector.selectedElement.val
+  let id = element.fallbackElementId()
+  if id.len == 0 or current.fallbackElementId() != id: return false
+  var next = editor.withSourceAuthoredValues(element)
+  next.id = current.id
+  if next.styleBindings.len == 0: next.styleBindings = current.styleBindings
+  editor.inspector.selectedElement.val = next
+  true
+
+proc previewReadAwaitsCommit*(editor: EditorVM): bool =
+  ## Whether an edit is on its way to the source, so a read of the preview
+  ## would come between it and its answer: a canvas drag, an edit the
+  ## automatic write has not written yet, a write in progress. A refused
+  ## write, and edits a project only stages, are not waited for. Reactive.
+  if editor.inspector.boxCanvasDraft.val.property.len > 0: return true
+  let stage = editor.workspaceEditStage.val
+  if stage in {wesApplying, wesFormatting, wesRegenerating, wesCompiling,
+      wesReloading, wesReviewing}: return true
+  let adapter = editor.workspaceEditAdapter
+  if stage != wesFailed and not adapter.isNil and not adapter.stagingOnly and
+      editor.inspector.pendingSourceEdits.val.len > 0: return true
+  editor.sourceWriteLane != nil and editor.sourceWriteLane.busy
 
 proc previewDomElementRef*(metadata: StoryRenderMetadata; tag, testId,
     className, role, elementPath, ancestry, sourceFile: string;
@@ -16708,6 +16740,7 @@ proc createInspectorVM*(designSystemSchema: Signal[DesignSystemSchema] = nil;
   InspectorVM(
     designSystemSchema: schemaSignal,
     selectedElement: selectedElement,
+    reread: newSelectionReread(),
     previewValueRequest: createSignal(PreviewValueRequest()),
     historyNotice: createSignal(""),
     breadcrumbTrail: createSignal[seq[BreadcrumbEntry]](@[]),

@@ -55,6 +55,10 @@
 ## nothing (the canvas-edits GUI's inspector readout cases). Unset, the
 ## symbol is the one path, as before.
 ##
+## `window.__isonimShorthandPageCard` set makes every page story render the
+## card's document (the page view's case of reading the selection again);
+## unset, page stories render as in the example.
+##
 ## Further properties of the card rule are mapped when
 ## `window.__isonimShorthandMapped` names them (comma-separated): the canvas
 ## resize handle's cases (`tests/test_editor_canvas_resize_gui.mjs`,
@@ -349,7 +353,9 @@ proc main() =
     responsiveBreakpoints = demoResponsiveBreakpoints(foundationSource[]),
     previewHook = proc(story: StoryRef; platform: Platform): ProjectPreview =
       result = wanderlust.wanderlustPreviewHook(story, platform)
-      if story.kind == skComponent and story.group == "DestinationCard":
+      if (story.kind == skComponent and story.group == "DestinationCard") or
+          (story.kind == skPage and
+            pageString("__isonimShorthandPageCard").len > 0):
         result.documentHtml = demoComponentDocument(foundationSource[],
           if titleMapped: titleSource[] else: result.title,
           result.bodyText).replace("border-radius:8px;",

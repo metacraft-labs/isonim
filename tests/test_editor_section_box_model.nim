@@ -25,7 +25,12 @@
 ## listeners the views registered, pointer events with their coordinates. One
 ## case gives the EditorVM an `inspectorSourceCommit` recording callback: it
 ## stands for the native source bridge, which the inspector calls and does not
-## own, and no write is claimed there. The browser, the example's page and its
+## own, and no write is claimed there. The cases about reading the selection
+## again give the editor a `RereadSource` of closures: it stands for the
+## preview document, which only a browser has (its animations end there and it
+## does the reading), and the time is the seam's test clock. The same behaviour
+## with real animations is `tests/test_editor_capture_size_at_rest_gui.mjs`.
+## The browser, the example's page and its
 ## writer are exercised by the editor-example Playwright case
 ## `e2e_box_model_edits_margin_and_padding_by_keyboard_and_pointer`, and the
 ## consumer's disclosure by metacraft-web-editor's
@@ -33,11 +38,16 @@
 
 import std/[options, sequtils, strutils, tables, unittest]
 
-import isonim/core/[computation, owner, signals]
+import isonim/core/[clock, computation, owner, signals]
+import isonim/core/nondet as nondet
+import isonim/services/[actions, deferred]
+import nim_everywhere
+import nim_everywhere/async_compat
 import isonim/testing/mock_dom
 import isonim/editor
 import isonim/editor/demo_workspace
 import isonim/editor/css_patch
+import isonim/editor/selection_reread
 import isonim/editor/views/shell
 import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/section_box_model
@@ -346,8 +356,8 @@ suite "the box model disclosure":
     # from the field is refused with the reason. The reason is said in words
     # under the box, with what it applies to, since the fields and the size
     # show nothing (spec: a refused edit explains the refusal).
-    const reason = "Not measured: the page is animating something this " &
-      "value depends on."
+    const reason = "Not measured: an animation or transition on the page " &
+      "affects this value."
     let captured = previewDomElementRef(
       StoryRenderMetadata(sourceFile: DemoFoundationSource, sourceLine: 9),
       "article", "component-edit-preview", "destination-card", "", "",
@@ -386,6 +396,19 @@ suite "the box model disclosure":
       let note = findByAttr(panel, "data-box-model-unmeasured", "true")
       check textOf(note) == reason & " (Padding top, Height)"
       check display(note) == "block"
+      # The four sides cannot be compared: the all-sides field is not
+      # `Mixed`, which says that they differ, but not measured, as they are.
+      let all = panel.field("Padding, all sides")
+      need(all)
+      check r.inputOf(all) == ""
+      check attr(all, "placeholder") == ""
+      check attr(all, "readonly") == "true"
+      check attr(all, "title") == reason
+      r.typeInto(all, "30")
+      all.press("Enter")
+      check textOf(panel.boxMessage) == "Padding, all sides: " & reason
+      # Margins that were measured and differ still are.
+      check attr(panel.field("Margin, all sides"), "placeholder") == "Mixed"
       r.typeInto(top, "30")
       top.press("Enter")
       check textOf(panel.boxMessage) == "Padding top: " & reason
@@ -420,6 +443,544 @@ suite "the box model disclosure":
       check r.inputOf(top) == "18"
       check vm.stacks == (0, 0)
       check foundation[] == DemoFoundationInitialSource
+      dispose()
+
+type FakePreview = ref object
+  ## What a preview document does for `SelectionReread`: counts what is asked
+  ## of it, and answers a read with the next outcome.
+  reads, watches: int
+  listening: int                   ## Sources that have not let go.
+  open: bool                       ## Something a read must not disturb.
+  changed: proc() {.closure.}      ## Set by the last `watch`.
+  onRead: proc(): bool {.closure.} ## Reports a read; nil: it cannot be made.
+
+proc source(preview: FakePreview): RereadSource =
+  var released = false
+  inc preview.listening
+  RereadSource(
+    read: proc(): bool =
+      inc preview.reads
+      preview.onRead != nil and preview.onRead(),
+    blocked: proc(): bool = preview.open,
+    watch: proc(changed: proc() {.closure.}) =
+      inc preview.watches
+      preview.changed = changed,
+    release: proc() =
+      if not released: dec preview.listening
+      released = true)
+
+template withTestClock(clock: untyped; body: untyped) =
+  let clock = newTestBackend()
+  nondet.install(clock)
+  try: body
+  finally: nondet.install(NondetBackend(nil))
+
+suite "reading the selection again":
+  test "the end of the awaited animations reads once, without an action":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      let preview = FakePreview()
+      preview.onRead = proc(): bool =
+        reread.noteRead("card", preview.source, roWhole)
+        true
+      let first = preview.source
+      reread.noteRead("card", first, roEnds, 200)
+      check not reread.offered.val
+      TestClock(b).advance(200)
+      check preview.reads == 0 # nothing is read by the clock alone
+      reread.animationsEnded(first)
+      reread.animationsEnded(first)
+      check preview.reads == 0 # not inside the ending's own delivery
+      TestClock(b).advance(0)
+      check preview.reads == 1
+      check not reread.offered.val
+      check preview.listening == 0
+      check b.seamTimers.len == 0
+      # A late ending of the replaced read is not another read.
+      reread.animationsEnded(first)
+      TestClock(b).advance(10_000)
+      check preview.reads == 1
+      check not reread.offered.val
+
+  test "an animation that does not end is not waited for: Read again reads":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      let preview = FakePreview()
+      preview.onRead = proc(): bool =
+        reread.noteRead("card", preview.source, roStays)
+        true
+      reread.noteRead("card", preview.source, roStays)
+      check reread.offered.val
+      TestClock(b).advance(3_600_000)
+      check preview.reads == 0 # no polling
+      check b.seamTimers.len == 0
+      for i in 1 .. MaxAutomaticRereads + 2:
+        reread.readAgain()
+        TestClock(b).advance(0)
+        check preview.reads == i # the user is never limited
+        check reread.offered.val
+
+  test "an endless animation that is taken away is read after, as an end":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      let preview = FakePreview()
+      preview.onRead = proc(): bool =
+        reread.noteRead("card", preview.source, roWhole)
+        true
+      let first = preview.source
+      reread.noteRead("card", first, roStays)
+      reread.animationsEnded(first)
+      TestClock(b).advance(0)
+      check preview.reads == 1
+      check not reread.offered.val
+
+  test "while something is open the read waits for it to close":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      let preview = FakePreview(open: true)
+      preview.onRead = proc(): bool =
+        reread.noteRead("card", preview.source, roWhole)
+        true
+      let first = preview.source
+      reread.noteRead("card", first, roEnds, 200)
+      reread.animationsEnded(first)
+      TestClock(b).advance(0)
+      check preview.reads == 0
+      check preview.watches == 1
+      TestClock(b).advance(60_000)
+      check preview.reads == 0
+      preview.changed() # an event, but it is still open
+      TestClock(b).advance(0)
+      check preview.reads == 0
+      check preview.watches == 1
+      preview.open = false
+      preview.changed()
+      preview.changed()
+      TestClock(b).advance(0)
+      check preview.reads == 1
+      check b.seamTimers.len == 0
+
+  test "a page that starts its animation again is read a bounded number of times":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      let preview = FakePreview()
+      var latest: RereadSource
+      proc report(): bool =
+        latest = preview.source
+        reread.noteRead("card", latest, roEnds, 200)
+        true
+      preview.onRead = report
+      discard report()
+      for i in 1 .. MaxAutomaticRereads:
+        check not reread.offered.val
+        reread.animationsEnded(latest)
+        TestClock(b).advance(0)
+        check preview.reads == i
+      check reread.offered.val
+      # Every source made so far has let go of its listeners, the last too.
+      check preview.listening == 0
+      reread.animationsEnded(latest)
+      TestClock(b).advance(60_000)
+      check preview.reads == MaxAutomaticRereads
+      # The user's read starts the count again.
+      reread.readAgain()
+      TestClock(b).advance(0)
+      check preview.reads == MaxAutomaticRereads + 1
+      check not reread.offered.val
+      reread.animationsEnded(latest)
+      TestClock(b).advance(0)
+      check preview.reads == MaxAutomaticRereads + 2
+
+  test "an end that does not come offers Read again":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      let preview = FakePreview()
+      let first = preview.source
+      reread.noteRead("card", first, roEnds, 200)
+      TestClock(b).advance(200 + RereadOverdueMs - 1)
+      check not reread.offered.val
+      TestClock(b).advance(1)
+      check reread.offered.val
+      check preview.reads == 0
+      # It is still waited for, should it end after all. This read cannot be
+      # made (the element is gone): nothing is offered or waited for.
+      reread.animationsEnded(first)
+      TestClock(b).advance(0)
+      check preview.reads == 1
+      check not reread.offered.val
+      check preview.listening == 0
+      check b.seamTimers.len == 0
+
+  test "another selection, or the document's end, ends the wait":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      for documentGone in [false, true]:
+        let preview = FakePreview(open: true)
+        let first = preview.source
+        reread.noteRead("card", first, roEnds, 200)
+        reread.selectionIs("card")
+        check preview.listening == 1
+        reread.animationsEnded(first)
+        if documentGone: reread.stop(first)
+        else: reread.selectionIs("title")
+        check preview.listening == 0
+        check b.seamTimers.len == 0
+        preview.open = false
+        reread.animationsEnded(first)
+        reread.recheck()
+        reread.readAgain()
+        TestClock(b).advance(10_000)
+        check preview.reads == 0
+        check not reread.offered.val
+
+  test "a read that cannot be made offers Read again while a value is missing":
+    withTestClock(b):
+      for failure in ["refused", "raised"]:
+        let reread = newSelectionReread()
+        let preview = FakePreview()
+        if failure == "raised":
+          preview.onRead = proc(): bool = raise newException(ValueError, "page code")
+        let first = preview.source
+        reread.shows(true)
+        reread.noteRead("card", first, roEnds, 200)
+        reread.animationsEnded(first)
+        try: TestClock(b).advance(0)
+        except ValueError: discard
+        check preview.reads == 1
+        check reread.offered.val
+        check b.seamTimers.len == 0 # and it is not tried in a loop
+
+  test "Read again without a read to repeat looks the selection up in the views":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      # Two views, the second of which shows the element.
+      let hidden = FakePreview()
+      let shown = FakePreview()
+      shown.onRead = proc(): bool =
+        reread.shows(false)
+        reread.noteRead("card", shown.source, roWhole)
+        true
+      reread.addLookUp(hidden.source)
+      reread.addLookUp(shown.source)
+      reread.selectionIs("card")
+      reread.shows(true)
+      TestClock(b).advance(RereadOverdueMs)
+      check reread.offered.val
+      check shown.reads == 0 # looked up only when asked
+      reread.readAgain()
+      TestClock(b).advance(0)
+      check shown.reads == 1
+      check reread.answer.val == raWhole
+      # The element of the last read replaced by another: one press as well.
+      let replaced = FakePreview()
+      reread.shows(true)
+      reread.noteRead("card", replaced.source, roStays)
+      reread.readAgain()
+      TestClock(b).advance(0)
+      check replaced.reads == 1
+      check shown.reads == 2
+      check reread.answer.val == raWhole
+
+  test "every press of Read again that nothing answers ends with the reason":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      let preview = FakePreview() # shows no such element
+      reread.addLookUp(preview.source)
+      reread.shows(true)
+      reread.noteRead("card", preview.source, roStays)
+      for press in 1 .. 3:
+        reread.readAgain()
+        check reread.answer.val == raPending
+        TestClock(b).advance(0)
+        check reread.answer.val == raInPart
+        check reread.offered.val
+        check b.seamTimers.len == 0
+
+  test "a looked-up read waits for a field being edited and is made once it is left":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      let shown = FakePreview(open: true)
+      shown.onRead = proc(): bool =
+        reread.shows(false)
+        reread.noteRead("card", FakePreview().source, roWhole)
+        true
+      reread.addLookUp(shown.source)
+      reread.shows(true)
+      reread.readAgain()
+      TestClock(b).advance(0)
+      check shown.reads == 0
+      shown.open = false
+      if shown.changed != nil: shown.changed()
+      TestClock(b).advance(0)
+      check shown.reads == 1
+      check shown.listening == 0
+      check reread.answer.val == raWhole
+
+  test "a value still shown as not measured after a whole read has a way out":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      reread.shows(true)
+      reread.noteRead("card", FakePreview().source, roWhole)
+      check reread.offered.val
+
+  test "a press of Read again that is held back is answered in time":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      let preview = FakePreview(open: true)
+      preview.onRead = proc(): bool =
+        reread.shows(false)
+        reread.noteRead("card", preview.source, roWhole)
+        true
+      reread.shows(true)
+      reread.noteRead("card", preview.source, roStays)
+      reread.readAgain()
+      TestClock(b).advance(RereadHeldMs - 1)
+      check reread.answer.val == raPending
+      TestClock(b).advance(1)
+      check reread.answer.val == raInPart
+      check reread.offered.val
+      check b.seamTimers.len == 0
+      # And it is still made once that has closed.
+      preview.open = false
+      preview.changed()
+      TestClock(b).advance(0)
+      check preview.reads == 1
+      check not reread.offered.val
+
+  test "a value not measured that no read answers for offers Read again":
+    withTestClock(b):
+      let reread = newSelectionReread()
+      reread.selectionIs("card")
+      reread.shows(true)
+      check not reread.offered.val # the preview may be about to read it
+      TestClock(b).advance(RereadOverdueMs)
+      check reread.offered.val
+      # A read that measures everything ends that.
+      let preview = FakePreview()
+      reread.shows(false)
+      reread.noteRead("card", preview.source, roWhole)
+      check not reread.offered.val
+      check b.seamTimers.len == 0
+
+  test "undo, redo and Discard put back values not measured, which are read again":
+    for path in ["undo", "redo", "Discard"]:
+      checkpoint(path)
+      withTestClock(b):
+        createRoot proc(dispose: proc()) =
+          let r = MockRenderer()
+          let foundation = new(string)
+          foundation[] = DemoFoundationInitialSource
+          var element = boxElement()
+          for prop in element.properties.mitems:
+            if prop.name == "height":
+              prop.value = ""
+              prop.unmeasured = "Not measured: a reason."
+          let vm = boxVm(foundation, element = element)
+          let panel = renderInspectorPanel[MockRenderer, MockNode](r, vm)
+          let reread = vm.inspector.reread
+          let preview = FakePreview()
+          proc whileEditing(): RereadSource =
+            result = preview.source
+            result.blocked = proc(): bool = vm.previewReadAwaitsCommit()
+          preview.onRead = proc(): bool =
+            var now = vm.inspector.selectedElement.val
+            for prop in now.properties.mitems:
+              if prop.unmeasured.len > 0:
+                prop.value = "53px"
+                prop.unmeasured = ""
+            check vm.refreshInspectorSelection(now)
+            reread.noteRead("card", whileEditing(), roWhole)
+            true
+          let first = whileEditing()
+          reread.noteRead("card", first, roEnds, 200)
+          # An edit made while the height is not measured keeps that in its
+          # history entry.
+          let left = panel.field("Padding left")
+          need(left)
+          r.typeInto(left, "20")
+          left.press("Enter")
+          if path == "Discard": vm.workspaceEditStage.val = wesFailed
+          else: vm.write()
+          reread.animationsEnded(first)
+          TestClock(b).advance(0)
+          check preview.reads == 1
+          check vm.value("height") == "53px"
+          case path
+          of "undo": check vm.inspector.undoCssPropertyEdit()
+          of "redo":
+            check vm.inspector.undoCssPropertyEdit()
+            vm.write()
+            TestClock(b).advance(0)
+            check vm.value("height") == "53px"
+            check vm.inspector.redoCssPropertyEdit()
+          else: vm.inspector.discardCssPropertyEdits()
+          let before = preview.reads
+          check vm.value("height") == "" # as the history kept it
+          if path != "Discard":
+            TestClock(b).advance(0)
+            check preview.reads == before # not before the step is written
+            vm.write()
+          TestClock(b).advance(0)
+          check preview.reads == before + 1
+          check vm.value("height") == "53px"
+          check not reread.offered.val
+          dispose()
+
+  when not defined(js):
+    # The lane is free once its action's future has settled, which takes a
+    # turn of the event loop; a synchronous case can take one on C only.
+    test "a read waits for a write a native project makes, and follows it":
+      withTestClock(b):
+        createRoot proc(dispose: proc()) =
+          let r = MockRenderer()
+          let foundation = new(string)
+          foundation[] = DemoFoundationInitialSource
+          let vm = boxVm(foundation)
+          let panel = renderInspectorPanel[MockRenderer, MockNode](r, vm)
+          need(panel)
+          let reread = vm.inspector.reread
+          let preview = FakePreview()
+          let first = preview.source
+          first.blocked = proc(): bool = vm.previewReadAwaitsCommit()
+          preview.onRead = proc(): bool =
+            reread.noteRead("card", preview.source, roWhole)
+            true
+          reread.noteRead("card", first, roEnds, 200)
+          vm.sourceWriteLane = newLane()
+          let answer = newDeferred[int]("write")
+          let write = createAction(proc(arg: int): PlatformFuture[int] =
+            answer.future, lane = vm.sourceWriteLane)
+          discard write.call(1)
+          check vm.sourceWriteLane.busy
+          reread.animationsEnded(first)
+          TestClock(b).advance(0)
+          check preview.reads == 0 # while the write runs
+          answer.resolve(1)
+          for turn in 1 .. 20:
+            if not vm.sourceWriteLane.busy: break
+            try: poll(0)
+            except ValueError: discard # nothing left to run
+          check not vm.sourceWriteLane.busy
+          TestClock(b).advance(0)
+          check preview.reads == 1 # and no other event follows
+          dispose()
+
+  test "the inspector says why and offers Read again; the values then appear":
+    const reason = "Not measured: an animation or transition on the page " &
+      "affects this value."
+    withTestClock(b):
+      createRoot proc(dispose: proc()) =
+        let r = MockRenderer()
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        var element = boxElement()
+        for prop in element.properties.mitems:
+          if prop.name in ["padding-top", "height"]:
+            prop.value = ""
+            prop.unmeasured = reason
+        let vm = boxVm(foundation, element = element)
+        let panel = renderInspectorPanel[MockRenderer, MockNode](r, vm)
+        let note = findByAttr(panel, "data-inspector-reread", "true")
+        let action = findByAttr(panel, "data-inspector-reread-action", "true")
+        need(note)
+        need(action)
+        let said = findByAttr(note, "data-inspector-reread-reason", "true")
+        # Rendered while empty, so that what it comes to say is announced.
+        check display(note) == "flex"
+        check attr(said, "role") == "status"
+        check textOf(said) == ""
+        check display(action) == "none"
+        let preview = FakePreview()
+        vm.inspector.reread.noteRead("card", preview.source, roEnds, 200)
+        check display(action) == "none" # it will be read without an action
+        vm.inspector.reread.noteRead("card", preview.source, roStays)
+        check display(action) == "block"
+        check textOf(said) == reason
+        check action.tag == "button"
+        check textOf(action) == "Read again"
+        check attr(action, "aria-label") == "Read again the values not measured"
+        let trail = vm.inspector.breadcrumbTrail.val
+        vm.inspector.activeSection.val = isStroke
+        # Another element's values are not taken for the selection's.
+        var other = boxElement()
+        other.id = "another"
+        check not vm.refreshInspectorSelection(other)
+        check vm.value("height") == ""
+        # A read that measures nothing new says so.
+        preview.onRead = proc(): bool =
+          vm.inspector.reread.noteRead("card", preview.source, roStays)
+          true
+        action.fireEvent("click")
+        check textOf(said) == "Reading again..."
+        TestClock(b).advance(0)
+        check textOf(said) == "Read again. " & reason
+        check display(action) == "block"
+        preview.onRead = proc(): bool =
+          check vm.refreshInspectorSelection(boxElement())
+          vm.inspector.reread.noteRead("card", preview.source, roWhole)
+          true
+        action.fireEvent("click")
+        TestClock(b).advance(0)
+        check preview.reads == 2
+        check r.inputOf(panel.field("Padding top")) == "18"
+        check not panel.field("Padding top").hasAttr("readonly")
+        check textOf(said) == "Read again: every value is measured."
+        check display(action) == "none"
+        check vm.inspector.breadcrumbTrail.val == trail
+        check vm.inspector.activeSection.val == isStroke
+        dispose()
+
+  test "closing the editor ends a press of Read again, made just now or held back":
+    for held in [false, true]:
+      withTestClock(b):
+        createRoot proc(dispose: proc()) =
+          let r = MockRenderer()
+          let foundation = new(string)
+          foundation[] = DemoFoundationInitialSource
+          var element = boxElement()
+          for prop in element.properties.mitems:
+            if prop.name == "height":
+              prop.value = ""
+              prop.unmeasured = "Not measured."
+          let vm = boxVm(foundation, element = element)
+          let preview = FakePreview(open: held)
+          vm.inspector.reread.addLookUp(preview.source)
+          let panel = renderInspectorPanel[MockRenderer, MockNode](r, vm)
+          let action = findByAttr(panel, "data-inspector-reread-action", "true")
+          need(action)
+          TestClock(b).advance(RereadOverdueMs)
+          check display(action) == "block"
+          let others = b.seamTimers.len # not of the reading
+          action.fireEvent("click")
+          if held:
+            TestClock(b).advance(0)
+            check preview.watches == 1
+          check b.seamTimers.len > others
+          dispose()
+          check b.seamTimers.len <= others
+          check preview.listening == 0
+          check preview.reads == 0
+
+  test "a read waits for an edit until it is written, not for a refused write":
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = boxVm(foundation)
+      let panel = renderInspectorPanel[MockRenderer, MockNode](r, vm)
+      check not vm.previewReadAwaitsCommit()
+      let top = panel.field("Padding top")
+      need(top)
+      r.typeInto(top, "30")
+      top.press("Enter")
+      check vm.previewReadAwaitsCommit()
+      vm.workspaceEditStage.val = wesFailed
+      check not vm.previewReadAwaitsCommit()
+      vm.workspaceEditStage.val = wesDirty
+      vm.write()
+      check not vm.previewReadAwaitsCommit()
+      vm.inspector.boxCanvasDraft.val = BoxCanvasDraft(property: "padding-top")
+      check vm.previewReadAwaitsCommit()
       dispose()
 
 suite "committing box model fields":

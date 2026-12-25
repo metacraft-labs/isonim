@@ -17,6 +17,7 @@ import isonim/viewmodel  # AsyncState (asIdle/asLoading/asReady/asError)
 import isonim/editor/viewmodels
 import isonim/editor/control
 import isonim/editor/types
+import isonim/editor/selection_reread
 import isonim/editor/workspace_controls
 import isonim/editor/preview_zoom
 import isonim/editor/preview_identity
@@ -4004,6 +4005,78 @@ proc renderInspectorPanel*[R, E](r: R; vm: EditorVM): E =
     if r.inputValue(searchInput) != query:
       r.setInputValue(searchInput, query)
 
+  # Values the preview's read left out (`PropertyInfo.unmeasured`) that it
+  # will not read again by itself: the reason, and Read again (editor spec
+  # "Visual box model"). The rows keep the reason too. The status element is
+  # always rendered, empty while there is nothing to say, so that a screen
+  # reader announces what it comes to say.
+  var rereadHost, rereadReason, rereadButton: E
+  let rereadNote = ui(r):
+    tdiv(ref = rereadHost,
+         `data-inspector-reread` = "true",
+         display = "flex", align_items = "center", gap = "8px",
+         overflow = "hidden", flex_shrink = "0"):
+      span(ref = rereadReason,
+           `data-inspector-reread-reason` = "true",
+           role = "status",
+           flex = "1", min_width = "0",
+           color = textMuted, font_size = "11px",
+           overflow_wrap = "anywhere"):
+        text ""
+      button(ref = rereadButton, `type` = "button",
+             `data-inspector-reread-action` = "true",
+             `aria-label` = "Read again the values not measured",
+             flex_shrink = "0", height = "22px", padding = "0 8px",
+             border = "1px solid " & border, border_radius = "4px",
+             background_color = "transparent", color = textPrimary,
+             font_family = "inherit", font_size = "11px",
+             cursor = "pointer"):
+        text "Read again"
+  r.addEventListener(rereadButton, "click", proc() =
+    vm.inspector.reread.readAgain())
+  when isDomViewHost(E):
+    r.setAttribute(sectionListEl, "tabindex", "-1")
+    # Inside its edge, which the panel would clip.
+    r.setStyle(sectionListEl, "outline-offset", "-2px")
+  let notMeasured = createMemo(proc(): string =
+    for prop in vm.inspector.selectedElement.val.properties:
+      if prop.unmeasured.len > 0: return prop.unmeasured)
+  # Whatever put the element there: a read, a step of the history, an edit.
+  createRenderEffect proc() =
+    discard vm.inspector.selectedElement.val.id
+    let missing = notMeasured.val.len > 0
+    untrack(proc() = vm.inspector.reread.shows(missing))
+  onCleanup(proc() =
+    vm.inspector.reread.shows(false)
+    vm.inspector.reread.stop())
+  # A read an edit on its way to the source held back.
+  createRenderEffect proc() =
+    if vm.inspector.reread.deferred.val and not vm.previewReadAwaitsCommit():
+      untrack(proc() = vm.inspector.reread.recheck())
+  createRenderEffect proc() =
+    let reason = if vm.inspector.reread.offered.val: notMeasured.val else: ""
+    let answer = vm.inspector.reread.answer.val
+    let said =
+      if answer == raPending: "Reading again..."
+      elif answer == raWhole and notMeasured.val.len == 0:
+        "Read again: every value is measured."
+      elif reason.len == 0: ""
+      elif answer == raInPart: "Read again. " & reason
+      else: reason
+    r.setTextContent(rereadReason, said)
+    # The button goes with the reason: focus that was on it stays in the
+    # inspector.
+    when isDomViewHost(E):
+      if reason.len == 0 and r.activeElement() == rereadButton:
+        r.focus(sectionListEl)
+    r.setStyle(rereadButton, "display", if reason.len > 0: "block" else: "none")
+    # That every value is measured now is seen in the rows; it is only said.
+    let shown = reason.len > 0
+    r.setStyle(rereadHost, "height", if shown: "auto" else: "0")
+    r.setStyle(rereadHost, "padding", if shown: "6px 12px" else: "0")
+    r.setStyle(rereadHost, "border-bottom",
+      if shown: "1px solid " & borderFaint else: "none")
+
   let panelOwner = getOwner()
   proc mountSection(slug, displayName: string) =
     ## Each section mounts under its own child root, which provides the
@@ -4168,6 +4241,7 @@ proc renderInspectorPanel*[R, E](r: R; vm: EditorVM): E =
   # visual order (header first, then list).
   r.appendChild(sidebarRoot, selectionHeaderEl)
   r.appendChild(sidebarRoot, searchBar)
+  r.appendChild(sidebarRoot, rereadNote)
   r.appendChild(sidebarRoot, sectionListEl)
 
   when isDomViewHost(E):

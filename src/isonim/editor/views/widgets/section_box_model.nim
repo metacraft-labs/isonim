@@ -245,6 +245,18 @@ proc boxModelUniformValue*(vm: EditorVM; shorthand: string): string =
   let parsed = parseNumericDimension(firstValue.strip())
   boxModelDisplayValue(formatExactNumber(parsed.value.get) & parsed.unit)
 
+proc boxModelUnmeasured(vm: EditorVM; shorthand: string): string =
+  ## Why an all-sides field has no value to compare: the reason the preview
+  ## did not measure one of the sides whose declaration is not known either
+  ## (``PropertyInfo.unmeasured``), or "". Such sides may well agree, so the
+  ## field is not `Mixed`. Reactive.
+  for side in boxSides:
+    var found = vm.inspectorProperty(shorthand & "-" & side)
+    if found.isNone: found = vm.inspectorProperty(shorthand)
+    if found.isSome and found.get.authoredValue.len == 0 and
+        found.get.unmeasured.len > 0:
+      return found.get.unmeasured
+
 proc boxModelFieldRefusal*(vm: EditorVM; property: string;
     wiring: InspectorRowWiring): string =
   ## Why the field that edits ``property`` cannot commit now, or "".
@@ -254,7 +266,9 @@ proc boxModelFieldRefusal*(vm: EditorVM; property: string;
   if vm.inspectorProperty(property).isNone:
     return "Can't change " & propertyLabel(property) & " on this element."
   if wiring.readOnlyReason != nil:
-    return wiring.readOnlyReason()
+    result = wiring.readOnlyReason()
+  if result.len == 0 and property in ["margin", "padding"]:
+    result = vm.boxModelUnmeasured(property)
 
 # --------------------------------------------------------------------------- #
 #  Commit.
@@ -896,7 +910,9 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
       r.setAttribute(field, "data-box-model-draft",
         if draft.isSome: "true" else: "false")
       if isUniform:
-        r.setAttribute(field, "placeholder", if text.len == 0: "Mixed" else: "")
+        r.setAttribute(field, "placeholder",
+          if text.len == 0 and vm.boxModelUnmeasured(property).len == 0: "Mixed"
+          else: "")
     createRenderEffect proc() =
       let reason = vm.boxModelFieldRefusal(property, wiring)
       if reason.len > 0:

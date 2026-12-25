@@ -632,8 +632,10 @@ try {
   // page runs on: the same object, at its own time, with the same effect,
   // and no transition or animation event.
   if(run('running')){
-    const notMeasured='Not measured: the page is animating something this value depends on.';
+    const notMeasured='Not measured: an animation or transition on the page affects this value.';
     const notResized='Not resized: the page is animating something this element\'s size depends on. Try again when it has stopped.';
+    // One that is endless, paused or held at its end promises no end.
+    const notResizedStays='Not resized: an animation or transition on the page affects this element\'s size and does not end by itself.';
     const spin='@keyframes atrestspin { to { transform: rotate(360deg); } }\n.destination-card > :first-child { display: inline-block; animation: atrestspin 120s linear infinite; }\n';
     const watch=()=>card().evaluate(()=>{window.__atRestEvents=[];for(const t of ['transitionrun','transitionstart','transitionend','transitioncancel','animationstart','animationcancel','animationend'])window.addEventListener(t,e=>window.__atRestEvents.push(t+':'+(e.propertyName||e.animationName)),true);
       const all=document.getAnimations();window.__atRestSnap={list:all,effects:all.map(a=>a.effect),times:all.map(a=>a.currentTime),tl:document.timeline.currentTime};return all.map(a=>(a.transitionProperty||a.animationName)+':'+a.playState);});
@@ -686,7 +688,7 @@ try {
       const refused=await drag('Resize selected element',-12,0,'up',['width']);
       assert.equal(refused.rule,'nothing',what+': the resize writes nothing');
       assert.deepEqual(starts(refused.sent),[],what+': the press starts no resize');
-      assert.equal(await message(),notResized,what+': the reason is beside the selection');
+      assert.equal(await message(),/container query/.test(what)?notResizedStays:notResized,what+': the reason is beside the selection');
       assert.deepEqual(await ranOn(),allOn(moving),what+': every animation runs on');
       cases.push('a layout transition '+what+': the resize is refused with the reason, and it runs on');
     }
@@ -702,9 +704,24 @@ try {
       const refused=await drag('Resize selected element',-12,0,'up',['width']);
       assert.equal(refused.rule,'nothing','ancestor transform: the resize writes nothing');
       assert.deepEqual(starts(refused.sent),[],'ancestor transform: the press starts no resize');
-      assert.equal(await message(),notResized,'ancestor transform: the reason is beside the selection');
+      assert.equal(await message(),notResizedStays,'ancestor transform: the reason is beside the selection');
       assert.deepEqual(await ranOn(),allOn(moving),'ancestor transform: every animation runs on');
       cases.push('a transform animation on the card\'s parent: the resize is refused with the reason, and it runs on');
+    }
+    // A paused transition on the card, and a CSS animation inside it that
+    // has finished and still applies: neither ends by itself.
+    for(const [what,start,css,state] of [
+      ['paused',n=>{n.style.transition='padding-bottom 120s linear';getComputedStyle(n).paddingBottom;n.style.paddingBottom='30px';getComputedStyle(n).paddingBottom;for(const a of n.getAnimations())a.pause();},'','padding-bottom:paused'],
+      ['held at its end',()=>{},'@keyframes atrestenter { from { height: 10px; } to { height: 24px; } }\n.destination-card > p { animation: atrestenter 50ms linear forwards; }\n','atrestenter:finished']]){
+      await open(base,css);
+      await card().evaluate(start);
+      await p.waitForTimeout(500);
+      assert.deepEqual(await watch(),[state],what+': it still applies');
+      const refused=await drag('Resize selected element',-12,0,'up',['width']);
+      assert.equal(refused.rule,'nothing',what+': the resize writes nothing');
+      assert.equal(await message(),notResizedStays,what+': the reason promises no end');
+      assert.deepEqual(await watch(),[state],what+': it is left as it was');
+      cases.push('an animation '+what+': the resize is refused, and no end is promised');
     }
     // A progress bar elsewhere, and the spinner (a transform) inside the
     // card: the resize runs as the control's, and both run on while it does.

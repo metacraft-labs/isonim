@@ -17,6 +17,7 @@ import isonim/dsl/ui
 import isonim/editor/viewmodels
 import isonim/editor/edit_palette
 import isonim/editor/preview_identity
+import isonim/editor/selection_reread
 import isonim/editor/types
 import isonim/editor/views/preview_mount
 import isonim/editor/views/widgets/property_commit
@@ -341,6 +342,8 @@ __ISONIM_SCENE_GRAPH_WALK__
   const parentListeners = [];
   let bridgeDisposed = false;
   let releaseOwner = null;
+  // What the selection's last read left out and waits for (`openReread`).
+  let openWait = null;
   // Watches the preview's own frame element (see the follow loop below).
   let frameObserver = null;
   function disposeParentBridge() {
@@ -348,6 +351,9 @@ __ISONIM_SCENE_GRAPH_WALK__
     // A document that goes away mid-drag ends the drag without an edit.
     try { cancelHandleDrag(); } catch (error) {}
     bridgeDisposed = true;
+    if (openWait) openWait.gone();
+    for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'])
+      parent.removeEventListener(type, followPointer, true);
     if (frameObserver) { frameObserver.disconnect(); frameObserver = null; }
     for (const [type, listener] of parentListeners)
       parent.removeEventListener(type, listener);
@@ -1403,6 +1409,7 @@ __ISONIM_SCENE_GRAPH_WALK__
           }
           else clearBoxPreview(owner);
           transitions.release();
+          if (openWait) openWait.changed();
           if (window.__isonimSelectedElement !== selected) return;
           placeHandles(selected);
           if (!ok && message) showBoxMessage(selected, String(message));
@@ -2993,7 +3000,7 @@ __ISONIM_SCENE_GRAPH_WALK__
         scrolls: [], refused: true }));
     }
     const hold = { el: el, unread: 0, refused: 0, restored: true, selfMoving: false,
-      still: null, animated: null, kept: [], inForce: [], reason: '' };
+      still: null, animated: null, kept: [], inForce: [], containers: false, reason: '' };
     const changed = [];
     const map = new WeakMap();
     const scrolled = [];
@@ -3158,6 +3165,7 @@ __ISONIM_SCENE_GRAPH_WALK__
         adoptStill();
         const rules = userStateRules();
         hold.unread = rules.unread;
+        hold.containers = rules.containers;
         for (const entry of rules) {
           if (!keepsRunning(entry, hold.kept, rules.containers)) {
             hold.inForce.push(entry);
@@ -3233,7 +3241,7 @@ __ISONIM_SCENE_GRAPH_WALK__
       const parent = flatParent(el);
       let shared = false;
       try { shared = !!parent && /flex|grid/.test(window.getComputedStyle(parent).display); } catch (e) { shared = true; }
-      return running.some((animation) => {
+      return running.filter((animation) => {
         const target = animation.effect && animation.effect.target;
         if (!target) return false;
         if (target === el && !runningTransition(animation)) return false;
@@ -3298,6 +3306,7 @@ __ISONIM_SCENE_GRAPH_WALK__
         return true;
       }
     };
+    const changing = [];
     let frames;
     const keyframes = () => (frames === undefined ? (frames = pageKeyframes()) : frames);
     // What the page's running CSS transitions move (a rule left in force
@@ -3306,6 +3315,7 @@ __ISONIM_SCENE_GRAPH_WALK__
       .map((animation) => animation.transitionProperty);
     for (const entry of hold.inForce) {
       if (!active(entry)) continue;
+      changing.push(entry);
       declaredLonghands(entry.rule, forced);
       movedLonghands(entry.rule, forced, keyframes, transitioning);
       if (!keepsRunning(entry, chain, false)) {
@@ -3360,7 +3370,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     // Said in plain words (editor spec: a refused edit explains the
     // refusal); which rule stays in force is the capture's detail.
     if (hold.inForce.length) {
-      hold.reason = 'Not measured: the page is animating something this value depends on.';
+      hold.reason = 'Not measured: an animation or transition on the page affects this value.';
     }
     hold.value = (property) => {
       if (hold.withheld(property)) return '';
@@ -3368,6 +3378,13 @@ __ISONIM_SCENE_GRAPH_WALK__
       return style.getPropertyValue(property) || '';
     };
     hold.withheldProperties = (properties) => properties.filter((property) => hold.withheld(property));
+    // The running animations that keep in force a rule which changes
+    // something now: those the values not read wait for.
+    hold.causes = () => running.filter((animation) => {
+      const target = animation.effect && animation.effect.target;
+      return !!target && changing.some((entry) =>
+        !keepsRunning(entry, flatChain(target), hold.containers));
+    });
     hold.timings = (read) => {
       hold.unseekEnds();
       if (!hold.still || !adopted) return read();
@@ -3402,10 +3419,14 @@ __ISONIM_SCENE_GRAPH_WALK__
   // running animation leaves the resize as it is.
   function readAtRest(el, read, action, restyles) {
     const hold = holdAtRest(el, action);
+    const moving = restyles ? hold.resizeMoving() : [];
     const refused = hold.inForce.length && ['padding', 'margin', 'width', 'height', 'gap', 'rect']
       .some((property) => hold.withheld(property)) ? hold.reason :
-      restyles && hold.resizeMoving() ? 'Not resized: the page is animating something ' +
-        'this element\'s size depends on. Try again when it has stopped.' : '';
+      !moving.length ? '' : moving.every((animation) => endsIn(animation) !== Infinity) ?
+        'Not resized: the page is animating something this element\'s size depends on. ' +
+          'Try again when it has stopped.' :
+        'Not resized: an animation or transition on the page affects this element\'s size ' +
+          'and does not end by itself.';
     if (refused) {
       const reason = refused;
       hold.release();
@@ -3429,6 +3450,118 @@ __ISONIM_SCENE_GRAPH_WALK__
       hold.release();
     }
   }
+  // In how many milliseconds ``animation`` ends by itself; Infinity for one
+  // that does not: endless, paused, already at its end and held there
+  // (`animation-fill-mode`), or on a timeline time does not move (scroll).
+  function endsIn(animation) {
+    try {
+      if (animation.playState !== 'running' ||
+          !isInterface(animation.timeline, 'DocumentTimeline')) return Infinity;
+      const rate = animation.playbackRate;
+      const now = Number(animation.currentTime) || 0;
+      const left = rate > 0 ? (animation.effect.getComputedTiming().endTime - now) / rate :
+        rate < 0 ? now / -rate : Infinity;
+      // Past what a timer can wait for is no ending to wait for.
+      return left < 2147000000 ? Math.max(0, left) : Infinity;
+    } catch (e) { return Infinity; }
+  }
+  // Whether something is open that reading the selection again must not
+  // disturb, in the preview or in the editor around it: a pressed pointer
+  // (a drag, a scrub), a canvas edit still showing its value, inline text
+  // editing, a menu or a popover, and a field of the inspector being edited.
+  function somethingOpen() {
+    if (handleDrag || Array.from(boxPreviews.values()).some((entry) => !entry.kept)) return true;
+    if (pointerPressed) return true;
+    if (document.querySelector('[data-isonim-inline-editing], ' +
+        '#isonim-editor-context-menu, #isonim-editor-comment-popup')) return true;
+    const shown = (node) => node.getClientRects().length > 0 &&
+      parent.getComputedStyle(node).visibility !== 'hidden';
+    const page = parent.document;
+    const focused = page.activeElement;
+    if (focused && focused.closest('[data-test-id="property-panel"]') &&
+        !focused.hasAttribute('data-inspector-search-input') && !focused.readOnly &&
+        (focused.isContentEditable || /^(TEXTAREA|SELECT)$/.test(focused.tagName) ||
+          (focused.tagName === 'INPUT' &&
+            !/^(button|checkbox|radio|range|reset|submit)$/.test(focused.type)))) return true;
+    return Array.from(page.querySelectorAll('[role="menu"], [role="listbox"], ' +
+      '[role="dialog"], [data-compact-choice-popup]')).some(shown);
+  }
+  // Whether a pointer is pressed, in the preview or in the editor: every drag
+  // and scrub holds one, whatever it does with the event's default. Each
+  // pointer event says so; a release outside both windows is known at the
+  // next one.
+  let pointerPressed = false;
+  function followPointer(event) {
+    const was = pointerPressed;
+    pointerPressed = event.type !== 'pointercancel' && event.buttons > 0;
+    if (was && !pointerPressed && openWait) openWait.changed();
+  }
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) {
+    window.addEventListener(type, followPointer, true);
+    if (parent !== window) parent.addEventListener(type, followPointer, true);
+  }
+  // How the editor reads ``el``, the selection just read, again
+  // (`selection_reread`). When the read left values out, the editor hears
+  // when the last of ``causes`` that ends by itself has ended (finished, or
+  // cancelled: replaced, or its element or rule gone). The listeners are on
+  // those animations and, while a read is deferred, on the preview's and the
+  // editor's window; `release` removes them all.
+  function openReread(el, causes) {
+    const left = new Map(causes.map((animation) => [animation, endsIn(animation)]));
+    const ending = () => Array.from(left.values()).filter((time) => time !== Infinity);
+    const listeners = [];
+    const on = (target, type, listener) => {
+      target.addEventListener(type, listener, true);
+      listeners.push([target, type, listener]);
+    };
+    const wait = { whole: !causes.length, ends: ending().length > 0, endsIn: Math.max(0, ...ending()),
+      ended: null, left: null, changed: () => {} };
+    wait.listen = (ended, gone) => { wait.ended = ended; wait.left = gone; };
+    wait.release = () => {
+      for (const [target, type, listener] of listeners) target.removeEventListener(type, listener, true);
+      listeners.length = 0;
+      wait.changed = () => {};
+    };
+    wait.gone = () => {
+      if (openWait === wait) openWait = null;
+      wait.release();
+      if (wait.left) wait.left();
+    };
+    wait.blocked = somethingOpen;
+    wait.watch = (changed) => {
+      wait.changed = () => changed();
+      for (const view of [window, parent]) {
+        for (const type of ['click', 'keyup', 'focusout'])
+          on(view, type, () => wait.changed());
+      }
+    };
+    wait.read = () => {
+      // A preview that is not shown reads nothing: its reads reach no one.
+      if (bridgeDisposed || window.__isonimSelectedElement !== el || !el.isConnected ||
+          !bridgeFrame.getClientRects().length ||
+          bridgeFrame.getAttribute('srcdoc') !== bridgeSrcdoc) return false;
+      return readSelection(el, el, true);
+    };
+    for (const animation of causes) {
+      const end = () => {
+        left.delete(animation);
+        if (!ending().length && wait.ended) wait.ended();
+      };
+      on(animation, 'finish', end);
+      on(animation, 'cancel', end);
+    }
+    return wait;
+  }
+  // For a read that has no element yet: whether something is open, and
+  // `changed` after each event that may have closed it or when this document
+  // goes, until the function returned is called.
+  window.__isonimSomethingOpen = somethingOpen;
+  window.__isonimWatchOpen = function (changed) {
+    const wait = openWait = openReread(null, []);
+    wait.listen(null, changed);
+    wait.watch(changed);
+    return wait.release;
+  };
   function decidingSideRules(el, hold) {
     const lines = [];
     aliasMemo = new Map();
@@ -3681,6 +3814,14 @@ __ISONIM_SCENE_GRAPH_WALK__
     drillSync(el);
     placeHandles(el);
     if (keptReason) showBoxMessage(el, keptReason);
+    return readSelection(el, previous, false);
+  }
+  // Reads ``el``, the selection, at rest and reports it to the editor; false
+  // when the read was refused or left the page changed (``previous`` is then
+  // the selection again). ``again``: the element was selected already and
+  // only its values are new (`openReread`), so nothing of the selection
+  // itself -- its chrome, an open message, the focus -- is touched.
+  function readSelection(el, previous, again) {
     const source = parseSource(el.getAttribute('data-isonim-src'));
     // The selection and hover chrome are overlays (`syncOutlines`), so the
     // element's computed style is the document's own. It is read at rest
@@ -3689,6 +3830,7 @@ __ISONIM_SCENE_GRAPH_WALK__
     // not read (`hold.withheld`).
     let detail;
     let hold;
+    let causes = [];
     try {
       hold = holdAtRest(el, 'select');
     } catch (error) {
@@ -3773,6 +3915,7 @@ __ISONIM_SCENE_GRAPH_WALK__
       // First, so the editor has each property before a side line names
       // its deciding rule.
       if (withheld.length) {
+        causes = hold.causes();
         detail.sideRules = '@withheld\t' + withheld.join('\u001f') + '\t' +
           hold.reason.replace(/[\t\n]/g, ' ') + (detail.sideRules ? '\n' + detail.sideRules : '');
       }
@@ -3785,6 +3928,10 @@ __ISONIM_SCENE_GRAPH_WALK__
         return false;
       }
     }
+    if (openWait) openWait.release();
+    openWait = openReread(el, causes);
+    detail.again = again;
+    detail.wait = openWait;
     parent.dispatchEvent(new CustomEvent('isonim-preview-element-selected', {detail: detail}));
     return true;
   }
@@ -4413,10 +4560,10 @@ __ISONIM_SCENE_GRAPH_WALK__
   });
   window.__isonimRestoreSelection = function (id) {
     const selectedId = String(id || '');
-    if (!selectedId) return;
+    if (!selectedId) return false;
     layerTree(window.__isonimSelectedElement || document.body);
     const target = document.querySelector('[data-isonim-element-id="' + CSS.escape(selectedId) + '"]');
-    if (target) selectElement(target);
+    return !!target && selectElement(target);
   };
   // SGR: the preview does NOT publish the element tree.
   //
@@ -7054,7 +7201,7 @@ proc installPreviewSelectionBridge*[R, E](r: R; frame: E; vm: EditorVM) =
         color, padding, margin, width, height, borderRadius, borderWidth,
         borderStyle, borderColor, fontSize, fontWeight, lineHeight, boxShadow,
         opacity, rectWidth, rectHeight, textContent, layerTreeJson,
-        styleBindings, computedStyles, sideRules: cstring) =
+        styleBindings, computedStyles, sideRules: cstring; again: bool): bool =
       let line =
         try: parseInt($sourceLine)
         except ValueError: 0
@@ -7096,6 +7243,9 @@ proc installPreviewSelectionBridge*[R, E](r: R; frame: E; vm: EditorVM) =
         $styleBindings,
         $computedStyles,
         $sideRules)
+      # The selection read again (`openReread`): only its values are new.
+      if again: return vm.refreshInspectorSelection(element)
+      result = true
       # SGR: selecting does NOT republish the tree. `selectInspectorElement`
       # re-flags the rows the scene-graph reader already published, which is
       # the same tree walked from the same source. Publishing a second one
@@ -7111,10 +7261,55 @@ proc installPreviewSelectionBridge*[R, E](r: R; frame: E; vm: EditorVM) =
         vm.inspector.activeSection.val = isSpacing
       else:
         vm.inspector.activeSection.val = isLayout
+    # What the read left out, and how to read again (`openReread`).
+    let selectionKey = proc(): string =
+      let story = vm.selectedStory.val
+      story.group & " / " & story.name & " / " &
+        vm.inspector.selectedElement.inPlace.id
+    let selectionRead = proc(whole, ends: bool; endsIn: float;
+        read, blocked: proc(): bool {.closure.};
+        watch: proc(changed: proc() {.closure.}) {.closure.};
+        release: proc() {.closure.};
+        listen: proc(ended, gone: proc() {.closure.}) {.closure.}) =
+      let source = RereadSource(read: read, watch: watch, release: release,
+        blocked: proc(): bool = blocked() or vm.previewReadAwaitsCommit())
+      listen(proc() = vm.inspector.reread.animationsEnded(source),
+        proc() = vm.inspector.reread.stop(source))
+      vm.inspector.reread.noteRead(untrack(selectionKey), source,
+        if whole: roWhole elif ends: roEnds else: roStays, endsIn)
+    createRenderEffect proc() =
+      let selection = selectionKey()
+      untrack(proc() = vm.inspector.reread.selectionIs(selection))
+    # Read again, where no read's element is left to read: here, for every
+    # view that shows a preview, since each installs this bridge.
+    var unwatch: proc() {.closure.} = nil
+    let lookUp = RereadSource(
+      blocked: proc(): bool =
+        var open = false
+        {.emit: [open, " = !!(", frame, ".getClientRects().length && ",
+          frame, ".contentWindow?.__isonimSomethingOpen?.());"].}
+        open or vm.previewReadAwaitsCommit(),
+      watch: proc(changed: proc() {.closure.}) =
+        {.emit: [unwatch, " = (", frame, ".getClientRects().length && ",
+          frame, ".contentWindow?.__isonimWatchOpen?.(", changed, ")) || null;"].},
+      release: proc() =
+        if unwatch != nil: unwatch()
+        unwatch = nil,
+      read: proc(): bool =
+        let id = untrack(proc(): string = vm.inspector.selectedElement.val.id)
+        var found = false
+        {.emit: [found, """ = (function (frame, id) {
+          if (!id || !frame.isConnected || !frame.getClientRects().length) return false;
+          try { return !!frame.contentWindow?.__isonimRestoreSelection?.(id); }
+          catch (error) { return false; }
+        })(""", frame, ", ", id.cstring, ");"].}
+        found)
+    vm.inspector.reread.addLookUp(lookUp)
+    onCleanup(proc() = vm.inspector.reread.removeLookUp(lookUp))
     {.emit: ["""
       globalThis.__isonimPreviewBridge(""", frame, """, 'isonim-preview-element-selected', function (event) {
           const d = event.detail || {};
-          """, selectFromBrowser,
+          const w = """, selectFromBrowser,
         """(
             d.elementId || '', d.sourceKey || '', d.schemaKey || '',
             d.tag || '', d.testId || '', d.className || '', d.role || '',
@@ -7128,8 +7323,10 @@ proc installPreviewSelectionBridge*[R, E](r: R; frame: E; vm: EditorVM) =
             d.lineHeight || '', d.boxShadow || '', d.opacity || '',
             d.rectWidth || '', d.rectHeight || '', d.textContent || '',
             d.layerTree || '', d.styleBindings || '',
-            d.computedStyles || '', d.sideRules || ''
-          );
+            d.computedStyles || '', d.sideRules || '', !!d.again
+          ) ? d.wait : null;
+          if (w) """, selectionRead, """(w.whole, w.ends, w.endsIn, w.read, w.blocked,
+            w.watch, w.release, w.listen);
       });
     """].}
 
