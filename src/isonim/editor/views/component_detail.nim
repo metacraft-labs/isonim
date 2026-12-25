@@ -1177,9 +1177,20 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
             frame.__isonimAutoHeightInstalled = true;
             frame.style.overflow = 'hidden';
             frame.setAttribute('scrolling', 'no');
+            // One observer, on the body of the document that is loaded now.
+            // Loading another document and closing the view both end it.
+            let heightObserver = null, observedDoc = null;
+            const stopObserving = () => {
+              if (heightObserver) heightObserver.disconnect();
+              heightObserver = observedDoc = null;
+            };
+            globalThis.__isonimViewCleanup(frame, stopObserving);
             const resizeFrame = () => {
+              // A load can still arrive after the view was closed.
+              if (frame.__isonimViewDisposed) return;
               try {
                 const doc = frame.contentDocument;
+                if (doc !== observedDoc) stopObserving();
                 if (!doc) return;
                 const body = doc.body;
                 const html = doc.documentElement;
@@ -1194,8 +1205,8 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
                   frame.style.height = `${height}px`;
                   frame.setAttribute('height', String(height));
                 }
-                if (typeof ResizeObserver !== 'undefined' && !doc.__isonimDetailHeightObserver) {
-                  const ro = new ResizeObserver(() => {
+                if (typeof ResizeObserver !== 'undefined' && !heightObserver) {
+                  heightObserver = new ResizeObserver(() => {
                     try {
                       const b = doc.body;
                       const h = doc.documentElement;
@@ -1210,8 +1221,8 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
                       }
                     } catch (_) {}
                   });
-                  ro.observe(body);
-                  doc.__isonimDetailHeightObserver = ro;
+                  heightObserver.observe(body);
+                  observedDoc = doc;
                 }
               } catch (_) {
                 // Cross-origin frames keep their declared height.
