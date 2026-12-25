@@ -1114,6 +1114,7 @@ test-design-review-cli: isonim-review-build
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src tests/test_design_review_cli_init.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src tests/test_design_review_cli_db_health.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src tests/test_design_review_cli_serve_smoke.nim
+    {{rq}} nim c -r --out:build/tests/test_recorded_process tests/test_recorded_process.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src tests/e2e_design_review_cli_init.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src tests/e2e_design_review_cli_serve_lifecycle.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src --path:vendor/chronicles --path:vendor/serialization --path:vendor/json_serialization --path:../nim-faststreams --path:../nim-stew --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -d:nimOldCaseObjects --hints:off tests/test_design_review_cli_seed_run.nim

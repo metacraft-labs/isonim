@@ -7,7 +7,8 @@
 ## (`just build-nginx-fixture`); `ISONIM_NGINX_MODULE` names another module
 ## build (run_mutants.sh's mutants).
 
-import std/[os, osproc, strutils, net, times, monotimes]
+import std/[os, osproc, posix, strutils, net, times, monotimes]
+import ../helpers/recorded_process
 
 const
   repoRoot* = currentSourcePath().parentDir.parentDir.parentDir
@@ -17,6 +18,7 @@ type Fixture* = object
   ## A running nginx of the fixture (one worker), on a free port.
   prefix*, pidFile*, errorLog*: string
   port*: int
+  master: RecordedProcess            ## nginx's master process.
 
 proc readNginxBin(): string =
   for line in readFile(fixtureDir / "env.sh").splitLines:
@@ -64,10 +66,10 @@ proc startFixture*(name = "isonim-route-manifest"): Fixture =
     except CatchableError:
       s.close()
       doAssert getMonoTime() < deadline, "nginx did not open its port"
+  result.master = recordProcess(result.pidFile)
 
 proc stop*(f: Fixture) =
-  ## Stops the nginx this fixture started (its own pid file).
-  if fileExists(f.pidFile):
-    discard execCmd("kill -TERM " & readFile(f.pidFile).strip)
+  ## Stops the nginx this fixture started, unless it has already ended.
+  f.master.signal(SIGTERM)
 
 proc baseUrl*(f: Fixture): string = "http://127.0.0.1:" & $f.port

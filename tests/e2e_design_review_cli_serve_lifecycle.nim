@@ -4,10 +4,11 @@
 ## Boots the cluster via process-compose with an ephemeral PGDATA +
 ## port (same approach as ``e2e_design_review_cli_init.nim``), starts
 ## the daemon, curl's ``/health`` for a 200, SIGTERMs the daemon, and
-## asserts it exits within 5 s with no orphan postgres children.
+## asserts it exits within 5 s and leaves postgres to its own manager.
 
-import std/[json, net, os, osproc, posix, strtabs, strutils, times, unittest]
+import std/[json, net, os, osproc, posix, strtabs, strutils, tempfiles, times, unittest]
 import db_connector/db_postgres
+import helpers/recorded_process
 
 const RepoRoot = currentSourcePath().parentDir().parentDir()
 const ComposeFile = RepoRoot / "process-compose.yaml"
@@ -34,21 +35,6 @@ proc allocateEphemeralPorts(n: int): seq[int] =
       result.add int(p)
   finally:
     for s in socks: s.close()
-
-proc leftoverCliProcesses(cliPath: string): int =
-  ## Count live processes whose full command line references ``cliPath``,
-  ## EXCLUDING the ``pgrep`` invocation itself.  ``pgrep -f`` otherwise
-  ## matches the ``sh -c "pgrep -f <cliPath>"`` wrapper (the pattern
-  ## string is in that wrapper's own argv), which would make a raw
-  ## ``exitCode != 0`` check race/false-positive.  ``pgrep -af`` prints
-  ## "pid cmdline"; we drop any line whose cmdline contains ``pgrep``.
-  let r = execCmdEx("pgrep -af " & quoteShell(cliPath))
-  if r.exitCode != 0: return 0          # nothing matched at all
-  for line in r.output.splitLines():
-    let s = line.strip()
-    if s.len == 0: continue
-    if "pgrep" in s: continue           # the wrapper shell / pgrep itself
-    inc result
 
 proc waitForReady(port: int; timeoutSeconds = 60): bool =
   let deadline = epochTime() + timeoutSeconds.float
@@ -86,8 +72,10 @@ proc runLifecycle() =
   let pgPort = ports[0]
   let httpPort = ports[1]
   let pcAdminPort = ports[2]
-  let tmpRoot = getTempDir() / "isonim_review_e2e_serve"
-  createDir(tmpRoot)
+  # A directory of this run alone: `down` below stops whichever cluster answers
+  # on the socket in it. The name is short because a socket path is limited to
+  # about 100 bytes.
+  let tmpRoot = createTempDir("isonim-pc-", "")
   let dataDir = tmpRoot / ("pg-" & $pgPort & "-" &
       $((int(epochTime() * 1000)) mod 1000000))
   createDir(dataDir)
@@ -105,13 +93,16 @@ proc runLifecycle() =
       " >/dev/null 2>&1"
   discard execShellCmd(upCmd)
   check waitForReady(pgPort, 60)
+  # The server's own pid file, read while it runs: teardown may only signal
+  # this one process. Without a record it signals nothing.
+  var postgres: RecordedProcess
+  try: postgres = recordProcess(dataDir / "postmaster.pid")
+  except IOError as error:
+    checkpoint(error.msg)
+    fail()
   check waitForMigrated(pgPort, 60)
 
-  # Spawn the daemon from this run's own copy of the CLI, so the orphan
-  # probe below matches only processes this test started: other tests that
-  # run concurrently (under `repro test`, every GUI suite) start daemons
-  # from the shared build/bin/isonim-review, and a probe by that path
-  # counted theirs as this daemon's leftovers.
+  # Spawn the daemon from this run's own copy of the CLI, outside any checkout.
   let ownCli = tmpRoot / ("cli-" & $getCurrentProcessId()) / "isonim-review"
   createDir(ownCli.parentDir)
   copyFileWithPermissions(CliPath, ownCli)
@@ -121,10 +112,15 @@ proc runLifecycle() =
   environ["ISONIM_REVIEW_PGHOST"] = "127.0.0.1"
   environ["ISONIM_REVIEW_PGPORT"] = $pgPort
   environ["ISONIM_REVIEW_PORT"] = $httpPort
+  # The daemon starts a second copy of itself only to prepare a local Agent
+  # Harbor. This test is not about that, so switch it off.
+  environ["ISONIM_LOCAL_HARBOR"] = "0"
   let daemon = startProcess(ownCli,
     args = @["serve", "--migrations", MigDir],
     env = environ,
     options = {poStdErrToStdOut, poUsePath})
+  let daemonRecord = RecordedProcess(pid: daemon.processID,
+    startTime: startTimeOf(daemon.processID))
 
   # Wait for /health to answer 200.
   let curl = findExe("curl")
@@ -145,6 +141,10 @@ proc runLifecycle() =
   if healthOk:
     let j = parseJson(healthBody)
     check j["postgres_reachable"].getBool
+
+  # Both recorded processes run now, so what is found below says something.
+  check daemonRecord.isRunning
+  check postgres.isRunning
 
   # SIGTERM the daemon, assert exit within 5 s.
   let shutdownStart = epochTime()
@@ -167,29 +167,29 @@ proc runLifecycle() =
   check elapsed < 5.0
   check exitCode == 0 or exitCode == 143
 
-  # No orphan children: process-compose still owns postgres; the
-  # daemon shouldn't have spawned any other subprocess in this
-  # milestone.  ``waitForExit`` above reaps the daemon itself, but the
-  # kernel may still be tearing down transient descendants for a beat,
-  # so poll until no ``isonim-review`` process remains (bounded), rather
-  # than a single-shot check that races the reaping.
-  var leftoverGone = false
-  let leftoverDeadline = epochTime() + 5.0
-  while epochTime() < leftoverDeadline:
-    if leftoverCliProcesses(ownCli) == 0:
-      leftoverGone = true
-      break
-    sleep(80)
-  check leftoverGone
+  # The daemon is gone, and postgres, which process-compose owns, is not.
+  # Only recorded processes are looked at: a further copy of the CLI that
+  # nobody recorded would not be noticed here.
+  check daemonRecord.waitUntilGone(5_000)
+  check postgres.isRunning
 
   # Tear the cluster down.
-  let downCmd = "process-compose down --config " & ComposeFile.quoteShell &
-      " --unix-socket " & sock &
-      " >/dev/null 2>&1"
-  discard execShellCmd(downCmd)
-  discard execShellCmd("pkill -9 -f 'postgres -D " & dataDir &
-      "' >/dev/null 2>&1")
-  sleep(500)
+  # A server that came up too late to be recorded above still has to be
+  # stopped. The directory is this run's own, so the pid file can only name it.
+  if postgres.pid == 0:
+    try: postgres = recordProcess(dataDir / "postmaster.pid", 1_000)
+    except IOError: discard             # Still not running.
+  let downCmd = "process-compose down --unix-socket " & sock & " >/dev/null 2>&1"
+  check execShellCmd(downCmd) == 0
+  # `down` has to have stopped postgres. If it did not, that is a failure, and
+  # this one server is asked for an immediate shutdown, which also ends its own
+  # children, so that nothing stays behind.
+  let stoppedByDown = postgres.waitUntilGone(10_000)
+  check stoppedByDown
+  if not stoppedByDown:
+    postgres.signal(SIGQUIT)
+    if not postgres.waitUntilGone(5_000): postgres.signal(SIGKILL)
+    check postgres.waitUntilGone(5_000)
   try: removeDir(tmpRoot)
   except OSError: discard
 

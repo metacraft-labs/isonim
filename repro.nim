@@ -769,6 +769,8 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_cli_serve_smoke",        {drNeedsReview}),
   dr("test_design_review_cli_seed_run",           {drNeedsReview}),
   dr("test_design_review_config_agent_backend",   {drNeedsReview}),
+  # Which process a test may signal when it knows it from a pid file.
+  dr("test_recorded_process"),
   # FUP-J — stale-assertion fix: the repo ships NINE migrations
   # (``009_design_review_campaign_restart.sql``, CMP-M7); the test's
   # hardcoded ``== 8`` counts were updated to ``9``.
@@ -1063,8 +1065,7 @@ package isonim:
     #   * `ps`, `pgrep`: the owned-process tests enumerate and reap the
     #     process trees they start (`tests/test_editor_server.py`,
     #     `test_design_review_harbor_preparation.py`,
-    #     `test_editor_source_bindings_gui.mjs`,
-    #     `e2e_design_review_cli_serve_lifecycle.nim`);
+    #     `test_editor_source_bindings_gui.mjs`);
     #   * `curl`: the design-review HTTP route tests drive the serve daemon
     #     with it (`tests/helpers/design_review_http_fixture.nim`).
     # The flake dev shell provides each of them (`flake.nix`), so path-mode
