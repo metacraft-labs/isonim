@@ -1588,6 +1588,197 @@ suite "Editor Shell Views (M2)":
 
       dispose()
 
+  proc platformStory(): StoryRef =
+    StoryRef(group: "StatusBadge", name: "Neutral", kind: skComponent, index: 0)
+
+  proc platformEditor(declared: seq[ComponentPropertyDefinition]): EditorVM =
+    ## An editor on one component story. With ``declared`` properties the
+    ## project states the component's schema; without, the editor builds it.
+    let story = platformStory()
+    result = createEditorVM()
+    result.sidebar.groups.val = @[
+      StoryGroup(name: "Components", kind: skComponent, expanded: true,
+        items: @[StoryItem(name: story.name, kind: story.kind,
+          group: story.group)])
+    ]
+    if declared.len > 0:
+      result.variants.variants.val = @[ComponentVariantDefinition(
+        component: "StatusBadge", variantKey: "neutral", story: story,
+        properties: declared)]
+    result.preview.hook = proc(story: StoryRef;
+        platform: Platform): ProjectPreview =
+      ProjectPreview(status: ppsRendered, story: story,
+        title: story.group & " / " & story.name,
+        documentHtml: "<main>" & story.name & "</main>")
+    discard result.selectStory(story)
+
+  proc declaredPlatform(value: string; options: seq[string] = @[];
+      kind = cpkPlatform): ComponentPropertyDefinition =
+    ComponentPropertyDefinition(name: "platform", kind: kind,
+      value: value, options: options,
+      sourceFile: "components/status_badge.nim", sourceLine: 4,
+      schemaKey: "components.status-badge.properties.platform")
+
+  proc storedPlatform(vm: EditorVM): string =
+    for variant in vm.variants.variants.val:
+      if variant.story == platformStory():
+        for prop in variant.properties:
+          if prop.name == "platform":
+            return prop.value
+
+  proc platformControl(detail: MockNode): MockNode =
+    findByAttr(detail, "data-component-property-control", "platform")
+
+  proc platformControl(vm: EditorVM): MockNode =
+    platformControl(renderComponentDetail[MockRenderer, MockNode](
+      MockRenderer(), vm))
+
+  proc optionLabels(control: MockNode; pressed: string): seq[string] =
+    ## The distinct aria-labels of the options whose aria-pressed is
+    ## ``pressed`` (an option in the strip is listed in the popup too).
+    for node in findAllByAttr(control, "aria-pressed", pressed):
+      let label = node.attributes.getOrDefault("aria-label")
+      if label notin result:
+        result.add label
+
+  const platformOptionPrefix = "Apply component property platform option "
+
+  test "platform property marks the option holding the stored value pressed":
+    ## The pressed option is the one that holds the stored identifier, in the
+    ## strip and in the popup, before and after a choice; no other is pressed.
+    createRoot do (dispose: proc()):
+      let vm = platformEditor(@[])
+      var control = vm.platformControl()
+      require control != nil
+      check vm.storedPlatform() == $pbWeb
+      check control.optionLabels("true") == @[platformOptionPrefix & "Web"]
+      check control.optionLabels("false").len == 6
+      check platformOptionPrefix & "Web" notin control.optionLabels("false")
+
+      let tui = findByAttr(control, "aria-label", platformOptionPrefix & "TUI")
+      require tui != nil
+      tui.fireEvent("click")
+      check vm.storedPlatform() == $pbTui
+      control = vm.platformControl()
+      require control != nil
+      check control.optionLabels("true") == @[platformOptionPrefix & "TUI"]
+      check control.optionLabels("false").len == 6
+      check platformOptionPrefix & "TUI" notin control.optionLabels("false")
+
+      dispose()
+
+  test "a declared platform property without options offers the backends":
+    ## A project may declare the property without listing options. A stored
+    ## backend identifier is then chosen among the backends by display name:
+    ## no text field shows the identifier.
+    createRoot do (dispose: proc()):
+      let vm = platformEditor(@[declaredPlatform($pbTui)])
+      var control = vm.platformControl()
+      require control != nil
+      check control.tag != "input"
+      check control.textContent.contains("TUI")
+      check not control.textContent.contains($pbTui)
+      check control.optionLabels("true") == @[platformOptionPrefix & "TUI"]
+      for name in ["Web", "GPUI", "Freya", "Cocoa", "Android", "iOS"]:
+        check platformOptionPrefix & name in control.optionLabels("false")
+
+      let freya = findByAttr(control, "aria-label",
+        platformOptionPrefix & "Freya")
+      check freya != nil
+      if freya != nil:
+        freya.fireEvent("click")
+      check vm.storedPlatform() == $pbFreya
+      control = vm.platformControl()
+      require control != nil
+      check control.optionLabels("true") == @[platformOptionPrefix & "Freya"]
+
+      dispose()
+
+  test "an empty platform value offers the backends and presses none":
+    createRoot do (dispose: proc()):
+      let vm = platformEditor(@[declaredPlatform("")])
+      let control = vm.platformControl()
+      require control != nil
+      check control.tag == "div"
+      check control.optionLabels("true").len == 0
+      check control.optionLabels("false").len == 7
+
+      dispose()
+
+  test "a platform value that names no backend keeps its text field":
+    ## The project's own word, a wire name or a display name: the field shows
+    ## it as written and stores what is typed as typed.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      for word in ["kiosk", "web", "TUI"]:
+        checkpoint("stored value " & word)
+        let vm = platformEditor(@[declaredPlatform(word)])
+        let field = vm.platformControl()
+        require field != nil
+        check field.tag == "input"
+        check r.inputValue(field) == word
+        r.setInputValue(field, "Tablet")
+        field.fireEvent("change")
+        check vm.storedPlatform() == "Tablet"
+
+      dispose()
+
+  test "a platform property changes control as its value names a backend":
+    ## In one mounted view: committing an identifier replaces the text field
+    ## with the options, undo brings the field back, redo the options.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let vm = platformEditor(@[declaredPlatform("kiosk")])
+      let detail = renderComponentDetail[MockRenderer, MockNode](r, vm)
+      let field = detail.platformControl()
+      require field != nil
+      check field.tag == "input"
+
+      r.setInputValue(field, $pbTui)
+      field.fireEvent("change")
+      check detail.platformControl().optionLabels("true") ==
+        @[platformOptionPrefix & "TUI"]
+      # The replaced field's own blur commits nothing further.
+      field.fireEvent("blur")
+      check vm.storedPlatform() == $pbTui
+      check vm.variants.undoStack.val.len == 1
+
+      check vm.undoComponentVariantEdit()
+      let restored = detail.platformControl()
+      require restored != nil
+      check restored.tag == "input"
+      check r.inputValue(restored) == "kiosk"
+
+      check vm.redoComponentVariantEdit()
+      check detail.platformControl().optionLabels("true") ==
+        @[platformOptionPrefix & "TUI"]
+
+      dispose()
+
+  test "a platform property with declared options offers only those":
+    createRoot do (dispose: proc()):
+      for (value, shown) in [($pbWeb, "Web"), ("web", "web")]:
+        checkpoint("declared option " & value)
+        let vm = platformEditor(@[declaredPlatform(value, @[value])])
+        let control = vm.platformControl()
+        require control != nil
+        check control.optionLabels("false").len == 0
+        check control.optionLabels("true") == @[platformOptionPrefix & shown]
+
+      dispose()
+
+  test "a property of another kind is not offered the backends":
+    ## Whatever its value: empty, or the same text as a backend identifier.
+    createRoot do (dispose: proc()):
+      for value in ["", $pbWeb]:
+        checkpoint("text value '" & value & "'")
+        let vm = platformEditor(@[declaredPlatform(value, kind = cpkText)])
+        let textField = vm.platformControl()
+        require textField != nil
+        check textField.tag == "input"
+
+      dispose()
+
   test "platform property names backends in plain words, stores stable ids":
     ## Editor spec: the editor shows no internal identifiers. The platform
     ## property's value, options and their aria-labels read the backends'

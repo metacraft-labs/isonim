@@ -325,7 +325,7 @@ proc renderComponentPropertyInput[R, E](r: R; vm: EditorVM; frame: E;
   let component = variant.component
   let variantKey = variant.variantKey
   let propName = prop.name
-  let propOptions = prop.options
+  let propOptions = componentPropertyOptions(prop)
   proc choosePropertyOption(nextValue: string): proc() =
     let capturedValue = nextValue
     result = proc() =

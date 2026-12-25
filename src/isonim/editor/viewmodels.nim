@@ -11536,6 +11536,20 @@ func componentPropertyOptionLabel*(kind: ComponentPropertyKind;
         return backendLabel(backend)
   option
 
+func componentPropertyOptions*(prop: ComponentPropertyDefinition): seq[string] =
+  ## The stored values the editor offers for a component property: its
+  ## declared options. A platform declared without options offers every
+  ## backend, stored by its stable identifier, while its value is empty or is
+  ## one of those identifiers. Any other platform value is the project's own
+  ## word: nothing is offered for it, and it stays editable as text.
+  result = prop.options
+  if prop.kind == cpkPlatform and result.len == 0:
+    var backends: seq[string] = @[]
+    for backend in PreviewBackend:
+      backends.add $backend
+    if prop.value.len == 0 or prop.value in backends:
+      result = backends
+
 func componentStateKindLabel*(kind: ComponentStateKind): string =
   case kind
   of cskSize: "size"
