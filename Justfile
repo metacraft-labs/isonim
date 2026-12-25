@@ -113,7 +113,7 @@ check-siblings:
       echo "Locally: clone each one adjacent to this repo (a workspace checkout" >&2
       echo "already has them), e.g.  git -C .. clone git@github.com:metacraft-labs/<name>" >&2
       echo "In CI: the job must run metacraft-labs/metacraft-github-actions/setup-dev-env," >&2
-      echo "which clones every $decl_file entry at its workspace-lock revision." >&2
+      echo "which clones every $decl_file entry at the revision repro.lock or the list records." >&2
       exit 1
     fi
 

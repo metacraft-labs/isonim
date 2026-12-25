@@ -4,7 +4,7 @@ switch("path", "$projectDir/../demos/isonim-replica/src")
 
 # Local workspace paths for sibling repos
 #
-# These checkouts, pinned in `.github/sibling-repos`, are the ONLY place a test
+# These checkouts, listed in `.github/sibling-repos`, are the ONLY place a test
 # build may take them from. Nim drops a `--path` that does not exist without a
 # word, and then looks the import up in the nimble store (`~/.nimble/pkgs2`):
 # with `../nim-faststreams` absent, `import faststreams/outputs` compiled
@@ -29,7 +29,7 @@ block reportMissingSiblings:
       continue
     if not dirExists(workspace & "/" & sibling):
       echo "tests/config.nims: sibling checkout ../" & sibling &
-        " is missing (pinned in .github/sibling-repos); a test importing it" &
+        " is missing (listed in .github/sibling-repos); a test importing it" &
         " cannot compile. Clone it beside this checkout; the nimble store is" &
         " not consulted."
 switch("path", "$projectDir/../../nim-faststreams")

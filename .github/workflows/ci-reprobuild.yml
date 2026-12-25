@@ -76,8 +76,7 @@ jobs:
       # secrets with visibility ALL from being readable in private repos,
       # so we mint per-run tokens from the app secrets stored at repo
       # level (CI_TOKEN_PROVIDER_APP_ID + CI_TOKEN_PROVIDER_PRIVATE_KEY).
-      # Minted before the sibling clones so the workspace-lock manifest
-      # checkout (private metacraft-manifests) can authenticate.
+      # Minted before the sibling clones so that they can authenticate.
       - name: Mint installation token for cross-repo sibling clones
         id: ci_token
         uses: actions/create-github-app-token@v2
@@ -109,10 +108,10 @@ jobs:
 
       - name: Setup dev env (reprobuild flavor)
         # setup-dev-env clones the siblings listed in .github/sibling-repos at
-        # the workspace-lock-pinned revisions before materialising the env.
+        # the revisions `repro.lock` or the list records before materialising the env.
         # (That file used to be misdescribed here as naming
         # codetracer-trace-format / codetracer-trace-format-nim — neither is nor
-        # was in it; it names isonim's own eight Nim siblings.)
+        # was in it; it names isonim's own Nim siblings.)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: reprobuild
