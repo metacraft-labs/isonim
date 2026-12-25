@@ -73,6 +73,31 @@ const server = spawn('python3', [repo + '/tools/editor_server.py', '--directory'
   '--port', '0', '--bind', '127.0.0.1', '--config', config, '--daemon-binary', daemon],
   {env: {...process.env, ISONIM_SOURCE_FRAMEWORK: repo}, stdio: ['ignore', 'pipe', openSync(root + '/server.log', 'w')]});
 
+/** Ends the editor server and waits until it has gone, also when the test has
+ * failed: node would then leave at once, with the server, and perhaps its
+ * daemon, still running over this test's files.
+ *
+ * `tools/editor_server.py` has ended its daemon, by force if needed, within
+ * about 80 seconds (see `ShutdownBudget`), so the limit is above that. A server
+ * that needs longer fails the test, but does not hide an earlier failure. */
+async function stopServer(child, limitMs = 90000) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const gone = new Promise(resolve => child.once('exit', () => resolve(true)));
+  let timer;
+  const late = new Promise(resolve => { timer = setTimeout(() => resolve(false), limitMs); });
+  child.kill('SIGTERM');
+  const stopped = await Promise.race([gone, late]);
+  clearTimeout(timer);
+  if (stopped) return;
+  console.error('The editor server (pid ' + child.pid + ') was still running ' + limitMs / 1000 +
+    ' s after SIGTERM. It is killed now; its daemon may be left behind. Server log: ' + root + '/server.log');
+  process.exitCode = 1;
+  child.kill('SIGKILL');
+  await gone;
+  // A daemon left behind still holds this pipe open, and node would wait for it.
+  child.stdout.destroy();
+}
+
 let browser;
 try {
   const origin = await new Promise((resolve, reject) => {
@@ -185,6 +210,9 @@ try {
   assert.deepEqual(proof.agentRequests, []);
   console.log(JSON.stringify({ok: true, cases: proof.cases.map(c => ({width: c.width, before: c.before})), artifacts: root}));
 } finally {
-  if (browser) await browser.close();
-  server.kill('SIGTERM');
+  try {
+    if (browser) await browser.close();
+  } finally {
+    await stopServer(server);
+  }
 }
