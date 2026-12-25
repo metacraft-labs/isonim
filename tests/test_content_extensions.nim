@@ -8,7 +8,7 @@ type Seen = tuple[text: string, display: bool, line: int]
 var seen: seq[Seen]
 let recording = ContentRenderers(math:
   proc(tex: string; display: bool; location: SourceLocation): ContentFragment =
-    check location.path == "page.md"
+    doAssert location.path == "page.md"
     seen.add (tex, display, location.line)
     mathFragment("<math xmlns=\"http://www.w3.org/1998/Math/MathML\"><mi>x</mi></math>"))
 proc parse(body: string; firstLine = 1): MarkdownDoc =
