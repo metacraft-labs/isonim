@@ -2683,6 +2683,29 @@ test-editor-vector-canvas-gui: _require-dev-chromium node-deps
     {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_canvas_edits_gui.mjs
     {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_refusal_gui.mjs
 
+# What an edit in the inspector, on the Foundations page or from an accepted
+# agent proposal writes to the source, read back from the written file: a
+# token edit writes only that token's declaration; scrubbing, arrow keys and
+# typed values in a numeric field each make one edit; a proposal is refused
+# where a commit would be; shorthand sides follow the rule's declaration
+# order through the write, undo and redo. The editor example's real writer.
+# Shorthand order runs about 300 cases and takes about 20 minutes.
+test-editor-source-writes-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_foundation_token_write_gui.mjs
+    {{rq}} timeout --signal=TERM --kill-after=15s 600s "${ISONIM_SCENARIO_NODE:-node}" tests/verify_ux_numeric_input_parity.mjs
+    {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_proposal_token_gui.mjs
+    {{rq}} timeout --signal=TERM --kill-after=15s 3600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_shorthand_order_gui.mjs
+
+# The width-aware CSS writer against real Chromium: about 500 generated and
+# hand-written sheets, each patched and rendered before and after. A write
+# must render the new value, and a refusal must be one the cascade explains.
+test-editor-css-cascade-chromium: _require-dev-chromium node-deps
+    mkdir -p build
+    {{rq}} nim c --hints:off -d:release --path:src --out:build/css_cascade_probe tests/helpers/css_cascade_probe.nim
+    ISONIM_CSS_CASCADE_PROBE="$PWD/build/css_cascade_probe" {{rq}} timeout --signal=TERM --kill-after=15s 900s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_css_cascade_chromium.mjs
+
 # The agent highlight in a document without the preview's bridge: the
 # control bridge's fixed overlay at the element's box, following it every
 # frame, hidden while the element is out of the document, removed with its

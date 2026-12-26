@@ -108,8 +108,6 @@ try {
     const written=await poll(source,want);
     trail.push({after:(written.last.match(/--wl-[a-z-]+:[^;]*;/g)||[]).join(' ')});
     assert.ok(written.ok,'both tokens are written and nothing else: '+JSON.stringify(written.last.split('.destination-card')[0]));
-    const diagnostics=await p.locator('[data-save-indicator], [data-workspace-edit-diagnostic]').allTextContents().catch(()=>[]);
-    trail.push({diagnostics});
     assert.equal(await pending(),0,'nothing is left pending');
   });
 
