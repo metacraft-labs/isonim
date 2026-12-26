@@ -25,6 +25,7 @@ import array
 import fcntl
 import termios
 from helpers.editor_provider_closure import identity,probe,attest_completion,authenticate_progress,wait_completion
+from helpers.own_child_group import signal_own_child_group
 ROOT=Path(__file__).resolve().parent.parent
 ctypes.CDLL(None).prctl(36,1,0,0,0) # this test process only adopts its descendants
 
@@ -60,7 +61,7 @@ class Closure(unittest.TestCase):
                             with self.assertRaises(AssertionError):attest_completion(private,writers,native,live)
                             (private/'blocked-lifetime.json').write_text(json.dumps({label:probe(point) for label,point in {**writers,'native':native}.items()}))
                             (root/'release-eof').write_text('release')
-                    else:os.killpg(child.pid,signal.SIGKILL)
+                    else:signal_own_child_group(child,signal.SIGKILL)
                     child.wait(timeout=5)
                     # Real adopted descendants must be reaped, not zombies
                     # incorrectly treated as disappearance by a PID snapshot.
@@ -80,7 +81,7 @@ class Closure(unittest.TestCase):
                     self.results.append({'mode':mode,'artifacts':str(root),'origin':state['origin'],'seconds':time.monotonic()-before,'allOriginalPidsAbsent':all(probe(point)['state']=='absent' for point in {**writers,'native':native}.values())})
                     if mode=='force-kill':self.negative_receipts(private,writers,native)
                 finally:
-                    if child.poll() is None:os.killpg(child.pid,signal.SIGKILL);child.wait()
+                    if child.poll() is None:signal_own_child_group(child,signal.SIGKILL);child.wait()
                     if not child.stdin.closed:child.stdin.close()
                     child.stdout.close();log.close()
         print(json.dumps({'actualOwnedProcessControls':self.results}),flush=True)
@@ -120,7 +121,7 @@ class Closure(unittest.TestCase):
                 except (FileNotFoundError,ProcessLookupError):observations[label]={'pid':pid,'state':'absent'}
             fd=os.open(private/'backpressure-before-cleanup.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
             with os.fdopen(fd,'w') as output:json.dump({'monotonic':time.monotonic(),'processes':observations,'writerAlive':writer.is_alive(),'readerAlive':reader.is_alive(),'receivedLineBytes':[len(line) for line in received]},output)
-            if child.poll() is None:os.killpg(child.pid,signal.SIGKILL);child.wait()
+            if child.poll() is None:signal_own_child_group(child,signal.SIGKILL);child.wait()
             writer.join(5);reader.join(5)
             if not child.stdin.closed:child.stdin.close()
             child.stdout.close();log.close()
@@ -182,7 +183,7 @@ class Closure(unittest.TestCase):
                         if not blocked:self.assertLess(time.monotonic(),deadline);time.sleep(.005)
                     with (private/'observed-before-teardown.json').open('w') as output:
                         os.fchmod(output.fileno(),0o600);json.dump({'consumption':consumed,'writers':writers,'native':native,'observerProbe':probe(writers['observer']),'nextBlockingRead':blocked,'progress':progress},output)
-                    if ending=='kill':os.killpg(child.pid,signal.SIGKILL)
+                    if ending=='kill':signal_own_child_group(child,signal.SIGKILL)
                     elif direction=='request':child.stdin.close()
                     else:(root/'exit').write_text('exit')
                     child.wait(timeout=5)
@@ -200,7 +201,7 @@ class Closure(unittest.TestCase):
                     if state.exists():self.assertEqual(json.loads(state.read_text())['origin'],'child-finally')
                     results.append({'direction':direction,'ending':ending,'observedTailBytes':len(tail),'actualPipeEmpty':True,'rejected':True,'artifacts':str(root)})
                 finally:
-                    if child.poll() is None:os.killpg(child.pid,signal.SIGKILL);child.wait()
+                    if child.poll() is None:signal_own_child_group(child,signal.SIGKILL);child.wait()
                     if not child.stdin.closed:child.stdin.close()
                     child.stdout.close();log.close()
         print(json.dumps({'actualConsumedFragmentControls':results}),flush=True)
@@ -225,7 +226,7 @@ class Closure(unittest.TestCase):
             state=wait_completion(private,writers,native,private/'completion-snapshots.json');self.assertEqual(state['origin'],'child-finally')
             print(json.dumps({'actualChunkedUnicodeBytesEqual':True,'chunks':progress['ingress']['chunks'],'artifacts':str(root)}),flush=True)
         finally:
-            if child.poll() is None:os.killpg(child.pid,signal.SIGKILL);child.wait()
+            if child.poll() is None:signal_own_child_group(child,signal.SIGKILL);child.wait()
             if not child.stdin.closed:child.stdin.close()
             child.stdout.close();log.close()
 

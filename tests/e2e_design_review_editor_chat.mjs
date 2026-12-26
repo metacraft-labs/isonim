@@ -66,15 +66,21 @@ const shutdownPolicy = JSON.parse(
     join(projectRoot, "tools/editor_shutdown.json"),
   ),
 );
-// The launcher's documented bound after a graceful daemon exit
-// (tools/editor_server.py, ShutdownBudget): DAEMON_SHUTDOWN_SECONDS for the
-// graceful window plus at most enumeration_seconds for the final reclaim `ps`.
-const shutdownMs =
-  1000 *
-  (2 * shutdownPolicy.http_request_seconds +
-    shutdownPolicy.harbor_teardown_seconds +
-    shutdownPolicy.supervisor_margin_seconds +
-    shutdownPolicy.enumeration_seconds);
+// tools/editor_shutdown.json, supervisors.launcher: a graceful daemon
+// shutdown takes at most stop_seconds (the daemon's own worst case); past it
+// the launcher's supervisor sends SIGKILL, and the launcher waits at most
+// stop_seconds + sweep_seconds for that supervisor.
+const launcherBudget = shutdownPolicy.supervisors.launcher;
+const shutdownMs = 1000 * launcherBudget.stop_seconds;
+const launcherBoundSeconds =
+  launcherBudget.stop_seconds + launcherBudget.sweep_seconds;
+// The test's own supervisor of the launcher: SIGKILL to the launcher's group
+// after the launcher's whole bound, and (nesting rule) a sweep that covers the
+// launcher's daemon supervisor, which may become its orphan, with the
+// policy's nesting margin.
+const launcherStopSeconds = launcherBoundSeconds;
+const launcherSweepSeconds =
+  launcherBoundSeconds + shutdownPolicy.nesting_margin_seconds;
 async function bounded(promise, milliseconds, label, artifacts) {
   let timer;
   try {
@@ -127,9 +133,21 @@ async function startEditor(providerEnv = {}, directory = editorDir) {
       "\nargs = []\nprimer_enabled = false\n",
   );
   const log = createWriteStream(join(artifacts, "server.log"));
+  // The launcher runs under an owned-child supervisor of this test's own
+  // (tools/owned_child.py), so it and everything it starts end with this
+  // test, even if the test dies. The supervisor mirrors the launcher's exit.
   const editorProc = spawn(
     "python3",
     [
+      join(projectRoot, "tools/owned_child.py"),
+      "--stop-seconds",
+      String(launcherStopSeconds),
+      "--sweep-seconds",
+      String(launcherSweepSeconds),
+      "--owner-pid",
+      String(process.pid),
+      "--",
+      "python3",
       join(projectRoot, "tools/editor_server.py"),
       "--directory",
       directory,
@@ -196,96 +214,34 @@ async function startEditor(providerEnv = {}, directory = editorDir) {
 function launcherRunning(launcher) {
   return launcher.proc.exitCode === null && launcher.proc.signalCode === null;
 }
-function processTable() {
-  return execFileSync("ps", ["-eo", "pid=,ppid=,pgid=,sid="], {
-    encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C" },
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 10000,
-  })
-    .split("\n")
-    .map((line) => line.trim().split(/\s+/).map(Number))
-    .filter((row) => row.length === 4 && row.every(Number.isInteger))
-    .map(([pid, parent, group, session]) => ({ pid, parent, group, session }));
-}
-// The bound on the SIGKILL fallback's reclaim of the launcher's process tree.
-const reclaimMs = 10000;
-// The launcher's SIGKILL fallback. The launcher starts the daemon in a session
-// of its own (tools/editor_server.py owned_process), so killing the launcher
-// alone can orphan the daemon and its provider. Like owned_process, reclaim by
-// session: every session a launcher descendant belongs to, except the one this
-// test runner shares with the launcher, whose members are killed by PID
-// instead. Bounded; survivors fail the caller.
-async function killLauncherTree(launcher) {
-  const root = launcher.proc.pid;
-  let rows = [];
-  try {
-    rows = processTable();
-  } catch {}
-  const shared = new Set(
-    rows
-      .filter((row) => row.pid === root || row.pid === process.pid)
-      .map((row) => row.session),
-  );
-  const tree = new Set([root]);
-  for (let size = -1; size !== tree.size; ) {
-    size = tree.size;
-    for (const row of rows) if (tree.has(row.parent)) tree.add(row.pid);
-  }
-  const owned = rows.filter((row) => tree.has(row.pid));
-  const sessions = new Set(
-    owned.map((row) => row.session).filter((session) => !shared.has(session)),
-  );
-  const kill = (target) => {
-    try {
-      process.kill(target, "SIGKILL");
-    } catch {}
-  };
-  launcher.proc.kill("SIGKILL");
-  for (const row of owned) if (shared.has(row.session)) kill(row.pid);
-  const deadline = Date.now() + reclaimMs;
-  for (;;) {
-    let survivors;
-    try {
-      survivors = processTable().filter((row) => sessions.has(row.session));
-    } catch {
-      survivors = null;
-    }
-    if (survivors?.length === 0) break;
-    if (Date.now() >= deadline)
-      throw new Error(
-        `Launcher SIGKILL fallback left owned sessions ${[...sessions].join(",")} ` +
-          `after ${reclaimMs}ms: ` +
-          (survivors
-            ? survivors.map((row) => row.pid).join(",")
-            : "ps failed") +
-          `; artifacts ${launcher.artifacts}`,
-      );
-    for (const group of new Set((survivors ?? []).map((row) => row.group)))
-      kill(-group);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  await bounded(launcher.exit, reclaimMs, "Killed launcher exit");
-}
-// Stops one launcher exactly once and always leaves it gone: SIGTERM for the
-// launcher's owned teardown, then the SIGKILL fallback above if that teardown
-// misses its bound. Repeated calls share the first call's result.
+// Stops one launcher exactly once: SIGTERM to its supervisor, the one process
+// this test started and has not reaped (ChildProcess.kill refuses after the
+// exit). The launcher's owned teardown must finish gracefully within
+// shutdownMs, or the test fails. Past it the launcher's and this test's
+// supervisors force the stop themselves; this test waits for that, never
+// signals anything else, and fails. Repeated calls share the first call's result.
 function reapLauncher(launcher) {
   launcher.stopping ??= (async () => {
     try {
       if (launcherRunning(launcher)) launcher.proc.kill("SIGTERM");
-      return await bounded(
-        launcher.exit,
-        shutdownMs,
-        "Owned launcher/daemon/provider shutdown",
-        launcher.artifacts,
-      );
-    } finally {
       try {
-        if (launcherRunning(launcher)) await killLauncherTree(launcher);
-      } finally {
-        liveLaunchers.delete(launcher);
+        return await bounded(
+          launcher.exit,
+          shutdownMs,
+          "Owned launcher/daemon/provider shutdown",
+          launcher.artifacts,
+        );
+      } catch (error) {
+        await bounded(
+          launcher.exit,
+          1000 * (launcherStopSeconds + launcherSweepSeconds) - shutdownMs,
+          "Supervisor-forced launcher exit",
+          launcher.artifacts,
+        ).catch(() => {});
+        throw error;
       }
+    } finally {
+      liveLaunchers.delete(launcher);
     }
   })();
   return launcher.stopping;
@@ -819,32 +775,55 @@ echo $deliveredContext(input["wire"], input["previous"])
       .split("\n")
       .map((line) => JSON.parse(line));
   function ownedPeer() {
-    // The whole process table with full argv exceeds execFileSync's 1 MiB
-    // default buffer on a busy host (spawnSync ps ENOBUFS).
-    const rows = execFileSync("ps", ["-eo", "pid=,ppid=,lstart=,args="], {
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, LC_ALL: "C" },
-      timeout: 10000,
-    })
+    // Walk pid/ppid only (no command lines) from the launcher's supervisor,
+    // this test's own child. Then re-read parent and start time of those
+    // pids, keep those whose parent is still in the tree, and only then ask
+    // ps for their arguments, with the start time in the same row. A pid
+    // that exited and was reused between the two ps calls would have its
+    // row printed by ps; its start time then differs and the row is dropped
+    // unused, so no other process's arguments reach this test's checks.
+    const ps = (args) =>
+      execFileSync("ps", args, {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        env: { ...process.env, LC_ALL: "C" },
+        timeout: 10000,
+      });
+    const parents = ps(["-A", "-o", "pid=,ppid="])
       .split("\n")
-      .map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(.{24})\s+(.+)$/))
-      .filter(Boolean)
-      .map((match) => ({
-        pid: Number(match[1]),
-        parent: Number(match[2]),
-        started: match[3],
-        args: match[4],
-      }));
+      .map((line) => line.trim().split(/\s+/).map(Number))
+      .filter((row) => row.length === 2 && row.every(Number.isInteger));
     const owned = new Set([launcher.proc.pid]);
     for (let size = -1; size !== owned.size; ) {
       size = owned.size;
-      for (const row of rows) if (owned.has(row.parent)) owned.add(row.pid);
+      for (const [pid, parent] of parents) if (owned.has(parent)) owned.add(pid);
     }
+    const confirmed = new Map(
+      ps(["-o", "pid=,ppid=,lstart=", "-p", [...owned].join(",")])
+        .split("\n")
+        .map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(.{24})\s*$/))
+        .filter(Boolean)
+        .map((match) => [Number(match[1]), Number(match[2]), match[3]])
+        .filter(
+          ([pid, parent]) =>
+            owned.has(pid) && (pid === launcher.proc.pid || owned.has(parent)),
+        )
+        .map(([pid, , started]) => [pid, started]),
+    );
+    const rows = confirmed.size === 0 ? [] :
+      ps(["-o", "pid=,ppid=,lstart=,args=", "-p", [...confirmed.keys()].join(",")])
+        .split("\n")
+        .map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(.{24})\s+(.+)$/))
+        .filter(Boolean)
+        .map((match) => ({
+          pid: Number(match[1]),
+          parent: Number(match[2]),
+          started: match[3],
+          args: match[4],
+        }))
+        .filter((row) => confirmed.get(row.pid) === row.started);
     const peers = rows.filter(
-      (row) =>
-        owned.has(row.pid) &&
-        (row.args === fakeAcpBin || row.args.startsWith(fakeAcpBin + " ")),
+      (row) => row.args === fakeAcpBin || row.args.startsWith(fakeAcpBin + " "),
     );
     assert.equal(
       peers.length,

@@ -17,30 +17,49 @@ import ../../src/isonim/editor/shutdown_policy
 
 type LocalHarbor* = object
   process*: Process
+    ## The owned-child supervisor (tools/owned_child.py) of this runtime's
+    ## child. Its exit status is the child's. It is the only process this
+    ## module ever signals, and only while unreaped.
   stateDir*: string
   executable*: string
-  processGroup*: int
-  ownedSessionRoot: int
-  psExecutable, enumerationPython: string
-  knownMembers: seq[tuple[pid, group: int]]
-  enumerationFailed: bool
+  childPid*: int
+    ## The child's pid, for identity checks only (the preparation helper's
+    ## ready.json names it). It is never signalled from here.
+  statusDir: string
+    ## The private folder of the supervisor's reports: `child <pid>` once it
+    ## has started the child, `exited <pid>` once it has exited. Kept until
+    ## the supervisor is reaped (or retired past its bound), so
+    ## `childRunning` can read the second one; a supervisor whose owner died
+    ## removes it itself.
+  bound: Duration
+  stopDeadline: MonoTime
+    ## Set by `requestStop`: until when `awaitStop` waits for the supervisor.
+  stopRequested: bool
 
-var startupEnumerationPython {.threadvar.}: string
-# Preserve the startup tool provenance when tests or callers later narrow PATH.
-# The managed value belongs to this thread; workers never read another thread's
-# reference. Each owned runtime retains its own provenance for later teardown.
-startupEnumerationPython = findExe("python3")
+const OwnedChildScript = staticRead("../owned_child.py")
+  ## The supervisor, run with `python3 -c`, so an installed editor needs no
+  ## copy of tools/ beside it.
 
-var preparationSessionRoot: int
-  ## Set only in the isolated preparation subprocess. Nested Repro/Harbor
-  ## groups stay in this one owned session so its parent can reclaim them.
+var startupPython {.threadvar.}: string
+# Resolve the interpreter at startup, so tests or callers that later narrow
+# PATH still start supervisors. The value belongs to this thread.
+startupPython = findExe("python3")
 
-proc retainPreparationSession*() =
-  when defined(posix):
-    let pid = posix.getpid()
-    if posix.getsid(pid) != pid:
-      raise newException(IOError, "Harbor preparation requires its own session")
-    preparationSessionRoot = int(pid)
+var retiredSupervisors {.threadvar.}: seq[tuple[process: Process, statusDir: string]]
+  ## Supervisors still stopping their child past their owner's bound, with
+  ## their report folders. They are never signalled again, only reaped once
+  ## they have exited; the folder goes then.
+
+proc reapRetired() =
+  var still: seq[tuple[process: Process, statusDir: string]]
+  for retired in retiredSupervisors:
+    if retired.process.running: still.add retired
+    else:
+      retired.process.close()
+      if retired.statusDir.len > 0:
+        try: removeDir(retired.statusDir)
+        except OSError: discard
+  retiredSupervisors = still
 
 proc createPrivateDirectory*(prefix: string): string =
   when defined(posix):
@@ -82,146 +101,170 @@ proc findHarborSibling*(editorPath: string; explicitPath = ""): string =
       not fileExists(result / "repro.nim")):
     raise newException(IOError, "Selected Harbor source lacks its producer declaration: " & result)
 
-when defined(posix):
-  proc enumeratePids(executable, python: string): string =
-    # A regular-file capture has no EOF dependency on inherited child pipes.
-    # The bounded supervisor owns a separate ps group and reclaims its children
-    # on success or timeout. No reader thread can outlive enumeration.
-    let (capture, path) = createTempFile("isonim-ps-", ".txt")
-    capture.close()
-    defer: removeFile(path)
-    let statusPath = path & ".status"
-    defer:
-      if fileExists(statusPath): removeFile(statusPath)
-    let script = "import os,signal,subprocess,sys,pathlib\nos.setsid()\n" &
-      "try:\n" &
-      " with open(sys.argv[2],'wb') as output:\n" &
-      "  p=subprocess.Popen([sys.argv[1],'-e','-o','pid='],stdout=output,stderr=subprocess.STDOUT)\n" &
-      "  try:\n   code=p.wait(timeout=float(sys.argv[3]))\n" &
-      "  except subprocess.TimeoutExpired:\n   code=124\n" &
-      "  pathlib.Path(sys.argv[2]+'.status').write_text(str(code))\n" &
-      "finally:\n os.killpg(os.getpid(),signal.SIGKILL)\n"
-    let process = startProcess(python,
-      args = @["-c", script, executable, path, $(EnumerationTimeoutMs.float / 1000)],
-      options = {poParentStreams})
-    defer: process.close()
-    let deadline = getMonoTime() + initDuration(milliseconds = EnumerationTimeoutMs + 500)
-    while process.running and getMonoTime() < deadline: sleep(10)
-    if process.running:
-      # Signal before wait/reap while the owned leader's PID is still reserved.
-      # Also cover an unexpectedly delayed or failed capture supervisor.
-      if posix.getsid(Pid(process.processID)) == Pid(process.processID):
-        discard posix.kill(Pid(-process.processID), SIGKILL)
-      else: process.kill()
-    let exitCode = process.waitForExit()
-    if not fileExists(statusPath):
-      raise newException(IOError, "ps supervisor failed or timed out: " & $exitCode)
-    let code = parseInt(readFile(statusPath))
-    if code != 0:
-      raise newException(IOError, "ps failed or timed out: " & $code)
-    result = readFile(path)
+proc dropStatusDir(runtime: var LocalHarbor) =
+  ## Remove the folder of the supervisor's reports. A supervisor that reports
+  ## after this finds no folder; it ignores that.
+  if runtime.statusDir.len > 0:
+    try: removeDir(runtime.statusDir)
+    except OSError: discard
+    runtime.statusDir = ""
 
-  proc ownedSessionGroups(runtime: var LocalHarbor): seq[int] =
-    let sessionId = if runtime.ownedSessionRoot > 0: runtime.ownedSessionRoot else: runtime.processGroup
-    # Repro action workers can create a PG distinct from their wrapper while
-    # remaining in its uniquely owned POSIX session. Enumerate numeric PIDs
-    # only, then use kernel identities to avoid touching another instance.
-    # Revalidate kernel membership before each signal. A dead group's cached
-    # numeric ID may have been reused by an unrelated process.
-    for member in runtime.knownMembers:
-      if posix.getsid(Pid(member.pid)) == Pid(sessionId) and
-          int(posix.getpgid(Pid(member.pid))) == member.group:
-        if member.group notin result: result.add(member.group)
-    if sessionId != preparationSessionRoot and posix.getsid(Pid(sessionId)) == Pid(sessionId) and sessionId notin result:
-      result.add(sessionId)
-    if runtime.enumerationFailed: return
-    var pids: string
-    try:
-      pids = enumeratePids(runtime.psExecutable, runtime.enumerationPython)
-    except CatchableError as e:
-      runtime.enumerationFailed = true
-      stderr.writeLine("Local Harbor process enumeration failed; signalling known groups: " & e.msg)
-      return
-    for line in pids.splitLines():
-      var pid: int
-      try: pid = parseInt(line.strip())
-      except ValueError: continue
-      let owner = posix.getsid(Pid(pid))
-      if owner < 0 and errno != ESRCH:
-        stderr.writeLine("Local Harbor cannot inspect PID " & $pid & ": " & $osLastError())
-      if owner == Pid(sessionId):
-        let group = int(posix.getpgid(Pid(pid)))
-        if group > 0 and group != preparationSessionRoot:
-          if group notin result: result.add(group)
-          if (pid, group) notin runtime.knownMembers:
-            runtime.knownMembers.add((pid, group))
+proc requestStop*(runtime: var LocalHarbor) =
+  ## Ask the supervisor to stop its child, without waiting: SIGTERM to the
+  ## supervisor, which ends the child's group (SIGKILL after its stop budget)
+  ## and, on Linux, the orphans it left. Starts the supervisor's bound, which
+  ## `awaitStop` waits out. A second request changes nothing. Windows has no
+  ## supervisor: there the stop itself happens in `awaitStop` (taskkill).
+  if runtime.process == nil or runtime.stopRequested: return
+  runtime.stopRequested = true
+  runtime.stopDeadline = getMonoTime() + runtime.bound
+  when defined(posix):
+    # `running` reaps an exited supervisor; while it answers true the pid is
+    # still this one unreaped child of ours, so the signal cannot reach
+    # another process.
+    if runtime.process.running:
+      discard posix.kill(Pid(runtime.process.processID), SIGTERM)
 
-proc stop*(runtime: var LocalHarbor) =
-  if runtime.process != nil:
-    let teardownDeadline = getMonoTime() + initDuration(milliseconds = HarborTeardownTimeoutMs)
-    when defined(posix):
-      if runtime.processGroup > 0:
-        # Own the whole isolated session, including Repro action worker PGs.
-        for group in ownedSessionGroups(runtime):
-          discard posix.kill(Pid(-group), SIGTERM)
-        let deadline = teardownDeadline - initDuration(milliseconds = HarborTeardownTimeoutMs div 2)
-        while getMonoTime() < deadline:
-          let groups = ownedSessionGroups(runtime)
-          if not runtime.process.running and groups.len == 1: break
-          var live = false
-          for group in groups:
-            if posix.kill(Pid(-group), 0) == 0: live = true
-          if not live: break
-          sleep(100)
-        for group in ownedSessionGroups(runtime):
-          discard posix.kill(Pid(-group), SIGKILL)
-      elif runtime.process.running:
-        runtime.process.terminate()
+proc stopped*(runtime: var LocalHarbor): bool =
+  ## Whether nothing of the runtime is left to wait for: no supervisor, or
+  ## one that has exited (this reaps it).
+  runtime.process == nil or not runtime.process.running
+
+proc awaitStop*(runtime: var LocalHarbor) =
+  ## Wait for the supervisor until the bound `requestStop` started (asking
+  ## first if nobody has). Never SIGKILLs the supervisor: past the bound the
+  ## closure is reported unconfirmed and the supervisor finishes on its own.
+  reapRetired()
+  if runtime.process == nil:
+    runtime.dropStatusDir()
+    return
+  runtime.requestStop()
+  when defined(posix):
+    let deadline = runtime.stopDeadline
+    while runtime.process.running and getMonoTime() < deadline: sleep(20)
+    if runtime.process.running:
+      stderr.writeLine("Local Harbor closure unconfirmed: supervisor " & $runtime.process.processID &
+        " is still stopping its child")
+      retiredSupervisors.add((runtime.process, runtime.statusDir))
+      runtime.statusDir = ""  # Removed once reaped: it may still report there.
     else:
-      if runtime.process.running:
-        let killer = startProcess("taskkill", args = @["/PID", $runtime.process.processID,
-          "/T", "/F"], options = {poUsePath, poParentStreams})
-        discard killer.waitForExit()
-        killer.close()
-    if runtime.process.waitForExit(max(1, int((teardownDeadline - getMonoTime()).inMilliseconds))) == -1:
-      runtime.process.kill()
-      discard runtime.process.waitForExit()
+      runtime.process.close()
+  else:
+    if runtime.process.running:
+      let killer = startProcess("taskkill", args = @["/PID", $runtime.process.processID,
+        "/T", "/F"], options = {poUsePath, poParentStreams})
+      discard killer.waitForExit()
+      killer.close()
+    discard runtime.process.waitForExit()
     runtime.process.close()
-    runtime.process = nil
-    runtime.processGroup = 0
-    runtime.ownedSessionRoot = 0
+  runtime.process = nil
+  runtime.childPid = 0
+  runtime.stopRequested = false
+  runtime.dropStatusDir()
   # Keep the state directory and log for postmortem inspection.
 
-proc startOwnedProcess*(runtime: var LocalHarbor; command: string;
-    args: seq[string]; workingDir = ""; env: StringTableRef = nil) =
+proc stop*(runtime: var LocalHarbor) =
+  ## Stop the child through its supervisor and wait up to the supervisor's
+  ## bound: `requestStop`, then `awaitStop`.
+  runtime.requestStop()
+  runtime.awaitStop()
+
+proc childRunning*(runtime: LocalHarbor): bool =
+  ## Whether the runtime's child still runs: its supervisor runs and has not
+  ## reported the child's exit. The supervisor outlives its child while it
+  ## ends what the child left behind, so `process.running` alone keeps a
+  ## finished runtime looking alive for up to its sweep time. A report that
+  ## cannot be read counts as an exit: the caller then starts a new runtime
+  ## rather than reuse one it cannot vouch for.
+  if runtime.process == nil or not runtime.process.running: return false
   when defined(posix):
-    runtime.enumerationFailed = false
-    runtime.knownMembers = @[]
-    runtime.psExecutable = findExe("ps")
-    runtime.enumerationPython = startupEnumerationPython
-    if runtime.enumerationPython.len == 0: runtime.enumerationPython = findExe("python3")
-    if runtime.psExecutable.len == 0:
-      raise newException(IOError, "Owned Harbor processes require the POSIX ps executable")
-    discard enumeratePids(runtime.psExecutable, runtime.enumerationPython)
-    # osproc.poDaemon does not create a group on Nim's fork backend. Create
-    # the session before exec instead; no child can escape before ownership.
-    let isolate = if preparationSessionRoot > 0: "os.setpgrp()" else: "os.setsid()"
-    runtime.process = startProcess("python3", workingDir = workingDir, env = env,
-      args = @["-c", "import os,sys; " & isolate & "; os.execvp(sys.argv[1],sys.argv[1:])",
-        command] & args, options = {poUsePath, poParentStreams})
-    let pid = Pid(runtime.process.processID)
-    for attempt in 0 ..< 100:
-      if posix.getpgid(pid) == pid:
-        runtime.processGroup = int(pid)
-        runtime.ownedSessionRoot = if preparationSessionRoot > 0: preparationSessionRoot else: int(pid)
-        return
-      if not runtime.process.running: break
+    # Only `child <the child's pid>`: a missing, unreadable or malformed
+    # report, or none kept, counts as an exit.
+    if runtime.statusDir.len == 0: return false
+    try: return readFile(runtime.statusDir / "status") == "child " & $runtime.childPid & "\n"
+    except IOError, OSError: return false
+  else:
+    true  # No supervisor here: the process is the child itself.
+
+proc childExited*(runtime: LocalHarbor): bool =
+  ## Whether the runtime's child is known to have exited: its supervisor has,
+  ## or reports `exited <the child's pid>`. For an owner that only watches
+  ## for an exit: a report that is missing or cannot be read says nothing
+  ## here, and the supervisor's own state decides. Reuse decisions use
+  ## `childRunning`, which fails closed.
+  if runtime.process == nil or not runtime.process.running: return true
+  when defined(posix):
+    if runtime.statusDir.len == 0: return false
+    try: return readFile(runtime.statusDir / "status") == "exited " & $runtime.childPid & "\n"
+    except IOError, OSError: return false
+  else:
+    false
+
+proc statusFile*(runtime: LocalHarbor): string =
+  ## The supervisor's report file while it is kept, else "" (for tests).
+  if runtime.statusDir.len > 0: runtime.statusDir / "status" else: ""
+
+const OwnedStartupSeconds* = 10
+  ## How long a start waits for the supervisor to report its child. Past it
+  ## the supervisor is asked to stop, within its bound, and the start fails.
+
+proc startOwnedProcess*(runtime: var LocalHarbor; command: string;
+    args: seq[string]; workingDir = ""; env: StringTableRef = nil;
+    budget = HarborSupervisor; supervisorPython = "") =
+  ## Start `command` under an owned-child supervisor with `budget`. The child
+  ## leads its own session and group; the supervisor stops it when asked, or
+  ## when this process ends for any reason. Raises IOError if it cannot start.
+  ## `supervisorPython` replaces the python3 that runs the supervisor (tests).
+  when defined(posix):
+    let python =
+      if supervisorPython.len > 0: supervisorPython
+      elif startupPython.len > 0: startupPython
+      else: findExe("python3")
+    if python.len == 0:
+      raise newException(IOError, "Owned Harbor processes require python3")
+    let directory = createPrivateDirectory("isonim-owned-")
+    runtime.statusDir = directory  # Removed by `stop`, or below if no supervisor starts.
+    let status = directory / "status"
+    runtime.bound = initDuration(seconds = budget.boundSeconds)
+    try:
+      runtime.process = startProcess(python, workingDir = workingDir, env = env,
+        args = @["-c", OwnedChildScript, "--stop-seconds", $budget.stopSeconds,
+          "--sweep-seconds", $budget.sweepSeconds, "--owner-pid", $posix.getpid(),
+          "--status-file", status, "--", command] & args,
+        options = {poParentStreams})
+    except CatchableError:
+      runtime.dropStatusDir()
+      raise
+    let deadline = getMonoTime() + initDuration(seconds = OwnedStartupSeconds)
+    while not fileExists(status):
+      if not runtime.process.running or getMonoTime() >= deadline:
+        runtime.stop()
+        raise newException(IOError, "Could not start owned process " & command)
       sleep(10)
-    runtime.stop()
-    raise newException(IOError, "Could not isolate local Harbor's process group")
+    var report = ""
+    try: report = readFile(status).strip()
+    except IOError, OSError:
+      runtime.stop()
+      raise newException(IOError, "Could not start owned process " & command &
+        ": its supervisor's report cannot be read")
+    # A child that exits at once may already be reported `exited <pid>`.
+    let started = if report.startsWith("child "): "child "
+                  elif report.startsWith("exited "): "exited "
+                  else: ""
+    if started.len == 0:
+      runtime.stop()
+      raise newException(IOError, "Could not start owned process " & command & ": " &
+        report.substr(min(report.len, "error ".len)))
+    let pid = report.substr(started.len)
+    if pid.len == 0 or not pid.allCharsInSet(Digits) or pid.len > 9 or parseInt(pid) <= 1:
+      runtime.stop()
+      raise newException(IOError, "Could not start owned process " & command &
+        ": its supervisor reported no child")
+    runtime.childPid = parseInt(pid)
   else:
     runtime.process = startProcess(command, workingDir = workingDir, env = env,
       args = args, options = {poUsePath, poParentStreams})
+    runtime.childPid = runtime.process.processID
 
 const WorkspaceRoleScript = staticRead("workspace_roles.py")
 
@@ -233,7 +276,7 @@ proc workspaceSourceRole(project, name: string;
   defer: removeDir(directory)
   let output = directory / "report.json"
   var query: LocalHarbor
-  let python = if startupEnumerationPython.len > 0: startupEnumerationPython else: findExe("python3")
+  let python = if startupPython.len > 0: startupPython else: findExe("python3")
   query.startOwnedProcess(python, workingDir = project,
     args = @["-c", WorkspaceRoleScript, "report", project, output])
   try:
@@ -476,7 +519,7 @@ proc prepareLocalHarbor*(cfg: var ReviewConfig;
   # The producer environment may need a cold Repro provider compilation.
   for attempt in 0 ..< 6000:
     if shouldStop != nil and shouldStop(): break
-    if not result.process.running: break
+    if result.childExited: break
     let http = newHttpClient(timeout = 500)
     try:
       let resp = http.get(url & "/api/v1/healthz")

@@ -1113,6 +1113,7 @@ test-design-review-cli: isonim-review-build
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src tests/test_design_review_cli_config.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src tests/test_design_review_cli_init.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src tests/test_design_review_cli_db_health.nim
+    {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src tests/test_design_review_process_compose_probe.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src tests/test_design_review_cli_serve_smoke.nim
     {{rq}} nim c -r --out:build/tests/test_recorded_process tests/test_recorded_process.nim
     {{rq}} nim c -r --path:. --path:src --path:vendor/db_connector/src tests/e2e_design_review_cli_init.nim
@@ -1220,7 +1221,10 @@ test-design-review-harbor-persistent provider harbor="../agent-harbor":
     python3 tests/run_harbor_persistent_live.py --harbor-repo "$(realpath '{{harbor}}')" --ah "$(realpath '{{harbor}}/build/bin/ah')" --provider "{{provider}}" --driver "$(realpath build/bin/test-harbor-persistent-live)"
 
 test-editor-server: isonim-review-build
+    python3 tests/test_owned_child.py
+    {{rq}} node --test tests/test_own_child_group.mjs
     python3 tests/test_editor_server.py
+    python3 tests/test_editor_server_artifacts.py
     python3 tests/test_editor_server_binds_loopback_by_default.py
     python3 tests/test_editor_server_tui_bridge_token.py
     python3 tests/test_editor_server_review_token.py
@@ -1247,6 +1251,7 @@ test-design-review-chat: isonim-review-build fake-acp-agent-build
     {{rq}} nim c -r --path:src --path:vendor/db_connector/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src tests/test_editor_agent_route_ownership.nim
     {{rq}} nim c -r tests/test_editor_agent_harbor.nim
     {{rq}} nim js -r tests/test_editor_agent_harbor.nim
+    python3 tests/test_owned_child.py
     python3 tests/test_editor_server.py
     python3 tests/test_editor_server_binds_loopback_by_default.py
     python3 tests/test_editor_server_tui_bridge_token.py
@@ -1465,32 +1470,93 @@ isonim-review-serve: isonim-review-build
 # Defaults are exported by the Nix dev shell; this target re-exports
 # them so ``just dev-pg-start`` also works under ``nix-shell -p`` or in
 # a non-direnv environment.
+#
+# process-compose listens only on a unix socket in a private (0700)
+# directory of this checkout, ``$ISONIM_REVIEW_PC_SOCKET`` (default
+# ``.dev/process-compose/pc.sock``), and ``dev-pg-stop``/``-reset`` and
+# ``isonim-review db-health`` address it there. Without a socket it would
+# listen on TCP localhost:8080, where a plain ``process-compose down``
+# stops whichever instance answers, whoever started it.
 dev-pg-start:
     #!/usr/bin/env bash
-    set -e
+    set -euo pipefail
     export ISONIM_REVIEW_PGDATA="${ISONIM_REVIEW_PGDATA:-$PWD/.dev/postgres}"
     export ISONIM_REVIEW_PGPORT="${ISONIM_REVIEW_PGPORT:-5533}"
     export ISONIM_REVIEW_MIGRATIONS_DIR="${ISONIM_REVIEW_MIGRATIONS_DIR:-$PWD/db/migrations}"
+    socket="${ISONIM_REVIEW_PC_SOCKET:-$PWD/.dev/process-compose/pc.sock}"
+    # 103 bytes and its NUL fill macOS's sun_path (Linux allows 107); the
+    # health probe in tools/isonim_review/cmd_db_health.nim uses the same limit.
+    if [ "${#socket}" -gt 103 ]; then
+      echo "dev-pg-start: socket path longer than a unix socket allows; set ISONIM_REVIEW_PC_SOCKET to a shorter path: $socket" >&2
+      exit 1
+    fi
+    mkdir -p -- "$(dirname -- "$socket")"
+    chmod 700 -- "$(dirname -- "$socket")"
     # ``-D`` is process-compose's --detached (NOT --hide-disabled, which
     # is the same letter in lowercase).
-    process-compose up -D -f process-compose.yaml --tui=false
+    process-compose up -D -f process-compose.yaml --tui=false \
+      -u "$socket" -L "$(dirname -- "$socket")/process-compose.log"
 
-# Graceful shutdown.  Leaves $ISONIM_REVIEW_PGDATA intact for next run.
+# Graceful shutdown of this checkout's cluster, through its own socket.
+# Leaves $ISONIM_REVIEW_PGDATA intact for next run.
 dev-pg-stop:
     #!/usr/bin/env bash
-    set -e
-    export ISONIM_REVIEW_PGDATA="${ISONIM_REVIEW_PGDATA:-$PWD/.dev/postgres}"
-    export ISONIM_REVIEW_PGPORT="${ISONIM_REVIEW_PGPORT:-5533}"
-    process-compose down -f process-compose.yaml
+    set -euo pipefail
+    socket="${ISONIM_REVIEW_PC_SOCKET:-$PWD/.dev/process-compose/pc.sock}"
+    if [ ! -S "$socket" ]; then
+      echo "dev-pg-stop: no process-compose socket at $socket; nothing to stop"
+      exit 0
+    fi
+    # A socket nobody listens on is left by a process-compose that died: it
+    # names no running instance, so remove it rather than fail. Only a
+    # refused connection (exit 3) says that; a live instance that is slow to
+    # answer is asked to stop as usual.
+    listening=0
+    python3 -c '
+    import socket, sys
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(2)
+    try:
+        s.connect(sys.argv[1])
+    except (ConnectionRefusedError, FileNotFoundError):
+        sys.exit(3)
+    except OSError:
+        pass
+    ' "$socket" 2>/dev/null || listening=$?
+    if [ "$listening" -eq 3 ]; then
+      echo "dev-pg-stop: no process-compose listens on $socket; removing the stale socket"
+      rm -f -- "$socket"
+      exit 0
+    fi
+    process-compose down -u "$socket" -L "$(dirname -- "$socket")/client.log"
 
 # Full wipe: stop + rm -rf the project-local data dir.  Use when the
-# migration history is dirty or the cluster won't start.
-dev-pg-reset:
+# migration history is dirty or the cluster won't start. It refuses while
+# any server still runs on the data dir (one started some other way, or
+# one the stop did not end), as Postgres's own pg_ctl reports it.
+dev-pg-reset: dev-pg-stop
     #!/usr/bin/env bash
+    set -euo pipefail
     export ISONIM_REVIEW_PGDATA="${ISONIM_REVIEW_PGDATA:-$PWD/.dev/postgres}"
-    export ISONIM_REVIEW_PGPORT="${ISONIM_REVIEW_PGPORT:-5533}"
-    -process-compose down -f process-compose.yaml || true
-    rm -rf "$ISONIM_REVIEW_PGDATA"
+    if [ -d "$ISONIM_REVIEW_PGDATA" ]; then
+      if ! command -v pg_ctl >/dev/null 2>&1; then
+        echo "dev-pg-reset: pg_ctl is needed to confirm no server runs on $ISONIM_REVIEW_PGDATA" >&2
+        exit 1
+      fi
+      # pg_ctl status: 0 running, 3 not running, 4 no usable data directory
+      # (a half-initialised one, say). A running server always holds
+      # postmaster.pid, so status 4 without it is safe to wipe.
+      status=0
+      pg_ctl status -D "$ISONIM_REVIEW_PGDATA" >/dev/null 2>&1 || status=$?
+      if [ "$status" -eq 4 ] && [ ! -e "$ISONIM_REVIEW_PGDATA/postmaster.pid" ]; then
+        status=3
+      fi
+      if [ "$status" -ne 3 ]; then
+        echo "dev-pg-reset: a server may still run on $ISONIM_REVIEW_PGDATA (pg_ctl status $status); not wiping it" >&2
+        exit 1
+      fi
+    fi
+    rm -rf -- "$ISONIM_REVIEW_PGDATA"
 
 # Interactive ``psql`` against the running dev cluster.
 dev-pg-psql:

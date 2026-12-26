@@ -4,6 +4,7 @@
 // layout becomes visible to a second user.
 
 import { execSync, spawn } from "node:child_process";
+import { signalOwnChildGroup, spawnOwnGroup } from "../tools/own_child_group.mjs";
 import { mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -144,10 +145,10 @@ function startPageServer() {
   const html = pageHtml();
   const pageDir = mkdtempSync(join(tmpdir(), "isonim-revm8p-page-"));
   writeFileSync(join(pageDir, "index.html"), html);
-  pageServer = spawn(
+  pageServer = spawnOwnGroup(
     "python3",
     ["-m", "http.server", String(PAGE_PORT), "--bind", "127.0.0.1"],
-    { cwd: pageDir, stdio: "ignore", detached: true },
+    { cwd: pageDir, stdio: "ignore" },
   );
   execSync("sleep 1");
 }
@@ -183,7 +184,7 @@ test.after(async () => {
     if (daemonProc) daemonProc.kill("SIGTERM");
   } catch {}
   try {
-    if (pageServer) process.kill(-pageServer.pid);
+    if (pageServer) signalOwnChildGroup(pageServer);
   } catch {}
   try {
     exec(`pg_ctl -D ${pgDataDir} stop -m fast`);

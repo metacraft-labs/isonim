@@ -17,6 +17,7 @@
 // pure DB test that doesn't need the editor server).
 
 import { execSync, spawn } from "node:child_process";
+import { signalOwnChildGroup, spawnOwnGroup } from "../../../tools/own_child_group.mjs";
 import {
   mkdtempSync,
   mkdirSync,
@@ -350,15 +351,15 @@ export async function prepareEditorServingDir(args) {
  */
 export async function startEditorServer(args) {
   const { servingDir, port } = args;
-  const pageServer = spawn(
+  const pageServer = spawnOwnGroup(
     "python3",
     ["-m", "http.server", String(port), "--bind", "127.0.0.1"],
-    { cwd: servingDir, stdio: "ignore", detached: true },
+    { cwd: servingDir, stdio: "ignore" },
   );
   execSync("sleep 1");
   const teardown = _registerTeardown(() => {
     try {
-      process.kill(-pageServer.pid);
+      signalOwnChildGroup(pageServer);
     } catch {}
   });
   const editorUrl = `http://127.0.0.1:${port}/`;

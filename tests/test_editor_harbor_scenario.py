@@ -38,7 +38,7 @@ import urllib.request
 from helpers.review_daemon_token import headers as review_headers
 from helpers.harbor_consumer import resolved_harbor_executable
 from helpers.editor_process_observer import (
-    process_observer, optional_sibling_available, capture_owned, reap_owned,
+    process_observer, optional_sibling_available, capture_owned, require_gone, signal_own_child_group,
     require_exit,
 )
 
@@ -119,6 +119,10 @@ class EditorHarborScenario(unittest.TestCase):
         provider = fixture / 'mock-agent'
         shutil.copyfile(provider_source, provider)
         provider.chmod(0o755)
+        # Arguments are read only for the programs this test identifies by
+        # them: the daemon (and its --internal-harbor-runtime helper, the same
+        # program), the provider copy, and the Harbor service once selected.
+        OBSERVER.name_program(daemon.resolve(), provider.resolve())
         provider_sha = hashlib.sha256(provider_source.read_bytes()).hexdigest()
         self.assertEqual(hashlib.sha256(provider.read_bytes()).hexdigest(), provider_sha,
                          'The sandbox-visible provider must be the exact official build')
@@ -214,6 +218,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                 match = re.search(r'IsoNim: using (.+) via REST at (http://127\.0\.0\.1:\d+)', line)
                 if match:
                     executable = Path(match[1]).resolve()
+                    OBSERVER.name_program(executable)
                     self.assertTrue(executable.is_relative_to(HARBOR.resolve()), 'must use this workspace producer export')
                     self.assertEqual(executable, resolved_harbor_executable('\n'.join(seen), HARBOR))
                     harbor_url = match[2]
@@ -264,6 +269,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                         match=re.search(r'IsoNim: using (.+) via REST at (http://127\.0\.0\.1:\d+)',line)
                         if match:
                             executable=Path(match[1]).resolve()
+                            OBSERVER.name_program(executable)
                             self.assertTrue(executable.is_relative_to(HARBOR.resolve()))
                             self.assertEqual(executable,resolved_harbor_executable('\n'.join(seen),HARBOR))
                             harbor_url=match[2]
@@ -277,7 +283,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                         and '--rest-port' in owned[pid][2] and '--pid-file' in owned[pid][2]]
             self.assertEqual(len(services), 1, 'exactly one owned Harbor service')
             helpers=[pid for pid in descendants(owned,child.pid) if pid in owned
-                     and owned[pid][2] and '--internal-harbor-runtime' in owned[pid][2]]
+                     and len(owned[pid][2])>1 and owned[pid][2][1]=='--internal-harbor-runtime']
             self.assertEqual(len(helpers),1,'automatic selection owns one isolated preparation helper')
             helper_pid=helpers[0]
             helper_args=owned[helper_pid][2]
@@ -293,12 +299,14 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
             service_pids=[pid for pid in descendants(owned,child.pid) if pid in owned
                           and owned[pid][2] in services]
             self.assertEqual(len(service_pids),1)
-            self.assertEqual(os.getsid(service_pids[0]),helper_pid)
+            # helper -> owned-child supervisor -> session leader -> ... -> service
+            supervisor=owned[os.getsid(service_pids[0])][0]
+            self.assertEqual(owned[supervisor][0],helper_pid,'the Harbor service is not owned through the helper')
             (artifacts/'owned-preparation-proof.json').write_text(json.dumps({
                 'helperPid':helper_pid,'servicePid':service_pids[0],
                 'helperDirectoryMode':0o700,'readyFileMode':0o600,
                 'daemonSha256':identities['daemon_sha256'],
-                'producerExecutable':str(executable),'sameOwnedSession':True},indent=2))
+                'producerExecutable':str(executable),'ownedThroughHelperSupervisor':True},indent=2))
             state_dir = Path(services[0][services[0].index('--pid-file') + 1]).parent
             self.assertNotEqual(state_dir, inherited.parent)
             self.assertEqual(state_dir.stat().st_mode & 0o777,0o700)
@@ -464,14 +472,14 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                 try:
                     child.wait(timeout=90)
                 except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    signal_own_child_group(child, signal.SIGKILL)
                     child.wait(timeout=5)
                     cleanup_errors.append('owned daemon shutdown exceeded its normal deadline')
-            # The isolated preparation helper can outlive a crashed native
-            # daemon and keep stderr open. Revalidate only captured identities,
-            # even when the direct child was already reaped before finally.
+            # The preparation helper's supervisor stops it when the daemon
+            # ends, even when the daemon crashed; verify that nothing captured
+            # is left, even when the direct child was already reaped.
             try:
-                reap_owned(OBSERVER, cleanup_owned, [child], seconds=15)
+                require_gone(OBSERVER, cleanup_owned, [child], seconds=15)
             except AssertionError as error:
                 cleanup_errors.append(str(error))
             reader.join(timeout=5)

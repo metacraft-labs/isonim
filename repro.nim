@@ -720,6 +720,7 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_pg_roles"),
   dr("smoke_design_review_pg_dump_restore"),
   dr("e2e_design_review_pg_process_compose"),  # via process-compose on PATH
+  dr("test_design_review_process_compose_probe"),  # process-compose on PATH, no PG
   # Pure parse / ViewModel (MockRenderer / git / fs) — no service, no bin.
   dr("test_design_review_brief_format"),
   dr("test_design_review_brief_index"),
@@ -1062,10 +1063,21 @@ package isonim:
     #     clean-tree gate read and build real repositories;
     #   * `shasum`: the gallery / list-history tests digest their seeded
     #     captures with `shasum -a 256`, as `campaign_routes.nim` does;
-    #   * `ps`, `pgrep`: the owned-process tests enumerate and reap the
-    #     process trees they start (`tests/test_editor_server.py`,
+    #   * `ps`: the editor tests read pid/ppid of the process trees they
+    #     start, to find their own descendants
+    #     (`tests/helpers/editor_process_observer.py`,
     #     `test_design_review_harbor_preparation.py`,
-    #     `test_editor_source_bindings_gui.mjs`);
+    #     `test_editor_source_bindings_gui.mjs`,
+    #     `test_editor_selection_keys_gui.mjs`,
+    #     `e2e_design_review_editor_chat.mjs`; `test_editor_native_acp_shutdown.py`
+    #     through the observer), and `test_runquota_bridge.sh` reads the
+    #     command of the one daemon it started before it stops it. Only
+    #     `test_design_review_harbor_preparation.py` signals a process it
+    #     found so: the one preparation helper whose own ready file names
+    #     its pid, and the service whose pid file the run wrote, to test
+    #     recovery;
+    #   * `pgrep`: no test calls it now; it stays declared (and locked)
+    #     beside `ps`;
     #   * `curl`: the design-review HTTP route tests drive the serve daemon
     #     with it (`tests/helpers/design_review_http_fixture.nim`).
     # The flake dev shell provides each of them (`flake.nix`), so path-mode
@@ -1275,8 +1287,8 @@ package isonim:
       command = "python3 tests/test_editor_source_metadata_transactions.py", cacheable = false,
       actionId = "isonim.source_metadata_execute",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tests/test_editor_source_metadata_transactions.py", "tests/fixtures/editor_inspector_project",
-        "tools/build_source_catalog.py", "tools/editor_server.py", "tools/isonim_review/source_project_lock.nim", drReviewBin])
+      extraInputs = @["tests/test_editor_source_metadata_transactions.py", "tests/helpers/own_child_group.py", "tests/fixtures/editor_inspector_project",
+        "tools/build_source_catalog.py", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/isonim_review/source_project_lock.nim", drReviewBin])
     testExecuteActions.add(sourceMetadataEdge)
 
     # The frontend compiler reads the generated Tailwind input.
@@ -1301,7 +1313,7 @@ package isonim:
       command = "timeout --signal=TERM --kill-after=15s 180s node tests/test_editor_source_bindings_gui.mjs", cacheable = false,
       actionId = "isonim.inspector_bindings_gui_execute", after = @[reviewToolEdge.action, tailwindStylesEdge],
       extraInputs = @["tests/test_editor_source_bindings_gui.mjs", "tests/fixtures/editor_inspector_project",
-        "examples/source_project/editor.nim", "tools/editor_server.py", "tools/build_source_catalog.py", "src",
+        "examples/source_project/editor.nim", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py", "src",
         "build/tailwind-styles.json", drReviewBin])
     inspectorNativeSourceActions.add(sourceBindingsGuiEdge)
     testExecuteActions.add(sourceBindingsGuiEdge)
@@ -1367,7 +1379,7 @@ package isonim:
       actionId = "isonim.c3_execute.color_picker_gui",
       after = @[inspectorBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_color_picker_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/helpers/shown_tooltip.mjs", "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/shown_tooltip.mjs", "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
         "build/editor-inspector", drReviewBin])
     testExecuteActions.add(c3GuiEdge)
     let c2GuardEdge = sh.shell(
@@ -1383,7 +1395,7 @@ package isonim:
         actionId = "isonim.c2_execute." & stem,
         after = @[inspectorBrowserEdge, reviewToolEdge.action],
         extraInputs = @["tests/" & stem & ".mjs", "tests/helpers/editor_control_peer.py",
-          "tests/helpers/shown_tooltip.mjs", "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+          "tests/helpers/shown_tooltip.mjs", "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
           "build/editor-inspector", drReviewBin])
       c2SourceActions.add(edge)
       testExecuteActions.add(edge)
@@ -1401,13 +1413,15 @@ package isonim:
       command = "\"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_popup_gui.mjs", cacheable = false,
       actionId = "isonim.popup_execute.gui",
       after = @[popupBrowserEdge, reviewToolEdge.action],
-      extraInputs = @["tests/test_editor_popup_gui.mjs", "examples/source_project", "build/editor-popup"])
+      extraInputs = @["tests/test_editor_popup_gui.mjs", "tests/helpers/editor_control_peer.py",
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py", "examples/source_project",
+        "build/editor-popup", drReviewBin])
     let popupSelectionRestoreEdge = sh.shell(
       command = "\"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_selection_restore_gui.mjs", cacheable = false,
       actionId = "isonim.popup_execute.selection_restore",
       after = @[popupBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_selection_restore_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tools/editor_server.py", "tools/build_source_catalog.py", "examples/source_project",
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py", "examples/source_project",
         "build/editor-popup", drReviewBin])
     testExecuteActions.add(popupOwnerHmrEdge)
     testExecuteActions.add(popupGeometryEdge)
@@ -1455,7 +1469,11 @@ package isonim:
     let scenarioCleanupEdge = pythonUnittest.run(
       source = "tests/test_editor_scenario_cleanup.py",
       actionId = "isonim.authoring_execute.cleanup",
-      extraInputs = @["tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs", "tests/helpers/editor_process_observer.py"])
+      extraInputs = @[
+        "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_scenario_registration.py",
+        "tests/helpers/editor_sdk_runtime.py", "tests/helpers/editor_workspace_roles.py",
+        "tests/helpers/harbor_consumer.py",
+        "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs", "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py"])
     let closeAckEdge = node(
       args = @["tests/test_editor_close_ack.mjs"],
       actionId = "isonim.authoring_execute.close_ack",
@@ -1469,12 +1487,14 @@ package isonim:
     let assistantEvidenceEdge = pythonUnittest.run(
       source = "tests/test_editor_authoring_assistant_evidence.py",
       actionId = "isonim.authoring_execute.assistant_text",
-      extraInputs = @["tests/helpers/editor_authoring_assistant_evidence.py", "tests/helpers/editor_authoring_evidence.py"])
+      extraInputs = @[
+        "tests/helpers/editor_authoring_responses.py",
+        "tests/helpers/editor_authoring_assistant_evidence.py", "tests/helpers/editor_authoring_evidence.py"])
     testExecuteActions.add(assistantEvidenceEdge)
     let providerClosureEdge = pythonUnittest.run(
       source = "tests/test_editor_provider_closure.py",
       actionId = "isonim.authoring_execute.provider_closure",
-      extraInputs = @["tests/helpers/editor_provider_closure.py", "tests/helpers/editor_provider_wire.py"])
+      extraInputs = @["tests/helpers/own_child_group.py", "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_provider_wire.py"])
     testExecuteActions.add(providerClosureEdge)
     let sdkProtocolEdge = node(
       args = @["tests/test_editor_sdk_protocol_observer.mjs"],
@@ -1519,8 +1539,8 @@ package isonim:
         "tests/scenarios/agent-harbor/authoring-response-sequencing.yaml", "tests/helpers/editor_authoring_operations.py",
         "tests/helpers/editor_authoring_responses.py", "tests/helpers/editor_authoring_assistant_evidence.py", "tests/helpers/editor_close_ack.mjs",
         "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs", "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_provider_wire.py", "tests/helpers/editor_provider_closure.py",
-        "tests/helpers/editor_sdk_runtime.py", "tests/helpers/editor_process_observer.py", "tests/helpers/editor_scenario_barrier.py",
-        "tools/editor_agent_env.py", "tools/editor_server.py", "build/bin/isonim", "build/editor-authoring",
+        "tests/helpers/editor_sdk_runtime.py", "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py", "tests/helpers/editor_scenario_barrier.py",
+        "tools/editor_agent_env.py", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "build/bin/isonim", "build/editor-authoring",
         "../web-site-prototypes/grip/isonim/src", "../web-site-prototypes/grip/isonim/tools",
         "../web-site-prototypes/grip/isonim/.isonim/source-project.json"])
     discard collect("test-editor-authoring-response-sequencing", @[responseSequencingEdge])
@@ -1533,8 +1553,8 @@ package isonim:
         "tests/helpers/editor_authoring_operations.py", "tests/helpers/editor_authoring_responses.py", "tests/helpers/editor_authoring_assistant_evidence.py",
         "tests/helpers/editor_authoring_evidence.py", "tests/helpers/editor_close_ack.mjs",
         "tests/helpers/editor_real_provider.py", "tests/helpers/editor_provider_wire.py", "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
-        "tests/helpers/editor_process_observer.py", "prompts/ai-assistant.md",
-        "tools/agent_session_launcher.py", "tools/editor_agent_env.py", "tools/editor_server.py",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py", "prompts/ai-assistant.md",
+        "tools/agent_session_launcher.py", "tools/editor_agent_env.py", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json",
         "build/bin/isonim", "build/editor-authoring", "../web-site-prototypes/grip/isonim/src",
         "../web-site-prototypes/grip/isonim/tools", "../web-site-prototypes/grip/isonim/.isonim/source-project.json"])
     discard collect("test-editor-authoring-real", @[authoringRealEdge])
@@ -1552,10 +1572,14 @@ package isonim:
       source = "tests/test_editor_scenarios.py",
       actionId = "isonim.scenario_execute.native",
       after = @[controlCliEdge, sourceBrowserEdge, scenarioHostEdge.action, preparationClockPythonEdge, preparationClockNodeEdge],
-      extraInputs = @["tests/test_editor_scenarios.py", "tests/helpers/editor_context_evidence.py", "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
+      extraInputs = @[
+        "tests/helpers/editor_process_observer.py", "tests/helpers/editor_provider_closure.py",
+        "tests/helpers/editor_sdk_runtime.py", "tests/helpers/editor_workspace_roles.py",
+        "tests/helpers/harbor_consumer.py", "tests/helpers/own_child_group.py",
+        "tests/test_editor_scenarios.py", "tests/helpers/editor_context_evidence.py", "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
         "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_scenario_barrier.py",
         "tests/helpers/editor_scenario_network_probe.py", "tests/helpers/editor_scenario_filesystem_probe.py", "tests/helpers/editor_scenario_registration.py", "repro.nim",
-        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tests/scenarios/agent-harbor/README.md", "tools/editor_server.py",
+        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tests/scenarios/agent-harbor/README.md", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json",
         "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md", "examples/source_project", "build/bin/editor-scenario-host",
         "build/bin/isonim", "build/editor-source"])
     fullWorkspaceActions.add(scenarioNativeEdge)
@@ -1563,12 +1587,15 @@ package isonim:
       source = "tests/test_editor_harbor_output_modes.py",
       actionId = "isonim.scenario_execute.harbor_output_modes",
       after = @[controlCliEdge, sourceBrowserEdge, preparationClockPythonEdge],
-      extraInputs = @["tests/test_editor_harbor_output_modes.py", "tests/helpers/editor_scenario_runtime.py",
-        "tests/helpers/editor_process_observer.py", "tests/helpers/editor_preparation_clock.py",
+      extraInputs = @[
+        "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_workspace_roles.py",
+        "tests/helpers/harbor_consumer.py",
+        "tests/test_editor_harbor_output_modes.py", "tests/helpers/editor_scenario_runtime.py",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py", "tests/helpers/editor_preparation_clock.py",
         "tests/helpers/editor_scenario_registration.py", "tests/helpers/editor_sdk_runtime.py",
         "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_scenario_barrier.py",
         "tests/helpers/editor_scenario_network_probe.py", "tests/helpers/editor_scenario_filesystem_probe.py",
-        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tools/editor_server.py", "tools/editor_agent_env.py",
+        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/editor_agent_env.py",
         "tools/agent_session_launcher.py", "tools/build_source_catalog.py", "examples/source_project",
         "prompts/ai-assistant.md", drReviewBin, "build/bin/isonim", "build/editor-source", "repro.nim"])
     fullWorkspaceActions.add(harborOutputModesEdge)
@@ -1577,21 +1604,29 @@ package isonim:
       source = "tests/test_editor_scenario_stress.py",
       actionId = "isonim.scenario_execute.stream_ownership",
       after = @[controlCliEdge, sourceBrowserEdge, scenarioHostEdge.action, preparationClockPythonEdge, preparationClockNodeEdge],
-      extraInputs = @["tests/test_editor_scenario_stress.py", "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
+      extraInputs = @[
+        "tests/helpers/editor_process_observer.py", "tests/helpers/editor_provider_closure.py",
+        "tests/helpers/editor_sdk_runtime.py", "tests/helpers/editor_workspace_roles.py",
+        "tests/helpers/harbor_consumer.py", "tests/helpers/own_child_group.py",
+        "tests/test_editor_scenario_stress.py", "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
         "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_scenario_barrier.py",
         "tests/helpers/editor_scenario_network_probe.py", "tests/helpers/editor_scenario_filesystem_probe.py", "tests/helpers/editor_scenario_registration.py", "repro.nim", "tests/scenarios/agent-harbor/editor-workflows.yaml",
-        "tests/scenarios/agent-harbor/README.md", "tools/editor_server.py", "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md",
+        "tests/scenarios/agent-harbor/README.md", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md",
         "examples/source_project", "build/bin/editor-scenario-host", "build/bin/isonim", "build/editor-source"])
     fullWorkspaceActions.add(scenarioStressEdge)
     let scenarioGuiEdge = pythonUnittest.run(
       source = "tests/run_editor_scenarios_gui.py",
       actionId = "isonim.scenario_execute.gui",
       after = @[controlCliEdge, sourceBrowserEdge, preparationClockPythonEdge, preparationClockNodeEdge],
-      extraInputs = @["tests/run_editor_scenarios_gui.py", "tests/test_editor_scenarios_gui.mjs",
+      extraInputs = @[
+        "tests/helpers/editor_process_observer.py", "tests/helpers/editor_sdk_runtime.py",
+        "tests/helpers/editor_workspace_roles.py", "tests/helpers/harbor_consumer.py",
+        "tests/helpers/own_child_group.py",
+        "tests/run_editor_scenarios_gui.py", "tests/test_editor_scenarios_gui.mjs",
         "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs", "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_provider_wire.py", "tests/helpers/editor_provider_closure.py",
         "tests/helpers/editor_scenario_barrier.py", "tests/helpers/editor_scenario_network_probe.py", "tests/helpers/editor_scenario_filesystem_probe.py", "tests/helpers/editor_scenario_registration.py", "repro.nim",
         "tests/scenarios/agent-harbor/editor-workflows.yaml", "tests/scenarios/agent-harbor/README.md",
-        "tools/editor_server.py", "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md", "examples/source_project",
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md", "examples/source_project",
         "build/bin/isonim", "build/editor-source"])
     fullWorkspaceActions.add(scenarioGuiEdge)
 
@@ -1599,12 +1634,13 @@ package isonim:
       source = "tests/test_editor_source_project.py",
       actionId = "isonim.source_execute.native",
       after = @[controlCliEdge],
-      extraInputs = @["tests/test_editor_source_project.py", "examples/source_project", "tools/build_source_catalog.py", "build/bin/isonim"]))
+      extraInputs = @["tests/helpers/own_child_group.py", "tests/test_editor_source_project.py", "examples/source_project", "tools/build_source_catalog.py", "build/bin/isonim"]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_native_acp_shutdown.py",
       actionId = "isonim.source_execute.native_acp_shutdown",
       after = @[controlCliEdge],
-      extraInputs = @["tests/test_editor_native_acp_shutdown.py", "tests/helpers/review_daemon_token.py",
+      extraInputs = @["tests/helpers/own_child_group.py", "tests/test_editor_native_acp_shutdown.py", "tests/helpers/review_daemon_token.py",
+        "tests/helpers/editor_process_observer.py",
         "tests/helpers/editor_control_peer.py",
         "tools/editor_agent_env.py", "build/bin/isonim"]))
     testExecuteActions.add(node(
@@ -1612,7 +1648,7 @@ package isonim:
       actionId = "isonim.source_execute.gui_cli",
       after = @[controlCliEdge, sourceBrowserEdge],
       extraInputs = @["tests/test_editor_source_gui.mjs", "tests/helpers/editor_control_peer.py", "examples/source_project",
-        "tools/editor_server.py", "build/bin/isonim", "build/editor-source"]))
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "build/bin/isonim", "build/editor-source"]))
 
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_agent_env.py",
@@ -1630,13 +1666,21 @@ package isonim:
       actionId = "isonim.control_execute.gui_cli",
       after = @[controlCliEdge, controlBrowserEdge],
       extraInputs = @["tests/test_editor_control_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tools/editor_server.py", "tools/editor_agent_env.py", "build/bin/isonim", "build/editor-control"]))
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/editor_agent_env.py", "build/bin/isonim", "build/editor-control"]))
 
+    testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_owned_child.py",
+      actionId = "isonim.chat_execute.owned_child",
+      extraInputs = @["tests/test_owned_child.py", "tools/owned_child.py"]))
+    testExecuteActions.add(node(
+      args = @["--test", "tests/test_own_child_group.mjs"],
+      actionId = "isonim.chat_execute.own_child_group",
+      extraInputs = @["tests/test_own_child_group.mjs", "tools/own_child_group.mjs"]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_server.py",
       actionId = "isonim.chat_execute.editor_server",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tests/test_editor_server.py", "tools/editor_server.py", "tools/editor_shutdown.json", drReviewBin,
+      extraInputs = @["tests/test_editor_server.py", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", drReviewBin,
         "examples/source_project", "tools/build_source_catalog.py", "tests/helpers/editor_control_peer.py", "src"]))
     # The launcher's consumer-bridge contract against the private
     # metacraft-web consumer (../metacraft-web). Outside default tests, as
@@ -1648,24 +1692,29 @@ package isonim:
       actionId = "isonim.chat_execute.editor_server_metacraft_web",
       after = @[reviewToolEdge.action],
       extraInputs = @["tests/test_editor_server_metacraft_web.py", "tests/test_editor_server.py",
-        "tools/editor_server.py", "tools/editor_shutdown.json", drReviewBin, "examples/source_project",
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", drReviewBin, "examples/source_project",
         "tools/build_source_catalog.py", "tests/helpers/editor_control_peer.py", "src"])
     discard collect("test-editor-server-metacraft-web", @[editorServerMetacraftWebEdge])
     testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_editor_server_artifacts.py",
+      actionId = "isonim.chat_execute.editor_server_artifacts",
+      extraInputs = @["tests/test_editor_server_artifacts.py", "tools/editor_server.py", "tools/owned_child.py",
+        "tools/editor_shutdown.json"]))
+    testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_server_binds_loopback_by_default.py",
       actionId = "isonim.chat_execute.editor_server_loopback",
-      extraInputs = @["tests/test_editor_server_binds_loopback_by_default.py", "tools/editor_server.py",
+      extraInputs = @["tests/test_editor_server_binds_loopback_by_default.py", "tools/editor_server.py", "tools/owned_child.py",
         "tools/editor_shutdown.json"]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_server_tui_bridge_token.py",
       actionId = "isonim.chat_execute.editor_server_tui_bridge_token",
-      extraInputs = @["tests/test_editor_server_tui_bridge_token.py", "tools/editor_server.py",
+      extraInputs = @["tests/test_editor_server_tui_bridge_token.py", "tools/editor_server.py", "tools/owned_child.py",
         "tools/editor_shutdown.json"]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_server_review_token.py",
       actionId = "isonim.chat_execute.editor_server_review_token",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tests/test_editor_server_review_token.py", "tools/editor_server.py",
+      extraInputs = @["tests/test_editor_server_review_token.py", "tools/editor_server.py", "tools/owned_child.py",
         "tools/editor_shutdown.json", drReviewBin]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_agent_session_launcher.py",
@@ -1682,10 +1731,14 @@ package isonim:
     fullWorkspaceActions.add(pythonUnittest.run(
       source = "tests/test_editor_process_observer.py",
       actionId = "isonim.chat_execute.process_observer",
-      extraInputs = @["tests/test_editor_process_observer.py", "tests/helpers/editor_process_observer.py",
+      extraInputs = @[
+        "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_workspace_roles.py",
+        "tests/helpers/harbor_consumer.py",
+        "tests/test_editor_process_observer.py", "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py",
         "tests/helpers/editor_context_evidence.py", "tests/test_editor_harbor_scenario.py",
         "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_sdk_runtime.py",
-        "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_scenario_registration.py"]))
+        "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_scenario_registration.py",
+        "tests/helpers/owned_cli_pg_processes.py"]))
     # Optional private producer acceptance. With the sibling present, the built
     # official scenario provider must be configured and all real boundaries run.
     # The script delegates producer compilation/environment to the local launcher.
@@ -1694,7 +1747,8 @@ package isonim:
       actionId = "isonim.chat_execute.harbor_preparation",
       after = @[controlCliEdge],
       extraInputs = @["tests/test_design_review_harbor_preparation.py", "tests/helpers/review_daemon_token.py",
-        "tests/helpers/repro_workspace_fixture.py",
+        "tests/helpers/repro_workspace_fixture.py", "tools/editor_shutdown.json",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py",
         "isonim.nimble", "tools/isonim_review", drReviewBin, "build/bin/isonim"]))
     # The same suite from inside a workspace that declares another Harbor: it
     # declares its own fixture Harbor rather than rely on having no workspace.
@@ -1704,7 +1758,8 @@ package isonim:
       after = @[controlCliEdge],
       extraInputs = @["tests/test_design_review_harbor_preparation_workspace.py",
         "tests/test_design_review_harbor_preparation.py", "tests/helpers/review_daemon_token.py",
-        "tests/helpers/repro_workspace_fixture.py",
+        "tests/helpers/repro_workspace_fixture.py", "tools/editor_shutdown.json",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py",
         "tests/helpers/editor_workspace_roles.py", "isonim.nimble", "tools/isonim_review", drReviewBin,
         "build/bin/isonim"]))
 
@@ -1712,9 +1767,11 @@ package isonim:
       source = "tests/test_editor_harbor_scenario.py",
       actionId = "isonim.chat_execute.harbor_scenario",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tests/test_editor_harbor_scenario.py", "tests/helpers/review_daemon_token.py",
+      extraInputs = @[
+        "tests/helpers/editor_workspace_roles.py", "tests/helpers/harbor_consumer.py",
+        "tests/test_editor_harbor_scenario.py", "tests/helpers/review_daemon_token.py",
         "tests/helpers/editor_context_evidence.py",
-        "tests/helpers/editor_process_observer.py",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py",
         "tests/scenarios/agent-harbor/editor-session-continuity.yaml", drReviewBin]))
 
     let fakeAcpToolEdge = buildNimUnittest.build(
@@ -1752,11 +1809,20 @@ package isonim:
         # FakeBridge / fake-acp helpers) are declared inputs alongside
         # ``src`` so a fixture/migration edit invalidates the affected
         # design-review edges.
-        # The Harbor build test imports the editor's local_harbor consumer
-        # module directly, so its sources are a declared input of that edge.
-        extraInputs = @["src", "db", "tests/helpers", "isonim.nimble"] &
-          (if s.stem == "test_design_review_harbor_build":
-            @["tools/isonim_review"] else: @[]))
+        # ``src`` compiles in tools/editor_shutdown.json (shutdown_policy's
+        # staticRead), so every edge declares it. The review tool's modules
+        # (tools/isonim_review: config, cmd_init, cmd_db_health, local_harbor
+        # and the files they compile in) are imported by many of these tests,
+        # directly or through tests/helpers (design_review_http_fixture), so
+        # every edge declares the folder rather than a per-test list that
+        # would miss the next importer. The Harbor build and local Harbor
+        # tests import local_harbor, which embeds tools/owned_child.py.
+        extraInputs = @["src", "db", "tests/helpers", "isonim.nimble",
+          "tools/editor_shutdown.json", "tools/isonim_review"] &
+          (if s.stem in ["test_design_review_harbor_build",
+                         "test_design_review_local_harbor"]:
+            @["tools/owned_child.py"]
+          else: @[]))
       testBuildActions.add(edge.action)
       var req: seq[string] = @[]
       if drNeedsReview in s.needs: req.add drReviewBin
@@ -1811,7 +1877,7 @@ package isonim:
       cacheable = false, actionId = "isonim.flex_metadata_execute.gui",
       after = @[flexMetadataBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_flex_metadata_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
         "build/editor-flex-metadata", drReviewBin])
     testBuildActions.add(flexMetadataBrowserEdge)
     testExecuteActions.add(flexMetadataHeadlessEdge)
@@ -1832,14 +1898,14 @@ package isonim:
       cacheable = false, actionId = "isonim.c4a_execute.compounds",
       after = @[inspectorBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_inspector_compounds_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
         "build/editor-inspector", drReviewBin])
     let c4aGestureEdge = sh.shell(
       command = "timeout --signal=TERM --kill-after=15s 180s \"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_inspector_gestures_gui.mjs",
       cacheable = false, actionId = "isonim.c4a_execute.gestures",
       after = @[inspectorBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_inspector_gestures_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
         "build/editor-inspector", drReviewBin])
     let c4aColorEdge = sh.shell(
       command = "timeout --signal=TERM --kill-after=15s 180s \"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_color_parity.mjs",
@@ -1859,7 +1925,7 @@ package isonim:
         cacheable = false, actionId = "isonim.c4a_execute." & name,
         after = @[tailwindStylesEdge, reviewToolEdge.action],
         extraInputs = @["src", "tests/" & name & ".mjs", "tests/helpers/editor_source_style_workspace.nim",
-          "tests/helpers/editor_control_peer.py", "tests/helpers/stop_editor_server.mjs", "tools/editor_server.py", "tools/build_source_catalog.py",
+          "tests/helpers/editor_control_peer.py", "tests/helpers/stop_editor_server.mjs", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
           "../web-site-prototypes/grip/isonim", "build/tailwind-styles.json", drReviewBin])
       c4aGuiActions.add(gripEdge)
     for action in c4aGuiActions: testExecuteActions.add(action)
@@ -2010,12 +2076,15 @@ package isonim:
       source = "tests/test_editor_scenario_resources.py",
       actionId = "isonim.scenario_execute.resource_visibility",
       after = @[controlCliEdge, sourceBrowserEdge, scenarioHostEdge.action, preparationClockPythonEdge, preparationClockNodeEdge],
-      extraInputs = @["tests/test_editor_scenario_resources.py", "tests/helpers/editor_scenario_runtime.py",
+      extraInputs = @[
+        "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_sdk_runtime.py",
+        "tests/helpers/editor_workspace_roles.py", "tests/helpers/harbor_consumer.py",
+        "tests/test_editor_scenario_resources.py", "tests/helpers/editor_scenario_runtime.py",
         "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
-        "tests/helpers/editor_process_observer.py", "tests/helpers/editor_context_evidence.py",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py", "tests/helpers/editor_context_evidence.py",
         "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_scenario_barrier.py",
         "tests/helpers/editor_scenario_network_probe.py", "tests/helpers/editor_scenario_filesystem_probe.py", "tests/helpers/editor_scenario_registration.py", "repro.nim",
-        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tools/editor_server.py",
+        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json",
         "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md",
         "examples/source_project", "build/bin/editor-scenario-host", "build/bin/isonim", "build/editor-source"])
     fullWorkspaceActions.add(scenarioResourcesEdge)

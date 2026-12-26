@@ -9,7 +9,8 @@
 // Chromium: PLAYWRIGHT_CHROMIUM_EXECUTABLE, when set, is the browser used. Run
 // under `repro exec` with that variable taken from `command -v chromium`.
 
-import { execSync, spawn } from "node:child_process";
+import { execSync } from "node:child_process";
+import { signalOwnChildGroup, spawnOwnGroup } from "../../tools/own_child_group.mjs";
 import { existsSync, mkdtempSync, openSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -41,7 +42,7 @@ export async function startPageServer(port, extraArgs = []) {
   state.logPath = join(logDir, "editor_server.log");
   state.exitCode = null;
   const logFd = openSync(state.logPath, "w");
-  state.server = spawn(
+  state.server = spawnOwnGroup(
     "python3",
     [
       join(isonimRoot, "tools", "editor_server.py"),
@@ -52,7 +53,7 @@ export async function startPageServer(port, extraArgs = []) {
       "--bind", "127.0.0.1",
       ...extraArgs,
     ],
-    { cwd: isonimRoot, stdio: ["ignore", logFd, logFd], detached: true },
+    { cwd: isonimRoot, stdio: ["ignore", logFd, logFd] },
   );
   state.server.on("exit", (code) => {
     state.exitCode = code === null ? "signal" : code;
@@ -77,7 +78,7 @@ export async function startPageServer(port, extraArgs = []) {
 
 export function stopPageServer() {
   try {
-    if (state.server) process.kill(-state.server.pid);
+    if (state.server) signalOwnChildGroup(state.server);
   } catch {}
   state.server = null;
 }

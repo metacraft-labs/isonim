@@ -6,18 +6,31 @@ not a name, data-directory substring or process group.
 """
 import json
 import os
+from pathlib import Path
 import sys
 import signal
-from editor_process_observer import process_observer, capture_owned
+# Run as a script from tests/helpers: import the observer as the tests do.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from helpers.editor_process_observer import process_observer, capture_owned
 
 observer = process_observer()
+# The test root that started this query is its parent: the root and its own
+# descendants (the cluster) are the processes this query reports on. It is
+# told with the start time it has while it is still this query's parent: the
+# parent is alive before and after the read, so the pid cannot have been reused.
+parent = os.getppid()
+observer.tell(parent)
+if os.getppid() != parent:
+    raise RuntimeError("the test root ended while this query started")
 mode = sys.argv[1]
 if mode == "identity":
     pid = int(sys.argv[2])
     table = observer.snapshot()
     row = table[pid]
+    # The arguments of this one queried pid only (the caller checks a
+    # server's data directory), read after its start time is known.
     print(json.dumps({"pid": pid, "ppid": row[0], "birth": row[1],
-                      "argv": row[2], "exe": row[3], "sid": os.getsid(pid)}))
+                      "argv": observer.arguments(pid, row[1]), "exe": row[3], "sid": os.getsid(pid)}))
 elif mode == "orphans":
     if not sys.platform.startswith("linux"):
         raise RuntimeError("Complete Darwin adopted-descendant authority is not implemented; no orphan acceptance")

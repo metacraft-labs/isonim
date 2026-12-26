@@ -137,6 +137,7 @@ class EditorHarborOutputModes(unittest.TestCase):
                 directory.mkdir(mode=0o700)
                 provider = directory/'mock-agent'
                 provider.write_bytes(runtime.provider.read_bytes()); provider.chmod(0o755)
+                runtime.observer.name_program(provider.resolve())  # Identified by its arguments.
                 expected_sha = hashlib.sha256(runtime.provider.read_bytes()).hexdigest()
                 scenario = directory/'scenario.yaml'
                 scenario_text = '''name: REST output mode lifetime

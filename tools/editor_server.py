@@ -13,6 +13,7 @@ import json
 import functools
 import http.client
 import http.server
+import importlib.util
 import ipaddress
 import mimetypes
 import os
@@ -71,11 +72,30 @@ def public_source_manifest(manifest: dict) -> dict:
         public["editableStyleSources"] = []
     return public
 
+def _load_owned_child():
+    """tools/owned_child.py, loaded by path: this file also runs as a module
+    loaded from elsewhere (the tests), where tools/ is not on sys.path."""
+    spec = importlib.util.spec_from_file_location("isonim_owned_child", Path(__file__).resolve().with_name("owned_child.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+owned_child = _load_owned_child()
+
 # Two sequential native HTTP deadlines (creation/delivery and stop), then
-# owned Harbor TERM/KILL/reap and scheduling margin. Session stops run concurrently.
+# owned Harbor TERM/KILL/reap and scheduling margin. Session stops run
+# concurrently. Every process this launcher starts runs under its own
+# owned-child supervisor with one of the policy's budgets
+# (tools/owned_child.py).
 SHUTDOWN_POLICY = json.loads((REPO / "tools/editor_shutdown.json").read_text())
-DAEMON_SHUTDOWN_SECONDS = (2 * SHUTDOWN_POLICY["http_request_seconds"] +
-    SHUTDOWN_POLICY["harbor_teardown_seconds"] + SHUTDOWN_POLICY["supervisor_margin_seconds"])
+_POLICY_ERRORS = owned_child.policy_errors(SHUTDOWN_POLICY)
+if _POLICY_ERRORS:
+    raise RuntimeError("tools/editor_shutdown.json breaks its rules: " + "; ".join(_POLICY_ERRORS))
+SUPERVISORS = SHUTDOWN_POLICY["supervisors"]
+# The daemon's own worst case; the launcher's supervisors wait this long
+# between SIGTERM and SIGKILL. Tests lower it on a loaded module.
+DAEMON_SHUTDOWN_SECONDS = SUPERVISORS["launcher"]["stop_seconds"]
 
 # A source metadata read (`source-project --snapshot`) describes every editable
 # style and parses the whole compiled catalog. On a 24-core host it took 4.2-16.7 s
@@ -146,121 +166,6 @@ def shutdown_signals():
                 signal.signal(signum, handler)
 
 
-class ShutdownBudget:
-    """The wall-clock bound of one owned scope's shutdown.
-
-    The scope's shutdown starts when its `finally` runs, and the known groups
-    get SIGTERM at once. The graceful wait lasts until DAEMON_SHUTDOWN_SECONDS
-    after that SIGTERM, so the daemon keeps its whole budget, supervisor
-    margin included. Every `ps` enumeration of the scope draws on one shared
-    allowance of supervisor_margin_seconds and is limited to what is left of
-    it; once it is spent, enumeration is skipped and only the known groups are
-    signalled. The SIGTERM round's `ps` runs inside the graceful window. If
-    the daemon exits gracefully, the final reclaim `ps` is further limited to
-    the larger of enumeration_seconds and the time left in the graceful
-    window. If it does not, the SIGKILL rounds' `ps` runs after the window on
-    the whole unspent allowance, so they can still reach a process group
-    created after SIGTERM.
-
-    After a graceful exit one scope therefore finishes within
-    DAEMON_SHUTDOWN_SECONDS + enumeration_seconds (76 s with the shipped
-    policy); after a forced one, within DAEMON_SHUTDOWN_SECONDS +
-    supervisor_margin_seconds (80 s). Both add the reap of a `ps` killed at
-    its limit, and the forced case the reap of the killed leader. When `ps`
-    returns promptly the excess over DAEMON_SHUTDOWN_SECONDS is only the time
-    `ps` actually takes. Scopes do not share a budget: a scope nested in
-    another (the frontend in the daemon's scope) shuts down first, so N nested
-    scopes finish within N times that bound.
-    """
-
-    def __init__(self):
-        self.graceful_deadline = time.monotonic() + DAEMON_SHUTDOWN_SECONDS
-        self.enumeration_remaining = SHUTDOWN_POLICY["supervisor_margin_seconds"]
-        self.exited_gracefully = False
-
-    def graceful_wait(self):
-        return max(0.0, self.graceful_deadline - time.monotonic())
-
-    def enumeration_limit(self):
-        if self.exited_gracefully:
-            return min(self.enumeration_remaining,
-                       max(SHUTDOWN_POLICY["enumeration_seconds"], self.graceful_wait()))
-        return self.enumeration_remaining
-
-
-def owned_session_groups(session_id, ps_executable=None, known_groups=None, budget=None, enumerate=True):
-    # Enumerate only numeric PIDs; kernel session identities cover child PGs
-    # created by Repro while excluding other editors and detached services.
-    groups = set()
-    identities = known_groups if known_groups is not None else {}
-    for group, members in list(identities.items()):
-        for pid in list(members):
-            try:
-                if os.getsid(pid) == session_id and os.getpgid(pid) == group:
-                    groups.add(group)
-            except ProcessLookupError:
-                pass
-    try:
-        if os.getsid(session_id) == session_id:
-            groups.add(session_id)
-            identities.setdefault(session_id, set()).add(session_id)
-    except ProcessLookupError:
-        pass
-    if not enumerate:
-        return groups
-    limit = SHUTDOWN_POLICY["enumeration_seconds"] if budget is None else budget.enumeration_limit()
-    if limit <= 0:
-        print(f"Owned session {session_id}: shutdown enumeration allowance of "
-              f"{SHUTDOWN_POLICY['supervisor_margin_seconds']} s spent; signalling known groups without enumeration",
-              file=sys.stderr)
-        return groups
-    started = time.monotonic()
-    try:
-        pids = subprocess.check_output([ps_executable or "ps", "-e", "-o", "pid="], text=True, timeout=limit)
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-        print(f"Owned session {session_id}: process enumeration failed; signalling known groups: {error}", file=sys.stderr)
-        return groups
-    finally:
-        if budget is not None:
-            budget.enumeration_remaining -= time.monotonic() - started
-    for item in pids.split():
-        try:
-            pid = int(item)
-            if os.getsid(pid) == session_id:
-                group = os.getpgid(pid)
-                groups.add(group)
-                identities.setdefault(group, set()).add(pid)
-        except ValueError:
-            print(f"Owned session {session_id}: invalid PID in process enumeration", file=sys.stderr)
-        except OSError as error:
-            if isinstance(error, ProcessLookupError):
-                continue
-            print(f"Owned session {session_id}: cannot inspect PID {item}: {error}", file=sys.stderr)
-    return groups
-
-
-def signal_owned_session(session_id, signum, ps_executable=None, known_groups=None, budget=None, enumerate=True,
-                         already_signalled=frozenset()):
-    groups = owned_session_groups(session_id, ps_executable, known_groups, budget, enumerate)
-    for group in groups - already_signalled:
-        try:
-            os.killpg(group, signum)
-        except ProcessLookupError:
-            pass
-    return groups
-
-
-# The preflight proves that `ps` exists and enumerates; it does not measure the
-# host. On a 24-core host, `ps -e` took over the 1 s enumeration limit at load
-# 150-200 (2026-11-13), and a preflight then bounded by the 5 s supervisor
-# margin timed out after 5.29 s at load about 185 (2026-11-16). Either way the
-# launcher refused to start. The preflight runs before anything is owned, so
-# it is not part of any shutdown budget; it gets three supervisor margins
-# (15 s with the shipped policy), which still refuses a hung `ps` in bounded
-# time. Owned shutdown enumeration is bounded separately by ShutdownBudget.
-PS_PREFLIGHT_SECONDS = 3 * max(SHUTDOWN_POLICY["supervisor_margin_seconds"], SHUTDOWN_POLICY["enumeration_seconds"])
-
-
 @contextmanager
 def removed_on_exit(directory):
     """Remove ``directory`` (the daemon's private token directory) on exit."""
@@ -270,38 +175,45 @@ def removed_on_exit(directory):
         shutil.rmtree(directory, ignore_errors=True)
 
 
+def start_owned(args, kind, **kwargs):
+    """Start ``args`` under an owned-child supervisor with ``kind``'s budget.
+
+    Returns the supervisor's Popen: its ``poll``/``wait``/``returncode`` are
+    the child's own, and ``child_pid`` is the child's pid, for identity only.
+    """
+    budget = SUPERVISORS[kind]
+    stop_seconds = DAEMON_SHUTDOWN_SECONDS if kind == "launcher" else budget["stop_seconds"]
+    process = owned_child.start(args, stop_seconds, budget["sweep_seconds"], **kwargs)
+    process.owned_bound = stop_seconds + budget["sweep_seconds"]
+    return process
+
+
+def stop_owned(process):
+    """Stop one owned child through its supervisor, within its bound.
+
+    Answers whether the supervisor exited; it is never SIGKILLed.
+    """
+    return owned_child.stop(process, process.owned_bound)
+
+
 @contextmanager
-def owned_process(args, require_clean_exit=False, **kwargs):
-    ps_executable = shutil.which("ps")
-    if not ps_executable:
-        raise RuntimeError("Owned editor processes require the POSIX ps executable")
-    try:
-        subprocess.run([ps_executable, "-e", "-o", "pid="], check=True, stdout=subprocess.DEVNULL, timeout=PS_PREFLIGHT_SECONDS)
-    except (OSError, subprocess.SubprocessError) as error:
-        raise RuntimeError(f"POSIX ps preflight failed: {error}") from error
-    known_groups = {}
-    process = subprocess.Popen(args, start_new_session=True, **kwargs)
+def owned_process(args, require_clean_exit=False, kind="launcher", **kwargs):
+    """Run ``args`` for the scope; stop it, and only it, when the scope ends.
+
+    The child leads its own session and group under a supervisor of its own,
+    which ends the child's group on SIGTERM (SIGKILL after its stop budget) or
+    when this launcher ends for any reason. Nothing is chosen from a process
+    listing. A graceful daemon shutdown also closes its own Harbor children.
+    """
+    process = start_owned(args, kind, **kwargs)
     try:
         yield process
     finally:
-        # A graceful daemon shutdown also closes the independently owned Harbor
-        # group. Kill the wrapper group only if graceful shutdown cannot finish.
-        # The known groups get SIGTERM before `ps` runs, so a slow enumeration
-        # delays only the groups it discovers.
-        budget = ShutdownBudget()
-        terminated = signal_owned_session(process.pid, signal.SIGTERM, ps_executable, known_groups, enumerate=False)
-        signal_owned_session(process.pid, signal.SIGTERM, ps_executable, known_groups, budget,
-                             already_signalled=terminated)
-        try:
-            process.wait(timeout=budget.graceful_wait())
-            budget.exited_gracefully = True
-        except subprocess.TimeoutExpired:
-            print("Owned editor process exceeded shutdown budget; provider closure is unconfirmed", file=sys.stderr)
-            signal_owned_session(process.pid, signal.SIGKILL, ps_executable, known_groups, budget)
-            process.wait()
-        finally:
-            # Command wrappers may exit before descendants; reclaim their group.
-            signal_owned_session(process.pid, signal.SIGKILL, ps_executable, known_groups, budget)
+        running = process.poll() is None
+        closed = stop_owned(process)
+        if not closed or (running and process.returncode == -signal.SIGKILL):
+            print("Owned editor process exceeded shutdown budget; provider closure is unconfirmed"
+                  + ("" if closed else f": supervisor {process.pid} is still stopping its child"), file=sys.stderr)
         if require_clean_exit and process.returncode != 0:
             raise RuntimeError(f"Owned editor daemon did not exit cleanly: {process.returncode}")
 
@@ -582,24 +494,44 @@ class EditorHTTPServer(http.server.ThreadingHTTPServer):
         self.app_backend_proc = None
         self.app_backend_url = ""
         self.app_backend_cmd = None
+        # Supervisors still stopping their child past their bound. They are
+        # never signalled again, only reaped once they exit.
+        self.retired_lock = threading.Lock()
+        self.retired_owned = []
         super().__init__(*args, **kwargs)
+
+    def retire_owned(self, process):
+        """Stop an owned child through its supervisor; keep it to reap later
+        if the supervisor is still stopping it past its bound."""
+        if not stop_owned(process):
+            with self.retired_lock:
+                self.retired_owned.append(process)
+
+    def keep_owned(self, process):
+        """Ask an owned child's supervisor to stop and keep it, without
+        waiting: it may still be ending what its child left. ``server_close``
+        waits for it until its bound, counted from now, ends."""
+        self.reap_retired()
+        process.send_signal(signal.SIGTERM)  # Its supervisor; a no-op once reaped.
+        process.owned_deadline = time.monotonic() + process.owned_bound
+        with self.retired_lock:
+            self.retired_owned.append(process)
+
+    def reap_retired(self):
+        with self.retired_lock:
+            self.retired_owned = [process for process in self.retired_owned if process.poll() is None]
 
     def ensure_app_backend(self, source_root: Path, command: list[str]) -> str:
         with self.app_backend_lock:
-            if self.app_backend_proc is not None and self.app_backend_proc.poll() is None and self.app_backend_cmd == command:
+            # The backend itself, not only its supervisor, which outlives it
+            # while it ends what the backend left behind.
+            if self.app_backend_proc is not None and self.app_backend_proc.child_running() and self.app_backend_cmd == command:
                 return self.app_backend_url
             if self.app_backend_proc is not None:
-                try:
-                    os.killpg(self.app_backend_proc.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    self.app_backend_proc.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(self.app_backend_proc.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                # Through its own supervisor: never a group id taken from a
+                # backend that may already be reaped. Kept, not waited for:
+                # this request needs only the new backend.
+                self.keep_owned(self.app_backend_proc)
                 self.app_backend_proc = None
                 self.app_backend_url = ""
             with socket.socket() as probe:
@@ -607,10 +539,9 @@ class EditorHTTPServer(http.server.ThreadingHTTPServer):
                 backend_port = probe.getsockname()[1]
             resolved_cmd = [str(part).replace("{port}", str(backend_port)) for part in command]
             env = {**os.environ, "PORT": str(backend_port), "ISONIM_APP_BACKEND_PORT": str(backend_port)}
-            proc = subprocess.Popen(
-                resolved_cmd, cwd=source_root, env=env,
+            proc = start_owned(
+                resolved_cmd, "app_backend", cwd=source_root, env=env,
                 stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                start_new_session=True,
             )
             deadline = time.monotonic() + 8.0
             ready = False
@@ -625,10 +556,7 @@ class EditorHTTPServer(http.server.ThreadingHTTPServer):
                 except OSError:
                     time.sleep(0.05)
             if not ready:
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                self.retire_owned(proc)
                 raise TimeoutError("App backend did not become ready in time")
             self.app_backend_proc = proc
             self.app_backend_url = f"http://127.0.0.1:{backend_port}"
@@ -641,26 +569,26 @@ class EditorHTTPServer(http.server.ThreadingHTTPServer):
         with self.app_backend_lock:
             backend = self.app_backend_proc
             self.app_backend_proc = None
-        if backend is not None and backend.poll() is None:
-            try:
-                os.killpg(backend.pid, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-            try:
-                backend.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(backend.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
         with self.source_jobs_lock:
             self.source_closing = True
             jobs = list(self.source_jobs)
-        for process in jobs:
+        # Ask every supervisor at once, then wait for each within its bound.
+        owned = ([backend] if backend is not None else []) + jobs
+        for process in owned:
             if process.poll() is None:
-                try: os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError: pass
-            process.wait(timeout=5)
+                process.send_signal(signal.SIGTERM)  # Its supervisor; a no-op once reaped.
+        for process in owned:
+            self.retire_owned(process)
+        # The kept ones, each until its own bound ends.
+        with self.retired_lock:
+            kept = [process for process in self.retired_owned if hasattr(process, "owned_deadline")]
+        for process in kept:
+            try:
+                process.wait(timeout=max(0.0, process.owned_deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                print(f"Owned editor process closure unconfirmed: supervisor {process.pid} is still stopping its child",
+                      file=sys.stderr)
+        self.reap_retired()
         if jobs and self.source_recovery:
             root, binary = self.source_recovery
             recovered = subprocess.run([str(binary), "source-project", str(root), "--recover"],
@@ -1252,15 +1180,16 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                         payload.write_text(json.dumps(command))
                         with self.server.source_jobs_lock:
                             if self.server.source_closing: raise ValueError("Editor source service is shutting down")
-                            process = subprocess.Popen([str(self.source_binary), "source-project", str(self.source_root), str(payload)],
-                                cwd=self.source_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+                            process = start_owned([str(self.source_binary), "source-project", str(self.source_root), str(payload)],
+                                "source_job", cwd=self.source_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                             self.server.source_jobs.add(process)
                             self.server.source_recovery = (self.source_root, self.source_binary)
                         try:
                             stdout, stderr = process.communicate(timeout=120)
                         except subprocess.TimeoutExpired:
-                            try: os.killpg(process.pid, signal.SIGKILL)
-                            except ProcessLookupError: pass
+                            # Its supervisor ends the job's group; the pipes
+                            # close when the supervisor and the job have exited.
+                            process.send_signal(signal.SIGTERM)
                             stdout, stderr = process.communicate()
                             recovered = subprocess.run([str(self.source_binary), "source-project", str(self.source_root), "--recover"],
                                 capture_output=True, text=True, timeout=5)
@@ -1270,9 +1199,9 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                             try: output = json.loads(stdout)
                             except json.JSONDecodeError: output = {"ok": False, "diagnostic": "Source worker failed: " + stderr[-16000:]}
                         finally:
-                            # Reclaim build descendants even if their wrapper exited.
-                            try: os.killpg(process.pid, signal.SIGKILL)
-                            except ProcessLookupError: pass
+                            # The supervisor already reclaimed the job's group
+                            # before it exited; stop it if anything above raised.
+                            self.server.retire_owned(process)
                             with self.server.source_jobs_lock: self.server.source_jobs.discard(process)
                     checkpoint("native_exited")
                     if output.get("manifest"):

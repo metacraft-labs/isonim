@@ -17,7 +17,8 @@
 // Convention: `node --test`, like the other e2e_*_live.mjs files here.
 // Run with: repro exec -- bash -lc 'cd tests/browser && node --test e2e_web_trip_planner_page_live.mjs'
 
-import { execSync, spawn } from "node:child_process";
+import { execSync } from "node:child_process";
+import { signalOwnChildGroup, spawnOwnGroup } from "../../tools/own_child_group.mjs";
 import { existsSync, mkdtempSync, openSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -59,7 +60,7 @@ async function startPageServer() {
   const logDir = mkdtempSync(join(tmpdir(), "psz-n18-server-"));
   serverLogPath = join(logDir, "editor_server.log");
   const logFd = openSync(serverLogPath, "w");
-  pageServer = spawn(
+  pageServer = spawnOwnGroup(
     "python3",
     [
       join(isonimRoot, "tools", "editor_server.py"),
@@ -69,7 +70,7 @@ async function startPageServer() {
       "--port", String(PAGE_PORT),
       "--bind", "127.0.0.1",
     ],
-    { cwd: isonimRoot, stdio: ["ignore", logFd, logFd], detached: true },
+    { cwd: isonimRoot, stdio: ["ignore", logFd, logFd] },
   );
   pageServer.on("exit", (code) => {
     serverExitCode = code === null ? "signal" : code;
@@ -112,7 +113,7 @@ test.after(async () => {
     if (browser) await browser.close();
   } catch {}
   try {
-    if (pageServer) process.kill(-pageServer.pid);
+    if (pageServer) signalOwnChildGroup(pageServer);
   } catch {}
 });
 

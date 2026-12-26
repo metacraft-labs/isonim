@@ -3,11 +3,13 @@
 ## repository marker files needed for discovery. Assertions cover the absence
 ## of a private checkout, workspace isolation, explicit overrides, and an
 ## explicit agent setting that must prevent any local build or service spawn.
-## Cleanup also uses a real copied ps executable and actual missing/nonzero/hung
-## replacements to test process ownership failure, without mocking process APIs.
-import std/[times, os, osproc, tempfiles, unittest, net, strutils]
+## Process ownership is tested with real processes: each owned child runs under
+## its real supervisor (tools/owned_child.py), and strangers are real processes
+## this test starts itself, which record every signal they receive.
+import std/[times, monotimes, os, osproc, tempfiles, unittest, net, strutils]
 when defined(posix): import std/posix
 import ../tools/isonim_review/[config, local_harbor]
+import ../src/isonim/editor/shutdown_policy
 import ./helpers/repro_workspace_fixture
 
 proc main() =
@@ -96,7 +98,10 @@ proc main() =
       check prepareLocalHarbor(cfg).process == nil
       check cfg.agent.backend == "harbor"
       check cfg.agent.harborUrl == "http://127.0.0.1:8114"
-    when defined(posix):
+    when defined(linux) or defined(macosx):
+      # The wrapper does not stop its child, which leaves the wrapper's group:
+      # only the supervisor's leftover handling reaches it, the orphan sweep
+      # (PR_SET_CHILD_SUBREAPER) on Linux and the member list on macOS.
       test "stopping owned wrapper also stops its server child":
         let childScript = root / "server.py"
         let wrapperScript = root / "wrapper.py"
@@ -109,7 +114,8 @@ proc main() =
         var runtime: LocalHarbor
         runtime.startOwnedProcess("python3", @[wrapperScript, childScript, portFile])
         defer: runtime.stop()
-        require posix.getpgid(Pid(runtime.process.processID)) == Pid(runtime.process.processID)
+        require runtime.childPid > 0 and runtime.childPid != runtime.process.processID
+        require posix.getsid(Pid(runtime.childPid)) == Pid(runtime.childPid)
         for attempt in 0 ..< 100:
           if fileExists(portFile): break
           sleep(50)
@@ -127,73 +133,162 @@ proc main() =
         expect OSError:
           after.connect("127.0.0.1", port)
     when defined(posix):
-      test "missing or broken enumeration never abandons a known owned process":
-        let originalPath = getEnv("PATH")
+      proc stranger(name: string; ownGroup: bool): (Process, string) =
+        ## A process this test starts itself, outside every supervisor.
+        let record = root / name
+        let script = "import os,signal,time\n" &
+          (if ownGroup: "os.setpgid(0,0)\n" else: "") &
+          "def note(s,f):\n open(" & (record & "-signals").escape("'", "'") & ",'a').write(str(s)+'\\n')\n" &
+          "for s in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP): signal.signal(s,note)\n" &
+          "open(" & (record & ".tmp").escape("'", "'") & ",'w').write(str(os.getpid()))\n" &
+          "os.rename(" & (record & ".tmp").escape("'", "'") & "," & record.escape("'", "'") & ")\n" &
+          "time.sleep(120)\n"
+        result = (startProcess(findExe("python3"), args = @["-c", script], options = {poParentStreams}),
+                  record & "-signals")
+        for attempt in 0 ..< 200:
+          if fileExists(record): break
+          sleep(25)
+        doAssert fileExists(record), "stranger " & name & " did not start"
+
+      proc gone(pid: int; seconds = 5.0): bool =
+        let deadline = epochTime() + seconds
+        while epochTime() < deadline:
+          if posix.kill(Pid(pid), 0) != 0: return true
+          sleep(25)
+        false
+
+      test "a stranger in the same session or group is never signalled":
         let python = findExe("python3")
-        let realPs = findExe("ps")
-        let bin = root / "enumeration-bin"
-        createDir(bin)
-        let ps = bin / "ps"
+        var (sameGroup, sameGroupSignals) = stranger("same-group", ownGroup = false)
+        var (ownGroup, ownGroupSignals) = stranger("own-group", ownGroup = true)
+        defer:
+          for process in [sameGroup, ownGroup]:
+            if process.running: process.kill()   # This test's own unreaped child.
+            discard process.waitForExit()
+            process.close()
         var runtime, unrelated: LocalHarbor
         unrelated.startOwnedProcess(python, @["-c", "import time;time.sleep(60)"])
         defer: unrelated.stop()
-        defer:
-          putEnv("PATH", originalPath)
-          runtime.stop()
-        putEnv("PATH", bin)
-        expect IOError:
-          runtime.startOwnedProcess(python, @["-c", "import time;time.sleep(60)"])
+        runtime.startOwnedProcess(python, @["-c", "import time;time.sleep(60)"])
+        let child = runtime.childPid
+        runtime.stop()
         check runtime.process == nil
-        # startOwnedProcess uses Python for its POSIX session boundary.
-        createSymlink(python, bin / "python3")
-        for failure in ["missing", "nonzero", "hung"]:
-          copyFile(realPs, ps)
-          setFilePermissions(ps, getFilePermissions(realPs))
-          runtime.startOwnedProcess(python, @["-c", "import time;time.sleep(60)"])
-          let pid = Pid(runtime.process.processID)
-          removeFile(ps)
-          if failure == "nonzero":
-            writeFile(ps, "#!/bin/sh\nexit 19\n")
-            setFilePermissions(ps, {fpUserRead, fpUserWrite, fpUserExec})
-          elif failure == "hung":
-            writeFile(ps, "#!" & python & "\nimport time;time.sleep(60)\n")
-            setFilePermissions(ps, {fpUserRead, fpUserWrite, fpUserExec})
-          let started = epochTime()
-          runtime.stop()
-          check epochTime() - started < 10
-          check runtime.process == nil
-          check posix.kill(pid, 0) != 0
-          let marker = root / "must-not-launch"
-          expect IOError:
-            runtime.startOwnedProcess(python, @["-c", "from pathlib import Path;Path(" & marker.escape() & ").touch()"] )
-          check not fileExists(marker)
-          check runtime.process == nil
-          check unrelated.process.running
-          if fileExists(ps): removeFile(ps)
+        check gone(child)
+        check unrelated.process.running
+        check sameGroup.running and ownGroup.running
+        check not fileExists(sameGroupSignals)
+        check not fileExists(ownGroupSignals)
 
-    when defined(posix):
-      test "inherited enumeration output cannot extend its total deadline":
-        let priorPath = getEnv("PATH")
-        let python = findExe("python3")
-        let bin = root / "inherited-enumeration"
-        createDir(bin)
-        let portFile = root / "enumeration-child-port"
-        let child = "import socket,time,pathlib; s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(); pathlib.Path(" & portFile.escape() & ").write_text(str(s.getsockname()[1])); time.sleep(6)"
-        writeFile(bin / "ps", "#!" & python & "\nimport subprocess,time\nsubprocess.Popen([" & python.escape() & ",'-c'," & child.escape() & "])\ntime.sleep(60)\n")
-        setFilePermissions(bin / "ps", {fpUserRead, fpUserWrite, fpUserExec})
-        putEnv("PATH", bin)
-        defer: putEnv("PATH", priorPath)
+      test "a worker in its own group is gone after a stop":
+        let worker = root / "worker-pid"
+        let script = "import os,signal,subprocess,sys,time\n" &
+          "w=subprocess.Popen([sys.executable,'-c','import os,time; os.setpgid(0,0); open(" &
+          (worker & ".tmp").escape("\"", "\"") & ",\"w\").write(str(os.getpid())); os.rename(" &
+          (worker & ".tmp").escape("\"", "\"") & "," & worker.escape("\"", "\"") & "); time.sleep(120)'])\n" &
+          "def stop(*_):\n w.terminate(); w.wait(); sys.exit(0)\n" &
+          "signal.signal(signal.SIGTERM,stop)\n" &
+          "time.sleep(120)\n"
         var runtime: LocalHarbor
-        let started = epochTime()
+        runtime.startOwnedProcess(findExe("python3"), @["-c", script])
+        defer: runtime.stop()
+        for attempt in 0 ..< 200:
+          if fileExists(worker): break
+          sleep(25)
+        require fileExists(worker)
+        let pid = parseInt(readFile(worker))
+        check posix.getpgid(Pid(pid)) != Pid(runtime.childPid)
+        runtime.stop()
+        check gone(pid)
+
+      test "owned processes need no process listing":
+        let python = findExe("python3")
+        let originalPath = getEnv("PATH")
+        putEnv("PATH", root / "empty-path")
+        defer: putEnv("PATH", originalPath)
+        var runtime: LocalHarbor
+        runtime.startOwnedProcess(python, @["-c", "import time;time.sleep(60)"])
+        let child = runtime.childPid
+        check runtime.process.running
+        runtime.stop()
+        check gone(child)
+
+      test "a missing or malformed report is not a running child":
+        var runtime: LocalHarbor
+        runtime.startOwnedProcess(findExe("python3"), @["-c", "import time;time.sleep(60)"])
+        defer: runtime.stop()
+        let report = runtime.statusFile
+        require report.len > 0
+        check runtime.childRunning
+        let good = readFile(report)
+        check good == "child " & $runtime.childPid & "\n"
+        removeFile(report)
+        check not runtime.childRunning
+        check not runtime.childExited       # A watcher learns nothing from it.
+        for text in ["child\n", "child " & $(runtime.childPid + 1) & "\n",
+                     "child " & $runtime.childPid & "x\n", "exited " & $runtime.childPid & "\n"]:
+          writeFile(report, text)
+          check not runtime.childRunning
+          check runtime.childExited == text.startsWith("exited ")
+        writeFile(report, good)
+        check runtime.childRunning
+        runtime.stop()
+        check runtime.statusFile == ""
+        check not dirExists(report.parentDir)
+
+      when defined(linux):
+        test "a child's exit is seen while its supervisor ends its leftovers":
+          # The leftover ignores SIGTERM in a group of its own, so the sweep
+          # stays busy for its whole 8 s; the exit must be seen well before.
+          let leftover = root / "sweep-leftover"
+          let script = "import os,subprocess,sys,time\n" &
+            "subprocess.Popen([sys.executable,'-c','import os,signal,time; os.setpgid(0,0); " &
+            "signal.signal(signal.SIGTERM,signal.SIG_IGN); open(" &
+            (leftover & ".tmp").escape("\"", "\"") & ",\"w\").write(str(os.getpid())); os.rename(" &
+            (leftover & ".tmp").escape("\"", "\"") & "," & leftover.escape("\"", "\"") & "); time.sleep(120)'])\n" &
+            "while not os.path.exists(" & leftover.escape("'", "'") & "): time.sleep(0.02)\n"
+          var runtime: LocalHarbor
+          runtime.startOwnedProcess(findExe("python3"), @["-c", script],
+            budget = SupervisorBudget(stopSeconds: 1, sweepSeconds: 8))
+          defer: runtime.stop()
+          for attempt in 0 ..< 400:
+            if fileExists(leftover): break
+            sleep(25)
+          require fileExists(leftover)
+          let pid = parseInt(readFile(leftover))
+          let exited = getMonoTime()
+          while runtime.childRunning:
+            require (getMonoTime() - exited).inMilliseconds < 5000
+            sleep(20)
+          check runtime.process.running        # Its supervisor still sweeps.
+          check runtime.childExited
+          check posix.kill(Pid(pid), 0) == 0   # The leftover is not yet ended.
+          runtime.stop()
+          check gone(pid)
+
+      test "a missing program is refused at start":
+        var runtime: LocalHarbor
         expect IOError:
-          runtime.startOwnedProcess(python, @["-c", "pass"])
-        check epochTime() - started < 2.0
+          runtime.startOwnedProcess(root / "no-such-program", @[])
         check runtime.process == nil
-        require fileExists(portFile)
-        let socket = newSocket()
-        defer: socket.close()
-        expect OSError:
-          socket.connect("127.0.0.1", Port(parseInt(readFile(portFile))))
+
+      test "a supervisor that never reports its child is stopped and refused":
+        # A stand-in for the supervisor's interpreter that starts no child,
+        # never writes the status file, and exits on SIGTERM, recording it.
+        # The start gives up after its startup bound and asks it to stop.
+        let silent = root / "silent-supervisor"
+        let terminated = root / "silent-terminated"
+        writeFile(silent, "#!/bin/sh\ntrap 'echo > \"" & terminated & "\"; exit 0' TERM\n" &
+          "while :; do sleep 0.05; done\n")
+        setFilePermissions(silent, {fpUserRead, fpUserWrite, fpUserExec})
+        var runtime: LocalHarbor
+        let started = getMonoTime()
+        expect IOError:
+          runtime.startOwnedProcess("true", @[], supervisorPython = silent)
+        let elapsed = (getMonoTime() - started).inMilliseconds
+        check elapsed >= OwnedStartupSeconds * 1000
+        check elapsed < (OwnedStartupSeconds + HarborSupervisor.boundSeconds) * 1000
+        check fileExists(terminated)
+        check runtime.process == nil
 
     test "Harbor config names the REST endpoint and software":
       let path = root / "review.toml"

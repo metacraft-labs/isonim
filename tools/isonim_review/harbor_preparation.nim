@@ -4,6 +4,7 @@ import std/[asyncdispatch, json, os, osproc, posix, strtabs, strutils, sysrand,
             tempfiles, uri]
 import ./config
 import ./local_harbor
+import ../../src/isonim/editor/shutdown_policy
 import ../../src/isonim/editor/design_review/agent_routes
 
 const EpochEnvironment = "ISONIM_INTERNAL_HARBOR_EPOCH"
@@ -11,9 +12,34 @@ const EpochEnvironment = "ISONIM_INTERNAL_HARBOR_EPOCH"
 type HarborPreparation* = ref object
   cfg: ReviewConfig
   runtime: LocalHarbor
+  retired: seq[LocalHarbor]
+    ## Earlier generations whose supervisors were still running when they
+    ## were replaced (ending what their helper left). Asked to stop, kept
+    ## until reaped; `stop` waits for them within their own bound.
   future: Future[string]
   directory, epoch, repository: string
   stopping: bool
+
+proc reapRetiredGenerations(preparation: HarborPreparation) =
+  var still: seq[LocalHarbor]
+  for generation in preparation.retired.mitems:
+    if generation.stopped: generation.awaitStop()  # Reaped: returns at once.
+    else: still.add generation
+  preparation.retired = still
+
+proc retireGeneration(preparation: HarborPreparation) =
+  ## Replace the current generation without waiting for its supervisor: ask
+  ## it to stop and keep it. Its result folder goes at once; only its helper
+  ## wrote there, and the helper has exited or is being stopped.
+  preparation.reapRetiredGenerations()
+  if not preparation.runtime.stopped:
+    preparation.runtime.requestStop()
+    preparation.retired.add preparation.runtime
+  else:
+    preparation.runtime.awaitStop()
+  preparation.runtime = LocalHarbor()
+  if preparation.directory.len > 0: removeDir(preparation.directory)
+  preparation.directory = ""
 
 proc localSelectionEnabled(cfg: ReviewConfig): bool =
   not cfg.agent.backendExplicit and cfg.agent.command.len == 0 and
@@ -55,7 +81,7 @@ proc readyUrl(preparation: HarborPreparation): string =
       raise newException(IOError, "Stale or malformed Harbor preparation result")
   if data.kind != JObject or data.len != 4 or
       data["epoch"].kind != JString or data["epoch"].getStr != preparation.epoch or
-      data["pid"].kind != JInt or data["pid"].getInt != preparation.runtime.process.processID or
+      data["pid"].kind != JInt or data["pid"].getInt != preparation.runtime.childPid or
       data["url"].kind != JString or data["executable"].kind != JString:
     raise newException(IOError, "Stale or malformed Harbor preparation result")
   let url = data["url"].getStr
@@ -88,24 +114,22 @@ proc prepare(preparation: HarborPreparation): Future[string] {.async, gcsafe.} =
   try:
     preparation.runtime.startOwnedProcess(getAppFilename(),
       args = @["--internal-harbor-runtime", repo, preparation.directory],
-      env = environment)
+      env = environment, budget = PreparationSupervisor)
     while true:
       if preparation.stopping:
         raise newException(AgentBackendUnavailableError, "Editor is closing")
-      if not preparation.runtime.process.running():
+      if preparation.runtime.childExited():
         raise newException(AgentBackendUnavailableError,
           "Local agent preparation failed; inspect the daemon's startup diagnostics")
       if fileExists(preparation.resultPath()):
         return preparation.readyUrl()
       await sleepAsync(40)
   except CatchableError as failure:
-    try: preparation.runtime.stop()
+    # Not on this loop: its supervisor may still be ending what the helper
+    # left, and `stop` waits for it at close.
+    try: preparation.retireGeneration()
     except CatchableError as cleanupFailure:
       stderr.writeLine("Local agent preparation cleanup failed: " & cleanupFailure.msg)
-    if preparation.directory.len > 0:
-      try: removeDir(preparation.directory)
-      except CatchableError as cleanupFailure:
-        stderr.writeLine("Local agent result cleanup failed: " & cleanupFailure.msg)
       preparation.directory = ""
     raise failure
 
@@ -115,12 +139,12 @@ proc ensureReady*(preparation: HarborPreparation): Future[string] {.async, gcsaf
     raise newException(AgentBackendUnavailableError, "Editor is closing")
   if preparation.future != nil and preparation.future.finished and
       not preparation.future.failed and preparation.future.read().len > 0 and
-      (preparation.runtime.process == nil or not preparation.runtime.process.running()):
-    # Reusing a completed URL requires its authenticated owned generation alive.
+      not preparation.runtime.childRunning():
+    # Reusing a completed URL requires its authenticated owned generation alive:
+    # the helper itself, not only its supervisor, which outlives it while it
+    # ends the helper's leftovers. That supervisor is kept, not waited for.
     # Existing session clients retain their own endpoint; only new admission retries.
-    preparation.runtime.stop()
-    if preparation.directory.len > 0: removeDir(preparation.directory)
-    preparation.directory = ""
+    preparation.retireGeneration()
     preparation.future = nil
   if preparation.future == nil: preparation.future = prepare(preparation)
   let pending = preparation.future
@@ -132,7 +156,12 @@ proc ensureReady*(preparation: HarborPreparation): Future[string] {.async, gcsaf
 proc stop*(preparation: HarborPreparation) =
   if preparation == nil or preparation.stopping: return
   preparation.stopping = true
-  preparation.runtime.stop()
+  # Every generation's bound runs from its own request, and the current one's
+  # from now, so the whole wait is within one supervisor's bound.
+  preparation.runtime.requestStop()
+  preparation.runtime.awaitStop()
+  for generation in preparation.retired.mitems: generation.awaitStop()
+  preparation.retired = @[]
   if preparation.directory.len > 0: removeDir(preparation.directory)
 
 proc runHarborPreparationChild*(repo, directory: string;
@@ -146,7 +175,6 @@ proc runHarborPreparationChild*(repo, directory: string;
     if ch notin {'0' .. '9', 'A' .. 'F'}:
       raise newException(IOError, "Invalid Harbor preparation authority")
   privateDirectory(directory)
-  retainPreparationSession()
   putEnv("ISONIM_AGENT_HARBOR_SIBLING", repo)
   var cfg = defaults()
   var harbor = prepareLocalHarbor(cfg, shouldStop)
@@ -162,6 +190,6 @@ proc runHarborPreparationChild*(repo, directory: string;
   finally:
     if fileExists(temporary.path): removeFile(temporary.path)
   while not shouldStop():
-    if harbor.process == nil or not harbor.process.running(): return 2
+    if harbor.childExited(): return 2
     sleep(40)
   0

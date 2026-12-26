@@ -14,7 +14,8 @@
 //
 // Screenshots are saved to: build/editor/screenshots/<view>-<size>.png
 
-import { execSync, spawn } from "child_process";
+import { execSync } from "child_process";
+import { signalOwnChildGroup, spawnOwnGroup } from "./own_child_group.mjs";
 import { mkdirSync, rmSync, existsSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
@@ -279,13 +280,12 @@ async function main() {
 
   // Step 2: Start server
   console.log("==> Starting server...");
-  const server = spawn(
+  const server = spawnOwnGroup(
     "python3",
     ["-m", "http.server", "8091", "--bind", "127.0.0.1"],
     {
       cwd: editorDir,
       stdio: "ignore",
-      detached: true,
     },
   );
   await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -342,7 +342,7 @@ async function main() {
 
   // Step 4: Stop server
   try {
-    process.kill(-server.pid, "SIGTERM");
+    signalOwnChildGroup(server, "SIGTERM");
   } catch {}
   console.log(
     `==> Done. ${count} screenshots saved to build/editor/screenshots/`,

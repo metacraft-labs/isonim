@@ -37,10 +37,19 @@ import threading
 import time
 import unittest
 
+from helpers.editor_process_observer import process_observer
 from helpers.repro_workspace_fixture import create_workspace, install_cli
 from helpers.review_daemon_token import headers as review_headers
 
 ROOT = Path(__file__).resolve().parents[1]
+# The preparation helper's supervisor (tools/owned_child.py) notices the
+# helper's exit on its next poll, reports it, ends the helper's group and
+# reaps it; until then the helper's pid still names it, as a zombie. The
+# whole preparation bound and the policy's margin cover that.
+_POLICY = json.loads((ROOT / 'tools/editor_shutdown.json').read_text())
+PREPARATION_REAP_SECONDS = (_POLICY['supervisors']['preparation']['stop_seconds']
+                            + _POLICY['supervisors']['preparation']['sweep_seconds']
+                            + _POLICY['supervisor_margin_seconds'])
 CLI = Path(os.environ.get('ISONIM_TEST_CLI', str(ROOT / 'build/bin/isonim')))
 
 
@@ -68,11 +77,56 @@ def wait_for(predicate, seconds=15):
     raise AssertionError('bounded real-process condition did not become true')
 
 
-def process_exited(pid):
+# Processes below the daemon are not this test's children. Each is found in the
+# test's own process tree (helpers/editor_process_observer.py), recorded with
+# its start time, and signalled only through ``observer.signal``, which sends
+# nothing once the pid belongs to another process.
+
+
+def process_exited(observer, pid, start):
+    """Whether the process recorded as (pid, start) is gone or a zombie. Only
+    asks; a pid that now names another process counts as gone."""
+    try:
+        if observer.parent_and_start(pid)[1] != start:
+            return True
+    except (OSError, ValueError, IndexError):
+        return True
     state=subprocess.run(['ps','-o','stat=','-p',str(pid)],capture_output=True,text=True).stdout.strip()
+    try:
+        if observer.parent_and_start(pid)[1] != start:
+            return True
+    except (OSError, ValueError, IndexError):
+        return True
     # Session-leader/process-group suffixes (e.g. Zs, Z+) still mean a zombie:
     # the owning parent must reap it when invalidating this completed generation.
     return state == '' or state.startswith('Z')
+
+
+def process_reaped(observer, pid, start):
+    """Whether the process recorded as (pid, start) has been reaped: its pid
+    is gone or names another process. Unlike ``process_exited``, a zombie
+    still counts as present: a signal to an unreaped process is delivered."""
+    try:
+        return observer.parent_and_start(pid)[1] != start
+    except (OSError, ValueError, IndexError):
+        return True
+
+
+def owned_through(observer, pid, owner):
+    """The start time of ``pid`` if it is in the test's own tree and in the
+    session of a child that a supervisor owned by ``owner`` started:
+    owner -> supervisor -> session leader -> ... -> pid. None otherwise."""
+    table = observer.snapshot()
+    if pid not in table:
+        return None
+    start = table[pid][1]
+    session = os.getsid(pid)
+    if observer.parent_and_start(pid)[1] != start or session not in table:
+        return None  # The pid was reused while its session was read.
+    supervisor = table[session][0]
+    if supervisor in table and table[supervisor][0] == owner:
+        return start
+    return None
 
 
 class Preparation(unittest.TestCase):
@@ -95,7 +149,7 @@ class Preparation(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.temp.name)
         self.repo = self.workspace / 'agent-harbor'
-        for path in ['release','fail','starts','producer-port','runtime-port','runtime-pid','runtime-state','build/bin/ah']:
+        for path in ['release','fail','leave-leftover','starts','producer-port','runtime-port','runtime-pid','runtime-state','build/bin/ah']:
             (self.repo/path).unlink(missing_ok=True)
         (self.repo / 'Cargo.toml').write_text('# discovery marker\n')
         (self.repo / 'repro.nim').write_text('''import repro_project_dsl
@@ -124,9 +178,15 @@ if (root/'fail').exists():raise SystemExit(19)
 shutil.copyfile(root/'peer.py',root/'build/bin/ah');(root/'build/bin/ah').chmod(0o700)
 ''')
         (self.repo / 'peer.py').write_text('''#!/usr/bin/env python3
-import http.server,json,os,pathlib,sys
+import http.server,json,os,pathlib,subprocess,sys
 if sys.argv[1:]==['--version']:
  print('ah readiness fixture 1.0.0');raise SystemExit(0)
+if pathlib.Path(__file__).resolve().parents[2].joinpath('leave-leftover').exists():
+ # The service then ignores SIGTERM, so its supervisor spends its stop on it,
+ # and leaves a process in a session of its own that ignores SIGTERM too:
+ # once the service is gone it is an orphan the supervisor must sweep.
+ import signal;signal.signal(signal.SIGTERM,signal.SIG_IGN)
+ subprocess.Popen([sys.executable,'-c','import signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);time.sleep(120)'],start_new_session=True)
 class Handler(http.server.BaseHTTPRequestHandler):
  def do_GET(self):
   self.send_response(200);self.end_headers();self.wfile.write(b'{"ok":true}')
@@ -157,6 +217,7 @@ server.serve_forever()
         self.config = self.root / 'review.toml'
         self.config.write_text('[store]\npath = ' + json.dumps(str(self.root / 'store')) + '\n')
         self.daemons = []
+        self.observer = process_observer(arguments_for={Path(self.cli).resolve()})
         self.addCleanup(self.stop_all)
         if self._testMethodName != 'test_explicit_url_only_selects_rest_backend_without_local_helper':
             (self.repo/'release').touch()
@@ -231,14 +292,22 @@ server.serve_forever()
         return reply
 
     def helper(self, daemon):
-        output = subprocess.check_output(['ps', '-e', '-o', 'pid=', '-o', 'ppid=', '-o', 'args='], text=True)
+        """(pid, preparation directory, start time) of the one preparation
+        helper. The daemon (this test's child) starts each helper under an
+        owned-child supervisor: daemon -> supervisor -> helper, all in the
+        test's own tree. Arguments are read only for the CLI's own program."""
+        table = self.observer.snapshot()
         matches = []
-        for line in output.splitlines():
-            fields = line.split(None, 2)
-            if len(fields) == 3 and int(fields[1]) == daemon.pid and '--internal-harbor-runtime' in fields[2]:
-                matches.append((int(fields[0]), fields[2].split()[-1]))
+        for pid, (ppid, start, argv, _executable) in table.items():
+            if ppid in table and table[ppid][0] == daemon.pid and argv and '--internal-harbor-runtime' in argv:
+                matches.append((pid, argv[-1], start))
         self.assertEqual(len(matches), 1)
         return matches[0]
+
+    def end_helper_process(self, pid, start):
+        """SIGTERM to a recorded helper-tree process; refused if it is gone."""
+        self.assertTrue(self.observer.signal(pid, start, signal.SIGTERM),
+                        'the recorded process is gone, or its pid now names another process')
 
     def assert_responsive(self, port, scope):
         for path, data, token in [('/health', None, ''), ('/api/editor/rpc',
@@ -265,9 +334,9 @@ server.serve_forever()
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 pending = pool.submit(request, port, '/api/agent/sessions', {}, '', 120)
                 wait_for(lambda: (self.repo / 'producer-port').exists(), 90)
-                helper_pid, directory = self.helper(daemon)
+                helper_pid, directory, helper_start = self.helper(daemon)
                 metadata = Path(directory) / 'ready.json'
-                os.kill(daemon.pid, signal.SIGSTOP)
+                daemon.send_signal(signal.SIGSTOP)  # our own child; Popen refuses a reaped one
                 try:
                     (self.repo / 'release').touch()
                     wait_for(metadata.exists, 90)
@@ -286,12 +355,12 @@ server.serve_forever()
                     self.assertEqual(metadata.stat().st_nlink, 1)
                     self.assertEqual(metadata.stat().st_mode & 0o777, 0o600)
                 finally:
-                    os.kill(daemon.pid, signal.SIGCONT)
+                    daemon.send_signal(signal.SIGCONT)
                 status, result = pending.result()
                 self.assertEqual(status, 500)
                 self.assertEqual(result['error'], 'agent_init_failed')
                 self.assertEqual(result['reason'], 'Unexpected local Harbor executable')
-                wait_for(lambda: process_exited(helper_pid), 15)
+                wait_for(lambda: process_exited(self.observer, helper_pid, helper_start), 15)
             self.stop_all()
             self.daemons.clear()
 
@@ -317,7 +386,7 @@ server.serve_forever()
                     if pending.done():self.fail('session returned before producer barrier: '+repr(pending.result())+' diagnostics: '+repr([line[:500] for line in daemon._diagnostics if 'Error:' in line or 'failed' in line][-12:]))
                 return False
             wait_for(producer_started, 90)
-            helper_pid, directory = self.helper(daemon)
+            helper_pid, directory, helper_start = self.helper(daemon)
             self.assertEqual(Path(directory).stat().st_mode & 0o777, 0o700)
             for _ in range(4):
                 self.assert_responsive(port, scope)
@@ -349,8 +418,14 @@ server.serve_forever()
             result = json.loads(metadata.read_text())
             self.assertEqual(result['pid'],helper_pid)
             self.assertEqual(Path(result['executable']).resolve(),(self.repo/'build/bin/ah').resolve())
-            os.kill(helper_pid,signal.SIGTERM)
-            wait_for(lambda:process_exited(helper_pid),15)
+            self.end_helper_process(helper_pid, helper_start)
+            wait_for(lambda:process_exited(self.observer,helper_pid,helper_start),15)
+            # Once its supervisor has reaped it, the recorded helper is gone: a
+            # second signal to its identity is refused and sends nothing, even
+            # if its pid were reused.
+            wait_for(lambda:process_reaped(self.observer,helper_pid,helper_start),
+                     PREPARATION_REAP_SECONDS)
+            self.assertFalse(self.observer.signal(helper_pid, helper_start, signal.SIGTERM))
             # Kill/retry preserves an existing draft's identity and only admits a
             # new session against the new owned runtime generation.
             status, second = request(port,'/api/agent/sessions',{},timeout=120)
@@ -358,20 +433,25 @@ server.serve_forever()
             self.assertEqual(second['backend'],'harbor')
             self.assertNotEqual(first['sessionId'],second['sessionId'])
             self.assertEqual(len((self.repo/'starts').read_text().splitlines()),2)
-            second_helper=self.helper(daemon)[0]
-            self.assertNotEqual(second_helper,helper_pid)
+            second_helper,_,second_start=self.helper(daemon)
+            self.assertNotEqual((second_helper,second_start),(helper_pid,helper_start))
             self.assertFalse(Path(directory).exists())
             service_pid=int((self.repo/'runtime-pid').read_text())
-            self.assertEqual(os.getsid(service_pid),second_helper)
+            service_start=owned_through(self.observer,service_pid,second_helper)
+            self.assertIsNotNone(service_start,
+                            'the Harbor service is not owned through the helper')
             state_directory=Path((self.repo/'runtime-state').read_text())
             self.assertEqual(state_directory.stat().st_mode & 0o777,0o700)
-            os.kill(service_pid,signal.SIGTERM)
-            wait_for(lambda:process_exited(second_helper),15)
+            self.end_helper_process(service_pid, service_start)
+            wait_for(lambda:process_exited(self.observer,second_helper,second_start),15)
+            # Reaped means reported: the supervisor reports the exit first.
+            wait_for(lambda:process_reaped(self.observer,second_helper,second_start),
+                     PREPARATION_REAP_SECONDS)
             status,third=request(port,'/api/agent/sessions',{},timeout=120)
             self.assertEqual(status,200)
             self.assertEqual(third['backend'],'harbor')
             self.assertEqual(len((self.repo/'starts').read_text().splitlines()),3)
-            self.assertNotEqual(self.helper(daemon)[0],second_helper)
+            self.assertNotEqual(self.helper(daemon)[::2],(second_helper,second_start))
             self.assertEqual(len({s['sessionId'] for s in [first,second,third]}),3)
             for session in [first,second,third]:
                 self.assertEqual(request(port,'/api/agent/close',{'sessionId':session['sessionId']})[0],200)
@@ -383,12 +463,78 @@ server.serve_forever()
             for session in [first,second,third]:
                 self.assertEqual(sum(session['sessionId'] in line for line in shutdowns),1)
 
+    def test_retry_while_the_old_generation_still_ends_its_leftovers(self):
+        # The service ignores SIGTERM and leaves a process that ignores it
+        # too. Killed outright, a helper leaves its Harbor supervisor behind
+        # as an orphan of the helper's supervisor. The Harbor supervisor
+        # spends its sweep (5 s) on that process, and its stop (5 s) too when
+        # the service itself receives the SIGTERM, so it stays busy for 5 to
+        # 10 s, and the helper's supervisor waits for it. A session
+        # admitted in that window gets a new generation, the daemon stays
+        # responsive while it is prepared, and the daemon's stop waits for a
+        # replaced generation that is still ending its leftovers. Each
+        # admission waits for the helper's reap: the supervisor reports the
+        # exit first, then reaps, then sweeps.
+        def supervisor_of(pid):
+            parent = self.observer.parent_and_start(pid)[0]
+            return parent, self.observer.parent_and_start(parent)[1]
+        def helpers():
+            table = self.observer.snapshot()
+            return {pid for pid, (ppid, _start, argv, _executable) in table.items()
+                    if ppid in table and table[ppid][0] == daemon.pid and argv
+                    and '--internal-harbor-runtime' in argv}
+        def starts():
+            return len((self.repo/'starts').read_text().splitlines())
+        (self.repo/'leave-leftover').touch()
+        (self.repo/'release').touch()
+        daemon,port = self.start()
+        status,first = request(port,'/api/agent/sessions',{},timeout=120)
+        self.assertEqual((status,first['backend']),(200,'harbor'))
+        self.assertEqual(starts(),1)
+        helper,_,helper_start = self.helper(daemon)
+        supervisor,supervisor_start = supervisor_of(helper)
+        self.assertTrue(self.observer.signal(helper,helper_start,signal.SIGKILL))
+        wait_for(lambda:process_reaped(self.observer,helper,helper_start),PREPARATION_REAP_SECONDS)
+        self.assertFalse(process_exited(self.observer,supervisor,supervisor_start),
+                         'the old supervisor was not still ending its leftovers')
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(request,port,'/api/agent/sessions',{},'',120)
+            while not pending.done():
+                began = time.monotonic()
+                self.assertEqual(request(port,'/health',timeout=1)[0],503)
+                self.assertLess(time.monotonic()-began,1,'the daemon stopped answering during the retry')
+                time.sleep(.1)
+            status,second = pending.result()
+        self.assertEqual((status,second['backend']),(200,'harbor'))
+        self.assertEqual(starts(),2,'the retry reused the generation whose helper had exited')
+        second_helper,_,second_start = self.helper(daemon)
+        self.assertNotEqual(second_helper,helper)
+        # The second generation is replaced while its supervisor still ends
+        # what its helper left, and the daemon is stopped at once.
+        second_supervisor,second_supervisor_start = supervisor_of(second_helper)
+        (self.repo/'release').unlink()  # The third generation's build waits.
+        self.assertTrue(self.observer.signal(second_helper,second_start,signal.SIGKILL))
+        wait_for(lambda:process_reaped(self.observer,second_helper,second_start),PREPARATION_REAP_SECONDS)
+        self.assertFalse(process_exited(self.observer,second_supervisor,second_supervisor_start),
+                         'the second supervisor was not still ending its leftovers')
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(request,port,'/api/agent/sessions',{},'',30)
+            # A third helper means the second generation was replaced: the
+            # replacement comes before the new start.
+            wait_for(lambda:len(helpers())==1,10)
+            self.assertFalse(process_exited(self.observer,second_supervisor,second_supervisor_start),
+                             'the second supervisor ended before the daemon was stopped; this proves nothing')
+            daemon.terminate()
+            self.assertEqual(daemon.wait(timeout=30),0)
+        self.assertTrue(process_exited(self.observer,second_supervisor,second_supervisor_start),
+                        "the daemon's stop did not wait for the replaced generation")
+
     def test_shutdown_cancels_real_blocked_producer_and_reclaims_its_listener(self):
         daemon,port = self.start()
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             pending=pool.submit(request,port,'/api/agent/sessions',{},'',120)
             wait_for(lambda:(self.repo/'producer-port').exists(),90)
-            _,directory=self.helper(daemon)
+            _,directory,_=self.helper(daemon)
             producer_port=int((self.repo/'producer-port').read_text())
             daemon.terminate()
             self.assertEqual(daemon.wait(timeout=15),0)

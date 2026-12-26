@@ -29,7 +29,7 @@ from helpers.editor_preparation_clock import PreparationClock, ClockTrace, SCHEM
 from helpers.editor_sdk_runtime import materialize
 from helpers.harbor_consumer import resolved_harbor_executable
 from helpers.editor_process_observer import (
-    process_observer, optional_sibling_available, capture_owned, reap_owned,
+    process_observer, optional_sibling_available, capture_owned, require_gone, signal_own_child_group,
     require_exit,
 )
 from helpers.editor_scenario_registration import verify_recipe
@@ -84,6 +84,11 @@ class Runtime:
             raise AssertionError('Scenario daemon must be an executable in this workspace build/bin')
         self.provider = Path(real_provider or os.environ.get('ISONIM_HARBOR_SCENARIO_PROVIDER','/missing-provider')).resolve()
         if not self.provider.is_file() or not os.access(self.provider,os.X_OK): raise AssertionError('Set ISONIM_HARBOR_SCENARIO_PROVIDER to the built official Rust mock-agent')
+        # Arguments are read only for the programs these checks identify by
+        # them: the daemon, the provider, the scenario host, and the Harbor
+        # service once Reprobuild has resolved it (discoverHarbor).
+        self.observer.name_program(self.daemon, self.provider,
+                                   (ROOT/'build/bin/editor-scenario-host').resolve())
         root = Path(tempfile.mkdtemp(prefix='eac-m5-'+host+'-')).resolve()
         root.chmod(0o700)
         self.project = root/'project'
@@ -284,7 +289,8 @@ class Runtime:
                     helpers=[]
                     for pid,row in owned.items():
                         argv=row[2] or []
-                        if (row[0]==self.daemonPid and len(argv)==4 and
+                        # daemon -> owned-child supervisor -> helper
+                        if (owned.get(row[0],(None,))[0]==self.daemonPid and len(argv)==4 and
                             argv[0]==str(self.daemon) and argv[1]=='--internal-harbor-runtime' and
                             Path(argv[2]).resolve()==HARBOR.resolve() and row[3]==str(self.daemon)):
                             helpers.append((pid,row,Path(argv[3])))
@@ -346,11 +352,13 @@ class Runtime:
         self.readers.append(reader);reader.start()
 
     def discoverHarbor(self,helperPid,ready):
-        owned=self.observer.snapshot()
-        candidates=[];observations=[]
         # The service must run exactly the executable Reprobuild resolved for the
         # editor's consumer edge; the producer, not this test, owns its location.
+        # It is named before the snapshot, which reads its arguments.
         selected=Path(ready['executable']).resolve()
+        self.observer.name_program(selected)
+        owned=self.observer.snapshot()
+        candidates=[];observations=[]
         if (not selected.is_relative_to(HARBOR.resolve()) or
             resolved_harbor_executable((self.artifacts/'launcher.log').read_text(),HARBOR)!=selected):
             raise AssertionError('Actual Reprobuild-resolved Harbor selection differs')
@@ -365,7 +373,9 @@ class Runtime:
                 Path(argv[0]).resolve()==selected and '--pid-file' in argv and
                 argv[argv.index('--pid-file')+1]==str(pidfile) and '--rest-port' in argv and
                 int(argv[argv.index('--rest-port')+1])==declaration['rest']['port'] and
-                declaration['rest']['host']=='127.0.0.1' and os.getsid(pid)==helperPid):
+                declaration['rest']['host']=='127.0.0.1' and
+                # helper -> owned-child supervisor -> session leader -> ... -> service
+                owned.get(owned.get(os.getsid(pid),(None,))[0],(None,))[0]==helperPid):
                 observations.append({'state':str(state),'pidfile':declaration,'identity':identity})
                 candidates.append((state,pid,identity))
         if len(candidates)>1:raise AssertionError('Exactly one actual owned private Harbor service required')
@@ -564,12 +574,12 @@ class Runtime:
                 # test-only native host has the default signal disposition.
                 if role=='launcher':expected_exits[child.pid].add(128+signal.SIGTERM)
                 if role in ('host','reload-host'):expected_exits[child.pid].add(-signal.SIGTERM)
-                os.killpg(child.pid,signal.SIGTERM)
+                signal_own_child_group(child,signal.SIGTERM)
                 try:child.wait(timeout=10)
-                except subprocess.TimeoutExpired:os.killpg(child.pid,signal.SIGKILL);child.wait(timeout=5)
-        # Launcher can leave a producer service in its own session. Only captured
-        # owned descendants with unchanged kernel identity are eligible here.
-        reap_owned(self.observer,captured,self.children,seconds=15)
+                except subprocess.TimeoutExpired:signal_own_child_group(child,signal.SIGKILL);child.wait(timeout=5)
+        # The launcher's and the daemon's supervisors stop every process they
+        # started, the producer's service included; verify that they did.
+        require_gone(self.observer,captured,self.children,seconds=15)
         for reader in self.readers:
             reader.join(timeout=5)
             if reader.is_alive():raise AssertionError('Owned stdout reader did not reach EOF')

@@ -23,12 +23,165 @@ import unittest
 
 from helpers.editor_process_observer import (
     LinuxProcessObserver, PosixProcessObserver, optional_sibling_available,
-    capture_owned, reap_owned,
+    capture_owned, require_gone, process_observer, ANY_PROGRAM,
 )
 from test_editor_harbor_scenario import OwnedStderrReader
 
 
 class ProcessObserverTests(unittest.TestCase):
+    def _detached(self, root, name):
+        """A process that leaves this test's tree: double fork, the middle
+        exits, the grandchild is reparented away. It ends when ``root/stop``
+        appears, when ``root`` is gone, or after two minutes, so nothing has
+        to signal it."""
+        record = root / name
+        code = ('import os,sys,time\n'
+                'from pathlib import Path\n'
+                'if os.fork()==0:\n'
+                '    os.setsid()\n'
+                '    Path(sys.argv[1]+".tmp").write_text(str(os.getpid())); os.rename(sys.argv[1]+".tmp",sys.argv[1])\n'
+                '    stop=Path(sys.argv[2]); end=time.monotonic()+120\n'
+                '    while not stop.exists() and stop.parent.is_dir() and time.monotonic()<end: time.sleep(.02)\n'
+                '    os._exit(0)\n'
+                'os._exit(0)\n')
+        subprocess.run([sys.executable, '-c', code, str(record), str(root / 'stop')], check=True, timeout=10)
+        deadline = time.monotonic() + 10
+        while not record.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        self.assertTrue(record.exists())
+        return int(record.read_text())
+
+    def test_observers_see_only_the_tests_own_processes(self):
+        for observer in (LinuxProcessObserver(), PosixProcessObserver()) if sys.platform == 'linux' else (PosixProcessObserver(),):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                try:
+                    stranger = self._detached(root, 'stranger')
+                    self.assertNotIn(stranger, observer.snapshot(), 'a process outside the test tree was observed')
+                    observer.tell(stranger)
+                    self.assertIn(stranger, observer.snapshot(), 'a process the test was told of is observed')
+                    with self.assertRaises(ProcessLookupError):
+                        type(observer)().tell(stranger, start='not its start time')
+                    # A pid that a new process reuses is not the process told
+                    # of. Reuse cannot be forced here, so it is stood in for by
+                    # a fresh observer whose told start time is not the pid's.
+                    reused = type(observer)()
+                    reused.told[stranger] = 'not its start time'
+                    self.assertNotIn(stranger, reused.snapshot(), 'a told pid whose start time changed is observed')
+                    reused.told[stranger] = observer.told[stranger]
+                    self.assertIn(stranger, reused.snapshot())
+                    own = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+                    try:
+                        self.assertIn(own.pid, observer.snapshot())
+                    finally:
+                        own.kill(); own.wait(timeout=5)  # The test's own unreaped child.
+                finally:
+                    (root / 'stop').touch()
+
+    def test_a_signal_reaches_only_the_process_whose_start_time_was_recorded(self):
+        observer = process_observer()
+        own = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        try:
+            start = observer.snapshot()[own.pid][1]
+            # A start time that is not the pid's (as after a reuse): refused,
+            # and nothing is sent.
+            self.assertFalse(observer.signal(own.pid, 'not its start time', signal.SIGTERM))
+            time.sleep(.2)
+            self.assertIsNone(own.poll(), 'a signal reached a pid whose start time did not match')
+            self.assertTrue(observer.signal(own.pid, start, signal.SIGTERM))
+            self.assertEqual(own.wait(timeout=10), -signal.SIGTERM)
+            # Reaped: the recorded identity is gone, so nothing is sent.
+            self.assertFalse(observer.signal(own.pid, start, signal.SIGTERM))
+        finally:
+            if own.poll() is None:
+                own.kill(); own.wait(timeout=5)  # The test's own unreaped child.
+
+    def test_arguments_are_read_only_for_the_programs_a_test_names(self):
+        own = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)', 'marker-argument'])
+        try:
+            interpreter = str(Path(sys.executable).resolve())
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                row = process_observer().snapshot().get(own.pid)
+                if row is not None and row[3] == interpreter:
+                    break
+                time.sleep(.02)  # Until the child has exec'd the interpreter.
+            unnamed = process_observer().snapshot()[own.pid]
+            self.assertIsNone(unnamed[2], 'arguments were read for a program the test did not name')
+            self.assertEqual(unnamed[3], interpreter)
+            named = process_observer(arguments_for={interpreter}).snapshot()[own.pid]
+            self.assertEqual(named[2][-1], 'marker-argument')
+            self.assertEqual(named[1], unnamed[1])
+            self.assertEqual(process_observer().arguments(own.pid, unnamed[1])[-1], 'marker-argument')
+            self.assertIsNone(process_observer().arguments(own.pid, 'not its start time'))
+            later = process_observer()
+            self.assertIsNone(later.snapshot()[own.pid][2])
+            later.name_program(interpreter)
+            self.assertEqual(later.snapshot()[own.pid][2][-1], 'marker-argument')
+            every = process_observer(ANY_PROGRAM)
+            every.name_program('/not/a/program')  # Already reads every program's.
+            self.assertEqual(every.arguments_for, ANY_PROGRAM)
+        finally:
+            own.kill(); own.wait(timeout=5)  # The test's own unreaped child.
+
+    def test_the_pg_fixture_query_reports_its_root_and_the_roots_children(self):
+        # The PG fixture runs this query as a script, as a child of the test
+        # root, for the root itself and for the root's other children.
+        query = Path(__file__).resolve().parent / 'helpers' / 'owned_cli_pg_processes.py'
+        sibling = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        try:
+            def ask(*args):
+                env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
+                done = subprocess.run([sys.executable, '-B', str(query), *args], cwd=str(query.parent.parent.parent),
+                                      env=env, capture_output=True, text=True, timeout=30)
+                self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+                return json.loads(done.stdout)
+            root = ask('identity', str(os.getpid()))
+            self.assertEqual(root['pid'], os.getpid())
+            self.assertEqual(root['ppid'], os.getppid())
+            child = ask('identity', str(sibling.pid))
+            self.assertEqual(child['ppid'], os.getpid())
+            if sys.platform.startswith('linux'):
+                report = ask('orphans', str(os.getpid()), str(sibling.pid), root['birth'], child['birth'])
+                self.assertEqual(report['orphans'], {})
+        finally:
+            sibling.kill(); sibling.wait(timeout=5)  # The test's own unreaped child.
+
+    def test_a_captured_process_that_left_the_tree_stays_observed(self):
+        observer = process_observer()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            gate = root / 'leave'
+            record = root / 'grandchild'
+            code = ('import os,sys,time\n'
+                    'from pathlib import Path\n'
+                    'if os.fork()==0:\n'
+                    '    os.setsid()\n'
+                    '    Path(sys.argv[1]+".tmp").write_text(str(os.getpid())); os.rename(sys.argv[1]+".tmp",sys.argv[1])\n'
+                    # Ends on its stop file, when its folder is gone, or after two minutes.
+                    '    stop=Path(sys.argv[3]); end=time.monotonic()+120\n'
+                    '    while not stop.exists() and stop.parent.is_dir() and time.monotonic()<end: time.sleep(.02)\n'
+                    '    os._exit(0)\n'
+                    'end=time.monotonic()+120\n'
+                    'while not Path(sys.argv[2]).exists() and time.monotonic()<end: time.sleep(.02)\n'
+                    'os._exit(0)\n')
+            middle = subprocess.Popen([sys.executable, '-c', code, str(record), str(gate), str(root / 'stop')])
+            try:
+                deadline = time.monotonic() + 10
+                while not record.exists() and time.monotonic() < deadline:
+                    time.sleep(.02)
+                grandchild = int(record.read_text())
+                first = observer.snapshot()
+                self.assertIn(grandchild, first)
+                gate.touch(); middle.wait(timeout=5)   # Its parent exits; it is reparented away.
+                later = observer.snapshot()
+                self.assertIn(grandchild, later, 'a captured process left the observed set when reparented')
+                self.assertEqual(later[grandchild][1], first[grandchild][1])
+            finally:
+                (root / 'stop').touch()
+                if middle.poll() is None: middle.kill()
+                middle.wait(timeout=5)
+
     def test_original_stderr_reader_reaches_actual_eof_and_preserves_log_and_queue(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'stderr.log'
@@ -147,8 +300,9 @@ class ProcessObserverTests(unittest.TestCase):
                 child.wait(timeout=5)
 
     def test_owned_writer_cleanup_reaches_real_pipe_eof_after_native_death(self):
-        # Three real children use the same interpreter. Only the two captured
-        # fixture owners may be signalled; the third is an unrelated control.
+        # Three real children use the same interpreter. Two are captured
+        # fixture owners; the third is an unrelated control. The check signals
+        # none of them; the test stops its own child itself.
         observer=PosixProcessObserver()
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory); gate=root/'exit'; ready=root/'ready'
@@ -173,9 +327,16 @@ class ProcessObserverTests(unittest.TestCase):
                 self.assertNotIn(unrelated.pid,captured)
                 gate.touch();self.assertEqual(crashed.wait(timeout=5),-signal.SIGSEGV)
                 self.assertTrue(thread.is_alive(),'real helper must hold the inherited pipe open')
-                reap_owned(observer,captured,[crashed,helper],seconds=15)
+                # A captured process left running fails the check, which
+                # signals nothing: the helper is still running after it.
+                with self.assertRaisesRegex(AssertionError,'Owned processes were left running: .*'+str(helper.pid)):
+                    require_gone(observer,captured,[crashed,helper],seconds=1)
+                self.assertIsNone(helper.poll(),'the check must not signal a captured process')
+                self.assertIsNone(unrelated.poll(),'the check must not signal another same-executable process')
+                helper.terminate()  # The test stops its own child; then nothing captured is left.
+                require_gone(observer,captured,[crashed,helper],seconds=15)
                 thread.join(timeout=5)
-                self.assertFalse(thread.is_alive(),'physical owner reaping must release EOF')
+                self.assertFalse(thread.is_alive(),'the stopped owner must release EOF')
                 self.assertIsNone(unrelated.poll(),'cleanup must not signal another same-executable process')
                 self.assertNotIn(helper.pid,observer.snapshot())
             finally:
@@ -301,7 +462,8 @@ class ProcessObserverTests(unittest.TestCase):
                         time.sleep(.01)
                     self.assertTrue(ready.exists(), 'real child did not become ready')
                     expected[child.pid] = argv
-                observer = PosixProcessObserver()
+                # The executable is the interpreter the symlink resolves to.
+                observer = PosixProcessObserver(arguments_for={str(Path(sys.executable).resolve())})
                 first = observer.snapshot()
                 for pid, argv in expected.items():
                     self.assertIn(pid, first)
@@ -315,7 +477,7 @@ class ProcessObserverTests(unittest.TestCase):
                     for pid in expected:
                         self.assertEqual(current[pid], first[pid])
                     if sys.platform == 'linux':
-                        native = LinuxProcessObserver().snapshot()
+                        native = LinuxProcessObserver(observer.arguments_for).snapshot()
                         for pid in expected:
                             self.assertEqual(current[pid], native[pid], 'portable observation must equal actual kernel identity')
                 children[0].terminate()
@@ -366,6 +528,8 @@ class ProcessObserverTests(unittest.TestCase):
             source = Path(__file__).parent
             shutil.copyfile(source / 'test_editor_harbor_scenario.py', tests / 'test_editor_harbor_scenario.py')
             shutil.copyfile(source / 'helpers/editor_process_observer.py', tests / 'helpers/editor_process_observer.py')
+            shutil.copyfile(source / 'helpers/own_child_group.py', tests / 'helpers/own_child_group.py')
+            shutil.copyfile(source / 'helpers/review_daemon_token.py', tests / 'helpers/review_daemon_token.py')
             shutil.copyfile(source / 'helpers/editor_context_evidence.py', tests / 'helpers/editor_context_evidence.py')
             shutil.copyfile(source / 'helpers/harbor_consumer.py', tests / 'helpers/harbor_consumer.py')
             # The scenario resolves its sibling roles through the production parser.

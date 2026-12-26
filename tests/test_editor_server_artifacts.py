@@ -140,6 +140,8 @@ class EditorServerArtifactsAndLiveTests(unittest.TestCase):
             "        data = json.dumps({'ok': True, 'items': STATE['items']}).encode()\n"
             "        self.send_response(200); self.send_header('Content-Type', 'application/json')\n"
             "        self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)\n"
+            "import os\n"
+            f"open({str(self.project_dir / 'backend.pid')!r}, 'w').write(str(os.getpid()))\n"
             "port = int(sys.argv[1])\n"
             "http.server.ThreadingHTTPServer(('127.0.0.1', port), H).serve_forever()\n",
             encoding="utf-8",
@@ -177,6 +179,21 @@ class EditorServerArtifactsAndLiveTests(unittest.TestCase):
         self.assertEqual(r3.status, 200)
         self.assertIn("Counter Admin", admin_html)
         conn.close()
+
+        # The launcher owns the backend it started: stopping the launcher
+        # ends it, through the backend's own supervisor.
+        backend = int((self.project_dir / "backend.pid").read_text())
+        self.proc.terminate()
+        self.proc.wait(timeout=10)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(backend, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("the app backend outlived the launcher that started it")
 
     def test_project_assets_and_no_vector_symbol_sidecar(self):
         assets_dir = self.project_dir / "assets"

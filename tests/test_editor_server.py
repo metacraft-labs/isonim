@@ -6,24 +6,14 @@ editor daemon is used for configuration/workspace checks. This is launcher proof
 Harbor/provider scenario E2E coverage is separate. A controlled native frontend also writes real temporary files and exchanges
 upgrade bytes to verify preserved consumer routes. A tiny child process exercises
 supervisor ownership, including descendants, without invoking a GUI compiler.
-Copied real ps executables and actual missing/nonzero/hung replacements exercise
-preflight and cleanup failure at real process/filesystem boundaries. The delayed
-REST peer proves ownership and shutdown budgets, not provider behavior. A cache
-fixture uses real foreign process identities to represent stale numeric IDs
-without forcing kernel PID reuse; all ownership checks remain real. A loaded
-host is represented by a slow `ps`: a wrapper that sleeps and then execs the
-real `ps`, placed first on PATH. Host load cannot be produced on demand, and the
-launcher only observes how long `ps` takes, so the wrapper changes timing only;
-the enumeration it returns is the real one; the slow-final-ps test's wrapper
-is fast for its first two calls (preflight, SIGTERM round) and slow after, as
-on a host whose load rises during shutdown, and the slow-preflight test's
-wrapper is slow only on its first call, so only the preflight sees the load.
-The scope-bound, late-group,
-supervisor-margin and slow-final-ps tests lower the loaded module's
-DAEMON_SHUTDOWN_SECONDS (to 6 s, 8 s and nominal + margin), because a real
-daemon that ignores SIGTERM or finishes late would otherwise hold each test for
-the full 75 s budget; the bound is computed from that attribute, so the
-arithmetic under test is the same.
+Strangers are real processes the test starts outside every owned scope; each
+records the signals it receives, so "never signalled" is observed. The delayed
+REST peer proves ownership and shutdown budgets, not provider behavior. The
+scope-bound and supervisor-margin tests lower the loaded module's
+DAEMON_SHUTDOWN_SECONDS (to 3 s and nominal + margin), because a real daemon
+that ignores SIGTERM or finishes late would otherwise hold each test for the
+full 75 s budget; the supervisor's stop budget is computed from that
+attribute, so the arithmetic under test is the same.
 
 Source catalog reads run the real `isonim-review source-project --snapshot`
 against a real built copy of examples/source_project. A busy project is real
@@ -56,6 +46,14 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / 'tools/editor_server.py'
+_OWNED_CHILD_SPEC = importlib.util.spec_from_file_location('owned_child', ROOT / 'tools/owned_child.py')
+OWNED_CHILD = importlib.util.module_from_spec(_OWNED_CHILD_SPEC); _OWNED_CHILD_SPEC.loader.exec_module(OWNED_CHILD)
+# Platforms where the supervisor ends what its child leaves behind: the
+# subreaper sweep on Linux, the member list on macOS.
+LEFTOVERS_ENDED = sys.platform.startswith('linux') or sys.platform == 'darwin'
+# macOS has no /proc: the supervisor's own pid + start time lookup answers
+# whether a pid is gone (a zombie counts as gone).
+DARWIN_IDENTITY = OWNED_CHILD.DarwinMembers(None) if sys.platform == 'darwin' else None
 
 
 def _policy_launcher():
@@ -64,13 +62,13 @@ def _policy_launcher():
     return module
 
 
-# A launcher that owns a process runs its `ps` preflight before it serves, and
-# that preflight may take up to PS_PREFLIGHT_SECONDS on a loaded host. On top
-# of it the launcher gets one supervisor margin to start and answer.
+# A launcher that owns a process first waits for its owned-child supervisor to
+# report the child (at most owned_child.STARTUP_SECONDS). On top of it the
+# launcher gets one supervisor margin to start and answer.
 _POLICY_LAUNCHER = _policy_launcher()
-READY_PREFLIGHT_SECONDS = _POLICY_LAUNCHER.PS_PREFLIGHT_SECONDS
+READY_STARTUP_SECONDS = _POLICY_LAUNCHER.owned_child.STARTUP_SECONDS
 READY_STARTUP_MARGIN_SECONDS = _POLICY_LAUNCHER.SHUTDOWN_POLICY['supervisor_margin_seconds']
-READY_SECONDS = READY_PREFLIGHT_SECONDS + READY_STARTUP_MARGIN_SECONDS
+READY_SECONDS = READY_STARTUP_SECONDS + READY_STARTUP_MARGIN_SECONDS
 
 
 def free_port():
@@ -201,7 +199,7 @@ class LauncherTests(unittest.TestCase):
                 last = repr(error)
             time.sleep(.05)
         self.fail(f'editor launcher did not answer GET / with 200 on 127.0.0.1:{port} within '
-                  f'{READY_SECONDS} s (ps preflight {READY_PREFLIGHT_SECONDS} s + startup margin '
+                  f'{READY_SECONDS} s (supervisor start {READY_STARTUP_SECONDS} s + startup margin '
                   f'{READY_STARTUP_MARGIN_SECONDS} s); last result: {last}')
 
     def external(self, extra=()):
@@ -560,144 +558,6 @@ class LauncherTests(unittest.TestCase):
             for connection,response in connections:
                 response.close(); connection.close()
 
-    def test_cleanup_freezes_ps_and_signals_on_enumeration_failure(self):
-        spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
-        launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        original = os.environ['PATH']
-        ps = shutil.which('ps')
-        python = sys.executable
-        try:
-            # PATH disappearance after a real child starts cannot alter the
-            # executable used by cleanup. No mocked process API is involved.
-            with launcher.owned_process([python, '-c', 'import time;time.sleep(60)']) as child:
-                os.environ['PATH'] = str(self.directory)
-            self.assertIsNotNone(child.poll())
-            os.environ['PATH'] = original
-            # A real executable that breaks after successful preflight must
-            # diagnose enumeration failure and still terminate the known owner.
-            controlled_ps = self.directory / 'ps'
-            os.environ['PATH'] = str(self.directory)
-            for failure in ('missing', 'nonzero', 'hung'):
-                shutil.copyfile(ps, controlled_ps); controlled_ps.chmod(0o755)
-                diagnostics = io.StringIO()
-                with contextlib.redirect_stderr(diagnostics):
-                    with launcher.owned_process([python, '-c', 'import time;time.sleep(60)']) as child:
-                        controlled_ps.unlink()
-                        if failure != 'missing':
-                            controlled_ps.write_text('#!'+python+'\n'+
-                                ('import sys;sys.exit(19)\n' if failure == 'nonzero' else 'import time;time.sleep(60)\n'))
-                            controlled_ps.chmod(0o755)
-                self.assertIsNotNone(child.poll())
-                self.assertIn('enumeration failed', diagnostics.getvalue())
-                self.assertIn('signalling known groups', diagnostics.getvalue())
-                marker = self.directory / 'must-not-launch'
-                with self.assertRaisesRegex(RuntimeError, 'ps'):
-                    with launcher.owned_process([python, '-c',
-                            'from pathlib import Path;Path('+repr(str(marker))+').touch()']):
-                        self.fail('broken ps preflight launched a child')
-                self.assertFalse(marker.exists())
-                controlled_ps.unlink(missing_ok=True)
-            with self.assertRaisesRegex(RuntimeError, 'require.*ps'):
-                with launcher.owned_process([python, '-c', 'raise Exception("must not launch")']):
-                    self.fail('missing dependency launched a child')
-        finally:
-            os.environ['PATH'] = original
-
-    def _slow_ps(self, delay):
-        real_ps = shutil.which('ps')
-        bin_dir = self.directory / 'slow-bin'; bin_dir.mkdir(exist_ok=True)
-        wrapper = bin_dir / 'ps'
-        wrapper.write_text('#!'+sys.executable+'\nimport os,sys,time\ntime.sleep('+repr(delay)+')\n'
-                           'os.execv('+repr(real_ps)+',['+repr(real_ps)+']+sys.argv[1:])\n')
-        wrapper.chmod(0o755)
-        return bin_dir
-
-    def test_slow_ps_on_a_loaded_host_still_launches(self):
-        # `ps` slower than the shutdown enumeration limit is how a loaded host
-        # looks to the launcher. The preflight must still start the child, and
-        # cleanup must still reap it through its degraded known-group path.
-        spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
-        launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        delay = launcher.SHUTDOWN_POLICY['enumeration_seconds'] + 1
-        self.assertLess(delay, launcher.PS_PREFLIGHT_SECONDS)
-        bin_dir = self._slow_ps(delay)
-        original = os.environ['PATH']
-        marker = self.directory / 'launched'
-        os.environ['PATH'] = str(bin_dir) + os.pathsep + original
-        try:
-            started = time.monotonic()
-            try:
-                with contextlib.redirect_stderr(io.StringIO()):
-                    with launcher.owned_process([sys.executable, '-c',
-                            'from pathlib import Path;import time;Path('+repr(str(marker))+').touch();time.sleep(60)']) as child:
-                        self.assertGreaterEqual(time.monotonic() - started, delay, 'slow ps wrapper was not used')
-                        deadline = time.monotonic() + 10
-                        while not marker.exists() and time.monotonic() < deadline:
-                            time.sleep(0.05)
-                        self.assertTrue(marker.exists(), 'launched child did not run')
-            except RuntimeError as error:
-                self.fail(f'slow but working ps refused the launch: {error}')
-            self.assertIsNotNone(child.poll(), 'owned child survived cleanup')
-        finally:
-            os.environ['PATH'] = original
-
-    def test_preflight_ps_slower_than_the_supervisor_margin_still_launches(self):
-        # At load about 185 a preflight `ps` took 5.29 s, past the 5 s
-        # supervisor margin. Only the first call is slow here, so the
-        # shutdown that follows runs at normal speed.
-        spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
-        launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        delay = launcher.SHUTDOWN_POLICY['supervisor_margin_seconds'] + 1.5
-        self.assertLess(delay, launcher.PS_PREFLIGHT_SECONDS)
-        real_ps = shutil.which('ps')
-        counter = self.directory / 'preflight-calls'; counter.write_text('0')
-        bin_dir = self.directory / 'first-slow-bin'; bin_dir.mkdir()
-        (bin_dir / 'ps').write_text('#!'+sys.executable+'\nimport os,sys,time,pathlib\n'
-            'c=pathlib.Path('+repr(str(counter))+'); n=int(c.read_text())+1; c.write_text(str(n))\n'
-            'if n==1: time.sleep('+repr(delay)+')\n'
-            'os.execv('+repr(real_ps)+',['+repr(real_ps)+']+sys.argv[1:])\n')
-        (bin_dir / 'ps').chmod(0o755)
-        marker = self.directory / 'launched'
-        original = os.environ['PATH']
-        os.environ['PATH'] = str(bin_dir) + os.pathsep + original
-        try:
-            started = time.monotonic()
-            try:
-                with contextlib.redirect_stderr(io.StringIO()):
-                    with launcher.owned_process([sys.executable, '-c',
-                            'from pathlib import Path;import time;Path('+repr(str(marker))+').touch();time.sleep(60)']) as child:
-                        self.assertGreaterEqual(time.monotonic() - started, delay, 'slow preflight ps was not used')
-                        deadline = time.monotonic() + 10
-                        while not marker.exists() and time.monotonic() < deadline:
-                            time.sleep(0.05)
-                        self.assertTrue(marker.exists(), 'launched child did not run')
-            except RuntimeError as error:
-                self.fail(f'preflight ps slower than the supervisor margin refused the launch: {error}')
-            self.assertIsNotNone(child.poll(), 'owned child survived cleanup')
-        finally:
-            os.environ['PATH'] = original
-
-    def test_hung_preflight_ps_is_refused_in_bounded_time(self):
-        spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
-        launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        hung = self.directory / 'hung-preflight'; hung.mkdir()
-        (hung / 'ps').write_text('#!'+sys.executable+'\nimport time;time.sleep(300)\n')
-        (hung / 'ps').chmod(0o755)
-        marker = self.directory / 'must-not-launch'
-        original = os.environ['PATH']
-        os.environ['PATH'] = str(hung)
-        try:
-            started = time.monotonic()
-            with self.assertRaisesRegex(RuntimeError, 'POSIX ps preflight failed: .*timed out'):
-                with launcher.owned_process([sys.executable, '-c',
-                        'from pathlib import Path;Path('+repr(str(marker))+').touch()']):
-                    self.fail('hung ps preflight launched a child')
-            elapsed = time.monotonic() - started
-        finally:
-            os.environ['PATH'] = original
-        self.assertFalse(marker.exists())
-        self.assertLess(elapsed, launcher.PS_PREFLIGHT_SECONDS + 2, f'refusal took {elapsed:.1f} s')
-
     def _group_descendant(self, name):
         # A descendant that moves to its own process group of the session,
         # records its PID, and records SIGTERM before exiting on it.
@@ -716,6 +576,11 @@ class LauncherTests(unittest.TestCase):
     def _wait_gone(self, pid, seconds=5):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
+            if DARWIN_IDENTITY is not None:
+                if DARWIN_IDENTITY.identity(pid) is None:
+                    return True
+                time.sleep(0.05)
+                continue
             try:
                 os.kill(pid, 0)
                 with open(f'/proc/{pid}/stat') as stat:
@@ -725,98 +590,104 @@ class LauncherTests(unittest.TestCase):
             time.sleep(0.05)
         return False
 
-    def test_slow_ps_at_shutdown_still_reaps_a_descendant_in_another_group(self):
-        # A descendant that moved to its own process group (as Repro action
-        # workers do) is reachable only through enumeration: it is not in the
-        # leader's group and nothing cached it. With `ps` slower than the
-        # 1 s enumeration limit, shutdown must still find and signal it.
+    def _launcher(self):
         spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
         launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        delay = launcher.SHUTDOWN_POLICY['enumeration_seconds'] + 1
-        self.assertLess(delay, launcher.SHUTDOWN_POLICY['supervisor_margin_seconds'])
-        bin_dir = self._slow_ps(delay)
-        original = os.environ['PATH']
+        return launcher
+
+    def _stranger(self, name, own_group=False):
+        """A process this test starts itself, outside every owned scope. It
+        records each signal it receives, so "never signalled" is observed."""
+        record = self.directory / name
+        script = self.directory / (name + '.py')
+        script.write_text('import os,signal,time\n'
+            + ('os.setpgid(0,0)\n' if own_group else '')
+            + 'def note(signum,frame):\n'
+              ' open(%r,"a").write(str(signum)+"\\n")\n' % (str(record) + '-signals')
+            + 'for s in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP): signal.signal(s,note)\n'
+              'open(%r,"w").write(str(os.getpid())); os.rename(%r,%r)\n'
+              'time.sleep(120)\n' % (str(record)+'.tmp', str(record)+'.tmp', str(record)))
+        process = subprocess.Popen([sys.executable, str(script)])
+        self.addCleanup(lambda: (process.poll() is None and process.kill(), process.wait()))
+        deadline = time.monotonic() + 10
+        while not record.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(record.exists(), f'stranger {name} did not start')
+        return process, Path(str(record) + '-signals')
+
+    def test_stop_never_signals_a_stranger_in_the_session_or_group(self):
+        # The launcher stops only what its own supervisors started. Strangers
+        # here share the test's session and group, or lead a group of their
+        # own in that session, or are another editor's owned child; none is
+        # ours to stop.
+        launcher = self._launcher()
+        same_group, same_group_signals = self._stranger('same-group')
+        own_group, own_group_signals = self._stranger('own-group', own_group=True)
+        with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as other:
+            with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as child:
+                self.assertEqual(os.getsid(child.child_pid), child.child_pid)
+                self.assertNotEqual(child.child_pid, child.pid, 'the scope must hold a supervisor, not the child')
+            self.assertEqual(child.returncode, -signal.SIGTERM)
+            self.assertTrue(self._wait_gone(child.child_pid))
+            self.assertIsNone(other.poll(), "another editor's owned child was stopped")
+        for process, signals, name in ((same_group, same_group_signals, 'same-group'),
+                                       (own_group, own_group_signals, 'own-group')):
+            self.assertIsNone(process.poll(), f'stranger {name} was stopped')
+            self.assertFalse(signals.exists(), f'stranger {name} received a signal')
+
+    def test_worker_in_its_own_group_is_gone_after_a_stop(self):
+        # A child that, as repro does with its action workers, puts a worker
+        # in a process group of its own and ends it when asked to stop.
+        launcher = self._launcher()
+        record, terminated, script = self._group_descendant('worker')
+        child_code = ('import signal,subprocess,sys,time\n'
+            'w=subprocess.Popen([sys.executable,'+repr(str(script))+'])\n'
+            'def stop(*_):\n w.terminate(); w.wait(); sys.exit(0)\n'
+            'signal.signal(signal.SIGTERM,stop)\n'
+            'time.sleep(120)\n')
+        with launcher.owned_process([sys.executable, '-c', child_code]) as child:
+            deadline = time.monotonic() + 20
+            while not record.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(record.exists(), 'worker did not start')
+            worker = int(record.read_text())
+            self.assertNotEqual(os.getpgid(worker), child.child_pid)
+        self.assertEqual(child.returncode, 0)
+        self.assertTrue(terminated.exists(), 'worker was never sent SIGTERM')
+        self.assertTrue(self._wait_gone(worker), 'worker in its own group survived the stop')
+
+    @unittest.skipUnless(LEFTOVERS_ENDED, 'leftovers are ended only on Linux and macOS')
+    def test_descendant_in_another_group_is_ended_even_if_its_parent_does_not(self):
+        # A descendant that moved to its own process group (as Repro action
+        # workers do) under a parent that does not stop it. When its parent
+        # goes, the supervisor ends it: on Linux it becomes the supervisor's
+        # own child, on macOS it is on the supervisor's member list.
+        launcher = self._launcher()
         record, terminated, script = self._group_descendant('descendant')
         child_code = ('import subprocess,sys,time\n'
             'subprocess.Popen([sys.executable,'+repr(str(script))+'])\n'
             'time.sleep(120)\n')
-        descendant = None
-        os.environ['PATH'] = str(bin_dir) + os.pathsep + original
-        try:
-            diagnostics = io.StringIO()
-            with contextlib.redirect_stderr(diagnostics):
-                with launcher.owned_process([sys.executable, '-c', child_code]) as child:
-                    deadline = time.monotonic() + 20
-                    while not record.exists() and time.monotonic() < deadline:
-                        time.sleep(0.05)
-                    self.assertTrue(record.exists(), 'descendant did not start')
-                    descendant = int(record.read_text())
-                    self.assertEqual(os.getsid(descendant), child.pid)
-                    self.assertNotEqual(os.getpgid(descendant), child.pid)
-            self.assertIsNotNone(child.poll())
-            if not self._wait_gone(descendant):
-                self.fail('descendant in another process group survived shutdown: ' + diagnostics.getvalue())
-            # Found by enumeration in the SIGTERM round, not only killed later.
-            self.assertTrue(terminated.exists(), 'descendant was never sent SIGTERM: ' + diagnostics.getvalue())
-        finally:
-            os.environ['PATH'] = original
-            if descendant is not None:
-                with contextlib.suppress(ProcessLookupError): os.kill(descendant, signal.SIGKILL)
+        with launcher.owned_process([sys.executable, '-c', child_code]) as child:
+            deadline = time.monotonic() + 20
+            while not record.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(record.exists(), 'descendant did not start')
+            descendant = int(record.read_text())
+            self.assertEqual(os.getsid(descendant), child.child_pid)
+            self.assertNotEqual(os.getpgid(descendant), child.child_pid)
+        self.assertTrue(self._wait_gone(descendant), 'descendant in another process group survived the stop')
+        self.assertTrue(terminated.exists(), 'descendant was never sent SIGTERM')
 
-    def test_graceful_exit_with_a_slow_final_ps_stays_within_one_enumeration_limit(self):
-        # A daemon exits cleanly just inside its graceful window and `ps`
-        # turns slow only after the SIGTERM round (load rising during
-        # shutdown). The final reclaim `ps` may use the rest of the window or
-        # enumeration_seconds, whichever is larger, not the whole allowance.
-        spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
-        launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        margin = launcher.SHUTDOWN_POLICY['supervisor_margin_seconds']
-        limit = launcher.SHUTDOWN_POLICY['enumeration_seconds']
-        launcher.DAEMON_SHUTDOWN_SECONDS = 1 + margin
-        exit_after, slow = launcher.DAEMON_SHUTDOWN_SECONDS - 0.5, margin - 1
-        real_ps = shutil.which('ps')
-        counter = self.directory / 'ps-calls'; counter.write_text('0')
-        bin_dir = self.directory / 'rising-bin'; bin_dir.mkdir()
-        (bin_dir / 'ps').write_text('#!'+sys.executable+'\nimport os,sys,time,pathlib\n'
-            'c=pathlib.Path('+repr(str(counter))+'); n=int(c.read_text())+1; c.write_text(str(n))\n'
-            'if n>2: time.sleep('+repr(slow)+')\n'
-            'os.execv('+repr(real_ps)+',['+repr(real_ps)+']+sys.argv[1:])\n')
-        (bin_dir / 'ps').chmod(0o755)
-        ready = self.directory / 'daemon-ready'
-        daemon = ('import signal,sys,time\n'
-            'got=[]\n'
-            'signal.signal(signal.SIGTERM,lambda *_: got.append(time.monotonic()))\n'
-            'open('+repr(str(ready))+',"w").close()\n'
-            'while not got: time.sleep(0.01)\n'
-            'while time.monotonic() < got[0] + '+repr(exit_after)+': time.sleep(0.01)\n'
-            'sys.exit(0)\n')
-        original = os.environ['PATH']
-        os.environ['PATH'] = str(bin_dir) + os.pathsep + original
-        try:
-            diagnostics = io.StringIO()
-            with contextlib.redirect_stderr(diagnostics):
-                with launcher.owned_process([sys.executable, '-c', daemon], require_clean_exit=True) as child:
-                    deadline = time.monotonic() + 20
-                    while not ready.exists() and time.monotonic() < deadline:
-                        time.sleep(0.05)
-                    self.assertTrue(ready.exists(), 'daemon did not start')
-                    started = time.monotonic()
-            elapsed = time.monotonic() - started
-        finally:
-            os.environ['PATH'] = original
-        self.assertEqual(child.returncode, 0)
-        self.assertGreaterEqual(int(counter.read_text()), 3, 'final reclaim ps did not run')
-        self.assertLess(elapsed, launcher.DAEMON_SHUTDOWN_SECONDS + limit + 0.75,
-                        f'graceful shutdown took {elapsed:.2f} s: ' + diagnostics.getvalue())
-
-    def test_group_created_after_sigterm_is_reaped_by_the_kill_round(self):
+    @unittest.skipUnless(LEFTOVERS_ENDED, 'leftovers are ended only on Linux and macOS')
+    def test_group_created_after_sigterm_is_ended_within_the_scope_bound(self):
         # A leader that ignores SIGTERM and, on it, starts a descendant in its
-        # own process group (a provider spawned during shutdown). Only a `ps`
-        # in the SIGKILL rounds can find that group, so the graceful wait must
-        # leave the unspent enumeration allowance before the deadline.
-        spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
-        launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        launcher.DAEMON_SHUTDOWN_SECONDS = 8
+        # own process group (a provider spawned during shutdown). The leader
+        # is SIGKILLed after its budget; the descendant is then a leftover
+        # and gets SIGTERM at once, which it obeys: the scope takes no more
+        # than the budget and a second, never the sweep time.
+        launcher = self._launcher()
+        launcher.DAEMON_SHUTDOWN_SECONDS = 3
+        bound = launcher.DAEMON_SHUTDOWN_SECONDS + 1  # Leftovers that obey SIGTERM add no sweep time.
         record, _, script = self._group_descendant('late')
         ready = self.directory / 'late-ready'
         leader = ('import signal,subprocess,sys,time\n'
@@ -824,83 +695,51 @@ class LauncherTests(unittest.TestCase):
             'signal.signal(signal.SIGTERM,lambda *_: got.append(1))\n'
             'open('+repr(str(ready))+',"w").close()\n'
             'while not got: time.sleep(0.05)\n'
-            'time.sleep(1.5)\n'
+            'time.sleep(1)\n'
             'subprocess.Popen([sys.executable,'+repr(str(script))+'])\n'
             'while True: time.sleep(1)\n')
-        descendant = None
+        diagnostics = io.StringIO()
+        with contextlib.redirect_stderr(diagnostics):
+            with launcher.owned_process([sys.executable, '-c', leader]) as child:
+                deadline = time.monotonic() + 20
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(ready.exists(), 'leader did not start')
+                started = time.monotonic()
+        elapsed = time.monotonic() - started
+        self.assertEqual(child.returncode, -signal.SIGKILL)
+        self.assertTrue(record.exists(), 'leader did not start its late descendant before the kill')
+        self.assertTrue(self._wait_gone(int(record.read_text()), 2), 'process group created after SIGTERM survived')
+        self.assertLess(elapsed, bound, f'scope took {elapsed:.1f} s')
+
+    def test_launcher_killed_by_sigkill_leaves_no_owned_child(self):
+        record = self.directory / 'orphan-pid'
+        owner = ('import importlib.util,sys,time\n'
+            'spec=importlib.util.spec_from_file_location("l",'+repr(str(LAUNCHER))+')\n'
+            'l=importlib.util.module_from_spec(spec); spec.loader.exec_module(l)\n'
+            'with l.owned_process([sys.executable,"-c","import os,time;open('+repr(str(record))+',\'w\').write(str(os.getpid()));time.sleep(120)"]):\n'
+            ' time.sleep(120)\n')
+        process = subprocess.Popen([sys.executable, '-c', owner])
         try:
-            diagnostics = io.StringIO()
-            with contextlib.redirect_stderr(diagnostics):
-                with launcher.owned_process([sys.executable, '-c', leader]) as child:
-                    deadline = time.monotonic() + 20
-                    while not ready.exists() and time.monotonic() < deadline:
-                        time.sleep(0.05)
-                    self.assertTrue(ready.exists(), 'leader did not start')
-                    started = time.monotonic()
-            elapsed = time.monotonic() - started
-            self.assertIsNotNone(child.poll())
-            self.assertTrue(record.exists(), 'leader did not start its late descendant before the kill round')
-            descendant = int(record.read_text())
-            if not self._wait_gone(descendant, 2):
-                self.fail('process group created after SIGTERM survived shutdown: ' + diagnostics.getvalue())
-            self.assertLess(elapsed, launcher.DAEMON_SHUTDOWN_SECONDS + 1, f'scope took {elapsed:.1f} s')
+            deadline = time.monotonic() + 20
+            while not (record.exists() and record.read_text()) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(record.exists(), 'owned child did not start')
+            child = int(record.read_text())
+            process.kill()  # This test's own unreaped child.
+            process.wait()
+            self.assertTrue(self._wait_gone(child, 5), 'owned child outlived the SIGKILLed launcher')
         finally:
-            if descendant is not None:
-                with contextlib.suppress(ProcessLookupError): os.kill(descendant, signal.SIGKILL)
+            if process.poll() is None:
+                process.kill(); process.wait()
 
-    def test_exhausted_enumeration_names_the_limit_it_hit(self):
-        spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
-        launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as child:
-            budget = launcher.ShutdownBudget()
-            budget.enumeration_remaining = 0
-            spent = io.StringIO()
-            with contextlib.redirect_stderr(spent):
-                groups = launcher.owned_session_groups(child.pid, budget=budget)
-        self.assertEqual(groups, {child.pid})
-        margin = launcher.SHUTDOWN_POLICY['supervisor_margin_seconds']
-        self.assertIn(f'enumeration allowance of {margin} s spent', spent.getvalue())
-
-    def test_hung_ps_at_shutdown_stays_within_the_supervisor_margin(self):
-        # All enumerations of one shutdown share the supervisor margin, so a
-        # `ps` that hangs after a good preflight cannot stretch the shutdown
-        # by one full limit per signal round.
-        spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
-        launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        margin = launcher.SHUTDOWN_POLICY['supervisor_margin_seconds']
-        controlled = self.directory / 'hung-bin'; controlled.mkdir()
-        ps = controlled / 'ps'
-        shutil.copyfile(shutil.which('ps'), ps); ps.chmod(0o755)
-        original = os.environ['PATH']
-        os.environ['PATH'] = str(controlled)
-        try:
-            diagnostics = io.StringIO()
-            with contextlib.redirect_stderr(diagnostics):
-                with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as child:
-                    ps.unlink()
-                    ps.write_text('#!'+sys.executable+'\nimport time;time.sleep(60)\n'); ps.chmod(0o755)
-                    started = time.monotonic()
-            elapsed = time.monotonic() - started
-            self.assertIsNotNone(child.poll())
-            self.assertIn('signalling known groups', diagnostics.getvalue())
-            self.assertLess(elapsed, margin + 2, f'shutdown spent {elapsed:.1f} s enumerating')
-        finally:
-            os.environ['PATH'] = original
-
-    def test_hung_ps_and_slow_daemon_stay_within_one_scope_budget(self):
-        # A daemon that outlives its budget and a `ps` that hangs after a good
-        # preflight. The known groups must get SIGTERM before `ps` runs, and
-        # the SIGTERM round's `ps` must run inside the graceful window, so the
-        # allowance it spends is not added on top of the wait.
-        spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
-        launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        launcher.DAEMON_SHUTDOWN_SECONDS = 6
-        margin = launcher.SHUTDOWN_POLICY['supervisor_margin_seconds']
-        self.assertLess(margin, launcher.DAEMON_SHUTDOWN_SECONDS)
-        controlled = self.directory / 'hung-bin'; controlled.mkdir()
-        ps = controlled / 'ps'
-        shutil.copyfile(shutil.which('ps'), ps); ps.chmod(0o755)
-        original = os.environ['PATH']
+    def test_daemon_ignoring_sigterm_is_killed_within_its_scope_bound(self):
+        # SIGTERM reaches the daemon at once; it is SIGKILLed after the
+        # daemon budget (lowered on the loaded module so the test is short)
+        # and the scope returns within its bound, reporting the overrun.
+        launcher = self._launcher()
+        launcher.DAEMON_SHUTDOWN_SECONDS = 3
+        bound = launcher.DAEMON_SHUTDOWN_SECONDS + 1  # Leftovers that obey SIGTERM add no sweep time.
         record = self.directory / 'term-received'
         ready = self.directory / 'daemon-ready'
         daemon = ('import signal,time\n'
@@ -909,30 +748,42 @@ class LauncherTests(unittest.TestCase):
             'signal.signal(signal.SIGTERM,term)\n'
             'open('+repr(str(ready))+',"w").close()\n'
             'while True: time.sleep(1)\n')
-        os.environ['PATH'] = str(controlled)
-        try:
-            diagnostics = io.StringIO()
-            with contextlib.redirect_stderr(diagnostics):
-                with launcher.owned_process([sys.executable, '-c', daemon]) as child:
+        diagnostics = io.StringIO()
+        with contextlib.redirect_stderr(diagnostics):
+            with self.assertRaisesRegex(RuntimeError, 'did not exit cleanly: -9'):
+                with launcher.owned_process([sys.executable, '-c', daemon], require_clean_exit=True) as child:
                     deadline = time.monotonic() + 20
                     while not ready.exists() and time.monotonic() < deadline:
                         time.sleep(0.05)
                     self.assertTrue(ready.exists(), 'daemon did not start')
-                    ps.unlink()
-                    ps.write_text('#!'+sys.executable+'\nimport time;time.sleep(60)\n'); ps.chmod(0o755)
                     started = time.monotonic()
-            elapsed = time.monotonic() - started
-            self.assertIsNotNone(child.poll())
-            self.assertIn('exceeded shutdown budget', diagnostics.getvalue())
-            self.assertTrue(record.exists(), 'daemon never received SIGTERM')
-            term_delay = float(record.read_text()) - started
-            self.assertLess(term_delay, 1, f'SIGTERM waited {term_delay:.1f} s for ps')
-            # The hung `ps` spends the whole allowance inside the graceful
-            # window; the SIGKILL rounds then skip enumeration.
-            self.assertLess(elapsed, launcher.DAEMON_SHUTDOWN_SECONDS + 1,
-                            f'one scope took {elapsed:.1f} s to shut down')
+        elapsed = time.monotonic() - started
+        self.assertIn('exceeded shutdown budget', diagnostics.getvalue())
+        self.assertTrue(record.exists(), 'daemon never received SIGTERM')
+        self.assertLess(float(record.read_text()) - started, 1, 'SIGTERM was delayed')
+        self.assertGreaterEqual(elapsed, launcher.DAEMON_SHUTDOWN_SECONDS)
+        self.assertLess(elapsed, bound, f'one scope took {elapsed:.1f} s to shut down')
+        self.assertTrue(self._wait_gone(child.child_pid))
+
+    def test_owned_process_needs_no_process_listing(self):
+        # Ownership comes from the child the launcher started, not from a
+        # process listing: with no `ps` on PATH it still starts and stops.
+        launcher = self._launcher()
+        empty = self.directory / 'no-ps'; empty.mkdir()
+        original = os.environ['PATH']
+        os.environ['PATH'] = str(empty)
+        try:
+            with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as child:
+                self.assertIsNone(child.poll())
         finally:
             os.environ['PATH'] = original
+        self.assertEqual(child.returncode, -signal.SIGTERM)
+
+    def test_missing_program_is_refused_at_start(self):
+        launcher = self._launcher()
+        with self.assertRaises(OSError):
+            with launcher.owned_process([str(self.directory / 'no-such-program')]):
+                self.fail('a missing program started')
 
     def test_daemon_finishing_inside_the_supervisor_margin_exits_cleanly(self):
         # The daemon's own worst case is 2 * http_request_seconds +
@@ -961,48 +812,15 @@ class LauncherTests(unittest.TestCase):
                     while not ready.exists() and time.monotonic() < deadline:
                         time.sleep(0.05)
                     self.assertTrue(ready.exists(), 'daemon did not start')
+                    started = time.monotonic()
         except RuntimeError as error:
             self.fail(f'daemon inside the supervisor margin was killed: {error} | {diagnostics.getvalue()}')
+        elapsed = time.monotonic() - started
         self.assertEqual(child.returncode, 0)
-
-    def test_missing_or_failing_ps_is_refused_with_a_clear_error(self):
-        spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
-        launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        original = os.environ['PATH']
-        marker = self.directory / 'must-not-launch'
-        command = [sys.executable, '-c', 'from pathlib import Path;Path('+repr(str(marker))+').touch()']
-        empty = self.directory / 'no-ps'; empty.mkdir()
-        failing = self.directory / 'failing-ps'; failing.mkdir()
-        (failing / 'ps').write_text('#!'+sys.executable+'\nimport sys;sys.exit(19)\n')
-        (failing / 'ps').chmod(0o755)
-        cases = ((empty, 'Owned editor processes require the POSIX ps executable'),
-                 (failing, r'POSIX ps preflight failed: .*exit status 19'))
-        try:
-            for directory, message in cases:
-                os.environ['PATH'] = str(directory)
-                with self.assertRaisesRegex(RuntimeError, message):
-                    with launcher.owned_process(command):
-                        self.fail('broken ps preflight launched a child')
-                self.assertFalse(marker.exists())
-        finally:
-            os.environ['PATH'] = original
-
-    def test_cached_groups_revalidate_real_member_session_before_signalling(self):
-        # Adversarial cached identity state represents a recycled group ID.
-        # Both processes and all kernel identity calls are real; no PID reuse
-        # or process API is mocked. The foreign session must remain running.
-        spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
-        launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        bad_ps = self.directory / 'broken-ps'
-        bad_ps.write_text('#!'+sys.executable+'\nimport sys;sys.exit(19)\n')
-        bad_ps.chmod(0o755)
-        with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as owner:
-            with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as foreign:
-                cache = {owner.pid: {owner.pid}, foreign.pid: {foreign.pid}}
-                self.assertEqual(launcher.owned_session_groups(owner.pid, str(bad_ps), cache), {owner.pid})
-                launcher.signal_owned_session(owner.pid, signal.SIGTERM, str(bad_ps), cache)
-                owner.wait(2)
-                self.assertIsNone(foreign.poll(), 'stale cached group killed another session')
+        # A graceful exit costs the daemon's own time and nothing more: no
+        # sweep, no wait for a bound.
+        self.assertGreaterEqual(elapsed, nominal + overshoot)
+        self.assertLess(elapsed, nominal + overshoot + 1, f'graceful shutdown took {elapsed:.1f} s')
 
     def test_daemon_cli_rejects_invalid_ports(self):
         for port in ('-1', '65536', 'abc'):
