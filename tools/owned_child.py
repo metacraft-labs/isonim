@@ -299,9 +299,9 @@ class Supervisor:
                 if event.ident == self.child and not self.reaped:
                     # A fork first: the event may carry both, and the children
                     # an exited process leaves behind are no longer its own.
-                    if event.fflags & select.KQ_NOTE_FORK:
+                    if event.fflags & NOTE_FORK:
                         self.members.record_below(self.child)
-                    if event.fflags & select.KQ_NOTE_EXIT:
+                    if event.fflags & NOTE_EXIT:
                         self.exited = True
                 else:
                     self.members.handle(event)
@@ -517,7 +517,10 @@ class Supervisor:
 # since it may have forked before the watch. A member that exits is dropped.
 # Nothing else is read: no listing of all processes, no session, no command
 # line, no environment. Before each signal the pid's start time is read again
-# and must be the recorded one; the remaining pid-reuse risk is accepted.
+# and must be the recorded one. On a member's fork it is read again after the
+# member's children are recorded: a pid that now has another start time was
+# reused, and what was recorded from it is dropped. The remaining pid-reuse
+# risk is accepted.
 #
 # What can still escape: a process whose parent is so short-lived that the
 # parent exits (and its children are reparented) before the supervisor has
@@ -535,6 +538,11 @@ class Supervisor:
 
 PROC_PIDTBSDINFO = 3
 SZOMB = 5
+# The kqueue flags of EVFILT_PROC (bsd/sys/event.h). The select module has
+# them only where kqueue exists; the values let the member list's event
+# handling be exercised elsewhere too.
+NOTE_EXIT = getattr(select, "KQ_NOTE_EXIT", 0x80000000)
+NOTE_FORK = getattr(select, "KQ_NOTE_FORK", 0x40000000)
 
 
 class DarwinBsdInfo(ctypes.Structure):
@@ -583,37 +591,62 @@ class DarwinMembers:
     def watch(self, pid) -> bool:
         event = select.kevent(pid, filter=select.KQ_FILTER_PROC,
                               flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
-                              fflags=select.KQ_NOTE_FORK | select.KQ_NOTE_EXIT)
+                              fflags=NOTE_FORK | NOTE_EXIT)
         try:
             self.kqueue.control([event], 0, 0)
         except ProcessLookupError:
             return False  # Already exited.
         return True
 
-    def record_below(self, root) -> None:
-        """Record the children of ``root`` (the child or a member), and theirs."""
+    def record_below(self, root) -> list:
+        """Record the children of ``root`` (the child or a member), and theirs;
+        return the pids recorded."""
+        added = []
         pending = [root]
         while pending:
             parent = pending.pop()
             for pid in self.children_of(parent):
-                if pid in self.members:
-                    continue
                 identity = self.identity(pid)
                 if identity is None or identity[0] != parent:
                     continue  # Gone, or no longer started below us.
+                if self.members.get(pid) == identity[1]:
+                    continue  # Already a member.
+                # New, or a member's pid that one of ours now has after the
+                # member exited: recorded with its own start time, so that
+                # the old member's fork event, if handled later, keeps the
+                # children recorded from it. Its exit event drops the entry
+                # again; the children stay members in their own right.
                 self.members[pid] = identity[1]
                 if self.watch(pid):
+                    added.append(pid)
                     pending.append(pid)
                 else:
                     del self.members[pid]
+        return added
 
     def handle(self, event) -> None:
         pid = event.ident
         if pid not in self.members:
             return
-        if event.fflags & select.KQ_NOTE_FORK:
-            self.record_below(pid)
-        if event.fflags & select.KQ_NOTE_EXIT:
+        if event.fflags & NOTE_FORK:
+            # The event may be handled after the member has exited and its
+            # pid was reused. The pid's start time is read only after its
+            # children are recorded, so the check delays the recording by
+            # nothing. If the pid now has another start time, what was
+            # recorded from it belonged to another process and is dropped.
+            # A pid with no start time is exiting, a zombie, or gone: an
+            # exiting member's children can still name it as parent, so
+            # what was recorded from it is kept. The remaining pid-reuse
+            # risk is accepted.
+            start = self.members[pid]
+            added = self.record_below(pid)
+            identity = self.identity(pid)
+            if identity is not None and identity[1] != start:
+                for member in added:
+                    self.members.pop(member, None)
+                del self.members[pid]
+                return
+        if event.fflags & NOTE_EXIT:
             del self.members[pid]
 
     def alive(self) -> list:

@@ -1,14 +1,25 @@
 """Owned-child supervisor (tools/owned_child.py) against real processes.
 
-Every case starts real Python processes and observes them through the kernel
-(signal 0 to a pid the test holds, files the processes write). Nothing is
-mocked. Strangers are processes this test starts outside the supervisor; each
-records every signal it receives, so "never signalled" is observed, not
-inferred. The test-only hooks are ISONIM_OWNED_CHILD_TEST_PDEATHSIG_PAUSE,
-which widens the window between fork and PR_SET_PDEATHSIG so the race in it
-can be produced on demand, ISONIM_OWNED_CHILD_TEST_FAIL_AFTER, which makes a
-supervisor fail on demand, and ISONIM_OWNED_CHILD_TEST_REFRESH_SECONDS, which
-shortens how often a supervisor renews its report's times.
+The cases start real Python processes and observe them through the kernel
+(signal 0 to a pid the test holds, files the processes write). Two kinds of
+stand-in are used, each because the real thing cannot be made to misbehave
+on demand:
+- test_supervisor_that_never_reports_is_stopped_and_refused replaces
+  owned_child.supervisor_command with a real interpreter that never reports,
+  to see the owner refuse it;
+- MemberForkTests drive the macOS member list's fork handling with stand-ins
+  for a pid's start time, its children and the kqueue watch, because
+  neither a member's pid being reused before its fork is handled nor a
+  member caught while it exits can be produced on demand; these tests
+  start no process.
+Nothing else is replaced. Strangers are processes this test starts outside
+the supervisor; each records every signal it receives, so "never
+signalled" is observed, not inferred. The test-only hooks are
+ISONIM_OWNED_CHILD_TEST_PDEATHSIG_PAUSE, which widens the window between
+fork and PR_SET_PDEATHSIG so the race in it can be produced on demand,
+ISONIM_OWNED_CHILD_TEST_FAIL_AFTER, which makes a supervisor fail on demand,
+and ISONIM_OWNED_CHILD_TEST_REFRESH_SECONDS, which shortens how often a
+supervisor renews its report's times.
 
 Python standard library only. When owned_child.py sits next to this file it is
 the module tested, so the two files can run on their own, outside a checkout;
@@ -29,6 +40,7 @@ import tempfile
 import shutil
 import threading
 import time
+import types
 import unittest
 
 HERE = Path(__file__).resolve().parent
@@ -906,6 +918,101 @@ class OwnedChildTests(unittest.TestCase):
             if identity(child) is not None and identity(child)[1] == recorded[1]:
                 os.kill(child, signal.SIGKILL)  # A pid this test recorded, start time checked.
             self.assertTrue(gone(child))
+
+
+class MemberForkTests(unittest.TestCase):
+    """The macOS member list's fork handling, with a stand-in for its kernel
+    reads (see the module docstring). Pure logic, so it runs everywhere."""
+
+    def members(self, kernel):
+        """A member list whose kernel reads answer from ``kernel``: pid ->
+        (parent pid, start time), and the children each pid lists."""
+        members = owned_child.DarwinMembers.__new__(owned_child.DarwinMembers)
+        members.members = {}
+        members.reads = []
+        def identity(pid):
+            members.reads.append(("identity", pid))
+            return kernel["identity"].get(pid)
+        def children_of(pid):
+            members.reads.append(("children", pid))
+            return kernel["children"].get(pid, [])
+        members.identity = identity
+        members.children_of = children_of
+        members.watch = lambda pid: True
+        return members
+
+    def fork(self, pid, exited=False):
+        flags = owned_child.NOTE_FORK | (owned_child.NOTE_EXIT if exited else 0)
+        return types.SimpleNamespace(ident=pid, fflags=flags)
+
+    def test_a_members_fork_records_its_children(self):
+        kernel = {"identity": {500: (1, (100, 1)), 501: (500, (101, 2))},
+                  "children": {500: [501]}}
+        members = self.members(kernel)
+        members.members[500] = (100, 1)
+        members.handle(self.fork(500))
+        self.assertEqual(members.members, {500: (100, 1), 501: (101, 2)},
+                         "the member's new child was not recorded")
+        self.assertEqual(members.reads[0], ("children", 500),
+                         "the member's start time was read before its children")
+
+    def test_a_reused_pids_fork_is_not_followed(self):
+        # Member 500 has exited and its pid now names another process, which
+        # has a child of its own: neither may stay a member.
+        kernel = {"identity": {500: (1, (200, 9)), 501: (500, (201, 3))},
+                  "children": {500: [501]}}
+        members = self.members(kernel)
+        members.members[500] = (100, 1)
+        members.handle(self.fork(500))
+        self.assertEqual(members.members, {},
+                         "a member's fork was followed after its pid was reused")
+
+    def test_a_reused_pids_drop_keeps_earlier_members(self):
+        # A guard on the drop rather than a state a kernel produces (502
+        # would have been reparented when the old 500 exited): a member
+        # recorded before this event is listed under the reused pid, and
+        # dropping what this event recorded must keep it.
+        kernel = {"identity": {500: (1, (200, 9)), 502: (500, (150, 4))},
+                  "children": {500: [502]}}
+        members = self.members(kernel)
+        members.members.update({500: (100, 1), 502: (150, 4)})
+        members.handle(self.fork(500))
+        self.assertEqual(members.members, {502: (150, 4)},
+                         "a reused pid's drop removed an earlier member")
+
+    def test_a_reused_pid_of_our_own_keeps_its_children(self):
+        # Member 500 has exited and member 400 has started a child that got
+        # pid 500, which has a child of its own. 400's fork is handled
+        # first, then the old 500's event, which carries its exit: the new
+        # 500's child must stay a member.
+        kernel = {"identity": {400: (1, (90, 1)), 500: (400, (300, 5)),
+                               501: (500, (301, 6))},
+                  "children": {400: [500], 500: [501]}}
+        members = self.members(kernel)
+        members.members.update({400: (90, 1), 500: (100, 1)})
+        members.handle(self.fork(400))
+        members.handle(self.fork(500, exited=True))
+        self.assertEqual(members.members, {400: (90, 1), 501: (301, 6)},
+                         "the child of one of ours that reused a member's pid was dropped")
+
+    def test_an_exiting_members_children_are_recorded(self):
+        # Member 500 is exiting: it has no start time any more, but its
+        # child still names it as parent and must be recorded.
+        kernel = {"identity": {501: (500, (101, 2))}, "children": {500: [501]}}
+        members = self.members(kernel)
+        members.members[500] = (100, 1)
+        members.handle(self.fork(500))
+        self.assertEqual(members.members, {500: (100, 1), 501: (101, 2)},
+                         "the child an exiting member listed was not recorded")
+
+    def test_a_fork_and_exit_in_one_event_records_the_children(self):
+        kernel = {"identity": {501: (500, (101, 2))}, "children": {500: [501]}}
+        members = self.members(kernel)
+        members.members[500] = (100, 1)
+        members.handle(self.fork(500, exited=True))
+        self.assertEqual(members.members, {501: (101, 2)},
+                         "the child of a member that forked and exited was not recorded")
+
 
 if __name__ == "__main__":
     unittest.main()
