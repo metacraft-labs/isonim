@@ -340,7 +340,8 @@ try{
   await page.emulateMedia({forcedColors:'active'});
   const forcedAfterMedia=await forcedPanelGeometry();
   const legacyFallback=await page.evaluate(()=>{
-    const styles=Array.from(document.querySelectorAll('style')).filter(el=>el.textContent.includes('Use platform-sized, visible scrollbars'));
+    // The editor's stylesheet is the one that styles the scrollbar thumb.
+    const styles=Array.from(document.querySelectorAll('style')).filter(el=>Array.from(el.sheet?.cssRules||[]).some(rule=>rule.selectorText==='::-webkit-scrollbar-thumb'));
     if(styles.length!==1)throw Error('Expected one actual production scrollbar stylesheet');
     return Array.from(styles[0].sheet.cssRules).filter(rule=>rule.conditionText==='(forced-colors: active)').flatMap(rule=>Array.from(rule.cssRules).map(item=>({selector:item.selectorText,width:item.style.width,height:item.style.height,display:item.style.display})));
   });
