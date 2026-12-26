@@ -11,6 +11,7 @@
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdtempSync,cpSync,readFileSync,writeFileSync,mkdirSync,openSync,copyFileSync} from 'node:fs';
 import {chromium} from '../node_modules/playwright/index.mjs';
+import {shownTooltip} from './helpers/shown_tooltip.mjs';
 import {stopEditorServer} from './helpers/stop_editor_server.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -67,7 +68,7 @@ try {
  for(const [index,activation] of ['click','Enter','Space'].entries()){
   if(index>0)await page.waitForFunction(()=>document.querySelector('[data-fill-row-delete="0"]')?.getAttribute('aria-disabled')==='false');
   assert.equal(await deleteButton.getAttribute('aria-disabled'),'false','Delete is enabled where the native entry states removal');
-  assert.equal(await deleteButton.getAttribute('title'),'Delete fill');
+  assert.equal(await shownTooltip(page,deleteButton),'Delete fill');
   const undoBefore=(await snapshot()).undoCount;
   await deleteButton.scrollIntoViewIfNeeded();assert(await deleteButton.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
   if(activation==='click'){const box=await deleteButton.boundingBox();assert(box);await page.mouse.click(box.x+box.width/2,box.y+box.height/2);}else{await deleteButton.focus();await deleteButton.press(activation);}
@@ -103,8 +104,10 @@ try {
  await page.waitForFunction(()=>document.querySelector('[data-fill-row="0"]')?.getAttribute('data-fill-row-readonly')==='true');
  await swatch.hover();await page.waitForFunction(()=>JSON.parse(window.__popupAcceptance.snapshot()).hover==='');
  const before={source:source(),catalog:catalog(),state:await snapshot(),preview:await preview()};
+ // An edit reaches the source writer as an operation or as an inspector edit.
+ const inspectorRequestsBefore=proof.inspectorRequests.length;
  const popup=page.locator('[data-color-popover-open="true"]'),draft=popup.locator('[data-color-popover-input]');
- async function unchanged(){assert.equal(source(),before.source);assert.equal(catalog(),before.catalog);assert.deepEqual(await snapshot(),before.state);assert.deepEqual(await preview(),before.preview);assert.equal(proof.sourceRequests.length,0);assert.deepEqual(proof.agentRequests,[]);}
+ async function unchanged(){assert.equal(source(),before.source);assert.equal(catalog(),before.catalog);assert.deepEqual(await snapshot(),before.state);assert.deepEqual(await preview(),before.preview);assert.equal(proof.sourceRequests.length,0);assert.equal(proof.inspectorRequests.length,inspectorRequestsBefore,'No inspector edit reached the source writer');assert.deepEqual(proof.agentRequests,[]);}
  async function inspect(activation){
   await swatch.scrollIntoViewIfNeeded();const box=await swatch.boundingBox();assert(box);assert(await swatch.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
   if(activation==='click')await swatch.click();else{await swatch.focus();await swatch.press(activation);}
@@ -141,9 +144,18 @@ try {
  // A detached old row cannot delete or write in the new same-ID story.
  await page.evaluate(()=>{window.__oldFill={swatch:document.querySelector('[data-fill-row-swatch="0"]'),hex:document.querySelector('[data-fill-row-hex="0"]'),alpha:document.querySelector('[data-fill-row-alpha="0"]'),del:document.querySelector('[data-fill-row-delete="0"]')};});
  await page.locator('[data-scene-graph-row="reused"]').click();
- const oldState=await snapshot();const oldMessage=await fillMessage.textContent();
- await page.evaluate(()=>{const row=window.__oldFill;if(row.swatch.isConnected)throw Error('Old row must be disposed');row.swatch.click();row.hex.value='#FFFFFF';row.hex.dispatchEvent(new Event('change'));row.alpha.value='40';row.alpha.dispatchEvent(new Event('change'));row.del.click();row.del.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));row.del.dispatchEvent(new KeyboardEvent('keydown',{key:' ',bubbles:true}));});
- assert.deepEqual(await snapshot(),oldState);assert.equal(await fillMessage.textContent(),oldMessage);assert.equal(proof.sourceRequests.length,2);assert.equal(source(),before.source);assert.equal(catalog(),restoredCatalog);record('detached Fill literal/alpha/delete callbacks cannot mutate another selection');
+ // It acts read-only first, then with writing allowed: there only the row's own
+ // guard stands between its callbacks and the selection that has replaced it.
+ const inspectorRequestsDetached=proof.inspectorRequests.length;
+ for(const readOnly of [true,false]){
+  await page.evaluate(value=>window.__popupAcceptance.readOnly(value),readOnly);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  const oldState=await snapshot();const oldMessage=await fillMessage.textContent();
+  await page.evaluate(()=>{const row=window.__oldFill;if(row.swatch.isConnected)throw Error('Old row must be disposed');row.swatch.click();row.hex.value='#FFFFFF';row.hex.dispatchEvent(new Event('change'));row.alpha.value='40';row.alpha.dispatchEvent(new Event('change'));row.del.click();row.del.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));row.del.dispatchEvent(new KeyboardEvent('keydown',{key:' ',bubbles:true}));});
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.deepEqual(await snapshot(),oldState);assert.equal(await fillMessage.textContent(),oldMessage);assert.equal(proof.sourceRequests.length,2);assert.equal(proof.inspectorRequests.length,inspectorRequestsDetached,'No inspector edit reached the source writer');assert.equal(source(),before.source);assert.equal(catalog(),restoredCatalog);
+ }
+ await page.evaluate(()=>window.__popupAcceptance.readOnly(true));
+ record('detached Fill literal/alpha/delete callbacks cannot mutate another selection');
  // Repeated real view lifetime disposal cannot accumulate inspector subscribers.
  await page.evaluate(()=>window.__popupAcceptance.unmount());const disposed=await snapshot();
  for(let i=0;i<2;i++){assert(await page.evaluate(()=>window.__popupAcceptance.remount()));await page.waitForFunction(()=>!!document.querySelector('[data-toolbar-cluster="mode"]'));assert(await page.evaluate(()=>window.__popupAcceptance.unmount()));assert.deepEqual(await snapshot(),disposed);}

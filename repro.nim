@@ -1383,7 +1383,7 @@ package isonim:
         actionId = "isonim.c2_execute." & stem,
         after = @[inspectorBrowserEdge, reviewToolEdge.action],
         extraInputs = @["tests/" & stem & ".mjs", "tests/helpers/editor_control_peer.py",
-          "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+          "tests/helpers/shown_tooltip.mjs", "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
           "build/editor-inspector", drReviewBin])
       c2SourceActions.add(edge)
       testExecuteActions.add(edge)
