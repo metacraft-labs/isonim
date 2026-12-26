@@ -241,6 +241,8 @@ type
       ## selection from outside.
     layers*: Signal[seq[ElementLayerRow]]
     layersRevision*: int
+      ## Rises whenever the published fields of `layers` may have changed. The
+      ## browser keeps the element list it publishes until this number changes.
     layerSearch*: Signal[string]
     sectionSearch*: Signal[string]
     preSearchExpandedSections*: seq[InspectorSection]
@@ -3912,6 +3914,7 @@ proc selectInspectorElement*(editor: EditorVM; element: ElementRef;
   editor.inspector.applyKindDefaultExpansion(next)
   editor.inspector.noteBreadcrumbSelection(next, origin)
   if editor.inspector.layers.val.len == 0:
+    inc editor.inspector.layersRevision
     editor.inspector.layers.val = @[next.rowFromElement()]
   else:
     editor.inspector.refreshLayerFlags()

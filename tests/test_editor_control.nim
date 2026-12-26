@@ -19,6 +19,9 @@
 import std/[json, unittest, tables, strutils, options]
 import isonim/core/[signals, owner]
 import isonim/editor/[control, types, viewmodels, workspace]
+when defined(js):
+  from std/jsffi import JsObject
+  import isonim/editor/control_browser
 
 suite "Editor control":
   test "the published revision admits a command as long as nothing has changed":
@@ -47,6 +50,31 @@ suite "Editor control":
         "expectedRevision": published()})
       check answer["status"].getStr() == "applied"
       check vm.viewport.val.slug == "phone"
+      dispose()
+
+  test "an element selected before the element tree arrives is published":
+    createRoot proc(dispose: proc()) =
+      let vm = createEditorVM()
+      vm.workspaceId = "test"
+      when defined(js):
+        # What the tab sends when it registers and on every poll.
+        {.emit: "globalThis.window ||= globalThis;".}
+        proc published(): JsonNode =
+          let state = vm.controlSnapshotJs()
+          var text: cstring
+          {.emit: [text, " = JSON.stringify(", state, ");"].}
+          parseJson($text)["elements"]
+      else:
+        proc published(): JsonNode = vm.controlSnapshot()["elements"]
+      check published().len == 0
+      let before = vm.inspector.layersRevision
+      check vm.selectInspectorElement(ElementRef(id: "first", tag: "button"))
+      check vm.inspector.layersRevision > before
+      let elements = published()
+      check elements.len == 1
+      if elements.len == 1:
+        check elements[0]["id"].getStr() == "first"
+        check elements[0]["tag"].getStr() == "button"
       dispose()
 
   test "a change between publishing and a command's arrival refuses the command":

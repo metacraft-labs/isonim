@@ -57,7 +57,7 @@ proc jsonNodeToJs(node: JsonNode): JsObject =
       let jv = jsonNodeToJs(v)
       {.emit: [result, "[", jk, "] = ", jv, ";"].}
 
-proc controlSnapshotJs(vm: EditorVM): JsObject =
+proc controlSnapshotJs*(vm: EditorVM): JsObject =
   ## Fast JS-native snapshot for `editor.register` and `editor.poll`.
   ## Builds the small metadata object without allocating thousands of Nim
   ## `JsonNode`s for `elements`, then attaches the native JS elements array
