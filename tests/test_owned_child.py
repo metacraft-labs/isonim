@@ -4,9 +4,11 @@ Every case starts real Python processes and observes them through the kernel
 (signal 0 to a pid the test holds, files the processes write). Nothing is
 mocked. Strangers are processes this test starts outside the supervisor; each
 records every signal it receives, so "never signalled" is observed, not
-inferred. The only test-only hook is ISONIM_OWNED_CHILD_TEST_PDEATHSIG_PAUSE,
+inferred. The test-only hooks are ISONIM_OWNED_CHILD_TEST_PDEATHSIG_PAUSE,
 which widens the window between fork and PR_SET_PDEATHSIG so the race in it
-can be produced on demand.
+can be produced on demand, ISONIM_OWNED_CHILD_TEST_FAIL_AFTER, which makes a
+supervisor fail on demand, and ISONIM_OWNED_CHILD_TEST_REFRESH_SECONDS, which
+shortens how often a supervisor renews its report's times.
 
 Python standard library only. When owned_child.py sits next to this file it is
 the module tested, so the two files can run on their own, outside a checkout;
@@ -598,6 +600,110 @@ class OwnedChildTests(unittest.TestCase):
         self.assertEqual(process.wait(10), 3)
         self.assertFalse(directory.exists(), "the report folder outlived the supervisor")
         self.assertFalse(process.child_running())
+
+    def start_aged(self, parent):
+        """Start a long-lived child whose report folder is made in ``parent``
+        (a folder of this test's own), with the renewal every 0.2 s; then set
+        the report's and its folder's times back by 11 days. Returns the
+        process, its report and the time they were set to."""
+        saved = tempfile.tempdir
+        tempfile.tempdir = str(parent)
+        try:
+            process = self.start("import time; time.sleep(60)\n", env=dict(
+                os.environ, ISONIM_OWNED_CHILD_TEST_REFRESH_SECONDS="0.2"))
+        finally:
+            tempfile.tempdir = saved
+        directory = Path(process._report_dir)
+        report = directory / "status"
+        self.assertEqual(directory.parent, parent)
+        old = time.time() - 11 * 86400
+        for path in (report, directory):
+            os.utime(path, (old, old))
+        return process, report, old
+
+    @staticmethod
+    def renewed(report, old, seconds=10.0):
+        """Whether the report and its folder get times newer than a day after
+        ``old`` within ``seconds``."""
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                if all(os.stat(path).st_mtime > old + 86400 and os.stat(path).st_atime > old + 86400
+                       for path in (report, report.parent)):
+                    return True
+            except FileNotFoundError:
+                return False
+            time.sleep(0.05)
+        return False
+
+    def test_a_running_childs_report_is_renewed(self):
+        # While the child runs, the supervisor renews the access and
+        # modification times of its report and the report folder, so an age
+        # clean-up of the temporary folder never finds them old.
+        parent = self.tmp / "aged"
+        parent.mkdir(mode=0o700)
+        process, report, old = self.start_aged(parent)
+        self.assertTrue(self.renewed(report, old), "the supervisor did not renew its report's times")
+        self.assertTrue(process.child_running())
+        self.assertTrue(owned_child.stop(process, 10))
+
+    def test_the_refresh_hook_refuses_bad_values(self):
+        # Unset or empty means the production interval; anything that is not
+        # a finite number above 0 is refused rather than turning the renewal
+        # off (nan, inf) or making it spin (0, a negative number).
+        saved = os.environ.get(owned_child.REFRESH_ENV)
+        try:
+            os.environ.pop(owned_child.REFRESH_ENV, None)
+            self.assertEqual(owned_child.refresh_interval(), owned_child.REFRESH_SECONDS)
+            os.environ[owned_child.REFRESH_ENV] = ""
+            self.assertEqual(owned_child.refresh_interval(), owned_child.REFRESH_SECONDS)
+            os.environ[owned_child.REFRESH_ENV] = "0.2"
+            self.assertEqual(owned_child.refresh_interval(), 0.2)
+            for text in ("nan", "inf", "0", "-1", "soon"):
+                os.environ[owned_child.REFRESH_ENV] = text
+                with self.assertRaises(ValueError, msg=f"{text!r} was accepted"):
+                    owned_child.refresh_interval()
+        finally:
+            if saved is None:
+                os.environ.pop(owned_child.REFRESH_ENV, None)
+            else:
+                os.environ[owned_child.REFRESH_ENV] = saved
+
+    @unittest.skipUnless(shutil.which("systemd-tmpfiles"), "needs systemd-tmpfiles for a real age clean-up")
+    def test_an_age_clean_up_keeps_a_running_childs_report(self):
+        # An age clean-up of the temporary folder (systemd-tmpfiles' 10 days
+        # for /tmp) must not take the report of a child that still runs: the
+        # owner would read the missing report as an exit and replace a
+        # healthy process. The report folder is made in a parent of this
+        # test's own, and only that parent is cleaned, by systemd-tmpfiles
+        # itself. The clean-up judges by access and modification time ("am:",
+        # systemd 250 and later): a file's change time cannot be set back,
+        # and an untouched file's would be as old as the rest.
+        version = subprocess.run(["systemd-tmpfiles", "--version"], capture_output=True,
+                                 text=True, timeout=30).stdout.split()
+        if len(version) < 2 or not version[1].isdigit() or int(version[1]) < 250:
+            self.skipTest("the age clean-up's \"am:\" needs systemd 250 or later")
+        parent = self.tmp / "aged"
+        parent.mkdir(mode=0o700)
+        process, report, old = self.start_aged(parent)
+        # A stale report folder of the same age, which the clean-up must take:
+        # without it the test would pass for a clean-up that removed nothing.
+        stale = parent / "isonim-owned-stale"
+        stale.mkdir(mode=0o700)
+        (stale / "status").write_text("child 2\n")
+        for path in (stale / "status", stale):
+            os.utime(path, (old, old))
+        # Give the renewal its chance; whether it came is judged below, by the
+        # clean-up (test_a_running_childs_report_is_renewed asserts it).
+        self.renewed(report, old)
+        config = self.tmp / "age.conf"
+        # tmpfiles expands % specifiers in a path, so a literal % is doubled.
+        config.write_text(f'd "{str(parent).replace("%", "%%")}" - - - am:10d\n')
+        subprocess.run(["systemd-tmpfiles", "--clean", str(config)], check=True, timeout=30)
+        self.assertFalse((stale / "status").exists(), "the age clean-up removed nothing")
+        self.assertTrue(report.exists(), "the age clean-up removed the report of a running child")
+        self.assertTrue(process.child_running(), "a running child read as exited after an age clean-up")
+        self.assertTrue(owned_child.stop(process, 10))
 
     def test_a_gone_owners_supervisor_removes_the_report_folder(self):
         # The owner dies without stopping its child: its supervisor stops the

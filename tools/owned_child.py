@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import errno
+import math
 import os
 from pathlib import Path
 import select
@@ -79,6 +80,29 @@ STARTUP_SECONDS = 10.0
 # test can see that a failing supervisor still ends everything. Unset in
 # production.
 FAIL_AFTER_ENV = "ISONIM_OWNED_CHILD_TEST_FAIL_AFTER"
+# How often, in wall-clock seconds, a supervisor renews its report's times
+# while the child runs, far below the shortest age clean-up of a temporary
+# folder (systemd-tmpfiles removes what /tmp holds untouched for 10 days;
+# macOS cleans its per-user temporary folder after 3 days). Wall-clock time,
+# because the clean-ups judge file times and a monotonic clock stops while
+# the machine sleeps. See refresh_report.
+REFRESH_SECONDS = 3600.0
+# Test hook: replaces REFRESH_SECONDS (a finite number above 0), so a test can
+# age the report and see it renewed. Unset or empty in production.
+REFRESH_ENV = "ISONIM_OWNED_CHILD_TEST_REFRESH_SECONDS"
+
+
+def refresh_interval() -> float:
+    """REFRESH_SECONDS, or the test hook's value when it is set and not
+    empty. A value that is not a finite number above 0 is refused: it would
+    turn the renewal off or make it spin."""
+    text = os.environ.get(REFRESH_ENV, "")
+    if not text:
+        return REFRESH_SECONDS
+    seconds = float(text)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"{REFRESH_ENV} must be a finite number above 0, not {text!r}")
+    return seconds
 
 
 class SupervisorFailed(Exception):
@@ -195,6 +219,21 @@ class Supervisor:
             try:
                 os.unlink(temporary)
             except FileNotFoundError:
+                pass
+
+    def refresh_report(self):
+        """Renew the access and modification times of the report and its
+        folder. An age clean-up of the temporary folder removes what has not
+        been touched for a while, and an owner reads a missing report as an
+        exit, so a long-lived child that nothing asks about would otherwise
+        lose its report and be replaced while healthy. Only the times change:
+        a report or folder that is gone (the owner removed it) stays gone."""
+        if not self.status_file:
+            return
+        for path in (self.status_file, os.path.dirname(self.status_file)):
+            try:
+                os.utime(path)
+            except OSError:
                 pass
 
     def _report_exit(self):
@@ -338,6 +377,8 @@ class Supervisor:
     def _run(self) -> int:
         if FAIL_AFTER_ENV in os.environ:
             self.fail_after = Path(os.environ[FAIL_AFTER_ENV])
+        refresh_seconds = refresh_interval()
+        refreshed = time.time()
         stopping = False
         while not self.child_exited():
             if self.stop_requested or self.owner_gone():
@@ -346,6 +387,12 @@ class Supervisor:
             self.reap_exited_orphans()
             if self.fail_after is not None and self.fail_after.exists():
                 raise RuntimeError("failure injected by " + FAIL_AFTER_ENV)
+            now = time.time()
+            # Also after the clock moved backwards, so a step back cannot
+            # postpone the next renewal.
+            if now - refreshed >= refresh_seconds or now < refreshed:
+                self.refresh_report()
+                refreshed = now
             self.idle(POLL_SECONDS)
         if stopping:
             self.signal_group(signal.SIGTERM)
