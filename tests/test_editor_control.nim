@@ -18,9 +18,102 @@
 ## captures from the advertised operation with the actual iframe document.
 import std/[json, unittest, tables, strutils, options]
 import isonim/core/[signals, owner]
-import isonim/editor/[control, viewmodels, workspace]
+import isonim/editor/[control, types, viewmodels, workspace]
 
 suite "Editor control":
+  test "the published revision admits a command as long as nothing has changed":
+    # The browser publishes its state without the elements, which it adds in
+    # JavaScript. A command reads the state again when it arrives.
+    createRoot proc(dispose: proc()) =
+      let vm = createEditorVM()
+      vm.workspaceId = "test"
+      vm.controlInstanceId = "one"
+      vm.controlConnected = true
+      vm.inspector.setSelectionTree(@[
+        ElementLayerRow(id: "first", tag: "div", label: "First"),
+        ElementLayerRow(id: "second", parentId: "first", tag: "span", label: "Second")])
+      proc published(): int = vm.controlSnapshot(includeElements = false)["revision"].getInt()
+      let first = published()
+      check vm.refreshControlRevision() == first
+      check vm.controlSnapshot()["revision"].getInt() == first
+      check published() == first
+      # Hovering or expanding a row changes nothing that an agent can see.
+      vm.inspector.setLayerHover("second")
+      check published() == first
+      vm.inspector.setLayerHover("")
+      check vm.refreshControlRevision() == first
+      let answer = vm.admitControlOperation(%* {"workspace": "test", "instance": "one",
+        "commandId": "afterPublishing", "command": "viewport", "viewport": "phone",
+        "expectedRevision": published()})
+      check answer["status"].getStr() == "applied"
+      check vm.viewport.val.slug == "phone"
+      dispose()
+
+  test "a change between publishing and a command's arrival refuses the command":
+    createRoot proc(dispose: proc()) =
+      let vm = createEditorVM()
+      vm.workspaceId = "test"
+      vm.controlInstanceId = "one"
+      vm.controlConnected = true
+      let before = vm.controlSnapshot(includeElements = false)["revision"].getInt()
+      # The person at the editor changes the view before the command arrives.
+      vm.changeViewport(builtinViewportFromSlug("tablet"))
+      let answer = vm.admitControlOperation(%* {"workspace": "test", "instance": "one",
+        "commandId": "tooLate", "command": "viewport", "viewport": "phone",
+        "expectedRevision": before})
+      check answer["status"].getStr() == "failed"
+      check answer["error"].getStr() == "revision_conflict"
+      check vm.viewport.val.slug == "tablet"
+      dispose()
+
+  test "of two commands with one revision, only the first that changes something applies":
+    createRoot proc(dispose: proc()) =
+      let vm = createEditorVM()
+      vm.workspaceId = "test"
+      vm.controlInstanceId = "one"
+      vm.controlConnected = true
+      let before = vm.controlSnapshot(includeElements = false)["revision"].getInt()
+      proc send(id, viewport: string): JsonNode =
+        vm.admitControlOperation(%* {"workspace": "test", "instance": "one",
+          "commandId": id, "command": "viewport", "viewport": viewport,
+          "expectedRevision": before})
+      check send("first", "phone")["status"].getStr() == "applied"
+      let second = send("second", "tablet")
+      check second["status"].getStr() == "failed"
+      check second["error"].getStr() == "revision_conflict"
+      check vm.viewport.val.slug == "phone"
+      dispose()
+
+  test "a change of any published element field makes the old revision stale":
+    createRoot proc(dispose: proc()) =
+      let vm = createEditorVM()
+      vm.workspaceId = "test"
+      vm.controlInstanceId = "one"
+      vm.controlConnected = true
+      let row = ElementLayerRow(id: "first", tag: "div", label: "First",
+        sourceFile: "a.nim", sourceLine: 1)
+      vm.inspector.setSelectionTree(@[row])
+      proc published(): int = vm.controlSnapshot(includeElements = false)["revision"].getInt()
+      var changed: seq[ElementLayerRow]
+      changed.add row; changed[^1].id = "other"
+      changed.add row; changed[^1].parentId = "other"
+      changed.add row; changed[^1].label = "other"
+      changed.add row; changed[^1].tag = "other"
+      changed.add row; changed[^1].sourceFile = "other"
+      changed.add row; changed[^1].sourceLine = 2
+      for index, next in changed:
+        checkpoint "field " & $index
+        vm.inspector.setSelectionTree(@[row])
+        let before = published()
+        vm.inspector.setSelectionTree(@[next])
+        let answer = vm.admitControlOperation(%* {"workspace": "test", "instance": "one",
+          "commandId": "stale" & $index, "command": "viewport", "viewport": "phone",
+          "expectedRevision": before})
+        check answer["status"].getStr() == "failed"
+        check answer["error"].getStr() == "revision_conflict"
+        check published() == before + 1
+      dispose()
+
   test "disconnected approval cannot apply a pending request":
     createRoot proc(dispose: proc()) =
       let vm = createEditorVM()

@@ -149,21 +149,30 @@ proc hashMixJson(h1, h2: var uint32; node: JsonNode) =
       hashMixStr(h1, h2, k)
       hashMixJson(h1, h2, v)
 
-proc computeControlFingerprint(vm: EditorVM; state: JsonNode;
-    includeElements = true): string =
+proc computeControlFingerprint(vm: EditorVM; state: JsonNode): string =
+  ## The identity of what an agent can see of this tab. Every caller gets the
+  ## same value for the same tab, whether its `state` carries the elements or
+  ## not: the elements are read from the layer rows, in the fields that
+  ## `controlState` publishes. A hovered or expanded row is not a change.
   var h1: uint32 = 2166136261'u32
   var h2: uint32 = 3735928559'u32
   for k, v in state.fields:
-    if k == "revision" or k == "conversations":
-      continue
-    if not includeElements and k == "elements":
+    if k in ["revision", "conversations", "elements"]:
       continue
     hashMixStr(h1, h2, k)
     hashMixJson(h1, h2, v)
-  if not includeElements:
-    hashMixStr(h1, h2, "layersRevision")
-    hashMixInt(h1, h2, vm.inspector.layersRevision)
-    hashMixInt(h1, h2, vm.inspector.layers.value.len)
+  hashMixStr(h1, h2, "elements")
+  # Read without subscribing: `controlState` subscribes its caller to the rows
+  # when it returns them.
+  let layerRows = vm.inspector.layers.value
+  hashMixInt(h1, h2, layerRows.len)
+  for i in 0 ..< layerRows.len:
+    hashMixStr(h1, h2, layerRows[i].id)
+    hashMixStr(h1, h2, layerRows[i].parentId)
+    hashMixStr(h1, h2, layerRows[i].label)
+    hashMixStr(h1, h2, layerRows[i].tag)
+    hashMixStr(h1, h2, layerRows[i].sourceFile)
+    hashMixInt(h1, h2, layerRows[i].sourceLine)
   hashMixStr(h1, h2, "adapterReady")
   hashMixInt(h1, h2, if vm.sourceAdapterReady.val: 1 else: 0)
   hashMixStr(h1, h2, "pendingEdits")
@@ -172,27 +181,23 @@ proc computeControlFingerprint(vm: EditorVM; state: JsonNode;
   hashMixJson(h1, h2, %vm.inspector.selectedElement.val)
   $h1 & ":" & $h2
 
-proc refreshControlRevision*(vm: EditorVM): int =
-  ## Read production signals on every admission/application/approval. Human UI
-  ## actions share these signals, so a request cannot rely on an old RPC-only counter.
-  let state = vm.controlState()
+proc updateControlRevision(vm: EditorVM; state: JsonNode) =
   let fingerprint = computeControlFingerprint(vm, state)
   if vm.controlFingerprint.len == 0:
     vm.controlFingerprint = fingerprint
   elif vm.controlFingerprint != fingerprint:
     inc vm.controlRevision
     vm.controlFingerprint = fingerprint
+
+proc refreshControlRevision*(vm: EditorVM): int =
+  ## Read production signals on every admission/application/approval. Human UI
+  ## actions share these signals, so a request cannot rely on an old RPC-only counter.
+  vm.updateControlRevision(vm.controlState(includeElements = false))
   vm.controlRevision
 
 proc controlSnapshot*(vm: EditorVM; includeElements = true): JsonNode =
   result = vm.controlState(includeElements = includeElements)
-  let fingerprint = computeControlFingerprint(vm, result,
-    includeElements = includeElements)
-  if vm.controlFingerprint.len == 0:
-    vm.controlFingerprint = fingerprint
-  elif vm.controlFingerprint != fingerprint:
-    inc vm.controlRevision
-    vm.controlFingerprint = fingerprint
+  vm.updateControlRevision(result)
   result["revision"] = %vm.controlRevision
 
 proc validateCommandPayload(node: JsonNode) =
