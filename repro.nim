@@ -1367,7 +1367,7 @@ package isonim:
       actionId = "isonim.c3_execute.color_picker_gui",
       after = @[inspectorBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_color_picker_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/shown_tooltip.mjs", "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
         "build/editor-inspector", drReviewBin])
     testExecuteActions.add(c3GuiEdge)
     let c2GuardEdge = sh.shell(

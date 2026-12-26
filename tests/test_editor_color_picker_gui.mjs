@@ -16,6 +16,7 @@
 import {spawn,spawnSync} from 'node:child_process';
 import {mkdtempSync,cpSync,readFileSync,writeFileSync,mkdirSync,openSync,copyFileSync} from 'node:fs';
 import {chromium} from '../node_modules/playwright/index.mjs';
+import {shownTooltip} from './helpers/shown_tooltip.mjs';
 import {stopEditorServer} from './helpers/stop_editor_server.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
@@ -83,15 +84,19 @@ try {
  assert((await opacity.evaluate(el=>getComputedStyle(el).backgroundImage)).includes('conic-gradient'));proof.nativeThumbs=nativeThumbs;record('actual native hue and opacity thumbs use contrasting custom computed styles with rainbow/checkerboard tracks');
  // Physical keyboard navigation establishes focus-visible, not just activeElement.
  await plane.scrollIntoViewIfNeeded();await plane.focus();await plane.press('Tab');
+ // The ring has the theme's own accent, whatever that is: the variable the
+ // popover's stylesheet uses, resolved by the browser where the popover stands.
+ const accent=await hue.evaluate(el=>{const name='--isonim-accent-hot',probe=document.createElement('span');probe.style.color='var('+name+')';el.parentElement.append(probe);const result={value:getComputedStyle(probe).getPropertyValue(name).trim(),color:getComputedStyle(probe).color};probe.remove();return result;});
+ assert.notEqual(accent.value,'','The theme defines the accent of the focus ring');
  const focusStyles=[];
  for(const control of [hue,opacity]){
   assert(await control.evaluate(el=>document.activeElement===el));
   const css=await control.evaluate(el=>({visible:el.matches(':focus-visible'),outline:getComputedStyle(el).outlineStyle,width:getComputedStyle(el).outlineWidth,color:getComputedStyle(el).outlineColor}));
-  assert.equal(css.visible,true);assert.equal(css.outline,'solid');assert.equal(css.width,'2px');assert.equal(css.color,'rgb(165, 180, 252)');focusStyles.push(css);await control.press('Tab');
+  assert.equal(css.visible,true);assert.equal(css.outline,'solid');assert.equal(css.width,'2px');assert.equal(css.color,accent.color,'The focus ring has the accent color of the theme');focusStyles.push(css);await control.press('Tab');
  }
  await opacity.focus();await opacity.press('Shift+Tab');await hue.press('Shift+Tab');assert(await plane.evaluate(el=>document.activeElement===el));
  const planeFocus=await plane.evaluate(el=>({visible:el.matches(':focus-visible'),outline:getComputedStyle(el).outlineStyle,width:getComputedStyle(el).outlineWidth,color:getComputedStyle(el).outlineColor}));
- assert.equal(planeFocus.visible,true);assert.equal(planeFocus.outline,'solid');assert.equal(planeFocus.width,'2px');assert.equal(planeFocus.color,'rgb(165, 180, 252)');proof.focusStyles=[...focusStyles,planeFocus];await draftOnly();
+ assert.equal(planeFocus.visible,true);assert.equal(planeFocus.outline,'solid');assert.equal(planeFocus.width,'2px');assert.equal(planeFocus.color,accent.color,'The focus ring has the accent color of the theme');proof.focusStyles=[...focusStyles,planeFocus];await draftOnly();
 
  await pickerHex.fill('#000000');await hue.focus();await hue.press('Home');for(let i=0;i<120;i++)await hue.press('ArrowRight');assert.equal(await hue.inputValue(),'120');assert.equal(await pickerHex.inputValue(),'#000000');
  const black=await point(.7,0);const blackBefore=await pickerState();assert.equal(blackBefore.hex,'#000000');
@@ -147,7 +152,7 @@ try {
  for(const [index,activation] of ['click','Enter','Space'].entries()){
   if(index>0)await page.waitForFunction(()=>document.querySelector('[data-fill-row-delete="0"]')?.getAttribute('aria-disabled')==='false');
   assert.equal(await deleteButton.getAttribute('aria-disabled'),'false','Delete is enabled where the native entry states removal');
-  assert.equal(await deleteButton.getAttribute('title'),'Delete fill');
+  assert.equal(await shownTooltip(page,deleteButton),'Delete fill');
   const undoBefore=(await snapshot()).undoCount;
   await deleteButton.scrollIntoViewIfNeeded();assert(await deleteButton.evaluate(el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));}));
   if(activation==='click'){const box=await deleteButton.boundingBox();assert(box);await page.mouse.click(box.x+box.width/2,box.y+box.height/2);}else{await deleteButton.focus();await deleteButton.press(activation);}
