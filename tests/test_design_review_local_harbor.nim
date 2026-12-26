@@ -12,6 +12,11 @@ import ../tools/isonim_review/[config, local_harbor]
 import ../src/isonim/editor/shutdown_policy
 import ./helpers/repro_workspace_fixture
 
+# A module planted where a Python script must not import from: once
+# imported it leaves `<name>-imported` beside itself, and fails.
+const PlantedModule = "open(__file__[:-len('.py')] + '-imported', 'w').close()\n" &
+  "raise ImportError('planted')\n"
+
 proc main() =
   let root = createTempDir("isonim-sibling-test-", "")
   defer: removeDir(root)
@@ -264,6 +269,46 @@ proc main() =
           check posix.kill(Pid(pid), 0) == 0   # The leftover is not yet ended.
           runtime.stop()
           check gone(pid)
+
+      test "a supervisor imports nothing from its working folder":
+        # Python puts the folder of a `-c` script first on sys.path unless
+        # it runs isolated. These modules, which the supervisor imports,
+        # leave a marker beside themselves and fail if they are ever
+        # imported from here.
+        let project = root / "planted-supervisor-project"
+        createDir(project)
+        for name in ["select", "signal"]:
+          writeFile(project / (name & ".py"), PlantedModule)
+        var runtime: LocalHarbor
+        var started = false
+        try:
+          runtime.startOwnedProcess(findExe("sleep"), @["60"], workingDir = project)
+          started = runtime.childPid > 1
+        except IOError:
+          discard  # Checked below: a planted module is why it would fail.
+        if runtime.process != nil: runtime.stop()
+        checkpoint("the supervisor imported a module from its working folder")
+        check not fileExists(project / "select-imported")
+        check not fileExists(project / "signal-imported")
+        check started
+
+      test "the workspace role query imports nothing from the project":
+        var ws = newReproWorkspace("harbor-planted", ["isonim", "agent-harbor"],
+          files = [("isonim", "isonim.nimble", "# editor marker\n"),
+                   ("agent-harbor", "Cargo.toml", "# producer marker\n"),
+                   ("agent-harbor", "repro.nim", "# producer marker\n")])
+        defer: ws.cleanup()
+        let project = ws.repoDir("isonim")
+        let marker = project / "json-imported"
+        writeFile(project / "json.py", PlantedModule)
+        var found = ""
+        try:
+          found = findHarborSibling(project / "build/bin/isonim-review")
+        except IOError:
+          discard  # Checked below: a planted module is why it would fail.
+        checkpoint("the workspace role query imported json from the project folder")
+        check not fileExists(marker)
+        check found.len > 0 and expandFilename(found) == expandFilename(ws.repoDir("agent-harbor"))
 
       test "a missing program is refused at start":
         var runtime: LocalHarbor

@@ -37,8 +37,16 @@ type LocalHarbor* = object
   stopRequested: bool
 
 const OwnedChildScript = staticRead("../owned_child.py")
-  ## The supervisor, run with `python3 -c`, so an installed editor needs no
+  ## The supervisor, run with `python3 -I -c`, so an installed editor needs no
   ## copy of tools/ beside it.
+
+const IsolatedPython = "-I"
+  ## Every script this module runs with `-c` runs in a folder it does not
+  ## own (the project's, or the caller's). Without isolated mode Python puts
+  ## that folder first on `sys.path`, so a `select.py` or `json.py` lying
+  ## there would be imported instead of the standard library's; `-I` also
+  ## ignores PYTHON* variables and the user's site-packages.
+  ## https://docs.python.org/3/using/cmdline.html#cmdoption-I
 
 var startupPython {.threadvar.}: string
 # Resolve the interpreter at startup, so tests or callers that later narrow
@@ -228,7 +236,8 @@ proc startOwnedProcess*(runtime: var LocalHarbor; command: string;
     runtime.bound = initDuration(seconds = budget.boundSeconds)
     try:
       runtime.process = startProcess(python, workingDir = workingDir, env = env,
-        args = @["-c", OwnedChildScript, "--stop-seconds", $budget.stopSeconds,
+        args = @[IsolatedPython, "-c", OwnedChildScript,
+          "--stop-seconds", $budget.stopSeconds,
           "--sweep-seconds", $budget.sweepSeconds, "--owner-pid", $posix.getpid(),
           "--status-file", status, "--", command] & args,
         options = {poParentStreams})
@@ -278,7 +287,7 @@ proc workspaceSourceRole(project, name: string;
   var query: LocalHarbor
   let python = if startupPython.len > 0: startupPython else: findExe("python3")
   query.startOwnedProcess(python, workingDir = project,
-    args = @["-c", WorkspaceRoleScript, "report", project, output])
+    args = @[IsolatedPython, "-c", WorkspaceRoleScript, "report", project, output])
   try:
     let deadline = getMonoTime() + initDuration(milliseconds = 30000)
     while query.process.running:
