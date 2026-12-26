@@ -721,6 +721,7 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("smoke_design_review_pg_dump_restore"),
   dr("e2e_design_review_pg_process_compose"),  # via process-compose on PATH
   dr("test_design_review_process_compose_probe"),  # process-compose on PATH, no PG
+  dr("test_owned_cli_pg_root_sweep"),              # the PG fixture's root sweep, no PG
   # Pure parse / ViewModel (MockRenderer / git / fs) — no service, no bin.
   dr("test_design_review_brief_format"),
   dr("test_design_review_brief_index"),
