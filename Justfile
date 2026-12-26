@@ -2684,11 +2684,12 @@ test-editor-vector-canvas-gui: _require-dev-chromium node-deps
     {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_vector_refusal_gui.mjs
 
 # What an edit in the inspector, on the Foundations page or from an accepted
-# agent proposal writes to the source, read back from the written file: a
+# agent proposal writes to the source, read back after the write: a
 # token edit writes only that token's declaration; scrubbing, arrow keys and
 # typed values in a numeric field each make one edit; a proposal is refused
 # where a commit would be; shorthand sides follow the rule's declaration
-# order through the write, undo and redo. The editor example's real writer.
+# order through the write, undo and redo. The editor example's real writer
+# and its source in memory.
 # Shorthand order runs about 300 cases and takes about 20 minutes.
 test-editor-source-writes-gui: _require-dev-chromium node-deps
     mkdir -p build/editor-shorthand
@@ -2698,8 +2699,17 @@ test-editor-source-writes-gui: _require-dev-chromium node-deps
     {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_proposal_token_gui.mjs
     {{rq}} timeout --signal=TERM --kill-after=15s 3600s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_shorthand_order_gui.mjs
 
+# Edit mode's hover and selection outlines are drawn over the page and leave
+# the page's element, its transitions and its nodes alone. On screen they have
+# the right width and distance from the element, also scrolled, zoomed and
+# under a transform, and they follow the element when the page moves it.
+test-editor-edit-outline-gui: _require-dev-chromium node-deps
+    mkdir -p build/editor-shorthand
+    {{rq}} nim js --hints:off --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-shorthand/editor.js tests/helpers/editor_shorthand_order_workspace.nim
+    {{rq}} timeout --signal=TERM --kill-after=15s 1800s "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_edit_outline_gui.mjs
+
 # The width-aware CSS writer against real Chromium: about 500 generated and
-# hand-written sheets, each patched and rendered before and after. A write
+# hand-written sheets, each rendered before and after the write. A write
 # must render the new value, and a refusal must be one the cascade explains.
 test-editor-css-cascade-chromium: _require-dev-chromium node-deps
     mkdir -p build

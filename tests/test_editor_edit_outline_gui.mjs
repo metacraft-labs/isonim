@@ -19,7 +19,7 @@
  *     included;
  *   - the hover outline (dashed, 1px, 3px out) and the selection outline
  *     (solid Edit Blue #4599FF, 2px, 2px out) are overlays on the card's border box,
- *     and the screen shows their colour there.
+ *     and the screen shows them there, at that width and distance.
  * Cases: in place, on a scrolled page (the page's scroller scrolled before
  * the hover and again once the card is selected), at a 200% preview scale, on a card with `zoom`, and under a
  * transform on `body`. A last case gives every element of the page
@@ -101,7 +101,7 @@ const SCROLLER='html{overflow:hidden}body{height:380px;overflow:auto;box-sizing:
 // used to draw them: [style, width, colour, offset].
 const SELECTION=['solid','2px','rgb(69, 153, 255)','2px'];
 const HOVER=['dashed','1px','rgba(69, 153, 255, 0.75)','3px'];
-const cases=[],errors=[],proof=[];
+const cases=[],errors=[],proof=[],measured=[];
 // ISONIM_EDIT_OUTLINE_ONLY: a regular expression; only the cases whose name
 // matches run (the fault controls use it to run the cases a mutant is about).
 const want=(name)=>!process.env.ISONIM_EDIT_OUTLINE_ONLY||new RegExp(process.env.ISONIM_EDIT_OUTLINE_ONLY).test(name);
@@ -157,7 +157,9 @@ try {
   // The overlay `id`'s box (the frame's client pixels) and outline, while it
   // is shown (an overlay with nothing to mark is hidden, not removed).
   const overlay=(id)=>frame().locator('#'+id).evaluateAll(ns=>ns.filter(n=>!n.hidden&&getComputedStyle(n).display!=='none').map(n=>{const r=n.getBoundingClientRect(),s=getComputedStyle(n);return {left:r.left,top:r.top,width:r.width,height:r.height,outline:[s.outlineStyle,s.outlineWidth,s.outlineColor,s.outlineOffset],visibility:s.visibility,display:s.display,pointerEvents:s.pointerEvents};}));
-  // The colours on screen at points given in the frame's client pixels.
+  // The colours on screen at points given in the frame's client pixels. The
+  // browser draws the frame from a whole screen pixel, also when its layout
+  // position lies between two.
   async function screenAt(points){
     const f=await frameGeometry();
     const png=(await p.screenshot({type:'png'})).toString('base64');
@@ -167,8 +169,8 @@ try {
       const g=c.getContext('2d');g.drawImage(img,0,0);
       // Off the screen: no colour.
       return points.map(([x,y])=>x<0||y<0||x>=img.width||y>=img.height?null:
-        Array.from(g.getImageData(Math.round(x),Math.round(y),1,1).data).slice(0,3));
-    },[png,points.map(([x,y])=>[f.x+x*f.s,f.y+y*f.s])]);
+        Array.from(g.getImageData(Math.floor(x),Math.floor(y),1,1).data).slice(0,3));
+    },[png,points.map(([x,y])=>[Math.round(f.x)+x*f.s,Math.round(f.y)+y*f.s])]);
   }
   // Blue as the outlines are, and not the page's near-white background or
   // the card's grey shadow. The preview is usually shown scaled down (fit to
@@ -183,11 +185,55 @@ try {
     const pts=[];for(let y=r.top+r.height*0.12;y<r.top+r.height*0.42;y+=1)pts.push([r.left-out*chrome,y]);
     return screenAt(pts);
   }
-  // The outline is on screen there.
-  async function shown(name,out,chrome=1){
-    const px=(await strip(out,chrome)).filter(Boolean);
-    assert.ok(px.length>=8,name+': the card\'s left edge is on the screen');
-    assert.ok(px.some(blue),name+': the outline is on screen at the card\'s left edge ('+JSON.stringify(px.slice(0,6))+')');
+  // The screen pixels beside the card's left edge, row by row, clear of its
+  // corners and of the margin handle at mid-height: 7 to 0.5 of the chrome's
+  // pixels outside the border box. `left` is
+  // the border box's edge and `k` the size of one of the chrome's pixels,
+  // both in screen pixels.
+  async function edge(chrome){
+    const r=await rectOf(card()),f=await frameGeometry(),k=chrome*f.s,fx=Math.round(f.x),fy=Math.round(f.y),left=fx+r.left*f.s;
+    const x0=Math.floor(left-7*k),x1=Math.ceil(left-0.5*k),pts=[];
+    for(const [from,to] of [[0.12,0.42],[0.58,0.88]])
+      for(let y=Math.ceil(fy+(r.top+r.height*from)*f.s);y<Math.floor(fy+(r.top+r.height*to)*f.s);y++)
+        for(let x=x0;x<x1;x++)pts.push([(x+0.5-fx)/f.s,(y+0.5-fy)/f.s]);
+    const px=await screenAt(pts),rows=[];
+    for(let i=0;i<px.length;i+=x1-x0)rows.push(px.slice(i,i+x1-x0));
+    return {k,left,x0,rows:rows.filter(row=>row.every(Boolean))};
+  }
+  // The overlay `id`'s outline is on screen, where its style puts it. The
+  // screen is read twice, as it is and with only this outline clipped away;
+  // what differs is the outline, whatever else is drawn there (the selected
+  // card has a pale halo of the same blue). How far each pixel has moved from
+  // the second towards the outline's colour is the share of it the outline
+  // covers, so a line thinner than a screen pixel is measured, not guessed
+  // from how blue the blend looks.
+  async function shown(name,id,[,width,colour,offset],chrome=1){
+    const [red,,,alpha=1]=colour.match(/[\d.]+/g).map(Number),w=parseFloat(width),mid=parseFloat(offset)+w/2;
+    const box=frame().locator('#'+id);
+    const drawn=await edge(chrome);
+    await box.evaluate(n=>n.style.setProperty('clip-path','inset(0)','important'));
+    const without=await edge(chrome);
+    await box.evaluate(n=>n.style.removeProperty('clip-path'));
+    const {k,left,x0}=drawn,lines=[];
+    drawn.rows.forEach((row,y)=>{
+      const part=row.map((c,x)=>{const b=without.rows[y]?.[x]??c;return (b[0]-c[0])/(alpha*(b[0]-red));});
+      const sum=part.reduce((a,b)=>a+b,0);
+      // A dashed line leaves rows empty, and part of a row at a dash's end.
+      if(sum>=0.6*w*k)lines.push({width:sum/k,at:(left-part.reduce((a,b,x)=>a+b*(x0+x+0.5),0)/sum)/k});
+    });
+    const middle=key=>lines.map(l=>l[key]).sort((a,b)=>a-b)[lines.length>>1];
+    const found={scale:k,rows:drawn.rows.length,painted:lines.length,width:middle('width'),at:middle('at')};
+    measured.push({name,want:{width:w,at:mid},...found});
+    const say=name+': the outline is on screen at the card\'s left edge, '+w+'px wide and centred '+mid+'px outside it ('+JSON.stringify(found)+')';
+    if(process.env.ISONIM_POPUP_ARTIFACTS){
+      writeFileSync(pub+'/edge-'+measured.length+'.json',JSON.stringify({...measured.at(-1),drawn:drawn.rows,without:without.rows}));
+      await p.screenshot({path:pub+'/edge-'+measured.length+'.png'});
+    }
+    assert.ok(drawn.rows.length>=12,name+': the card\'s left edge is on the screen');
+    assert.deepEqual([drawn.left,drawn.k,drawn.rows.length],[without.left,without.k,without.rows.length],name+': the card stayed in place between the two pictures');
+    assert.ok(lines.length>=3,say);
+    // The browser may move a line to whole screen pixels: one of them either way.
+    assert.ok(Math.abs(found.at-mid)*k<=1&&found.width*k<=w*k+1,say);
   }
   async function open({extra=TRANSITION,prefix='',zoom=0}={}){
     extraCss=extra;prefixCss=prefix;
@@ -277,7 +323,7 @@ try {
     assert.deepEqual(await cardOutline(),outline0,name+' (hover): the card\'s outline');
     await onBorderBox(name+' (hover)','isonim-editor-hover-outline',HOVER);
     assert.equal((await overlay('isonim-editor-selection-outline')).length,0,name+' (hover): no selection outline');
-    await shown(name+' (hover)',3.5,chrome);
+    await shown(name+' (hover)','isonim-editor-hover-outline',HOVER,chrome);
     // The hover added and removed nothing anywhere in the document: the
     // chrome it shows was made when the bridge started.
     assert.deepEqual(await childList(),[],name+' (hover): a page MutationObserver sees no child-list change');
@@ -296,13 +342,13 @@ try {
     await untouched(name+' (selected)',style0);
     await onBorderBox(name+' (selected)','isonim-editor-selection-outline',SELECTION);
     assert.equal((await overlay('isonim-editor-hover-outline')).length,0,name+' (selected): no hover outline');
-    await shown(name+' (selected)',3,chrome);
+    await shown(name+' (selected)','isonim-editor-selection-outline',SELECTION,chrome);
     if(scroll){
       // Scrolled on with the card selected: the outline follows it.
       await card().evaluate((n,s)=>{n.ownerDocument.body.scrollTop=s;},scroll+30);
       await p.waitForTimeout(100);
       await onBorderBox(name+' (selected, scrolled on)','isonim-editor-selection-outline',SELECTION);
-      await shown(name+' (selected, scrolled on)',3,chrome);
+      await shown(name+' (selected, scrolled on)','isonim-editor-selection-outline',SELECTION,chrome);
       await untouched(name+' (scrolled on)',style0);
     }
     // Selecting and moving off added and removed nothing in the page's own
@@ -417,7 +463,7 @@ try {
     const off=await bodyPoint();await p.mouse.move(off.x,off.y,{steps:3});
     await onBorderBox(name+' (selected)','isonim-editor-selection-outline',SELECTION);
     await onBorderBox(name+' (selected)','isonim-editor-agent-highlight',['solid','2px','rgb(129, 140, 248)','5px']);
-    assert.ok((await ring(3)).some(c=>blue(c)&&!indigo(c)),name+' (selected): the blue ring 3px out ('+JSON.stringify((await ring(3)).slice(0,4))+')');
+    await shown(name+' (selected)','isonim-editor-selection-outline',SELECTION);
     assert.ok((await ring(6)).some(indigo),name+' (selected): the indigo ring 6px out ('+JSON.stringify((await ring(6)).slice(0,4))+')');
     // It follows the card.
     await card().evaluate(banner);
@@ -647,7 +693,7 @@ try {
   }
 
   assert.deepEqual(errors,[]);
-  writeFileSync(pub+'/proof.json',JSON.stringify(proof,null,2));
+  writeFileSync(pub+'/proof.json',JSON.stringify({proof,measured},null,2));
   console.log('Edit outline GUI passed:',pub,cases.length,'cases:',cases.join(' | '));
 } finally {
   if(browser)await browser.close();
