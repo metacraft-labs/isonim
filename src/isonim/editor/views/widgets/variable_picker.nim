@@ -67,6 +67,7 @@ import isonim/dsl/ui
 import isonim/editor/views/widgets/anchored_popover
 import isonim/editor/types
 import isonim/editor/viewmodels
+import isonim/editor/views/ct_icons
 
 # --------------------------------------------------------------------------- #
 #  Public types.
@@ -130,39 +131,39 @@ const
   vpWidth          = "320px"
   vpMaxHeight      = "480px"
   vpZIndex         = "1100"
-  vpBg             = "#16171F"
-  vpBorder         = "1px solid #2D2D3A"
+  vpBg             = "var(--isonim-bg-popup, #FCFBF8)"
+  vpBorder         = "1px solid var(--isonim-border-popup, #E5E0D7)"
   vpRadius         = "8px"
-  vpShadow         = "0 24px 80px rgba(0, 0, 0, 0.42)"
+  vpShadow         = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"
   vpPaddingY       = "6px"
-  vpSearchBg       = "#0F0F18"
-  vpSearchBorder   = "1px solid #2F3140"
+  vpSearchBg       = "var(--isonim-bg-input, #FFFFFF)"
+  vpSearchBorder   = "1px solid var(--isonim-border, #E5E0D7)"
   vpSearchRadius   = "4px"
   vpSearchPadding  = "6px 8px"
   vpRowGap         = "8px"
   vpRowHeight      = "32px"
   vpRowPadding     = "0 12px"
-  vpRowHoverBg     = "rgba(124, 122, 237, 0.10)"
-  vpTextPrimary    = "#F1F5F9"
-  vpTextMuted      = "#A0A2B0"
-  vpTextDim        = "#6B6F80"
-  vpAccent         = "#7C7AED"
+  vpRowHoverBg     = "var(--isonim-accent-pill-bg, #FCEEB0)"
+  vpTextPrimary    = "var(--isonim-text-primary, #1D1C1A)"
+  vpTextMuted      = "var(--isonim-text-secondary, #4A4742)"
+  vpTextDim        = "var(--isonim-text-muted, #6B675F)"
+  vpAccent         = "var(--isonim-accent, #775403)"
   vpSwatchSize     = "16px"
-  vpSwatchBorder   = "1px solid rgba(255, 255, 255, 0.12)"
+  vpSwatchBorder   = "1px solid var(--isonim-border, #E5E0D7)"
   vpSwatchRadius   = "3px"
   vpCategoryFont   = "10px"
   vpRowFont        = "12px"
   vpRowFamily      = "ui-monospace, 'SFMono-Regular', Menlo, " &
                      "Consolas, monospace"
-  vpUsageBg        = "rgba(124, 122, 237, 0.16)"
-  vpUsageBorder    = "1px solid rgba(124, 122, 237, 0.30)"
-  vpUsageColor     = "#C8C6FF"
+  vpUsageBg        = "var(--isonim-accent-pill-bg, #FCEEB0)"
+  vpUsageBorder    = "1px solid var(--isonim-accent-border, rgba(155, 115, 0, 0.5))"
+  vpUsageColor     = "var(--isonim-accent-pill-ink, #775403)"
   vpUsagePadding   = "1px 6px"
   vpUsageRadius    = "9999px"
   vpUsageFont      = "10px"
-  vpFooterBg       = "#0F0F18"
-  vpFooterBorder   = "1px solid #2F3140"
-  vpEmptyColor     = "#6B6F80"
+  vpFooterBg       = "var(--isonim-bg-surface, #F2EFE9)"
+  vpFooterBorder   = "1px solid var(--isonim-border, #E5E0D7)"
+  vpEmptyColor     = "var(--isonim-text-muted, #6B675F)"
 
 # --------------------------------------------------------------------------- #
 #  Constructors + state helpers.
@@ -355,8 +356,7 @@ proc mountVariablePicker*[R, E](r: R; parent: E; vm: EditorVM;
           font_size = "14px",
           cursor = "pointer",
           user_select = "none"):
-          # U+00D7 MULTIPLICATION SIGN — close glyph.
-          text "\xC3\x97"
+          r.newCtIconHost(ctUiCloseSm)
       # Scrollable body — category sections rendered reactively.
       tdiv(
         ref = bodyNode,
@@ -487,8 +487,8 @@ proc mountVariablePicker*[R, E](r: R; parent: E; vm: EditorVM;
               min_width = vpSwatchSize,
               height = vpSwatchSize,
               padding = "0 4px",
-              background_color = "#1A1B22",
-              border = "1px solid #2A2B36",
+              background_color = "var(--isonim-bg-input, #FFFFFF)",
+              border = "1px solid var(--isonim-border, #E5E0D7)",
               border_radius = vpSwatchRadius,
               color = vpTextMuted,
               font_size = "9px",
@@ -551,8 +551,7 @@ proc mountVariablePicker*[R, E](r: R; parent: E; vm: EditorVM;
           font_size = "11px",
           cursor = "pointer",
           user_select = "none"):
-          # U+270E LOWER RIGHT PENCIL.
-          text "\xE2\x9C\x8E"
+          r.newCtIconHost(ctUiEdit, "14px")
       r.appendChild(rowNode, editButton)
       r.appendChild(bodyNode, rowMounted)
       let capturedKey = entryKey
@@ -661,10 +660,9 @@ proc mountVariablePicker*[R, E](r: R; parent: E; vm: EditorVM;
             user_select = "none"):
             span:
               text label
-            span:
-              # U+25BE down arrow when expanded, U+25B8 right arrow
-              # when collapsed.
-              text (if expanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8")
+            span(display = "inline-flex"):
+              if expanded: r.newCtIconHost(ctUiChevronDown, "14px")
+              else: r.newCtIconHost(ctUiChevronRight, "14px")
       r.appendChild(bodyNode, section)
       bindCategoryToggle(headerNode, category)
       if not expanded:

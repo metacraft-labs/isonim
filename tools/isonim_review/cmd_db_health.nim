@@ -23,18 +23,18 @@
 ##      the rows in ``public.schema_migrations``.  Returns the set of
 ##      pending versions when out of sync.
 ##
-##   5. ``process_compose_running`` — best-effort: probes ``ps -ax``
-##      for a ``process-compose`` command line.  No reliance on a pid
-##      file (process-compose's default location is socket-based, not
-##      pid-file based).  Documented detection method, easy to
-##      cross-check by hand.
+##   5. ``process_compose_running`` — asks this checkout's own
+##      process-compose, on the unix socket ``just dev-pg-start`` gives it
+##      (``processComposeSocket``), whether it is alive (``GET /live``).
+##      Another user's or another checkout's process-compose is never
+##      counted, and no process listing is read.
 ##
 ## Default output: one ``key: value`` line per probe (human readable).
 ## ``--json`` emits the same data as a single JSON object plus
 ## ``schema_version`` and ``pending_migrations`` for the gallery UI to
 ## consume.
 
-import std/[json, os, osproc, parseutils, strutils, times]
+import std/[json, net, os, parseutils, strutils, times]
 import db_connector/db_postgres
 
 import ./config
@@ -175,27 +175,53 @@ proc probeSchema(cfg: ReviewConfig; migDir: string):
   let high = if applied.len == 0: 0 else: applied[^1]
   (pending.len == 0, high, pending, "")
 
-proc probeProcessCompose*(): tuple[ok: bool; err: string] =
-  ## Probe 5: is a ``process-compose`` orchestrator running for this
-  ## workspace?  We use ``pgrep -f 'process-compose'`` when available
-  ## (POSIX-friendly), falling back to ``ps -ax | grep`` so the probe
-  ## works in stripped-down environments.  Either way, the detection
-  ## is a string match on the process command line — documented as
-  ## such so the user can cross-check by hand.
-  let pgrep = findExe("pgrep")
-  if pgrep.len > 0:
-    let r = execCmdEx(pgrep & " -f process-compose")
-    return (r.exitCode == 0 and r.output.strip.len > 0, "")
-  let ps = findExe("ps")
-  if ps.len > 0:
-    let r = execCmdEx(ps & " -ax")
-    if r.exitCode != 0:
-      return (false, "ps failed: " & r.output)
-    for line in r.output.splitLines():
-      if "process-compose" in line and "grep" notin line:
+proc processComposeSocket*(): string =
+  ## The unix socket of this checkout's dev-cluster process-compose:
+  ## ``$ISONIM_REVIEW_PC_SOCKET``, or ``.dev/process-compose/pc.sock`` under
+  ## the current directory, as in the ``dev-pg-*`` recipes of the Justfile.
+  result = getEnv("ISONIM_REVIEW_PC_SOCKET")
+  if result.len == 0:
+    result = getCurrentDir() / ".dev" / "process-compose" / "pc.sock"
+
+proc probeProcessCompose*(socketPath = processComposeSocket()):
+    tuple[ok: bool; err: string] =
+  ## Probe 5: is this checkout's process-compose running?  Asks it over
+  ## its own unix socket: ``GET /live`` answers ``{"status":"alive"}``
+  ## (process-compose's REST API, https://f1bonacc1.github.io/process-compose/).
+  ## No socket means not running.
+  when not defined(posix):
+    return (false, "unix sockets are not supported on this platform")
+  else:
+    # sun_path holds 104 bytes on macOS and 108 on Linux, NUL included; a
+    # longer path cannot be connected to (EINVAL), which is not "not running".
+    if socketPath.len >= 104:
+      return (false, "socket path too long for a unix socket: " & socketPath)
+    var socket: Socket
+    try:
+      socket = newSocket(AF_UNIX, SOCK_STREAM, IPPROTO_IP)
+    except OSError as e:
+      return (false, "cannot create a unix socket: " & e.msg)
+    defer: socket.close()
+    try:
+      socket.connectUnix(socketPath)
+    except OSError:
+      return (false, "")  # Nothing listens there: not running.
+    try:
+      socket.send("GET /live HTTP/1.0\r\nHost: localhost\r\n\r\n")
+      var response = ""
+      while response.len < 65536:
+        let chunk = socket.recv(4096, timeout = 2000)
+        if chunk.len == 0: break
+        response.add chunk
+      let statusLine = response.split("\r\n", 1)[0]
+      if statusLine.startsWith("HTTP/1.") and " 200" in statusLine and
+          "\"alive\"" in response:
         return (true, "")
-    return (false, "")
-  return (false, "no pgrep or ps on PATH")
+      return (false, "unexpected answer from " & socketPath & ": " & statusLine)
+    except TimeoutError:
+      return (false, "no answer from " & socketPath & " within 2 s")
+    except OSError as e:
+      return (false, "cannot ask " & socketPath & ": " & e.msg)
 
 proc collectHealth*(cfg: ReviewConfig; migDir: string): HealthReport =
   ## Run every probe and pack the results into a single report.  Each

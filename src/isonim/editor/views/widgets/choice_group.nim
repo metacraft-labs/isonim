@@ -19,7 +19,11 @@
 ##
 ## ARIA contract:
 ##   * segmented variant uses ``role="group"`` on the parent and
-##     ``aria-pressed`` on each pill.
+##     ``aria-pressed`` on each pill. A pill is a ``role="button"`` element,
+##     so it reads the key itself: Enter and Space choose it, as they press
+##     a native button, and every other key (Tab and the modifiers among
+##     them) leaves it alone
+##     (https://www.w3.org/WAI/ARIA/apg/patterns/button/).
 ##   * chevron variant uses ``aria-haspopup="listbox"`` on the trigger
 ##     and ``role="listbox"`` with ``role="option"`` children in the
 ##     popup.
@@ -39,9 +43,11 @@
 import std/sets
 
 import isonim/editor/views/widgets/anchored_popover
+import isonim/editor/views/choice_row  # bindChoiceKeyboard
 import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
+import isonim/editor/views/ct_icons
 
 type
   ChoiceGroupVariant* = enum
@@ -210,6 +216,13 @@ proc activate*(vm: ChoiceGroupVM; index: int) =
   if vm.variant == cgvChevron and vm.popupOpen.val:
     vm.popupOpen.val = false
 
+proc clearActive*(vm: ChoiceGroupVM) =
+  ## Leave no option active. For a selection that is not one of the options
+  ## (a viewport that sits in an overflow menu, not in the strip): every pill
+  ## then reads ``aria-pressed="false"``, where ``activate`` would have to
+  ## press some option that is not the selection.
+  vm.activeIndex.val = -1
+
 proc togglePopup*(vm: ChoiceGroupVM) =
   ## Flip ``popupOpen``. Idempotent against listeners — the signal's
   ## default equality only fires when the value flips.
@@ -242,23 +255,20 @@ const
   # = #16171F) so the strip reads as a distinct surface. The active
   # pill sits inset with breathing room on all sides — the user
   # should clearly see the pill is INSIDE the strip, not edge-to-edge.
-  cgGroupBg     = "#22232e"  # lifted from bgToolbar so the strip is seen
-  cgGroupBorder = "#2d2d3a"
+  cgGroupBg     = "var(--isonim-bg-surface, #F2EFE9)"
+  cgGroupBorder = "var(--isonim-border, #E5E0D7)"
 
   # Pill chrome — matches settings_app ChoiceItem.
-  # Demo render: pills sit inside the trough with NO inter-pill gap
-  # and NO inactive fill — inactive pills are just text on the trough
-  # background. Only the active pill carries the indigo accent fill.
-  # The trough itself provides the cluster's visible shape.
-  cgPillBg        = "transparent"  # inactive pills are JUST text
-  cgPillBgOn      = "#7c7aed"      # active accent (settings_app demo)
-  cgPillBorder    = "transparent"  # no individual pill outlines
-  cgPillBorderOn  = "#7c7aed"      # active border matches fill
+  cgPillBg        = "transparent"
+  cgPillBgOn      = "var(--isonim-accent, #775403)"
+  cgPillBorder    = "transparent"
+  cgPillBorderOn  = "var(--isonim-accent, #775403)"
   cgPillBorderDis = "transparent"
-  cgTextDim       = "#A0A2B0"  # inactive muted (readable, not greyed)
-  cgTextOn        = "#FFFFFF"  # active text
-  cgTextPrim      = "#F1F5F9"  # primary (chevron trigger label)
-  cgTextDisabled  = "#475569"  # disabled — visibly lower contrast
+  cgTextDim       = "var(--isonim-text-secondary, #4A4742)"
+  cgTextOn        = "var(--isonim-accent-on, #FFFFFF)"
+  cgTextQuietOn   = "var(--isonim-accent-hot, #775403)"  ## quiet active label
+  cgTextPrim      = "var(--isonim-text-primary, #1D1C1A)"
+  cgTextDisabled  = "var(--isonim-text-disabled, #66625A)"
 
   # Pill geometry — every property below is 1:1 with the filterBar.
   # 2026-05-28: tightened across the board so all four chrome-bar
@@ -294,8 +304,9 @@ const
   cgPillIconSize     = "18px"
 
   # Popup chrome (chevron variant).
-  cgPopupBg     = "#151D2E"
-  cgPopupBorder = "#334155"
+  cgPopupBg     = "var(--isonim-bg-popup, #FCFBF8)"
+  cgPopupBorder = "var(--isonim-border-popup, #E5E0D7)"
+  cgPopupShadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"
 
 # --------------------------------------------------------------------------- #
 #  Segmented variant mount.
@@ -305,8 +316,12 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
                                   onChange: proc(i: int) {.closure.};
                                   variant: ChoiceGroupContainerVariant =
                                     cgvFilled;
-                                  onPillMounted: proc(node: E; index: int)
-                                    {.closure.} = nil) =
+                                  onPillMounted: proc(pill: E; index: int) {.closure.} = nil;
+                                  quietActive = false) =
+  ## ``quietActive``: the chrome bar's look. The active pill has no fill and
+  ## no outline; only its label / icon take the text accent
+  ## (``--isonim-accent-hot``). Hover dims inactive pills to 70 % (CSS on
+  ## ``[data-choice-group-quiet]`` in index.html); the active one never dims.
   ## Mount the segmented pill row into ``parent``. The mount body
   ## structure:
   ##
@@ -458,8 +473,7 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
             transition = "background-color 120ms ease-out, " &
               "border-color 120ms ease-out, color 120ms ease-out"):
             text lbl
-      # Let owning controls attach their semantic identity without adding
-      # another activation handler or changing the widget's styling.
+      # Hosts attach domain metadata without replacing widget activation or styling.
       if onPillMounted != nil:
         onPillMounted(pillNode, i)
       pills.add pillNode
@@ -481,7 +495,9 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
       let pill = pills[idx]
       let handler = proc() = selectIndex(idx)
       r.addEventListener(pill, "click", handler)
-      r.addEventListener(pill, "keydown", handler)
+      # Enter and Space only: Tab and the modifier keys reach the pill too,
+      # and must not choose it. A disabled pill is refused in selectIndex.
+      bindChoiceKeyboard(r, pill, true, handler)
 
   # Reactive visual binding — drives ``aria-pressed`` plus an
   # inline-style string so we avoid ``setStyle`` calls outside this
@@ -498,6 +514,8 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
                      if isActive: "true" else: "false")
       r.setAttribute(pills[i], "aria-disabled",
                      if isDisabled: "true" else: "false")
+      if quietActive:
+        r.setAttribute(pills[i], "data-choice-group-quiet", "true")
       r.setAttribute(pills[i], "data-active",
                      if isActive: "true" else: "false")
       r.setAttribute(pills[i], "data-choice-group-disabled",
@@ -536,6 +554,10 @@ proc mountSegmentedChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
             "; color: " & cgTextDisabled &
             "; border-color: " & cgPillBorderDis &
             "; cursor: not-allowed;"
+        elif isActive and quietActive:
+          layoutCss &
+            " background-color: transparent; color: " & cgTextQuietOn &
+            "; border-color: transparent; cursor: pointer;"
         elif isActive:
           layoutCss &
             " background-color: " & cgPillBgOn &
@@ -648,12 +670,8 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
           font_size = "10px",
           color = cgTextDim,
           margin_left = "4px"):
-          # Unicode chevron down (U+25BE BLACK DOWN-POINTING SMALL
-          # TRIANGLE). Chosen over inline SVG because the editor's
-          # other toolbar glyphs (the history-button clock face, the
-          # ``choice_row.nim`` overflow chevron) all use Unicode
-          # symbols — staying consistent keeps the bundle smaller.
-          text "\xE2\x96\xBE"
+          # CodeTracer ui-icons/chevron-down (never a Unicode glyph).
+          r.newCtIconHost(ctUiChevronDown, "14px")
       tdiv(
         ref = popupNode,
         `role` = "listbox",
@@ -670,7 +688,7 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
         background_color = cgPopupBg,
         border = "1px solid " & cgPopupBorder,
         border_radius = "6px",
-        box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+        box_shadow = cgPopupShadow,
         z_index = "40")
 
   # Build the popup options imperatively so each one gets its own
@@ -758,7 +776,7 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
       "display: " & (if open: "flex" else: "none") &
       "; flex-direction: column; position: fixed; width: 320px; padding: 4px;" &
       " background-color: " & cgPopupBg & "; border: 1px solid " & cgPopupBorder &
-      "; border-radius: 6px; box-shadow: 0 8px 24px rgba(0,0,0,0.28); z-index: 1100;")
+      "; border-radius: 6px; box-shadow: " & cgPopupShadow & "; z-index: 1100;")
     syncAnchoredPopover(popupNode, capturedVm, open, 0, 0, 0, 0)
 
 
@@ -789,9 +807,19 @@ proc mountChevronChoice*[R, E](r: R; parent: E; vm: ChoiceGroupVM;
                      if i == safe: "true" else: "false")
       r.setAttribute(optionNodes[i], "data-choice-group-disabled",
                      if isDisabled: "true" else: "false")
+      # The whole inline style is rewritten here, so it must carry the
+      # option's full look (text colour, padding, font). Writing only
+      # opacity/cursor dropped the colour and left browser-default black
+      # text, unreadable on the dark popup. The selected option
+      # takes the accent colour.
+      let optColor = if i == safe: cgPillBgOn else: cgTextPrim
       let optStyle =
-        if isDisabled: "opacity: 0.35; cursor: not-allowed;"
-        else: "opacity: 1; cursor: pointer;"
+        "display: flex; align-items: center; padding: 4px 12px;" &
+        " font-size: " & cgPillFontSize & "; font-weight: " & cgPillFontWeight &
+        "; font-family: inherit; line-height: 1.4; color: " & optColor &
+        "; background-color: transparent; border-radius: 4px; white-space: nowrap;" &
+        (if isDisabled: " opacity: var(--isonim-disabled-opacity, 0.35); cursor: not-allowed;"
+         else: " opacity: 1; cursor: pointer;")
       r.setAttribute(optionNodes[i], "style", optStyle)
 
   when defined(js):

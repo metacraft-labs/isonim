@@ -41,29 +41,47 @@ import assert from "node:assert/strict";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(__dirname, "..");
+// The packaged example supplies its own chat adapter, which is authoritative:
+// its chat answers in the page and never calls the agent API. The daemon cases
+// therefore run on the same example mounted without that adapter
+// (`just editor-daemon-chat-build`); one case checks the packaged bundle.
 const editorDir =
   process.env.ISONIM_CHAT_TEST_EDITOR_DIR ||
+  join(projectRoot, "build", "editor-daemon-chat");
+const packagedEditorDir =
+  process.env.ISONIM_CHAT_TEST_PACKAGED_EDITOR_DIR ||
   join(projectRoot, "build", "editor");
 const reviewBin = join(projectRoot, "build", "bin", "isonim-review");
 const fakeAcpBin = join(projectRoot, "build", "bin", "fake-acp-agent");
 
 const EDITOR_PORT = Number(process.env.ISONIM_CHAT_TEST_EDITOR_PORT || 0);
-let editorProc = null;
-let editorOrigin;
-let artifacts;
-let launcherExit;
-let actualSessions = [];
+// Each startEditor() returns its own launcher handle, carrying that test's
+// origin, artifacts and created sessions, and each test stops the handle it
+// started. Shared "current launcher" state is not enough: node:test ends a test
+// on an unhandled rejection while its body is still awaiting, so that body can
+// still run after the next test has started its own launcher.
+const liveLaunchers = new Set();
 const shutdownPolicy = JSON.parse(
   (await import("node:fs")).readFileSync(
     join(projectRoot, "tools/editor_shutdown.json"),
   ),
 );
-const shutdownMs =
-  1000 *
-  (2 * shutdownPolicy.http_request_seconds +
-    shutdownPolicy.harbor_teardown_seconds +
-    shutdownPolicy.supervisor_margin_seconds);
-async function bounded(promise, milliseconds, label) {
+// tools/editor_shutdown.json, supervisors.launcher: a graceful daemon
+// shutdown takes at most stop_seconds (the daemon's own worst case); past it
+// the launcher's supervisor sends SIGKILL, and the launcher waits at most
+// stop_seconds + sweep_seconds for that supervisor.
+const launcherBudget = shutdownPolicy.supervisors.launcher;
+const shutdownMs = 1000 * launcherBudget.stop_seconds;
+const launcherBoundSeconds =
+  launcherBudget.stop_seconds + launcherBudget.sweep_seconds;
+// The test's own supervisor of the launcher: SIGKILL to the launcher's group
+// after the launcher's whole bound, and (nesting rule) a sweep that covers the
+// launcher's daemon supervisor, which may become its orphan, with the
+// policy's nesting margin.
+const launcherStopSeconds = launcherBoundSeconds;
+const launcherSweepSeconds =
+  launcherBoundSeconds + shutdownPolicy.nesting_margin_seconds;
+async function bounded(promise, milliseconds, label, artifacts) {
   let timer;
   try {
     return await Promise.race([
@@ -73,7 +91,8 @@ async function bounded(promise, milliseconds, label) {
           () =>
             reject(
               new Error(
-                `${label} exceeded ${milliseconds}ms; artifacts ${artifacts}`,
+                `${label} exceeded ${milliseconds}ms` +
+                  (artifacts ? `; artifacts ${artifacts}` : ""),
               ),
             ),
           milliseconds,
@@ -90,21 +109,22 @@ function skipIfPrereqsMissing(t) {
   if (!existsSync(reviewBin)) missing.push("build/bin/isonim-review");
   if (!existsSync(fakeAcpBin)) missing.push("build/bin/fake-acp-agent");
   if (!existsSync(join(editorDir, "editor.js")))
+    missing.push("build/editor-daemon-chat/editor.js");
+  if (!existsSync(join(packagedEditorDir, "editor.js")))
     missing.push("build/editor/editor.js");
   if (missing.length > 0) {
     t.skip(
       `Phase C e2e requires prerequisites: ${missing.join(", ")} — ` +
         "run `just isonim-review-build && just fake-acp-agent-build && " +
-        "just editor-build` to populate them.",
+        "just editor-daemon-chat-build` to populate them.",
     );
     return true;
   }
   return false;
 }
 
-async function startEditor(providerEnv = {}) {
-  actualSessions = [];
-  artifacts = mkdtempSync(join(tmpdir(), "isonim-http-chat-"));
+async function startEditor(providerEnv = {}, directory = editorDir) {
+  const artifacts = mkdtempSync(join(tmpdir(), "isonim-http-chat-"));
   const config = join(artifacts, "review.toml");
   writeFileSync(
     config,
@@ -113,12 +133,24 @@ async function startEditor(providerEnv = {}) {
       "\nargs = []\nprimer_enabled = false\n",
   );
   const log = createWriteStream(join(artifacts, "server.log"));
-  editorProc = spawn(
+  // The launcher runs under an owned-child supervisor of this test's own
+  // (tools/owned_child.py), so it and everything it starts end with this
+  // test, even if the test dies. The supervisor mirrors the launcher's exit.
+  const editorProc = spawn(
     "python3",
     [
+      join(projectRoot, "tools/owned_child.py"),
+      "--stop-seconds",
+      String(launcherStopSeconds),
+      "--sweep-seconds",
+      String(launcherSweepSeconds),
+      "--owner-pid",
+      String(process.pid),
+      "--",
+      "python3",
       join(projectRoot, "tools/editor_server.py"),
       "--directory",
-      editorDir,
+      directory,
       "--project-root",
       artifacts,
       "--port",
@@ -140,44 +172,88 @@ async function startEditor(providerEnv = {}) {
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
-  launcherExit = once(editorProc, "exit");
+  const launcherExit = once(editorProc, "exit");
+  const launcher = {
+    proc: editorProc,
+    exit: launcherExit,
+    artifacts,
+    origin: null,
+    sessions: [],
+    stopping: null,
+  };
+  liveLaunchers.add(launcher);
   editorProc.stderr.pipe(log);
   console.log(`HTTP chat artifacts ${artifacts}`);
-  await bounded(
-    new Promise((resolve, reject) => {
-      let output = "";
-      editorProc.stdout.on("data", (chunk) => {
-        output += chunk;
-        const match = output.match(/Editor listening on (http:\/\/[^\s]+)\//);
-        if (match) {
-          editorOrigin = match[1];
-          resolve();
-        }
-      });
-      launcherExit.then(([code, signal]) =>
-        reject(new Error(`Launcher startup exit ${code}/${signal}`)),
-      );
-    }),
-    30000,
-    "Production launcher startup",
-  );
+  try {
+    await bounded(
+      new Promise((resolve, reject) => {
+        let output = "";
+        editorProc.stdout.on("data", (chunk) => {
+          output += chunk;
+          const match = output.match(/Editor listening on (http:\/\/[^\s]+)\//);
+          if (match) {
+            launcher.origin = match[1];
+            resolve();
+          }
+        });
+        launcherExit.then(([code, signal]) =>
+          reject(new Error(`Launcher startup exit ${code}/${signal}`)),
+        );
+      }),
+      30000,
+      "Production launcher startup",
+      artifacts,
+    );
+  } catch (error) {
+    // The caller never receives this handle, so it cannot stop it.
+    await reapLauncher(launcher).catch(() => {});
+    throw error;
+  }
+  return launcher;
 }
-async function stopEditor() {
-  if (!editorProc) return;
-  const processToStop = editorProc;
-  editorProc = null;
-  if (processToStop.exitCode === null && processToStop.signalCode === null)
-    processToStop.kill("SIGTERM");
-  const [code, signal] = await bounded(
-    launcherExit,
-    shutdownMs,
-    "Owned launcher/daemon/provider shutdown",
-  );
+function launcherRunning(launcher) {
+  return launcher.proc.exitCode === null && launcher.proc.signalCode === null;
+}
+// Stops one launcher exactly once: SIGTERM to its supervisor, the one process
+// this test started and has not reaped (ChildProcess.kill refuses after the
+// exit). The launcher's owned teardown must finish gracefully within
+// shutdownMs, or the test fails. Past it the launcher's and this test's
+// supervisors force the stop themselves; this test waits for that, never
+// signals anything else, and fails. Repeated calls share the first call's result.
+function reapLauncher(launcher) {
+  launcher.stopping ??= (async () => {
+    try {
+      if (launcherRunning(launcher)) launcher.proc.kill("SIGTERM");
+      try {
+        return await bounded(
+          launcher.exit,
+          shutdownMs,
+          "Owned launcher/daemon/provider shutdown",
+          launcher.artifacts,
+        );
+      } catch (error) {
+        await bounded(
+          launcher.exit,
+          1000 * (launcherStopSeconds + launcherSweepSeconds) - shutdownMs,
+          "Supervisor-forced launcher exit",
+          launcher.artifacts,
+        ).catch(() => {});
+        throw error;
+      }
+    } finally {
+      liveLaunchers.delete(launcher);
+    }
+  })();
+  return launcher.stopping;
+}
+async function stopEditor(launcher) {
+  if (!launcher) return;
+  const [code, signal] = await reapLauncher(launcher);
   assert.equal(signal, null, "launcher must perform normal owned teardown");
   // shutdown_signals deliberately raises SystemExit(128 + SIGTERM); its
   // owned_process scope separately rejects any nonzero native daemon exit.
   assert.equal(code, 143, "launcher must complete its handled SIGTERM scope");
-  const log = readFileSync(join(artifacts, "server.log"), "utf8");
+  const log = readFileSync(join(launcher.artifacts, "server.log"), "utf8");
   assert.match(
     log,
     /isonim-review serve: exiting cleanly/,
@@ -187,7 +263,7 @@ async function stopEditor() {
     log,
     /exceeded shutdown budget|did not exit cleanly|closure is unconfirmed/,
   );
-  for (const session of actualSessions) {
+  for (const session of launcher.sessions) {
     const lines = log.split("\n");
     assert.ok(
       lines.some(
@@ -233,7 +309,7 @@ async function ensureBrowser() {
   return browser;
 }
 
-async function openEditor(observeWire = false) {
+async function openEditor(launcher, observeWire = false) {
   const b = await ensureBrowser();
   const context = await b.newContext({
     viewport: { width: 1440, height: 900 },
@@ -265,6 +341,8 @@ async function openEditor(observeWire = false) {
         response.request().postDataJSON()?.method === "editor.register",
       { timeout: 30000 },
     );
+    // Handled here so a failed goto cannot leave it unhandled; awaited below.
+    registered.catch(() => {});
     const evidence = [];
     page.on("pageerror", (error) =>
       evidence.push({ pageError: error.message }),
@@ -282,23 +360,24 @@ async function openEditor(observeWire = false) {
     );
     context.on("close", () =>
       writeFileSync(
-        join(artifacts, "browser-evidence.json"),
+        join(launcher.artifacts, "browser-evidence.json"),
         JSON.stringify(evidence, null, 2),
       ),
     );
-    await page.goto(editorOrigin);
+    await page.goto(launcher.origin);
     const registration = await (await registered).json();
     assert.ok(
       registration.result,
       "actual scoped browser registration must succeed",
     );
-    return { page, context };
+    return { page, context, registration: registration.result };
   } catch (error) {
     try {
       await bounded(
         context.close(),
         30000,
         "Failed editor startup context shutdown",
+        launcher.artifacts,
       );
     } catch (cleanup) {
       throw new AggregateError(
@@ -310,11 +389,65 @@ async function openEditor(observeWire = false) {
   }
 }
 
+// A project's own chat adapter is authoritative: the packaged example answers
+// in the page, and the editor makes no agent API request for it even though
+// the launcher's daemon is running. Control: the daemon cases below get a
+// daemon reply from the same example without its adapter, so this case is not
+// passing merely because the daemon cannot be reached.
+test("e2e_packaged_editor_chat_answers_in_the_page_without_the_agent_api", async (t) => {
+  if (skipIfPrereqsMissing(t)) return;
+  let launcher;
+  try {
+    launcher = await startEditor({}, packagedEditorDir);
+    const { page, context } = await openEditor(launcher);
+    try {
+      const agentRequests = [];
+      page.on("request", (request) => {
+        const pathname = new URL(request.url()).pathname;
+        if (pathname.startsWith("/api/agent/"))
+          agentRequests.push(`${request.method()} ${pathname}`);
+      });
+      const input = page.locator("textarea[aria-label='Agent prompt']");
+      await input.waitFor({ state: "visible", timeout: 10_000 });
+      await input.fill("hello");
+      await page.locator("[aria-label='Send agent prompt']").click();
+      const panel = page.locator(".editor-chat[data-chat-local-id]");
+      const user = panel.locator(
+        '[data-chat-role="arUser"][data-chat-turn="1"] [data-chat-markdown="paragraph"]',
+      );
+      await user.waitFor({ state: "visible", timeout: 10_000 });
+      assert.deepEqual(await user.allTextContents(), ["hello"]);
+      const reply = panel.locator('[data-chat-role="arAssistant"]', {
+        hasText: "Fake adapter streamed response for 'hello'",
+      });
+      await reply.first().waitFor({ state: "visible", timeout: 10_000 });
+      // Give a stray daemon request time to be issued before checking none was.
+      await page.waitForTimeout(1000);
+      assert.deepEqual(agentRequests, []);
+      assert.equal(
+        await panel.getByText("M4_HTTP_HELLO_REPLY").count(),
+        0,
+        "the packaged example must not show the daemon provider's reply",
+      );
+    } finally {
+      await bounded(
+        context.close(),
+        30000,
+        "Owned editor context shutdown",
+        launcher.artifacts,
+      );
+    }
+  } finally {
+    await stopEditor(launcher);
+  }
+});
+
 test("e2e_editor_chat_panel_hello_streams_response_from_daemon", async (t) => {
   if (skipIfPrereqsMissing(t)) return;
+  let launcher;
   try {
-    await startEditor();
-    const { page, context } = await openEditor();
+    launcher = await startEditor();
+    const { page, context } = await openEditor(launcher);
     try {
       const input = page.locator("textarea[aria-label='Agent prompt']");
       await input.waitFor({ state: "visible", timeout: 10_000 });
@@ -343,7 +476,7 @@ test("e2e_editor_chat_panel_hello_streams_response_from_daemon", async (t) => {
       assert.equal(created.status(), 200);
       const session = await created.json();
       assert.ok(session.sessionId, "daemon must create an actual session");
-      actualSessions.push(session.sessionId);
+      launcher.sessions.push(session.sessionId);
       const submitted = promptRequest.postDataJSON();
       assert.equal(submitted.sessionId, session.sessionId);
       assert.equal(submitted.messages[0].content[0].text, "hello");
@@ -377,10 +510,223 @@ test("e2e_editor_chat_panel_hello_streams_response_from_daemon", async (t) => {
         "true",
       );
     } finally {
-      await bounded(context.close(), 30000, "Owned editor context shutdown");
+      await bounded(
+        context.close(),
+        30000,
+        "Owned editor context shutdown",
+        launcher.artifacts,
+      );
     }
   } finally {
-    await stopEditor();
+    await stopEditor(launcher);
+  }
+});
+
+// A loaded host can starve the tab's poll loop past its browser lease. The
+// first request after the stall is then the chat session itself, and it must
+// be admitted on the tab's own browser credential rather than refused as a
+// disconnected instance. The stall is a real busy loop on the page's main
+// thread, and Send is clicked in the same task so no overdue poll can renew
+// the lease first; nothing is substituted.
+test("e2e_editor_chat_session_survives_a_main_thread_stall_past_the_lease", async (t) => {
+  if (skipIfPrereqsMissing(t)) return;
+  const stallMs = Number(process.env.ISONIM_CHAT_TEST_STALL_MS || 11000);
+  let launcher;
+  try {
+    launcher = await startEditor();
+    const { page, context } = await openEditor(launcher);
+    try {
+      const input = page.locator("textarea[aria-label='Agent prompt']");
+      await input.waitFor({ state: "visible", timeout: 10_000 });
+      await input.fill("hello");
+      const panel = page.locator(".editor-chat[data-chat-local-id]");
+      const polls = [];
+      const sessionRequests = [];
+      page.on("request", (request) => {
+        const pathname = new URL(request.url()).pathname;
+        if (
+          pathname === "/api/editor/rpc" &&
+          request.postDataJSON()?.method === "editor.poll"
+        )
+          polls.push(Date.now());
+        if (pathname === "/api/agent/sessions" && request.method() === "POST")
+          sessionRequests.push(Date.now());
+      });
+      // The poll loop must be live before the stall, or the gap below would
+      // not show that this stall is what let the lease expire.
+      await page.waitForRequest(
+        (request) =>
+          new URL(request.url()).pathname === "/api/editor/rpc" &&
+          request.postDataJSON()?.method === "editor.poll",
+        { timeout: 10_000 },
+      );
+      const createdPromise = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/agent/sessions" &&
+          response.request().method() === "POST",
+        { timeout: 30000 + stallMs },
+      );
+      const promptPromise = page.waitForRequest(
+        (request) =>
+          new URL(request.url()).pathname === "/api/agent/prompts" &&
+          request.method() === "POST",
+        { timeout: 30000 + stallMs },
+      );
+      // Handled now; awaited one at a time so a refused session fails at its
+      // status assertion, not at the prompt wait that a refusal never reaches.
+      createdPromise.catch(() => {});
+      promptPromise.catch(() => {});
+      await page.evaluate((ms) => {
+        const end = Date.now() + ms;
+        while (Date.now() < end);
+        document.querySelector("[aria-label='Send agent prompt']").click();
+      }, stallMs);
+      const created = await createdPromise;
+      const sessionAt = sessionRequests[0];
+      const lastPoll = Math.max(...polls.filter((at) => at <= sessionAt));
+      // Positive control: no poll reached the server inside the lease window
+      // before the session request, so only the session request could renew it.
+      assert.ok(
+        sessionAt - lastPoll > 10_000,
+        `the stall must outlast the 10 s lease (gap ${sessionAt - lastPoll} ms)`,
+      );
+      const createdBody = await created.text();
+      assert.equal(created.status(), 200, createdBody);
+      const session = JSON.parse(createdBody);
+      assert.ok(session.sessionId, "daemon must create an actual session");
+      launcher.sessions.push(session.sessionId);
+      const promptRequest = await promptPromise;
+      assert.equal(promptRequest.postDataJSON().sessionId, session.sessionId);
+      await page.waitForFunction(
+        () =>
+          Array.from(
+            document.querySelectorAll(
+              '.editor-chat [data-chat-role="arAssistant"] [data-chat-markdown="paragraph"]',
+            ),
+          ).some((node) => node.textContent === "M4_HTTP_HELLO_REPLY"),
+        null,
+        { timeout: 10_000 },
+      );
+      // Admission involves no client retry: one Send, one session request.
+      assert.equal(sessionRequests.length, 1, "exactly one session request");
+      assert.ok(await panel.isVisible());
+    } finally {
+      await bounded(
+        context.close(),
+        30000,
+        "Owned editor context shutdown",
+        launcher.artifacts,
+      );
+    }
+  } finally {
+    await stopEditor(launcher);
+  }
+});
+
+// A workspace switch makes the tab leave its identity. The bridge's
+// editor.disconnect for it is fire-and-forget; here it is dropped with
+// route.abort, as a lost request would be. The re-registration must still
+// retire the old identity, so it can neither be renewed nor used, while the new
+// identity works. The shipped editor has no project-switch control: a host app
+// switches through applyWorkspace, which sets vm.workspaceId, the field the
+// bridge's poll compares against its registered scope. The test sets that same
+// field on the live VM; every request after it is the production client's own.
+test("e2e_editor_lost_switch_disconnect_still_retires_the_old_identity", async (t) => {
+  if (skipIfPrereqsMissing(t)) return;
+  let launcher;
+  try {
+    launcher = await startEditor();
+    const { page, context, registration: old } = await openEditor(launcher);
+    try {
+      assert.ok(old.browserToken && old.controlToken, "first registration credentials");
+      const dropped = [];
+      await page.route("**/api/editor/rpc", (route) => {
+        const body = route.request().postDataJSON();
+        if (body?.method === "editor.disconnect") {
+          dropped.push(body.params);
+          return route.abort();
+        }
+        return route.continue();
+      });
+      const switched = "lease-switch-" + old.workspace;
+      const reregistered = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/editor/rpc" &&
+          response.request().postDataJSON()?.method === "editor.register",
+        { timeout: 30000 },
+      );
+      reregistered.catch(() => {});
+      const vmFound = await page.evaluate((workspace) => {
+        const vm = globalThis.__isonimEditorVm;
+        if (!vm) return false;
+        vm.workspaceId = Array.from(new TextEncoder().encode(workspace));
+        return true;
+      }, switched);
+      assert.ok(vmFound, "the mounted editor VM must be reachable");
+      const response = await reregistered;
+      const claim = response.request().postDataJSON().params;
+      const fresh = (await response.json()).result;
+      // The disconnect really was lost, and the tab named what it left.
+      assert.equal(dropped.length, 1, "the switch's disconnect was dropped");
+      assert.equal(dropped[0].instance, old.instance);
+      assert.equal(claim.workspace, switched);
+      assert.equal(claim.replaces?.instance, old.instance);
+      assert.equal(claim.replaces?.epoch, old.epoch);
+      assert.equal(claim.replaces?.browserToken, old.browserToken);
+      assert.ok(fresh?.instance && fresh.instance !== old.instance, "a new identity");
+      assert.equal(fresh.workspace, switched);
+      await page.unroute("**/api/editor/rpc");
+      const call = (path, body, token) =>
+        page.evaluate(
+          async ([path, body, token]) => {
+            const r = await fetch(path, {
+              method: "POST",
+              credentials: "omit",
+              headers: { "Content-Type": "application/json", "X-IsoNim-Control": token },
+              body: JSON.stringify(body),
+            });
+            return { status: r.status, body: await r.json() };
+          },
+          [path, body, token],
+        );
+      const rpc = (method, params, token) =>
+        call("/api/editor/rpc", { jsonrpc: "2.0", id: 1, method, params }, token);
+      const scope = (r) => ({ workspace: r.workspace, instance: r.instance, epoch: r.epoch });
+      const command = (r) => ({
+        ...scope(r),
+        command: "viewport",
+        viewport: "phone",
+        commandId: "lease-switch-op",
+        expectedRevision: 0,
+      });
+      // The old identity cannot be renewed (poll, session) or used (agent).
+      const oldPoll = await rpc("editor.poll", scope(old), old.browserToken);
+      assert.equal(oldPoll.body.error?.message, "disconnected_instance");
+      const oldSession = await call("/api/agent/sessions", { editor: scope(old) }, old.browserToken);
+      assert.equal(oldSession.status, 403);
+      assert.equal(oldSession.body.error, "disconnected_instance");
+      const oldAgent = await rpc("editor.command", command(old), old.controlToken);
+      assert.equal(oldAgent.body.error?.message, "disconnected_instance");
+      // The new identity works: poll, session admission and agent command.
+      const freshPoll = await rpc("editor.poll", scope(fresh), fresh.browserToken);
+      assert.ok(freshPoll.body.result, JSON.stringify(freshPoll.body));
+      const freshSession = await call("/api/agent/sessions", { editor: scope(fresh) }, fresh.browserToken);
+      assert.equal(freshSession.status, 200, JSON.stringify(freshSession.body));
+      assert.ok(freshSession.body.sessionId);
+      launcher.sessions.push(freshSession.body.sessionId);
+      const freshAgent = await rpc("editor.command", command(fresh), fresh.controlToken);
+      assert.ok(freshAgent.body.result?.operationId || freshAgent.body.result?.status,
+        JSON.stringify(freshAgent.body));
+    } finally {
+      await bounded(
+        context.close(),
+        30000,
+        "Owned editor context shutdown",
+        launcher.artifacts,
+      );
+    }
+  } finally {
+    await stopEditor(launcher);
   }
 });
 
@@ -429,29 +775,55 @@ echo $deliveredContext(input["wire"], input["previous"])
       .split("\n")
       .map((line) => JSON.parse(line));
   function ownedPeer() {
-    const rows = execFileSync("ps", ["-eo", "pid=,ppid=,lstart=,args="], {
-      encoding: "utf8",
-      env: { ...process.env, LC_ALL: "C" },
-      timeout: 10000,
-    })
+    // Walk pid/ppid only (no command lines) from the launcher's supervisor,
+    // this test's own child. Then re-read parent and start time of those
+    // pids, keep those whose parent is still in the tree, and only then ask
+    // ps for their arguments, with the start time in the same row. A pid
+    // that exited and was reused between the two ps calls would have its
+    // row printed by ps; its start time then differs and the row is dropped
+    // unused, so no other process's arguments reach this test's checks.
+    const ps = (args) =>
+      execFileSync("ps", args, {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        env: { ...process.env, LC_ALL: "C" },
+        timeout: 10000,
+      });
+    const parents = ps(["-A", "-o", "pid=,ppid="])
       .split("\n")
-      .map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(.{24})\s+(.+)$/))
-      .filter(Boolean)
-      .map((match) => ({
-        pid: Number(match[1]),
-        parent: Number(match[2]),
-        started: match[3],
-        args: match[4],
-      }));
-    const owned = new Set([editorProc.pid]);
+      .map((line) => line.trim().split(/\s+/).map(Number))
+      .filter((row) => row.length === 2 && row.every(Number.isInteger));
+    const owned = new Set([launcher.proc.pid]);
     for (let size = -1; size !== owned.size; ) {
       size = owned.size;
-      for (const row of rows) if (owned.has(row.parent)) owned.add(row.pid);
+      for (const [pid, parent] of parents) if (owned.has(parent)) owned.add(pid);
     }
+    const confirmed = new Map(
+      ps(["-o", "pid=,ppid=,lstart=", "-p", [...owned].join(",")])
+        .split("\n")
+        .map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(.{24})\s*$/))
+        .filter(Boolean)
+        .map((match) => [Number(match[1]), Number(match[2]), match[3]])
+        .filter(
+          ([pid, parent]) =>
+            owned.has(pid) && (pid === launcher.proc.pid || owned.has(parent)),
+        )
+        .map(([pid, , started]) => [pid, started]),
+    );
+    const rows = confirmed.size === 0 ? [] :
+      ps(["-o", "pid=,ppid=,lstart=,args=", "-p", [...confirmed.keys()].join(",")])
+        .split("\n")
+        .map((line) => line.match(/^\s*(\d+)\s+(\d+)\s+(.{24})\s+(.+)$/))
+        .filter(Boolean)
+        .map((match) => ({
+          pid: Number(match[1]),
+          parent: Number(match[2]),
+          started: match[3],
+          args: match[4],
+        }))
+        .filter((row) => confirmed.get(row.pid) === row.started);
     const peers = rows.filter(
-      (row) =>
-        owned.has(row.pid) &&
-        (row.args === fakeAcpBin || row.args.startsWith(fakeAcpBin + " ")),
+      (row) => row.args === fakeAcpBin || row.args.startsWith(fakeAcpBin + " "),
     );
     assert.equal(
       peers.length,
@@ -591,9 +963,10 @@ echo $deliveredContext(input["wire"], input["previous"])
       previous = resolved;
     }
   }
+  let launcher;
   try {
-    await startEditor({ FAKE_ACP_CONTENT_LOG: peerLog });
-    const { page, context } = await openEditor();
+    launcher = await startEditor({ FAKE_ACP_CONTENT_LOG: peerLog });
+    const { page, context } = await openEditor(launcher);
     try {
       const errors = [];
       page.on("pageerror", (error) => errors.push(error.message));
@@ -632,9 +1005,19 @@ echo $deliveredContext(input["wire"], input["previous"])
         null,
         { timeout: 10000 },
       );
-      assert.equal(
-        (await tiptap.textContent()).trim(),
-        "# Spec\n\nNo brief available for the selected story.",
+      // The build ships TipTap, which renders the empty-brief markdown as a
+      // heading and a paragraph; raw textContent would drop the markdown syntax.
+      assert.deepEqual(
+        await tiptap.evaluate((host) =>
+          Array.from(
+            host.querySelector(".ProseMirror")?.children ?? [],
+            (node) => [node.tagName, node.textContent],
+          ),
+        ),
+        [
+          ["H1", "Spec"],
+          ["P", "No brief available for the selected story."],
+        ],
       );
       const panel = page.locator(".editor-chat[data-chat-local-id]");
       const input = panel.locator("textarea[aria-label='Agent prompt']");
@@ -692,7 +1075,7 @@ echo $deliveredContext(input["wire"], input["previous"])
           assert.equal(sessions[0].status(), 200);
           sessionId = (await sessions[0].json()).sessionId;
           assert.ok(sessionId);
-          actualSessions.push(sessionId);
+          launcher.sessions.push(sessionId);
         }
         assert.equal(request.sessionId, sessionId);
         const assistant = panel.locator(
@@ -822,7 +1205,7 @@ echo $deliveredContext(input["wire"], input["previous"])
         );
       }
       assert.deepEqual(errors, []);
-      const log = readFileSync(join(artifacts, "server.log"), "utf8");
+      const log = readFileSync(join(launcher.artifacts, "server.log"), "utf8");
       assert.equal(
         log
           .split("\n")
@@ -844,7 +1227,7 @@ echo $deliveredContext(input["wire"], input["previous"])
         2,
       );
       writeFileSync(
-        join(artifacts, "context-proof.json"),
+        join(launcher.artifacts, "context-proof.json"),
         JSON.stringify(
           {
             sessionId,
@@ -860,10 +1243,15 @@ echo $deliveredContext(input["wire"], input["previous"])
         ),
       );
     } finally {
-      await bounded(context.close(), 30000, "Owned editor context shutdown");
+      await bounded(
+        context.close(),
+        30000,
+        "Owned editor context shutdown",
+        launcher.artifacts,
+      );
     }
   } finally {
-    await stopEditor();
+    await stopEditor(launcher);
   }
 });
 
@@ -875,12 +1263,13 @@ for (const newerDraft of [false, true]) {
         existsSync(join(editorDir, "editor.js")),
       "Required built runtime",
     );
+    let launcher;
     try {
-      await startEditor({
+      launcher = await startEditor({
         FAKE_ACP_STOP_REASON_ERROR_AT: "1",
         FAKE_ACP_SLOW_PROMPT_MS: "1000",
       });
-      const { page, context } = await openEditor(true);
+      const { page, context } = await openEditor(launcher, true);
       try {
         const input = page.locator("textarea[aria-label='Agent prompt']");
         const send = page.locator("[aria-label='Send agent prompt']");
@@ -888,7 +1277,9 @@ for (const newerDraft of [false, true]) {
         const draft = "  exact rejected draft\nsecond line  ";
         await input.fill(draft);
         const creation = page.waitForResponse(
-          (r) => new URL(r.url()).pathname === "/api/agent/sessions",
+          (r) =>
+            new URL(r.url()).pathname === "/api/agent/sessions" &&
+            r.request().method() === "POST",
         );
         const prompt = page.waitForResponse(
           (r) => new URL(r.url()).pathname === "/api/agent/prompts",
@@ -896,9 +1287,19 @@ for (const newerDraft of [false, true]) {
         const submitted = page.waitForRequest(
           (r) => new URL(r.url()).pathname === "/api/agent/prompts",
         );
+        // Each wait rejects on timeout or page close. Without a handler, a
+        // rejection nobody is awaiting yet ends this test early and leaves its
+        // body running. The awaits below still raise the failure here.
+        for (const wait of [creation, prompt, submitted]) wait.catch(() => {});
         await send.click();
-        const session = await (await creation).json();
-        actualSessions.push(session.sessionId);
+        const created = await creation;
+        assert.equal(
+          created.status(),
+          200,
+          `POST /api/agent/sessions must create a session: ${await created.text()}`,
+        );
+        const session = await created.json();
+        launcher.sessions.push(session.sessionId);
         const request = (await submitted).postDataJSON();
         assert.equal(request.messages[0].content[0].text, draft.trim());
         assert.equal(request.context.backend, "absAcp");
@@ -987,12 +1388,14 @@ for (const newerDraft of [false, true]) {
         );
       }
     } finally {
-      await stopEditor();
+      await stopEditor(launcher);
     }
   });
 }
 
 test.after(async () => {
+  // A test body that node:test abandoned may still own a launcher.
+  await Promise.allSettled([...liveLaunchers].map(reapLauncher));
   if (browser) {
     await bounded(browser.close(), 30000, "Owned browser shutdown");
     browser = null;

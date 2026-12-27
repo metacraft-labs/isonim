@@ -212,8 +212,8 @@
       "mockOnly": false,
       "placeholderUi": false,
       "browserBehavior": ["pointer", "focus"],
-      "implementation": "Typed CSS value parsing, primitive-control normalization, math-expression/unit handling, source-plan selection, validation, shared-scope handling, undo/redo, dirty state, save staging, raw CSS section editing, cascade origin indicators, copy/paste/reset property actions, numeric select-all/arrow/scrub/unit controls, color swatches/formats/variable/token/contrast affordances, gradient stop/angle/type controls, shadow layer/crosshair/inset/elevation controls, typography style/responsive/truncate/wrap controls, border-radius linked-corner controls, and Bezier/reduced-motion motion controls with live iframe preview and source commits.",
-      "knownLimitations": "M49 validates a bounded long-tail matrix only for property rows with headless, browser, visual, and Metacraft consumer evidence. Other long-tail rows stay marked consumer-unvalidated, browser-limited, or read-only until their browser and consumer coverage exists. Exhaustive browser eyedropper behavior, freeform color-plane drag serialization, container-query editing, and pseudo-state workflow editing remain future work.",
+      "implementation": "Typed CSS value parsing, primitive-control normalization, math-expression/unit handling, source-plan selection, validation, shared-scope handling, undo/redo, dirty state, save staging, per-section raw CSS editing (each CSS section's Raw CSS toggle switches between its rows and its declarations as CSS text; a raw commit is checked as a whole and commits each changed declaration through its row's source pipeline), the Layout section's visual box model (its `Show box model controls` disclosure draws margin, border, padding and content rings with a field per margin and padding side and an all-sides field per shorthand; each field types, evaluates arithmetic, steps by arrow keys and scrubs by drag, and commits through its property row's source pipeline and scope; the selection overlay's margin and padding handles, one per side, preview a drag in the frame and the box model's fields and commit it once on release through that field's pipeline, keeping the side's authored unit (a side that is not a number, such as auto or a variable, is refused at the press), Shift at the press setting every side to the dragged side's value with the shorthand, and Escape, pointer cancellation, a lost capture or another selection restoring the value from before the drag), cascade origin indicators, copy/paste/reset property actions, numeric select-all/arrow/scrub/unit controls, color swatches/formats/variable/token/contrast affordances, typography style/responsive/truncate/wrap controls, border-radius linked-corner controls, and the specialized editors, each behind its `Show advanced <property> controls` disclosure after the row of the property it edits and committing through that row's wiring (its scope, act-time refusals, validation, preview, one undo entry and automatic write): Fill's gradient editor for `background-image` (linear/radial/conic type buttons that keep the stops, an angle that scrubs by drag and commits on release, turns 45 degrees when pressed and takes typed degrees, a stop bar where a press adds a stop coloured as the gradient is there, a drag moves a stop and the keys move or delete the focused one, the selected stop's colour picker and position field, a starting gradient written on the first edit, and Background position and repeat rows); the Effects section's shadow editor for `box-shadow` (a layer list with add/remove, a crosshair whose drag moves the selected layer's X/Y offset, X/Y/Blur/Spread fields whose labels scrub, the colour picker, the inset toggle, presets, and `Bind elevation token`, which opens the variable picker); and its Bezier curve editor for `transition-timing-function` (two control points moved by drag or keys, x kept within 0..1, keyword preset thumbnails, a curve written as its keyword when one names it, and read-only reduced-motion diagnostics that report the transition and whether a `prefers-reduced-motion` rule changes it). A value an editor cannot change faithfully (an image or several layers, a variable, a step function, a comment, a calc() or other computed part) is named and only replaced by an explicit type button or preset; gradient stops positioned in a length are kept as written and are not added or moved by the stop bar. The selection's halo is drawn by the selection overlay rather than as a box-shadow on the element, so the preview shows the selection's own box-shadow.",
+      "knownLimitations": "M49 validates a bounded long-tail matrix only for property rows with headless, browser, visual, and Metacraft consumer evidence. Other long-tail rows stay marked consumer-unvalidated, browser-limited, or read-only until their browser and consumer coverage exists. Exhaustive browser eyedropper behavior, freeform color-plane drag serialization, container-query editing, and pseudo-state workflow editing remain future work. The canvas margin and padding handles have no keyboard operation of their own; the box model's fields are their keyboard path. The overlay's spacing and resize handles now preview, commit once on release and restore on Escape or pointer cancellation, but a refusal of their commit is not shown on the canvas and their inline preview is not put back after one, and they are still shown in Comment mode. A box-model field scrub, like a row's label scrub, shows its value in the field and reaches the preview when released. Specialized editors not built (editor spec, marked open): repeating-gradient and interpolation-colour-space controls; a radial gradient's shape, size and position, a conic gradient's centre; gradient colour hints and two-position stops; stops as design tokens; several gradient layers or images in one background; image and video fills; `text-shadow` (Typography's text shadow) and filter drop shadows; the Effects section's `+` quick-pick and per-effect visibility toggle; `steps()` and `linear()` timing functions and per-transition timing lists; previewing a drag on the canvas before its release (an editor's drag previews in the editor and commits on release).",
       "headlessTests": [
         {
           "name": "css_property_editors_parse_validate_and_normalize_values",
@@ -238,6 +238,66 @@
         {
           "name": "long_tail_property_schema_and_source_plans",
           "file": "tests/test_editor_viewmodels.nim"
+        },
+        {
+          "name": "the toggle switches a section between its rows and its declarations as text",
+          "file": "tests/test_editor_section_raw_css.nim"
+        },
+        {
+          "name": "the section's text commits each changed declaration as one write, undone one by one",
+          "file": "tests/test_editor_section_raw_css.nim"
+        },
+        {
+          "name": "invalid text is refused at the commit with the reason, and nothing changes",
+          "file": "tests/test_editor_section_raw_css.nim"
+        },
+        {
+          "name": "a typed side commits through its row's pipeline and is written inside the rule",
+          "file": "tests/test_editor_section_box_model.nim"
+        },
+        {
+          "name": "the centre sets every padding side at once with the shorthand",
+          "file": "tests/test_editor_section_box_model.nim"
+        },
+        {
+          "name": "a horizontal drag scrubs and commits once; a press without travel only focuses",
+          "file": "tests/test_editor_section_box_model.nim"
+        },
+        {
+          "name": "a padding side commits at the scope chosen on its row, which the box model shows",
+          "file": "tests/test_editor_section_box_model.nim"
+        },
+        {
+          "name": "a side's drag shows in its field as it moves and commits one edit on release",
+          "file": "tests/test_editor_section_box_model.nim"
+        },
+        {
+          "name": "another selection discards a drag started on the previous one",
+          "file": "tests/test_editor_section_box_model.nim"
+        },
+        {
+          "name": "a drag keeps the side's authored unit, as the field's scrub does",
+          "file": "tests/test_editor_section_box_model.nim"
+        },
+        {
+          "name": "the angle, the type buttons and typed angles commit background-image through its row",
+          "file": "tests/test_editor_specialized_editors.nim"
+        },
+        {
+          "name": "the stop bar adds, moves and removes stops; the stop's fields commit",
+          "file": "tests/test_editor_specialized_editors.nim"
+        },
+        {
+          "name": "the crosshair, the fields, inset and colour commit the selected layer",
+          "file": "tests/test_editor_specialized_editors.nim"
+        },
+        {
+          "name": "presets, handle drags and keys commit transition-timing-function",
+          "file": "tests/test_editor_specialized_editors.nim"
+        },
+        {
+          "name": "what the editor cannot change faithfully is refused with the reason",
+          "file": "tests/test_editor_compound_values.nim"
         }
       ],
       "playwrightRequired": true,
@@ -261,6 +321,34 @@
         {
           "name": "metacraft_long_tail_properties_validate_real_components",
           "file": "tests/browser/specs/metacraft-web-editor.spec.ts"
+        },
+        {
+          "name": "e2e_section_raw_css_toggle_commits_refuses_and_undoes",
+          "file": "tests/browser/specs/editor-example.spec.ts"
+        },
+        {
+          "name": "e2e_box_model_edits_margin_and_padding_by_keyboard_and_pointer",
+          "file": "tests/browser/specs/editor-example.spec.ts"
+        },
+        {
+          "name": "e2e_canvas_box_handles_preview_commit_cancel_and_refusal",
+          "file": "tests/browser/specs/editor-example.spec.ts"
+        },
+        {
+          "name": "e2e_specialized_editors_gradient",
+          "file": "tests/browser/specs/editor-example.spec.ts"
+        },
+        {
+          "name": "e2e_specialized_editors_gradient_stops_and_rows",
+          "file": "tests/browser/specs/editor-example.spec.ts"
+        },
+        {
+          "name": "e2e_specialized_editors_shadow",
+          "file": "tests/browser/specs/editor-example.spec.ts"
+        },
+        {
+          "name": "e2e_specialized_editors_timing_curve",
+          "file": "tests/browser/specs/editor-example.spec.ts"
         }
       ],
       "screenshotVisualAssertions": {
@@ -295,14 +383,19 @@
           "status": "covered",
           "evidence": [
             "tests/browser/specs/editor-example.spec.ts:e2e_editor_edit_buttons_keyboard_and_pointer",
-            "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes"
+            "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes",
+            "tests/browser/specs/editor-example.spec.ts:e2e_section_raw_css_toggle_commits_refuses_and_undoes",
+            "tests/browser/specs/editor-example.spec.ts:e2e_specialized_editors_gradient",
+            "tests/browser/specs/editor-example.spec.ts:e2e_specialized_editors_shadow",
+            "tests/browser/specs/editor-example.spec.ts:e2e_specialized_editors_timing_curve"
           ]
         },
         "metacraftWeb": {
           "status": "covered",
           "evidence": [
             "tests/browser/specs/metacraft-web-editor.spec.ts:edits real metacraft component DOM through the inspector",
-            "tests/browser/specs/metacraft-web-editor.spec.ts:metacraft_long_tail_properties_validate_real_components"
+            "tests/browser/specs/metacraft-web-editor.spec.ts:metacraft_long_tail_properties_validate_real_components",
+            "tests/browser/specs/metacraft-web-editor.spec.ts:e2e_figma_grade_numeric_color_shadow_typography_controls"
           ]
         }
       },
@@ -310,6 +403,14 @@
         "src/isonim/editor/types.nim",
         "src/isonim/editor/viewmodels.nim",
         "src/isonim/editor/views/component_edit.nim",
+        "src/isonim/editor/views/widgets/section_raw_css.nim",
+        "src/isonim/editor/css_compound_values.nim",
+        "src/isonim/editor/views/widgets/advanced_controls.nim",
+        "src/isonim/editor/views/widgets/gradient_editor.nim",
+        "src/isonim/editor/views/widgets/shadow_editor.nim",
+        "src/isonim/editor/views/widgets/timing_editor.nim",
+        "tests/test_editor_compound_values.nim",
+        "tests/test_editor_specialized_editors.nim",
         "docs/contributors/editor-long-tail-property-evidence.md",
         "tests/test_editor_viewmodels.nim",
         "tests/browser/specs/metacraft-web-editor.spec.ts"
@@ -324,8 +425,8 @@
       "mockOnly": false,
       "placeholderUi": false,
       "browserBehavior": ["pointer", "focus", "drag"],
-      "implementation": "M37 adds framework layout-control capabilities for flex/auto layout, grid, constraints, responsive modes, and canvas guides; source-aware planning routes edits to token, class, style/schema, story fixture, responsive mode, Tailwind, or fallback inline paths according to the M35 ownership graph. Browser coverage exposes functional layout controls, live iframe style updates, spacing measurement, gap overlays, snap lines, resize handles, and viewport-mode override staging.",
-      "knownLimitations": "M45 validates representative flex/grid/constraint/responsive plans, overlays, handles, and metacraft preview updates. Remaining gaps are complete multi-axis constraint solving and exhaustive named-area authoring.",
+      "implementation": "M37 adds framework layout-control capabilities for flex/auto layout, grid, constraints, responsive modes, and canvas guides; source-aware planning routes edits to token, class, style/schema, story fixture, responsive mode, Tailwind, or fallback inline paths according to the M35 ownership graph. The section-based inspector's Layout section has, after its layout mode row, `Enable flex wrap` (a pressed/unpressed button setting `flex-wrap` on a flex layout) and `Set grid template tracks` (opens the grid track editor on a grid layout), `Set left right top bottom constraints` beside W/H, and the `Show layout auto grid constraint controls` disclosure: Wrap, Align and Justify rows for a flex layout, Columns, Rows and Flow grid track rows for a grid, Position, Top/Right/Bottom/Left and Min/Max W/H constraint rows -- each an ordinary property row committing through its source pipeline, scope, validation, undo and automatic write -- and responsive overrides, which set one Layout property for Tablet or Mobile only, inside the project stylesheet's breakpoint for that mode (`SourceEditPlan.breakpointCondition`, admitted only for a writer stating `breakpointOverrides`), previewed in the frame's matching `@media` rule and undone to the exact bytes. The canvas shows spacing measurement, gap overlays, snap lines and resize handles.",
+      "knownLimitations": "M45 validates representative flex/grid/constraint/responsive plans, overlays, handles, and metacraft preview updates. Not built (editor spec, marked open): fixed/hug/fill and intrinsic sizing modes; grid item placement (`grid-column`/`grid-row`) and named areas; per-child alignment and order; responsive overrides for project-defined modes, through the native source connection, at scopes other than a class rule, and from a property's own row; showing each mode's current override; visual constraint pinning beyond the inset rows; multi-axis constraint solving. The layout mode commits `display` only at the local instance, because no shared `display` writer is tested. A project's writer must state `breakpointOverrides` for an override to be offered: metacraft-web's companion writer change states it for its class-rule entries (`.bo-page` and `.bo-topbar`, whose rules it writes inside its one breakpoint), and its preview reader re-applies those override declarations inside that breakpoint after a reload.",
       "headlessTests": [
         {
           "name": "layout_controls_plan_structured_flex_grid_constraint_edits",
@@ -334,6 +435,22 @@
         {
           "name": "responsive_overrides_are_scoped_to_selected_viewport_mode",
           "file": "tests/test_editor_viewmodels.nim"
+        },
+        {
+          "name": "on a flex layout Enable flex wrap commits flex-wrap through its row",
+          "file": "tests/test_editor_section_layout_controls.nim"
+        },
+        {
+          "name": "each group appears for its layout and each row commits through its pipeline",
+          "file": "tests/test_editor_section_layout_controls.nim"
+        },
+        {
+          "name": "an override is written in the breakpoint, undone exactly, and leaves Desktop alone",
+          "file": "tests/test_editor_section_layout_controls.nim"
+        },
+        {
+          "name": "a writer that does not state breakpointOverrides is never handed one",
+          "file": "tests/test_editor_section_layout_controls.nim"
         }
       ],
       "playwrightRequired": true,
@@ -341,6 +458,14 @@
         {
           "name": "e2e_canvas_layout_handles_measurement_and_responsive_overrides",
           "file": "tests/browser/specs/metacraft-web-editor.spec.ts"
+        },
+        {
+          "name": "e2e_layout_controls_auto_layout_grid_and_constraints",
+          "file": "tests/browser/specs/editor-example.spec.ts"
+        },
+        {
+          "name": "e2e_layout_responsive_override_is_written_in_the_breakpoint",
+          "file": "tests/browser/specs/editor-example.spec.ts"
         }
       ],
       "screenshotVisualAssertions": {
@@ -375,6 +500,9 @@
           "evidence": [
             "tests/test_editor_viewmodels.nim:layout_controls_plan_structured_flex_grid_constraint_edits",
             "tests/test_editor_viewmodels.nim:responsive_overrides_are_scoped_to_selected_viewport_mode",
+            "tests/test_editor_section_layout_controls.nim",
+            "tests/browser/specs/editor-example.spec.ts:e2e_layout_controls_auto_layout_grid_and_constraints",
+            "tests/browser/specs/editor-example.spec.ts:e2e_layout_responsive_override_is_written_in_the_breakpoint",
             "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes"
           ]
         },
@@ -389,7 +517,10 @@
         "src/isonim/editor/types.nim",
         "src/isonim/editor/viewmodels.nim",
         "src/isonim/editor/views/component_edit.nim",
+        "src/isonim/editor/views/widgets/section_layout_controls.nim",
+        "src/isonim/editor/css_patch.nim",
         "tests/test_editor_viewmodels.nim",
+        "tests/test_editor_section_layout_controls.nim",
         "tests/browser/specs/metacraft-web-editor.spec.ts"
       ]
     },
@@ -857,7 +988,8 @@
         "status": "passing",
         "assertions": [
           "M43 vector-editor baseline proves the Fabric canvas, layers, controls, and chrome render nonblank and unclipped.",
-          "M47 browser gates assert Paper.js-backed path anchors/handles, stable hit targets at zoom, pointer drag, keyboard nudge, undo/redo, nonblank canvas pixels, and screenshot content."
+          "M47 browser gates assert Paper.js-backed path anchors/handles, stable hit targets at zoom, pointer drag, keyboard nudge, undo/redo, nonblank canvas pixels, and screenshot content.",
+          "M43 vector-artboard baseline shows a whole-<svg> symbol, opened from its sidebar row, on the 380 x 380 artboard in the Light theme: the artboard wears the theme's card surface, and its ground is left out of the symbol's export."
         ],
         "evidence": [
           "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes",
@@ -865,7 +997,8 @@
           "tests/browser/specs/editor-example.spec.ts:e2e_vector_path_browser_handle_polish"
         ],
         "snapshotFiles": [
-          "tests/browser/specs/editor-example.spec.ts-snapshots/m43-vector-editor-editor-example-linux.png"
+          "tests/browser/specs/editor-example.spec.ts-snapshots/m43-vector-editor-editor-example-linux.png",
+          "tests/browser/specs/editor-example.spec.ts-snapshots/m43-vector-artboard-editor-example-linux.png"
         ],
         "futureMilestone": "",
         "notes": "M47 adds path-specific browser handle and screenshot-content gates while retaining explicit diagnostics for unsupported SVG features that are not preserved by the selected adapters."
@@ -1798,9 +1931,9 @@
         "status": "passing",
         "snapshotFile": "tests/browser/specs/editor-example.spec.ts-snapshots/m55-compact-inspector-editor-example-linux.png",
         "assertions": [
-          "Token manager is visible",
-          "Style class cascade token manager is visible",
-          "Element tree selected state is visible"
+          "Component properties padding row is in view and hovered, showing its Bind padding to variable control",
+          "Padding source scope chooser is in view and closed",
+          "Layers panel shows the selected element row"
         ],
         "evidence": [
           "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes"
@@ -1811,7 +1944,7 @@
         "status": "passing",
         "snapshotFile": "tests/browser/specs/editor-example.spec.ts-snapshots/m55-scope-selector-editor-example-linux.png",
         "assertions": [
-          "Space edit controls are selected",
+          "Component properties section shows the padding row",
           "Padding source scope chooser is open",
           "Shared class source scope option is visible"
         ],
@@ -1826,7 +1959,8 @@
         "assertions": [
           "Shared design-system editors include padding | Spacing",
           "Shared design editor count is nonzero",
-          "Impact panel includes DestinationCard before the 24px edit is staged"
+          "Impact panel includes DestinationCard before the 24px edit is staged",
+          "Impact panel's first row is whole at the top of the inspector list"
         ],
         "evidence": [
           "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes"
@@ -1865,7 +1999,8 @@
         "assertions": [
           "Unsaved source edit is visible",
           "Shared commit preview count increases after staging",
-          "Padding commit preview shows + padding: 24px and affected DestinationCard"
+          "Padding commit preview shows + padding: 24px and affected DestinationCard",
+          "Padding commit preview is whole in the inspector list, uncovered by its header"
         ],
         "evidence": [
           "tests/browser/specs/editor-example.spec.ts:e2e_editor_visual_baselines_cover_all_primary_modes"

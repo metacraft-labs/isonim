@@ -14,7 +14,7 @@ IsoNim is **cross-platform**: the same component code compiles to browser DOM (J
 - **Cross-platform** -- same DSL renders to web, iOS (UIKit), Android (Material), desktop (Freya), terminal
 - **Karax-style DSL** -- `ui` macro for type-safe, compile-time-checked HTML
 - **Tailwind CSS** -- real Tailwind CLI integration; utility classes work on all platforms
-- **Server-side rendering** -- `uiString`, `renderToString`, and streaming SSR with Suspense
+- **Server-side rendering** -- `uiString`, `renderToString`, and streaming SSR with loading boundaries
 - **Isomorphic components** -- `isomorphicUi` compiles the same code for server and client
 - **Natural control flow** -- standard Nim `if`/`for`/`case` work inside the DSL macro
 - **Natural control flow** -- standard Nim `if`/`else`, `for`, and `case` inside DSL blocks
@@ -222,7 +222,7 @@ On web, the classes use the generated `build/tailwind.css`. On native, they're e
 
 IsoNim is layered so each concern is isolated:
 
-1. **Reactive core** (`core/`) -- signals, effects, memos, owners, batch, context, resources, suspense, transitions
+1. **Reactive core** (`core/`) -- signals, effects, memos, owners, batch, context, the loading boundary (`core/loading`); async data lives in async values (`createAsync`, `services/async_value`)
 2. **rxcore adapter** (`rxcore.nim`) -- 7-proc interface that renderers import instead of core internals
 3. **Renderers** -- MockRenderer (testing), browser DOM (`web/`), UIKit (`isonim-cocoa`), Android (`isonim-android`), Freya (`isonim-freya`), terminal (`renderers/`), SSR (`ssr/`)
 4. **DSL macros** (`dsl/ui.nim`) -- `ui`, `uiString`, `isomorphicUi`, with Tailwind CSS expansion
@@ -461,8 +461,36 @@ For an already running REST service, set `ISONIM_HARBOR_URL`; optional
 software (default `claude`). These settings stay in the daemon process.
 
 `tools/editor_server.py` accepts `--bind`, `--port`, `--directory`, and
-`--project-root`. It retains `~/.isonim/config.toml` and accepts an explicit
-`--config`; it overrides only the daemon's loopback listener and project root.
+`--project-root`. It listens on loopback only: `--bind` defaults to
+`127.0.0.1` and may name another loopback address (`localhost`,
+`127.0.0.0/8` or `::1`); any other address is refused before anything starts.
+The page it serves carries a bootstrap secret that lets the page register an
+editor instance and receive control credentials for the workspace. From
+another machine, reach the editor through an SSH port forward
+(`ssh -L 8090:127.0.0.1:8090 <host>`).
+
+`--bind localhost` is accepted only when `localhost` resolves to loopback
+addresses alone. Every request must name the editor's own host
+(`127.0.0.1:<port>` or `localhost:<port>`; `[::1]:<port>` for an IPv6
+bind) in a single `Host` header, whatever its path, or it is answered
+`421` before anything else, so the page and its secret are served only
+under the editor's own name. It forwards a WebSocket upgrade (the
+`/bridge/<backend>` and `/tui-bridge` launcher routes, and a kept
+frontend's) only when its `Origin` is the editor's own,
+`http://127.0.0.1:<port>` or `http://localhost:<port>`, and refuses
+(`403`) an `/api/` request, and any request other than GET and HEAD, that
+carries another `Origin`. The page's `isonim-review-api` meta tag names
+the editor's own origin the page was asked for, HTML-escaped. The tui-term
+launcher requires its launch token on every upgrade: start it with
+`--token-file <path>` and `--allowed-origin http://127.0.0.1:<port>`, and
+give the same path to the editor server with `--tui-term-token-file <path>`
+(or `ISONIM_TUI_TERM_TOKEN_FILE`). The server reads the file at each
+`/tui-bridge` upgrade, adds the token to the request it forwards, and never
+logs it; without a token file, or with one that is a symlink, is not
+this user's or is not mode 0600, the route answers `502`.
+
+It retains `~/.isonim/config.toml` and accepts an explicit `--config`; it
+overrides only the daemon's loopback listener and project root.
 `--daemon-url http://host:port` uses an independently managed editor daemon.
 `--daemon-binary` uses an already built daemon instead of rebuilding it.
 SIGINT and SIGTERM shut down the launcher and its owned services. A custom

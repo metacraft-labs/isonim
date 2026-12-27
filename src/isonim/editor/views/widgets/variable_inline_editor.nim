@@ -73,6 +73,7 @@ import isonim/editor/views/widgets/color_popover
 import isonim/editor/views/widgets/anchored_popover
 import isonim/editor/types
 import isonim/editor/viewmodels
+import isonim/editor/views/ct_icons
 
 # --------------------------------------------------------------------------- #
 #  Public types.
@@ -100,22 +101,22 @@ type
 const
   vieWidth         = "320px"
   vieZIndex        = "1200"
-  vieBg            = "#16171F"
-  vieBorder        = "1px solid #2D2D3A"
+  vieBg            = "var(--isonim-bg-popup, #FCFBF8)"
+  vieBorder        = "1px solid var(--isonim-border-popup, #E5E0D7)"
   vieRadius        = "8px"
-  vieShadow        = "0 24px 80px rgba(0, 0, 0, 0.42)"
+  vieShadow        = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))"
   viePadding       = "12px"
   vieGap           = "10px"
 
-  vieTextPrimary   = "#F1F5F9"
-  vieTextMuted     = "#A0A2B0"
-  vieTextDim       = "#6B6F80"
-  vieAccent        = "#7C7AED"
-  vieWarning       = "#F59E0B"
-  vieError         = "#F87171"
+  vieTextPrimary   = "var(--isonim-text-primary, #1D1C1A)"
+  vieTextMuted     = "var(--isonim-text-secondary, #4A4742)"
+  vieTextDim       = "var(--isonim-text-muted, #6B675F)"
+  vieAccent        = "var(--isonim-accent, #775403)"
+  vieWarning       = "var(--isonim-warn, #995C00)"
+  vieError         = "var(--isonim-error, #BE302A)"
 
-  vieInputBg       = "#0F0F18"
-  vieInputBorder   = "1px solid #2F3140"
+  vieInputBg       = "var(--isonim-bg-input, #FFFFFF)"
+  vieInputBorder   = "1px solid var(--isonim-border, #E5E0D7)"
   vieInputRadius   = "4px"
   vieInputPadding  = "6px 8px"
   vieInputFont     = "12px"
@@ -126,11 +127,11 @@ const
   vieBtnPadding    = "5px 12px"
   vieBtnFont       = "12px"
 
-  vieWarningBg     = "rgba(245, 158, 11, 0.12)"
-  vieWarningBorder = "1px solid rgba(245, 158, 11, 0.40)"
+  vieWarningBg     = "color-mix(in srgb, var(--isonim-warn, #995C00) 12%, transparent)"
+  vieWarningBorder = "1px solid color-mix(in srgb, var(--isonim-warn, #995C00) 40%, transparent)"
 
-  vieErrorBg       = "rgba(248, 113, 113, 0.10)"
-  vieErrorBorder   = "1px solid rgba(248, 113, 113, 0.40)"
+  vieErrorBg       = "color-mix(in srgb, var(--isonim-error, #BE302A) 12%, transparent)"
+  vieErrorBorder   = "1px solid color-mix(in srgb, var(--isonim-error, #BE302A) 40%, transparent)"
 
   vieHighUsageThreshold = 50
 
@@ -314,18 +315,14 @@ proc mountVariableInlineEditor*[R, E](r: R; parent: E; vm: EditorVM;
             font_size = "12px",
             cursor = "pointer",
             user_select = "none"):
-            # U+1F3A8 ARTIST PALETTE — picker affordance.
-            text "\xF0\x9F\x8E\xA8"
+            r.newCtIconHost(ctExtEditColorPalette)
       # Apply-all-modes row.
       tdiv(display = "flex", align_items = "center", gap = "8px"):
         input(
           ref = applyAllCheckbox,
+          class = "isonim-checkbox",
           `data-variable-inline-editor-apply-all` = "true",
-          `aria-label` = "Apply across all modes",
-          width = "16px",
-          height = "16px",
-          margin = "0",
-          cursor = "pointer")
+          `aria-label` = "Apply across all modes")
         span(font_size = "11px", color = vieTextMuted):
           text "Apply across all modes"
       # Diagnostic row — visible only when the last save was rejected.
@@ -349,7 +346,7 @@ proc mountVariableInlineEditor*[R, E](r: R; parent: E; vm: EditorVM;
           tabindex = "0",
           padding = vieBtnPadding,
           background_color = "transparent",
-          border = "1px solid #2F3140",
+          border = "1px solid var(--isonim-border, #E5E0D7)",
           border_radius = vieBtnRadius,
           color = vieTextPrimary,
           font_size = vieBtnFont,
@@ -362,10 +359,10 @@ proc mountVariableInlineEditor*[R, E](r: R; parent: E; vm: EditorVM;
           role = "button",
           tabindex = "0",
           padding = vieBtnPadding,
-          background_color = vieAccent,
-          border = "1px solid " & vieAccent,
+          background_color = "var(--isonim-accent-button, #ECC930)",
+          border = "1px solid var(--isonim-accent-button, #ECC930)",
           border_radius = vieBtnRadius,
-          color = "#FFFFFF",
+          color = "var(--isonim-accent-on-button, #1D1C1A)",
           font_size = vieBtnFont,
           font_weight = "600",
           cursor = "pointer",

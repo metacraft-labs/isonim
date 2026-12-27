@@ -49,6 +49,7 @@ type
     description*: string
     kind*: StoryKind
     group*: string ## Parent group name
+    route*: string ## Optional app route path (e.g. "/", "/admin") for screen-link navigation
     usesVectorSymbols*: seq[string]
       ## M-EVP-8: names of vector symbols this story references. The
       ## vector editor's usage-context companion reads this to surface
@@ -65,6 +66,18 @@ type
       ## single-story pilots are byte-unchanged. This is a general
       ## framework capability; no project-specific category names are
       ## hard-coded in the editor.
+    settings*: seq[WorkspaceSettingSpec]
+      ## Optional story-scoped settings surfaced ONLY when this story is
+      ## active (in the story's own settings bar/menu — never crowding the
+      ## global workspace top bar). Reuses `WorkspaceSettingSpec` and the
+      ## standard constructors in `workspace_controls.nim`.
+    folderPaths*: seq[string]
+      ## Optional hierarchical folder / taxonomy paths within this story's
+      ## group (separated by `" / "`, e.g., `@["Omniscience / Display Modes",
+      ## "By Editor Backend / Monaco"]`). Empty places the story directly under
+      ## its group (legacy flat behavior). Listing multiple paths places the
+      ## exact same story in multiple branches of the sidebar hierarchy to
+      ## support multi-criteria taxonomies.
 
   StoryRenderMetadata* = object
     ## Project-owned render metadata for a story, separate from sidebar copy.
@@ -131,6 +144,7 @@ type
     eckOpenStory
     eckSetViewport
     eckOpenPanel
+    eckClosePanel
     eckSelectItem
     eckFocusTarget
     eckHighlightItem
@@ -165,6 +179,96 @@ type
     createVariant*: bool
     duplicate*: bool
     delete*: bool
+
+  WorkspaceSettingControlKind* = enum
+    ## Presentation style for a project-defined workspace or story setting.
+    ## `wskAuto` applies the IsoNim control guidelines automatically:
+    ##   - 2 choices with icons  -> compact icon toggle (e.g. Moon / Sun theme toggle)
+    ##   - 2 choices without icons -> compact segmented pills
+    ##   - >2 choices            -> labeled dropdown picker with search
+    ## `wskCustom` lets a workspace mount its own bespoke control via
+    ## `customControlMount`.
+    wskAuto
+    wskSegmented
+    wskIconToggle
+    wskDropdown
+    wskCustom
+
+  WorkspaceSettingPlacement* = enum
+    ## Where a workspace-wide setting is placed so projects with complex global
+    ## settings never fight for top-bar space:
+    ##   - `wspAuto` (default): placed directly in the central top bar only when
+    ##     ungrouped (`group.len == 0`) and within the compact top-bar budget;
+    ##     grouped or overflow settings automatically live inside the organized
+    ##     Workspace Settings Menu popover.
+    ##   - `wspTopBar`: pinned directly in the central top bar (reserve for 1-2
+    ##     truly universal quick-toggles such as Dark/Light Theme or Language).
+    ##   - `wspMenu`: placed inside the organized Workspace Settings Menu popover
+    ##     (grouped by `group`, supporting arbitrary nesting via `" / "`).
+    wspAuto
+    wspTopBar
+    wspMenu
+
+  WorkspaceCustomControlHost* = RootRef
+    ## Opaque host element handed to a `wskCustom` control mount (the DOM
+    ## container element on JS, nil on native).
+
+  WorkspaceCustomControlMount* = proc(
+      host: WorkspaceCustomControlHost;
+      getValue: proc(): string;
+      setValue: proc(v: string)) {.closure.}
+    ## Escape hatch allowing a project to mount any bespoke picker when
+    ## the standard controls (`wskIconToggle`, `wskSegmented`, `wskDropdown`)
+    ## do not fit the project's needs.
+
+  WorkspaceSettingOption* = object
+    ## One selectable option for a project-defined workspace or story setting
+    ## (e.g., `"dark"` -> `"Dark"`).
+    value*: string
+    label*: string
+    icon*: string
+      ## Optional canonical icon key (`"moon"`, `"sun"`, `"globe"`, `"palette"`,
+      ## `"sliders"`).
+
+  WorkspaceSettingSpec* = object
+    ## Project-defined setting spec reused for both workspace-wide settings
+    ## (top bar + organized Settings Menu) and story-scoped settings (`StoryItem.settings`).
+    key*: string
+    label*: string
+    defaultValue*: string
+    options*: seq[WorkspaceSettingOption]
+    controlKind*: WorkspaceSettingControlKind
+    placement*: WorkspaceSettingPlacement
+      ## Top-bar vs organized Settings Menu placement (`wspAuto` by default).
+    group*: string
+      ## Optional hierarchical menu section path separated by `" / "`
+      ## (e.g., `"Appearance"`, `"Editor / Diff"`, `"Debugging / Omniscience"`).
+      ## Any non-empty `group` automatically organizes the setting inside the
+      ## Settings Menu (unless explicitly overridden with `wspTopBar`).
+    description*: string
+      ## Optional concise helper caption shown inside the Settings Menu row.
+    icon*: string
+      ## Optional leading icon key for the picker trigger (e.g. `"globe"` for a
+      ## language picker, `"palette"` for a multi-theme picker).
+    searchable*: bool
+      ## Force search input in dropdowns (also enabled automatically for
+      ## `wskDropdown` and `wskAuto` with >2 options).
+    visibleWhenKey*: string
+      ## Optional conditional visibility: show this setting only when the
+      ## setting named `visibleWhenKey` currently equals `visibleWhenValue`.
+    visibleWhenValue*: string
+    reloadsPreview*: bool
+      ## When true (default), changing this setting bumps
+      ## `vm.preview.sourceGeneration` so every preview frame re-renders from
+      ## `previewHook`. When false, `onWorkspaceSettingChanged` /
+      ## `onStorySettingChanged` applies the change live in place (e.g., DOM
+      ## attributes on live preview iframes) while future story switches still
+      ## read the updated value.
+    customControlMount*: WorkspaceCustomControlMount
+      ## Optional custom mount invoked when `controlKind == wskCustom`.
+
+  WorkspaceSettingChangedHook* = proc(key, value: string) {.closure.}
+  StorySettingChangedHook* = proc(story: StoryRef; key, value: string) {.closure.}
 
   EditorCommandState* = object
     kind*: EditorCommandKind
@@ -470,6 +574,19 @@ type
     blendMode*: string
     children*: seq[string]
     symbolRef*: string
+    keptTransform*: string
+      ## The transform list the object's content applied to it that
+      ## ``rotation`` does not express -- an enclosing group's, or the
+      ## object's own when it is not a rotation about the object's centre --
+      ## written verbatim, outermost first. ``rotation`` is applied inside it:
+      ## the angle of its last ``rotate()`` plus any further rotation about
+      ## the object's centre.
+    keptAttributes*: seq[tuple[name, value: string]]
+      ## Attributes of the object's element that the editor does not model
+      ## (``class``, ``rx``, ``fill-rule``, ``data-*``, ...), under
+      ## ``style`` the declarations of its style it does not model, and the
+      ## inheritable properties an enclosing group gave it. Written back
+      ## verbatim, in order, so an edit of the object keeps them.
     source*: VectorSourceOrigin
     a11y*: VectorAccessibilityMeta
 
@@ -611,8 +728,146 @@ type
     name*: string         ## CSS property name (e.g. "padding")
     value*: string        ## Resolved/computed value (e.g. "16px")
     authoredValue*: string ## Optional exact declared value, kept distinct from geometry.
+    authoredFromCapture*: bool
+      ## ``authoredValue`` is what the preview's capture read off the deciding
+      ## block (a variable or function a computed value would hide), or what
+      ## the project's writer reads for that block's declaration from source
+      ## (`viewmodels.withSourceAuthoredValues`: `1.50px` where the capture
+      ## reads `1.5px`), shown and used to refuse a canvas drag, but no
+      ## statement that the side is its own declaration: a shorthand edit
+      ## still moves the side where nothing else says which declaration
+      ## decides it.
+    unmeasured*: string
+      ## Why the preview's capture did not read this value at rest, in plain
+      ## words (its `@withheld` line: a state rule a running transition or
+      ## animation depends on stayed in force while the capture read the
+      ## page, and it may change this value), or "".
+      ## ``value`` is then empty: what the page shows is not the value at
+      ## rest, and an edit that starts from it is refused with this reason.
+    decidingRule*: string
+      ## For a side of a simple shorthand (`padding-top`, a corner radius):
+      ## which declaration block decides the rendered value, as the preview's
+      ## capture measured it -- its at-rule conditions and selector
+      ## (`@media (max-width: 640px) .card`), `style` for the element's inline
+      ## style, `none` when nothing declares it, "" when not measured. A
+      ## writer's `ruleDeclarations` names its rule the same way, so an edit
+      ## of that rule moves only the sides it decides.
+    cascadeDecider*: string
+      ## Which declaration decides this property for the element at rest, as
+      ## the preview runtime's cascade resolver measured it when the
+      ## selection was captured, longhand by longhand (importance, layers,
+      ## specificity, order, the `@media` and `@supports` conditions that
+      ## hold; flow-relative properties mapped by the element's writing mode
+      ## and direction, `all`, and animations, which override every normal
+      ## declaration): the rule, named as `decidingRule` names one, `style`
+      ## for the inline style, or `@animation <name>` for a CSS animation
+      ## (`@animation` for a script one). A rule whose name another rule
+      ## that may style the element and declares this property also carries
+      ## (the same selector in another style sheet, or in a sheet imported
+      ## into a layer) is named also by where it is, and a rule of a shadow
+      ## tree (a `:host` or `::slotted()` rule) always by its tree:
+      ## `name @in place`
+      ## (`cascadeDeciderPhrase`), which is never a writer's rule name. ""
+      ## when nothing declares it, when different declarations decide its
+      ## longhands (`cascadeDeciders` lists them), when the resolver cannot
+      ## tell (`cascadeUndecided`), or when the answer could not be told
+      ## soundly (a sheet the preview cannot read, a declaring rule under a
+      ## condition it cannot evaluate, an element inside a shadow tree).
+    cascadeConditions*: string
+      ## The at-rule conditions ``cascadeDecider`` applies under (`@media
+      ## (max-width: 640px)`), "" for a rule that applies wherever its
+      ## selector matches. Where several rules decide its longhands, each
+      ## one's conditions, separated by U+001F.
+    cascadeStated*: bool
+      ## The resolver answered for this property when the selection was
+      ## captured: ``cascadeDeciders`` and ``cascadeHomes`` are then its
+      ## complete answer (or ``cascadeUndecided`` says why it has none), and
+      ## an edit of a rule in neither changes nothing the element renders.
+    cascadeDeciders*: seq[string]
+      ## The declarations that decide one of this property's longhands at
+      ## rest, named as ``cascadeDecider`` names one.
+    cascadeVia*: string
+      ## The flow-relative declaration or `all` through which
+      ## ``cascadeDecider`` decides it (`padding-block-start`), "" when it
+      ## decides it through the property itself, a shorthand or a longhand.
+    cascadeUndecided*: string
+      ## Why the resolver cannot tell which declaration decides this
+      ## property at rest (a flow-relative property under a writing mode the
+      ## editor does not map, an animation whose effect at rest cannot be
+      ## read), "" when it can. An edit of any rule is then refused: it
+      ## might change nothing the element renders.
+    previewDeclared*: string
+      ## What the block of ``previewDeclaredRule`` holds for this property in
+      ## the preview's stylesheet, as the CSSOM serialises it (`1.5px` for a
+      ## source `1.50px`), "" when the capture did not read one (no rule
+      ## decides it, the name is ambiguous, or another matching rule declares
+      ## `all` or a logical property that can set it). The editor shows a
+      ## source declaration as authored only where it is this same value
+      ## (`viewmodels.withSourceAuthoredValues`).
+    previewDeclaredRule*: string
+      ## The rule ``previewDeclared`` was read from, named as
+      ## ``cascadeDecider`` names one.
+    cascadeHomes*: seq[string]
+      ## The matching rules where a normal declaration of this property
+      ## would outrank ``cascadeDecider``, by name. An edit that inserts the
+      ## property into one of them decides it. When ``cascadeStated``: every
+      ## matching rule where an edit of the property, made as the project's
+      ## writer makes it (its declaration changed in place keeping its
+      ## priority, or a missing one added after the rule's last declaration),
+      ## would decide one of its longhands -- the deciding rule among them
+      ## unless a later flow-relative or `all` declaration in it still wins.
+      ## A name is listed only when an edit of every matching rule carrying
+      ## it that declares the property (of every one, where none does) would
+      ## (``cascadeUnsure`` otherwise): of several rules of one name, the
+      ## writer's is taken to be one that declares the property.
+    cascadeUnsure*: seq[string]
+      ## When ``cascadeStated``: the names of matching rules for which the
+      ## resolver cannot tell whether an edit of the rule a writer means by
+      ## that name changes what renders -- several rules carrying the name
+      ## declare the property and an edit of one would decide it while an
+      ## edit of another would not, or, none declaring it, a rule carrying it
+      ## sits where the resolver cannot judge it (a condition it cannot
+      ## evaluate, a nested rule). An edit of a rule so named is refused
+      ## with that reason.
+    cascadeAnyStated*: bool
+      ## The capture stated ``cascadeHomesAny``, ``cascadeUnsureAny`` and
+      ## ``cascadeDecidersAny``; without them they are read as
+      ## ``cascadeHomes``, ``cascadeUnsure`` and ``cascadeDeciders``.
+    cascadeHomesAny*: seq[string]
+    cascadeUnsureAny*: seq[string]
+    cascadeDecidersAny*: seq[string]
+      ## ``cascadeHomes``, ``cascadeUnsure`` and ``cascadeDeciders`` taken
+      ## over every matching rule carrying a name, whether it declares the
+      ## property or not, a deciding rule named with its place wherever
+      ## another rule carries its name. The answer the editor uses when the
+      ## writer says its rule does not declare the property, or does not say
+      ## (`WorkspaceEditAdapter.editRuleDeclares`): the rule of its name
+      ## that declares the property is then not taken for the writer's.
+    sourceOwner*: string
+      ## For a side of a simple shorthand in a native source project: the
+      ## property whose declaration decides it in its rule, as the catalog
+      ## reports it (`sourceDeclarations`) -- the side itself, or its
+      ## shorthand when the shorthand comes later. "" when not reported.
+    nativeShorthandSides*: seq[string]
+    nativeShorthandSidesStated*: bool
+      ## For a simple shorthand in a native source project whose writer
+      ## states it (`decides`): the sides the shorthand decides in the rule
+      ## its edit writes, so a canvas drag previews only those.
     nativeSourceShared*: bool ## Compiler binding owns a shared CSS rule, never a local override.
     nativeSourceToken*: bool ## Verified direct reference edits its declared literal token owner.
+    nativeSourceOffered*: bool
+      ## An explicit native binding offers this property for editing, also
+      ## when no declaration sets it (e.g. after Reset removed it): a value
+      ## typed into it is inserted into the binding's rule.
+    nativeRemovalStated*: bool
+      ## The native source project stated whether its writer can remove the
+      ## declaration that owns this property (``nativeRemovalRefusal``).
+    nativeRemovalRefusal*: string
+      ## Why the native writer cannot remove that declaration, "" when it can.
+    nativeEditRefusal*: string
+      ## Why the native writer cannot change this property for the selected
+      ## element alone (its declaration is in a rule shared by a selector
+      ## list), "" when it can. The row is read-only with this reason.
     origin*: PropertyOrigin
     originDetail*: string ## e.g. "class:p-4" or "themeColor(\"primary\")"
     sourceLine*: int      ## Line in source file
@@ -697,6 +952,27 @@ type
     sskSemanticToken
     sskGlobalPrimitiveToken
 
+  PreviewCaptureAction* = enum
+    ## What a read of the browser preview at rest was for.
+    pcaSelect   ## capturing a selection
+    pcaDrag     ## starting a canvas handle drag
+    pcaCommand  ## a canvas context-menu command
+    pcaEdit     ## an inspector edit, which the preview shows by reading its rules
+
+  PreviewCaptureFault* = object
+    ## A read of the browser preview at rest that could not put the page
+    ## back as it was, or that was refused because an earlier one could
+    ## not. Every name is the one a person sees: elements as the Layers
+    ## panel names them, rules by their selector as written.
+    action*: PreviewCaptureAction
+    element*: string     ## the element the read was for
+    earlier*: string     ## for a refused read: the element whose read left the page changed
+    rules*: seq[string]  ## style rules left changed
+    others*: seq[string] ## anything else left changed (a transition's time)
+    scrolls*: seq[string] ## what was left scrolled to another position
+    refused*: bool       ## refused: the page is still changed by an earlier read
+    dismissed*: bool     ## hidden by the person; the page may still be changed
+
   SourceScopeRiskLevel* = enum
     ssrNone
     ssrLow
@@ -728,6 +1004,17 @@ type
     riskLevel*: SourceScopeRiskLevel
     impact*: SourceScopeImpact
     reason*: string
+    authorsValue*: bool
+      ## This scope's owner is known to set the property's current value:
+      ## its schema node is keyed by the property's own identity (schema
+      ## key, token, variant key), or is the element's own (by its schema
+      ## key or a source-ownership edge) and declares a value for the
+      ## property, or the property's provenance names this scope (a class,
+      ## token or compiled declaration). False for the local instance, for
+      ## an owner that could hold the property but declares none, and for a
+      ## node offered only as part of the owner component's design chain.
+      ## The row's default scope is the one that authors the value
+      ## (`property_commit.defaultScopeIndex`).
 
   SharedDesignEditorCategory* = enum
     sdecColor
@@ -784,6 +1071,13 @@ type
     editor*: SharedDesignPropertyEditor
     sourceEdit*: SourceEditPlan
     diagnostics*: seq[PropertyEditDiagnostic]
+    sideFollowers*: seq[(string, string)]
+      ## The shorthand sides the accepted edit's rule decides, as the source
+      ## renders them (`CSSPropertyEditTransaction.sideFollowersAfter`), for
+      ## the preview to set after the edited declaration.
+    previewRule*: string
+      ## The rule the project's writer writes for the accepted edit
+      ## (`CSSPropertyEditTransaction.previewRule`), or "".
 
   CSSPropertyEditorVM* = object
     ## Headless property editor contract. Views may render controls from this.
@@ -1022,6 +1316,12 @@ type
     minWidth*: int       ## -1 when unbounded below.
     maxWidth*: int       ## -1 when unbounded above.
 
+  DeclarationPriority* = enum
+    ## Whether a declaration carries an `!important`, as a writer read it.
+    dpUnknown    ## not stated: nothing is checked
+    dpNormal     ## no priority
+    dpImportant  ## `!important`
+
   SourceEditPlan* = object
     ## Source patch description produced by headless editing.
     file*: string
@@ -1044,6 +1344,14 @@ type
     regeneratorHook*: string
     conflictKey*: string
     expectedOldValue*: string
+    expectedPriority*: DeclarationPriority
+      ## Whether the declaration ``expectedOldValue`` was read from carried
+      ## an `!important` when the edit was made, as its writer reported it
+      ## then (`WorkspacePatchResult.matchedPriority`). The inspector shows a
+      ## value without its priority, so the value alone cannot say; a write
+      ## that finds the priority appeared or disappeared since is refused,
+      ## as a change someone else made after the edit was staged (editor
+      ## spec "Saving"). `dpUnknown` (the default) checks nothing.
     viewportWidth*: int
       ## The preview width, in CSS pixels, the edit was made at.
       ##
@@ -1054,7 +1362,23 @@ type
       ## selector and the property has to guess, and guessing wrong writes a
       ## declaration the cascade discards. Zero means "not supplied", which
       ## adapters read as the unconditional base-rule behaviour.
+    breakpointCondition*: string
+      ## A responsive override (editor spec "Full CSS Property Inspector":
+      ## the Layout section exposes responsive overrides as source-backed CSS
+      ## concepts): the verbatim `@media` prelude, one of the project's
+      ## `ResponsiveBreakpoint.condition`s, that the declaration is written
+      ## inside -- in the rule the plan's entry owns, repeated under that
+      ## condition -- rather than in the rule that decides at the preview
+      ## width. Empty for every other edit. Only an entry whose writer states
+      ## `WorkspaceEditableSchemaEntry.breakpointOverrides` is handed such a
+      ## plan; the editor refuses it at the act everywhere else.
     nativeSourceBefore*, nativeSourceAfter*: string ## Guarded owned declaration receipts for exact undo.
+    nativeSchemaKey*: string
+      ## The native source project's editable-declaration key a removal was
+      ## written through. Its undo restores the removed line through
+      ## ``restoreWrite``-style receipt (the transaction's ``lastWrite``) and
+      ## must name the entry, which may no longer be offered once its only
+      ## declaration is gone.
     historyId*: int
       ## The inspector history transaction this plan belongs to; 0 for plans
       ## that no history entry owns. Lets a completed write be credited to
@@ -1091,6 +1415,10 @@ type
       ## ``afterContent``. Only then can a later single occurrence be known
       ## to be the one this write produced rather than an identical,
       ## pre-existing line.
+    afterHash*: string
+      ## SHA-1 of ``afterContent``, carried INSTEAD of it by a native source
+      ## project's receipt: its browser never holds the file, and the worker
+      ## that restores the receipt reads the file itself and compares.
 
   SourceEditAdapter* = proc(plan: SourceEditPlan): bool {.closure.}
 
@@ -1099,6 +1427,13 @@ type
     record*: EditRecord
     sourceEdit*: SourceEditPlan
     diagnostics*: seq[PropertyEditDiagnostic]
+    sideFollowers*: seq[(string, string)]
+      ## The shorthand sides the accepted edit's rule decides, as the source
+      ## renders them (`CSSPropertyEditTransaction.sideFollowersAfter`), for
+      ## the preview to set after the edited declaration.
+    previewRule*: string
+      ## The rule the project's writer writes for the accepted edit
+      ## (`CSSPropertyEditTransaction.previewRule`), or "".
 
   SelectionOrigin* = enum
     ## Where a selection came from. The editor has exactly one selection
@@ -1119,6 +1454,11 @@ type
     id*: string            ## Stable source-backed element identity
     sourceKey*: string     ## Source/schema key shared by DOM, tree rows, breadcrumbs
     domPath*: string       ## DOM path used as a fallback browser selector
+    matchedRules*: seq[string]
+      ## Every style rule matching the element in the preview when it was
+      ## captured, named as `PropertyInfo.decidingRule` names a rule. A
+      ## writer's rule whose name is not among them is one the capture's
+      ## measurements cannot speak for. Empty when not measured.
     schemaKey*: string     ## Primary editable source schema entry
     tag*: string           ## e.g. "div", "span", "button"
     sourceFile*: string
@@ -1343,10 +1683,36 @@ type
     lastWriteApplied*: bool
       ## ``lastWrite`` applied this entry's edit (written while on the undo
       ## stack) rather than undoing it (written while on the redo stack).
+    sideFollowersBefore*, sideFollowersAfter*: seq[(string, string)]
+      ## For an edit of a simple shorthand or one of its sides whose writer
+      ## reports the rule's declarations (`ruleDeclarations`): each side that
+      ## rule decides and the value it renders, before and after the edit.
+      ## The preview sets them, in order, after the edited declaration, so a
+      ## CSSOM shorthand -- which resets every longhand in its block -- shows
+      ## what the source renders. Empty for every other edit.
+    shorthandMovedSides*: seq[string]
+    shorthandSidesKnown*: bool
+      ## For an edit of a simple shorthand whose writer reports the rule's
+      ## declarations: the sides the edited shorthand decides once written
+      ## (``shorthandSidesKnown`` true), so a canvas drag previews only those
+      ## (editor spec "Visual box model": a shorthand edit moves the sides
+      ## the shorthand decides).
+    previewRule*: string
+      ## For a shared class edit whose writer reports the rule it writes
+      ## (`WorkspaceRuleDeclarations.rule`): that rule's name, as the
+      ## preview's capture names a rule. The preview shows the edit, its undo
+      ## and its redo in that rule, so it renders what the written file will
+      ## even where another rule decides the property (`applyPreviewStyle`).
+      ## "" when the writer cannot say.
     superseded*: bool
       ## A later edit to the same source slot replaced this entry's plan in
       ## the journal before it was written. Its effect is therefore not on
       ## disk; undoing the later edit journals this plan again.
+    supersededAt*: int
+      ## For a superseded entry: the inspector's write sequence when the
+      ## change that superseded it was written. An edit to the same slot
+      ## written after it was applied over that change, so a redo of this
+      ## entry lands on that edit's value instead (`valueBeneath`).
 
   AgentEditProposalStatus* = enum
     aepsProposed
@@ -1398,6 +1764,10 @@ type
     validity*: AgentEditProposalValidity
     validityDiagnostics*: seq[AgentDiagnosticSnapshot]
     basePendingEditCount*: int
+    refusal*: string
+      ## Why the last acceptance was refused at the act, or "": the same
+      ## question an inspector commit or Reset of that edit asks
+      ## (`acceptAgentProposedEdit`). Nothing was staged or written.
 
   # --- Review ---
   ViolationSeverity* = enum
@@ -1507,6 +1877,15 @@ type
     wedExternalChange
     wedWorkspaceMismatch
 
+  WorkspaceEntryOwner* = enum
+    ## Whose declaration a schema entry's writer changes
+    ## (`WorkspaceEditableSchemaEntry.owner`).
+    weoUnstated   ## The project does not say.
+    weoShared     ## One that styles every element its owner styles: a class
+                  ## or other style rule, a token.
+    weoElement    ## The one element's own: an inline style, a component's
+                  ## own declaration, a rule only that element can match.
+
   WorkspaceEditableSchemaEntry* = object
     ## Project-owned schema/source map entry used to resolve stable edit keys.
     key*: string
@@ -1516,6 +1895,46 @@ type
     generatedModule*: string
     story*: StoryRef
     property*: string
+    removable*: bool
+      ## The project's writer can remove the declaration this entry owns:
+      ## handed a ``cspPropertyRemoval`` plan (an empty value, which is what
+      ## Reset commits), ``patchFile`` deletes exactly the one declaration
+      ## that owns the property and refuses when none or more than one does.
+      ## False (the default) states that it cannot, and the editor refuses
+      ## such an edit when it is committed and shows Reset disabled with that
+      ## reason, instead of handing the writer a plan it would turn into an
+      ## empty declaration.
+    breakpointOverrides*: bool
+      ## The project's writer writes a plan's `SourceEditPlan.breakpointCondition`:
+      ## handed one, ``patchFile`` sets the declaration in this entry's rule
+      ## repeated inside that `@media` block -- replacing it there, adding it
+      ## (and the block or the rule when the stylesheet has none yet), or,
+      ## for an empty value, removing exactly that declaration -- and never
+      ## touches the rule outside the block. False (the default) states that
+      ## it cannot, and the editor refuses a responsive override for the
+      ## entry when it is committed, with that reason, instead of handing the
+      ## writer a plan it would write into the base rule.
+    owner*: WorkspaceEntryOwner
+      ## Whose declaration this entry's writer changes. ``weoShared`` has
+      ## every edit written through the entry judged as an edit of a shared
+      ## declaration, whatever scope the edit names (`display: contents` is
+      ## refused there). A project's design schema says the same of the
+      ## entries it describes; this says it of any entry.
+      ##
+      ## ``weoUnstated`` (the default) is not a statement that the entry is
+      ## one element's. The editor then goes by what else the project says:
+      ## the design schema, the edit's own scope, ``breakpointOverrides``
+      ## (its declaration is in a rule) and `WorkspaceEditAdapter.editRule`
+      ## (it names the rule). Where none of them says shared, the edit is
+      ## judged by its own scope. An entry that stands for many owners (an
+      ## empty ``property``, a writer that decides per plan) stays unstated.
+      ##
+      ## ``weoElement`` answers for a rule only one element can match, which
+      ## the last two would take for a shared one. It does not overrule a
+      ## token entry, the design schema or an edit that names a shared scope.
+      ##
+      ## Read from the adapter's schema each time an edit is asked about, so
+      ## a project that changes what an entry writes replaces the entry.
 
   WorkspaceEditDiagnostic* = object
     kind*: WorkspaceEditDiagnosticKind
@@ -1552,6 +1971,11 @@ type
     ok*: bool
     patch*: WorkspaceFilePatch
     diagnostics*: seq[WorkspaceEditDiagnostic]
+    matchedPriority*: DeclarationPriority
+      ## Optional: whether the one declaration the writer matched for the
+      ## plan carries an `!important`. Asked at the act, when the editor
+      ## records it on the plan (`SourceEditPlan.expectedPriority`); a
+      ## writer that does not say leaves `dpUnknown`, and nothing is checked.
 
   WorkspaceReviewResult* = object
     ok*: bool
@@ -1593,6 +2017,79 @@ type
     reloadPreview*: proc(stories: seq[StoryRef];
       fullReload: bool): WorkspaceOperationResult {.closure.}
     review*: proc(patches: seq[WorkspaceFilePatch]): WorkspaceReviewResult {.closure.}
+    editRefusal*: proc(plan: SourceEditPlan;
+      schema: WorkspaceEditableSchemaEntry): string {.closure.}
+      ## Optional: the writer's own statement, without a write, of why it
+      ## cannot change ``plan``'s declaration for this entry alone (a rule
+      ## shared by a selector list, a rule that does not style the selected
+      ## element), or "". Asked when an edit is committed, when Reset's menu
+      ## opens or Reset's availability is shown, and -- untracked, so it
+      ## never subscribes a render effect -- for each shared source scope the
+      ## inspector offers, so a scope the writer refuses is shown disabled
+      ## with this reason instead of being offered and refused at the commit
+      ## (editor spec "Saving"). It must therefore read no file and be cheap:
+      ## a statement from what the adapter already holds.
+    ruleDeclarations*: proc(plan: SourceEditPlan; content: string;
+      schema: WorkspaceEditableSchemaEntry): WorkspaceRuleDeclarations {.closure.}
+      ## Optional: the declarations of the rule ``plan`` writes, as they stand
+      ## in ``content``, in source order. Asked at the act with the in-memory
+      ## draft of the write the edit joins (before it, and after it), never
+      ## with a written file. The editor reads which declaration decides each
+      ## side of a simple shorthand from it -- the CSS cascade within one
+      ## rule: an `!important` declaration over a normal one, otherwise the
+      ## later one (editor spec "Native project source capabilities": sides
+      ## "respect declaration order") -- and shows and previews that. A writer
+      ## that does not set it keeps the editor's earlier behaviour (an edited
+      ## shorthand's sides follow it).
+    editRule*: proc(plan: SourceEditPlan;
+      schema: WorkspaceEditableSchemaEntry): string {.closure.}
+      ## Optional: the rule ``plan`` is written into for this entry, named as
+      ## `WorkspaceRuleDeclarations.rule` names it, or "" when the writer
+      ## cannot say. Like `editRefusal` it reads no file: a statement from
+      ## what the adapter already holds, asked at the commit and, untracked,
+      ## for each shared scope a row offers. The editor compares it with the
+      ## declaration the preview's cascade measures as deciding the property
+      ## (`PropertyInfo.cascadeDecider`), and refuses an edit that would
+      ## change nothing the selected element renders (editor spec
+      ## "Saving": an edit changes the one declaration that owns the property
+      ## for the selected element).
+    editRuleDeclares*: proc(plan: SourceEditPlan;
+      schema: WorkspaceEditableSchemaEntry): WorkspaceRuleDeclares {.closure.}
+      ## Optional, with `editRule`: whether the rule ``plan`` is written into
+      ## declares the property already -- the property itself, a shorthand of
+      ## it or one of its longhands, or `all` -- read, like `editRule`, from
+      ## what the adapter holds (no file read). Where several matching rules
+      ## carry the rule's name, the editor takes the writer's to be one that
+      ## declares the property only when the writer says so; when it says
+      ## its rule does not, or does not say (nil, `wrdUnknown`), a rule of
+      ## that name that declares it is not taken for the writer's
+      ## (`decidedElsewhereRefusal`).
+
+  WorkspaceRuleDeclares* = enum
+    ## Whether the rule a writer writes an edit into (`editRule`) declares
+    ## the edited property, as the writer can tell from what it holds.
+    wrdUnknown       ## The writer does not say.
+    wrdDeclares      ## It declares the property, or one of its longhands.
+    wrdDeclaresNot   ## It declares none of it.
+
+  WorkspaceRuleDeclaration* = object
+    property*: string
+    value*: string     ## Without the priority.
+    important*: bool
+
+  WorkspaceRuleDeclarations* = object
+    ok*: bool          ## False: the writer cannot say (no such rule, …).
+    rule*: string
+      ## The rule as the preview's capture names it (`PropertyInfo.
+      ## decidingRule`): its at-rule conditions and selector, whitespace
+      ## collapsed. "" when the writer cannot say.
+    declarations*: seq[WorkspaceRuleDeclaration]
+      ## The rule's own top-level declarations: none from a comment or a
+      ## string, nor from a block nested in the rule.
+    nested*: bool
+      ## The rule holds a nested block (a nested rule, `&:hover { … }`,
+      ## `@media { … }`), whose declarations are not in ``declarations``
+      ## and may set the rule's properties for the element too.
 
   # --- Design-system schema and source ownership ---
   DesignSchemaNodeKind* = enum
@@ -2263,6 +2760,12 @@ type
       ## ``component_detail``) ignore it for non-Web.
     metadata*: StoryRenderMetadata
     variantMutations*: seq[PreviewVariantMutation]
+    reuseDocumentShell*: bool
+      ## Opt-in for `previewMount`-based projects whose `documentHtml` is a
+      ## reusable shell (styles + runtime scripts): keeps the loaded iframe
+      ## document alive across story switches when the shell itself is
+      ## unchanged, swapping only the mounted DOM via `previewMount` and
+      ## updating rendered-story identity metadata in place.
 
   ProjectPreviewHook* = proc(story: StoryRef;
                             platform: Platform): ProjectPreview {.closure.}
@@ -2369,6 +2872,14 @@ type
                                ## ``ElementRef.id`` / fallback id).
     propertyName*: string      ## CSS property name, e.g.,
                                ## ``background-color`` or ``gap``.
+
+  PropertyClipboardEntry* = object
+    ## What the inspector's "Copy property" captured (editor spec
+    ## "Universal Patterns": "Copy/Paste properties"): the CSS property
+    ## it came from and its value as CSS text. An empty ``value`` means
+    ## nothing has been copied yet.
+    property*: string
+    value*: string
 
   VariablePickerCategory* = enum
     ## Coarse grouping used by the variable picker popover. The

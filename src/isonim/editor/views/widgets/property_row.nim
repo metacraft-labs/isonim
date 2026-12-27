@@ -39,8 +39,9 @@
 ## Reactive wiring uses ``createRenderEffect`` and ``setAttribute`` —
 ## NO ``setStyle`` calls outside reactive effects, NO raw
 ## ``createElement``. The widget delegates math-expression evaluation
-## to ``evalMathExpr`` (a tiny recursive-descent parser for
-## ``+ - * /`` so the user can type ``100+50`` and get 150).
+## to ``parseNumericInput`` (``isonim/editor/numeric_expression``, the
+## editor's one evaluator, shared with the text commit path) so the user
+## can type ``100+50`` and get 150.
 ##
 ## Data attributes exposed on the row root (for Phase G / tests):
 ##
@@ -51,7 +52,7 @@
 ##
 ## Test fixture: ``tests/test_editor_widget_property_row.nim``.
 
-import std/[math, options, strutils]
+import std/[options, strutils]
 
 import isonim/core/signals
 import isonim/core/computation
@@ -59,13 +60,26 @@ import isonim/core/owner
 import isonim/core/batch
 import isonim/dsl/ui
 import isonim/editor/types
+import isonim/editor/numeric_precision
+import isonim/editor/numeric_expression
 import isonim/editor/viewmodels
+import isonim/editor/views/inspector_text
 import isonim/editor/views/choice_row
+import isonim/editor/views/ct_icons
 import isonim/editor/views/widgets/choice_group
 import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/anchored_popover
 import isonim/editor/views/widgets/color_popover
 import isonim/editor/views/widgets/variable_chip
+import isonim/editor/views/widgets/property_actions
+import isonim/editor/views/widgets/inspector_search
+import isonim/editor/views/widgets/section_raw_css
+
+# The math expression evaluator (``parseNumericInput``, ``evalMathExpr``)
+# lives in ``isonim/editor/numeric_expression`` so the text commit path
+# (``normalizePrimitiveInputValue``) evaluates typed arithmetic with it too.
+export numeric_expression.parseNumericInput, numeric_expression.evalMathExpr,
+  numeric_expression.inexactPlaces
 
 # --------------------------------------------------------------------------- #
 #  Public types.
@@ -161,6 +175,9 @@ type
     numericCssValue*: proc(value: string): string {.closure.}
     numericFormat*: proc(value: float): string {.closure.}
     readOnlyReason*: proc(): string {.closure.}
+    unmeasured*: proc(): string {.closure.}
+      ## Why the row's value was not read (``InspectorRowWiring.unmeasured``):
+      ## a numeric row then shows nothing rather than a number no one saw.
     cssProperty*: string
       ## The CSS property this row edits (``"padding-top"``,
       ## ``"font-size"``, …). The row had no representation for this
@@ -197,6 +214,19 @@ type
       ## ``"#F8FAFC"``, ``"flex"``, …). Distinct from ``onChange``,
       ## which stays a bare notification so existing callers are
       ## unaffected: both fire, ``onCommitValue`` first.
+    clipboard*: Signal[PropertyClipboardEntry]
+      ## The editor's property clipboard (see `InspectorRowWiring`). Drives
+      ## the row's Copy property / Paste property actions; nil disables them
+      ## with a reason.
+    resetReason*: proc(): string {.closure.}
+      ## Why Reset cannot run now, or "" when it can (see
+      ## `InspectorRowWiring.resetReason`). Nil disables Reset with a reason.
+    sourceWiring*: InspectorRowWiring
+      ## The wiring the fields above were taken from, registered with the
+      ## enclosing inspector section while the row is mounted so that the
+      ## section's raw CSS commits through this very row
+      ## (`section_raw_css.registerSectionCssRow`). Zeroed for a row that is
+      ## not wired to the source pipeline.
 
 # --------------------------------------------------------------------------- #
 #  Visual contract — pulled from the spec's editing-control reference.
@@ -236,8 +266,8 @@ const
   # input reads as a quiet rounded pill (Figma's pattern); the input
   # gets a subtle hover border via the injected stylesheet so
   # affordance is preserved without a constant 1px line.
-  prInputBg      = "#1A1B22"
-  prInputColor   = "#F1F5F9"
+  prInputBg      = "var(--isonim-bg-input, #FFFFFF)"
+  prInputColor   = "var(--isonim-text-primary, #1D1C1A)"
   prInputBorder  = "1px solid transparent"
   prInputRadius  = "6px"
   prInputPadding = "0 8px"
@@ -246,41 +276,46 @@ const
 
   # Inline prefix glyph (the "X" / "Y" / "W" / "H" letter sitting
   # inside the input). Faded so the value reads loudest.
-  prPrefixColor   = "#6B6F80"
+  prPrefixColor   = "var(--isonim-text-muted, #6B675F)"
   prPrefixFont    = "11px"
   prPrefixWidth   = "12px"
 
   # Label scrubber (outer). Phase H: now a thin gutter — the property
   # name is rendered inside the input as a prefix; the outer slot
   # only exists to host the scrub-drag affordance.
-  prLabelColor   = "#6B6F80"
+  prLabelColor   = "var(--isonim-text-muted, #6B675F)"
   prLabelFont    = "11px"
 
   # Unit chip. Phase H: dropped background — the chip reads as plain
   # muted text right-aligned inside the input. Figma's pattern.
-  # Refusal line. Amber rather than red: a refused edit is a
-  # correctable condition (wrong scope, read-only workspace), not a
-  # crash, and the palette reserves red for review errors.
-  prMessageColor = "#FBBF24"
+  # Refusal line. The theme's error colour (light red in Studio Dark,
+  # deep red in Warm Light), on design request: amber read as a warning
+  # rather than "this change was not made".
+  prMessageColor = "var(--isonim-error, #BE302A)"
 
   prUnitBg       = "transparent"
-  prUnitColor    = "#6B6F80"
+  prUnitColor    = "var(--isonim-text-muted, #6B675F)"
   prUnitPadding  = "0 2px"
   prUnitFont     = "11px"
   prUnitRadius   = "0"
 
   # Bind affordance. Phase H: hidden by default; CSS rule in
   # ``injectEditorStyles`` flips opacity to 1 on row hover/focus.
-  prBindColor    = "#6B6F80"
+  prBindColor    = "var(--isonim-text-muted, #6B675F)"
   prBindFont     = "13px"
 
   # More affordance. Same hover-reveal behaviour.
-  prMoreColor    = "#6B6F80"
+  prMoreColor    = "var(--isonim-text-muted, #6B675F)"
   prMoreFont     = "13px"
+
+  # Section-search hit (editor spec "Section catalogue": sections with
+  # matches "highlight the matched rows"). Accent at low alpha so the row's
+  # controls stay readable.
+  prSearchMatchBg = "var(--isonim-accent-pill-bg, #FCEEB0)"
 
   # Swatch.
   prSwatchSize   = "14px"
-  prSwatchBorder = "1px solid rgba(255, 255, 255, 0.12)"
+  prSwatchBorder = "1px solid var(--isonim-border, #E5E0D7)"
 
 # --------------------------------------------------------------------------- #
 #  Helpers.
@@ -295,149 +330,14 @@ proc propertyRowSlug*(name: string): string =
     if ch == ' ': result.add '-'
     else: result.add toLowerAscii(ch)
 
-proc formatNumber*(value: float): string =
-  ## Pretty-print a float for the value input. Integers come back
-  ## without a trailing ``.0`` (so the user sees ``150`` not
-  ## ``150.0``); otherwise we round to 2 decimal places to keep the
-  ## input box compact.
-  if abs(value) > 9.0e15:
-    return $value
-  if abs(value - float(int(value))) < 1e-6:
-    return $int(value)
-  let rounded = round(value * 100.0) / 100.0
-  result = $rounded
-
 proc formatExactNumber*(value: float): string =
-  ## Roundtrip representation for numeric rows whose precision is authored data.
-  ## Nim's native/JS float conversion retains every significant binary64 digit.
-  result = $value
-  if result.endsWith(".0"): result.setLen(result.len - 2)
+  ## Roundtrip representation for numeric rows whose precision is authored
+  ## data: every significant binary64 digit, spelled the same natively and
+  ## under JS (`numberTokenText`).
+  numberTokenText(value)
 
 proc formatNumeric(cfg: PropertyRowConfig; value: float): string =
   if cfg.numericFormat != nil: cfg.numericFormat(value) else: formatExactNumber(value)
-
-# ----- Tiny math expression evaluator ------------------------------------ #
-#
-# Supports ``+ - * /`` with the usual precedence and parenthesised
-# sub-expressions. Returns ``some(value)`` on success. The parser
-# tolerates leading / trailing whitespace and a trailing unit suffix
-# (``"100+50px"`` parses to 150 — the unit is dropped on the floor;
-# the caller already tracks the active unit via the signal).
-#
-# Implementation is intentionally small (recursive descent) — the
-# inspector only ever sees short expressions so we don't need a full
-# tokenizer.
-
-type
-  MathParser = object
-    src: string
-    pos: int
-
-proc peek(p: MathParser): char =
-  if p.pos < p.src.len: p.src[p.pos] else: '\0'
-
-proc skipSpaces(p: var MathParser) =
-  while p.pos < p.src.len and p.src[p.pos] in {' ', '\t'}:
-    inc p.pos
-
-proc parseExpr(p: var MathParser): Option[float]
-proc parsePower(p: var MathParser): Option[float]
-
-proc parseNumber(p: var MathParser): Option[float] =
-  skipSpaces(p)
-  let start = p.pos
-  if p.peek == '+' or p.peek == '-':
-    inc p.pos
-  var sawDigit = false
-  while p.pos < p.src.len and p.src[p.pos].isDigit:
-    inc p.pos
-    sawDigit = true
-  if p.peek == '.':
-    inc p.pos
-    while p.pos < p.src.len and p.src[p.pos].isDigit:
-      inc p.pos
-      sawDigit = true
-  if not sawDigit:
-    return none(float)
-  if p.peek in {'e', 'E'} and p.pos + 1 < p.src.len and
-      p.src[p.pos + 1] in {'0'..'9', '+', '-'}:
-    inc p.pos
-    if p.peek in {'+', '-'}: inc p.pos
-    let exponentStart = p.pos
-    while p.peek in {'0'..'9'}: inc p.pos
-    if exponentStart == p.pos: return none(float)
-  try:
-    return some(parseFloat(p.src[start ..< p.pos]))
-  except ValueError:
-    return none(float)
-
-proc parsePrimary(p: var MathParser): Option[float] =
-  skipSpaces(p)
-  if p.peek == '(':
-    inc p.pos
-    let inner = parseExpr(p)
-    skipSpaces(p)
-    if p.peek != ')': return none(float)
-    inc p.pos
-    return inner
-  parseNumber(p)
-
-proc parsePower(p: var MathParser): Option[float] =
-  ## `^`, right-associative, binding tighter than `*` and `/`.
-  ##
-  ## Figma's fields accept it (help.figma.com, "Adjust alignment, rotation,
-  ## position and dimensions": the operators are `+ - * / ^` and
-  ## parentheses), and a designer typing `2^4` for a spacing step is doing
-  ## something the field should understand rather than reject.
-  let base = parsePrimary(p)
-  if base.isNone: return base
-  skipSpaces(p)
-  if p.peek != '^': return base
-  inc p.pos
-  # Right-associative: `2^3^2` is 2^(3^2), which is what every other
-  # calculator does.
-  let exponent = parsePower(p)
-  if exponent.isNone: return none(float)
-  try:
-    let value = pow(base.get, exponent.get)
-    if value != value: return none(float)  # NaN, e.g. (-8) ^ 0.5
-    some(value)
-  except CatchableError:
-    none(float)
-
-proc parseMulDiv(p: var MathParser): Option[float] =
-  var left = parsePower(p)
-  if left.isNone: return left
-  while true:
-    skipSpaces(p)
-    let op = p.peek
-    if op != '*' and op != '/': break
-    inc p.pos
-    let right = parsePower(p)
-    if right.isNone: return none(float)
-    case op
-    of '*': left = some(left.get * right.get)
-    of '/':
-      if right.get == 0.0: return none(float)
-      left = some(left.get / right.get)
-    else: discard
-  left
-
-proc parseExpr(p: var MathParser): Option[float] =
-  var left = parseMulDiv(p)
-  if left.isNone: return left
-  while true:
-    skipSpaces(p)
-    let op = p.peek
-    if op != '+' and op != '-': break
-    inc p.pos
-    let right = parseMulDiv(p)
-    if right.isNone: return none(float)
-    case op
-    of '+': left = some(left.get + right.get)
-    of '-': left = some(left.get - right.get)
-    else: discard
-  left
 
 func scrubSpeed*(dy: float): float =
   ## Figma's four scrub speeds, chosen by how far the pointer has moved
@@ -473,25 +373,12 @@ func scrubbedValue*(startValue, dx, dy, step: float; shift, alt: bool;
   # because the arrow keys already spell it that way.
   if shift: unit *= 10.0
   if alt: unit /= 10.0
-  result = startValue + dx * unit * scrubSpeed(dy)
+  # Exact to the precision of the start value and of the per-pixel movement
+  # (`numeric_precision`): 3px of 0.1 from 1.1 is 1.4, not the binary64 sum.
+  let perPixel = unit * scrubSpeed(dy)
+  result = steppedNumber(startValue, dx * perPixel, perPixel)
   if minValue.isSome and result < minValue.get: result = minValue.get
   if maxValue.isSome and result > maxValue.get: result = maxValue.get
-
-proc parseNumericInput*(raw: string): tuple[value: Option[float], unit: string] =
-  ## Parse the entire expression, retaining an explicit CSS unit for validation
-  ## by the row. Arbitrary suffixes, unmatched syntax and infinities are refused.
-  var p = MathParser(src: raw.strip(), pos: 0)
-  let value = parseExpr(p)
-  if value.isNone: return
-  skipSpaces(p)
-  let suffix = p.src[p.pos ..< p.src.len]
-  if suffix notin ["", "px", "em", "rem", "%", "vw", "vh", "vmin", "vmax", "deg", "rad", "grad", "turn", "s", "ms", "fr", "ch", "ex"]:
-    return
-  if classify(value.get) in {fcNan, fcInf, fcNegInf}: return
-  result = (value, suffix)
-
-proc evalMathExpr*(raw: string): Option[float] =
-  parseNumericInput(raw).value
 
 # --------------------------------------------------------------------------- #
 #  PropertyRowConfig constructors — keeps the call sites in
@@ -542,11 +429,14 @@ proc propertyRowNumeric*(name: string;
     onVariableNameClick: onVariableNameClick,
     numericCssValue: wiring.numericCssValue, numericFormat: wiring.numericFormat,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
     commitMessage: wiring.commitMessage,
     commitRejected: wiring.commitRejected,
-    onCommitValue: wiring.commit, onAsyncCommitValue: wiring.commitAsync)
+    onCommitValue: wiring.commit, onAsyncCommitValue: wiring.commitAsync,
+    clipboard: wiring.clipboard, resetReason: wiring.resetReason,
+    sourceWiring: wiring)
 
 proc propertyRowColor*(name: string;
                        value: Signal[string];
@@ -568,11 +458,14 @@ proc propertyRowColor*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
     commitMessage: wiring.commitMessage,
     commitRejected: wiring.commitRejected,
-    onCommitValue: wiring.commit, onAsyncCommitValue: wiring.commitAsync)
+    onCommitValue: wiring.commit, onAsyncCommitValue: wiring.commitAsync,
+    clipboard: wiring.clipboard, resetReason: wiring.resetReason,
+    sourceWiring: wiring)
 
 proc propertyRowChoice*(name: string;
                         value: Signal[string];
@@ -594,11 +487,14 @@ proc propertyRowChoice*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
     commitMessage: wiring.commitMessage,
     commitRejected: wiring.commitRejected,
-    onCommitValue: wiring.commit, onAsyncCommitValue: wiring.commitAsync)
+    onCommitValue: wiring.commit, onAsyncCommitValue: wiring.commitAsync,
+    clipboard: wiring.clipboard, resetReason: wiring.resetReason,
+    sourceWiring: wiring)
 
 proc propertyRowText*(name: string;
                       value: Signal[string];
@@ -619,11 +515,14 @@ proc propertyRowText*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
     commitMessage: wiring.commitMessage,
     commitRejected: wiring.commitRejected,
-    onCommitValue: wiring.commit, onAsyncCommitValue: wiring.commitAsync)
+    onCommitValue: wiring.commit, onAsyncCommitValue: wiring.commitAsync,
+    clipboard: wiring.clipboard, resetReason: wiring.resetReason,
+    sourceWiring: wiring)
 
 proc propertyRowBoolean*(name: string;
                          value: Signal[bool];
@@ -644,11 +543,14 @@ proc propertyRowBoolean*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
     commitMessage: wiring.commitMessage,
     commitRejected: wiring.commitRejected,
-    onCommitValue: wiring.commit, onAsyncCommitValue: wiring.commitAsync)
+    onCommitValue: wiring.commit, onAsyncCommitValue: wiring.commitAsync,
+    clipboard: wiring.clipboard, resetReason: wiring.resetReason,
+    sourceWiring: wiring)
 
 # --------------------------------------------------------------------------- #
 #  Mount.
@@ -738,6 +640,115 @@ proc nextUnit(config: PropertyRowConfig): PropertyUnitOption =
     else: (idx + 1) mod config.availableUnits.len
   config.availableUnits[nextIdx]
 
+type
+  WrittenNumber = object
+    ## How a numeric row spells its value when that is not the formatted
+    ## number and the unit chip's code (editor spec "Numeric Inputs": "A
+    ## number typed without arithmetic is kept exactly as authored"; "A
+    ## typed unit is kept"). The text path writes `+2px`, `1.50px`,
+    ## `1e-2px`, `-0px` and `10PX` as typed, and the row writes them the
+    ## same way.
+    number: string  ## The number as typed or authored, when it is one CSS
+                    ## number token typed without arithmetic; else "".
+    value: float    ## The value ``number`` spells.
+    unit: string    ## The unit as typed or authored (`PX`); else "".
+    code: string    ## The unit code ``unit`` spells (`px`).
+
+func sameNumber(a, b: float): bool =
+  ## The same value. `-0` and `0` are one value (the row's value signal does
+  ## not tell them apart either); their spellings differ, and the spelling
+  ## is compared as text where it matters (``writtenNumberText``).
+  a == b
+
+proc writtenNumberText(cfg: PropertyRowConfig; written: WrittenNumber;
+    value: float): string =
+  ## The number a row holding ``value`` writes and shows: as authored while
+  ## the value is the one authored, else formatted.
+  if written.number.len > 0 and sameNumber(written.value, value): written.number
+  else: formatNumeric(cfg, value)
+
+proc writtenUnitText(cfg: PropertyRowConfig; written: WrittenNumber): string =
+  ## The unit a row writes: as typed while the chip still holds that unit
+  ## (CSS units are ASCII case-insensitive, CSS Values 4 §6), else the
+  ## chip's code.
+  let code = currentUnitCode(cfg)
+  if written.unit.len > 0 and written.code == code: written.unit else: code
+
+proc numericUnitAccepted*(cssProperty, unit: string): bool =
+  ## Whether ``cssProperty`` accepts a number in ``unit`` (`1dvh`), by the
+  ## validator a text-row or Raw CSS commit uses. For a section that seeds a
+  ## numeric row from authored text (Component properties).
+  if cssProperty.len == 0: return false
+  let raw = "1" & unit
+  let prop = PropertyInfo(name: cssProperty, directStyleAllowed: true)
+  validateCssPropertyValue(prop, PropertyEditRequest(property: cssProperty,
+    newValue: raw, kind: pekCss), parseCssPropertyValue(cssProperty, raw)).len == 0
+
+proc unitAcceptedByProperty(cfg: PropertyRowConfig; unit: string): bool =
+  ## Whether the row's property accepts a length of ``unit`` (`1dvh`), by
+  ## the same validator as a text-row or Raw CSS commit (editor spec
+  ## "Planned interaction parity": every exposed property uses the same
+  ## validation for keyboard and pointer input).
+  if cfg.cssProperty.len == 0: return false
+  let displayed = "1" & unit
+  let raw =
+    if cfg.numericCssValue != nil: cfg.numericCssValue(displayed) else: displayed
+  if raw.len == 0: return false
+  let prop = PropertyInfo(name: cfg.cssProperty, directStyleAllowed: true)
+  let parsed = parseCssPropertyValue(cfg.cssProperty, raw)
+  validateCssPropertyValue(prop, PropertyEditRequest(property: cfg.cssProperty,
+    newValue: raw, kind: pekCss), parsed).len == 0
+
+proc typedUnitOption(cfg: PropertyRowConfig; unit: string):
+    tuple[ok: bool, option: PropertyUnitOption] =
+  ## The chip entry a typed ``unit`` selects. No unit keeps the chip's. A
+  ## chip unit is matched in any case (`PX` is `px`). Another unit is
+  ## admitted when the property accepts it (`dvh`, `cm`, `pt`): it is shown
+  ## on the chip, lower case, without joining the chip's cycle, which keeps
+  ## offering only its own units.
+  if unit.len == 0: return (true, cfg.numericUnit.val)
+  let code = unit.toLowerAscii()
+  for option in cfg.availableUnits:
+    if option.code.len > 0 and option.code.toLowerAscii() == code:
+      return (true, option)
+  if unitAcceptedByProperty(cfg, unit):
+    return (true, PropertyUnitOption(label: code, code: code))
+  (false, PropertyUnitOption())
+
+proc bareNumberUnit(cfg: PropertyRowConfig): Option[PropertyUnitOption] =
+  ## The unit a bare nonzero number takes in a row whose chip holds no unit
+  ## although its property takes no unitless number: a unitless zero, which
+  ## CSS reads as a length or an angle (`padding-top: 0`, `rotate: 0`), seeds
+  ## such a chip. Pixels for a length, degrees for an angle, seconds for a
+  ## time: a step from `0` writes `1px`, not the `1` the property refuses
+  ## (editor spec "Numeric Inputs": the arrow keys step by 1; "Visual box
+  ## model": a bare number is pixels). None for a chip that holds a unit and
+  ## for a property that takes unitless numbers (`line-height`, `z-index`,
+  ## `opacity`), where a bare number stays a number.
+  if cfg.cssProperty.len == 0 or cfg.numericCssValue != nil: return
+  if currentUnitCode(cfg).len > 0: return
+  if unitAcceptedByProperty(cfg, ""): return
+  for code in ["px", "deg", "s"]:
+    if unitAcceptedByProperty(cfg, code):
+      let option = typedUnitOption(cfg, code)
+      if option.ok: return some(option.option)
+
+proc bareValueUnit(cfg: PropertyRowConfig; value: float):
+    Option[PropertyUnitOption] =
+  ## The unit a bare ``value`` takes in a row whose chip holds no unit
+  ## (``bareNumberUnit``): every nonzero value, and a zero too where the
+  ## property refuses a bare zero (`rotate: 0`, `transition-duration: 0`;
+  ## `1` stepped down writes `0deg`, not a `0` the validator refuses). A
+  ## zero in a length (`padding-top: 0`) stays bare, as typed.
+  let bare = bareNumberUnit(cfg)
+  if bare.isNone: return
+  if value != 0.0: return bare
+  let prop = PropertyInfo(name: cfg.cssProperty, directStyleAllowed: true)
+  if validateCssPropertyValue(prop, PropertyEditRequest(property: cfg.cssProperty,
+      newValue: "0", kind: pekCss), parseCssPropertyValue(cfg.cssProperty,
+      "0")).len > 0:
+    return bare
+
 proc measureAnchorRect*[E](node: E): tuple[x, y, w, h: float] =
   ## VBIND-M2: return ``node``'s bounding rectangle in DOCUMENT
   ## coordinates (viewport rect + ``window.scrollX/Y``) so a caller can
@@ -769,6 +780,89 @@ proc measureAnchorRect*[E](node: E): tuple[x, y, w, h: float] =
   else:
     discard node
 
+proc numericStepText*(raw: string; delta: float): string =
+  ## The field text after an arrow step of ``delta`` on ``raw``: a number
+  ## with an optional unit (`1.1px` + 0.1 is `1.2px`), stepped exactly
+  ## (``steppedNumber``) and spelled as the browser spells a number
+  ## (``numberTokenText``). "" when ``raw`` is not a number with a unit, or
+  ## when the step leaves the value as it was (`1e20px` + 1: binary64 has
+  ## no number between): a step that changes nothing writes nothing, adds
+  ## no history entry and does not respell what was typed.
+  let text = raw.strip()
+  var i = 0
+  if i < text.len and text[i] in {'+', '-'}: inc i
+  var digits = 0
+  while i < text.len and text[i] in {'0'..'9'}:
+    inc i
+    inc digits
+  if i < text.len and text[i] == '.':
+    inc i
+    while i < text.len and text[i] in {'0'..'9'}:
+      inc i
+      inc digits
+  if digits == 0: return ""
+  if i < text.len and text[i] in {'e', 'E'} and i + 1 < text.len and
+      (text[i + 1] in {'0'..'9'} or (text[i + 1] in {'+', '-'} and
+      i + 2 < text.len and text[i + 2] in {'0'..'9'})):
+    i += 2
+    while i < text.len and text[i] in {'0'..'9'}: inc i
+  let unit = text[i ..< text.len]
+  if unit.len > 0 and unit != "%" and
+      not unit.allCharsInSet({'a'..'z', 'A'..'Z'}):
+    return ""
+  var value = 0.0
+  try: value = parseFloat(text[0 ..< i])
+  except ValueError: return ""
+  let next = steppedNumber(value, delta)
+  if next == value: return ""
+  numberTokenText(next) & unit
+
+type
+  TypedFieldNumber* = object
+    ## A number typed into a numeric text field that holds its unit in its
+    ## text (the box model, a compound value's number fields), read as a
+    ## property row reads its field.
+    value*: float
+    number*: string
+      ## The number as the field writes it: exactly as typed when typed
+      ## without arithmetic (`+2`, `1.50`, `1e-2`, `-0`), else formatted.
+    unit*: string
+      ## The unit as typed (`px`, `PX`, `dvh`, `%`), or "" for none.
+
+proc readTypedFieldNumber*(raw: string): Option[TypedFieldNumber] =
+  ## ``raw`` read as a property row reads a typed value: one expression and
+  ## a unit spelled as CSS spells one, in the case it was typed
+  ## (``parseNumericDimension``), its number kept as typed when it has no
+  ## arithmetic (``keptNumberText``). None when it is not a number: a
+  ## keyword, a function, garbage, several values, or a number separated
+  ## from its unit by a space (`2 px`, which CSS reads as two values). Editor
+  ## spec "Numeric Inputs" and "Planned interaction parity": the box model
+  ## and compound number fields read typed numbers as the row does.
+  let parsed = parseNumericDimension(raw)
+  if parsed.value.isNone: return
+  let value = parsed.value.get
+  let kept = keptNumberText(parsed.number, value, value)
+  some(TypedFieldNumber(value: value,
+    number: (if kept.len > 0: kept else: formatExactNumber(value)),
+    unit: parsed.unit))
+
+proc stepTypedFieldNumber*(raw: string; delta: float;
+    minimum = none(float); maximum = none(float)): Option[TypedFieldNumber] =
+  ## ``raw`` (``readTypedFieldNumber``) moved by one arrow step of ``delta``
+  ## and held within the bounds, as a row steps (``numericStepText``): exact
+  ## to the finer of the value's and the step's precision, formatted, its
+  ## unit kept as typed. None when ``raw`` is not a number, or when the step
+  ## leaves the value as it was (at a bound, or `1e20px` + 1): a step that
+  ## changes nothing writes nothing.
+  let typed = readTypedFieldNumber(raw)
+  if typed.isNone: return
+  var next = steppedNumber(typed.get.value, delta)
+  if minimum.isSome and next < minimum.get: next = minimum.get
+  if maximum.isSome and next > maximum.get: next = maximum.get
+  if next == typed.get.value: return
+  some(TypedFieldNumber(value: next, number: formatExactNumber(next),
+    unit: typed.get.unit))
+
 proc attachNumericKeySteps*[R, E](r: R; inputNode: E; step: float) =
   ## Arrow-key stepping on a numeric input.
   ##
@@ -787,12 +881,17 @@ proc attachNumericKeySteps*[R, E](r: R; inputNode: E; step: float) =
   ## a ``change`` event — which the Nim-side commit handler above is
   ## already listening for. The parse, the clamp, the signal write and
   ## the source-edit commit all stay in Nim; only the key decoding is
-  ## in JS.
+  ## in JS. The arithmetic is Nim's too: the handler calls
+  ## ``steppedNumber`` (``numeric_precision``), so a step is exact to the
+  ## precision of the value and of the step (`1.1px` + 0.1 writes `1.2px`,
+  ## not the binary64 sum `1.2000000000000002px`), as a scrub is.
   ##
   ## Headless builds get nothing, which is correct: there is no key
   ## event to decode and the headless tests drive the value signal and
   ## the commit path directly.
   when defined(js):
+    let stepCallback = proc(raw: cstring; delta: float): cstring =
+      cstring(numericStepText($raw, delta))
     {.emit: ["""
       (function () {
         const input = """, inputNode, """;
@@ -800,24 +899,28 @@ proc attachNumericKeySteps*[R, E](r: R; inputNode: E; step: float) =
         input.__isonimRowKeyStepsInstalled = true;
         input.addEventListener('focus', function () { if (typeof input.select === 'function') input.select(); });
         const baseStep = Number(""", step, """) || 1;
-        function split(raw) {
-          const text = String(raw || '').trim();
-          const match = text.match(/^([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(px|em|rem|%|vw|vh|vmin|vmax|deg|rad|grad|turn|s|ms|fr|ch|ex)?$/);
-          if (!match) return null;
-          return { number: Number(match[1]), unit: match[2] || '' };
-        }
-        function format(number, unit) {
-          return String(number) + unit;
-        }
+        const stepped = """, stepCallback, """;
         input.addEventListener('keydown', (event) => {
           if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-          const parsed = split(input.value);
-          if (!parsed) return;
           let magnitude = baseStep;
           if (event.shiftKey) magnitude = baseStep * 10;
           else if (event.altKey) magnitude = baseStep / 10;
           const delta = event.key === 'ArrowUp' ? magnitude : -magnitude;
-          input.value = format(parsed.number + delta, parsed.unit);
+          // The step and its text are Nim's (``numericStepText``): "" for a
+          // field that holds no number, or a step that changes nothing.
+          const next = stepped(String(input.value || ''), delta);
+          if (!next) {
+            if (/^\s*[+-]?(?:\d|\.\d)/.test(String(input.value || ''))) {
+              // A step that changes nothing leaves the field's own text to
+              // the row, as Enter would: what is already written writes
+              // nothing and the field shows it again; no respelled text is
+              // ever made up for it.
+              input.dispatchEvent(new Event('change', { bubbles: true }));
+              event.preventDefault();
+            }
+            return;
+          }
+          input.value = next;
           input.dispatchEvent(new Event('input', { bubbles: true }));
           input.dispatchEvent(new Event('change', { bubbles: true }));
           event.preventDefault();
@@ -959,10 +1062,9 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         font_size = prBindFont,
         cursor = "pointer",
         user_select = "none"):
-        # Unicode diamond U+25C7 — placeholder for the bind chip
-        # icon. Phase E.2 swaps this for the inline SVG used by the
-        # variable picker chip.
-        text "\xE2\x97\x87"
+        # extended-icon-set/link: binding a value to a variable. Was a
+        # "◇" text glyph; the design system has no variable icon.
+        r.newCtIconHost(ctExtLink, "14px")
       tdiv(
         ref = moreNode,
         role = "button",
@@ -979,8 +1081,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         font_size = prMoreFont,
         cursor = "pointer",
         user_select = "none"):
-        # Unicode tricolon U+22EE (VERTICAL ELLIPSIS).
-        text "\xE2\x8B\xAE"
+        r.newCtIconHost(ctExtSettingMenuVertical, "14px")
 
   # ------------------------------------------------------------------------- #
   #  Phase G+1: the commit path.
@@ -999,14 +1100,71 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
   #  would have changed its meaning under every one of them.
   # ------------------------------------------------------------------------- #
 
+  # How a numeric row spells its value (``WrittenNumber``): set by a typed
+  # or pasted value and by the authored source, read by the field and the
+  # commit.
+  let written = createSignal(WrittenNumber())
+  # The value a numeric row shows when it is not a number (`var(--a)`,
+  # `auto`), as the source or a typed commit holds it; "" while the row holds
+  # a number. Owned by the numeric control (``unparsedSource``); read by the
+  # row's value for Copy property and a scope re-commit, which must carry
+  # that value, not the number the row last held.
+  let numericText = createSignal("")
+
+  proc readTypedNumber(raw: string): Option[tuple[value: float,
+      option: PropertyUnitOption, spelled: WrittenNumber]] =
+    ## A typed or pasted numeric value: its value clamped to the row's
+    ## bounds, the chip entry its unit selects and how it is written. None
+    ## when it is not one expression with a unit the row admits.
+    let parsed = parseNumericDimension(raw)
+    if parsed.value.isNone: return
+    let typedUnit = typedUnitOption(cfg, parsed.unit)
+    if not typedUnit.ok: return
+    var v = parsed.value.get
+    if cfg.numericMin.isSome and v < cfg.numericMin.get: v = cfg.numericMin.get
+    if cfg.numericMax.isSome and v > cfg.numericMax.get: v = cfg.numericMax.get
+    var unit = typedUnit
+    # A bare number in a row whose chip holds no unit, in a property that
+    # takes no plain number, takes that property's unit (``bareValueUnit``):
+    # a step from `0` writes `1px`. A bare zero stays as typed where the
+    # property takes a bare zero (a length).
+    if parsed.unit.len == 0:
+      let bare = bareValueUnit(cfg, v)
+      if bare.isSome: unit.option = bare.get
+    # A number typed without arithmetic is kept as typed, sign, trailing
+    # zeros and exponent included; arithmetic, and a value the bounds
+    # changed, is written by its value. A typed unit keeps its spelling; no
+    # typed unit keeps the spelling the row already writes for its unit.
+    let prior = untrack(proc(): WrittenNumber = written.val)
+    let priorCode = untrack(proc(): string = currentUnitCode(cfg))
+    var spelled = WrittenNumber(value: v, code: unit.option.code,
+      number: keptNumberText(parsed.number, parsed.value.get, v))
+    if parsed.unit.len > 0: spelled.unit = parsed.unit
+    elif prior.code == priorCode and unit.option.code == priorCode:
+      spelled.unit = prior.unit
+    some((v, unit.option, spelled))
+
   proc currentCssValue(): string =
     ## The row's value as CSS text. For a numeric row that is the
     ## number plus the active unit chip's code — the unit lives in a
     ## separate signal from the magnitude, so ``24`` and ``px`` have
     ## to be rejoined here or the pipeline receives a unitless length.
+    ## A number or unit typed as authored is written as authored
+    ## (``WrittenNumber``).
     case cfg.kind
     of prkNumeric:
-      let displayed = formatNumeric(cfg, cfg.numericValue.val) & currentUnitCode(cfg)
+      let shownText = numericText.val
+      if shownText.len > 0: return shownText
+      let spelled = written.val
+      let value = cfg.numericValue.val
+      var unitText = writtenUnitText(cfg, spelled)
+      # A nonzero value in a row whose chip holds a unitless zero of a length
+      # or an angle (a scrub from `0`) is written in the property's unit
+      # (``bareNumberUnit``), never as a bare number the property refuses.
+      if unitText.len == 0:
+        let bare = bareValueUnit(cfg, value)
+        if bare.isSome: unitText = bare.get.code
+      let displayed = writtenNumberText(cfg, spelled, value) & unitText
       if cfg.numericCssValue != nil: cfg.numericCssValue(displayed) else: displayed
     of prkColor:
       cfg.colorValue.val
@@ -1019,10 +1177,12 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
 
   var rowAlive = true
   var valueSlotGeneration = 0
+  # The numeric control's commit of typed text, for Paste property (a paste
+  # is committed exactly as if it had been typed); nil until it mounts.
+  var numericTypedCommit: proc(text: string) {.closure.} = nil
   onCleanup(proc() = rowAlive = false)
-  proc commitValue(restore: proc() {.closure.} = nil) =
-    ## Commit the row's current value, and put the control back if the
-    ## pipeline refuses it.
+  proc commitText(value: string; restore: proc() {.closure.} = nil) =
+    ## Commit ``value``, and put the control back if the pipeline refuses it.
     ##
     ## `restore` is supplied by the caller because only the caller still
     ## holds the previous value: every kind's input handler writes the new
@@ -1037,7 +1197,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       return
     if cfg.onAsyncCommitValue != nil:
       let submittedGeneration = valueSlotGeneration
-      cfg.onAsyncCommitValue(currentCssValue(), proc(ok: bool) =
+      cfg.onAsyncCommitValue(value, proc(ok: bool) =
         # A native result belongs to the submitted target. Rebuilt selection
         # controls must not receive an old draft's rollback or notification.
         if not rowAlive or submittedGeneration != valueSlotGeneration: return
@@ -1048,7 +1208,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
     let hadRejections =
       if cfg.commitRejected != nil: cfg.commitRejected.val else: 0
     if cfg.onCommitValue != nil:
-      cfg.onCommitValue(currentCssValue())
+      cfg.onCommitValue(value)
     if cfg.commitRejected != nil and
        cfg.commitRejected.val != hadRejections:
       if restore != nil:
@@ -1056,6 +1216,10 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       return
     if cfg.onChange != nil:
       cfg.onChange()
+
+  proc commitValue(restore: proc() {.closure.} = nil) =
+    ## Commit the row's current value (see `commitText`).
+    commitText(currentCssValue(), restore)
 
   # ------------------------------------------------------------------------- #
   #  Value-slot content per kind. When ``binding.isSome`` we render a
@@ -1065,6 +1229,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
 
   proc buildValueSlot(activeBinding: Option[VariableBinding]) =
     inc valueSlotGeneration
+    numericTypedCommit = nil
     var literalInput: E
     ## VBIND-M2: (re)build the value slot for the current binding
     ## state. Called once for the static path, or from a render
@@ -1114,6 +1279,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         let prefix = inlinePrefixGlyph(cfg.name)
         let row = ui(r):
           tdiv(`data-property-row-pill` = "true",
+                `data-property-row-field` = "true",
                 display = "flex", flex = "1",
                 align_items = "center", gap = "4px",
                 min_width = "0",
@@ -1150,7 +1316,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
               # A one- or two-letter glyph where the catalogue has one (X, Y,
               # W, H) because Figma uses those too and they read faster than
               # the word; the full name otherwise.
-              text (if prefix.len > 0: prefix else: cfg.name)
+              text (if prefix.len > 0: prefix else: inspectorFieldName(cfg.name))
             input(
               ref = inputNode,
               `data-property-row-input` = "true",
@@ -1188,27 +1354,59 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         r.appendChild(valueSlot, row)
         literalInput = inputNode
         let unparsedSource = createSignal("")
+        createRenderEffect proc() =
+          numericText.val = unparsedSource.val
+        onCleanup(proc() = numericText.val = "")
         if cfg.authoredValue != nil:
           createRenderEffect proc() =
             let source = cfg.authoredValue()
             if source.len == 0: return
-            let parsed = parseNumericInput(source)
+            let parsed = parseNumericDimension(source)
             if parsed.value.isSome:
               # Unitless zero is a valid CSS length; retain the field's current
               # length unit for its next real gesture instead of treating it as
-              # an unsupported expression.
+              # an unsupported expression. A unit the property accepts but the
+              # chip does not offer (`100dvh`) is shown on the chip, as a typed
+              # one is (``typedUnitOption``).
               var supported = parsed.unit.len == 0 and parsed.value.get == 0
-              for unit in cfg.availableUnits:
-                if unit.code == parsed.unit:
-                  cfg.numericUnit.val = unit
+              var code = untrack(proc(): string = currentUnitCode(cfg))
+              if parsed.unit.len == 0:
+                for unit in cfg.availableUnits:
+                  if unit.code.len == 0:
+                    cfg.numericUnit.val = unit
+                    code = ""
+                    supported = true
+                    break
+              else:
+                let unit = typedUnitOption(cfg, parsed.unit)
+                if unit.ok:
+                  cfg.numericUnit.val = unit.option
+                  code = unit.option.code
                   supported = true
-                  break
               if supported:
+                let value = parsed.value.get
                 unparsedSource.val = ""
-                cfg.numericValue.val = parsed.value.get
+                written.val = WrittenNumber(value: value, code: code,
+                  number: keptNumberText(parsed.number, value, value),
+                  unit: parsed.unit)
+                cfg.numericValue.val = value
               else: unparsedSource.val = source
             else: unparsedSource.val = source
-        r.setInputValue(inputNode, formatNumeric(cfg, cfg.numericValue.val))
+        proc shown(value: float): string =
+          writtenNumberText(cfg, untrack(proc(): WrittenNumber = written.val), value)
+        proc unread(): bool =
+          ## The capture did not read the value (``unmeasured``): nothing is
+          ## shown for it.
+          cfg.unmeasured != nil and cfg.unmeasured().len > 0
+        proc shownNow(): string =
+          ## What the field shows for the row's committed state: an authored
+          ## or typed value that is not a number as written, else the number.
+          let raw = untrack(proc(): string = unparsedSource.val)
+          if raw.len > 0: raw
+          elif untrack(unread): ""
+          else: shown(untrack(proc(): float = cfg.numericValue.val))
+        r.setInputValue(inputNode,
+          if untrack(unread): "" else: shown(cfg.numericValue.val))
 
         # Reactive bind — when ``numericValue`` mutates externally the
         # input mirrors it (e.g. variable updates, undo). When the user
@@ -1216,61 +1414,161 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         # math expression back through ``numericValue.val``.
         createRenderEffect proc() =
           let v = cfg.numericValue.val
-          let displayed = if unparsedSource.val.len > 0: unparsedSource.val else: formatNumeric(cfg, v)
+          let spelled = written.val
+          let displayed = if unparsedSource.val.len > 0: unparsedSource.val
+                          elif unread(): ""
+                          else: writtenNumberText(cfg, spelled, v)
           r.setInputValue(inputNode, displayed)
           r.setAttribute(inputNode, "data-committed-value", displayed)
+
+        # A kept spelling belongs to the value it spells: once the value
+        # moves (a scrub, a step, an undo, a caller's write), it is dropped,
+        # so a value that later returns is written by its value, not by a
+        # spelling it no longer came from.
+        createRenderEffect proc() =
+          let v = cfg.numericValue.val
+          let spelled = untrack(proc(): WrittenNumber = written.val)
+          if spelled.number.len > 0 and not sameNumber(spelled.value, v):
+            var dropped = spelled
+            dropped.number = ""
+            written.val = dropped
 
         createRenderEffect proc() =
           r.setTextContent(unitNode, currentUnitLabel(cfg))
 
         var valueSlotActive = true
         onCleanup(proc() = valueSlotActive = false)
+
+        # Typed or pasted text that is not a number with a unit the row
+        # admits (`var(--a)`, `auto`, `calc(100% - 8px)`, `2 px`, `10deg` in
+        # a width). Editor spec "Planned interaction parity": every exposed
+        # property uses the same validation, source writeback, preview
+        # synchronization and undo history, and a refused source edit
+        # restores the control and explains the refusal. So the text is
+        # committed as typed through the row's own commit -- the path a text
+        # row or Raw CSS takes for the property -- and is written, or refused
+        # with the validator's or the writer's reason. It is never dropped
+        # without one. Empty text, or the text the field already shows,
+        # commits nothing (as in the box model: removing a declaration is
+        # Reset). A row whose number is written into a larger value
+        # (``numericCssValue``: Rotation's angle inside `transform`) cannot
+        # write other text there, and says so.
+        # The text a refusal put back in the field. Leaving the field right
+        # after a refusal re-reads that text; that is not a new commit, and
+        # the refusal's reason stays until the user commits something.
+        var restoredText = ""
+        proc clearRefusal(text: string) =
+          ## A commit that writes nothing -- an empty field, or the value
+          ## already in place -- clears the reason of an earlier refusal (a
+          ## read-only row keeps saying why it is read-only).
+          let restored = restoredText
+          restoredText = ""
+          if text.len > 0 and text == restored: return
+          if cfg.commitMessage != nil and (cfg.readOnlyReason == nil or
+              untrack(cfg.readOnlyReason).len == 0):
+            cfg.commitMessage.val = ""
+
+        proc commitTypedText(raw: string) =
+          let text = raw.strip()
+          let priorRaw = unparsedSource.val
+          if text.len == 0 or text == priorRaw:
+            # The value already in place, or nothing: no edit, and a reason
+            # shown for an earlier refusal no longer applies.
+            clearRefusal(text)
+            r.setInputValue(inputNode, shownNow())
+            return
+          var units: seq[string]
+          for option in cfg.availableUnits:
+            if option.code.len > 0: units.add option.code
+          let refusal =
+            if cfg.cssProperty.len == 0 or cfg.numericCssValue != nil:
+              cfg.name & " takes a number" &
+                (if units.len > 0: " in " & units.join(", ") else: "") &
+                "; " & text & " is not one."
+            else: ""
+          if refusal.len > 0:
+            if cfg.commitMessage != nil: cfg.commitMessage.val = refusal
+            restoredText = shownNow()
+            r.setInputValue(inputNode, restoredText)
+            return
+          unparsedSource.val = text
+          r.setInputValue(inputNode, text)
+          restoredText = ""
+          commitText(text, proc() =
+            unparsedSource.val = priorRaw
+            restoredText = shownNow()
+            r.setInputValue(inputNode, restoredText))
+
         let commit = proc() =
           if not valueSlotActive: return
           let raw = r.inputValue(inputNode)
-          let parsed = parseNumericInput(raw)
-          var nextUnit = cfg.numericUnit.val
-          var supported = parsed.unit.len == 0
-          for unit in cfg.availableUnits:
-            if parsed.unit.len > 0 and unit.code == parsed.unit:
-              nextUnit = unit
-              supported = true
-          if parsed.value.isSome and supported:
-            var v = parsed.value.get
-            if cfg.numericMin.isSome and v < cfg.numericMin.get:
-              v = cfg.numericMin.get
-            if cfg.numericMax.isSome and v > cfg.numericMax.get:
-              v = cfg.numericMax.get
+          let typed = readTypedNumber(raw)
+          if typed.isSome:
+            let (v, nextUnit, spelled) = typed.get
             let priorValue = cfg.numericValue.val
             let priorUnit = cfg.numericUnit.val
             let priorRaw = unparsedSource.val
-            if v == priorValue and nextUnit.code == priorUnit.code:
-              r.setInputValue(inputNode, formatNumeric(cfg, v))
+            let priorWritten = written.val
+            # Nothing to write when the row would write what it already
+            # writes: the same value, unit and spelling. A row showing a value
+            # that is not a number (`var(--a)`) writes a typed number even
+            # when it equals the number the row last held.
+            if priorRaw.len == 0 and sameNumber(v, priorValue) and
+                nextUnit.code == priorUnit.code and
+                writtenNumberText(cfg, spelled, v) ==
+                  writtenNumberText(cfg, priorWritten, priorValue) and
+                (if spelled.unit.len > 0: spelled.unit else: nextUnit.code) ==
+                  writtenUnitText(cfg, priorWritten):
+              clearRefusal(raw.strip())
+              r.setInputValue(inputNode, shown(v))
               return
-            unparsedSource.val = ""
-            cfg.numericUnit.val = nextUnit
-            cfg.numericValue.val = v
-            r.setInputValue(inputNode, formatNumeric(cfg, v))
+            batch(proc() =
+              unparsedSource.val = ""
+              written.val = spelled
+              cfg.numericUnit.val = nextUnit
+              cfg.numericValue.val = v)
+            r.setInputValue(inputNode, shown(v))
+            restoredText = ""
             commitValue(proc() =
-              cfg.numericValue.val = priorValue
-              cfg.numericUnit.val = priorUnit
-              unparsedSource.val = priorRaw
-              r.setInputValue(inputNode, formatNumeric(cfg, priorValue)))
+              batch(proc() =
+                written.val = priorWritten
+                cfg.numericValue.val = priorValue
+                cfg.numericUnit.val = priorUnit
+                unparsedSource.val = priorRaw)
+              restoredText = shownNow()
+              r.setInputValue(inputNode, restoredText))
           else:
-            # Reject garbage — restore the previous value so the input
-            # never displays an unparseable string after losing focus.
-            r.setInputValue(inputNode, formatNumeric(cfg, cfg.numericValue.val))
+            commitTypedText(raw)
         r.addEventListener(inputNode, "change", commit)
         r.addEventListener(inputNode, "blur", commit)
+        numericTypedCommit = proc(text: string) =
+          r.setInputValue(inputNode, text)
+          commit()
         attachNumericKeySteps(r, inputNode, cfg.numericStep)
 
         let cycleUnit = proc() =
           if not valueSlotActive: return
+          # A value that is not a number has no unit to change, as it has no
+          # number to scrub.
+          if unparsedSource.val.len > 0:
+            if cfg.commitMessage != nil: cfg.commitMessage.val = "Type a numeric value to replace this expression."
+            return
           let nxt = nextUnit(cfg)
           let priorUnit = cfg.numericUnit.val
           if nxt.code == priorUnit.code: return
-          cfg.numericUnit.val = nxt
-          commitValue(proc() = cfg.numericUnit.val = priorUnit)
+          # The typed spelling of a unit belongs to that unit: cycling away
+          # drops it, so cycling back writes the chip's code (`px`, not `PX`).
+          let priorWritten = written.val
+          batch(proc() =
+            if priorWritten.unit.len > 0:
+              var dropped = priorWritten
+              dropped.unit = ""
+              written.val = dropped
+            cfg.numericUnit.val = nxt)
+          commitValue(proc() =
+            batch(proc() =
+              written.val = priorWritten
+              cfg.numericUnit.val = priorUnit))
         r.addEventListener(unitNode, "click", cycleUnit)
         installPopoverTrigger(unitNode)
 
@@ -1290,6 +1588,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         var dragStartX = 0.0
         var dragStartY = 0.0
         var dragStartValue = 0.0
+        var dragStartWritten: WrittenNumber
         var dragMoved = false
 
         let applyScrub = proc(x, y: float; shift, alt: bool) =
@@ -1300,7 +1599,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
             cfg.numericMin, cfg.numericMax)
           dragMoved = v != dragStartValue
           cfg.numericValue.val = v
-          r.setInputValue(inputNode, formatNumeric(cfg, v))
+          r.setInputValue(inputNode, shown(v))
 
         let scrubStart = proc(x, y: float; shift, alt: bool) =
           if not active or unparsedSource.val.len > 0:
@@ -1311,6 +1610,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
           dragStartX = x
           dragStartY = y
           dragStartValue = cfg.numericValue.val
+          dragStartWritten = written.val
         let scrubEnd = proc(x, y: float; shift, alt: bool) =
           if not dragArmed: return
           dragArmed = false
@@ -1322,17 +1622,33 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
           # edits. The signal updates live so the preview follows the
           # pointer; the source is written once, when the hand stops.
           if dragMoved:
+            # A scrub from a unitless zero of a length or an angle moves it
+            # into the property's unit, which the chip then shows
+            # (``bareNumberUnit``).
+            let priorUnit = cfg.numericUnit.val
+            let bare = bareValueUnit(cfg, cfg.numericValue.val)
+            if bare.isSome: cfg.numericUnit.val = bare.get
             commitValue(proc() =
-              cfg.numericValue.val = dragStartValue
-              r.setInputValue(inputNode, formatNumeric(cfg, dragStartValue)))
+              batch(proc() =
+                written.val = dragStartWritten
+                cfg.numericValue.val = dragStartValue
+                cfg.numericUnit.val = priorUnit)
+              r.setInputValue(inputNode, shown(dragStartValue)))
+          else:
+            # Back where it started: nothing is written, and the value keeps
+            # the spelling it had.
+            written.val = dragStartWritten
+            r.setInputValue(inputNode, shown(dragStartValue))
         # On the in-field label, and on the legacy gutter node too: the
         # gutter is display:none now, but the headless scrub tests resolve
         # `label-scrubber` and firing at it must still drive the drag.
         let cancelScrub = proc() =
           if not dragArmed: return
           dragArmed = false
-          cfg.numericValue.val = dragStartValue
-          r.setInputValue(inputNode, formatNumeric(cfg, dragStartValue))
+          batch(proc() =
+            written.val = dragStartWritten
+            cfg.numericValue.val = dragStartValue)
+          r.setInputValue(inputNode, shown(dragStartValue))
         onCleanup(proc() =
           cancelScrub()
           active = false)
@@ -1411,7 +1727,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         var swatchNode: E
         var hexInput: E
         let row = ui(r):
-          tdiv(display = "flex", flex = "1",
+          tdiv(`data-property-row-field` = "true",
+                display = "flex", flex = "1",
                 align_items = "center", gap = "6px",
                 min_width = "0",
                 height = prInputHeight,
@@ -1430,7 +1747,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                   user_select = "none", flex_shrink = "0",
                   white_space = "nowrap", overflow = "hidden",
                   text_overflow = "ellipsis", max_width = "40%"):
-              text cfg.name
+              text inspectorFieldName(cfg.name)
             tdiv(
               ref = swatchNode,
               role = "button",
@@ -1502,17 +1819,30 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
               return false
             if cfg.onAsyncCommitValue != nil:
               let submittedGeneration = valueSlotGeneration
+              # Enter in a channel / HSL field commits and keeps the picker
+              # open; read the popup's choice now, before completion.
+              let closeOnSuccess = colorState.commitCloses
               colorState.pending.val = true
+              var completed = false
+              var accepted = false
               cfg.onAsyncCommitValue(value, proc(ok: bool) =
+                completed = true
+                accepted = ok
                 if not rowAlive or submittedGeneration != valueSlotGeneration: return
                 colorState.pending.val = false
                 if ok:
                   cfg.colorValue.val = value
-                  colorState.open.val = false
+                  if closeOnSuccess: colorState.open.val = false
+                  # Still open after a committed Enter: Cancel / Escape now
+                  # return to the committed colour, also when the source
+                  # confirmed it asynchronously.
+                  else: colorState.markColorDraftCommitted()
                   if cfg.onChange != nil: cfg.onChange()
                 else:
                   colorState.diagnostic.val = "The source color edit was refused.")
-              return false
+              # A commit that completed before returning reports its result,
+              # so the popup does not mistake a confirmed edit for a refusal.
+              return completed and accepted
             let rejected = if cfg.commitRejected != nil: cfg.commitRejected.val else: 0
             # Refusal must not transiently mutate the reactive value: that
             # rebuilds this slot and disposes the still-open error/draft UI.
@@ -1546,11 +1876,13 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         var choiceWrap: E
         let wrapped = ui(r):
           tdiv(ref = choiceWrap,
+                `data-property-row-field` = "true",
                 display = "flex", flex = "1", align_items = "center",
                 gap = "6px", min_width = "0",
                 height = prInputHeight,
                 padding = prInputPadding,
                 background_color = prInputBg,
+                border = prInputBorder,
                 border_radius = prInputRadius,
                 overflow = "hidden"):
             span(`data-property-row-field-label` = "true",
@@ -1559,7 +1891,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                   user_select = "none", flex_shrink = "0",
                   white_space = "nowrap", overflow = "hidden",
                   text_overflow = "ellipsis", max_width = "52%"):
-              text cfg.name
+              text inspectorFieldName(cfg.name)
         r.appendChild(valueSlot, wrapped)
         let host = ui(r):
           tdiv(
@@ -1613,7 +1945,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         if pillWidth > roomForPills:
           r.mountChevronChoice(host, vm, onPick, variant = cgvTransparent)
         else:
-          r.mountSegmentedChoice(host, vm, onPick, variant = cgvTransparent)
+          r.mountSegmentedChoice(host, vm, onPick, variant = cgvTransparent,
+            quietActive = true)  # short strips: accent text, no fill
 
         # When the bound signal is updated externally, mirror the
         # selection into the VM so the segmented control stays in
@@ -1634,7 +1967,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       of prkText:
         var inputNode: E
         let row = ui(r):
-          tdiv(display = "flex", flex = "1",
+          tdiv(`data-property-row-field` = "true",
+                display = "flex", flex = "1",
                 align_items = "center", gap = "6px",
                 min_width = "0",
                 height = prInputHeight,
@@ -1653,7 +1987,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                   user_select = "none", flex_shrink = "0",
                   white_space = "nowrap", overflow = "hidden",
                   text_overflow = "ellipsis", max_width = "46%"):
-              text cfg.name
+              text inspectorFieldName(cfg.name)
             input(
               ref = inputNode,
               `data-property-row-input` = "true",
@@ -1701,12 +2035,9 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
                 height = prInputHeight):
             input(
               ref = checkboxNode,
+              class = "isonim-checkbox",
               `data-property-row-input` = "true",
-              `aria-label` = "Toggle " & cfg.name,
-              width = "14px",
-              height = "14px",
-              margin = "0",
-              cursor = "pointer")
+              `aria-label` = "Toggle " & cfg.name)
             # Phase H: the boolean kind has no inline-prefix pattern —
             # the checkbox already encodes the value visually. The
             # label sits to the right of the checkbox as muted text so
@@ -1799,10 +2130,147 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
   r.addEventListener(bindNode, "click", bindHandler)
   installPopoverTrigger(bindNode)
 
-  let moreHandler = proc() =
-    if cfg.onMore != nil: cfg.onMore()
-  r.addEventListener(moreNode, "click", moreHandler)
-  r.addEventListener(moreNode, "keydown", moreHandler)
+  # The row's property actions (editor spec "Property row pattern": "More
+  # (⫶): overflow for Copy property, Paste property, Reset, and Right-click
+  # -> Detach Variable"; "Universal Patterns": "right-click property ->
+  # Copy"). The More button and a right-click on the row open the same menu.
+  # It was an enabled, focusable button that no section gave a handler, so a
+  # click did nothing at all.
+  #
+  # A paste goes through the row's own commit: the pasted value is put into
+  # the control exactly as if it had been typed there, so validation, source
+  # write-back, preview and undo are the ones the control already has, and a
+  # value this property cannot take is refused with the row's own message.
+  proc refusePaste(message: string) =
+    if cfg.commitMessage != nil: cfg.commitMessage.val = message
+
+  proc pasteValue(raw: string) =
+    if not rowAlive: return
+    let value = raw.strip()
+    let refusal = "Cannot paste " & value & " into " & cfg.name & "."
+    case cfg.kind
+    of prkNumeric:
+      # As if typed into the field: a number is read as the field reads it,
+      # and other text is committed as typed for the property to validate,
+      # or refused with its reason (``commitTypedText``).
+      if value.len > 0 and numericTypedCommit != nil:
+        numericTypedCommit(value)
+        return
+      let typed = readTypedNumber(value)
+      if typed.isNone:
+        refusePaste(refusal)
+        return
+      let (v, nextUnit, spelled) = typed.get
+      let priorValue = cfg.numericValue.val
+      let priorUnit = cfg.numericUnit.val
+      let priorWritten = written.val
+      batch(proc() =
+        written.val = spelled
+        cfg.numericUnit.val = nextUnit
+        cfg.numericValue.val = v)
+      commitValue(proc() =
+        batch(proc() =
+          written.val = priorWritten
+          cfg.numericValue.val = priorValue
+          cfg.numericUnit.val = priorUnit))
+    of prkColor:
+      let color = normalizedSourceColor(value)
+      if color.len == 0:
+        refusePaste(refusal)
+        return
+      let previous = cfg.colorValue.val
+      cfg.colorValue.val = color
+      commitValue(proc() = cfg.colorValue.val = previous)
+    of prkChoice:
+      var known = false
+      for option in cfg.choiceOptions:
+        if option.value == value: known = true
+      if not known:
+        refusePaste(refusal)
+        return
+      let previous = cfg.choiceValue.val
+      cfg.choiceValue.val = value
+      commitValue(proc() = cfg.choiceValue.val = previous)
+    of prkText:
+      let previous = cfg.textValue.val
+      cfg.textValue.val = value
+      commitValue(proc() = cfg.textValue.val = previous)
+    of prkBoolean:
+      if value notin ["true", "false"]:
+        refusePaste(refusal)
+        return
+      let previous = cfg.booleanValue.val
+      cfg.booleanValue.val = value == "true"
+      commitValue(proc() = cfg.booleanValue.val = previous)
+
+  # Reset commits an empty value through this row's own commit, which plans
+  # it as removing the declaration that sets the property: the same
+  # validation, write-back, preview and undo entry as a typed value.
+  var resetAction: proc() {.closure.} = nil
+  if cfg.resetReason != nil:
+    resetAction = proc() = commitText("")
+  let actionsConfig = PropertyActionsConfig(
+    name: cfg.name,
+    clipboard: cfg.clipboard,
+    copyValue: proc(): string = currentCssValue(),
+    copyProperty: cfg.cssProperty,
+    paste: proc(value: string) = pasteValue(value),
+    unavailableReason: proc(): string =
+      if cfg.cssProperty.len == 0:
+        "This row is not connected to a source property."
+      elif cfg.readOnlyReason != nil: cfg.readOnlyReason()
+      else: "",
+    resetReason: cfg.resetReason,
+    reset: resetAction,
+    detach: cfg.onDetachRequest,
+    isBound: proc(): bool =
+      if cfg.bindingReactive != nil: cfg.bindingReactive().isSome
+      else: cfg.binding.isSome)
+  # Mounted on first use, owned by the row: the inspector has dozens of rows
+  # and almost none of their menus are ever opened.
+  let rowOwner = getOwner()
+  var actionsMenu: PropertyActionsMenu[E]
+  var actionsMounted = false
+  proc toggleActions() =
+    if not rowAlive: return
+    if cfg.onMore != nil:
+      cfg.onMore()
+      return
+    if not actionsMounted:
+      actionsMounted = true
+      runWithOwner(rowOwner, proc() =
+        actionsMenu = mountPropertyActionsMenu[R, E](r, root, moreNode, actionsConfig))
+    if actionsMenu.state.isOpen.val: actionsMenu.close()
+    else: actionsMenu.open()
+  r.addEventListener(moreNode, "click", proc() = toggleActions())
+  installPopoverTrigger(moreNode)
+  r.addEventListener(root, "contextmenu", proc(ev: auto) =
+    mixin preventDefault
+    # Inside the row's text field the browser's own Cut / Copy / Paste menu
+    # is what the user is asking for.
+    if isEditableEventTarget(ev): return
+    when compiles(ev.preventDefault()):
+      ev.preventDefault()
+    elif defined(js):
+      proc prevent(event: typeof(ev)) {.importjs: "#.preventDefault()".}
+      prevent(ev)
+    if actionsMounted and actionsMenu.state.isOpen.val: return
+    toggleActions())
+
+  # Section search (editor spec "Section catalogue": "filters sections by
+  # name and properties by label ... highlight the matched rows"). The row
+  # registers its label and CSS property with the section it is mounted in.
+  let search = registerInspectorSearchText(cfg.name & " " & cfg.cssProperty)
+  # The section's raw CSS commits each declaration through the row that
+  # edits its property (editor spec "Universal Patterns": Raw CSS toggle).
+  registerSectionCssRow(cfg.sourceWiring)
+  if search != nil:
+    let searchable = cfg.name & " " & cfg.cssProperty
+    createRenderEffect proc() =
+      let hit = searchTextMatches(searchable, search.query())
+      r.setAttribute(root, "data-inspector-search-match",
+        if hit: "true" else: "false")
+      r.setStyle(root, "background-color", if hit: prSearchMatchBg else: "")
 
   # ------------------------------------------------------------------------- #
   #  Phase G+1: the bind/scope slot's scope half.
@@ -1826,13 +2294,13 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
   #  rendered padding. A picker that only records a preference and
   #  waits for the next keystroke would look inert.
   # ------------------------------------------------------------------------- #
+  var scopeStrip: E
+  var hasScopeStrip = false
   if cfg.scopeOptions != nil:
-    # Compound rows may occupy half an inspector column. Keep native source
-    # choices on their own line so their labels/counts cannot squeeze a real
-    # typing/scrubbing control to zero width.
-    r.appendChild(root, scopeSlot)
-    r.setStyle(scopeSlot, "justify-content", "flex-end")
-    r.setStyle(scopeSlot, "width", "100%")
+    # The scope chip sits on the field's own line, after the field: one
+    # property, one row (it had a line of its own under every field). A
+    # row in a side-by-side pair is too narrow for both, so there the line
+    # wraps and the chip drops under the field (browser.nim, "scope chip").
     let scopeOptionsThunk = cfg.scopeOptions
     let rowName = cfg.name
     proc thenCommit(inner: proc()): proc() =
@@ -1842,10 +2310,71 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       result = proc() =
         if inner != nil: inner()
         commitValue()
+    # Detach (editor spec "Inspector UI for Shared Properties": a shared
+    # property shows "[Detach]", which "breaks the element out of the shared
+    # value and gives it an inline override"; "Edit Routing -- Detach from
+    # token": only this element changes). Choosing the local-instance chip
+    # already re-commits the row's current value there, which is exactly
+    # that override, so Detach is that chip's own action, offered by name
+    # while the row commits at a shared scope and the local instance can be
+    # written. It is updated from the strip's own option snapshot below
+    # rather than by a second scope computation per row.
+    var detachNode: E
+    var detachAction: proc() = nil
+    let detachEl = ui(r):
+      tdiv(
+        ref = detachNode,
+        role = "button",
+        tabindex = "0",
+        `data-property-row-detach` = "true",
+        display = "none",
+        align_items = "center",
+        height = prInputHeight,
+        padding = "0 4px",
+        color = prMoreColor,
+        font_size = "10px",
+        cursor = "pointer",
+        user_select = "none",
+        white_space = "nowrap"):
+        text "Detach"
+    proc detach() =
+      # Run a reference of our own. The action chooses the local scope, and
+      # the selection change that follows rebuilds the scope options, which
+      # reassigns `detachAction`: called through the variable, the running
+      # closure's environment was freed under it (ARC/ORC) and the commit it
+      # makes next read a freed row config. `callOwned` (choice_row.nim,
+      # which guards the chips' own handlers) takes it as a `sink`, a counted
+      # reference; a plain `let` copy may be inferred a cursor and is not.
+      if detachAction != nil: callOwned(detachAction)
+    r.addEventListener(detachNode, "click", proc() = detach())
+    bindChoiceKeyboard(r, detachNode, true, proc() = detach())
+    proc scopeAttr(option: CompactChoiceOption; name: string): string =
+      for (key, value) in option.dataAttrs:
+        if key == name: return value
+    var initialOptionCount = 0
     proc wrappedScopeOptions(): seq[CompactChoiceOption] =
       result = scopeOptionsThunk()
-      for option in result.mitems:
+      initialOptionCount = result.len
+      var shared = -1
+      var local = -1
+      for i, option in result.mpairs:
         option.onChoose = thenCommit(option.onChoose)
+        let kind = option.scopeAttr("data-source-scope-kind")
+        if kind == $sskLocalInstance:
+          if option.enabled: local = i
+        elif option.selected and kind.len > 0:
+          shared = i
+      if shared >= 0 and local >= 0:
+        detachAction = result[local].onChoose
+        let label = "Detach " & cfg.cssProperty & " from " &
+          result[shared].scopeAttr("data-source-scope-label")
+        r.setAttribute(detachNode, "aria-label", label)
+        r.setAttribute(detachNode, "title", label)
+        r.setStyle(detachNode, "display", "inline-flex")
+      else:
+        detachAction = nil
+        r.setStyle(detachNode, "display", "none")
+    r.appendChild(scopeSlot, detachEl)
     let strip = renderCompactChoiceRow[R, E](r, "",
       "Choose source scope for " & rowName, wrappedScopeOptions,
       visibleLimit = 1, labelWidth = "0", minHeight = prInputHeight)
@@ -1854,9 +2383,12 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
     # inspector still resolves the control in the new one.
     r.setAttribute(strip.root, "data-inspector-scope-selector", "true")
     r.setAttribute(strip.root, "data-compact-choice-strip", "true")
-    r.setAttribute(strip.root, "data-source-scope-count",
-      $scopeOptionsThunk().len)
+    # The strip has just resolved its initial options. Resolving the whole
+    # scope/admission graph a second time solely to count it duplicates work.
+    r.setAttribute(strip.root, "data-source-scope-count", $initialOptionCount)
     r.appendChild(scopeSlot, strip.root)
+    scopeStrip = strip.root
+    hasScopeStrip = true
 
   # Shared edits expose their actual destination and mapped impact before the
   # next value commit. This projection never plans or writes source itself.
@@ -1867,7 +2399,8 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
            display = "none", width = "100%", min_width = "0",
            box_sizing = "border-box",
            padding = "4px 6px", border_radius = "4px",
-           background_color = "#171923", font_size = "10px",
+           background_color = "var(--isonim-bg-surface, #F2EFE9)",
+           color = "var(--isonim-text-secondary, #4A4742)", font_size = "10px",
            line_height = "1.4", overflow_wrap = "anywhere"):
         span(ref = impactText, white_space = "pre-line"): text ""
     r.appendChild(root, impact)
@@ -1900,6 +2433,18 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
           "\nOther uses of this shared source may change."
       r.setTextContent(impactText, descriptions.join("\n\n"))
       r.setStyle(impact, "display", if descriptions.len > 0: "block" else: "none")
+      # Where the value is written, on the scope chip's tooltip. The impact
+      # box above stays for rows without a chip; the Inspector hides it.
+      if hasScopeStrip:
+        var details = sourceScopeDetails(selected)
+        if descriptions.len > 0: details.add "\n\n" & descriptions.join("\n\n")
+        r.setAttribute(scopeStrip, "title", details)
+
+  if hasScopeStrip and cfg.sourceScopeChoices == nil and
+      cfg.selectedSourceScope != nil:
+    let selectedOnly = cfg.selectedSourceScope
+    createRenderEffect proc() =
+      r.setAttribute(scopeStrip, "title", sourceScopeDetails(selectedOnly()))
 
   # ------------------------------------------------------------------------- #
   #  Phase G+1: the refusal line.
@@ -1921,9 +2466,12 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
         `data-property-row-message` = "true",
         role = "status",
         `aria-live` = "polite",
-        padding = "0 0 2px " & prLabelWidth,
-        font_size = "10px",
-        line_height = "1.35",
+        # Directly under the field and aligned with its left edge, with
+        # room below, so it reads as belonging to this field and not to
+        # the next one (Nikolay, 2026-12-05).
+        padding = "2px 0 8px",
+        font_size = "11px",
+        line_height = "14px",
         color = prMessageColor):
         text ""
     r.appendChild(root, messageEl)
@@ -1934,6 +2482,10 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       r.setTextContent(messageNode, text)
       r.setAttribute(messageNode, "data-property-row-message-visible",
         if text.len > 0: "true" else: "false")
+      r.setStyle(messageNode, "color",
+        if refusal.len > 0: prMessageColor else: "var(--isonim-text-muted, #646058)")
+      r.setStyle(messageNode, "opacity",
+        if refusal.len > 0: "1" else: "0.78")
       r.setStyle(messageNode, "display", if text.len > 0: "block" else: "none")
 
   if cfg.readOnlyReason != nil:

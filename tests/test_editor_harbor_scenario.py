@@ -35,15 +35,17 @@ from helpers.editor_context_evidence import resolve_context, identity as context
 from helpers.editor_workspace_roles import source_role
 import urllib.error
 import urllib.request
+from helpers.review_daemon_token import headers as review_headers
+from helpers.harbor_consumer import resolved_harbor_executable
 from helpers.editor_process_observer import (
-    process_observer, optional_sibling_available, capture_owned, reap_owned,
+    process_observer, optional_sibling_available, capture_owned, require_gone, signal_own_child_group,
     require_exit,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 HARBOR = source_role(ROOT, 'agent-harbor',
-                      override=os.environ.get('ISONIM_AGENT_HARBOR_SIBLING'),
-                      required=False)
+                     override=os.environ.get('ISONIM_AGENT_HARBOR_SIBLING'),
+                     required=False)
 SCENARIO = ROOT / 'tests/scenarios/agent-harbor/editor-session-continuity.yaml'
 FIRST = 'Remember the token ISONIM_CONTEXT_7309 for this conversation. Reply only with that token.'
 SECOND = ('What token did I ask you to remember? Reply with that token and the instruction sentinel '
@@ -117,9 +119,13 @@ class EditorHarborScenario(unittest.TestCase):
         provider = fixture / 'mock-agent'
         shutil.copyfile(provider_source, provider)
         provider.chmod(0o755)
+        # Arguments are read only for the programs this test identifies by
+        # them: the daemon (and its --internal-harbor-runtime helper, the same
+        # program), the provider copy, and the Harbor service once selected.
+        OBSERVER.name_program(daemon.resolve(), provider.resolve())
         provider_sha = hashlib.sha256(provider_source.read_bytes()).hexdigest()
         self.assertEqual(hashlib.sha256(provider.read_bytes()).hexdigest(), provider_sha,
-                          'The sandbox-visible provider must be the exact official build')
+                         'The sandbox-visible provider must be the exact official build')
         (workspace / 'isonim.nimble').write_text('# actual isolated project boundary\n')
         (workspace / 'AGENTS.md').write_text('Current project guidance: first turn.\n')
         self.submitted_contexts = {}
@@ -170,7 +176,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
         env['AH_DAEMON_DB_PATH'] = str(inherited)
         identities = {}
         for repo in (ROOT, HARBOR, source_role(ROOT, 'nim-agents'),
-                      source_role(ROOT, 'nim-agent-harbor')):
+                     source_role(ROOT, 'nim-agent-harbor')):
             identities[repo.name] = {'head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip(),
                                     'diff_sha256': hashlib.sha256(subprocess.check_output(['git', 'diff', 'HEAD'], cwd=repo)).hexdigest()}
         identities['daemon_sha256'] = hashlib.sha256(daemon.read_bytes()).hexdigest()
@@ -191,8 +197,8 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
         child = subprocess.Popen([str(daemon), 'serve', '--agent-routes-only', '--config', str(config),
                                   '--bind', '127.0.0.1', '--port', '0', '--workspace', str(workspace),
                                   '--default-assistant-prompt', str(ROOT / 'prompts/ai-assistant.md')],
-                                  cwd=workspace, env=env, stdout=log, stderr=subprocess.PIPE, text=True,
-                                  start_new_session=True)
+                                 cwd=workspace, env=env, stdout=log, stderr=subprocess.PIPE, text=True,
+                                 start_new_session=True)
         reader = OwnedStderrReader(child.stderr, log, lines)
         reader.start()
         workers = {}
@@ -200,6 +206,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
         try:
             harbor_url = None
             base = None
+            seen = []  # Startup diagnostics, including the Reprobuild consumer report.
             deadline = time.monotonic() + 15
             while time.monotonic() < deadline:
                 self.assertIsNone(child.poll(), 'daemon exited; inspect daemon.log')
@@ -207,12 +214,13 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                     line = lines.get(timeout=.2)
                 except queue.Empty:
                     continue
+                seen.append(line)
                 match = re.search(r'IsoNim: using (.+) via REST at (http://127\.0\.0\.1:\d+)', line)
                 if match:
                     executable = Path(match[1]).resolve()
+                    OBSERVER.name_program(executable)
                     self.assertTrue(executable.is_relative_to(HARBOR.resolve()), 'must use this workspace producer export')
-                    exported = (HARBOR / '.repro/isonim-runtime/harbor-executable').read_text().strip()
-                    self.assertEqual(executable, Path(exported).resolve())
+                    self.assertEqual(executable, resolved_harbor_executable('\n'.join(seen), HARBOR))
                     harbor_url = match[2]
                 match = re.match(r'READY (\d+)\s*$', line)
                 if match:
@@ -220,6 +228,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                     break
             self.assertIsNotNone(base, 'bounded daemon readiness failed')
             self.base = base
+            self.daemon_env = env
             native = processes()[child.pid]
             self.assertEqual(native[2][0], str(daemon))
             loaded = Path(f'/proc/{child.pid}/exe') if sys.platform == 'linux' else Path(native[3])
@@ -244,17 +253,26 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                         self.assertFalse(health['postgres_reachable'])
                         self.assertFalse(health['schema_version_current'])
                     self.assertLess(time.monotonic()-started,1,'owned preparation blocked unrelated HTTP')
-                    try: line=lines.get(timeout=.1)
+                    # Drain every line already emitted before the next probe.
+                    # The daemon logs each probe and Reprobuild reports progress,
+                    # so reading one line per probe falls behind the stream and
+                    # can reach the selection line only after the bound expires.
+                    try: batch=[lines.get(timeout=.1)]
                     except queue.Empty:
                         if pending.done(): first_draft=pending.result()
                         continue
-                    match=re.search(r'IsoNim: using (.+) via REST at (http://127\.0\.0\.1:\d+)',line)
-                    if match:
-                        executable=Path(match[1]).resolve()
-                        self.assertTrue(executable.is_relative_to(HARBOR.resolve()))
-                        exported=(HARBOR/'.repro/isonim-runtime/harbor-executable').read_text().strip()
-                        self.assertEqual(executable,Path(exported).resolve())
-                        harbor_url=match[2]
+                    while True:
+                        try: batch.append(lines.get_nowait())
+                        except queue.Empty: break
+                    for line in batch:
+                        seen.append(line)
+                        match=re.search(r'IsoNim: using (.+) via REST at (http://127\.0\.0\.1:\d+)',line)
+                        if match:
+                            executable=Path(match[1]).resolve()
+                            OBSERVER.name_program(executable)
+                            self.assertTrue(executable.is_relative_to(HARBOR.resolve()))
+                            self.assertEqual(executable,resolved_harbor_executable('\n'.join(seen),HARBOR))
+                            harbor_url=match[2]
                 first_draft=pending.result()
             self.assertIsNotNone(harbor_url,'automatic local producer REST selection was not used')
             self.harbor_url = harbor_url
@@ -265,7 +283,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                         and '--rest-port' in owned[pid][2] and '--pid-file' in owned[pid][2]]
             self.assertEqual(len(services), 1, 'exactly one owned Harbor service')
             helpers=[pid for pid in descendants(owned,child.pid) if pid in owned
-                      and owned[pid][2] and '--internal-harbor-runtime' in owned[pid][2]]
+                     and len(owned[pid][2])>1 and owned[pid][2][1]=='--internal-harbor-runtime']
             self.assertEqual(len(helpers),1,'automatic selection owns one isolated preparation helper')
             helper_pid=helpers[0]
             helper_args=owned[helper_pid][2]
@@ -281,12 +299,14 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
             service_pids=[pid for pid in descendants(owned,child.pid) if pid in owned
                           and owned[pid][2] in services]
             self.assertEqual(len(service_pids),1)
-            self.assertEqual(os.getsid(service_pids[0]),helper_pid)
+            # helper -> owned-child supervisor -> session leader -> ... -> service
+            supervisor=owned[os.getsid(service_pids[0])][0]
+            self.assertEqual(owned[supervisor][0],helper_pid,'the Harbor service is not owned through the helper')
             (artifacts/'owned-preparation-proof.json').write_text(json.dumps({
                 'helperPid':helper_pid,'servicePid':service_pids[0],
                 'helperDirectoryMode':0o700,'readyFileMode':0o600,
                 'daemonSha256':identities['daemon_sha256'],
-                'producerExecutable':str(executable),'sameOwnedSession':True},indent=2))
+                'producerExecutable':str(executable),'ownedThroughHelperSupervisor':True},indent=2))
             state_dir = Path(services[0][services[0].index('--pid-file') + 1]).parent
             self.assertNotEqual(state_dir, inherited.parent)
             self.assertEqual(state_dir.stat().st_mode & 0o777,0o700)
@@ -336,7 +356,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                 # its exec-before-playback PID in our proc mount's kernel mapping.
                 if sys.platform == 'linux':
                     namespace_lines = [line for line in Path(f'/proc/{chat_workers[index]}/status').read_text().splitlines()
-                                        if line.startswith('NSpid:')]
+                                       if line.startswith('NSpid:')]
                     self.assertEqual(len(namespace_lines), 1)
                     namespace_pids = [int(value) for value in namespace_lines[0].split()[1:]]
                     self.assertEqual(namespace_pids[0], chat_workers[index])
@@ -347,22 +367,22 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                 self.assertEqual(launched, {'pid': provider_pid, 'scenario': scenario_paths[index]})
                 self.assertEqual(Path(candidates[chat_workers[index]][3]).resolve(), provider)
                 actual_executable = (Path(f'/proc/{chat_workers[index]}/exe')
-                                      if sys.platform == 'linux'
-                                      else Path(candidates[chat_workers[index]][3]))
+                                     if sys.platform == 'linux'
+                                     else Path(candidates[chat_workers[index]][3]))
                 loaded_sha = hashlib.sha256(actual_executable.read_bytes()).hexdigest()
                 self.assertEqual(loaded_sha, provider_sha,
-                                  'Actual running provider must load the exact official bytes')
+                                 'Actual running provider must load the exact official bytes')
                 (artifacts / f'provider-identity-{index}.json').write_text(json.dumps(
                     {'backend_id': backend_ids[index], 'observer_pid': chat_workers[index],
-                      'starttime': candidates[chat_workers[index]][1], 'starttime_kind': OBSERVER.starttime_kind,
-                      'executable': candidates[chat_workers[index]][3], 'executable_sha256': loaded_sha,
-                      'provider_source_sha256': provider_sha, 'namespace_pids': namespace_pids,
-                      'scenario': scenario_paths[index]}, indent=2))
+                     'starttime': candidates[chat_workers[index]][1], 'starttime_kind': OBSERVER.starttime_kind,
+                     'executable': candidates[chat_workers[index]][3], 'executable_sha256': loaded_sha,
+                     'provider_source_sha256': provider_sha, 'namespace_pids': namespace_pids,
+                     'scenario': scenario_paths[index]}, indent=2))
                 self.assertIn(scenario_paths[index], candidates[chat_workers[index]][2])
                 workers.update(candidates)
                 self.observe_idle_workers(workers)
                 self.assertEqual(self.post('/api/agent/cancel', {'sessionId': draft['sessionId']}, 409)['error'],
-                                  'unsupported_capability')
+                                 'unsupported_capability')
                 self.assert_workers(workers)
             (artifacts / 'workers.json').write_text(json.dumps(workers, indent=2))
             if shutdown_only:
@@ -425,7 +445,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                                                           'history': history}) + '\n')
                     self.assert_workers(workers)
                     self.assertFalse(any(event['type'] == 'log' and event.get('message') == 'user: ' + SECOND
-                                          for event in history['events']), 'followup cannot remain an ambiguous assistant log')
+                                         for event in history['events']), 'followup cannot remain an ambiguous assistant log')
                     inputs = [event['content'] for event in reversed(history['events']) if event['type'] == 'user_input']
                     if len(inputs) >= len(trace) or time.monotonic() >= deadline:
                         break
@@ -452,14 +472,14 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                 try:
                     child.wait(timeout=90)
                 except subprocess.TimeoutExpired:
-                    os.killpg(child.pid, signal.SIGKILL)
+                    signal_own_child_group(child, signal.SIGKILL)
                     child.wait(timeout=5)
                     cleanup_errors.append('owned daemon shutdown exceeded its normal deadline')
-            # The isolated preparation helper can outlive a crashed native
-            # daemon and keep stderr open. Revalidate only captured identities,
-            # even when the direct child was already reaped before finally.
+            # The preparation helper's supervisor stops it when the daemon
+            # ends, even when the daemon crashed; verify that nothing captured
+            # is left, even when the direct child was already reaped.
             try:
-                reap_owned(OBSERVER, cleanup_owned, [child], seconds=15)
+                require_gone(OBSERVER, cleanup_owned, [child], seconds=15)
             except AssertionError as error:
                 cleanup_errors.append(str(error))
             reader.join(timeout=5)
@@ -503,7 +523,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
                 stopping = {sid: min(event['timestamp'] for session, event in status_events
                                     if session == sid and event['status'] == 'stopping') for sid in backend_ids}
                 stopped = {sid: min(event['timestamp'] for session, event in status_events
-                                    if session == sid and event['status'] == 'stopped') for sid in backend_ids}
+                                   if session == sid and event['status'] == 'stopped') for sid in backend_ids}
                 self.assertLess(max(stopping.values()), min(stopped.values()),
                                 'both real REST stops must begin before either completes')
                 (artifacts / 'parallel-stop-proof.json').write_text(json.dumps({
@@ -520,7 +540,8 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
 
     def post(self, path, payload, expected=200, timeout=60):
         request = urllib.request.Request(self.base + path, json.dumps(payload).encode(),
-                                          {'Content-Type': 'application/json'})
+                                         review_headers(self.base.rsplit(':', 1)[1], {'Content-Type': 'application/json'},
+                                                        self.daemon_env))
         try:
             response = urllib.request.urlopen(request, timeout=timeout)
         except urllib.error.HTTPError as error:
@@ -542,12 +563,12 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
         client = http.client.HTTPConnection(host, int(port), timeout=60)
         try:
             context = {'backend': 'absAgentHarbor', 'selectedStoryName': name,
-                        'themeTokens': [{'id': 'project.accent', 'value': '#123456' if name.endswith('first') else '#abcdef'}],
-                        'renderedComponentTree': [{'id': name, 'parentId': '', 'depth': 0}],
-                        'availableTailwindClasses': ['p-4'], 'tailwindClassTotal': 1}
+                       'themeTokens': [{'id': 'project.accent', 'value': '#123456' if name.endswith('first') else '#abcdef'}],
+                       'renderedComponentTree': [{'id': name, 'parentId': '', 'depth': 0}],
+                       'availableTailwindClasses': ['p-4'], 'tailwindClassTotal': 1}
             self.submitted_contexts[name] = context
             client.request('POST', '/api/agent/prompts', json.dumps({'sessionId': draft, 'text': text, 'context': context}),
-                            {'Content-Type': 'application/json'})
+                           review_headers(port, {'Content-Type': 'application/json'}, self.daemon_env))
             response = client.getresponse()
             self.assertEqual(response.status, 200)
             self.assertEqual(response.getheader('Content-Type'), 'text/event-stream; charset=utf-8')
@@ -571,7 +592,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
         updates = [value for kind, value in events if kind == 'session/update']
         self.assertTrue(updates, 'must deliver actual common events')
         self.assertEqual(expected, ''.join(value['text'] for value in updates if value['kind'] == 'message_chunk'),
-                          'assistant reply must be exact, without duplicate or cross-chat chunks')
+                         'assistant reply must be exact, without duplicate or cross-chat chunks')
         return {value['sessionId'] for value in updates}
 
     def assert_workers(self, workers):
@@ -593,7 +614,7 @@ os.execv(provider, [provider, '--scenario', scenarios[index], '--disable-followe
         while time.monotonic() < deadline:
             table = processes()
             remaining = {pid: original for pid, original in workers.items()
-                          if pid in table and table[pid][1] == original[1]}
+                         if pid in table and table[pid][1] == original[1]}
             if len(remaining) == expected:
                 return remaining
             time.sleep(.05)

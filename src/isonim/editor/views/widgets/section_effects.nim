@@ -1,7 +1,9 @@
 ## Phase G — Effects section body widget.
 ##
-## Source-backed CSS effect parameters use the common guarded property rows.
-## The metadata layer list remains inspection-only; layer operations are separate.
+## Summarise the selection's effects. The list edits nothing: the shadow,
+## filter and transition rows below it (and their specialized editors,
+## `shadow_editor` and `timing_editor`) edit the document. No section-local
+## list can pretend to edit it.
 
 import std/[options, strutils]
 
@@ -9,9 +11,6 @@ import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
 import isonim/editor/viewmodels
-import isonim/editor/views/widgets/property_commit
-import isonim/editor/views/widgets/property_row
-import isonim/editor/views/widgets/section_position
 
 type
   EffectEntryKind* = enum
@@ -28,11 +27,11 @@ type
     visible*: bool
 
 const
-  textPrimary = "#ECEDF3"
-  textMuted = "#6B6F80"
-  textDim = "#4A4D5C"
-  border = "#2A2C3A"
-  accent = "#7C7AED"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #775403)"
 
 func effectKindLabel*(kind: EffectEntryKind): string =
   case kind
@@ -56,22 +55,6 @@ proc mountSectionEffects*[R, E](r: R; parent: E; vm: EditorVM) =
   ## Mount the Effects section. The list host is data-attributed so
   ## tests can target it; the empty-state shows when no effects exist.
   let entries = createSignal[seq[EffectEntry]](@[])
-  proc mountParameter(label, property, fallback: string) =
-    # One closure lifetime per row; all mutations still go through the same
-    # validated source/preview/history transaction as other inspector fields.
-    let value = createSignal(fallback)
-    createRenderEffect proc() =
-      value.val = findPropertyValue(vm.inspector.properties.val, property, fallback)
-    discard r.mountPropertyRow(parent, propertyRowText(
-      name = label, value = value, wiring = vm.inspectorRowWiring(property)))
-  mountParameter("Filter", "filter", "none")
-  mountParameter("Backdrop filter", "backdrop-filter", "none")
-  mountParameter("Shadow", "box-shadow", "none")
-  mountParameter("Transition", "transition-property", "all")
-  mountParameter("Duration", "transition-duration", "0s")
-  mountParameter("Timing", "transition-timing-function", "ease")
-  mountParameter("Delay", "transition-delay", "0s")
-
   createRenderEffect proc() =
     var selected: seq[EffectEntry]
     for prop in vm.inspector.properties.val:
@@ -106,13 +89,15 @@ proc mountSectionEffects*[R, E](r: R; parent: E; vm: EditorVM) =
         text "No effect values exposed by this selection."
       tdiv(`data-effects-readonly-message` = "true", role = "note",
             font_size = "11px", color = textMuted):
-        text "Effect layer operations are unavailable here; CSS parameters above edit source."
+        text "This list summarises the effects. Edit the shadow, filters " &
+          "and transitions in the rows below; adding an effect from here " &
+          "is not built yet."
       tdiv(ref = addBtnEl,
             role = "button", tabindex = "0",
             `data-effects-add` = "true",
             `aria-label` = "Add effect",
             `aria-disabled` = "true",
-            title = "Adding an effect layer is unavailable in the inspector.",
+            title = "Effect source editing is unavailable in the inspector.",
             display = "flex", align_items = "center",
             justify_content = "center",
             height = "26px",
@@ -127,8 +112,6 @@ proc mountSectionEffects*[R, E](r: R; parent: E; vm: EditorVM) =
     ## Rows show the current selection's metadata, without edit actions.
     let row = ui(r):
       tdiv(`data-effects-row` = $idx,
-            `data-inspector-search-label` = effectKindLabel(entry.kind),
-            `data-inspector-search-property` = entry.label.split(':')[0],
             display = "flex", flex_direction = "row",
             align_items = "center", gap = "6px",
             padding = "4px 6px",

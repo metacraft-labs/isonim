@@ -28,8 +28,10 @@
 import std/[os, strutils, strformat, tables]
 
 import isonim/editor/design_review/brief_format
+import isonim/i18n/cli as i18nCli
 import isonim/editor/design_review/brief_index
 import isonim/editor/design_review/log_setup
+import isonim/editor/design_review/daemon_token
 
 import ./config
 import ./cmd_source_project
@@ -63,9 +65,18 @@ Usage:
       pass; non-zero otherwise.
 
   isonim-review serve [--config <path>] [--migrations <dir>]
-      Start the HTTP daemon (default bind: 127.0.0.1:8113).
-      GET /health returns the same JSON as db-health --json.
-      REV-M7/M8 will mount /api/design-review/* routes here.
+                      [--bind <loopback address>] [--port <n>]
+                      [--token-file <path>]
+      Start the HTTP daemon (default bind: 127.0.0.1:8113; loopback
+      only). GET /health returns the same JSON as db-health --json.
+      Every other request needs the daemon's launch token in
+      X-IsoNim-Review-Token, which it writes to --token-file, else
+      $ISONIM_REVIEW_TOKEN_FILE, else
+      $XDG_RUNTIME_DIR/isonim-review/token-<port> (~/.isonim/run when
+      XDG_RUNTIME_DIR is unset), in a private directory (0700). The
+      daemon's clients (chat, campaign, run-review) read it from
+      --token-file <path>, else the same variable, else that default
+      for the --daemon URL's port.
 
   isonim-review capture --brief <briefId> [--viewport <label>]
                         [--bridge <url>] [--workspace <path>]
@@ -234,6 +245,20 @@ proc parseSubArgs(args: seq[string]; expectedFlag: string): string =
     inc i
   return ""
 
+proc parseSubArgsAll(args: seq[string]; expectedFlag: string): seq[string] =
+  ## Repeatable argument parser for ``--key value`` or ``--key=value``.
+  result = @[]
+  var i = 0
+  while i < args.len:
+    let a = args[i]
+    if a == "--" & expectedFlag:
+      if i + 1 < args.len:
+        result.add(args[i + 1])
+        inc i
+    elif a.startsWith("--" & expectedFlag & "="):
+      result.add(a[(expectedFlag.len + 3) .. ^1])
+    inc i
+
 proc hasFlag(args: seq[string]; flag: string): bool =
   for a in args:
     if a == "--" & flag:
@@ -375,6 +400,8 @@ proc dispatchServe(rest: seq[string]): int =
   let portFlag = parseSubArgs(rest, "port")
   let workspaceFlag = parseSubArgs(rest, "workspace")
   let promptDefault = parseSubArgs(rest, "default-assistant-prompt")
+  let extraPromptFlags = parseSubArgsAll(rest, "extra-assistant-prompt")
+  let extraPromptDirFlag = parseSubArgs(rest, "extra-assistant-prompt-dir")
   if bindFlag.len > 0: cfg.server.bindAddr = bindFlag
   if portFlag.len > 0:
     try: cfg.server.port = parseInt(portFlag)
@@ -386,9 +413,15 @@ proc dispatchServe(rest: seq[string]): int =
       return 2
   if cfg.agent.assistantPromptPath.len == 0 and promptDefault.len > 0:
     cfg.agent.assistantPromptPath = absolutePath(promptDefault)
+  for rawExtra in extraPromptFlags:
+    let resolved = absolutePath(rawExtra)
+    if resolved notin cfg.agent.extraPromptFiles:
+      cfg.agent.extraPromptFiles.add(resolved)
+  if extraPromptDirFlag.len > 0:
+    cfg.agent.extraPromptDir = absolutePath(extraPromptDirFlag)
   if workspaceFlag.len > 0: cfg.workspace.root = absolutePath(workspaceFlag)
   let agentRoutesOnly = hasFlag(rest, "agent-routes-only")
-  cmdServe(cfg, migDir, agentRoutesOnly)
+  cmdServe(cfg, migDir, agentRoutesOnly, parseSubArgs(rest, "token-file"))
 
 proc hasNamedFlag(args: seq[string]; expectedFlag: string): bool =
   ## True iff ``--<expectedFlag>`` or ``--<expectedFlag>=...`` appears
@@ -478,6 +511,13 @@ proc dispatchLayouts(rest: seq[string]): int =
   else:
     stderr.write("isonim-review layouts: unknown sub-subcommand: " & sub & "\n")
     return 2
+
+proc useTokenFileFlag(rest: seq[string]) =
+  ## `--token-file <path>` of a daemon client: the daemon's launch token
+  ## file, else `$ISONIM_REVIEW_TOKEN_FILE`, else the default for the daemon
+  ## URL's port (`daemon_token.nim`).
+  let path = parseSubArgs(rest, "token-file")
+  if path.len > 0: putEnv(ReviewTokenFileEnv, absolutePath(path))
 
 proc dispatchChat(rest: seq[string]): int =
   ## Phase B — ``isonim-review chat``.
@@ -779,14 +819,12 @@ proc main(): int =
     return 0
 
   case rawArgs[0]
-  of "--internal-harbor-verify":
-    if rawArgs.len != 5: return 2
-    return cmdHarborVerification(rawArgs[1], rawArgs[2], rawArgs[3], rawArgs[4])
   of "--internal-harbor-runtime":
     if rawArgs.len != 3: return 2
     return cmdHarborPreparation(rawArgs[1], rawArgs[2])
   of "source-project": return cmdSourceProject(rawArgs[1 .. ^1])
   of "editor": return cmdEditor(rawArgs[1 .. ^1])
+  of "i18n": return i18nCli.cmdI18n(rawArgs[1 .. ^1])
   of "briefs":
     if rawArgs.len < 2 or rawArgs[1] != "check":
       stderr.write("isonim-review briefs: unknown sub-subcommand\n")
@@ -809,12 +847,15 @@ proc main(): int =
   of "seed-run":
     return dispatchSeedRun(rawArgs[1 .. ^1])
   of "run-review":
+    useTokenFileFlag(rawArgs[1 .. ^1])
     return dispatchRunReview(rawArgs[1 .. ^1])
   of "layouts":
     return dispatchLayouts(rawArgs[1 .. ^1])
   of "chat":
+    useTokenFileFlag(rawArgs[1 .. ^1])
     return dispatchChat(rawArgs[1 .. ^1])
   of "campaign":
+    useTokenFileFlag(rawArgs[1 .. ^1])
     return dispatchCampaign(rawArgs[1 .. ^1])
   else:
     stderr.write(fmt"isonim-review: unknown command '{rawArgs[0]}'" & "\n")
@@ -822,4 +863,10 @@ proc main(): int =
     return 2
 
 when isMainModule:
-  quit(main())
+  # A daemon client that cannot send the launch token (no usable token file,
+  # or a daemon URL that is not loopback) stops with the reason, never a
+  # trace.
+  try: quit(main())
+  except ReviewTokenError as e:
+    stderr.writeLine("isonim-review: " & e.msg)
+    quit(2)

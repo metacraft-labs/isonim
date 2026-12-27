@@ -84,6 +84,9 @@ when defined(js):
   import isonim/editor/vendor/xterm as xterm_lib
 
 import isonim/core/[signals, computation]
+import isonim/core/nondet as nondet
+when defined(js):
+  from isonim/core/owner import runWithOwner
 import isonim/editor/types
 import isonim/editor/preview_canvas
 import isonim_render_serve
@@ -136,6 +139,18 @@ type
     availableBackends*: Signal[seq[PreviewBackend]]
     status*: Signal[BridgeStatus]
     lastError*: Signal[string]
+    frameSource*: Signal[string]
+      ## PSZ-M3 note 20: the launcher's declared frame source, read from the
+      ## hello bag's ``capabilities.frameSource``. ``"synthetic"`` means the
+      ## frames are the tree-derived raster, not the native renderer's
+      ## output, so the page preview labels them. Empty when the launcher
+      ## declared nothing (or no hello has arrived yet).
+    rendererFellBack*: Signal[bool]
+      ## PSZ-M3 note 22: true once the bridge closed the connection with
+      ## ``rendererFellBackCloseCode``: the launcher's renderer fell back
+      ## mid-connection. The page preview then shows
+      ## ``rendererFellBackText`` in place of the frame, and the canvas holds
+      ## no frame. A new hello clears it (a new launch is a new connection).
     bridgePort*: Signal[int]
     componentPath*: Signal[string]
     reloadGeneration*: Signal[int]
@@ -447,6 +462,8 @@ proc newStreamingPreviewVM*(initial: PreviewBackend = pbWeb;
   let availableBackends = createSignal(available)
   let status = createSignal(bsIdle)
   let lastError = createSignal("")
+  let frameSource = createSignal("")
+  let rendererFellBack = createSignal(false)
   let bridgePort = createSignal(0)
   let componentPath = createSignal("")
   let reloadGeneration = createSignal(0)
@@ -468,6 +485,8 @@ proc newStreamingPreviewVM*(initial: PreviewBackend = pbWeb;
     availableBackends: availableBackends,
     status: status,
     lastError: lastError,
+    frameSource: frameSource,
+    rendererFellBack: rendererFellBack,
     bridgePort: bridgePort,
     componentPath: componentPath,
     reloadGeneration: reloadGeneration,
@@ -578,6 +597,7 @@ proc selectBackend*(vm: StreamingPreviewVM; backend: PreviewBackend) =
     return
   vm.selectedBackend.val = backend
   vm.lastError.val = ""
+  vm.rendererFellBack.val = false
   vm.bridgePort.val = 0
   vm.status.val = if backendNeedsRenderServe(backend): bsLaunching
                   else: bsIdle
@@ -588,6 +608,27 @@ proc onBridgeLaunched*(vm: StreamingPreviewVM; bp: BridgeProcess) =
   vm.bridgePort.val = bp.port
   vm.status.val = bsRunning
   vm.lastError.val = ""
+
+const
+  rendererFellBackCloseCode* = 4001
+    ## PSZ-M3 note 22: the WebSocket close code the bridge sends when the
+    ## launcher's frame source changed after its hello (the renderer fell back
+    ## to the synthetic raster). The bridge's copy is
+    ## `rendererFellBackCloseCode` in isonim-render-serve `bridge.nim`; a test
+    ## on each side pins the value.
+  rendererFellBackText* = "GPUI preview unavailable: renderer fell back"
+    ## The message the page preview shows in place of a fallen-back frame.
+
+proc applyBridgeClose*(vm: StreamingPreviewVM; code: int; reason: string) =
+  ## PSZ-M3 note 22: the state transition for a closed bridge connection. The
+  ## fallback close is the only close that changes the preview: any other close
+  ## (a normal close, a protocol error, a detach by the editor) leaves the
+  ## preview as it is. ``reason`` is accepted for the record but not parsed, so
+  ## the code alone decides. A reason that names the fallback without the code
+  ## does not count.
+  if vm == nil: return
+  if code == rendererFellBackCloseCode:
+    vm.rendererFellBack.val = true
 
 proc onBridgeError*(vm: StreamingPreviewVM; message: string) =
   vm.bridgePort.val = 0
@@ -634,6 +675,24 @@ proc decodeTuiElementTreeAsManifest(jsonBody: string): ElementTreeManifest =
       w: b["w"].getInt, h: b["h"].getInt)
     result.elements.add entry
 
+proc helloFrameSource*(jsonBody: string): string =
+  ## PSZ-M3 note 20: the ``capabilities.frameSource`` value of a ``hello``
+  ## M-packet body, or ``""`` when the body does not carry one, is not a
+  ## hello, or does not parse. The launcher's own ``hello`` is the only
+  ## source; nothing here guesses a frame source from the backend name.
+  try:
+    let node = parseJson(jsonBody)
+    if node.kind == JObject and node.hasKey("type") and
+       node["type"].kind == JString and node["type"].getStr() == "hello" and
+       node.hasKey("capabilities") and
+       node["capabilities"].kind == JObject and
+       node["capabilities"].hasKey("frameSource") and
+       node["capabilities"]["frameSource"].kind == JString:
+      return node["capabilities"]["frameSource"].getStr()
+  except CatchableError:
+    discard
+  ""
+
 proc dispatchMetaPacket*(vm: StreamingPreviewVM; jsonBody: string) =
   ## Dispatch one decoded M-packet JSON body. Today the editor
   ## consumes two element-tree sub-kinds from a launcher:
@@ -665,6 +724,16 @@ proc dispatchMetaPacket*(vm: StreamingPreviewVM; jsonBody: string) =
   ## legacy string as a prefix). The delta probe MUST run first so
   ## delta bodies route to ``applyElementTreeDeltaOps`` instead of
   ## ``decodeElementTreeJson`` (which would raise).
+  # PSZ-M3 note 20: a `hello` records the launcher's declared frame source on
+  # ``vm.frameSource`` (empty when it declares none), so each launch replaces
+  # the previous launcher's value. Hello carries no element-tree body, so it
+  # returns before the element-tree probes.
+  if jsonBody.contains("\"type\":\"hello\""):
+    vm.frameSource.val = helloFrameSource(jsonBody)
+    # PSZ-M3 note 22: a new hello is a new connection, so an earlier fallback
+    # no longer applies to the frames that follow it.
+    vm.rendererFellBack.val = false
+    return
   if isElementTreeDeltaBody(jsonBody):
     try:
       let decoded = decodeElementTreeDelta(jsonBody)
@@ -972,6 +1041,17 @@ when defined(js):
     canvas*: Element
     url*: string
 
+  proc socketListenOn(node: JsObject; event: cstring;
+      handler: proc(ev: JsObject)): nondet.ListenerDisposer =
+    ## The nondet listen seam for a listener that lives as long as its
+    ## socket. It is registered with no reactive owner: the socket, not the
+    ## scope that opened it, decides when it goes away. The event name is a
+    ## cstring because a captured Nim string reaches the listener encoded.
+    var disposer: nondet.ListenerDisposer
+    runWithOwner(nil, proc() =
+      disposer = nondet.listen[JsObject](node, $event, handler))
+    disposer
+
   proc attachBridgeClient*(vm: StreamingPreviewVM; canvas: Element;
                           bridgeUrl: string;
                           onVectorSymbolDblClick: proc(componentPath: string)
@@ -1071,6 +1151,10 @@ when defined(js):
             }
           } catch (_) {}
         """].}
+    let onSocketClose = proc(code: int; reason: string) =
+      ## PSZ-M3 note 22: the socket closed. Only the renderer-fell-back close
+      ## changes the preview; see ``applyBridgeClose``.
+      vm.applyBridgeClose(code, reason)
     let onDblClick = proc(x: int; y: int) =
       ## M-EVP-11: hit-test the manifest at the dblclick coordinate.
       ## When the resolved entry's ``kind == "vector-symbol"``, fire
@@ -1085,8 +1169,12 @@ when defined(js):
         return
       if onVectorSymbolDblClick != nil:
         onVectorSymbolDblClick(entry.componentPath)
+    # The socket's close listener registers through the nondet listen seam
+    # (`socketListenOn`), so the close the bridge reports is recorded like any
+    # other registration.
+    let listenOn = socketListenOn
     {.emit: ["""
-      (function (canvas, url, dispatchMeta, onClick, onHover, onDblClick, onWsOpen) {
+      (function (canvas, url, dispatchMeta, onClick, onHover, onDblClick, onWsOpen, onSocketClose, listenOn) {
         if (!canvas || !url) return null;
         var ws = new WebSocket(url);
         ws.binaryType = 'arraybuffer';
@@ -2067,6 +2155,18 @@ when defined(js):
           pointerdown: focusOnPointerDown,
           keydown: onCanvasKey, keyup: onCanvasKey,
         };
+        // PSZ-M3 note 22: the bridge closes with 4001 when the launcher's
+        // renderer fell back mid-connection. Report it to the editor (which
+        // shows the "renderer fell back" note) and clear the canvas, so the
+        // last frame of the healthy renderer is not left on screen.
+        listenOn(ws, 'close', function (e) {
+          if (!e || e.code !== 4001) return;
+          try { if (onSocketClose) onSocketClose(e.code, e.reason || ''); } catch (_) {}
+          try {
+            var c2d = canvas.getContext('2d');
+            if (c2d) c2d.clearRect(0, 0, canvas.width, canvas.height);
+          } catch (_) {}
+        });
         ws.__isonimCanvas = canvas;
         // EPP-M6: expose the video-decoder teardown so
         // ``detachBridgeClient`` can release any held GPU surface
@@ -2078,7 +2178,7 @@ when defined(js):
         """, socket, """ = ws;
       })(""", canvas, ", ", bridgeUrl.cstring, ", ",
        dispatchMeta, ", ", onClick, ", ", onHover, ", ", onDblClick,
-       ", ", onWsOpen, """);
+       ", ", onWsOpen, ", ", onSocketClose, ", ", listenOn, """);
     """].}
     BridgeClientHandle(socket: socket, canvas: canvas, url: bridgeUrl)
 
@@ -2298,11 +2398,41 @@ when defined(js):
       term*: xterm_lib.XtermTerminalHandle
       url*: string
 
+  proc ttyCellWidthPx*(fontSize: int): float =
+    ## PSZ-M3: the width of one terminal column at ``fontSize`` in the terminal
+    ## font, measured the way xterm.js measures its own cell (a run of 32 "W"
+    ## glyphs, ``offsetWidth`` divided by 32, see xterm's CharSizeService). The
+    ## page preview sizes the cell frame from it, so the grid xterm draws
+    ## fits the frame exactly. The font the browser resolves is not always
+    ## 0.6 em wide, and xterm lays columns out in whole-pixel measures.
+    ## A JS host with no document (headless node) has no font to measure, so
+    ## the result is 0: the caller keeps its 0.6 em estimate, as its comment
+    ## promises for a headless build.
+    {.emit: [result, """ = (function (size) {
+        if (typeof document === 'undefined' || !document.body) return 0;
+        var s = document.createElement('span');
+        s.style.position = 'absolute';
+        s.style.visibility = 'hidden';
+        s.style.whiteSpace = 'pre';
+        s.style.fontKerning = 'none';
+        s.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, monospace';
+        s.style.fontSize = size + 'px';
+        s.textContent = new Array(33).join('W');
+        document.body.appendChild(s);
+        var w = s.offsetWidth / 32;
+        document.body.removeChild(s);
+        return w;
+      })(""", fontSize, ");"].}
+
   proc attachTuiTerminalClient*(vm: StreamingPreviewVM; host: Element;
                                 bridgeUrl: string;
                                 cols: int = 80; rows: int = 24;
-                                onWsOpen: proc() = nil):
+                                onWsOpen: proc() = nil;
+                                fixedFontSize: int = 0):
                                 TuiTerminalHandle =
+    ## PSZ-M3: ``fixedFontSize`` > 0 draws the grid at that font and never
+    ## refits it to the host (the page preview's cell frame, spec "Cell frame
+    ## (TUI)"); 0 keeps the fit-to-host font the component views use.
     ## RS-M13: open a WS to ``bridgeUrl``, mount an xterm.js Terminal
     ## inside ``host``, and wire the D/M/P packet stream into
     ## ``vm`` + ``host``. D-packet payloads stream into ``term.write``;
@@ -2415,8 +2545,11 @@ when defined(js):
     # render a legible cell — see M-EVP-14 Wave-X (X-3 fix) note
     # below.
     proc pickFontSize(): int =
-      let w = host.clientWidth
-      let h = host.clientHeight
+      # The client box through the nondet client-size seam (the same read the
+      # recorded and replayed preview fit uses), not a raw DOM read.
+      let size = nondet.clientSize(cast[JsObject](host))
+      let w = size.width
+      let h = size.height
       if w <= 0 or h <= 0:
         return 14
       let fw = w.float / (cols.float * 0.6)
@@ -2432,7 +2565,8 @@ when defined(js):
       # measured smaller (with min still respecting the 12-px floor).
       if fs < 12: fs = 12
       fs
-    let initialFontSize = pickFontSize()
+    let initialFontSize =
+      if fixedFontSize > 0: fixedFontSize else: pickFontSize()
     let opts = xterm_lib.newOptions()
     xterm_lib.setCols(opts, cols)
     xterm_lib.setRows(opts, rows)
@@ -2461,8 +2595,12 @@ when defined(js):
     # canvas is not bilinear-scaled in steady state; we keep the
     # pixelated cascade as a guard against future code paths that
     # resize the host without re-fitting the font.
+    # The fit's client box comes from the nondet client-size seam, handed to the
+    # emitted script as a callable so the script never reads clientWidth itself.
+    let fitClientSize = proc(): nondet.ClientSize =
+      nondet.clientSize(cast[JsObject](host))
     {.emit: ["""
-      (function (host, url, cols, rows, dispatchMeta, onClick, onHover, onWsOpen, term, initialFontSize) {
+      (function (host, url, cols, rows, dispatchMeta, onClick, onHover, onWsOpen, term, initialFontSize, fixedFontSize, fitClientSize) {
         try {
           if (!document.getElementById('__isonim-tui-pixelated-style')) {
             var styleEl = document.createElement('style');
@@ -2518,8 +2656,13 @@ when defined(js):
         var lastFontSize = initialFontSize;
         var refitPending = false;
         function pickFontSizeJs() {
-          var w = host.clientWidth || host.getBoundingClientRect().width || 0;
-          var h = host.clientHeight || host.getBoundingClientRect().height || 0;
+          // PSZ-M3: a fixed font never follows the host's size.
+          if (fixedFontSize > 0) return fixedFontSize;
+          // The client box through the seam; the bounding rectangle stays the
+          // fallback for a host that has not laid out yet, as before.
+          var size = fitClientSize();
+          var w = size.width || host.getBoundingClientRect().width || 0;
+          var h = size.height || host.getBoundingClientRect().height || 0;
           if (w <= 0 || h <= 0) return 14;
           var fw = w / (cols * 0.6);
           var fh = h / (rows * 1.18);
@@ -2645,15 +2788,41 @@ when defined(js):
           click: onClickEvt,
         };
         ws.__isonimTuiHost = host;
+        // PSZ-M3: the page preview gives the terminal its viewport's grid
+        // when the viewport changes. The grid is the xterm's own size; the
+        // host and the frame are sized by the Nim side.
+        host.__isonimTuiResize = function (newCols, newRows) {
+          try {
+            if (newCols > 0 && newRows > 0 &&
+                (newCols !== cols || newRows !== rows)) {
+              cols = newCols;
+              rows = newRows;
+              term.resize(newCols, newRows);
+            }
+          } catch (_) {}
+        };
         ws.__isonimTuiResizeObs = resizeObs;
         ws.__isonimTuiPixelatedObs = pixelatedObs;
         """, socket, """ = ws;
       })(""", host, ", ", bridgeUrl.cstring, ", ", cols, ", ", rows, ", ",
        dispatchMeta, ", ", onClick, ", ", onHover, ", ", onWsOpen, ", ",
-       cast[JsObject](term), ", ", initialFontSize, """);
+       cast[JsObject](term), ", ", initialFontSize, ", ", fixedFontSize, ", ", fitClientSize, """);
     """].}
     TuiTerminalHandle(socket: socket, host: host, term: term,
                       url: bridgeUrl)
+
+  proc resizeTuiTerminalGrid*(host: Element; cols, rows: int) =
+    ## PSZ-M3: give an attached terminal the cell grid of its viewport. The
+    ## xterm grid changes; the host keeps its size, which the caller sets from
+    ## the same cell count (``previewFrameSize``). A host with no terminal is
+    ## ignored, so this is safe before the attach has run.
+    if host == nil: return
+    {.emit: ["""
+      (function (host, cols, rows) {
+        if (host && typeof host.__isonimTuiResize === 'function') {
+          host.__isonimTuiResize(cols, rows);
+        }
+      })(""", host, ", ", cols, ", ", rows, ");"].}
 
   proc isTuiBridgeOpen*(handle: TuiTerminalHandle): bool =
     if handle == nil or handle.socket == nil: return false

@@ -26,7 +26,7 @@ class ResourceVisibility(unittest.TestCase):
     def test_required_registration_and_dependency_omissions_fail(self):
         recipe = (ROOT/'repro.nim').read_text()
         verify_recipe(recipe)
-        for omitted in ['testExecuteActions.add(scenarioResourcesEdge)',
+        for omitted in ['fullWorkspaceActions.add(scenarioResourcesEdge)',
                         'tests/helpers/editor_scenario_filesystem_probe.py',
                         'tests/test_editor_scenario_resources.py']:
             self.assertIn(omitted, recipe)

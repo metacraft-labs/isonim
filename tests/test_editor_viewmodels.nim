@@ -1,4 +1,9 @@
 ## Tests for IsoNim Editor ViewModels (M0)
+## Headless UI checks use MockRenderer to isolate ViewModel behavior.
+## Workspace transactions use real temporary files and a literal-patch adapter
+## to exercise admission, history and rollback without compiling a project for
+## every transition. Separate source-bridge/browser suites cover compiler/DOM
+## boundaries; these transaction fixtures do not claim that integration coverage.
 
 import std/[options, unittest, strutils, sequtils, os, algorithm]
 import nim_agents
@@ -74,11 +79,11 @@ suite "Editor ViewModels (M0)":
       check vm.editMode.val == emComment
       check vm.rightPanelWidth.val == 420
       vm.adjustRightPanelWidth(-300)
-      # M-EVP-14 Wave Chrome CR-3: minimum right-panel width lowered
-      # from 240 → 200 so the AI inspector can shrink past the
-      # previous floor; the adjust-below-clamp delta is now -300 from
-      # the 420 widened state to verify the new 200 px floor.
-      check vm.rightPanelWidth.val == 200
+      # Editor spec "Resizable sidebars": the right sidebar is clamped to
+      # 240..420. M-EVP-14 CR-3 had lowered only the VM floor to 200 while
+      # both right-sidebar surfaces kept rendering a 240 px min-width, so
+      # 200 was reported and never shown; the floor is 240 again.
+      check vm.rightPanelWidth.val == 240
       vm.adjustRightPanelWidth(600)
       check vm.rightPanelWidth.val == 420
 
@@ -244,10 +249,12 @@ suite "Editor ViewModels (M0)":
     # ``flex-``/``text-``/``bg-`` token is allowed only when it spells a
     # real CSS longhand property, so Tailwind utilities such as
     # ``flex-row``, ``flex-1``, ``text-sm`` or ``bg-slate-900`` still fail.
+    # SVG's own text properties (``text-anchor``, ``text-rendering``) are
+    # CSS properties too, and the vector document names them as data.
     const cssLonghands = [
       "flex-grow", "flex-shrink", "flex-basis", "flex-direction",
       "flex-wrap", "flex-flow",
-      "text-align", "text-align-last", "text-combine-upright",
+      "text-align", "text-align-last", "text-anchor", "text-combine-upright",
       "text-decoration", "text-decoration-color", "text-decoration-line",
       "text-decoration-style", "text-decoration-thickness",
       "text-emphasis", "text-emphasis-color", "text-emphasis-position",
@@ -729,7 +736,7 @@ suite "Editor ViewModels (M25 edit commands)":
       check vm.selectInspectorElement(commandElement())
       let readOnly = vm.evaluateCommand(eckSave)
       check readOnly.status == ecsDisabled
-      check readOnly.diagnostic.contains("read-only")
+      check readOnly.diagnostic.contains("view-only")
 
       vm.workspacePermissions.val = EditorWorkspacePermissions(
         readSource: true,
@@ -956,12 +963,28 @@ suite "Editor ViewModels (M26 source-backed CSS property editors)":
       check invalidPadding.status == pesRejected
       check invalidPadding.diagnostics.anyIt(it.kind == pedInvalidCssValue)
 
-      let invalidToken = vm.editCssProperty("background", "token(missing)",
-        pesShared)
+      # A design-token spelling names a token the project defines; one it
+      # does not define is refused. (This used the name `missing`, which the
+      # validator refused whatever the project defined -- even as a custom
+      # property, `var(--missing)`.)
+      vm.foundations.tokens.val = @[FoundationTokenEntry(key: "surface.card",
+        kind: ftkSemanticColor, value: "#ffffff")]
+      let invalidToken = vm.editCssProperty("background",
+        "token(surface.undefined)", pesShared)
       check invalidToken.status == pesRejected
-      check invalidToken.diagnostics.anyIt(it.kind == pedInvalidTokenReference)
+      check invalidToken.diagnostics.anyIt(it.kind == pedInvalidTokenReference and
+        it.message == "Unknown design token 'surface.undefined'.")
+      check vm.editCssProperty("background", "var(--missing)",
+        pesShared).status == pesAccepted
 
-      let invalidUnit = vm.editCssProperty("padding", "12pt", pesLocal)
+      # `pt` is a CSS length unit (CSS Values 4 §6.2), so `12pt` is a valid
+      # padding and is written; a unit CSS does not define is refused.
+      let absoluteUnit = vm.editCssProperty("padding", "12pt", pesLocal)
+      check absoluteUnit.status == pesAccepted
+      check vm.inspector.selectedElement.val.properties.anyIt(
+        it.name == "padding" and it.value == "12pt")
+
+      let invalidUnit = vm.editCssProperty("padding", "12pts", pesLocal)
       check invalidUnit.status == pesRejected
       check invalidUnit.diagnostics.anyIt(it.kind == pedInvalidCssValue)
 
@@ -1057,6 +1080,22 @@ suite "Editor ViewModels (M26 source-backed CSS property editors)":
       check vm.inspector.selectedElement.val.properties[0].value == "24px"
       check vm.inspector.pendingSourceEdits.val.len == 1
 
+      # The value's layout in the source is not a conflict; its text is.
+      check shared.sourceEdit.expectedOldValue == "16px"
+      check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
+        file: shared.sourceEdit.file, property: "gap",
+        actualValue: "\n    16px /* the grid gap */\n  ")]).len == 0
+      # Nor is an `!important` the editor shows the value without, as the
+      # writers judge it.
+      check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
+        file: shared.sourceEdit.file, property: "gap",
+        actualValue: "16px\n    !important")]).len == 0
+      check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
+        file: shared.sourceEdit.file, property: "gap",
+        actualValue: "20px !important")]).len == 1
+      check vm.inspector.detectCssSourceConflicts(@[CSSSourceConflict(
+        file: shared.sourceEdit.file, property: "gap",
+        actualValue: "\"16px\"")]).len == 1
       let conflicts = vm.inspector.detectCssSourceConflicts(@[
         CSSSourceConflict(
           file: shared.sourceEdit.file,
@@ -1530,6 +1569,22 @@ suite "Editor ViewModels (M26 source-backed CSS property editors)":
       check gapPlan.sourceEdit.file == tokenFile
       check gapPlan.sourceEdit.originDetail.startsWith("layout-token:")
 
+      # The layout-control write point refuses a design-token spelling whose
+      # key the project does not define, and accepts a defined one.
+      vm.foundations.tokens.val = @[FoundationTokenEntry(key: "space.card",
+        kind: ftkSpacingScale, value: "16px")]
+      let undefinedGap = vm.planLayoutControlEdit(layoutCommand(
+        lcfFlexAutoLayout, "gap", "token(no.such)"))
+      check not undefinedGap.ok
+      check undefinedGap.diagnostics.anyIt(
+        it.kind == pedInvalidTokenReference and
+          it.message == "Unknown design token 'no.such'.")
+      check vm.planLayoutControlEdit(layoutCommand(
+        lcfFlexAutoLayout, "gap", "token(space.card)")).ok
+      check vm.planLayoutControlEdit(layoutCommand(
+        lcfFlexAutoLayout, "gap", "var(--no-such)")).ok
+      vm.foundations.tokens.val = @[]
+
       let gridPlan = vm.planLayoutControlEdit(layoutCommand(
         lcfGrid, "grid-template-columns",
         "repeat(2, minmax(0, 1fr))"))
@@ -1665,6 +1720,19 @@ suite "Editor ViewModels (M26 source-backed CSS property editors)":
       check vm.inspector.pendingSourceEdits.val.anyIt(
         it.variantKey == "modes.compact-dashboard.gap" and
           it.newValue == "14px")
+
+      # A responsive override is a write point too: an undefined design
+      # token is refused with the reason, a defined one is accepted.
+      vm.foundations.tokens.val = @[FoundationTokenEntry(key: "space.card",
+        kind: ftkSpacingScale, value: "16px")]
+      let undefinedMode = vm.planResponsiveLayoutOverride("tablet", "gap",
+        "token(no.such)")
+      check not undefinedMode.ok
+      check undefinedMode.diagnostics.anyIt(
+        it.kind == pedInvalidTokenReference and
+          it.message == "Unknown design token 'no.such'.")
+      check vm.planResponsiveLayoutOverride("tablet", "gap",
+        "$space.card").ok
       dispose()
 
   test "component_dom_selection_bridge_populates_source_backed_inspector":
@@ -2524,7 +2592,10 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check vm.inspector.pendingSourceEdits.val.len == 0
 
       proc checkContextPlan(command: DirectCanvasContextCommand;
-          value: string) =
+          value: string; pending: int) =
+        # Each command is its own history entry, so it keeps its own plan,
+        # staged after the earlier ones: the write applies them in history
+        # order.
         let planned = vm.applyDirectCanvasOperation(DirectCanvasOperation(
           kind: dcokContextCommand, command: command, property: "width",
           value: value, oldValue: "360px", sourceKey: "card.root"))
@@ -2532,18 +2603,20 @@ suite "Editor ViewModels (M27 workspace file writes)":
         check planned.sourceEdit.schemaKey == "components.card.width"
         check planned.sourceEdit.originDetail.startsWith("direct-context:")
         check planned.sourceEdit.reversible
-        check vm.inspector.pendingSourceEdits.val.len == 1
+        check vm.inspector.pendingSourceEdits.val.len == pending
+        check vm.inspector.pendingSourceEdits.val[^1].historyId ==
+          vm.inspector.undoStack.val[^1].sourceEdit.historyId
         check vm.inspector.undoStack.val.len >= 1
 
-      checkContextPlan(dcccPasteStyles, "380px")
+      checkContextPlan(dcccPasteStyles, "380px", pending = 1)
       check vm.inspector.undoCssPropertyEdit()
       check vm.inspector.pendingSourceEdits.val.len == 0
       check vm.inspector.redoCssPropertyEdit()
       check vm.inspector.pendingSourceEdits.val.len == 1
-      checkContextPlan(dcccReset, "320px")
-      checkContextPlan(dcccDetach, "360px")
-      checkContextPlan(dcccPromote, "360px")
-      checkContextPlan(dcccWrap, "360px")
+      checkContextPlan(dcccReset, "320px", pending = 2)
+      checkContextPlan(dcccDetach, "360px", pending = 3)
+      checkContextPlan(dcccPromote, "360px", pending = 4)
+      checkContextPlan(dcccWrap, "360px", pending = 5)
 
       for command in [dcccCreateVariant, dcccDuplicate, dcccDelete,
           dcccOpenSource]:
@@ -2567,6 +2640,57 @@ suite "Editor ViewModels (M27 workspace file writes)":
       # on disk; what is on disk is walked back with Undo instead.
       check vm.inspector.undoStack.val.len == 4
       check vm.workspaceEditStage.val == wesClean
+
+      # A gesture's owned plan is asked the row's act-time questions before
+      # it is staged (editor spec "Saving"): the writer's own statement, then
+      # a workspace read-only for source changes, each refusing with its
+      # reason and staging nothing.
+      check vm.selectInspectorElement(ElementRef(id: "root",
+        sourceKey: "card.root", schemaKey: "components.card", tag: "article",
+        sourceFile: layoutFile, sourceLine: 1,
+        properties: @[
+          prop("width", "360px", layoutFile, "components.card.width", 1),
+          prop("gap", "24px", tokenFile, "tokens.card.gap", 1)
+        ]))
+      let historyBefore = vm.inspector.undoStack.val.len
+      vm.workspaceEditAdapter.editRefusal = proc(plan: SourceEditPlan;
+          schema: WorkspaceEditableSchemaEntry): string =
+        "The test writer refuses " & plan.property & " here."
+      for operation in [
+          DirectCanvasOperation(kind: dcokResize, property: "width",
+            value: "400px", handle: "se", measurement: "width=400px"),
+          DirectCanvasOperation(kind: dcokContextCommand, command: dcccPasteStyles,
+            property: "width", value: "380px", oldValue: "360px",
+            sourceKey: "card.root")]:
+        let refused = vm.applyDirectCanvasOperation(operation)
+        check not refused.ok
+        check refused.diagnostics.len == 1 and
+          "The test writer refuses width here." in refused.diagnostics[0].message
+        check vm.inspector.pendingSourceEdits.val.len == 0
+        check vm.inspector.undoStack.val.len == historyBefore
+      vm.workspaceEditAdapter.editRefusal = nil
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: false)
+      let readOnly = vm.applyDirectCanvasOperation(DirectCanvasOperation(
+        kind: dcokSpacing, property: "gap", value: "30px",
+        handle: "spacing", measurement: "gap=30px"))
+      check not readOnly.ok
+      check readOnly.diagnostics.len == 1 and
+        readOnly.diagnostics[0].message == "This project is view-only, so changes cannot be saved."
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.inspector.undoStack.val.len == historyBefore
+      check readFile(layoutFile).contains("360px")
+      for command in [dcccPasteStyles, dcccReset, dcccDetach, dcccPromote,
+          dcccWrap]:
+        let refusedCommand = vm.applyDirectCanvasOperation(DirectCanvasOperation(
+          kind: dcokContextCommand, command: command, property: "width",
+          value: "380px", oldValue: "360px", sourceKey: "card.root"))
+        check not refusedCommand.ok
+        check refusedCommand.diagnostics.len == 1 and
+          refusedCommand.diagnostics[0].message ==
+            "This project is view-only, so changes cannot be saved."
+        check vm.inspector.pendingSourceEdits.val.len == 0
+        check vm.inspector.undoStack.val.len == historyBefore
       dispose()
 
   test "workspace_edit_adapter_applies_transactional_file_changes":
@@ -2806,9 +2930,37 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check vm.vectorEditor.adapter.val.hasCapability(vacDrawingTools)
       dispose()
 
+  test "a vector edit in a read-only workspace is refused at the act":
+    # A drag on the vector editor's canvas in a read-only workspace is
+    # refused at the act, not staged; editor spec "Saving".
+    createRoot proc(dispose: proc()) =
+      let vm = createEditorVM()
+      check not vm.workspacePermissions.val.writeSource
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Logo", category: "Icons",
+          svgContent: "<path d=\"M0 0h24v24H0z\" />",
+          tags: @["brand"], width: 24, height: 24)
+      ]
+      check vm.selectVectorSymbol(0)
+      let doc = vm.vectorEditor.document.val
+      for outcome in [vm.addVectorPolygon(), vm.setVectorDocumentViewBox("0 0 40 40"),
+          vm.commitBrowserVectorSvg("<svg viewBox=\"0 0 24 24\"><path d=\"M1 1h22v22H1z\" /></svg>")]:
+        check not outcome.ok
+        check outcome.diagnostics.len == 1 and
+          outcome.diagnostics[0].message == "This project is view-only, so changes cannot be saved."
+        check vm.vectorEditor.document.val == doc
+        check vm.vectorEditor.undoStack.val.len == 0
+        check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.vectorEditor.diagnostics.val.len == 1
+      dispose()
+
   test "vector_editor_model_supports_shapes_paths_layers_and_symbols":
     createRoot proc(dispose: proc()) =
       let vm = createEditorVM()
+      # Vector edits stage source edits, which a workspace read-only for
+      # source changes (the default) refuses at the act (the next test).
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
       vm.vectorEditor.symbols.val = @[
         VectorSymbol(name: "Logo", category: "Icons",
           svgContent: "<path d=\"M0 0h24v24H0z\" />",
@@ -2864,8 +3016,9 @@ suite "Editor ViewModels (M27 workspace file writes)":
           writeSource: true),
         editAdapter = adapterFor(root, schema, recorder = recorder)))
       check vm.selectVectorSymbol(0)
-      atomicWrite(svgFile,
-        vm.vectorEditor.document.val.exportVectorDocumentSvg.optimizeVectorSvg)
+      # The symbol's file holds the content the symbol was loaded from,
+      # which an edit expects to find there (editor spec "Symbols").
+      atomicWrite(svgFile, vm.vectorEditor.symbols.val[0].svgContent)
       check vm.selectVectorObjects(@["path-1"])
       let duplicated = vm.duplicateVectorSelection()
       check duplicated.ok
@@ -2909,8 +3062,9 @@ suite "Editor ViewModels (M27 workspace file writes)":
         editAdapter = adapterFor(root, schema, recorder = recorder)))
 
       check vm.selectVectorSymbol(0)
-      atomicWrite(svgFile,
-        vm.vectorEditor.document.val.exportVectorDocumentSvg.optimizeVectorSvg)
+      # The symbol's file holds the content the symbol was loaded from,
+      # which an edit expects to find there (editor spec "Symbols").
+      atomicWrite(svgFile, vm.vectorEditor.symbols.val[0].svgContent)
       check vm.vectorEditor.document.val.viewBox == "0 0 64 64"
       check vm.vectorEditor.document.val.objects.len == 1
       check vm.vectorEditor.document.val.objects[0].id == "badge-bg"
@@ -2972,9 +3126,8 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check savedSvg.contains("mix-blend-mode:multiply")
       check savedSvg.contains("star-3")
       check vm.inspector.pendingSourceEdits.val.len == 0
-      # A write keeps the history (isonim-pm issue 2026-10-14-a-successful-
-      # save-clears-component-foundation-and-vector-undo-history; this used to
-      # assert the stack was emptied) and leaves nothing unsaved.
+      # A write keeps the history (this used to assert the stack was
+      # emptied) and leaves nothing unsaved.
       check vm.vectorEditor.undoStack.val.len > 0
       check vm.vectorEditor.undoStack.val[^1].lastWrite.recorded
       check not vm.vectorEditor.isDirty.val
@@ -3109,6 +3262,1091 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check readFile(svgFile).contains("paper-moved-segment")
       check vm.inspector.pendingSourceEdits.val.len == 0
       check vm.workspaceEditStage.val == wesClean
+      dispose()
+
+  test "vector_editor_opening_another_symbol_edits_and_undoes_that_symbol":
+    # Editor spec "Opening the vector editor": the editor opens on the
+    # chosen symbol, and undo and redo take back or make again an edit in
+    # the file of the symbol it was made on. So the vector document is the
+    # opened symbol's -- a canvas edit of a second symbol is that symbol's
+    # transaction -- and a symbol opened again shows its content as its
+    # edits, undo and redo left it, not as it was first loaded.
+    createRoot proc(dispose: proc()) =
+      let root = tempWorkspaceDir("vector-open-document")
+      defer: removeDir(root)
+
+      let alphaFile = root / "alpha.svg"
+      let betaFile = root / "beta.svg"
+      let alpha0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path id=\"alpha-0\" d=\"M0 0h24v24H0z\" /></svg>"
+      let beta0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path id=\"beta-0\" d=\"M2 2h20v20H2z\" /></svg>"
+      let alpha1 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect id=\"alpha-1\" x=\"1\" y=\"1\" width=\"10\" height=\"10\" /></svg>"
+      let beta1 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect id=\"beta-1\" x=\"3\" y=\"3\" width=\"8\" height=\"8\" /></svg>"
+      atomicWrite(alphaFile, alpha0)
+      atomicWrite(betaFile, beta0)
+      let recorder = WorkspaceEditRecorder()
+      let schema = @[
+        WorkspaceEditableSchemaEntry(key: "symbols.alpha.svg",
+          kind: wskSvgSymbol, file: alphaFile, path: "symbols.alpha.svg",
+          story: writeStory, property: "svgContent"),
+        WorkspaceEditableSchemaEntry(key: "symbols.beta.svg",
+          kind: wskSvgSymbol, file: betaFile, path: "symbols.beta.svg",
+          story: writeStory, property: "svgContent")
+      ]
+      let adapter = adapterFor(root, schema, recorder = recorder)
+      adapter.patchFile = proc(plan: SourceEditPlan; content: string;
+          schema: WorkspaceEditableSchemaEntry): WorkspacePatchResult =
+        WorkspacePatchResult(ok: true, patch: WorkspaceFilePatch(
+          file: schema.file,
+          beforeContent: content,
+          afterContent: plan.newValue,
+          affectedStory: schema.story,
+          fullReload: true))
+      let group = "Vector Symbols"
+      let alphaStory = StoryRef(group: group, name: "Alpha",
+        kind: skVectorSymbol, index: 0)
+      let betaStory = StoryRef(group: group, name: "Beta",
+        kind: skVectorSymbol, index: 1)
+      let vm = createEditorVM(newEditorWorkspace(
+        title = "Vector open document workspace",
+        storyGroups = @[StoryGroup(name: group, kind: skVectorSymbol,
+          items: @[
+            StoryItem(name: "Alpha", kind: skVectorSymbol, group: group),
+            StoryItem(name: "Beta", kind: skVectorSymbol, group: group)])],
+        vectorSymbols = @[
+          VectorSymbol(name: "Alpha", category: "Icons", svgContent: alpha0,
+            width: 24, height: 24),
+          VectorSymbol(name: "Beta", category: "Icons", svgContent: beta0,
+            width: 24, height: 24)
+        ],
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = adapter,
+        # Loaded at start, as the packaged editor loads its first symbol.
+        initialVectorSymbol = some(0)))
+      let doc = proc(): VectorDocument = vm.vectorEditor.document.val
+      let listed = proc(i: int): string = vm.vectorEditor.symbols.val[i].svgContent
+
+      # An edit of Alpha, then Beta opened: the document is Beta's, as its
+      # file holds it, and Alpha's listed content is its edit.
+      check vm.openVectorEditor(alphaStory)
+      check doc().source.symbolKey == "Alpha"
+      check vm.commitBrowserVectorSvg(alpha1).ok
+      check listed(0).contains("alpha-1")
+      check vm.openVectorEditor(betaStory)
+      check doc().source.symbolKey == "Beta"
+      check doc().symbols[0].svgContent.contains("beta-0")
+
+      # Beta's edit is Beta's transaction, written as Beta's source.
+      let edited = vm.commitBrowserVectorSvg(beta1)
+      check edited.ok
+      check edited.sourceEdit.schemaKey == "symbols.beta.svg"
+      check vm.vectorEditor.undoStack.val[^1].beforeDocument.source.symbolKey == "Beta"
+      check vm.vectorEditor.undoStack.val[^1].afterDocument.source.symbolKey == "Beta"
+      check listed(1).contains("beta-1")
+      # The open symbol's listed content is its document's: the canvas,
+      # which made the edit, is not loaded again from the list.
+      check vm.vectorSymbolContentIsDocument(1)
+      check not vm.vectorSymbolContentIsDocument(0)
+
+      # Alpha opened again shows its edit; Beta opened again, its own.
+      check vm.openVectorEditor(alphaStory)
+      check doc().source.symbolKey == "Alpha"
+      check doc().symbols[0].svgContent.contains("alpha-1")
+      check vm.openVectorEditor(betaStory)
+      check doc().symbols[0].svgContent.contains("beta-1")
+
+      # Undo of Beta's edit acts on Beta's document, and the open symbol
+      # owns the step.
+      check vm.undoVectorEdit()
+      check doc().source.symbolKey == "Beta"
+      check doc().symbols[0].svgContent.contains("beta-0")
+      check listed(1).contains("beta-0")
+      check vm.openVectorSymbolSource().owned
+      check vm.openVectorSymbolSource().svg == doc().symbols[0].svgContent
+      # Undo of Alpha's edit reverts Alpha's content; Beta's document stays
+      # the open one, and the step is not the open symbol's.
+      check vm.undoVectorEdit()
+      check listed(0).contains("alpha-0")
+      check doc().source.symbolKey == "Beta"
+      check doc().symbols[0].svgContent.contains("beta-0")
+      check not vm.openVectorSymbolSource().owned
+      check vm.vectorSymbolContentIsDocument(1)
+      # Redo makes Alpha's edit again in its content, the document still
+      # Beta's; the next redo makes Beta's edit again on Beta's document.
+      check vm.redoVectorEdit()
+      check listed(0).contains("alpha-1")
+      check doc().source.symbolKey == "Beta"
+      check not vm.openVectorSymbolSource().owned
+      check vm.redoVectorEdit()
+      check doc().symbols[0].svgContent.contains("beta-1")
+      check listed(1).contains("beta-1")
+      check vm.openVectorSymbolSource().owned
+      # Alpha opened again after the undo and redo shows its content as
+      # they left it.
+      check vm.openVectorEditor(alphaStory)
+      check doc().symbols[0].svgContent.contains("alpha-1")
+      dispose()
+
+  test "vector_editor_structured_operations_write_content_that_loads_back":
+    # Editor spec "Symbols": an edit made through the vector editor's
+    # operations writes the symbol's content as the edit leaves the symbol
+    # -- its definitions and its objects, nothing else of the content it
+    # replaces -- and loading that content gives the same objects again,
+    # one for each shape. "Opening the vector editor": a symbol opened
+    # again after another one is loaded as its file holds it. So the listed
+    # content, the document's content and the written file agree after each
+    # operation, a reopened symbol shows the operation, and repeated
+    # operations neither duplicate the objects nor nest the old content.
+    createRoot proc(dispose: proc()) =
+      let root = tempWorkspaceDir("vector-structured-content")
+      defer: removeDir(root)
+
+      let alphaFile = root / "alpha.svg"
+      let betaFile = root / "beta.svg"
+      let alpha0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"box\" x=\"4\" y=\"4\" width=\"12\" height=\"12\" fill=\"#111827\" /></svg>"
+      let beta0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path id=\"beta-0\" d=\"M2 2h20v20H2z\" /></svg>"
+      atomicWrite(alphaFile, alpha0)
+      atomicWrite(betaFile, beta0)
+      let recorder = WorkspaceEditRecorder()
+      let schema = @[
+        WorkspaceEditableSchemaEntry(key: "symbols.alpha.svg",
+          kind: wskSvgSymbol, file: alphaFile, path: "symbols.alpha.svg",
+          story: writeStory, property: "svgContent"),
+        WorkspaceEditableSchemaEntry(key: "symbols.beta.svg",
+          kind: wskSvgSymbol, file: betaFile, path: "symbols.beta.svg",
+          story: writeStory, property: "svgContent")
+      ]
+      # The fixture's writer replaces the plan's expected old value in the
+      # file and refuses when the file does not hold it, so every write
+      # below also shows that an operation expects the content the file
+      # holds -- the symbol's listed content -- and not a rendering of it.
+      let adapter = adapterFor(root, schema, recorder = recorder)
+      let group = "Vector Symbols"
+      let alphaStory = StoryRef(group: group, name: "Alpha",
+        kind: skVectorSymbol, index: 0)
+      let betaStory = StoryRef(group: group, name: "Beta",
+        kind: skVectorSymbol, index: 1)
+      let vm = createEditorVM(newEditorWorkspace(
+        title = "Vector structured content workspace",
+        storyGroups = @[StoryGroup(name: group, kind: skVectorSymbol,
+          items: @[
+            StoryItem(name: "Alpha", kind: skVectorSymbol, group: group),
+            StoryItem(name: "Beta", kind: skVectorSymbol, group: group)])],
+        vectorSymbols = @[
+          VectorSymbol(name: "Alpha", category: "Icons", svgContent: alpha0,
+            width: 32, height: 32),
+          VectorSymbol(name: "Beta", category: "Icons", svgContent: beta0,
+            width: 24, height: 24)
+        ],
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = adapter,
+        initialVectorSymbol = some(0)))
+      let doc = proc(): VectorDocument = vm.vectorEditor.document.val
+      let listed = proc(i: int): string = vm.vectorEditor.symbols.val[i].svgContent
+      let save = proc() =
+        let saved = vm.applyWorkspaceFileEdits()
+        check saved.ok
+        check vm.inspector.pendingSourceEdits.val.len == 0
+
+      check vm.openVectorEditor(alphaStory)
+      let edited = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkFill, value: "#22C55E"))
+      check edited.ok
+      # The content written is the one listed and the document's own, and
+      # it is the edited symbol alone: no copy of the content it replaced.
+      check edited.sourceEdit.oldValue == alpha0
+      check edited.sourceEdit.expectedOldValue == alpha0
+      check edited.sourceEdit.newValue == listed(0)
+      check doc().symbols[0].svgContent == listed(0)
+      check listed(0).contains("#22C55E")
+      check not listed(0).contains("#111827")
+      check not listed(0).contains("<symbol")
+      check listed(0).count("<rect") == 1
+      check vm.vectorSymbolContentIsDocument(0)
+      save()
+      check readFile(alphaFile) == listed(0)
+
+      # Beta opened, then Alpha again: Alpha is loaded with the edit, one
+      # object for its one shape.
+      check vm.openVectorEditor(betaStory)
+      check doc().source.symbolKey == "Beta"
+      check vm.openVectorEditor(alphaStory)
+      check doc().source.symbolKey == "Alpha"
+      check doc().objects.len == 1
+      check doc().objects[0].id == "box"
+      check doc().objects[0].kind == vskRect
+      check doc().objects[0].fill == "#22C55E"
+      check doc().objects[0].x == 4
+      check doc().objects[0].width == 12
+
+      # Further operations replace the content rather than adding to it.
+      check vm.selectVectorObjects(@["box"])
+      check vm.nudgeVectorSelection(2, 0).ok
+      check vm.selectVectorObjects(@["box"])
+      check vm.duplicateVectorSelection().ok
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#1D4ED8")).ok
+      check not listed(0).contains("<symbol")
+      check listed(0).count("<rect") == 2
+      check listed(0).count("<svg") == 1
+      check doc().symbols[0].svgContent == listed(0)
+      save()
+      check readFile(alphaFile) == listed(0)
+      check vm.openVectorEditor(betaStory)
+      check vm.openVectorEditor(alphaStory)
+      check doc().objects.len == 2
+      check doc().objects.mapIt(it.id) == @["box", "box-copy"]
+      check doc().objects[0].x == 6
+      check doc().objects[0].stroke == "#1D4ED8"
+      check doc().objects[1].fill == "#22C55E"
+
+      # The content loads back as the same document: importing it and
+      # writing it again changes nothing.
+      let symbol = vm.vectorEditor.symbols.val[0]
+      let reloaded = importVectorDocumentSvg(symbol, listed(0))
+      check reloaded.objects.len == doc().objects.len
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == listed(0)
+      check importVectorDocumentSvg(symbol,
+        reloaded.exportVectorDocumentSvg).objects.len == 2
+
+      # Undoing every operation writes back the content each replaced,
+      # ending with the file as it was.
+      while vm.vectorEditor.undoStack.val.len > 0:
+        check vm.undoVectorEdit()
+        check doc().symbols[0].svgContent == listed(0)
+      check listed(0) == alpha0
+      save()
+      check readFile(alphaFile) == alpha0
+      dispose()
+
+  test "vector_editor_structured_operations_keep_the_definitions_of_the_content":
+    # Editor spec "Symbols": shapes inside <defs> or <symbol> are
+    # definitions, not objects, and an operation keeps the definitions the
+    # content held (a gradient an object paints with, a symbol it could
+    # use), once each, and no copy of the symbol's own content.
+    createRoot proc(dispose: proc()) =
+      let painted = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><defs><linearGradient id=\"paint\"><stop offset=\"0%\" stop-color=\"#60A5FA\" /></linearGradient><path id=\"template\" d=\"M0 0h4v4H0z\" /></defs><symbol id=\"inner\"><rect id=\"inner-rect\" x=\"0\" y=\"0\" width=\"2\" height=\"2\" /></symbol><rect id=\"box\" x=\"4\" y=\"4\" width=\"12\" height=\"12\" fill=\"url(#paint)\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Painted", category: "Icons", svgContent: painted,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      check vm.vectorEditor.document.val.objects.mapIt(it.id) == @["box"]
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#1D4ED8")).ok
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkOpacity, value: "0.5")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient id=\"paint\"") == 1
+      check content.count("<path id=\"template\"") == 1
+      check content.count("<symbol id=\"inner\"") == 1
+      check content.count("<symbol") == 1
+      check content.contains("fill=\"url(#paint)\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.objects.mapIt(it.id) == @["box"]
+      check reloaded.objects[0].stroke == "#1D4ED8"
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+
+      # A further symbol of the document is written from the document's
+      # list, once, however many operations follow: the copy the previous
+      # operation wrote into the content is not kept beside it.
+      var withFurther = vm.vectorEditor.document.val
+      withFurther.symbols.add VectorSymbolDefinition(id: "further",
+        name: "Further",
+        svgContent: "<circle id=\"further-dot\" cx=\"1\" cy=\"1\" r=\"1\" />")
+      vm.vectorEditor.document.val = withFurther
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#111827")).ok
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#22C55E")).ok
+      let further = vm.vectorEditor.document.val.symbols[0].svgContent
+      check further.count("<symbol id=\"further\"") == 1
+      check further.count("id=\"further-dot\"") == 1
+      check further.count("<symbol id=\"inner\"") == 1
+      check further.count("<linearGradient id=\"paint\"") == 1
+      dispose()
+
+  test "vector_editor_group_and_symbol_use_load_back_after_a_save":
+    # A group and a symbol use made with the editor's operations are
+    # written into the symbol's content, and the symbol opened again after
+    # a save gives them back: a group of the same members, which can be
+    # ungrouped, and a use of the same symbol at the same place and size.
+    createRoot proc(dispose: proc()) =
+      let root = tempWorkspaceDir("vector-group-use-reload")
+      defer: removeDir(root)
+
+      let alphaFile = root / "alpha.svg"
+      let betaFile = root / "beta.svg"
+      let alpha0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"a\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"#111827\" /><rect id=\"b\" x=\"20\" y=\"2\" width=\"8\" height=\"8\" fill=\"#1D4ED8\" /></svg>"
+      let beta0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path id=\"beta-0\" d=\"M2 2h20v20H2z\" /></svg>"
+      atomicWrite(alphaFile, alpha0)
+      atomicWrite(betaFile, beta0)
+      let recorder = WorkspaceEditRecorder()
+      let schema = @[
+        WorkspaceEditableSchemaEntry(key: "symbols.alpha.svg",
+          kind: wskSvgSymbol, file: alphaFile, path: "symbols.alpha.svg",
+          story: writeStory, property: "svgContent"),
+        WorkspaceEditableSchemaEntry(key: "symbols.beta.svg",
+          kind: wskSvgSymbol, file: betaFile, path: "symbols.beta.svg",
+          story: writeStory, property: "svgContent")
+      ]
+      let group = "Vector Symbols"
+      let alphaStory = StoryRef(group: group, name: "Alpha",
+        kind: skVectorSymbol, index: 0)
+      let betaStory = StoryRef(group: group, name: "Beta",
+        kind: skVectorSymbol, index: 1)
+      let vm = createEditorVM(newEditorWorkspace(
+        title = "Vector group and use reload workspace",
+        storyGroups = @[StoryGroup(name: group, kind: skVectorSymbol,
+          items: @[
+            StoryItem(name: "Alpha", kind: skVectorSymbol, group: group),
+            StoryItem(name: "Beta", kind: skVectorSymbol, group: group)])],
+        vectorSymbols = @[
+          VectorSymbol(name: "Alpha", category: "Icons", svgContent: alpha0,
+            width: 32, height: 32),
+          VectorSymbol(name: "Beta", category: "Icons", svgContent: beta0,
+            width: 24, height: 24)
+        ],
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = adapterFor(root, schema, recorder = recorder),
+        initialVectorSymbol = some(0)))
+
+      check vm.openVectorEditor(alphaStory)
+      check vm.selectVectorObjects(@["a", "b"])
+      check vm.groupVectorSelection().ok
+      let groupId = vm.vectorEditor.document.val.selectedIds[0]
+      check vm.reuseVectorSymbol("beta").ok
+      let useId = vm.vectorEditor.document.val.selectedIds[0]
+      let saved = vm.applyWorkspaceFileEdits()
+      check saved.ok
+      check readFile(alphaFile) == vm.vectorEditor.symbols.val[0].svgContent
+
+      check vm.openVectorEditor(betaStory)
+      check vm.openVectorEditor(alphaStory)
+      let reopened = vm.vectorEditor.document.val
+      check reopened.objects.mapIt(it.id) == @["a", "b", groupId, useId]
+      let groups = reopened.objects.filterIt(it.id == groupId)
+      check groups.len == 1
+      check groups.len == 1 and groups[0].kind == vskGroup
+      check groups.len == 1 and groups[0].children == @["a", "b"]
+      let uses = reopened.objects.filterIt(it.id == useId)
+      check uses.len == 1
+      check uses.len == 1 and uses[0].kind == vskSymbolUse
+      check uses.len == 1 and uses[0].symbolRef == "beta"
+      check uses.len == 1 and uses[0].x == 4 and uses[0].y == 4
+      check uses.len == 1 and uses[0].width == 16 and uses[0].height == 16
+
+      # The reopened group is a group: ungrouping it selects its members
+      # and writes the content without it.
+      check vm.selectVectorObjects(@[groupId])
+      check vm.ungroupVectorSelection().ok
+      check vm.vectorEditor.document.val.selectedIds == @["a", "b"]
+      check not vm.vectorEditor.symbols.val[0].svgContent.contains(
+        "id=\"" & groupId & "\"")
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_the_files_own_title_and_description":
+    # The title, description and label the symbol's file gives itself are
+    # its accessible name and description; an operation writes them back
+    # rather than the symbol's name and category.
+    createRoot proc(dispose: proc()) =
+      let titled = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" aria-label=\"Warning sign\"><title>Warning &amp; alert</title><desc>Shown beside a failed check</desc><path id=\"mark\" d=\"M12 2L22 22H2Z\" fill=\"#F59E0B\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Warn", category: "Icons", svgContent: titled,
+          width: 24, height: 24)]
+      check vm.selectVectorSymbol(0)
+      check vm.vectorEditor.document.val.a11y.title == "Warning & alert"
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "mark", kind: vpkFill, value: "#EF4444")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<title>") == 1
+      check content.contains("<title>Warning &amp; alert</title>")
+      check content.count("<desc>") == 1
+      check content.contains("<desc>Shown beside a failed check</desc>")
+      check content.contains("aria-label=\"Warning sign\"")
+      check not content.contains("Icons vector symbol")
+      check content.contains("#EF4444")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.a11y.title == "Warning & alert"
+      check reloaded.a11y.desc == "Shown beside a failed check"
+      check reloaded.a11y.ariaLabel == "Warning sign"
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_inherited_paint":
+    # Paint the root gives its shapes (the common outlined-icon form) is
+    # the shapes' paint: an operation writes the same rendered paint back,
+    # and keeps the root's other attributes. A shape with no paint anywhere
+    # keeps SVG's initial paint, a black fill and no stroke.
+    createRoot proc(dispose: proc()) =
+      let icon = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"24\" height=\"24\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" class=\"icon icon-check\"><path id=\"tick\" d=\"M4 12l5 5L20 6\" /><circle id=\"dot\" cx=\"12\" cy=\"12\" r=\"2\" /></svg>"
+      let plain = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect id=\"plain\" x=\"2\" y=\"2\" width=\"4\" height=\"4\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Check", category: "Icons", svgContent: icon,
+          width: 24, height: 24),
+        VectorSymbol(name: "Plain", category: "Icons", svgContent: plain,
+          width: 24, height: 24)]
+      check vm.selectVectorSymbol(0)
+      for obj in vm.vectorEditor.document.val.objects:
+        check obj.fill == "none"
+        check obj.stroke == "currentColor"
+        check obj.strokeWidth == 2
+        check obj.strokeCap == scRound
+        check obj.strokeJoin == sjRound
+      check vm.selectVectorObjects(@["dot"])
+      check vm.nudgeVectorSelection(1, 0).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.contains("class=\"icon icon-check\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.objects.mapIt(it.id) == @["tick", "dot"]
+      for obj in reloaded.objects:
+        check obj.fill == "none"
+        check obj.stroke == "currentColor"
+        check obj.strokeWidth == 2
+        check obj.strokeCap == scRound
+        check obj.strokeJoin == sjRound
+      check reloaded.objects.len == 2 and reloaded.objects[1].x == 11
+
+      check vm.selectVectorSymbol(1)
+      check vm.selectVectorObjects(@["plain"])
+      check vm.nudgeVectorSelection(1, 0).ok
+      let plainReloaded = importVectorDocumentSvg(
+        vm.vectorEditor.symbols.val[1], vm.vectorEditor.symbols.val[1].svgContent)
+      check plainReloaded.objects.len == 1
+      check plainReloaded.objects.len == 1 and
+        plainReloaded.objects[0].fill == "black"
+      check plainReloaded.objects.len == 1 and
+        plainReloaded.objects[0].stroke == "none"
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_a_group_translation_or_refuses":
+    # A shape inside a translated group is written translated, with the
+    # paint the group gave it, in its drawing order. A group attribute that
+    # does not pass to its members (a group opacity) cannot be written
+    # once the group is not, so the operation is refused, naming it, and
+    # the content stays as it was.
+    createRoot proc(dispose: proc()) =
+      let grouped = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><g transform=\"translate(8 8)\" fill=\"#1D4ED8\"><rect id=\"inner\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" /></g><rect id=\"outer\" x=\"20\" y=\"20\" width=\"4\" height=\"4\" fill=\"#111827\" /></svg>"
+      let faded = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><g opacity=\"0.5\"><rect id=\"under\" x=\"0\" y=\"0\" width=\"8\" height=\"8\" fill=\"#111827\" /><rect id=\"over\" x=\"4\" y=\"4\" width=\"8\" height=\"8\" fill=\"#1D4ED8\" /></g></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Grouped", category: "Icons", svgContent: grouped,
+          width: 32, height: 32),
+        VectorSymbol(name: "Faded", category: "Icons", svgContent: faded,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "outer", kind: vpkFill, value: "#EF4444")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      let innerAt = content.find("<rect id=\"inner\"")
+      check innerAt >= 0
+      check innerAt >= 0 and content[innerAt .. content.find("/>", innerAt)].
+        contains("transform=\"translate(8 8)\"")
+      check innerAt >= 0 and innerAt < content.find("<rect id=\"outer\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.objects.mapIt(it.id) == @["inner", "outer"]
+      check reloaded.objects.len == 2 and reloaded.objects[0].fill == "#1D4ED8"
+      check reloaded.objects.len == 2 and reloaded.objects[1].fill == "#EF4444"
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+
+      check vm.selectVectorSymbol(1)
+      let undoBefore = vm.vectorEditor.undoStack.val.len
+      let refused = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "over", kind: vpkFill, value: "#EF4444"))
+      check not refused.ok
+      check refused.diagnostics.anyIt(it.kind == vdkUnsupportedOperation and
+        it.message.contains("opacity") and it.message.contains("<g>"))
+      check vm.vectorEditor.symbols.val[1].svgContent == faded
+      check vm.vectorEditor.undoStack.val.len == undoBefore
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_or_refuses_what_it_does_not_model":
+    # An element the document does not read (text) is never dropped
+    # silently: the operation is refused, naming it, and the content stays
+    # as it was. Attributes and style declarations of a shape that the
+    # document does not model, and a polygon's outline, are written back.
+    createRoot proc(dispose: proc()) =
+      let labelled = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"badge\" x=\"2\" y=\"2\" width=\"28\" height=\"12\" fill=\"#111827\" /><text id=\"caption\" x=\"4\" y=\"24\">OK</text></svg>"
+      let styled = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"card\" x=\"2\" y=\"2\" width=\"20\" height=\"10\" rx=\"3\" class=\"surface\" style=\"fill:#22C55E;stroke-opacity:0.5\" data-role=\"card\" /><polygon id=\"tri\" points=\"4,30 16,18 28,30\" fill=\"#F59E0B\" fill-rule=\"evenodd\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Labelled", category: "Icons", svgContent: labelled,
+          width: 32, height: 32),
+        VectorSymbol(name: "Styled", category: "Icons", svgContent: styled,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      let refused = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "badge", kind: vpkFill, value: "#EF4444"))
+      check not refused.ok
+      check refused.diagnostics.anyIt(it.kind == vdkUnsupportedOperation and
+        it.message.contains("<text id=\"caption\">"))
+      check vm.vectorEditor.symbols.val[0].svgContent == labelled
+      check vm.vectorEditor.undoStack.val.len == 0
+      check vm.inspector.pendingSourceEdits.val.len == 0
+
+      check vm.selectVectorSymbol(1)
+      check vm.vectorEditor.document.val.objects.len == 2 and
+        vm.vectorEditor.document.val.objects[0].fill == "#22C55E"
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "card", kind: vpkStroke, value: "#1D4ED8")).ok
+      let content = vm.vectorEditor.symbols.val[1].svgContent
+      check content.contains("rx=\"3\"")
+      check content.contains("class=\"surface\"")
+      check content.contains("data-role=\"card\"")
+      check content.contains("stroke-opacity:0.5")
+      check content.contains("fill-rule=\"evenodd\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[1],
+        content)
+      check reloaded.objects.mapIt(it.id) == @["card", "tri"]
+      check reloaded.objects.len == 2 and reloaded.objects[0].fill == "#22C55E"
+      check reloaded.objects.len == 2 and reloaded.objects[0].stroke == "#1D4ED8"
+      check reloaded.objects.len == 2 and
+        reloaded.objects[1].pathData == "M4 30L16 18L28 30Z"
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_a_hidden_layer":
+    # A hidden layer's objects are content of the symbol like any other
+    # layer's. An operation writes the layer, not displayed, and loading the
+    # content gives it back hidden, with the same objects.
+    createRoot proc(dispose: proc()) =
+      let layered = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><g id=\"front\" data-layer=\"Front\"><rect id=\"shown\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"#111827\" /></g><g id=\"back\" data-layer=\"Back\"><rect id=\"behind\" x=\"20\" y=\"20\" width=\"8\" height=\"8\" fill=\"#1D4ED8\" /></g></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Layered", category: "Icons", svgContent: layered,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      var doc = vm.vectorEditor.document.val
+      check doc.layers.mapIt(it.id) == @["front", "back"]
+      if doc.layers.len == 2:
+        doc.layers[1].visible = false
+      vm.vectorEditor.document.val = doc
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "shown", kind: vpkFill, value: "#EF4444")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.contains("<rect id=\"behind\"")
+      check content.contains("#EF4444")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.layers.mapIt(it.id) == @["front", "back"]
+      check reloaded.layers.mapIt(it.visible) == @[true, false]
+      check reloaded.objects.mapIt(it.id) == @["shown", "behind"]
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_character_references":
+    # A character or entity reference in the content stands for the
+    # character it names: the document holds that character, and an
+    # operation writes it back escaped once, however often it is repeated.
+    # A reference XML does not define cannot be written back exactly, so it
+    # refuses the operation, naming it, and the content stays as it was.
+    createRoot proc(dispose: proc()) =
+      let referenced = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\" aria-label=\"Caf&#xE9; sign\"><title>Caf&#233; &amp; bar</title><g id=\"l&amp;1\" data-layer=\"Front &amp; back\"><rect id=\"r&amp;1\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"#111827\" data-note=\"say &quot;hi&quot; &amp; 'bye'\" /></g></svg>"
+      let undefinedRef = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"r\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"#111827\" data-note=\"a&nbsp;b\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Referenced", category: "Icons",
+          svgContent: referenced, width: 32, height: 32),
+        VectorSymbol(name: "Undefined", category: "Icons",
+          svgContent: undefinedRef, width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      let doc = vm.vectorEditor.document.val
+      check doc.a11y.title == "Café & bar"
+      check doc.a11y.ariaLabel == "Café sign"
+      check doc.objects.mapIt(it.id) == @["r&1"]
+      check doc.layers.mapIt(it.id) == @["l&1"]
+      check doc.layers.mapIt(it.name) == @["Front & back"]
+      for fill in ["#EF4444", "#22C55E"]:
+        check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+          objectId: "r&1", kind: vpkFill, value: fill)).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check not content.contains("&amp;amp;")
+      check content.contains("<rect id=\"r&amp;1\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.a11y.title == "Café & bar"
+      check reloaded.a11y.ariaLabel == "Café sign"
+      check reloaded.objects.mapIt(it.id) == @["r&1"]
+      check reloaded.layers.mapIt(it.id) == @["l&1"]
+      check reloaded.layers.mapIt(it.name) == @["Front & back"]
+      check reloaded.objects.len == 1 and reloaded.objects[0].fill == "#22C55E"
+      check reloaded.objects.len == 1 and
+        reloaded.objects[0].keptAttributes.anyIt(it.name == "data-note" and
+          it.value == "say \"hi\" & 'bye'")
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+
+      check vm.selectVectorSymbol(1)
+      let refused = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "r", kind: vpkFill, value: "#EF4444"))
+      check not refused.ok
+      check refused.diagnostics.anyIt(it.kind == vdkUnsupportedOperation and
+        it.message.contains("&nbsp;"))
+      check vm.vectorEditor.symbols.val[1].svgContent == undefinedRef
+      dispose()
+
+  test "vector_editor_imported_gradient_reference_is_the_objects_gradient":
+    # A shape whose fill, or else whose stroke, refers to a linear or
+    # radial gradient the content defines paints with that gradient: it is
+    # loaded as the object's gradient paint, as the gradient property sets
+    # it. A gradient that takes its stops from another (``href``) is still
+    # the gradient the shape names. A reference to an id the content does
+    # not define is the fill as written, and no gradient is made up for it.
+    # An operation writes each reference and each definition back as it
+    # was, once, and loading that content gives the same gradients again.
+    createRoot proc(dispose: proc()) =
+      let painted = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 64 64\"><defs><linearGradient id=\"lin\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#60A5FA\" /><stop offset=\"1\" stop-color=\"#1D4ED8\" /></linearGradient><radialGradient id=\"rad\" cx=\"0.5\" cy=\"0.5\" r=\"0.5\"><stop offset=\"0\" stop-color=\"#FDE68A\" /><stop offset=\"1\" stop-color=\"#F59E0B\" /></radialGradient><linearGradient id=\"chained\" href=\"#lin\" x2=\"0\" y2=\"1\" /><linearGradient id=\"old-chained\" xlink:href=\"#lin\" gradientTransform=\"rotate(45)\" /></defs><rect id=\"filled\" x=\"2\" y=\"2\" width=\"12\" height=\"12\" fill=\"url(#lin)\" /><circle id=\"radial\" cx=\"24\" cy=\"8\" r=\"6\" fill=\"url(#rad)\" /><rect id=\"stroked\" x=\"34\" y=\"2\" width=\"12\" height=\"12\" fill=\"#111827\" stroke=\"url(#lin)\" stroke-width=\"2\" /><rect id=\"chain\" x=\"2\" y=\"20\" width=\"12\" height=\"12\" fill=\"url(#chained)\" /><rect id=\"old-chain\" x=\"20\" y=\"20\" width=\"12\" height=\"12\" fill=\"url(#old-chained)\" /><rect id=\"quoted\" x=\"38\" y=\"20\" width=\"12\" height=\"12\" style=\"fill:url('#rad') #F59E0B\" /><rect id=\"missing\" x=\"2\" y=\"40\" width=\"12\" height=\"12\" fill=\"url(#nowhere)\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Painted", category: "Icons", svgContent: painted,
+          width: 64, height: 64)]
+      check vm.selectVectorSymbol(0)
+      check painted.diagnoseUnkeptVectorSvgContent.len == 0
+      let expected = @[("filled", "lin", "url(#lin)"),
+        ("radial", "rad", "url(#rad)"), ("stroked", "lin", "#111827"),
+        ("chain", "chained", "url(#chained)"),
+        ("old-chain", "old-chained", "url(#old-chained)"),
+        ("quoted", "rad", "url('#rad') #F59E0B"),
+        ("missing", "", "url(#nowhere)")]
+      template checkGradients(doc: VectorDocument) =
+        check doc.objects.mapIt(it.id) == expected.mapIt(it[0])
+        check doc.objects.mapIt(it.gradient) == expected.mapIt(it[1])
+        check doc.objects.mapIt(it.fill) == expected.mapIt(it[2])
+        check doc.objects.filterIt(it.id == "stroked").mapIt(it.stroke) ==
+          @["url(#lin)"]
+      checkGradients(vm.vectorEditor.document.val)
+
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "filled", kind: vpkOpacity, value: "0.5")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient id=\"lin\" x1=\"0\" y1=\"0\" x2=\"1\" y2=\"1\"><stop offset=\"0\" stop-color=\"#60A5FA\" /><stop offset=\"1\" stop-color=\"#1D4ED8\" /></linearGradient>") == 1
+      check content.count("<radialGradient id=\"rad\" cx=\"0.5\" cy=\"0.5\" r=\"0.5\">") == 1
+      check content.count("<linearGradient id=\"chained\" href=\"#lin\" x2=\"0\" y2=\"1\" />") == 1
+      check content.count("<linearGradient id=\"old-chained\" xlink:href=\"#lin\" gradientTransform=\"rotate(45)\" />") == 1
+      for id in ["lin", "rad", "chained", "old-chained"]:
+        check content.count("id=\"" & id & "\"") == 1
+      check not content.contains("id=\"nowhere\"")
+      check content.contains("stroke=\"url(#lin)\"")
+      check content.contains("fill=\"url('#rad') #F59E0B\"")
+      check content.contains("fill=\"url(#nowhere)\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      checkGradients(reloaded)
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
+  test "vector_editor_gradient_outside_defs_is_a_definition":
+    # A gradient is never drawn, so SVG lets it stand outside ``<defs>``.
+    # It is a definition there too, matched by its whole element name: a
+    # ``<linearGradient>`` is not a ``<line>``. The shapes painted with it
+    # load with it as their gradient paint, and an operation writes it
+    # back as it was, outside ``<defs>``, with the shapes' references.
+    createRoot proc(dispose: proc()) =
+      let loose = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><linearGradient id=\"sky\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#60A5FA\" /><stop offset=\"1\" stop-color=\"#1D4ED8\" /></linearGradient><rect id=\"box\" x=\"2\" y=\"2\" width=\"12\" height=\"12\" fill=\"url(#sky)\" /><line id=\"rule\" x1=\"2\" y1=\"20\" x2=\"30\" y2=\"20\" stroke=\"#111827\" /><g id=\"front\" data-layer=\"Front\"><radialGradient id=\"sun\"><stop offset=\"0\" stop-color=\"#FDE68A\" /></radialGradient><circle id=\"disc\" cx=\"24\" cy=\"8\" r=\"4\" fill=\"url(#sun)\" /></g></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Loose", category: "Icons", svgContent: loose,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      check loose.diagnoseUnkeptVectorSvgContent.len == 0
+      let doc = vm.vectorEditor.document.val
+      check doc.objects.mapIt(it.id) == @["box", "rule", "disc"]
+      check doc.objects.mapIt(it.kind) == @[vskRect, vskLine, vskEllipse]
+      check doc.objects.mapIt(it.gradient) == @["sky", "", "sun"]
+
+      let edited = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#111827"))
+      check edited.ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient id=\"sky\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\"><stop offset=\"0\" stop-color=\"#60A5FA\" /><stop offset=\"1\" stop-color=\"#1D4ED8\" /></linearGradient>") == 1
+      check content.count("<radialGradient id=\"sun\"><stop offset=\"0\" stop-color=\"#FDE68A\" /></radialGradient>") == 1
+      check content.count("id=\"sky\"") == 1
+      check content.count("id=\"sun\"") == 1
+      check not content.contains("<defs")
+      check content.count("<line ") == 1
+      check content.contains("fill=\"url(#sky)\"")
+      check content.contains("fill=\"url(#sun)\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.objects.mapIt(it.id) == @["box", "rule", "disc"]
+      check reloaded.objects.mapIt(it.gradient) == @["sky", "", "sun"]
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
+  test "vector_editor_gradient_in_a_painting_group_is_refused":
+    # A gradient inside a ``<g>`` that sets inheritable properties takes
+    # them (a ``currentColor`` stop takes the group's ``color``). The group
+    # is not written, so the gradient could not be written back exactly:
+    # the operation is refused, naming it, and the content stays as it was.
+    createRoot proc(dispose: proc()) =
+      let tinted = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><g color=\"#1D4ED8\"><linearGradient id=\"tint\"><stop offset=\"0\" stop-color=\"currentColor\" /></linearGradient><rect id=\"box\" x=\"2\" y=\"2\" width=\"12\" height=\"12\" fill=\"url(#tint)\" /></g></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Tinted", category: "Icons", svgContent: tinted,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      check vm.vectorEditor.document.val.objects.mapIt(it.id) == @["box"]
+      let refused = vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "box", kind: vpkStroke, value: "#111827"))
+      check not refused.ok
+      check refused.diagnostics.anyIt(it.kind == vdkUnsupportedOperation and
+        it.message.contains("<linearGradient id=\"tint\">"))
+      check vm.vectorEditor.symbols.val[0].svgContent == tinted
+      dispose()
+
+  test "vector_editor_gradient_paint_loads_back_after_a_save":
+    # A gradient given to an object with the gradient property is written
+    # into the symbol's content with its definition, and the symbol opened
+    # again after a save paints the object with the same gradient. A
+    # further operation keeps one definition of it, and the document
+    # written and loaded again is the same document.
+    createRoot proc(dispose: proc()) =
+      let root = tempWorkspaceDir("vector-gradient-reload")
+      defer: removeDir(root)
+
+      let alphaFile = root / "alpha.svg"
+      let betaFile = root / "beta.svg"
+      let alpha0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect id=\"a\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"#111827\" /><rect id=\"b\" x=\"20\" y=\"2\" width=\"8\" height=\"8\" fill=\"#1D4ED8\" /></svg>"
+      let beta0 = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><path id=\"beta-0\" d=\"M2 2h20v20H2z\" /></svg>"
+      atomicWrite(alphaFile, alpha0)
+      atomicWrite(betaFile, beta0)
+      let recorder = WorkspaceEditRecorder()
+      let schema = @[
+        WorkspaceEditableSchemaEntry(key: "symbols.alpha.svg",
+          kind: wskSvgSymbol, file: alphaFile, path: "symbols.alpha.svg",
+          story: writeStory, property: "svgContent"),
+        WorkspaceEditableSchemaEntry(key: "symbols.beta.svg",
+          kind: wskSvgSymbol, file: betaFile, path: "symbols.beta.svg",
+          story: writeStory, property: "svgContent")
+      ]
+      let group = "Vector Symbols"
+      let alphaStory = StoryRef(group: group, name: "Alpha",
+        kind: skVectorSymbol, index: 0)
+      let betaStory = StoryRef(group: group, name: "Beta",
+        kind: skVectorSymbol, index: 1)
+      let vm = createEditorVM(newEditorWorkspace(
+        title = "Vector gradient reload workspace",
+        storyGroups = @[StoryGroup(name: group, kind: skVectorSymbol,
+          items: @[
+            StoryItem(name: "Alpha", kind: skVectorSymbol, group: group),
+            StoryItem(name: "Beta", kind: skVectorSymbol, group: group)])],
+        vectorSymbols = @[
+          VectorSymbol(name: "Alpha", category: "Icons", svgContent: alpha0,
+            width: 32, height: 32),
+          VectorSymbol(name: "Beta", category: "Icons", svgContent: beta0,
+            width: 24, height: 24)
+        ],
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = adapterFor(root, schema, recorder = recorder),
+        initialVectorSymbol = some(0)))
+
+      check vm.openVectorEditor(alphaStory)
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "a", kind: vpkGradient, value: "brand")).ok
+      let painted = vm.vectorEditor.document.val
+      let roundTrip = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        painted.exportVectorDocumentSvg)
+      check roundTrip.objects.mapIt(it.gradient) ==
+        painted.objects.mapIt(it.gradient)
+      check roundTrip.objects.mapIt(it.fill) == painted.objects.mapIt(it.fill)
+      check vm.applyWorkspaceFileEdits().ok
+      check readFile(alphaFile) == vm.vectorEditor.symbols.val[0].svgContent
+
+      check vm.openVectorEditor(betaStory)
+      check vm.openVectorEditor(alphaStory)
+      let reopened = vm.vectorEditor.document.val
+      check reopened.objects.mapIt(it.id) == @["a", "b"]
+      check reopened.objects.mapIt(it.gradient) == @["brand", ""]
+      check reopened.objects.mapIt(it.fill) == @["url(#brand)", "#1D4ED8"]
+
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "b", kind: vpkStroke, value: "#22C55E")).ok
+      check vm.applyWorkspaceFileEdits().ok
+      let saved = readFile(alphaFile)
+      check saved.count("id=\"brand\"") == 1
+      check saved.contains("fill=\"url(#brand)\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        saved)
+      check reloaded.objects.mapIt(it.gradient) == @["brand", ""]
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == saved
+      dispose()
+
+  test "vector_editor_imported_gradient_is_defined_once_however_its_id_is_written":
+    # A gradient the content defines is the one definition of its id,
+    # however the id attribute is written: in single quotes, with spaces
+    # around the ``=``, or with a character reference. The objects painted
+    # with it keep it as their gradient paint, and an operation writes no
+    # second gradient under that id -- a second definition would be a
+    # duplicate id, and a linear one would replace a radial gradient's
+    # paint. Giving an object a gradient the content already defines
+    # refers to that definition; a gradient it does not define is written
+    # once, beside the kept definitions.
+    createRoot proc(dispose: proc()) =
+      let written = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><defs><radialGradient id='glow'><stop offset=\"0\" stop-color=\"#FDE68A\" /></radialGradient><linearGradient id = \"band\"><stop offset=\"0\" stop-color=\"#22C55E\" /></linearGradient></defs><radialGradient id=\"r&#105;ng\"><stop offset=\"0\" stop-color=\"#F59E0B\" /></radialGradient><rect id=\"lit\" x=\"2\" y=\"2\" width=\"8\" height=\"8\" fill=\"url(#glow)\" /><rect id=\"banded\" x=\"12\" y=\"2\" width=\"8\" height=\"8\" fill=\"url(#band)\" /><circle id=\"ringed\" cx=\"26\" cy=\"6\" r=\"4\" fill=\"url(#ring)\" /></svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Written", category: "Icons", svgContent: written,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      check written.diagnoseUnkeptVectorSvgContent.len == 0
+      check vm.vectorEditor.document.val.objects.mapIt(it.gradient) ==
+        @["glow", "band", "ring"]
+
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "lit", kind: vpkOpacity, value: "0.5")).ok
+      var content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient") == 1
+      check content.count("<radialGradient") == 2
+      check content.contains("<radialGradient id='glow'>")
+      check content.contains("<linearGradient id = \"band\">")
+      check content.contains("<radialGradient id=\"r&#105;ng\">")
+      check not content.contains("id=\"glow\"")
+      check not content.contains("id=\"band\"")
+      check not content.contains("id=\"ring\"")
+
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "lit", kind: vpkGradient, value: "band")).ok
+      content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient") == 1
+      check content.count("<radialGradient") == 2
+      check content.contains("fill=\"url(#band)\"")
+
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "banded", kind: vpkGradient, value: "fresh")).ok
+      content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.count("<linearGradient") == 2
+      check content.count("id=\"fresh\"") == 1
+      check content.contains("<radialGradient id='glow'>")
+      check content.contains("<linearGradient id = \"band\">")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.objects.mapIt(it.gradient) == @["band", "fresh", "ring"]
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
+      dispose()
+
+  test "vector_svg_normalisation_keeps_what_line_breaks_separate":
+    # The normalisation every vector commit runs its SVG through may drop
+    # the whitespace between elements, but each attribute value and each
+    # text must keep its meaning. XML reads a line break or tab inside an
+    # attribute value as a space (https://www.w3.org/TR/xml/#AVNormalize),
+    # and SVG path data, point lists and transform lists treat any
+    # whitespace as one separator, so a line break there becomes a space
+    # and is never deleted. Runs of spaces inside a value or a text are
+    # kept, a text (and a comment or CDATA section) is written as it is,
+    # and normalising twice gives what normalising once gave.
+    let multiLine = "<svg xmlns=\"http://www.w3.org/2000/svg\"\n" &
+      "     viewBox=\"0 0 32 32\">\n" &
+      "  <title>Two  spaces\nhere</title>\n" &
+      "  <desc>Points > </desc>\n" &
+      "  <!-- keep  this\n  comment -->\n" &
+      "  <g transform=\"translate(8\n8)\" fill=\"#1D4ED8\">\n" &
+      "    <rect id=\"inner\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" />\n" &
+      "  </g>\n" &
+      "  <path id=\"curve\" d=\"M0 0 10\n20 L5 5\" fill=\"#111827\" />\n" &
+      "  <polygon id=\"tri\" points=\"1,2\n3,4 5,6\" fill=\"#F59E0B\" />\n" &
+      "  <rect id=\"card\" x=\"2\" y=\"2\" width=\"4\" height=\"4\"\n" &
+      "        data-note=\"first\nsecond  third\" />\n" &
+      "</svg>\n"
+    let normalized = multiLine.optimizeVectorSvg
+    check normalized ==
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\">" &
+      "<title>Two  spaces\nhere</title>" &
+      "<desc>Points > </desc>" &
+      "<!-- keep  this\n  comment -->" &
+      "<g transform=\"translate(8 8)\" fill=\"#1D4ED8\">" &
+      "<rect id=\"inner\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" />" &
+      "</g>" &
+      "<path id=\"curve\" d=\"M0 0 10 20 L5 5\" fill=\"#111827\" />" &
+      "<polygon id=\"tri\" points=\"1,2 3,4 5,6\" fill=\"#F59E0B\" />" &
+      "<rect id=\"card\" x=\"2\" y=\"2\" width=\"4\" height=\"4\" " &
+      "data-note=\"first second  third\" /></svg>"
+    check normalized.optimizeVectorSvg == normalized
+    check "<svg" in normalized and "<path" in normalized
+
+    # A carriage return or a tab is a separator too; a CR LF pair is one
+    # line break (https://www.w3.org/TR/xml/#sec-line-ends). A CDATA
+    # section is text: its brackets and spaces are written as they are.
+    let crlf = "<svg viewBox=\"0 0 8 8\">\r\n\t<g transform=\"translate(1\r\n2)" &
+      "\tscale(2)\"><rect id=\"r\" width=\"1\" height=\"1\" /></g>\r\n" &
+      "<desc><![CDATA[a  > <b>  c]]></desc>\r\n</svg>"
+    let crlfNormalized = crlf.optimizeVectorSvg
+    check crlfNormalized ==
+      "<svg viewBox=\"0 0 8 8\"><g transform=\"translate(1 2) scale(2)\">" &
+      "<rect id=\"r\" width=\"1\" height=\"1\" /></g>" &
+      "<desc><![CDATA[a  > <b>  c]]></desc></svg>"
+    check crlfNormalized.optimizeVectorSvg == crlfNormalized
+
+    # A processing instruction is written as it is too: a quote inside it
+    # opens no attribute value, so the line breaks of the text after it
+    # stay line breaks.
+    let instruction = "<?xml version=\"1.0\"?>\n<?note it's\n here?>\n" &
+      "<svg><title>a\nb</title></svg>"
+    let instructionNormalized = instruction.optimizeVectorSvg
+    check instructionNormalized ==
+      "<?xml version=\"1.0\"?><?note it's\n here?>" &
+      "<svg><title>a\nb</title></svg>"
+    check instructionNormalized.optimizeVectorSvg == instructionNormalized
+
+    # A value in single quotes keeps its separators the same way.
+    check "<polygon points='1,2\r\n3,4'/>".optimizeVectorSvg ==
+      "<polygon points='1,2 3,4'/>"
+    # A line break right after the element's name, or before ``/>``, is one
+    # space: the name and the first attribute stay apart.
+    check "<path\n  d=\"M0 0\tL1 1\"\n  />".optimizeVectorSvg ==
+      "<path d=\"M0 0 L1 1\" />"
+    # A quote or a ``>`` inside a comment neither opens a value nor ends the
+    # markup: the comment and the text after it are written as they are.
+    let commented = "<svg viewBox=\"0 0 8 8\">\n  <title>Two\n  lines</title>\n" &
+      "  <!-- a  \"note\" > here -->\n    <g>\n      <rect width=\"8\" " &
+      "height=\"8\" />\n    </g>\n</svg>\n"
+    let commentedNormalized = commented.optimizeVectorSvg
+    check commentedNormalized ==
+      "<svg viewBox=\"0 0 8 8\"><title>Two\n  lines</title>" &
+      "<!-- a  \"note\" > here --><g><rect width=\"8\" height=\"8\" />" &
+      "</g></svg>"
+    check commentedNormalized.optimizeVectorSvg == commentedNormalized
+
+  test "vector_editor_browser_export_written_with_line_breaks_saves_the_same_shapes":
+    # A browser export written across lines is committed, saved and loaded
+    # again: the symbol's file gives the objects, title and description the
+    # export itself gives, and committing what was saved changes nothing.
+    createRoot proc(dispose: proc()) =
+      let root = tempWorkspaceDir("vector-line-breaks")
+      defer: removeDir(root)
+
+      let svgFile = root / "symbols.schema"
+      let initial = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><path id=\"path-1\" d=\"M0 0h24v24H0z\" /></svg>"
+      atomicWrite(svgFile, initial)
+      let recorder = WorkspaceEditRecorder()
+      let schema = @[
+        WorkspaceEditableSchemaEntry(key: "symbols.logo.svg",
+          kind: wskSvgSymbol, file: svgFile, path: "symbols.logo.svg",
+          story: writeStory, property: "svgContent")
+      ]
+      let adapter = adapterFor(root, schema, recorder = recorder)
+      adapter.patchFile = proc(plan: SourceEditPlan; content: string;
+          schema: WorkspaceEditableSchemaEntry): WorkspacePatchResult =
+        WorkspacePatchResult(ok: true, patch: WorkspaceFilePatch(
+          file: schema.file,
+          beforeContent: content,
+          afterContent: plan.newValue,
+          affectedStory: schema.story,
+          fullReload: true))
+      let vm = createEditorVM(newEditorWorkspace(
+        title = "Vector line breaks workspace",
+        storyGroups = @[],
+        vectorSymbols = @[
+          VectorSymbol(name: "Logo", category: "Icons", svgContent: initial,
+            width: 32, height: 32)
+        ],
+        permissions = EditorWorkspacePermissions(readSource: true,
+          writeSource: true),
+        editAdapter = adapter))
+      check vm.selectVectorSymbol(0)
+
+      let exported = "<svg xmlns=\"http://www.w3.org/2000/svg\"\n" &
+        "     viewBox=\"0 0 32 32\">\n" &
+        "  <title>Two  spaces\nhere</title>\n" &
+        "  <desc>Points > </desc>\n" &
+        "  <g transform=\"translate(8\n8)\" fill=\"#1D4ED8\">\n" &
+        "    <rect id=\"inner\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" />\n" &
+        "  </g>\n" &
+        "  <path id=\"curve\" d=\"M0 0 10\n20 L5 5\" fill=\"#111827\" />\n" &
+        "  <polygon id=\"tri\" points=\"1,2\n3,4 5,6\" fill=\"#F59E0B\" />\n" &
+        "  <rect id=\"card\" x=\"2\" y=\"2\" width=\"4\" height=\"4\"\n" &
+        "        fill=\"#22C55E\" data-note=\"first\nsecond  third\" />\n" &
+        "</svg>\n"
+      let symbol = vm.vectorEditor.symbols.val[0]
+      let fromExport = importVectorDocumentSvg(symbol, exported)
+      check fromExport.objects.mapIt(it.id) ==
+        @["inner", "curve", "tri", "card"]
+      check fromExport.a11y.title == "Two  spaces\nhere"
+
+      check vm.commitBrowserVectorSvg(exported).ok
+      check vm.runEditorCommand(eckSave).status == ecsSucceeded
+      let saved = readFile(svgFile)
+      check saved.contains("translate(8 8)")
+      check saved.contains("d=\"M0 0 10 20 L5 5\"")
+      check saved.contains("data-note=\"first second  third\"")
+      let reloaded = importVectorDocumentSvg(symbol, saved)
+      check reloaded.objects == fromExport.objects
+      check reloaded.a11y == fromExport.a11y
+      check saved.optimizeVectorSvg == saved
+      dispose()
+
+  test "vector_editor_structured_operation_keeps_the_spacing_of_texts_and_values":
+    # A structured operation writes the symbol's title and description and
+    # the attributes it does not model as they were: their spaces and line
+    # breaks are part of them. Loading what it wrote gives the same title,
+    # description and objects, apart from the property it set.
+    createRoot proc(dispose: proc()) =
+      let spaced = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\">\n" &
+        "  <title>Two  spaces\nhere</title>\n" &
+        "  <desc>Points > </desc>\n" &
+        "  <g transform=\"translate(8\n8)\" fill=\"#1D4ED8\">\n" &
+        "    <rect id=\"inner\" x=\"0\" y=\"0\" width=\"4\" height=\"4\" />\n" &
+        "  </g>\n" &
+        "  <path id=\"curve\" d=\"M0 0 10\n20 L5 5\" fill=\"#111827\" />\n" &
+        "  <rect id=\"card\" x=\"2\" y=\"2\" width=\"4\" height=\"4\" fill=\"#22C55E\"\n" &
+        "        data-note=\"first  second\" />\n" &
+        "</svg>"
+      let vm = createEditorVM()
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      vm.vectorEditor.symbols.val = @[
+        VectorSymbol(name: "Spaced", category: "Icons", svgContent: spaced,
+          width: 32, height: 32)]
+      check vm.selectVectorSymbol(0)
+      let loaded = vm.vectorEditor.document.val
+      check loaded.objects.mapIt(it.id) == @["inner", "curve", "card"]
+      check loaded.a11y.title == "Two  spaces\nhere"
+      check loaded.a11y.desc == "Points > "
+      check vm.setVectorObjectProperty(VectorPropertyEditRequest(
+        objectId: "card", kind: vpkStroke, value: "#1D4ED8")).ok
+      let content = vm.vectorEditor.symbols.val[0].svgContent
+      check content.contains("data-note=\"first  second\"")
+      let reloaded = importVectorDocumentSvg(vm.vectorEditor.symbols.val[0],
+        content)
+      check reloaded.a11y == loaded.a11y
+      check reloaded.objects.len == 3
+      if reloaded.objects.len == 3 and loaded.objects.len == 3:
+        check reloaded.objects[0] == loaded.objects[0]
+        check reloaded.objects[1] == loaded.objects[1]
+        check reloaded.objects[2].keptAttributes ==
+          loaded.objects[2].keptAttributes
+        check reloaded.objects[2].stroke == "#1D4ED8"
+      check content.optimizeVectorSvg == content
+      check reloaded.exportVectorDocumentSvg.optimizeVectorSvg == content
       dispose()
 
   test "vector_editor_unbacked_freeform_path_editing_is_diagnosed":
@@ -3396,8 +4634,9 @@ suite "Editor ViewModels (M27 workspace file writes)":
         editAdapter = adapterFor(root, schema, recorder = recorder)))
 
       check vm.selectVectorSymbol(0)
-      atomicWrite(svgFile,
-        vm.vectorEditor.document.val.exportVectorDocumentSvg.optimizeVectorSvg)
+      # The symbol's file holds the content the symbol was loaded from,
+      # which an edit expects to find there (editor spec "Symbols").
+      atomicWrite(svgFile, vm.vectorEditor.symbols.val[0].svgContent)
       check not vm.vectorEditor.diagnostics.val.anyIt(
         it.kind == vdkUnsupportedOperation)
       let edited = vm.setVectorObjectProperty(VectorPropertyEditRequest(
@@ -5293,9 +6532,11 @@ suite "Editor ViewModels (M27 workspace file writes)":
         "component.card.fontSize=15px\n" &
         "component.card.shadow=0 8px 24px #0F172A\n" &
         "component.card.motion=120ms\n" &
-        "component.card.padding=18px\n" &
-        "component.card.filter=none\n")
-      atomicWrite(classFile, ".card { padding: 16px; }\nfilter=none\n")
+        "component.card.padding=18px\n")
+      # The boundary fixture patches literal anchors; keep the unsupported
+      # declaration distinct from the filter's authored value.
+      let originalClass = ".card { padding: 16px; }\nfilter=none\nclip-path=inset(0)\n"
+      atomicWrite(classFile, originalClass)
 
       func sourceSpan(file: string; line: int): SourceSpan =
         SourceSpan(file: file, line: line, column: 1,
@@ -5344,15 +6585,15 @@ suite "Editor ViewModels (M27 workspace file writes)":
             property: "transition-duration", value: "120ms",
             sourceSpan: sourceSpan(tokenFile, 5), stories: @[story],
             components: @["Card"], usageCount: 3),
-          DesignSchemaNode(key: "component.card.filter",
-            kind: dsnComponentToken, name: "Card filter token",
-            property: "filter", value: "none",
-            sourceSpan: sourceSpan(tokenFile, 7), stories: @[story],
-            components: @["Card"], usageCount: 2),
           DesignSchemaNode(key: "classes.card.filter",
             kind: dsnClassDefinition, name: "card-filter",
             property: "filter", value: "none",
             sourceSpan: sourceSpan(classFile, 2), stories: @[story],
+            components: @["Card"], usageCount: 2),
+          DesignSchemaNode(key: "classes.card.clip-path",
+            kind: dsnClassDefinition, name: "card-clip",
+            property: "clip-path", value: "inset(0)",
+            sourceSpan: sourceSpan(classFile, 3), stories: @[story],
             components: @["Card"], usageCount: 2)
         ])
 
@@ -5378,12 +6619,12 @@ suite "Editor ViewModels (M27 workspace file writes)":
         WorkspaceEditableSchemaEntry(key: "component.card.motion",
           kind: wskToken, file: tokenFile, path: "component.card.motion",
           story: story, property: "transition-duration"),
-        WorkspaceEditableSchemaEntry(key: "component.card.filter",
-          kind: wskToken, file: tokenFile, path: "component.card.filter",
-          story: story, property: "filter"),
         WorkspaceEditableSchemaEntry(key: "classes.card.filter",
           kind: wskSourceMap, file: classFile, path: "classes.card.filter",
-          story: story, property: "filter")
+          story: story, property: "filter"),
+        WorkspaceEditableSchemaEntry(key: "classes.card.clip-path",
+          kind: wskSourceMap, file: classFile, path: "classes.card.clip-path",
+          story: story, property: "clip-path")
       ]
       let recorder = WorkspaceEditRecorder()
       let adapter = adapterFor(root, workspaceSchema, recorder = recorder)
@@ -5450,14 +6691,29 @@ suite "Editor ViewModels (M27 workspace file writes)":
             origin: poTailwindClass, originDetail: "class:card-filter",
             sourceFile: classFile, sourceLine: 2,
             schemaKey: "classes.card.filter", sharedCount: 2,
+            directStyleAllowed: true),
+          PropertyInfo(name: "clip-path", value: "inset(0)",
+            origin: poTailwindClass, originDetail: "class:card-clip",
+            sourceFile: classFile, sourceLine: 3,
+            schemaKey: "classes.card.clip-path", sharedCount: 2,
             directStyleAllowed: true)
         ]))
 
-      # A literal class writer does not establish a component-token contract.
-      let unsupported = vm.planSharedDesignEdit("filter", "blur(2px)",
-        sskComponentToken)
+      # filter/blur is supported by the shared class writer. Keep a real
+      # unsupported declaration with valid source ownership as the refusal
+      # control, so missing metadata cannot make this assertion pass.
+      let unsupported = vm.planSharedDesignEdit("clip-path", "circle(50%)",
+        sskSharedClass)
       check unsupported.status == pesRejected
+      check unsupported.editor.category == sdecUnsupported
       check unsupported.diagnostics.anyIt(it.message.contains("read-only"))
+      let refused = vm.editSharedDesignProperty("clip-path", "circle(50%)",
+        sskSharedClass)
+      check refused.status == pesRejected
+      check refused.diagnostics.anyIt(it.message.contains("read-only"))
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check vm.inspector.undoStack.val.len == 0
+      check readFile(classFile) == originalClass
 
       let cases = @[
         ("background-color", "#f8fafc", sskSemanticToken, sdecColor,
@@ -5471,7 +6727,9 @@ suite "Editor ViewModels (M27 workspace file writes)":
         ("box-shadow", "0 10px 30px #0F172A", sskComponentToken,
           sdecShadowElevation, cspTokenUpdate),
         ("transition-duration", "180ms", sskComponentToken, sdecMotion,
-          cspTokenUpdate)
+          cspTokenUpdate),
+        ("filter", "blur(2px)", sskSharedClass, sdecSharedClass,
+          cspStructuredSchemaUpdate)
       ]
       for item in cases:
         let planned = vm.planSharedDesignEdit(item[0], " " & item[1] & " ",
@@ -5481,6 +6739,11 @@ suite "Editor ViewModels (M27 workspace file writes)":
         check planned.editor.value.canonical == item[1]
         check planned.sourceEdit.planKind == item[4]
         check planned.sourceEdit.sourceScope == item[2]
+        # Admission probes may omit disclosure graphs internally; public
+        # actual plans must retain the complete fresh choices and impacts.
+        let currentProp = vm.inspector.selectedElement.val.properties.filterIt(
+          it.name == item[0])[0]
+        check planned.sourceEdit.sourceScopeChoices == vm.sourceScopeChoices(currentProp)
         check planned.editor.commitPreview.sourceDiff.contains("+ " & item[0])
         check planned.editor.commitPreview.affectedComponents == @["Card"]
         check planned.editor.commitPreview.affectedStories == @[story]
@@ -5498,8 +6761,22 @@ suite "Editor ViewModels (M27 workspace file writes)":
         check edited.status == pesAccepted
         check vm.inspector.pendingSourceEdits.val.anyIt(
           it.property == item[0] and it.sourceScope == item[2])
+        if item[0] == "filter":
+          check vm.inspector.selectedElement.val.properties.anyIt(
+            it.name == "filter" and it.value == "blur(2px)")
+          check edited.sourceEdit.file == classFile
+          check edited.sourceEdit.schemaKey == "classes.card.filter"
+          check edited.sourceEdit.oldValue == "none"
+          check edited.sourceEdit.newValue == "blur(2px)"
+          check readFile(classFile) == originalClass
         check vm.inspector.undoCssPropertyEdit()
+        if item[0] == "filter":
+          check vm.inspector.selectedElement.val.properties.anyIt(
+            it.name == "filter" and it.value == "none")
         check vm.inspector.redoCssPropertyEdit()
+        if item[0] == "filter":
+          check vm.inspector.selectedElement.val.properties.anyIt(
+            it.name == "filter" and it.value == "blur(2px)")
 
       check vm.sharedDesignCommitPreviews().len == cases.len
       check vm.sharedDesignCommitPreviews().allIt(
@@ -5510,6 +6787,19 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check invalid.status == pesRejected
       check invalid.diagnostics.anyIt(it.kind == pedInvalidCssValue)
 
+      # The public writer repeats permission admission even for already
+      # staged source plans. A denied save preserves bytes and pending edits.
+      let originalTokens = readFile(tokenFile)
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: false)
+      let denied = vm.applyWorkspaceFileEdits()
+      check not denied.ok
+      check denied.diagnostics.anyIt(it.message.contains("view-only"))
+      check readFile(classFile) == originalClass
+      check readFile(tokenFile) == originalTokens
+      check vm.inspector.pendingSourceEdits.val.len == cases.len
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
       let saved = vm.applyWorkspaceFileEdits()
       check saved.ok
       check readFile(tokenFile).contains("#f8fafc")
@@ -5517,19 +6807,47 @@ suite "Editor ViewModels (M27 workspace file writes)":
       check readFile(tokenFile).contains("16px")
       check readFile(tokenFile).contains("0 10px 30px #0F172A")
       check readFile(tokenFile).contains("180ms")
-      check readFile(classFile).contains("24px")
+      let savedClass = ".card { padding: 24px; }\nfilter=blur(2px)\nclip-path=inset(0)\n"
+      check readFile(classFile) == savedClass
       check vm.inspector.pendingSourceEdits.val.len == 0
       check recorder.reloadedStories.len >= 1
       check recorder.reloadedStories.anyIt(it.group == "Card" and
         it.name == "Default")
 
+      # Two edits of the padding declaration inside one auto-save window are
+      # two history entries, each journaled with its own plan and preview.
+      # Its commit preview is one row with their net change: from the value
+      # on disk before the first edit to the latest one.
+      discard vm.editSharedDesignProperty("padding", "26px", sskSharedClass)
       discard vm.editSharedDesignProperty("padding", "28px", sskSharedClass)
       check vm.inspector.selectedElement.val.properties.anyIt(
         it.name == "padding" and it.value == "28px")
+      checkpoint "source previews: " & $vm.inspector.sourcePreviews.val.mapIt(
+        it.plan.previewBefore & " -> " & it.plan.previewAfter)
+      check vm.inspector.sourcePreviews.val.countIt(
+        it.plan.property == "padding") == 2
+      let paddingPreviews = vm.sharedDesignCommitPreviews().filterIt(
+        it.property == "padding")
+      check paddingPreviews.len == 1
+      if paddingPreviews.len == 1:
+        let diff = paddingPreviews[0].sourceDiff.splitLines()
+        check diff.len == 3
+        check diff.len == 3 and diff[1].startsWith("- ") and
+          diff[1].endsWith("padding: 24px")
+        check diff.len == 3 and diff[2].startsWith("+ ") and
+          diff[2].endsWith("padding: 28px")
+      let filterChanged = vm.editSharedDesignProperty("filter", "blur(4px)",
+        sskSharedClass)
+      check filterChanged.status == pesAccepted
+      check vm.inspector.selectedElement.val.properties.anyIt(
+        it.name == "filter" and it.value == "blur(4px)")
       let reverted = vm.runEditorCommand(eckRevert)
       check reverted.status == ecsSucceeded
       check vm.inspector.selectedElement.val.properties.anyIt(
         it.name == "padding" and it.value == "24px")
+      check vm.inspector.selectedElement.val.properties.anyIt(
+        it.name == "filter" and it.value == "blur(2px)")
+      check readFile(classFile) == savedClass
       check vm.inspector.pendingSourceEdits.val.len == 0
       dispose()
 
@@ -6419,12 +7737,12 @@ suite "Editor ViewModels (cross-surface integration)":
       check vm.writeBridgeClientState() == wbcsReadOnly
       let saveState = vm.commandState(eckSave)
       check saveState.status == ecsDisabled
-      check saveState.diagnostic.contains("read-only")
+      check saveState.diagnostic.contains("view-only")
 
       # Running the command refuses and reports the same reason.
       let ran = vm.runEditorCommand(eckSave)
       check ran.status == ecsFailed
-      check ran.diagnostic.contains("read-only")
+      check ran.diagnostic.contains("view-only")
       check readFile(sourceFile) == original
 
       # ... and so must the transaction itself. `applyWorkspaceFileEdits`
@@ -6435,7 +7753,7 @@ suite "Editor ViewModels (cross-surface integration)":
       # through any of them.
       let applied = vm.applyWorkspaceFileEdits()
       check not applied.ok
-      check applied.diagnostics.anyIt(it.message.contains("read-only"))
+      check applied.diagnostics.anyIt(it.message.contains("view-only"))
       check readFile(sourceFile) == original
 
       # The same door, opened by an accepted agent proposal. Reset the file
@@ -6567,8 +7885,7 @@ suite "Editor ViewModels (cross-surface integration)":
   #
   #  ``test_editor_shell_views.nim``'s
   #  ``component_edit_inspector_explains_and_applies_design_system_scope``
-  #  is the browser-side sibling and is still ``skip()``ped pending the
-  #  section-chrome rewrite; the scope rule itself is covered here.
+  #  is the browser-side sibling; the scope rule itself is covered here.
   # ------------------------------------------------------------------ #
 
   proc writebackVm(root, sourceFile, tree: string;
@@ -6701,6 +8018,53 @@ suite "Editor ViewModels (cross-surface integration)":
       check vm.inspector.pendingSourceEdits.val[0].newValue == "26px"
       dispose()
 
+  test "section_row_operations_refresh_permissions_schema_and_selection":
+    createRoot proc(dispose: proc()) =
+      let root = tempWorkspaceDir("scope-snapshot-freshness")
+      defer: removeDir(root)
+      let firstFile = root / "first.nim"
+      let secondFile = root / "second.nim"
+      atomicWrite(firstFile, "card-title.font-size=20px\n")
+      atomicWrite(secondFile, "card-title.font-size=20px\n")
+      let firstTree = cardTreeJson.replace("SRC", firstFile)
+      let vm = writebackVm(root, firstFile, firstTree)
+      let wiring = vm.inspectorRowWiring("font-size")
+      check wiring.scopeOptions().anyIt(it.enabled)
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: false)
+      wiring.commit("24px")
+      check wiring.commitMessage.val.contains("view-only")
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      check readFile(firstFile) == "card-title.font-size=20px\n"
+      vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true,
+        writeSource: true)
+      # Adapter schema is deliberately changed without a signal. Act-time
+      # admission must still read it afresh, not a prior render's projection.
+      vm.workspaceEditAdapter.schema = @[]
+      wiring.commit("24px")
+      check wiring.commitMessage.val.len > 0
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      let secondTree = cardTreeJson.replace("SRC", secondFile)
+      var second = titleSelection(secondFile, secondTree)
+      second.id = "second-title"
+      discard vm.selectInspectorElement(second)
+      vm.workspaceEditAdapter.schema = cardSchema(secondFile)
+      let options = wiring.scopeOptions()
+      check options.anyIt(it.enabled)
+      for option in options:
+        check option.dataAttrs.anyIt(it == ("data-source-scope-target", "second-title"))
+      let expectedChoices = vm.sourceScopeChoices(
+        vm.inspector.selectedElement.val.properties.filterIt(it.name == "font-size")[0])
+      wiring.commit("26px")
+      check wiring.commitMessage.val == ""
+      check vm.inspector.pendingSourceEdits.val.len == 1
+      check vm.inspector.pendingSourceEdits.val[0].file == secondFile
+      check vm.inspector.pendingSourceEdits.val[0].sourceScopeChoices == expectedChoices
+      check vm.applyWorkspaceFileEdits().ok
+      check readFile(firstFile) == "card-title.font-size=20px\n"
+      check readFile(secondFile) == "card-title.font-size=26px\n"
+      dispose()
+
   test "section_row_each_scope_chip_chooses_its_own_scope":
     ## Every chip's ``onChoose`` must act on the choice that chip
     ## displays. The callbacks are built in a loop, and a Nim closure
@@ -6763,7 +8127,7 @@ suite "Editor ViewModels (cross-surface integration)":
       let wiring = vm.inspectorRowWiring("font-size")
       wiring.commit("24px")
       check wiring.commitMessage.val ==
-        "This workspace is read-only for source changes."
+        "This project is view-only, so changes cannot be saved."
       check vm.inspector.pendingSourceEdits.val.len == 0
       check readFile(sourceFile) == original
 
@@ -6771,7 +8135,7 @@ suite "Editor ViewModels (cross-surface integration)":
       let outcome = vm.commitInspectorValue("font-size", "24px",
         sskLocalInstance)
       check not outcome.ok
-      check outcome.message.contains("read-only")
+      check outcome.message.contains("view-only")
       dispose()
 
   test "section_row_refuses_out_loud_with_no_selection_or_no_property":
@@ -6809,7 +8173,7 @@ suite "Editor ViewModels (cross-surface integration)":
       let unknown = vm.commitInspectorValue("grid-auto-flow", "column",
         sskLocalInstance)
       check not unknown.ok
-      check unknown.message.contains("does not expose")
+      check unknown.message.contains("Can't change")
       check vm.inspector.pendingSourceEdits.val.len == 0
       dispose()
 
@@ -6871,26 +8235,32 @@ suite "Editor ViewModels (detail-view preview wiring)":
       # scene-graph walk itself excludes as editor chrome.
       check "isonim-editor-selection-style" in doc
 
-  test "preview_bridge_reuse_keeps_source_and_mode_specific_to_each_document":
-    let first = StoryRenderMetadata(sourceFile: "src/\"first\"\\page.nim",
-      sourceLine: -8)
-    let second = StoryRenderMetadata(sourceFile: "src/second.nim", sourceLine: 81)
-    let editDoc = editablePreviewDocument(bodyHtml, first, emEdit)
-    let commentDoc = editablePreviewDocument(bodyHtml, second, emComment)
-    check "ship this exactly" in editDoc
-    check "ship this exactly" in commentDoc
-    check """const fallbackSource = "src/\"first\"\\page.nim";""" in editDoc
-    check """const fallbackLine = "1";""" in editDoc
-    check """const editorMode = "edit";""" in editDoc
-    check """const fallbackSource = "src/second.nim";""" in commentDoc
-    check """const fallbackLine = "81";""" in commentDoc
-    check """const editorMode = "comment";""" in commentDoc
-    check editablePreviewDocument(bodyHtml, first, emEdit) == editDoc
-    for (mode, label) in [(emSpec, "spec"), (emView, "view"),
-        (emComment, "comment"), (emEdit, "edit")]:
-      let doc = editablePreviewDocument(bodyHtml, second, mode)
-      check ("const editorMode = \"" & label & "\";") in doc
-      check """const fallbackSource = "src/second.nim";""" in doc
+  test "the closed shadow root hook is the document's first script (resolver3)":
+    ## A closed shadow root is null to page script once attached, so the
+    ## preview keeps it from a hook on `attachShadow` that runs before any
+    ## script of the page's own. It goes after the doctype (the document keeps
+    ## its mode) and the `<html>` and `<head>` start tags, before anything
+    ## else.
+    const hook = "var key = Symbol.for('isonim.editor.closedShadowRoot')"
+    for (html, before) in [
+        ("<!doctype html>\n<html lang=\"en\">\n  <head data-x='a>b'>\n<meta charset=\"utf-8\"><script>page()</script></head><body></body></html>",
+         "\n<meta charset"),
+        ("<!-- a comment --><!DOCTYPE html><HTML><HEAD><script>page()</script></HEAD></HTML>", "<script>page()"),
+        ("<!doctype html><html><header><script>page()</script></header></html>", "<header>"),
+        ("<script>page()</script><p>no head</p>", "<script>page()"),
+        ("plain text", "plain text")]:
+      let at = html.firstScriptPosition()
+      check html[at .. ^1].startsWith(before)
+      let doc = editablePreviewDocument(html, metadataFixture(), emEdit)
+      let hookAt = doc.find(hook)
+      check hookAt >= 0
+      check doc.find("page()") < 0 or hookAt < doc.find("page()")
+      check doc.find("ISONIM_EDITABLE_PROPS") > hookAt
+      # The page's own text is kept, and the hook is installed once.
+      check doc.count(hook) == 1
+      # The getter is reached by a registered symbol, not a named global.
+      check "__isonimClosedShadowRoot" notin doc
+      check doc.startsWith(html[0 ..< at])
 
   test "detail_and_edit_views_compose_the_same_document":
     ## Two copies of "when may we inject" is how the two views drifted apart
@@ -7483,6 +8853,26 @@ suite "Editor ViewModels (the selection-header actions)":
       check vm.inspector.revealSectionRequest.val == before + 2
       dispose()
 
+  test "a history traversal asks the view to refocus the remembered control":
+    ## The browser runtime calls this on `popstate` with the control the
+    ## entry was stamped with. A counter, so returning to the same control
+    ## twice refocuses it twice; an empty id forgets without asking.
+    createRoot proc(dispose: proc()) =
+      let vm = indicatorVm()
+      let before = vm.inspector.focusRestoreRequest.val
+      vm.inspector.rememberInspectorFocus("section-search")
+      check vm.inspector.focusRestoreRequest.val == before
+      vm.inspector.requestInspectorFocusRestore("""["property-row","pad-top","Edit Pad top"]""")
+      check vm.inspector.focusedControlId.val ==
+        """["property-row","pad-top","Edit Pad top"]"""
+      check vm.inspector.focusRestoreRequest.val == before + 1
+      vm.inspector.requestInspectorFocusRestore("""["property-row","pad-top","Edit Pad top"]""")
+      check vm.inspector.focusRestoreRequest.val == before + 2
+      vm.inspector.requestInspectorFocusRestore("")
+      check vm.inspector.focusedControlId.val == ""
+      check vm.inspector.focusRestoreRequest.val == before + 2
+      dispose()
+
   test "a section opened this way survives the next selection":
     ## The per-kind defaults close Source for most elements. Someone who
     ## pressed the button asked for it, and a default that overrules the
@@ -7712,127 +9102,4 @@ suite "Editor ViewModels (a refresh does not take back a local edit)":
 
       check vm.foundations.tokens.val[0].value == "mine"
       check vm.foundations.tokens.val[1].value == "rebuilt"
-      dispose()
-
-
-suite "Editor ViewModels (finite shared-class CSS source writes)":
-  # The project boundary reads/writes a real temporary stylesheet and uses
-  # the production CSS scanner. Editor planning, commands, receipts and
-  # Undo/redo are production paths; no browser rendering is simulated here.
-  const cases = [
-    ("background-size", "auto", "contain"),
-    ("border-style", "solid", "dashed"),
-    ("outline-offset", "0px", "4px"),
-    ("filter", "none", "brightness(1.08) contrast(1.1)"),
-    ("transform", "none", "translateX(8px) scale(1.02)"),
-    ("flex-wrap", "nowrap", "wrap"),
-    ("overflow", "visible", "auto"),
-    ("aspect-ratio", "auto", "4 / 3")]
-
-  proc sharedCssVm(root, file, property, oldValue: string): EditorVM =
-    let key = "classes.card." & property
-    let recorder = WorkspaceEditRecorder()
-    let adapter = adapterFor(root, @[WorkspaceEditableSchemaEntry(
-      key: key, kind: wskSourceMap, file: file, path: ".card",
-      story: writeStory, property: property)], recorder = recorder)
-    adapter.patchFile = proc(plan: SourceEditPlan; content: string;
-        schema: WorkspaceEditableSchemaEntry): WorkspacePatchResult =
-      let patched = patchCssDeclaration(content, schema.path,
-        schema.property, plan.newValue)
-      if not patched.ok or patched.outcome == cpoInserted or
-          (plan.expectedOldValue.len > 0 and
-            patched.oldValue != plan.expectedOldValue):
-        return WorkspacePatchResult(ok: false, diagnostics: @[
-          WorkspaceEditDiagnostic(kind: wedSourceConflict,
-            message: "Owned declaration missing or changed", file: file)])
-      WorkspacePatchResult(ok: true, patch: WorkspaceFilePatch(
-        file: file, beforeContent: content, afterContent: patched.content,
-        affectedStory: writeStory, fullReload: true))
-    result = createEditorVM(newEditorWorkspace(
-      title = "literal class writer", storyGroups = @[
-        StoryGroup(name: "DestinationCard", kind: skComponent, items: @[
-          StoryItem(name: "Default", group: "DestinationCard", kind: skComponent)])],
-      initialStory = some(writeStory), sourceAdapterReady = true,
-      permissions = EditorWorkspacePermissions(readSource: true, writeSource: true),
-      editAdapter = adapter,
-      designSystemSchema = DesignSystemSchema(schemaVersion: 1, nodes: @[
-        DesignSchemaNode(key: key, kind: dsnClassDefinition, name: "card",
-          property: property, value: oldValue,
-          sourceSpan: SourceSpan(file: file, line: 1, column: 1, endLine: 1, endColumn: 80), stories: @[writeStory],
-          components: @["DestinationCard"], usageCount: 2)])))
-    check result.selectInspectorElement(ElementRef(id: "card", tag: "article",
-      sourceKey: "card.root", sourceFile: file, sourceLine: 1,
-      properties: @[PropertyInfo(name: property, value: oldValue,
-        origin: poTailwindClass, originDetail: "class:card",
-        sourceFile: file, sourceLine: 1, schemaKey: key,
-        sharedCount: 2, directStyleAllowed: true)]))
-
-  test "finite literal class properties write only their rule and undo exact bytes":
-    for item in cases:
-      createRoot proc(dispose: proc()) =
-        let root = tempWorkspaceDir("shared-css-" & item[0])
-        defer: removeDir(root)
-        let file = root / "card.css"
-        let original = ".card { " & item[0] & ":" & item[1] & "; }\n" &
-          ".unrelated { " & item[0] & ":" & item[1] & "; }\n"
-        atomicWrite(file, original)
-        let vm = sharedCssVm(root, file, item[0], item[1])
-        let planned = vm.planSharedDesignEdit(item[0], item[2], sskSharedClass)
-        check planned.status == pesAccepted
-        check planned.editor.category == sdecSharedClass
-        check planned.sourceEdit.expectedOldValue == item[1]
-        check not vm.telemetryEvents.val.anyIt(
-          it.budgetKind == epbkPropertyEditPreview)
-        check vm.commitInspectorValue(item[0], item[2], sskSharedClass).ok
-        let previewEvents = vm.telemetryEvents.val.filterIt(
-          it.budgetKind == epbkPropertyEditPreview)
-        require previewEvents.len == 1
-        check previewEvents[0].detail == "source-plan:" & item[0]
-        check previewEvents[0].durationMs >= 0
-        check vm.runEditorCommand(eckSave).status == ecsSucceeded
-        let expected = ".card { " & item[0] & ":" & item[2] & "; }\n" &
-          ".unrelated { " & item[0] & ":" & item[1] & "; }\n"
-        check readFile(file) == expected
-        check vm.runEditorCommand(eckUndo).status == ecsSucceeded
-        check vm.runEditorCommand(eckSave).status == ecsSucceeded
-        check readFile(file) == original
-        check vm.runEditorCommand(eckRedo).status == ecsSucceeded
-        check vm.runEditorCommand(eckSave).status == ecsSucceeded
-        check readFile(file) == expected
-        if item[0] == "filter":
-          let beforeRefusedTelemetry = vm.telemetryEvents.val
-          check not vm.commitInspectorValue("filter", "glow(4px)", sskSharedClass).ok
-          check vm.telemetryEvents.val == beforeRefusedTelemetry
-          check readFile(file) == expected
-        dispose()
-
-  test "literal class support does not authorize token or unknown families":
-    for item in cases:
-      check PropertyInfo(name: item[0]).sharedDesignCategory(sskComponentToken) == sdecUnsupported
-      check PropertyInfo(name: item[0]).sharedDesignCategory(sskSemanticToken) == sdecUnsupported
-    check PropertyInfo(name: "clip-path").sharedDesignCategory(sskSharedClass) == sdecUnsupported
-
-  test "missing project writer and stale source remain refused":
-    createRoot proc(dispose: proc()) =
-      let root = tempWorkspaceDir("shared-css-refusal")
-      defer: removeDir(root)
-      let file = root / "card.css"
-      let original = ".card { background-size:auto; }\n"
-      atomicWrite(file, original)
-      let vm = sharedCssVm(root, file, "background-size", "auto")
-      vm.workspaceEditAdapter.schema = @[]
-      check not vm.commitInspectorValue("background-size", "contain", sskSharedClass).ok
-      check readFile(file) == original
-      dispose()
-    createRoot proc(dispose: proc()) =
-      let root = tempWorkspaceDir("shared-css-stale")
-      defer: removeDir(root)
-      let file = root / "card.css"
-      atomicWrite(file, ".card { background-size:auto; }\n")
-      let vm = sharedCssVm(root, file, "background-size", "auto")
-      check vm.commitInspectorValue("background-size", "contain", sskSharedClass).ok
-      let external = ".card { background-size:cover; }\n"
-      atomicWrite(file, external)
-      check vm.runEditorCommand(eckSave).status != ecsSucceeded
-      check readFile(file) == external
       dispose()

@@ -48,7 +48,7 @@ template classStyles(lit: untyped): Table[string, string] =
 
 suite "variant-preserving tailwind expansion":
   test "fixture map loaded through the override":
-    check tailwindStyles.len == 5
+    check tailwindStyles.len == 6
     check "sm:p-2" in tailwindStyles
 
   when defined(isonimTailwindVariants):
@@ -70,6 +70,11 @@ suite "variant-preserving tailwind expansion":
       let m = classStyles("md:p-6")
       check m.len == 1
       check m["padding"] == "24px"
+
+    test "opt-in: a decimal value takes its unit too":
+      let b = classStyles("border-0.5")
+      check b.len == 1
+      check b["border-width"] == "0.5px"
   else:
     test "default: variant conditions dropped as today":
       let s = classStyles("sm:p-2 dark:text-white")
@@ -85,6 +90,9 @@ suite "variant-preserving tailwind expansion":
       let m = classStyles("md:p-6")
       check m.len == 1
       check m["padding"] == "24"
+      let b = classStyles("border-0.5")
+      check b.len == 1
+      check b["border-width"] == "0.5"
 
     test "default: no metadata or @-prefixed keys leak into setStyle calls":
       for styles in [classStyles("sm:p-2 dark:text-white"),
@@ -94,3 +102,12 @@ suite "variant-preserving tailwind expansion":
           check key != "variant"
           check key != "units"
           check key[0] != '@'
+
+  test "the runtime expansion joins every listed class, in order":
+    # `expandTailwindClasses` is the flat map with variants dropped, in
+    # both modes: one entry per declaration of each listed class, nothing
+    # for a class the map does not list.
+    check expandTailwindClasses("p-2 not-a-class dark:text-white") ==
+      @[(prop: "padding", val: "8"), (prop: "color", val: "#fff")]
+    check expandTailwindClasses("  ").len == 0
+    check parseTailwindClass("not-a-class").len == 0

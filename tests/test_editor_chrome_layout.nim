@@ -850,7 +850,7 @@ suite "M-EVP-3 preview chrome bar density":
       check paddingRightPx >= 12
       dispose()
 
-  test "toolbar contains exactly the three chip clusters tagged for visual separation":
+  test "toolbar contains exactly the six chip clusters tagged for visual separation":
     createRoot do (dispose: proc()):
       let r = MockRenderer()
       let vm = createEditorVM()
@@ -889,8 +889,10 @@ suite "M-EVP-3 preview chrome bar density":
       let clusters = findAllByAttr(bar, clusterAttr, "history") &
         findAllByAttr(bar, clusterAttr, "backend") &
         findAllByAttr(bar, clusterAttr, "viewport") &
+        findAllByAttr(bar, clusterAttr, "zoom") &
+        findAllByAttr(bar, clusterAttr, "workspace-settings") &
         findAllByAttr(bar, clusterAttr, "mode")
-      check clusters.len == 4
+      check clusters.len == 6
 
       # Every cluster must be a direct child of the toolbar — if a
       # future refactor nests them inside an intermediate wrapper the
@@ -903,13 +905,27 @@ suite "M-EVP-3 preview chrome bar density":
       # There is no `save` cluster: saving is automatic, so there is no
       # state for a control to report and nothing to press. Failures go to
       # the status bar.
-      let clusterKinds = @["backend", "history", "viewport", "mode"]
+      # PSZ-M1 adds the preview zoom cluster beside the viewport strip.
+      # Workspace-wide settings follow zoom, still ahead of the right-docked
+      # mode cluster: ``[backend, history, viewport, zoom,
+      # workspace-settings, mode]``.
+      let clusterKinds = @["backend", "history", "viewport", "zoom",
+        "workspace-settings", "mode"]
       var directChildClusters: seq[string] = @[]
       for child in bar.children:
         let kind = child.attributes.getOrDefault(clusterAttr)
         if kind.len > 0:
           directChildClusters.add kind
       check directChildClusters == clusterKinds
+
+      # The workspace-settings cluster holds only what the workspace
+      # declares (``EditorWorkspace.workspaceSettings``). This VM declares
+      # none, so the cluster is in the row but takes no space in it.
+      let workspaceSettingsCluster =
+        findByAttr(bar, clusterAttr, "workspace-settings")
+      check workspaceSettingsCluster != nil
+      if workspaceSettingsCluster != nil:
+        check workspaceSettingsCluster.styles.getOrDefault("display") == "none"
 
       # The Mode cluster still declares its right-dock contract via
       # ``data-toolbar-cluster-docked="right"``. Phase Q replaces the
@@ -1170,6 +1186,64 @@ suite "CHRM-M2 chrome-bar cluster unification":
       # Negative assertion: there's no fifth pill (i.e. the cluster
       # is exactly four wide).
       check findByAttr(modeCluster, "data-choice-group-pill", "4") == nil
+      dispose()
+
+  test "chrome-bar pills carry their canonical accessible names":
+    ## The segmented pills' accessible names are a contract, not
+    ## incidental output: consumers (metacraft-web's editor suite) and
+    ## assistive technology reach the controls by role and name. A
+    ## viewport pill is "Preview viewport <label>", a mode pill
+    ## "Switch to <mode> mode" and a backend pill
+    ## "Preview backend <label>", while the pill keeps its plain label
+    ## in ``data-choice-group-label``. The viewport names are checked
+    ## on the first mount and again after a Web -> TUI -> Web switch,
+    ## because that switch rebuilds the viewport pills through a second
+    ## mount path.
+    proc checkViewportNames(bar: MockNode; backend: PreviewBackend) =
+      let cluster = findByAttr(bar, "data-toolbar-cluster", "viewport")
+      require cluster != nil
+      for vp in pinnedViewports(backend):
+        let pill = findByAttr(cluster, "data-preview-viewport", vp.slug)
+        require pill != nil
+        check pill.attributes.getOrDefault("aria-label") ==
+          "Preview viewport " & vp.label
+        check pill.attributes.getOrDefault("data-choice-group-label") ==
+          vp.label
+
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let vm = createEditorVM()
+      vm.selectedStory.val = StoryRef(group: "Components", name: "Sample",
+        kind: skComponent, index: 0)
+      let bar = renderPreviewChromeBar[MockRenderer, MockNode](r, vm)
+
+      check pinnedViewports(pbWeb).mapIt(it.label) ==
+        @["Desktop", "Laptop", "Tablet", "Phone"]
+      checkViewportNames(bar, pbWeb)
+
+      let modeCluster = findByAttr(bar, "data-toolbar-cluster", "mode")
+      require modeCluster != nil
+      for label in ["Spec", "View", "Comment", "Edit"]:
+        let slug = label.toLowerAscii
+        let pill = findByAttr(modeCluster, "data-preview-mode", slug)
+        require pill != nil
+        check pill.attributes.getOrDefault("aria-label") ==
+          "Switch to " & slug & " mode"
+        check pill.attributes.getOrDefault("data-choice-group-label") == label
+
+      let backendCluster = findByAttr(bar, "data-toolbar-cluster", "backend")
+      require backendCluster != nil
+      for backend in [pbWeb, pbTui, pbGpui, pbFreya, pbCocoa, pbAndroid]:
+        let pill = findByAttr(backendCluster,
+          "data-preview-backend", backendId(backend))
+        require pill != nil
+        check pill.attributes.getOrDefault("aria-label") ==
+          "Preview backend " & backendLabel(backend)
+
+      vm.changePlatform(pbTui)
+      checkViewportNames(bar, pbTui)
+      vm.changePlatform(pbWeb)
+      checkViewportNames(bar, pbWeb)
       dispose()
 
 # ---------------------------------------------------------------------------
@@ -2024,6 +2098,45 @@ proc seedTwoWorkspacesWithNoFlows(): seq[StoryGroup] =
 proc quickNavIconForKind(strip: MockNode; kind: StoryKind): MockNode =
   findByAttr(strip, "data-category-kind", $kind)
 
+when defined(js):
+  # A minimal host document for the JS build, which runs under Node with
+  # no ``document``: ``querySelector`` returns an element whose
+  # ``scrollIntoView`` records the selector and the requested block.
+  proc installQuickNavDocumentStandIn() =
+    {.emit: """
+      globalThis.__quickNavPriorDocument = globalThis.document;
+      globalThis.__quickNavScrolls = [];
+      globalThis.document = {
+        querySelector: function (selector) {
+          return {
+            scrollIntoView: function (opts) {
+              globalThis.__quickNavScrolls.push(
+                selector + ' ' + String(opts && opts.block));
+            }
+          };
+        }
+      };
+    """.}
+
+  proc removeQuickNavDocumentStandIn() =
+    {.emit: """
+      if (globalThis.__quickNavPriorDocument === undefined) {
+        delete globalThis.document;
+      } else {
+        globalThis.document = globalThis.__quickNavPriorDocument;
+      }
+      delete globalThis.__quickNavPriorDocument;
+      delete globalThis.__quickNavScrolls;
+    """.}
+
+  proc quickNavScrollRequests(): seq[string] =
+    var count = 0
+    {.emit: "`count` = globalThis.__quickNavScrolls.length;".}
+    for i in 0 ..< count:
+      var request: cstring
+      {.emit: "`request` = globalThis.__quickNavScrolls[`i`];".}
+      result.add $request
+
 suite "M-EVP-9 sidebar quick nav":
 
   test "quick-nav strip is present in the sidebar, exactly one":
@@ -2063,15 +2176,26 @@ suite "M-EVP-9 sidebar quick nav":
           icons.add child
       check icons.len == 5
 
-      # Each icon must carry its StoryKind as the data-category-kind.
-      let expectedKinds = [skFoundation, skComponent, skPage, skFlow,
+      # Each icon carries its StoryKind as the data-category-kind, and
+      # the icons run in the same order as the sidebar sections below
+      # (User Journeys, Pages, Components, Foundations, Guidelines).
+      let expectedKinds = [skFlow, skPage, skComponent, skFoundation,
           skGuideline]
       var seenKinds: seq[string]
       for icon in icons:
         seenKinds.add icon.attributes["data-category-kind"]
-      for k in expectedKinds:
-        check $k in seenKinds
       check seenKinds.len == expectedKinds.len
+      for i, k in expectedKinds:
+        check seenKinds[i] == $k
+
+      # Icons only: no caption under the glyph; the full section name
+      # is the hover tooltip.
+      var tooltips: seq[string]
+      for icon in icons:
+        check findByAttr(icon, "data-quicknav-caption", "true") == nil
+        tooltips.add icon.attributes.getOrDefault("title")
+      check tooltips == @["User Journeys", "Pages", "Components",
+          "Foundations", "Guidelines"]
 
       # Every icon must declare role=button so it's keyboard-reachable.
       for icon in icons:
@@ -2238,6 +2362,35 @@ suite "M-EVP-9 sidebar quick nav":
       check vm.sidebar.activeCategory.val.get == skFoundation
       dispose()
 
+  when defined(js):
+    test "with a host document, a click scrolls its section into view":
+      ## The JS build runs under Node, where no ``document`` exists, so
+      ## the click cases above take the no-document path. This case
+      ## gives the page a minimal document and checks the click still
+      ## asks it to scroll the matching section, and that an empty
+      ## category's icon asks for nothing.
+      installQuickNavDocumentStandIn()
+      try:
+        createRoot do (dispose: proc()):
+          let r = MockRenderer()
+          let vm = createEditorVM()
+          vm.sidebar.groups.val = seedTwoWorkspacesWithNoFlows()
+          let sidebar = renderSidebar[MockRenderer, MockNode](r, vm)
+          let strip = findByAttr(sidebar, "data-sidebar-quicknav", "true")
+          check strip != nil
+
+          quickNavIconForKind(strip, skComponent).fireEvent("click")
+          check vm.sidebar.activeCategory.val == some(skComponent)
+          check quickNavScrollRequests() ==
+            @["[data-quicknav-section=\"components\"] start"]
+
+          quickNavIconForKind(strip, skFlow).fireEvent("click")
+          check vm.sidebar.activeCategory.val == some(skComponent)
+          check quickNavScrollRequests().len == 1
+          dispose()
+      finally:
+        removeQuickNavDocumentStandIn()
+
   test "regression: M-EVP-3 / M-EVP-4 / M-EVP-7 invariants still hold":
     ## Spot-check that the previous-milestone invariants survive the
     ## quick-nav strip addition.
@@ -2275,6 +2428,119 @@ suite "M-EVP-9 sidebar quick nav":
 # ---------------------------------------------------------------------------
 # RS-M11: Web keeps the iframe; non-Web mounts the canvas.
 # ---------------------------------------------------------------------------
+
+proc componentsOnlyWorkspace(): seq[StoryGroup] =
+  ## A workspace that declares only components, the shape of an embedder
+  ## that has not declared its whole screens as pages: every other
+  ## section of the sidebar is empty.
+  result.add StoryGroup(
+    name: "Panels", kind: skComponent, expanded: true,
+    items: @[StoryItem(name: "Populated", kind: skComponent,
+      group: "Panels")])
+
+proc sectionEmptyNote(sidebar: MockNode; sectionId: string): MockNode =
+  findByAttr(sidebar, "data-sidebar-section-empty", sectionId)
+
+proc sectionHeaderFor(sidebar: MockNode; label: string): MockNode =
+  findByAttr(sidebar, "aria-label", "Open " & label & " section")
+
+suite "Sidebar empty section":
+  # An expanded section with no stories used to show nothing at all under
+  # its header (the CodeTracer instance's Pages section). It now says what
+  # belongs there and how a workspace declares it, by the same rule that
+  # disables the section's quick-nav icon (M-EVP-9).
+
+  test "an expanded section with no stories says what belongs there":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let vm = createEditorVM()
+      vm.sidebar.groups.val = componentsOnlyWorkspace()
+      let sidebar = renderSidebar[MockRenderer, MockNode](r, vm)
+      check vm.sidebar.sections.val.isExpanded(ssPages)
+
+      let pagesNote = sectionEmptyNote(sidebar, "pages")
+      require pagesNote != nil
+      check pagesNote.styles.getOrDefault("display") == "block"
+      let text = pagesNote.textContent
+      check "No pages" in text
+      check "page preview" in text
+      check "skPage" in text
+      check sectionHeaderFor(sidebar, "Pages").attributes.getOrDefault(
+        "data-section-empty") == "true"
+      # The note is in the section's body, so collapsing the section hides
+      # it with the rest of the body.
+      require pagesNote.parent != nil
+      check pagesNote.parent.styles.getOrDefault("display") == "flex"
+      vm.sidebar.toggleSection(ssPages)
+      check pagesNote.parent.styles.getOrDefault("display") == "none"
+
+      # Every empty section names its own kinds; the populated one shows
+      # its stories and no note.
+      check "skFlow" in sectionEmptyNote(sidebar, "user-journeys").textContent
+      check "skFoundation" in sectionEmptyNote(sidebar, "foundations").textContent
+      check "skGuideline" in sectionEmptyNote(sidebar, "guidelines").textContent
+      let componentsNote = sectionEmptyNote(sidebar, "components")
+      require componentsNote != nil
+      check componentsNote.styles.getOrDefault("display") == "none"
+      check sectionHeaderFor(sidebar, "Components").attributes.getOrDefault(
+        "data-section-empty") == "false"
+      check findByAttr(sidebar, "data-story-row", "Panels/Populated") != nil
+      dispose()
+
+  test "the note and the quick-nav icon agree, and follow the groups":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let vm = createEditorVM()
+      vm.sidebar.groups.val = componentsOnlyWorkspace()
+      let sidebar = renderSidebar[MockRenderer, MockNode](r, vm)
+      let strip = findByAttr(sidebar, "data-sidebar-quicknav", "true")
+      let pagesIcon = quickNavIconForKind(strip, skPage)
+      let pagesNote = sectionEmptyNote(sidebar, "pages")
+      require pagesIcon != nil
+      require pagesNote != nil
+      check pagesIcon.attributes.getOrDefault("aria-disabled") == "true"
+      check pagesNote.styles.getOrDefault("display") == "block"
+
+      # A workspace whose groups gain a page (a catalog refresh) drops the
+      # note and enables the icon together.
+      var groups = vm.sidebar.groups.val
+      groups.add StoryGroup(name: "Layouts", kind: skPage, expanded: true,
+        items: @[StoryItem(name: "Default Debug", kind: skPage,
+          group: "Layouts")])
+      vm.sidebar.groups.val = groups
+      check pagesIcon.attributes.getOrDefault("aria-disabled") == "false"
+      check pagesNote.styles.getOrDefault("display") == "none"
+      check sectionHeaderFor(sidebar, "Pages").attributes.getOrDefault(
+        "data-section-empty") == "false"
+
+      # A group with no stories does not make its section non-empty.
+      vm.sidebar.groups.val = componentsOnlyWorkspace() & @[StoryGroup(
+        name: "Empty Pages", kind: skPage, expanded: true)]
+      check pagesNote.styles.getOrDefault("display") == "block"
+      dispose()
+
+  test "a workspace with pages lists them under Pages, without the note":
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let vm = createEditorVM()
+      vm.sidebar.groups.val = seedTwoWorkspacesWithNoFlows()
+      let sidebar = renderSidebar[MockRenderer, MockNode](r, vm)
+      check sectionEmptyNote(sidebar, "pages").styles.getOrDefault(
+        "display") == "none"
+      check sectionEmptyNote(sidebar, "user-journeys").styles.getOrDefault(
+        "display") == "block"
+      let pageRow = findByAttr(sidebar, "data-story-row", "Task Pages/" &
+        seedTwoWorkspacesWithNoFlows()[4].items[0].name)
+      require pageRow != nil
+      # The row sits in the Pages section's body, and selecting it opens the
+      # page preview (the "Sidebar drives view selection" table).
+      let pagesSection = findByAttr(sidebar, "data-quicknav-section", "pages")
+      check findByAttr(pagesSection, "data-story-row",
+        pageRow.attributes["data-story-row"]) == pageRow
+      pageRow.fireEvent("click")
+      check vm.activeView.val == evPagePreview
+      check vm.selectedStory.val.kind == skPage
+      dispose()
 
 suite "RS-M11 component detail mount differentiation":
 

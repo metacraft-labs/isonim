@@ -43,6 +43,25 @@ suite "TestClock":
     tc.advance(200.0)
     check fired == false
 
+  test "cancelling one callback leaves the others scheduled":
+    let tc = newTestClock()
+    var fired: seq[int] = @[]
+    let first = tc.schedule(proc() = fired.add(1), 100.0)
+    discard tc.schedule(proc() = fired.add(2), 100.0)
+    discard tc.schedule(proc() = fired.add(3), 200.0)
+    tc.cancel(first)
+    tc.advance(200.0)
+    check fired == @[2, 3]
+
+  test "microtasks queued on a TestClock run in the order they were queued":
+    let tc = newTestClock()
+    var order: seq[int] = @[]
+    discard tc.scheduleMicrotask(proc() = order.add(1))
+    discard tc.scheduleMicrotask(proc() = order.add(2))
+    discard tc.scheduleMicrotask(proc() = order.add(3))
+    tc.advance(0.0)
+    check order == @[1, 2, 3]
+
   test "setTime advances and fires callbacks":
     let tc = newTestClock()
     var fired = false
@@ -74,13 +93,44 @@ suite "withTestClock":
       check currentClock == tc
     check currentClock == prevClock
 
+  test "restores the global clock when the body raises":
+    let tc = newTestClock()
+    let prevClock = currentClock
+    expect ValueError:
+      withTestClock(tc):
+        raise newException(ValueError, "body failed")
+    check currentClock == prevClock
+
 suite "Scheduler":
   test "requestCallback schedules and flushTasks executes":
-    var executed = false
-    let task = requestCallback(proc(didTimeout: bool) = executed = true)
-    check executed == false or executed == true  # May execute immediately with RealClock
-    flushTasks()
-    check executed == true
+    # Both clocks use the actual scheduler queue, not a fake scheduler.
+    for clock in [ClockBase(newRealClock()), ClockBase(newTestClock())]:
+      let previousClock = currentClock
+      currentClock = clock
+      try:
+        var executions = 0
+        var order: seq[int] = @[]
+        discard requestCallback(proc(didTimeout: bool) =
+          inc executions
+          order.add(2), 2000.0)
+        # RealClock makes no assumption about time between enqueue calls.
+        # Only deterministic TestClock asserts reversed deadline order.
+        let ordered = clock of TestClock
+        if ordered:
+          discard requestCallback(proc(didTimeout: bool) =
+            inc executions
+            order.add(1), 1000.0)
+        let expectedOrder = if ordered: @[1, 2] else: @[2]
+        check executions == 0  # Enqueue does not invoke callbacks.
+        check order == newSeq[int]()
+        flushTasks()
+        check executions == expectedOrder.len
+        check order == expectedOrder
+        flushTasks()
+        check executions == expectedOrder.len
+        check order == expectedOrder
+      finally:
+        currentClock = previousClock
 
   test "cancelCallback prevents execution":
     var executed = false

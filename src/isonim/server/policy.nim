@@ -58,10 +58,20 @@ type
 
 const
   csrfExemptions* = ["billing-webhook", "csp-report", "rfc8058",
-                     "saml-acs", "oidc-backchannel"]
+                     "saml-acs", "oidc-backchannel", "email-webhook"]
     ## The exemptions isonim-auth.md §2.5 lists: inbound billing webhooks,
     ## CSP violation reports, RFC 8058 one-click unsubscribe, the SAML
-    ## assertion consumer service and OIDC back-channel logout.
+    ## assertion consumer service, OIDC back-channel logout, and an email
+    ## provider's webhooks (delivery events and received mail), each a
+    ## cross-site or server-to-server request verified by its own signature
+    ## or token instead.
+
+  signatureBoundExemptions* = ["billing-webhook", "rfc8058", "saml-acs", "oidc-backchannel",
+                               "email-webhook"]
+    ## The exemptions isonim-auth.md §2.5 binds to signature authentication
+    ## (every one but `csp-report`): the route manifest refuses them, at
+    ## compile time, on an entry whose `auth` is not `aSignature`
+    ## (`csrfBindingRefused`).
 
   csrfNone* = CsrfPolicy(kind: ckNone)
   csrfSession* = CsrfPolicy(kind: ckSession)
@@ -70,9 +80,36 @@ const
   csrfHeaderName* = "X-CSRF-Token"
   csrfFieldName* = "_csrf"
   anonCsrfCookieName* = "__Host-Anon-CSRF"
-  contextHeaderName* = "X-Isonim-Context"
+  contextHeaderName* = "Isonim-Context"
     ## `<incarnation_id>:<account_generation>` on every request a generated
     ## client sends; echoed on the response (URL-Schema.md §5.4).
+  afterHeaderName* = "Isonim-After"
+    ## `<cell_id>:<lsn>`: the newest commit position the client received
+    ## (`commitHeaderName`) in the last 60 s, on every request a generated
+    ## client sends (URL-Schema.md §5.4; IsoNim-Forum.md §3.8.5,
+    ## "Read-your-writes").
+  commitHeaderName* = "Isonim-Commit"
+    ## `<cell_id>:<lsn>` on a successful write's response: the position at
+    ## or after the write's commit, which the client sends back as
+    ## `afterHeaderName`.
+    ##
+    ## THE NAMES. These are client hints, not platform headers: a platform
+    ## edge removes every inbound `X-Isonim-*` header (isonim-platform-
+    ## control-plane.md §5.3.1, FLOW-4), so a client header in that prefix
+    ## never reaches the application. They carry no `X-` prefix (RFC 6648).
+    ##
+    ## UNTRUSTED. The client sets both request headers, so neither grants
+    ## anything: `Isonim-Context` only lets the server refuse a write made
+    ## under a stale incarnation (409 `context_stale`), and `Isonim-After`
+    ## only lets it wait for, or route a read to, a commit position. Every
+    ## authorization decision is the session's, the CSRF token's and the
+    ## route's, whatever the hints say.
+
+proc csrfBindingRefused*(auth: AuthPolicy; csrf: CsrfPolicy): bool =
+  ## Whether an entry's `auth` and `csrf` break the binding of
+  ## `signatureBoundExemptions` (isonim-auth.md §2.5). Evaluated at compile
+  ## time by the route manifest, on the entry's evaluated values.
+  csrf.kind == ckExempt and csrf.exemption in signatureBoundExemptions and auth != aSignature
 
 template csrfExempt*(reason: static string): CsrfPolicy =
   ## A CSRF exemption.  `reason` must name one of `csrfExemptions`; any
@@ -108,6 +145,33 @@ proc cacheHeaders*(p: CachePolicy): seq[(string, string)] =
     @[("Cache-Control", "public, max-age=31536000, immutable")]
   of cpNone:
     @[]
+
+proc cacheStrictness*(p: CachePolicy): int =
+  ## The rank of a cache policy, from the least strict (0) to the most
+  ## strict (4).  Each rank guarantees everything the ranks below it do:
+  ##
+  ## 4. `cpPrivateNoStore`: not stored anywhere;
+  ## 3. `cpPrivateRevalidate`: private, revalidated on every use and keyed
+  ##    by the credentials (`Vary: Cookie, Authorization, ...`);
+  ## 2. `cpMediaRevalidate`: private and revalidated on every use;
+  ## 1. `cpNone`: nothing, a cache applies its defaults (heuristic
+  ##    freshness, RFC 9111 §4.2.2);
+  ## 0. `cpImmutable`: public and fresh for a year, the least strict,
+  ##    because it asks every cache, shared ones included, to keep the
+  ##    response.
+  ##
+  ## A per-response cache policy may only move a response up this order
+  ## (isonim-routing-server-functions.md, "Per-Response Cache Policy").
+  case p
+  of cpPrivateNoStore: 4
+  of cpPrivateRevalidate: 3
+  of cpMediaRevalidate: 2
+  of cpNone: 1
+  of cpImmutable: 0
+
+proc isAtLeastAsStrict*(a, b: CachePolicy): bool =
+  ## True when `a` guarantees everything `b` does (`cacheStrictness`).
+  cacheStrictness(a) >= cacheStrictness(b)
 
 proc cacheControl*(p: CachePolicy): string =
   ## The `Cache-Control` value of a policy ("" for `cpNone`).

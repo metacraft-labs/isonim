@@ -12,16 +12,17 @@ import isonim/editor/streaming_preview
 import isonim/editor/views/canvas_mount
 
 const
-  bgBase = "#0B1120"
-  bgSurface = "#1E293B"
-  bgCard = "#151D2E"
-  border = "#334155"
-  textPrimary = "#F1F5F9"
-  textSecondary = "#94A3B8"
-  textMuted = "#64748B"
-  textDim = "#475569"
-  accent = "#3B82F6"
-  danger = "#F87171"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgCard = "var(--isonim-bg-card, #FCFBF8)"
+  border = "var(--isonim-border, #E5E0D7)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  accent = "var(--isonim-accent, #775403)"
+  accentOn = "var(--isonim-accent-on, #FFFFFF)"
+  danger = "var(--isonim-error, #BE302A)"
 
 proc categoryButtonHandler[R, E](r: R; node: E; vm: EditorVM;
     kind: FoundationTokenKind): proc() =
@@ -31,7 +32,7 @@ proc categoryButtonHandler[R, E](r: R; node: E; vm: EditorVM;
     discard vm.setFoundationCategory(captured)
     r.setAttribute(capturedNode, "aria-pressed", "true")
     r.setStyle(capturedNode, "background-color", accent)
-    r.setStyle(capturedNode, "color", textPrimary)
+    r.setStyle(capturedNode, "color", accentOn)
     when isDomViewHost(E):
       let current = capturedNode
       {.emit: ["""
@@ -83,13 +84,13 @@ proc tokenPreviewStyle(token: FoundationTokenEntry): string =
     if value.startsWith("#"):
       "background:" & value & ";"
     else:
-      "background:#CBD5E1;"
+      "background:var(--isonim-border-strong, #D5CFC5);"
   of ftkTypographyScale:
     "font-size:" & value & ";"
   of ftkSpacingScale:
-    "width:" & value & ";height:" & value & ";background:#3B82F6;"
+    "width:" & value & ";height:" & value & ";background:var(--isonim-accent, #775403);"
   of ftkRadiusScale:
-    "border-radius:" & value & ";background:#3B82F6;"
+    "border-radius:" & value & ";background:var(--isonim-accent, #775403);"
   of ftkShadow:
     "box-shadow:" & value & ";background:white;"
   of ftkMotion:
@@ -277,7 +278,7 @@ proc renderFoundationsPage*[R, E](r: R; vm: EditorVM): E =
     r.addEventListener(button, "keydown", chooseCategory)
     let active = vm.foundations.selectedCategory.val == capturedKind
     r.setStyle(button, "background-color", if active: accent else: bgSurface)
-    r.setStyle(button, "color", if active: textPrimary else: textSecondary)
+    r.setStyle(button, "color", if active: accentOn else: textSecondary)
     r.setAttribute(button, "aria-pressed", if active: "true" else: "false")
     r.appendChild(categories, row)
 
@@ -351,7 +352,7 @@ proc renderFoundationsPage*[R, E](r: R; vm: EditorVM): E =
         tdiv(ref = applyButton, role = "button", tabindex = "0",
               `aria-label` = "Apply foundation token value",
               padding = "8px 10px", border_radius = "6px",
-              background_color = accent, color = textPrimary,
+              background_color = accent, color = accentOn,
               text_align = "center", cursor = "pointer",
               font_size = "12px", font_weight = "700"):
           text "Apply"
@@ -475,6 +476,6 @@ proc renderFoundationsPage*[R, E](r: R; vm: EditorVM): E =
       elif vm.foundations.undoStack.val.len > 0:
         "A more recent edit comes first; undo it with Mod+Z"
       else: "No foundation token edit to undo")
-    r.setStyle(undoButton, "opacity", if enabled: "1" else: "0.5")
+    r.setStyle(undoButton, "opacity", if enabled: "1" else: "var(--isonim-disabled-opacity, 0.5)")
 
   page

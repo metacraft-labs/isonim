@@ -17,6 +17,7 @@ import std/[options]
 import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
+import isonim/editor/views/choice_row  # bindChoiceKeyboard
 import isonim/editor/views/icons  # historySvg
 
 type
@@ -44,13 +45,18 @@ const
   # ``choice_group`` import) — keep these in sync with
   # ``views/widgets/choice_group.nim`` constants ``cgGroupBg``,
   # ``cgPillBgOn``, ``cgPillBorderOn``, ``cgTextOn``, ``cgTextDim``.
-  hbTroughBg      = "#22232e"   # cgGroupBg — strip background
+  #
+  # The three exported tokens also colour the pill's copy in the sidebar
+  # header, which stands in for it at narrow widths
+  # (``design_review_mount.mountSidebarHistoryButtonForEditor``), so the
+  # two read as one control in every theme.
+  hbTroughBg*     = "var(--isonim-bg-surface, #F2EFE9)"
   hbPillBg        = "transparent"
-  hbPillBgOn      = "#7c7aed"   # cgPillBgOn — active accent fill
-  hbPillBorder    = "transparent"
-  hbPillBorderOn  = "#7c7aed"   # cgPillBorderOn
-  hbTextDim       = "#A0A2B0"   # cgTextDim — inactive label
-  hbTextOn        = "#FFFFFF"   # cgTextOn — active label
+  hbPillBgOn      = "var(--isonim-accent, #775403)"
+  hbPillBorder*   = "transparent"
+  hbPillBorderOn  = "var(--isonim-accent, #775403)"
+  hbTextDim*      = "var(--isonim-text-secondary, #4A4742)"
+  hbTextOn        = "var(--isonim-accent-on, #FFFFFF)"
   hbPillRadius    = "4px"
   hbPillPadding   = "2px"
   hbPillMinHeight = "22px"
@@ -135,7 +141,10 @@ proc mountHistoryButton*[R, E](r: R; parent: E; vm: HistoryButtonVM;
       capturedOnActivate()
 
   r.addEventListener(button, "click", activate)
-  r.addEventListener(button, "keydown", activate)
+  # Enter and Space only (editor spec, "Preview-pane chrome layout"): the pill
+  # is a ``role="button"`` element, and Tab or a modifier key pressed on it
+  # must not open or close the gallery.
+  bindChoiceKeyboard(r, button, true, activate)
 
   # Reactive bind — gallery-open flips the pill to the accent fill
   # treatment (matching the cluster pills' active state). When the

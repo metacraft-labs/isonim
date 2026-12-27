@@ -20,7 +20,7 @@
 ## 3. authentication (`401 unauthenticated`, `403 forbidden`);
 ## 4. CSRF (`403 csrf`, with the verdict as `detail`);
 ## 5. the client context: a stale incarnation is `409 context_stale`
-##    (URL-Schema.md §5.4); `X-Isonim-Context` is echoed;
+##    (URL-Schema.md §5.4); `Isonim-Context` is echoed;
 ## 6. the handler, whose result is the JSON response body (`200`), with
 ##    `Cache-Control: private, no-cache, no-store, must-revalidate`.  An
 ##    action submitted by a browser form without JavaScript answers `303`
@@ -90,6 +90,12 @@ else:
     if rpcRegistry.hasKey(ep.name):
       raise newException(ValueError,
         "two server functions are named " & ep.name)
+    # Defense in depth behind the pragma's compile-time check: a
+    # signature-bound CSRF exemption without `aSignature` (however the
+    # build produced it) is a startup error (isonim-auth.md §2.5).
+    if csrfBindingRefused(ep.auth, ep.csrf):
+      raise newException(ValueError, "the server function " & ep.name & " declares csrfExempt(\"" &
+        ep.csrf.exemption & "\") without auth = aSignature (isonim-auth.md §2.5)")
     rpcRegistry[ep.name] = ep
 
   proc lookupRpc*(name: string): RpcEndpoint =
@@ -225,23 +231,39 @@ else:
                         csrf: CsrfPolicy;
                         formToken: string): Future[bool] {.async.} =
     ## Authentication, CSRF and the client context, in that order.  False
-    ## when the request was refused (the response is set).
-    let authStatus = await ctx.checkAuth(auth, route)
-    if authStatus != 0:
-      ctx.refuseAuth(authStatus)
+    ## when the request was refused (the response is set).  An exception
+    ## the application mapped (`serverHooks.mappedExceptions`), raised by
+    ## its session resolver, signature verifier or incarnation resolver, is
+    ## answered with its status here (a refusal); any other propagates.
+    let before = ctx.response.snapshot()
+    # Defense in depth (isonim-auth.md §2.5): a signature-bound exemption
+    # on a route without signature authentication is never served, even if
+    # a build slipped it past the compile-time and startup checks.
+    if csrfBindingRefused(auth, csrf):
+      ctx.respondError(500, "policy_binding",
+        route & ": csrfExempt(\"" & csrf.exemption & "\") without auth = aSignature")
       return false
-    if csrf.kind == ckSession:
-      # The session token is needed even when the route lets anonymous
-      # callers in.
-      await ctx.resolveSession()
-    let verdict = ctx.verifyCsrf(csrf, formToken)
-    if not verdict.csrfPassed:
-      ctx.respondError(403, "csrf", $verdict)
-      return false
-    if ctx.contextIsStale():
-      ctx.respondError(409, "context_stale")
-      return false
-    return true
+    try:
+      let authStatus = await ctx.checkAuth(auth, route)
+      if authStatus != 0:
+        ctx.refuseAuth(authStatus)
+        return false
+      if csrf.kind == ckSession:
+        # The session token is needed even when the route lets anonymous
+        # callers in.
+        await ctx.resolveSession()
+      let verdict = ctx.verifyCsrf(csrf, formToken)
+      if not verdict.csrfPassed:
+        ctx.respondError(403, "csrf", $verdict)
+        return false
+      if await ctx.contextIsStaleAsync():
+        ctx.respondError(409, "context_stale")
+        return false
+      return true
+    except CatchableError as e:
+      if ctx.answerMapped(e, before):
+        return false
+      raise e
 
   proc redirectAfterPost*(ctx: RequestContext; target: string) =
     ## `303 See Other` to `target` (or the same-origin Referer, or "/").
@@ -286,6 +308,7 @@ else:
     if not await ctx.enforcePolicies(ep.name, ep.auth, ep.csrf, formToken):
       return
     var resultNode: JsonNode
+    let before = ctx.response.snapshot()
     try:
       rejectUnknownArgs(args, ep.params)
       resultNode = await ep.handler(ctx, args)
@@ -293,6 +316,10 @@ else:
       ctx.respondError(400, "bad_request", e.msg)
       return
     except CatchableError as e:
+      # An exception the application mapped is its status; any other is
+      # a server fault.
+      if ctx.answerMapped(e, before):
+        return
       ctx.failure = e
       ctx.responseBody.setLen(0)
       ctx.respondError(500, "internal")

@@ -19,6 +19,7 @@ import tempfile
 import re
 import time
 from helpers.editor_scenario_runtime import Runtime, ROOT, wait
+from helpers.editor_process_observer import ANY_PROGRAM
 from helpers.editor_authoring_operations import prove_operations
 from helpers.editor_authoring_assistant_evidence import validate_assistant_evidence
 from helpers.editor_authoring_responses import validate_responses
@@ -40,6 +41,10 @@ instructions.chmod(0o600)
 provision_started=time.monotonic()
 runtime=Runtime('real-gui',real_provider=provider,project_source=ROOT.parent/'web-site-prototypes/grip/isonim',
   editor_directory=ROOT/'build/editor-authoring',source_file='src/editor/catalog.nim',instructions_path=instructions,real_model='sonnet')
+# This test tells its own processes apart by their arguments whatever program
+# runs them (the model CLI's stream-json flags, the CLI's editor operation,
+# the scope wrapper script), so it reads the arguments of every own process.
+runtime.observer.arguments_for=ANY_PROGRAM
 provision_seconds=time.monotonic()-provision_started
 browser_started=time.monotonic_ns()
 observed={}
@@ -73,8 +78,11 @@ try:
       if original_file.exists():
         original=json.loads(original_file.read_text())['environment']
         # Endpoint is resolved by the production wrapper inside the actual
-        # sandbox. This snapshot is independently matched to its original file.
-        expected=json.loads((runtime.private/'provider-scope.json').read_text())
+        # sandbox. No process's environment is read: the daemon proves that
+        # the CLI inherited the scope, because it applies only requests
+        # authenticated with the instance token, and prove_operations checks
+        # each applied request's workspace, instance and epoch against the
+        # registration (the CLI reads all of them from its environment).
         table=runtime.observer.snapshot()
         owned={runtime.harborPid}
         while True:
@@ -85,13 +93,9 @@ try:
           if pid not in owned:continue
           argv=row[2] or []
           if row[3]==str((ROOT/'build/bin/isonim').resolve()) and 'editor' in argv:
-            try:
-              actual=dict(item.split('=',1) for item in (Path('/proc')/str(pid)/'environ').read_bytes().decode().split('\0') if '=' in item)
-              matches=all(actual.get(key)==value for key,value in expected.items())
-            except (OSError,UnicodeError):continue
-            if not matches:raise AssertionError('Actual model CLI process does not inherit original-file resolved six-key provider scope')
             cli_observations[str(pid)+':'+row[1]]={'pid':pid,'starttime':row[1],
-              'phase':value,'executable':row[3],'original_handoff_matches':True,'operation':argv[argv.index('editor')+1]}
+              'phase':value,'executable':row[3],'scope_proven_by':'daemon-authenticated applied operation',
+              'operation':argv[argv.index('editor')+1]}
           if (str(ROOT/'tools/editor_agent_env.py') in argv and '--environment' in argv and original in argv
                   and str(ROOT/'tools/agent_session_launcher.py') not in argv):
             terminal_observations[str(pid)+':'+row[1]]={'pid':pid,'starttime':row[1],

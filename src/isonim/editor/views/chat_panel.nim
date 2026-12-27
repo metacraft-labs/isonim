@@ -8,8 +8,10 @@ import nim_agents/activity_presentation
 import isonim/editor/control
 
 import isonim/core/[signals, computation, owner, batch]
+import isonim/core/nondet as nondet
 import isonim/viewmodel
 import isonim/dsl/ui
+import isonim/editor/views/ct_icons
 import isonim/editor/viewmodels
 import ./chat_activity
 
@@ -157,6 +159,7 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
     tdiv(padding = "8px 12px", border_bottom = "1px solid " & borderFaint):
       label(display = "flex", align_items = "center", gap = "8px", color = textSecondary, font_size = "12px"):
         input(ref = approvalSetting, `type` = "checkbox",
+          class = "isonim-checkbox",
           `data-editor-control-approval` = "true",
           `aria-describedby` = "isonim-agent-navigation-help")
         text "Require approval for agent navigation"
@@ -343,8 +346,8 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
         background_color = bgInput,
         cursor = "pointer",
         transition = "border-color 0.12s, background-color 0.12s"):
-        span(font_size = "11px", color = textDim):
-          text "\xE2\x9C\xA8"
+        span(color = textDim, display = "inline-flex", flex_shrink = "0"):
+          r.newCtIconHost(ctExtEditMagicWand, "14px")
         span(font_size = "11px", line_height = "1.4",
               color = textPrimary,
               white_space = "normal",
@@ -364,7 +367,9 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
     r.setStyle(suggestionsHeading, "display", if hidden: "none" else: "flex")
     for node in suggestionNodes:
       r.setStyle(node, "display", if hidden: "none" else: "flex")
-  r.renderActivityTimeline(messagesArea, chat)
+  r.renderActivityTimeline(messagesArea, chat,
+    onOpenScreen = proc(route, storyId, device: string) =
+      discard vm.openScreenLink(route, storyId, device))
   # Adapter/admission errors that predate the normalized activity path remain
   # recognizable, without flattening assistant chunks or duplicating context.
   var errorCount = 0
@@ -445,7 +450,10 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
           elif annotation.selector.len > 0: annotation.selector
           else: annotation.elementId
         let card = ui(r):
-          tdiv(display = "flex", flex_direction = "column", gap = "6px",
+          tdiv(`data-review-annotation` = annotationId,
+              `data-review-state` = annotationStateText(state),
+              `data-review-included` = (if included: "true" else: "false"),
+              display = "flex", flex_direction = "column", gap = "6px",
               padding = "7px", border = "1px solid " & borderFaint,
               border_radius = "6px")
         let summary = ui(r):
@@ -528,7 +536,9 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
         let requestSummary = request.title & " - " &
           permissionStatusText(request.status)
         let row = ui(r):
-          tdiv(display = "flex", flex_direction = "column", gap = "6px")
+          tdiv(`data-agent-permission` = requestId,
+              `data-agent-permission-status` = permissionStatusText(request.status),
+              display = "flex", flex_direction = "column", gap = "6px")
         let summary = ui(r):
           span(font_size = "11px", color = textSecondary):
             text requestSummary
@@ -600,7 +610,9 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
             "Affected stories: adapter-resolved"
         let testSummary = "Tests: " & proposal.tests.join(", ")
         let card = ui(r):
-          tdiv(display = "flex", flex_direction = "column", gap = "6px")
+          tdiv(`data-agent-proposal` = proposalId,
+              `data-agent-proposal-status` = proposalStatusText(proposal.status),
+              display = "flex", flex_direction = "column", gap = "6px")
         let summary = ui(r):
           tdiv(display = "flex", flex_direction = "column", gap = "3px"):
             span(font_size = "11px", color = textPrimary):
@@ -614,6 +626,13 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
             span(font_size = "10px", color = textSecondary):
               text testSummary
         r.appendChild(card, summary)
+        # Why the last Accept was refused at the act (nothing was staged).
+        if proposal.refusal.len > 0:
+          let refusalNote = ui(r):
+            span(role = "status", `data-agent-proposal-refusal` = "true",
+                font_size = "10px", color = gold):
+              text proposal.refusal
+          r.appendChild(card, refusalNote)
         let actions = ui(r):
           tdiv(display = "flex", gap = "6px", flex_wrap = "wrap")
         let acceptBtn = ui(r):
@@ -691,9 +710,17 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
             text "Rebase"
         listen(rebaseBtn, "click", proc() =
           discard vm.rebaseAgentProposedEdit(proposalId))
-        r.appendChild(actions, acceptBtn)
-        r.appendChild(actions, rejectBtn)
-        r.appendChild(actions, revertBtn)
+        # Each control only where its operation applies: Accept and Reject
+        # to a proposal not yet applied (a reverted or failed one may be
+        # accepted again), Revert to an applied one. An accepted card kept
+        # offering Accept, whose second click could only be refused.
+        let applied = proposal.status in {aepsAccepted, aepsPartiallyAccepted}
+        if not applied and proposal.status != aepsRejected:
+          r.appendChild(actions, acceptBtn)
+        if proposal.status in {aepsProposed, aepsFailed}:
+          r.appendChild(actions, rejectBtn)
+        if applied:
+          r.appendChild(actions, revertBtn)
         r.appendChild(actions, rerunBtn)
         if proposal.validity != aepvCurrent:
           r.appendChild(actions, rebaseBtn)
@@ -774,34 +801,45 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       padding = "10px 12px 12px 12px",
       border_top = "1px solid " & border,
       background_color = bgSidebar,
-      box_shadow = "0 -8px 16px -8px rgba(15, 23, 42, 0.55)",
+      box_shadow = "0 -8px 16px -8px rgba(0, 0, 0, 0.22)",
       flex_shrink = "0")
 
+  # The prompt field spans the full width; Send (and Stop, when the
+  # adapter supports it) sit inside it, in its bottom-right corner. The
+  # bottom padding keeps typed text clear of them. No resize grip (it
+  # would sit under Send): the field grows with its text up to 180px.
   let inputRow = ui(r):
-    tdiv(display = "flex", align_items = "center", gap = "8px")
+    tdiv(position = "relative", width = "100%")
   let promptInput = ui(r):
     textarea(
       class = "editor-input",
       `data-editor-control-focus` = "composer",
-      flex = "1",
-      min_height = "64px",
+      display = "block",
+      width = "100%",
+      box_sizing = "border-box",
+      min_height = "76px",
       max_height = "180px",
-      resize = "vertical",
-      min_width = "0",
+      overflow_y = "auto",
       line_height = "1.5",
       background_color = bgInput,
       border = "1px solid " & borderFaint,
       border_radius = "8px",
-      padding = "8px 10px",
+      padding = "8px 10px 42px 10px",
       font_size = "12px",
       color = textPrimary,
       outline = "none",
       placeholder = "Ask the AI\xE2\x80\xA6")
   r.setAttribute(promptInput, "aria-label", "Agent prompt")
+  r.setStyle(promptInput, "resize", "none")
   r.setInputValue(promptInput, chat.inputText.val)
+  proc refitComposer() =
+    ## Text set from code fires no input event: re-measure the height.
+    when defined(js) and compiles(panel.ownerDocument):
+      {.emit: ["if (", promptInput, ".__isonimFitComposer) ", promptInput, ".__isonimFitComposer();"].}
   createRenderEffect proc() =
     if r.inputValue(promptInput) != chat.inputText.val:
       r.setInputValue(promptInput, chat.inputText.val)
+      refitComposer()
   listen(promptInput, "input", proc() =
     chat.inputText.val = r.inputValue(promptInput))
   listen(promptInput, "change", proc() =
@@ -813,15 +851,13 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       display = "flex",
       align_items = "center",
       justify_content = "center",
-      width = "34px",
-      height = "34px",
-      border_radius = "8px",
-      font_size = "16px",
-      font_weight = "700",
+      width = "28px",
+      height = "28px",
+      border_radius = "6px",
       background_color = accent,
-      color = textPrimary,
+      color = "var(--isonim-accent-on, #FFFFFF)",
       cursor = "pointer"):
-      text "\xE2\x86\x91"
+      r.newCtIconHost(ctExtArrowsUp)
   r.setAttribute(sendBtn, "role", "button")
   r.setAttribute(sendBtn, "tabindex", "0")
   r.setAttribute(sendBtn, "aria-label", "Send agent prompt")
@@ -841,11 +877,12 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
         ", ready:", ready, ", inFlight:", inFlight, ", closing:", closing,
         ", sameChat:", sameChat, ", accepted:", accepted, "});"].}
     r.setInputValue(promptInput, chat.inputText.val)
+    refitComposer()
   listen(sendBtn, "click", submitPrompt)
   createRenderEffect proc() =
     let busy = not chat.agentPromptReady()
     r.setAttribute(sendBtn, "aria-disabled", $busy)
-    r.setStyle(sendBtn, "opacity", if busy: "0.45" else: "1")
+    r.setStyle(sendBtn, "opacity", if busy: "var(--isonim-disabled-opacity, 0.45)" else: "1")
     when defined(js) and compiles(panel.ownerDocument):
       {.emit: [sendBtn, ".disabled = ", busy, ";"].}
   when defined(js) and compiles(panel.ownerDocument):
@@ -869,42 +906,59 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       display = "flex",
       align_items = "center",
       justify_content = "center",
-      width = "34px",
-      height = "34px",
-      border_radius = "8px",
-      font_size = "13px",
-      font_weight = "700",
-      background_color = bgSurface,
-      color = textSecondary,
+      width = "28px",
+      height = "28px",
+      border_radius = "6px",
+      background_color = accent,
+      color = "var(--isonim-accent-on, #FFFFFF)",
       cursor = "pointer"):
-      text "\xE2\x8F\xB9"
+      # A filled square, so Stop reads as a button, not a checkbox.
+      tdiv(width = "10px", height = "10px", border_radius = "2px",
+        background_color = "currentColor")
   r.setAttribute(cancelBtn, "role", "button")
   r.setAttribute(cancelBtn, "tabindex", "0")
   r.setAttribute(cancelBtn, "aria-label", "Cancel agent prompt")
   listen(cancelBtn, "click", proc() = discard vm.cancelAgentPrompt())
 
+  let promptActions = ui(r):
+    tdiv(
+      position = "absolute",
+      right = "8px",
+      bottom = "8px",
+      display = "flex",
+      align_items = "center",
+      gap = "6px")
   r.appendChild(inputRow, promptInput)
-  r.appendChild(inputRow, sendBtn)
+  # One button in the corner: Send, swapped for Stop while a reply is
+  # running and the adapter can cancel it. Without cancel support Send
+  # stays, dimmed, until the reply ends.
   createRenderEffect proc() =
     let supported = chat.cancelSupported.val or chat.cancelAdapter != nil
-    r.setStyle(cancelBtn, "display", if supported: "flex" else: "none")
-  r.appendChild(inputRow, cancelBtn)
+    let stopping = supported and chat.promptInFlight
+    r.setStyle(cancelBtn, "display", if stopping: "flex" else: "none")
+    r.setStyle(sendBtn, "display", if stopping: "none" else: "flex")
+  r.appendChild(promptActions, cancelBtn)
+  r.appendChild(promptActions, sendBtn)
+  r.appendChild(inputRow, promptActions)
+  when defined(js) and compiles(panel.ownerDocument):
+    # Grow the field with its text (76px min, 180px max, then scroll).
+    # Runs only when the text changes, never per frame.
+    {.emit: ["""
+      (function(el, live) {
+        function fit() {
+          if (!live() || !el.isConnected) return;
+          el.style.height = 'auto';
+          el.style.height = Math.min(el.scrollHeight + 2, 180) + 'px';
+        }
+        el.__isonimFitComposer = fit;
+      })(""", promptInput, ",", liveView, ");"].}
+    let fitComposer = proc() =
+      {.emit: [promptInput, ".__isonimFitComposer();"].}
+    listen(promptInput, "input", fitComposer)
+    discard nondet.requestFrame(fitComposer)
   r.appendChild(inputArea, inputRow)
-  # Explicit closure is also recovery when a stream is interrupted. The VM
-  # waits for acknowledgement before replacing the final conversation.
-  let closeBtn = r.createElement("button")
-  r.setAttribute(closeBtn, "type", "button")
-  r.setAttribute(closeBtn, "aria-label", "Close conversation")
-  r.setAttribute(closeBtn, "data-agent-close", "true")
-  r.setTextContent(closeBtn, "Close conversation")
-  r.setStyle(closeBtn, "margin-top", "8px")
-  r.setStyle(closeBtn, "padding", "6px 10px")
-  r.setStyle(closeBtn, "color", textSecondary)
-  r.setStyle(closeBtn, "background-color", bgSurface)
-  r.setStyle(closeBtn, "border", "1px solid " & border)
-  listen(closeBtn, "click", proc() =
-    discard vm.closeChat(chatId))
-  r.setStyle(closeBtn, "font-size", "10px")
+  # Closing a conversation (also the recovery when a stream is
+  # interrupted) is the × on the active chat tab (shell.nim).
   let sessionLabel = r.createElement("div")
   r.setAttribute(sessionLabel, "data-chat-session-status", "true")
   r.setAttribute(sessionLabel, "role", "status")
@@ -915,10 +969,20 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
   r.setStyle(sessionLabel, "color", textSecondary)
   r.setStyle(sessionLabel, "font-size", "10px")
   r.setStyle(sessionLabel, "margin-right", "8px")
+  # Shown only when there is something to report (working, stopped,
+  # failed...). Idle ("Start a conversation") keeps the text for screen
+  # readers but takes no space.
   createRenderEffect proc() =
-    r.setTextContent(sessionLabel, chatStatusText(vm))
+    let status = chatStatusText(vm)
+    r.setTextContent(sessionLabel, status)
+    let idle = status == "Start a conversation"
+    r.setStyle(sessionLabel, "position", if idle: "absolute" else: "static")
+    r.setStyle(sessionLabel, "width", if idle: "1px" else: "auto")
+    r.setStyle(sessionLabel, "height", if idle: "1px" else: "auto")
+    r.setStyle(sessionLabel, "overflow", if idle: "hidden" else: "visible")
+    r.setStyle(sessionLabel, "clip-path", if idle: "inset(50%)" else: "none")
+    r.setStyle(sessionLabel, "margin-top", if idle: "0" else: "8px")
   r.appendChild(inputArea, sessionLabel)
-  r.appendChild(inputArea, closeBtn)
   r.appendChild(panel, inputArea)
 
   panel

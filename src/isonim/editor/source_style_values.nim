@@ -79,7 +79,9 @@ proc rotationLiteral*(raw: string): RotationLiteral =
   result.unit = "deg"
   result.argumentStart = -1
   result.argumentEnd = -1
-  result.reason = "Read-only: Rotation requires one literal rotate() and supported 2D transforms."
+  # Plain words for designers; the technical condition is in the doc
+  # comment above (one literal rotate() plus known flat 2D transforms).
+  result.reason = "Can't edit here: this rotation is set in a way the editor can't change."
   if raw.strip().toLowerAscii() == "none":
     result.supported = true
     result.reason = ""

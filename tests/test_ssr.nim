@@ -109,3 +109,116 @@ suite "SSR - Render":
 
     # Empty resources
     check serializeResources(@[]) == ""
+
+suite "SSR - Element helpers":
+  test "attribute names and values are escaped":
+    check ssrElement("a", {"title": "x\"y&z"}) == "<a title=\"x&quot;y&amp;z\"></a>"
+    check ssrElement("a", {"x<y>": "1"}) == "<a x&lt;y&gt;=\"1\"></a>"
+
+  test "void elements close themselves and take no children":
+    for tag in ["area", "base", "br", "col", "embed", "hr", "img", "input",
+                "keygen", "link", "menuitem", "meta", "param", "source",
+                "track", "wbr"]:
+      check ssrElement(tag, {"id": "v"}, children = "ignored") ==
+        "<" & tag & " id=\"v\" />"
+    check ssrElement("div", children = "x") == "<div>x</div>"
+    check ssrElement("span") == "<span></span>"
+
+  test "a boolean attribute is present only for a value other than empty or false":
+    check ssrAttribute("disabled", "true", isBoolean = true) == " disabled"
+    check ssrAttribute("disabled", "disabled", isBoolean = true) == " disabled"
+    check ssrAttribute("disabled", "false", isBoolean = true) == ""
+    check ssrAttribute("disabled", "", isBoolean = true) == ""
+
+  test "an attribute with a value is written escaped, an empty one not at all":
+    check ssrAttribute("title", "say \"hi\" & go") ==
+      " title=\"say &quot;hi&quot; &amp; go\""
+    check ssrAttribute("title", "") == ""
+
+  test "styles are joined with semicolons and their values escaped":
+    check ssrStyle([("color", "red")]) == "color:red"
+    check ssrStyle([("color", "red"), ("width", "1px"), ("height", "2px")]) ==
+      "color:red;width:1px;height:2px"
+    check ssrStyle([("font-family", "\"A&B\"")]) == "font-family:&quot;A&amp;B&quot;"
+    check ssrStyle([]) == ""
+
+  test "a class list holds the active names, space-separated and escaped":
+    check ssrClassList([("a", true), ("b", false), ("c", true), ("d", true)]) ==
+      "a c d"
+    check ssrClassList([("off", false)]) == ""
+    check ssrClassList([("x<y", true)]) == "x&lt;y"
+
+  test "ssrFor passes each item's index":
+    let html = ssrFor(@["a", "b", "c"], proc(item: string, index: int): string =
+      item & $index)
+    check html == "a0b1c2"
+
+suite "SSR - Hydratable renders":
+  test "renderToString prefixes every key with its render id":
+    let html = renderToString(proc(): string =
+      ssrElement("div", needsId = true, children =
+        ssrElement("span", needsId = true)), renderId = "r7-")
+    check "data-hk=\"r7-1\"" in html
+    check "data-hk=\"r7-2\"" in html
+
+  test "renderToString disposes the root it renders in":
+    var cleaned = 0
+    discard renderToString(proc(): string =
+      onCleanup(proc() = inc cleaned)
+      "<p></p>")
+    check cleaned == 1
+
+  test "a nested hydratable render gives the outer one its count and prefix back":
+    var keys: seq[string]
+    withHydrationKeys("o"):
+      keys.add nextHydrationKey()
+      withHydrationKeys("i"):
+        keys.add nextHydrationKey()
+        keys.add nextHydrationKey()
+      keys.add nextHydrationKey()
+    check keys == @["o1", "i1", "i2", "o2"]
+    check not hydrationKeysActive()
+
+  test "a later part of a page continues the count where the earlier ended":
+    var used = 0
+    withHydrationKeys(""):
+      check hydrationKeysUsed() == 0
+      discard nextHydrationKey()
+      discard nextHydrationKey()
+      used = hydrationKeysUsed()
+    check used == 2
+    var next = ""
+    withHydrationKeysFrom("", used + 1):
+      next = nextHydrationKey()
+    check next == "3"
+
+  test "resetHydrationCounter restarts the current render's count":
+    var keys: seq[string]
+    withHydrationKeys("p"):
+      keys.add nextHydrationKey()
+      keys.add nextHydrationKey()
+      resetHydrationCounter()
+      keys.add nextHydrationKey()
+    check keys == @["p1", "p2", "p1"]
+
+  test "hydration keys count from 1":
+    expect AssertionDefect:
+      discard beginHydratableRender("", firstKey = 0)
+
+  test "the hydration script records the listed events":
+    let script = generateHydrationScript(@["click", "input", "keydown"])
+    check "[\"click\",\"input\",\"keydown\"].forEach" in script
+    check "[\"click\",\"input\"].forEach" in generateHydrationScript()
+    check "[\"click\",\"input\",\"change\",\"submit\",\"keydown\"].forEach" in
+      generateHydrationScript(recordingHydrationEvents)
+
+suite "SSR - Resource scripts":
+  test "a one-character nonce is still put on the element":
+    check serializeResourceData("x", %1, nonce = "a").startsWith("<script nonce=\"a\">")
+
+  test "a resource named __proto__ is stored as an own enumerable entry":
+    let script = serializeResourceData("__proto__", %*{"v": 1})
+    check "_$HY.r[\"__proto__\"]" notin script
+    check script == "<script>Object.defineProperty(_$HY.r,\"__proto__\"," &
+      "{value:JSON.parse(\"{\\\"v\\\":1}\"),enumerable:true,writable:true," &
+      "configurable:true});</script>"

@@ -165,6 +165,7 @@ async function openGalleryWithCaptures(page) {
 test("gallery tiles are draggable per the DSL declaration", async () => {
   const b = await ensureBrowser();
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await openGalleryWithCaptures(page);
@@ -196,6 +197,7 @@ test("gallery tiles are draggable per the DSL declaration", async () => {
 test("synthetic dragstart + dragover + drop fires without page errors and tile count stays stable", async () => {
   const b = await ensureBrowser();
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (err) => errors.push(String(err)));
@@ -269,6 +271,7 @@ test("drop visibly reorders the dragged tile and flips data-design-review-galler
   // AND surfaces a dirty mirror + save chip.
   const b = await ensureBrowser();
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await openGalleryWithCaptures(page);
@@ -386,6 +389,7 @@ test("save chip surfaces when dirty, clicking it clears dirty and flashes data-s
   // to a brief "saved" state that the e2e can latch onto.
   const b = await ensureBrowser();
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await openGalleryWithCaptures(page);

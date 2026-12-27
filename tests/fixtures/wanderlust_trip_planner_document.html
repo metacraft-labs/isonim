@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trip Planner</title>
+<style>
+body { margin: 0; padding: 24px; background: #F8FAFC; color: #111827;
+  font: 14px/1.5 system-ui, sans-serif; }
+h1 { margin: 0; font-size: 24px; }
+h2 { margin: 0 0 12px; font-size: 16px; }
+.meta { margin: 4px 0 20px; color: #4B5563; }
+.planner { display: flex; gap: 24px; align-items: flex-start; }
+.itinerary { flex: 2; background: #FFFFFF; border: 1px solid #E2E8F0;
+  border-radius: 8px; padding: 16px; }
+.budget { flex: 1; background: #FFFFFF; border: 1px solid #E2E8F0;
+  border-radius: 8px; padding: 16px; }
+ol { margin: 0; padding: 0; list-style: none; }
+.slot { display: grid; grid-template-columns: 56px 1fr 1fr 80px 64px;
+  gap: 8px; padding: 8px 0; border-top: 1px solid #F1F5F9; }
+.state { color: #4B5563; }
+.price { text-align: right; font-variant-numeric: tabular-nums; }
+dl { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; margin: 0; }
+dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<header>
+<h1>Morocco Discovery</h1>
+<p class="meta">Marrakech &amp; Sahara - 2026-04-08 to 2026-04-15 - 2 travelers</p>
+</header>
+<main class="planner">
+<section class="itinerary" aria-label="Itinerary builder">
+<h2>Itinerary builder</h2>
+<p>Day 3 of 3</p>
+<ol>
+<li class="slot"><span class="time">08:00</span><span class="name">Breakfast at Riad</span><span class="where">Riad Yasmine</span><span class="state">Booked</span><span class="price">$0</span></li>
+<li class="slot"><span class="time">09:30</span><span class="name">Jardin Majorelle</span><span class="where">Rue Yves Saint Laurent</span><span class="state">Booked</span><span class="price">$14</span></li>
+<li class="slot"><span class="time">12:00</span><span class="name">Lunch at Nomad</span><span class="where">Derb Aarjan, Medina</span><span class="state">To book</span><span class="price">$25</span></li>
+<li class="slot"><span class="time">14:00</span><span class="name">Souk Shopping</span><span class="where">Jemaa el-Fnaa</span><span class="state">To book</span><span class="price">$50</span></li>
+<li class="slot"><span class="time">17:30</span><span class="name">Hammam Spa</span><span class="where">Heritage Spa</span><span class="state">Booked</span><span class="price">$45</span></li>
+<li class="slot"><span class="time">20:00</span><span class="name">Dinner on Rooftop</span><span class="where">Le Jardin Secret</span><span class="state">To book</span><span class="price">$40</span></li>
+</ol>
+</section>
+<section class="budget" aria-label="Budget summary">
+<h2>Budget summary</h2>
+<dl>
+<dt>Trip budget</dt><dd>$2100</dd>
+<dt>Spent so far</dt><dd>$890</dd>
+<dt>Remaining</dt><dd>$1210</dd>
+<dt>Day 3 total</dt><dd>$174</dd>
+</dl>
+</section>
+</main>
+</body>
+</html>

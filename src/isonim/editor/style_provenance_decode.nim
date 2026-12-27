@@ -233,17 +233,24 @@ const inspectorEditableCssProperties* = [
   # Position / Layout
   "left", "top", "transform", "width", "height", "display", "position",
   "flex-direction", "flex-wrap", "gap", "overflow", "aspect-ratio",
+  # Layout: auto layout, grid tracks and constraints
+  "align-items", "justify-content", "grid-template-columns",
+  "grid-template-rows", "grid-auto-flow", "right", "bottom", "min-width",
+  "max-width", "min-height", "max-height",
   "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
   "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
   # Appearance / Fill / Stroke / Effects
-  "opacity", "mix-blend-mode", "background-color", "background-image",
-  "background-size", "color", "box-shadow", "filter", "backdrop-filter",
-  "transition-property", "transition-duration", "transition-timing-function",
-  "transition-delay",
+  "opacity", "mix-blend-mode", "background-color", "color", "box-shadow",
   "border-radius", "border-top-left-radius", "border-top-right-radius",
   "border-bottom-right-radius", "border-bottom-left-radius",
-  "border-color", "outline-color", "outline-offset", "border-top-color", "border-right-color",
+  "border-color", "outline-color", "border-top-color", "border-right-color",
   "border-bottom-color", "border-left-color", "border-width", "border-style",
+  "background-image", "background-size", "outline-offset", "filter",
+  "backdrop-filter", "transition-property", "transition-duration",
+  "transition-delay",
+  # Fill's advanced background-image controls and the Effects section's
+  # shadow and timing curve editors ("Specialized Editors")
+  "background-position", "background-repeat", "transition-timing-function",
   # Typography
   "font", "font-family", "font-weight", "font-size", "line-height",
   "letter-spacing", "text-align", "text-decoration", "text-transform",

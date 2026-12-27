@@ -6,18 +6,24 @@
 ## unfinished, so clicking the button showed an empty "No captures
 ## yet" placeholder even when the daemon had history for the active
 ## brief.  This test seals the gap: it boots a real daemon + a real
-## Postgres fixture, seeds one run with two captures, then calls
-## ``fetchGalleryTiles`` (the proc the production mount calls when
-## the host first opens) and asserts the VM's ``tiles.val`` is
-## populated with the seeded captures.
+## Postgres fixture, seeds one run with two captures, mounts the
+## production gallery host (``mountGalleryHostForEditor``, which asks
+## through ``startGalleryFetchOnOpen``) under the MockRenderer, opens
+## it the way the 🕘 button does (``galleryHostState = ghsOpen``) and
+## asserts the VM's ``tiles.val`` is populated with the seeded
+## captures, and follows the active brief while the host is open.
 ##
-## No mocks — the http client, the JSON parsers, and the DB are all
-## the production code paths.  This is the same shape as REV-M7's
-## ``test_design_review_api_*`` suite (real daemon + real Postgres).
+## No mocks — the http client, the JSON parsers, the reactive wiring
+## and the DB are all the production code paths.  This is the same
+## shape as REV-M7's ``test_design_review_api_*`` suite (real daemon +
+## real Postgres).  Answers that arrive out of order (an earlier
+## brief's tiles landing last) need a daemon that answers on command,
+## so they are covered by ``test_design_review_late_answers``.
 
 import std/[json, options, os, osproc, strutils, unittest]
 
 import isonim/core/[signals, computation, owner]
+import isonim/testing/mock_dom
 import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/design_review/daemon_discovery
@@ -80,6 +86,13 @@ proc seedRunWithCaptures(f: ServeFixture; briefId: string;
     result.add(capId)
   finishCapturesInDb(connStr, runId)
 
+proc mountProductionGalleryHost(vm: EditorVM) =
+  ## The gallery host exactly as the editor shell mounts it; it starts
+  ## the open gallery's fetch (``startGalleryFetchOnOpen``).
+  let r = MockRenderer()
+  let parent = createElement(r, "div")
+  discard mountGalleryHostForEditor[MockRenderer, MockNode](r, parent, vm)
+
 suite "REV-M8 gallery fetch-on-open":
 
   test "test_gallery_fetch_populates_tiles_from_seeded_run":
@@ -95,11 +108,13 @@ suite "REV-M8 gallery fetch-on-open":
       # is more explicit).
       st.httpClient = newEditorHttpClient(f.baseUrl)
       st.briefId.val = "render.task-app"
+      mountProductionGalleryHost(vm)
+      # A closed gallery asks nothing.
       check st.galleryVm.tiles.val.len == 0
-      # Drive the same proc the production mount calls when the host
-      # first opens.  The native client invokes the callback inline so
-      # ``tiles.val`` is populated synchronously on return.
-      fetchGalleryTiles(st)
+      # Open it the way the 🕘 button does.  The native client invokes
+      # its callbacks inline, so ``tiles.val`` is populated by the time
+      # the write returns.
+      st.galleryHostState.val = ghsOpen
       check st.galleryVm.tiles.val.len == 2
       let t0 = st.galleryVm.tiles.val[0]
       check t0.captureId.len == 36  # UUID
@@ -107,16 +122,40 @@ suite "REV-M8 gallery fetch-on-open":
       check t0.previewId.startsWith("p/render.task-app#")
       check t0.width == 320
       check t0.height == 568
-      # CHRM-M6 Wave A — the pngUrl is now absolute (daemon baseUrl +
+      # CHRM-M6 Wave A — the pngUrl is absolute (daemon baseUrl +
       # ``/api/design-review/get-capture-png?id=...``) so the browser
       # ``<img src>`` tags load PNG bytes correctly when the editor and
-      # the daemon live on different origins.  Native callers can pass
-      # an empty baseUrl to galleryTilesFromRun to preserve the legacy
-      # relative shape; the production fetchGalleryTiles uses the
-      # client's baseUrl, which is what this fixture exercises.
+      # the daemon live on different origins.  The open gallery uses
+      # the client's baseUrl, which is what this fixture exercises.
       check t0.pngUrl.startsWith(f.baseUrl)
       check t0.pngUrl.endsWith("/api/design-review/get-capture-png?id=" &
                                 t0.captureId)
+      st.galleryHostState.val = ghsClosed
+      dispose()
+
+  test "test_gallery_fetch_follows_brief_while_open":
+    let f = startServeAndSeed()
+    defer: f.shutdown()
+    discard seedRunWithCaptures(f, "render.task-app", 2)
+
+    createRoot do (dispose: proc()):
+      let vm = createEditorVM()
+      let st = ensureDesignReviewState(vm)
+      st.httpClient = newEditorHttpClient(f.baseUrl)
+      st.briefId.val = "render.task-app"
+      mountProductionGalleryHost(vm)
+      st.galleryHostState.val = ghsOpen
+      check st.galleryVm.tiles.val.len == 2
+      # The user moves to a story with no recorded runs while the
+      # gallery is open: its (empty) tiles replace the earlier brief's.
+      st.briefId.val = "render.never-recorded"
+      check st.galleryVm.tiles.val.len == 0
+      # And back: asked again, not served from the earlier answer.
+      st.briefId.val = "render.task-app"
+      check st.galleryVm.tiles.val.len == 2
+      for tile in st.galleryVm.tiles.val:
+        check tile.previewId.startsWith("p/render.task-app#")
+      st.galleryHostState.val = ghsClosed
       dispose()
 
   test "test_gallery_fetch_noop_when_brief_empty":
@@ -126,9 +165,11 @@ suite "REV-M8 gallery fetch-on-open":
       let vm = createEditorVM()
       let st = ensureDesignReviewState(vm)
       st.httpClient = newEditorHttpClient(f.baseUrl)
+      mountProductionGalleryHost(vm)
       # No briefId set.
-      fetchGalleryTiles(st)
+      st.galleryHostState.val = ghsOpen
       check st.galleryVm.tiles.val.len == 0
+      st.galleryHostState.val = ghsClosed
       dispose()
 
   test "test_gallery_fetch_clears_tiles_when_history_empty":
@@ -139,8 +180,18 @@ suite "REV-M8 gallery fetch-on-open":
       let st = ensureDesignReviewState(vm)
       st.httpClient = newEditorHttpClient(f.baseUrl)
       st.briefId.val = "render.never-recorded"
-      # Pre-populate so we can observe the "clear on empty" branch.
+      mountProductionGalleryHost(vm)
+      # Pre-populate after the mount (a closed host drops the tiles when
+      # the brief changes) so the open gallery's empty answer is what
+      # clears them.
       st.galleryVm.tiles.val = @[GalleryTile(captureId: "stale")]
-      fetchGalleryTiles(st)
+      st.galleryHostState.val = ghsOpen
       check st.galleryVm.tiles.val.len == 0
+      st.galleryHostState.val = ghsClosed
       dispose()
+
+  test "test_gallery_tiles_are_fetched_only_by_the_open_gallery":
+    # The mount exports no second tile fetch beside the open gallery's:
+    # one that wrote its answer whatever the brief was by then would
+    # show an earlier brief's tiles after a story change.
+    check not declared(fetchGalleryTiles)

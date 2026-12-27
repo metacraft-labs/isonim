@@ -15,22 +15,24 @@ import isonim/editor/streaming_preview
 import isonim/editor/views/canvas_mount
 import isonim/editor/views/component_edit
 import isonim/editor/views/choice_row
+import isonim/editor/views/settings_controls
 import isonim/editor/views/preview_mount
+import isonim/editor/views/ct_icons
 
 const
-  bgBase = "#0D0E14"
-  bgSurface = "#1A1B26"
-  bgCard = "#15161F"
-  bgPreview = "#0F1018"
-  border = "#2A2C3A"
-  borderFaint = "#1F212C"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  textMuted = "#6B6F80"
-  textDim = "#4A4D5C"
-  accent = "#7C7AED"
-  green = "#22C55E"
-  red = "#EF4444"
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgCard = "var(--isonim-bg-card, #FCFBF8)"
+  bgPreview = "var(--isonim-bg-preview, #F2EFE9)"
+  border = "var(--isonim-border, #E5E0D7)"
+  borderFaint = "var(--isonim-border-faint, #ECE8E1)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  accent = "var(--isonim-accent, #775403)"
+  green = "var(--isonim-ok, #1F7738)"
+  red = "var(--isonim-error, #BE302A)"
 
 proc detailPreviewDocument*(documentHtml: string;
     metadata: StoryRenderMetadata; mode: EditMode): string =
@@ -65,7 +67,7 @@ proc renderGenericComponentPreview[R, E](r: R; title, description: string): E =
           border_radius = "14px",
           display = "flex", flex_direction = "column", gap = "14px"):
       tdiv(height = "100px", border_radius = "10px",
-            background_image = "linear-gradient(135deg, #272752, #15161F)",
+            background_color = "var(--isonim-accent-soft, #FFF8D4)",
             border = "1px solid " & border)
       span(font_size = "16px", font_weight = "600",
             letter_spacing = "-0.01em",
@@ -323,7 +325,7 @@ proc renderComponentPropertyInput[R, E](r: R; vm: EditorVM; frame: E;
   let component = variant.component
   let variantKey = variant.variantKey
   let propName = prop.name
-  let propOptions = prop.options
+  let propOptions = componentPropertyOptions(prop)
   proc choosePropertyOption(nextValue: string): proc() =
     let capturedValue = nextValue
     result = proc() =
@@ -332,10 +334,14 @@ proc renderComponentPropertyInput[R, E](r: R; vm: EditorVM; frame: E;
   if propOptions.len > 0:
     var choices: seq[CompactChoiceOption] = @[]
     for option in propOptions:
+      # Shown in plain words (a platform by its backend's display name);
+      # the stored value chosen stays `option`.
+      let optionLabel = componentPropertyOptionLabel(prop.kind, option)
       choices.add CompactChoiceOption(
-        label: option,
-        shortLabel: option,
-        ariaLabel: "Apply component property " & propName & " option " & option,
+        label: optionLabel,
+        shortLabel: optionLabel,
+        ariaLabel: "Apply component property " & propName & " option " &
+          optionLabel,
         selected: option == prop.value,
         enabled: true,
         onChoose: choosePropertyOption(option))
@@ -481,7 +487,7 @@ proc renderCreateStateStoryButton[R, E](r: R; vm: EditorVM;
           padding = "3px 6px",
           border_radius = "4px",
           background_color = accent,
-          color = textPrimary,
+          color = "var(--isonim-accent-on, #FFFFFF)",
           font_size = "10px",
           cursor = "pointer"):
       text "Create story"
@@ -491,8 +497,45 @@ proc renderCreateStateStoryButton[R, E](r: R; vm: EditorVM;
   r.addEventListener(result, "click", create)
   r.addEventListener(result, "keydown", create)
 
+proc renderComponentEditRefusal[R, E](r: R; vm: EditorVM;
+    shownComponent: Signal[string]): E =
+  ## Why the last component commit was refused, where it was made: beside
+  ## the property and state controls it came from (editor spec "Saving": a
+  ## refusal the editor can know at the act is made at the act, "with the
+  ## reason where it was made"). A refused commit -- a property or state
+  ## choice, or Create story -- changes nothing, so without this line the
+  ## user saw nothing happen and was not told why. It shows the refusals of
+  ## the component the panel shows (`shownComponent`), and is hidden when
+  ## there are none. The full text is in `title` too, as the status bar's
+  ## refusal carries it.
+  result = ui(r):
+    tdiv(role = "alert",
+          `data-component-edit-refusal` = "true",
+          display = "none",
+          padding = "8px 10px",
+          border = "1px solid " & red,
+          border_radius = "6px",
+          background_color = bgCard,
+          color = red,
+          font_size = "11px",
+          line_height = "1.4"):
+      text ""
+  let node = result
+  createRenderEffect proc() =
+    let component = shownComponent.val
+    var messages: seq[string]
+    for diagnostic in vm.variants.diagnostics.val:
+      if diagnostic.message.len > 0 and
+          (diagnostic.component.len == 0 or diagnostic.component == component):
+        messages.add diagnostic.message
+    let message = messages.join(" ")
+    r.setTextContent(node, message)
+    r.setAttribute(node, "title", message)
+    r.setStyle(node, "display", if message.len > 0: "block" else: "none")
+
 proc populateComponentPropertyPanel[R, E](r: R; vm: EditorVM; panel, frame: E;
-    previewMutations: seq[PreviewVariantMutation]) =
+    previewMutations: seq[PreviewVariantMutation];
+    refusal: E; shownComponent: Signal[string]) =
   r.clearChildren(panel)
   let story = vm.selectedStory.val
   if story.kind notin {skComponent, skPattern}:
@@ -504,6 +547,7 @@ proc populateComponentPropertyPanel[R, E](r: R; vm: EditorVM; panel, frame: E;
     return
   let variant = vm.selectedComponentVariant(variants)
   let componentKey = variant.component
+  shownComponent.val = componentKey
   let coverage = vm.stateCoverageDiagnostics(componentKey)
   let pendingCount = vm.inspector.pendingSourceEdits.val.len
   vm.variants.stateDiagnostics.val = coverage
@@ -531,6 +575,9 @@ proc populateComponentPropertyPanel[R, E](r: R; vm: EditorVM; panel, frame: E;
         # No Save or Revert control: a property choice is written
         # automatically (editor spec "Saving"); Mod+Z takes it back.
   r.appendChild(panel, header)
+  # Kept across rebuilds of the panel, with its own effect: a refused commit
+  # changes nothing the panel reads, so the panel is not rebuilt for it.
+  r.appendChild(panel, refusal)
 
   # Property cards: show the first 3 by default; gate the rest behind a
   # native <details> disclosure so the panel stays compact.
@@ -795,6 +842,7 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
   r.installPreviewSelectionBridge(projectFrame, vm)
   # Mount the shared canvas+overlay subtree into the preview row.
   r.appendChild(previewRow, canvasWrapper)
+  r.appendChild(projectPreviewSection, renderStorySettingsBar[R, E](r, vm))
   r.appendChild(projectPreviewSection, previewRowNode)
   # M-EVP-12 fix-cycle 2: Selection breadcrumb panel — production
   # parity with the iframe path's `#isonim-editor-selection-breadcrumb`,
@@ -821,6 +869,11 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
           background_color = bgSurface)
   r.setAttribute(componentProperties, "aria-label",
     "Component property schema and variant matrix")
+  # The component the property panel shows, and the line under its header
+  # that says why a commit made there was refused.
+  let shownComponent = createSignal("")
+  let componentEditRefusal = renderComponentEditRefusal[R, E](r, vm,
+    shownComponent)
   r.appendChild(content, componentProperties)
 
   let genericContent = ui(r):
@@ -848,6 +901,7 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
   r.appendChild(content, genericContent)
 
   var lastProjectSrcdoc = ""
+  var lastProjectShellKey = ""
   var lastRestoredDetailSelection = ""
   let mountState = newPreviewMountState()
   # The selected element is read in its own effect below rather than in the
@@ -864,7 +918,8 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
   let detailSrcdocGeneration = createSignal(0)
   when isDomViewHost(E):
     let bridgeBinding = newBridgeBinding()
-  ownViewResources(projectFrame)
+  # projectFrame's view resources are owned by installPreviewSelectionBridge
+  # above, in this same owner; a second ownViewResources only re-ran a no-op.
   createRenderEffect proc() =
     let story = vm.selectedStory.val
     let preview = vm.preview.current.val
@@ -904,59 +959,83 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
     r.setAttribute(projectFrame, "title", "Component preview " & title)
     r.setAttribute(projectFrame, "height", "1")
     let reloadGeneration = vm.livePreviewReloadGeneration.val
-    # CHRM-M5 Fix B: explicitly gate the iframe-srcdoc path on
-    # ``platform == pbWeb``. Pre-CHRM-M5 this branch fired
-    # whenever ``not useCanvas`` and ``showProject`` held, which
-    # already collapsed to Web in practice (``useCanvas`` is
-    # ``showProject and platform != pbWeb``). The explicit gate
-    # documents the post-CHRM-M5 invariant that the
-    # ``documentHtml`` srcdoc path is Web-only — every non-Web
-    # backend uses the canvas live stream above; if the canvas
-    # isn't active the section stays hidden via ``showProject``.
-    let nextProjectSrcdoc =
+    let detailActive = vm.activeView.val == evComponentDetail
+    var projectSrcdocChanged = false
+    if preview.reuseDocumentShell:
       if showProject and vm.platform.val == pbWeb:
-        identifiedPreviewDocument(detailPreviewDocument(preview.documentHtml,
-          preview.metadata, vm.editMode.val), story, reloadGeneration)
+        if detailActive:
+          let baseDoc = detailPreviewDocument(preview.documentHtml,
+            preview.metadata, vm.editMode.val)
+          let shellKey = $reloadGeneration & "\n" & baseDoc
+          projectSrcdocChanged =
+            shellKey.len != lastProjectShellKey.len or shellKey != lastProjectShellKey
+          if projectSrcdocChanged:
+            let nextProjectSrcdoc = identifiedPreviewDocument(baseDoc, story, reloadGeneration)
+            r.setAttribute(projectFrame, "srcdoc",
+              requestedPreviewMountDocument(projectFrame, mountState, nextProjectSrcdoc))
+            lastProjectShellKey = shellKey
+            lastProjectSrcdoc = nextProjectSrcdoc
+            detailSrcdocGeneration.update(proc(previous: int): int = previous + 1)
+          mountPreviewInto(projectFrame, story, vm.previewMount, mountState,
+                           projectSrcdocChanged, proc(): bool =
+                             vm.platform.val == pbWeb and vm.activeView.val == evComponentDetail and
+                             vm.selectedStory.val == story,
+                           generation = reloadGeneration)
+        elif lastProjectShellKey.len > 0:
+          unmountMountedStory(projectFrame, mountState)
+        else:
+          mountState.cancelPendingPreviewMount()
       else:
-        ""
-    # Length first: `!=` on a Nim string walks two char arrays element by
-    # element, and two documents of different length cannot be equal.
-    let projectSrcdocChanged =
-      nextProjectSrcdoc.len != lastProjectSrcdoc.len or
-      nextProjectSrcdoc != lastProjectSrcdoc
-    if projectSrcdocChanged:
-      r.setAttribute(projectFrame, "srcdoc",
-        requestedPreviewMountDocument(projectFrame, mountState, nextProjectSrcdoc))
-      lastProjectSrcdoc = nextProjectSrcdoc
-      detailSrcdocGeneration.val = detailSrcdocGeneration.val + 1
-
-    # Mount the project's UI, exactly as the edit view does.
-    #
-    # This view is where the editor LANDS, so a project that supplies a mount
-    # hook and an empty shell -- which is what adopting mounting means --
-    # showed a blank white rectangle here until this existed. The edit view had
-    # it and this one did not, which is the same way these two views drifted
-    # apart before; `views/preview_mount` is now the single copy of the rule.
-    # Only the ACTIVE view mounts and restores.
-    #
-    # Both preview views are mounted at once and display-toggled, so without
-    # this the hidden one also mounts the story and also calls
-    # `restorePreviewSelection` on its own frame. That frame's bridge answers
-    # by dispatching a selection back into the same VM, the other view sees a
-    # new selection and restores in turn, and the selection oscillates between
-    # elements -- observed cycling between `h1.tagline` and two of its spans,
-    # and eventually wedging the tab.
-    #
-    # Reading `activeView` also makes this effect re-run on a view switch,
-    # which is what mounts the story into the view the user just moved to.
-    if showProject and vm.platform.val == pbWeb and
-        vm.activeView.val == evComponentDetail:
-      mountPreviewInto(projectFrame, story, vm.previewMount, mountState,
-                       projectSrcdocChanged, proc(): bool =
-                         vm.platform.val == pbWeb and vm.activeView.val == evComponentDetail and
-                         vm.selectedStory.val == story)
+        if vm.platform.val != pbWeb or detailActive:
+          if lastProjectSrcdoc.len > 0 or lastProjectShellKey.len > 0:
+            r.setAttribute(projectFrame, "srcdoc",
+              requestedPreviewMountDocument(projectFrame, mountState, ""))
+            lastProjectSrcdoc = ""
+            lastProjectShellKey = ""
+            detailSrcdocGeneration.update(proc(previous: int): int = previous + 1)
+          mountState.cancelPendingPreviewMount()
+        elif lastProjectShellKey.len > 0:
+          unmountMountedStory(projectFrame, mountState)
+        else:
+          mountState.cancelPendingPreviewMount()
     else:
-      mountState.cancelPendingPreviewMount()
+      lastProjectShellKey = ""
+      # CHRM-M5 Fix B: explicitly gate the iframe-srcdoc path on
+      # ``platform == pbWeb``. Pre-CHRM-M5 this branch fired
+      # whenever ``not useCanvas`` and ``showProject`` held, which
+      # already collapsed to Web in practice (``useCanvas`` is
+      # ``showProject and platform != pbWeb``). The explicit gate
+      # documents the post-CHRM-M5 invariant that the
+      # ``documentHtml`` srcdoc path is Web-only — every non-Web
+      # backend uses the canvas live stream above; if the canvas
+      # isn't active the section stays hidden via ``showProject``.
+      let nextProjectSrcdoc =
+        if showProject and vm.platform.val == pbWeb:
+          identifiedPreviewDocument(detailPreviewDocument(preview.documentHtml,
+            preview.metadata, vm.editMode.val), story, reloadGeneration)
+        else:
+          ""
+      # Length first: `!=` on a Nim string walks two char arrays element by
+      # element, and two documents of different length cannot be equal.
+      projectSrcdocChanged =
+        nextProjectSrcdoc.len != lastProjectSrcdoc.len or
+        nextProjectSrcdoc != lastProjectSrcdoc
+      if projectSrcdocChanged:
+        r.setAttribute(projectFrame, "srcdoc",
+          requestedPreviewMountDocument(projectFrame, mountState, nextProjectSrcdoc))
+        lastProjectSrcdoc = nextProjectSrcdoc
+        # Notify restoration without subscribing this producer to its own
+        # output. Reading .val here would rebuild the document/panel again.
+        detailSrcdocGeneration.update(proc(previous: int): int = previous + 1)
+
+      # Mount the project's UI, exactly as the edit view does.
+      if showProject and vm.platform.val == pbWeb and detailActive:
+        mountPreviewInto(projectFrame, story, vm.previewMount, mountState,
+                         projectSrcdocChanged, proc(): bool =
+                           vm.platform.val == pbWeb and vm.activeView.val == evComponentDetail and
+                           vm.selectedStory.val == story)
+      else:
+        mountState.cancelPendingPreviewMount()
     r.setStyle(projectFrame, "width", "100%")
     r.setStyle(projectFrame, "min-height", "1px")
     r.setStyle(projectFrame, "overflow", "hidden")
@@ -1011,7 +1090,7 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
     r.setStyle(projectSection, "display", if showProject: "flex" else: "none")
     r.setStyle(genericContent, "display", if showProject: "none" else: "flex")
     r.populateComponentPropertyPanel(vm, propertyPanel, projectFrame,
-      preview.variantMutations)
+      preview.variantMutations, componentEditRefusal, shownComponent)
 
     # RS-M11 Pattern A + M-EVP-13: when the canvas takes over (non-Web
     # backend), open a real WebSocket from the editor bundle to that
@@ -1059,84 +1138,103 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
                       previewViewportHeight(vp))
 
     when isDomViewHost(E):
-      let frame = projectFrame
-      let variantScript = vm.componentPreviewVariantScript(preview)
-      {.emit: ["""
-        (function (frame, sourceRaw) {
-          const source = Array.isArray(sourceRaw)
-            ? String.fromCharCode.apply(null, sourceRaw)
-            : String(sourceRaw || '');
-          if (!frame) return;
-          const apply = () => {
-            if (!source) return;
-            try {
-              const doc = frame.contentDocument;
-              if (!doc) return;
-              Function('doc', source)(doc);
-            } catch (_) {
-              // Preview variant metadata is best-effort; broken consumer
-              // selectors must not break the editor shell.
-            }
-          };
-          frame.__isonimApplyPreviewVariants = apply;
-          if (!frame.__isonimPreviewVariantListenerInstalled) {
-            frame.__isonimPreviewVariantListenerInstalled = true;
-            frame.addEventListener('load', () => {
-              if (frame.__isonimApplyPreviewVariants) {
-                frame.__isonimApplyPreviewVariants();
+      if detailActive:
+        let frame = projectFrame
+        let variantScript = vm.componentPreviewVariantScript(preview)
+        {.emit: ["""
+          (function (frame, sourceRaw) {
+            const source = Array.isArray(sourceRaw)
+              ? String.fromCharCode.apply(null, sourceRaw)
+              : String(sourceRaw || '');
+            if (!frame) return;
+            const apply = () => {
+              if (!source) return;
+              try {
+                const doc = frame.contentDocument;
+                if (!doc) return;
+                Function('doc', source)(doc);
+              } catch (_) {
+                // Preview variant metadata is best-effort; broken consumer
+                // selectors must not break the editor shell.
               }
-            });
-          }
-          globalThis.__isonimFrameView(frame, apply);
-        })(""", frame, ", ", variantScript, """);
-      """].}
-      {.emit: ["""
-        const frame = """, frame,
-          """;
-        if (frame && !frame.__isonimAutoHeightInstalled) {
-          frame.__isonimAutoHeightInstalled = true;
-          frame.style.overflow = 'hidden';
-          frame.setAttribute('scrolling', 'no');
-          const resizeFrame = () => {
-            try {
-              const doc = frame.contentDocument;
-              if (!doc) return;
-              const body = doc.body;
-              const html = doc.documentElement;
-              if (!body || !html) return;
-              body.style.overflow = 'hidden';
-              html.style.overflow = 'hidden';
-              const height = Math.max(
-                body.scrollHeight, body.offsetHeight,
-                html.clientHeight, html.scrollHeight, html.offsetHeight
-              );
-              frame.style.height = `${height}px`;
-              frame.setAttribute('height', String(height));
-            } catch (_) {
-              // Cross-origin frames keep their declared height.
+            };
+            frame.__isonimApplyPreviewVariants = apply;
+            if (!frame.__isonimPreviewVariantListenerInstalled) {
+              frame.__isonimPreviewVariantListenerInstalled = true;
+              frame.addEventListener('load', () => {
+                if (frame.__isonimApplyPreviewVariants) {
+                  frame.__isonimApplyPreviewVariants();
+                }
+              });
             }
-          };
-          frame.addEventListener('load', resizeFrame);
-          globalThis.__isonimFrameView(frame, resizeFrame);
-        } else if (frame) {
-          globalThis.__isonimFrameView(frame, () => {
-            try {
-              const doc = frame.contentDocument;
-              const body = doc?.body;
-              const html = doc?.documentElement;
-              if (!body || !html) return;
-              body.style.overflow = 'hidden';
-              html.style.overflow = 'hidden';
-              const height = Math.max(
-                body.scrollHeight, body.offsetHeight,
-                html.clientHeight, html.scrollHeight, html.offsetHeight
-              );
-              frame.style.height = `${height}px`;
-              frame.setAttribute('height', String(height));
-            } catch (_) {}
-          });
-        }
-      """].}
+            globalThis.__isonimFrameView(frame, apply);
+          })(""", frame, ", ", variantScript, """);
+        """].}
+        {.emit: ["""
+          const frame = """, frame,
+            """;
+          if (frame && !frame.__isonimAutoHeightInstalled) {
+            frame.__isonimAutoHeightInstalled = true;
+            frame.style.overflow = 'hidden';
+            frame.setAttribute('scrolling', 'no');
+            // One observer, on the body of the document that is loaded now.
+            // Loading another document and closing the view both end it.
+            let heightObserver = null, observedDoc = null;
+            const stopObserving = () => {
+              if (heightObserver) heightObserver.disconnect();
+              heightObserver = observedDoc = null;
+            };
+            globalThis.__isonimViewCleanup(frame, stopObserving);
+            const resizeFrame = () => {
+              // A load can still arrive after the view was closed.
+              if (frame.__isonimViewDisposed) return;
+              try {
+                const doc = frame.contentDocument;
+                if (doc !== observedDoc) stopObserving();
+                if (!doc) return;
+                const body = doc.body;
+                const html = doc.documentElement;
+                if (!body || !html) return;
+                body.style.overflow = 'hidden';
+                html.style.overflow = 'hidden';
+                const height = Math.max(
+                  body.scrollHeight, body.offsetHeight,
+                  html.clientHeight, html.scrollHeight, html.offsetHeight
+                );
+                if (height > 0) {
+                  frame.style.height = `${height}px`;
+                  frame.setAttribute('height', String(height));
+                }
+                if (typeof ResizeObserver !== 'undefined' && !heightObserver) {
+                  heightObserver = new ResizeObserver(() => {
+                    try {
+                      const b = doc.body;
+                      const h = doc.documentElement;
+                      if (!b || !h) return;
+                      const nextH = Math.max(
+                        b.scrollHeight, b.offsetHeight,
+                        h.scrollHeight, h.offsetHeight
+                      );
+                      if (nextH > 0 && `${nextH}px` !== frame.style.height) {
+                        frame.style.height = `${nextH}px`;
+                        frame.setAttribute('height', String(nextH));
+                      }
+                    } catch (_) {}
+                  });
+                  heightObserver.observe(body);
+                  observedDoc = doc;
+                }
+              } catch (_) {
+                // Cross-origin frames keep their declared height.
+              }
+            };
+            frame.__isonimResizeDetailFrame = resizeFrame;
+            frame.addEventListener('load', resizeFrame);
+            globalThis.__isonimFrameView(frame, resizeFrame);
+          } else if (frame && frame.__isonimResizeDetailFrame) {
+            globalThis.__isonimFrameView(frame, frame.__isonimResizeDetailFrame);
+          }
+        """].}
 
   # M-EVP-10 + M-EVP-13: overlay render-effect — hover label,
   # selection outline, breadcrumb, and (in emEdit) the 8 handles. The
@@ -1235,8 +1333,15 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
             border_radius = "6px",
             border_left = (if isDo: "3px solid " & green else: "3px solid " & red)):
         span(font_size = "12px", font_weight = "600",
-              color = (if isDo: green else: red)):
-          text(if isDo: "\xE2\x9C\x93 Do" else: "\xC3\x97 Don't")
+              color = (if isDo: green else: red),
+              display = "inline-flex", align_items = "center", gap = "4px",
+              flex_shrink = "0"):
+          if isDo:
+            r.newCtIconHost(ctUiCheckSm, "14px")
+            text "Do"
+          else:
+            r.newCtIconHost(ctUiCloseSm, "14px")
+            text "Don't"
         span(font_size = "12px", color = textSecondary):
           text gdesc
     r.appendChild(content, rule)

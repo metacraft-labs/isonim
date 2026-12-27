@@ -14,10 +14,11 @@ import isonim/core/owner
 ##     ``briefHasHistory`` signal, keyed by VM ref identity.
 ##   * ``ensureDesignReviewState`` — lazy constructor.  Called by the
 ##     chrome-bar and editor-shell mounts.
-##   * ``pollBriefHasHistory`` — drives a single poll round against
+##   * ``pollBriefHasHistory`` — polls
 ##     ``$ISONIM_REVIEW_API/api/design-review/brief-has-history?briefId=...``
-##     for the active preview.  No-ops gracefully when the daemon URL
-##     could not be resolved (the 🕘 button stays hidden).
+##     for the active preview, again whenever it changes.  Records
+##     ``false`` when the daemon URL could not be resolved (the 🕘
+##     button stays hidden).
 ##   * ``mountHistoryButtonForEditor`` — wraps
 ##     ``preview_chrome.mountHistoryButton`` and routes the activate
 ##     handler to the gallery-host show/hide signal.
@@ -28,6 +29,7 @@ import isonim/core/owner
 import std/[options, strutils, tables]
 
 import isonim/core/[signals, computation]
+import isonim/services/[async_value, streams]
 import isonim/dsl/ui
 import isonim/editor/views/icons  # historySvg
 
@@ -40,6 +42,7 @@ import isonim/editor/design_review/daemon_discovery
 import isonim/editor/design_review/editor_http_client
 import isonim/editor/views/preview_chrome
 import isonim/editor/views/gallery_overlay
+import isonim/editor/views/choice_row  # bindChoiceKeyboard
 
 type
   GalleryHostState* = enum
@@ -53,6 +56,9 @@ type
     galleryHostState*: Signal[GalleryHostState]
     httpClient*: EditorHttpClient
     discovery*: DaemonDiscovery
+    index*: BriefIndex
+      ## Immutable baked catalog parsed once for this editor, rather than
+      ## reparsing/copying all brief bodies during every story selection.
     # CHRM-M7 — narrow-viewport breakpoint signal.  Driven by a JS
     # ``window.innerWidth`` probe + resize listener installed by
     # ``mountGalleryHostForEditor``. ``true`` when the viewport width
@@ -63,7 +69,19 @@ type
     # touch / phone widths.
     narrow*: Signal[bool]
 
-var states {.threadvar.}: seq[(EditorVM, DesignReviewState)]
+type
+  DesignReviewEntry = object
+    vm: EditorVM
+    state: DesignReviewState
+    holders: int
+      ## Owners that called ``ensureDesignReviewState`` for ``vm`` and are
+      ## not yet disposed.
+    dispose: proc()
+      ## Disposes the root that owns the state's effects.
+
+var states {.threadvar.}: seq[DesignReviewEntry]
+  ## One entry per mounted editor. An entry keeps its editor's whole
+  ## ViewModel reachable, so it is dropped when its last holder is disposed.
 
 proc previewIdFor*(story: StoryRef; backend: PreviewBackend): string =
   ## Project ``StoryRef`` + backend onto the canonical preview-id form.
@@ -72,7 +90,7 @@ proc previewIdFor*(story: StoryRef; backend: PreviewBackend): string =
   result = canonicalPreviewId(story, backend)
 
 proc resolveBriefId*(story: StoryRef; backend: PreviewBackend;
-    idx: BriefIndex): string =
+    index: BriefIndex = nil): string =
   ## Resolve the canonical briefId for the gallery / history-button
   ## flow against the active (story, backend) pair.
   ##
@@ -96,6 +114,7 @@ proc resolveBriefId*(story: StoryRef; backend: PreviewBackend;
   ## ``isonim-review capture`` CLI).  Fall back to the first listed
   ## briefId otherwise.
   if story.name.len == 0: return ""
+  let idx = if index != nil: index else: builtInBriefIndex()
   if idx == nil or idx.empty():
     return ""
   let previewId = canonicalPreviewId(story, backend)
@@ -113,14 +132,33 @@ proc resolveBriefId*(story: StoryRef; backend: PreviewBackend;
       return id
   ""
 
-proc resolveBriefId*(story: StoryRef; backend: PreviewBackend): string =
-  ## Standalone callers retain an independent baked-index snapshot.
-  if story.name.len == 0: return ""
-  resolveBriefId(story, backend, builtInBriefIndex())
+proc releaseDesignReviewState(st: DesignReviewState) =
+  for i in 0 ..< states.len:
+    if states[i].state == st:
+      dec states[i].holders
+      if states[i].holders <= 0:
+        let dispose = states[i].dispose
+        states.delete(i)
+        dispose()
+      return
+
+proc holdDesignReviewState(st: DesignReviewState) =
+  ## The current owner holds ``st`` until it is disposed (or re-runs).
+  ## Without an owner the hold is never released, as nothing would.
+  if getOwner() != nil:
+    onCleanup proc() = releaseDesignReviewState(st)
 
 proc ensureDesignReviewState*(vm: EditorVM): DesignReviewState =
-  for (k, v) in states:
-    if k == vm: return v
+  ## The review state shared by every mount of ``vm``'s editor (chrome-bar
+  ## and sidebar history buttons, gallery host, Spec pane). Each call holds
+  ## it for the current owner; when the last holder is disposed the state's
+  ## effects are disposed and the entry is dropped, so a disposed editor is
+  ## not kept alive by this cache.
+  for e in states.mitems:
+    if e.vm == vm:
+      inc e.holders
+      holdDesignReviewState(e.state)
+      return e.state
   let discovery = discoverDaemonBaseUrl()
   let client =
     if discovery.baseUrl.len > 0:
@@ -139,53 +177,52 @@ proc ensureDesignReviewState*(vm: EditorVM): DesignReviewState =
     galleryHostState: createSignal(ghsClosed),
     httpClient: client,
     discovery: discovery,
+    index: builtInBriefIndex(),
     # CHRM-M7 — initialise the narrow signal optimistically to false;
     # ``mountGalleryHostForEditor`` installs the JS resize probe that
     # flips it reactively based on ``window.innerWidth``.
     narrow: createSignal(false))
-  states.add((vm, st))
-  # Drive ``briefId`` reactively off the EditorVM's selected story + platform.
+  # The effects belong to the state, not to whichever mount created it:
+  # they live in their own root until the last holder releases the state.
+  var disposeEffects: proc()
   let capturedVm = vm
   let capturedState = st
-  # Baked data is fixed for this bundle. Keep this state's read-only snapshot
-  # private rather than parsing all briefs on every story/backend change.
-  let briefIndex = builtInBriefIndex()
-  createRenderEffect proc() =
-    let story = capturedVm.selectedStory.val
-    let backend = capturedVm.platform.val
-    let bid = resolveBriefId(story, backend, briefIndex)
-    capturedState.briefId.val = bid
-    capturedState.galleryVm.briefId.val = bid
-    discard previewIdFor(story, backend)
-  # Mirror briefHasHistory onto the history-button VM.
-  createRenderEffect proc() =
-    capturedState.historyVm.briefHasHistory.val =
-      capturedState.briefHasHistory.val
-  # User-requested follow-up — project the editor's active preview
-  # (the (story, backend) the user is navigated to) onto the gallery
-  # VM so the grid filters to that specific preview when the history
-  # button is clicked.  Driven reactively so navigating to a
-  # different story / backend WHILE the gallery is open re-filters in
-  # place.  When the gallery is closed the filter still tracks the
-  # active preview so the next open is already aligned.
-  createRenderEffect proc() =
-    let story = capturedVm.selectedStory.val
-    let backend = capturedVm.platform.val
-    capturedState.galleryVm.currentPreviewId.val =
-      previewIdFor(story, backend)
-  # User-requested follow-up — drop the detail-panel selection when
-  # the gallery host closes so re-opening doesn't surface a stale
-  # detail view for a capture the user is no longer thinking about.
-  createRenderEffect proc() =
-    if capturedState.galleryHostState.val == ghsClosed:
-      capturedState.galleryVm.selectedDetailCaptureId.val = ""
+  createDetachedRoot proc(dispose: proc()) =
+    disposeEffects = dispose
+    # Drive ``briefId`` reactively off the EditorVM's selected story + platform.
+    createRenderEffect proc() =
+      let story = capturedVm.selectedStory.val
+      let backend = capturedVm.platform.val
+      let bid = resolveBriefId(story, backend, capturedState.index)
+      capturedState.briefId.val = bid
+      capturedState.galleryVm.briefId.val = bid
+      discard previewIdFor(story, backend)
+    # Mirror briefHasHistory onto the history-button VM.
+    createRenderEffect proc() =
+      capturedState.historyVm.briefHasHistory.val =
+        capturedState.briefHasHistory.val
+    # User-requested follow-up — project the editor's active preview
+    # (the (story, backend) the user is navigated to) onto the gallery
+    # VM so the grid filters to that specific preview when the history
+    # button is clicked.  Driven reactively so navigating to a
+    # different story / backend WHILE the gallery is open re-filters in
+    # place.  When the gallery is closed the filter still tracks the
+    # active preview so the next open is already aligned.
+    createRenderEffect proc() =
+      let story = capturedVm.selectedStory.val
+      let backend = capturedVm.platform.val
+      capturedState.galleryVm.currentPreviewId.val =
+        previewIdFor(story, backend)
+    # User-requested follow-up — drop the detail-panel selection when
+    # the gallery host closes so re-opening doesn't surface a stale
+    # detail view for a capture the user is no longer thinking about.
+    createRenderEffect proc() =
+      if capturedState.galleryHostState.val == ghsClosed:
+        capturedState.galleryVm.selectedDetailCaptureId.val = ""
+  states.add(DesignReviewEntry(vm: vm, state: st, holders: 1,
+                               dispose: disposeEffects))
+  holdDesignReviewState(st)
   st
-
-# ---------------------------------------------------------------------------
-# Poll briefHasHistory.  Called from a reactive effect whenever
-# ``briefId`` changes; the daemon URL might be unreachable in which
-# case we just record ``false`` (the button stays hidden).
-# ---------------------------------------------------------------------------
 
 # ---------------------------------------------------------------------------
 # Minimal helpers for extracting fields out of the daemon's JSON
@@ -570,58 +607,73 @@ proc galleryTilesFromRun(runBody: string; baseUrl: string = ""): seq[GalleryTile
     )
 
 # ---------------------------------------------------------------------------
-# Fetch-on-open: when the gallery host first toggles to ``ghsOpen``, run
-# ``list-history`` → ``fetch-run`` per run → assemble ``GalleryTile`` rows
-# and write them into ``st.galleryVm.tiles``.  Subsequent opens are no-ops
-# (the tile cache lives on the VM until the brief id changes).
+# The daemon's answers.  The editor's HTTP client answers each request
+# once, through a callback; each service below wraps one question as a
+# stream that delivers its answer as one chunk.  The async values below
+# ask them, so an answer to a question the user has moved on from (an
+# earlier brief, a closed gallery) is dropped by the primitive rather
+# than by a comparison here.  A stream and not a future: the native
+# client calls back before it returns, and a future's callbacks would
+# wait for the native dispatcher, while a stream delivers when the
+# client does, on both backends.
 # ---------------------------------------------------------------------------
 
-proc fetchGalleryTiles*(st: DesignReviewState) =
-  ## Drive the two-step fetch.  No-ops gracefully when the daemon URL
-  ## was not resolved (the gallery stays empty + the "No captures yet"
-  ## placeholder is shown).
-  let bid = st.briefId.val
-  if bid.len == 0 or st.httpClient == nil:
-    return
-  let capturedState = st
-  let capturedBriefId = bid
-  proc onHistory(res: HttpCallbackResult) =
-    if res.kind != hcOk: return
-    # Snapshot the briefId we started with; if the user switched
-    # stories before fetch-run completes, abandon the in-flight work.
-    if capturedState.briefId.val != capturedBriefId: return
-    var runIds: seq[string] = @[]
-    for runId in jsonRunIdsFromListHistory(res.body):
-      runIds.add(runId)
-    if runIds.len == 0:
-      capturedState.galleryVm.tiles.val = @[]
-      return
-    # Bound the chase so a long history doesn't fan out into 100+
-    # parallel requests.  20 most-recent runs is plenty for the
-    # initial render; the gallery can paginate later.
-    let toFetch = min(runIds.len, 20)
-    var pending = toFetch
-    var collected: seq[GalleryTile] = @[]
-    # Per-callback closure: append + decrement, commit when last lands.
-    proc finish() =
-      if pending != 0: return
-      if capturedState.briefId.val != capturedBriefId: return
-      capturedState.galleryVm.tiles.val = collected
-    let capturedBaseUrl =
-      if capturedState.httpClient != nil:
-        capturedState.httpClient.baseUrl
-      else:
-        ""
-    for i in 0 ..< toFetch:
-      let rid = runIds[i]
-      proc onRun(rr: HttpCallbackResult) =
-        if rr.kind == hcOk:
-          for tile in galleryTilesFromRun(rr.body, capturedBaseUrl):
-            collected.add(tile)
-        dec pending
-        finish()
-      fetchRun(capturedState.httpClient, rid, onRun)
-  fetchListHistory(st.httpClient, bid, 50, 0, onHistory)
+proc briefHasHistoryAnswer(client: EditorHttpClient;
+                           briefId: string): ServiceStream[bool] =
+  ## Whether ``briefId`` has recorded runs.  ``false`` when there is no
+  ## brief or no daemon; fails when the request does.
+  newServiceStream[bool](proc(e: StreamEmitter[bool]) =
+    proc answer(hasHistory: bool) =
+      e.emit(hasHistory)
+      e.finish()
+    if briefId.len == 0 or client == nil:
+      answer(false)
+    else:
+      # Minimal "hasHistory" parser — we don't pull in std/json here so
+      # the JS bundle stays compact.  The body shape is
+      # ``{"hasHistory":bool,"runCount":int}``.
+      fetchBriefHasHistory(client, briefId, proc(res: HttpCallbackResult) =
+        if res.kind != hcOk: e.fail("brief-has-history failed: " & res.body)
+        else: answer(res.body.contains("\"hasHistory\":true"))))
+
+proc galleryTilesAnswer(client: EditorHttpClient;
+                        briefId: string): ServiceStream[seq[GalleryTile]] =
+  ## The two-step fetch: ``list-history`` → ``fetch-run`` per run →
+  ## the tiles of every run that answered, delivered once the last run
+  ## has.  Fails when ``list-history`` fails.
+  newServiceStream[seq[GalleryTile]](proc(e: StreamEmitter[seq[GalleryTile]]) =
+    proc onHistory(res: HttpCallbackResult) =
+      if res.kind != hcOk:
+        e.fail("list-history failed: " & res.body)
+        return
+      # No longer asked (cancelled): do not fan out to the runs.
+      if not e.isActive: return
+      var runIds: seq[string] = @[]
+      for runId in jsonRunIdsFromListHistory(res.body):
+        runIds.add(runId)
+      # Bound the chase so a long history doesn't fan out into 100+
+      # parallel requests.  20 most-recent runs is plenty for the
+      # initial render; the gallery can paginate later.
+      let toFetch = min(runIds.len, 20)
+      var pending = toFetch
+      var collected: seq[GalleryTile] = @[]
+      if toFetch == 0:
+        e.emit(collected)
+        e.finish()
+        return
+      # Per-run callback: append + decrement, answer when the last lands.
+      # Not `fanOut`: it joins futures, which deliver one step after the
+      # client calls back, while this stream delivers when the client does.
+      for i in 0 ..< toFetch:
+        fetchRun(client, runIds[i], proc(rr: HttpCallbackResult) =
+          if rr.kind == hcOk:
+            for tile in galleryTilesFromRun(rr.body, client.baseUrl):
+              collected.add(tile)
+          dec pending
+          if pending == 0:
+            e.emit(collected)
+            e.finish())
+    fetchListHistory(client, briefId, 50, 0, onHistory))
 
 # ---------------------------------------------------------------------------
 # Layout persistence.  REV-M8 built the whole stack — migration 004, the
@@ -633,16 +685,24 @@ proc fetchGalleryTiles*(st: DesignReviewState) =
 # (``vm.markSaved("", 0)``), which clears the dirty flag WITHOUT
 # persisting, so a drag-rearrange was silently discarded on reload.
 #
-# ``saveGalleryLayout`` and ``loadGalleryLayout`` below are the two
+# ``saveGalleryLayout`` and ``savedLayoutAnswer`` below are the two
 # halves of the round trip.  ``mountGalleryHostForEditor`` passes the
-# former as ``onSave``; ``startGalleryFetchOnOpen`` calls the latter
-# right after the tile fetch so a saved arrangement is restored on the
-# first open.
+# former as ``onSave``; ``startGalleryFetchOnOpen`` asks the latter
+# next to the tile fetch, so a saved arrangement is restored on open.
 #
 # Covered by ``tests/test_design_review_gallery_save_layout_wired.nim``,
 # which mounts the production host and asserts on the bytes that reach
 # a stub daemon socket — it goes red if either wiring is removed.
 # ---------------------------------------------------------------------------
+
+const
+  # The drawer-mode close chip's colours: the editor theme's popup surface,
+  # border and primary text (``injectEditorStyles`` sets them per
+  # ``data-theme``), so the chip follows the editor's theme the way the
+  # sidebar history button does. The fallbacks are the Warm Light values.
+  galleryCloseChipText = "var(--isonim-text-primary, #1D1C1A)"
+  galleryCloseChipBg = "var(--isonim-bg-popup, #FCFBF8)"
+  galleryCloseChipBorder = "var(--isonim-border-popup, #E5E0D7)"
 
 const DefaultGalleryLayoutOwner* = "local"
   ## The editor has no session / identity layer yet, so ``scope: "user"``
@@ -718,68 +778,95 @@ proc saveGalleryLayout*(st: DesignReviewState) =
       discard
   postSaveLayout(st.httpClient, body, onSaved)
 
-proc loadGalleryLayout*(st: DesignReviewState) =
-  ## GET the saved layouts for the active brief and re-hydrate
-  ## ``pendingLayout`` from the row matching the VM's layout name.
-  ## Without this the save round trip is write-only: the daemon has the
-  ## arrangement but the user still sees the default order on reload.
-  if st.httpClient == nil: return
-  let bid = st.briefId.val
-  if bid.len == 0: return
-  let vm = st.galleryVm
+proc savedLayoutRow(body, wantName: string): string =
+  ## The row of a ``list-layouts`` reply to restore, or "".  The body is
+  ## a JSON array of layout rows: take the first whose ``name`` is
+  ## ``wantName``; fall back to the first row so a layout saved under
+  ## another name still shows.
+  var chosenLo = -1
+  var chosenHi = -1
+  var firstLo = -1
+  var firstHi = -1
+  var cursor = 0
+  while cursor < body.len:
+    let (lo, hi) = findBalancedObject(body, cursor)
+    if lo < 0 or hi <= lo: break
+    let row = body[lo .. hi]
+    if firstLo < 0:
+      firstLo = lo
+      firstHi = hi
+    if jsonStringField(row, "name") == wantName:
+      chosenLo = lo
+      chosenHi = hi
+      break
+    cursor = hi + 1
+  if chosenLo < 0:
+    chosenLo = firstLo
+    chosenHi = firstHi
+  if chosenLo < 0: "" else: body[chosenLo .. chosenHi]
+
+proc savedLayoutAnswer(st: DesignReviewState;
+                       briefId: string): ServiceStream[string] =
+  ## GET the saved layouts for ``briefId``: the row to restore (see
+  ## ``savedLayoutRow``), "" when there is none.  Fails when the request
+  ## does.
+  let client = st.httpClient
   let wantName =
-    if vm.layoutName.val.len > 0: vm.layoutName.val else: "default"
-  let capturedVm = vm
-  proc onLayouts(res: HttpCallbackResult) =
-    if res.kind != hcOk: return
-    # The body is a JSON array of layout rows.  Walk the top-level
-    # objects and take the first whose ``name`` matches; fall back to
-    # the first row so a layout saved under another name still shows.
-    var chosenLo = -1
-    var chosenHi = -1
-    var firstLo = -1
-    var firstHi = -1
-    var cursor = 0
-    while cursor < res.body.len:
-      let (lo, hi) = findBalancedObject(res.body, cursor)
-      if lo < 0 or hi <= lo: break
-      let row = res.body[lo .. hi]
-      if firstLo < 0:
-        firstLo = lo
-        firstHi = hi
-      if jsonStringField(row, "name") == wantName:
-        chosenLo = lo
-        chosenHi = hi
-        break
-      cursor = hi + 1
-    if chosenLo < 0:
-      chosenLo = firstLo
-      chosenHi = firstHi
-    if chosenLo < 0: return
-    let row = res.body[chosenLo .. chosenHi]
-    let layoutIdx = row.find("\"layout\"")
-    if layoutIdx < 0: return
-    let (llo, lhi) = findBalancedObject(row, layoutIdx)
-    if llo < 0 or lhi <= llo: return
-    # ``applyLayoutJson`` clears ``isDirty`` — the restored arrangement
-    # is what the daemon already holds, so there is nothing to save.
-    capturedVm.applyLayoutJson(row[llo .. lhi])
-    capturedVm.activeLayoutId.val = jsonStringField(row, "layout_id")
-    capturedVm.activeLayoutVersion.val = jsonIntField(row, "version")
-  fetchListLayouts(st.httpClient, bid, galleryOwnerUserId(st), onLayouts)
+    if st.galleryVm.layoutName.val.len > 0: st.galleryVm.layoutName.val
+    else: "default"
+  let owner = galleryOwnerUserId(st)
+  newServiceStream[string](proc(e: StreamEmitter[string]) =
+    fetchListLayouts(client, briefId, owner, proc(res: HttpCallbackResult) =
+      if res.kind != hcOk:
+        e.fail("list-layouts failed: " & res.body)
+      else:
+        e.emit(savedLayoutRow(res.body, wantName))
+        e.finish()))
+
+proc restoreGalleryLayout(vm: GalleryVM; row: string) =
+  ## Re-hydrate ``pendingLayout`` from a saved layout row.  Without this
+  ## the save round trip is write-only: the daemon has the arrangement
+  ## but the user still sees the default order on reload.
+  let layoutIdx = row.find("\"layout\"")
+  if layoutIdx < 0: return
+  let (llo, lhi) = findBalancedObject(row, layoutIdx)
+  if llo < 0 or lhi <= llo: return
+  # ``applyLayoutJson`` clears ``isDirty`` — the restored arrangement
+  # is what the daemon already holds, so there is nothing to save.
+  vm.applyLayoutJson(row[llo .. lhi])
+  vm.activeLayoutId.val = jsonStringField(row, "layout_id")
+  vm.activeLayoutVersion.val = jsonIntField(row, "version")
+
+proc openGalleryBrief(st: DesignReviewState): Option[string] =
+  ## The question the open gallery asks the daemon: the active brief
+  ## while the host is open and a daemon URL was resolved, else none.
+  if st.galleryHostState.val != ghsOpen: return none(string)
+  let bid = st.briefId.val
+  if bid.len == 0 or st.httpClient == nil: none(string) else: some(bid)
 
 proc startGalleryFetchOnOpen*(st: DesignReviewState) =
-  ## Reactive effect: whenever ``galleryHostState`` flips to ``ghsOpen``
-  ## with an empty ``tiles`` cache, kick off the two-step fetch and then
-  ## restore any layout the user previously saved for this brief.
+  ## While the gallery host is open, fetch the active brief's tiles and
+  ## restore the layout the user saved for it, unless an unsaved
+  ## arrangement is on screen; ask again when the host reopens or the
+  ## brief changes.  An answer for a brief that is no longer the one
+  ## shown, or that arrives after the host closed, is dropped.
   let capturedState = st
-  createRenderEffect proc() =
-    let open = capturedState.galleryHostState.val == ghsOpen
-    if not open: return
-    if capturedState.galleryVm.tiles.val.len > 0: return
-    if capturedState.briefId.val.len == 0: return
-    fetchGalleryTiles(capturedState)
-    loadGalleryLayout(capturedState)
+  let question = proc(): Option[string] = openGalleryBrief(capturedState)
+  # Created in this order, so the tile fetch is sent before the layouts.
+  discard createAsyncStream(question,
+    proc(bid: Option[string]): ServiceStream[seq[GalleryTile]] =
+      galleryTilesAnswer(capturedState.httpClient, bid.get),
+    onDone = proc(bid: Option[string]; answer: seq[seq[GalleryTile]]) =
+      if answer.len > 0: capturedState.galleryVm.tiles.val = answer[^1])
+  discard createAsyncStream(question,
+    proc(bid: Option[string]): ServiceStream[string] =
+      savedLayoutAnswer(capturedState, bid.get),
+    onDone = proc(bid: Option[string]; answer: seq[string]) =
+      # A saved layout never replaces an arrangement the user has not
+      # saved yet (one made before a look at another story, say).
+      if answer.len > 0 and answer[^1].len > 0 and
+          not capturedState.galleryVm.isDirty.val:
+        restoreGalleryLayout(capturedState.galleryVm, answer[^1]))
 
   # When the briefId changes while the host is closed, drop any
   # stale tiles so the next open re-fetches against the new brief.
@@ -790,31 +877,18 @@ proc startGalleryFetchOnOpen*(st: DesignReviewState) =
       capturedState.galleryVm.tiles.val = @[]
 
 proc pollBriefHasHistory*(st: DesignReviewState) =
-  let bid = st.briefId.val
-  if bid.len == 0 or st.httpClient == nil:
-    st.briefHasHistory.val = false
-    return
+  ## Poll ``briefHasHistory`` for the active brief, and again whenever
+  ## ``briefId`` changes, for as long as the caller's owner lives.  The
+  ## daemon URL might be unreachable or the request fail, in which case
+  ## we just record ``false`` (the button stays hidden); an answer for a
+  ## brief that is no longer active is dropped.
   let capturedState = st
-  proc cb(res: HttpCallbackResult) =
-    if res.kind != hcOk:
-      capturedState.briefHasHistory.val = false
-      return
-    # Minimal "hasHistory" parser — we don't pull in std/json here so
-    # the JS bundle stays compact.  The body shape is
-    # ``{"hasHistory":bool,"runCount":int}``.
-    if res.body.contains("\"hasHistory\":true"):
-      capturedState.briefHasHistory.val = true
-    else:
-      capturedState.briefHasHistory.val = false
-  fetchBriefHasHistory(st.httpClient, bid, cb)
-
-proc startBriefHasHistoryPolling*(st: DesignReviewState) =
-  ## Reactively re-poll whenever the active brief id changes.
-  let capturedState = st
-  createRenderEffect proc() =
-    let bid = capturedState.briefId.val
-    discard bid
-    pollBriefHasHistory(capturedState)
+  discard createAsyncStream(proc(): string = capturedState.briefId.val,
+    proc(bid: string): ServiceStream[bool] =
+      briefHasHistoryAnswer(capturedState.httpClient, bid),
+    onSettled = proc(bid: string; outcome: Outcome[seq[bool]]) =
+      capturedState.briefHasHistory.val =
+        outcome.kind == OutcomeKind.answered and outcome.value == @[true])
 
 # ---------------------------------------------------------------------------
 # Mount helpers.
@@ -826,7 +900,7 @@ proc mountHistoryButtonForEditor*[R, E](r: R; parent: E; vm: EditorVM) =
   ## ``data-history-visible`` attr stays "false") so a fresh / offline
   ## editor doesn't sprout a useless control.
   let st = ensureDesignReviewState(vm)
-  startBriefHasHistoryPolling(st)
+  pollBriefHasHistory(st)
   let capturedState = st
   proc onActivate() =
     capturedState.galleryHostState.val =
@@ -852,7 +926,7 @@ proc mountSidebarHistoryButtonForEditor*[R, E](r: R; parent: E; vm: EditorVM) =
   ## or the dedicated ``data-design-review-history-button-sidebar``
   ## attribute the CHRM-M7 e2e test asserts against.
   let st = ensureDesignReviewState(vm)
-  startBriefHasHistoryPolling(st)
+  pollBriefHasHistory(st)
   let capturedState = st
   let capturedVm = st.historyVm
   # CHRM-M7 polish — 44 × 44 px minimum hit area per iOS HIG / Android
@@ -863,6 +937,20 @@ proc mountSidebarHistoryButtonForEditor*[R, E](r: R; parent: E; vm: EditorVM) =
   # by mouse on wide. The button's visual centre stays the 🕘 glyph;
   # the extra dimension translates to a more generous tap area
   # without changing the chip shape.
+  #
+  # Colours: the chrome-bar pill's theme tokens (``preview_chrome``), so
+  # the copy looks like the control it stands in for in Light and Dark
+  # alike: the pill's trough surface, its idle glyph colour and its
+  # transparent border.
+  #
+  # ``margin_bottom = "-1px"``: the sidebar header row is 44 px with a
+  # 1 px bottom hairline, so its content box is 43 px, and a centred
+  # 44 px target overhung it by half a pixel at the top, where the
+  # sidebar (``overflow: hidden``) cut it off. One pixel less of margin
+  # box centres it at the row's top edge instead: the target spans the
+  # whole 44 px row and sits on the hairline. The search field beside it
+  # keeps its place, and the header keeps the 44 px height all three
+  # sidebar headers share.
   let button = ui(r):
     tdiv(
       `role` = "button",
@@ -877,24 +965,33 @@ proc mountSidebarHistoryButtonForEditor*[R, E](r: R; parent: E; vm: EditorVM) =
       height = "44px",
       min_width = "44px",
       min_height = "44px",
+      margin_bottom = "-1px",
       padding = "0",
       font_size = "18px",
-      color = "#F1F5F9",
-      background_color = "#0F172A",
-      border = "1px solid #334155",
+      color = hbTextDim,
+      background_color = hbTroughBg,
+      border = "1px solid " & hbPillBorder,
       border_radius = "6px",
       cursor = "pointer",
       user_select = "none")
   # CHRM-M7: narrow-mode mirror uses the same SVG history glyph the
   # chrome-bar button now renders (see preview_chrome.nim).
-  r.setInnerHtml(button, historySvg)
+  let iconHost = ui(r):
+    tdiv(`data-history-sidebar-icon` = "true", `aria-hidden` = "true",
+         display = "inline-flex", width = "18px", height = "18px",
+         flex_shrink = "0")
+  r.setInnerHtml(iconHost, historySvg)
+  r.appendChild(button, iconHost)
   proc onActivate() =
     capturedState.galleryHostState.val =
       if capturedState.galleryHostState.val == ghsClosed: ghsOpen
       else: ghsClosed
     capturedVm.galleryOpen.val = not capturedVm.galleryOpen.val
   r.addEventListener(button, "click", onActivate)
-  r.addEventListener(button, "keydown", onActivate)
+  # Enter and Space only, as on the chrome-bar pill this mirrors (editor spec,
+  # "Preview-pane chrome layout"): Tab or a modifier key pressed on it must not
+  # open or close the gallery.
+  bindChoiceKeyboard(r, button, true, onActivate)
   # Mirror the chrome-bar button's ``data-history-visible`` /
   # ``data-gallery-open`` attributes so the sidebar mirror reflects
   # the same state to css / tooling.
@@ -980,8 +1077,10 @@ proc mountGalleryHostForEditor*[R, E](r: R; parent: E; vm: EditorVM): E =
       width = "100%",
       `aria-live` = "polite")
   # CHRM-M7 — close affordance that surfaces only in drawer (narrow)
-  # mode. The chip is appended to the host BEFORE the overlay body
-  # so it floats above the gallery toolbar at the top-right corner.
+  # mode. Its colours are the editor theme's popup tokens
+  # (``galleryCloseChip*``), so it follows Light and Dark. The chip is
+  # appended to the host BEFORE the overlay body so it floats above the
+  # gallery toolbar at the top-right corner.
   # Wide / laptop modes hide it via the same data-attribute path
   # used elsewhere in the file. The chip drives the gallery host
   # state back to ``ghsClosed`` so the drawer dismisses cleanly.
@@ -996,14 +1095,14 @@ proc mountGalleryHostForEditor*[R, E](r: R; parent: E; vm: EditorVM): E =
       width = "32px", height = "32px",
       align_items = "center", justify_content = "center",
       font_size = "16px", font_weight = "600",
-      color = "#F1F5F9",
-      background_color = "#1E293B",
-      border = "1px solid #334155",
+      color = galleryCloseChipText,
+      background_color = galleryCloseChipBg,
+      border = "1px solid " & galleryCloseChipBorder,
       border_radius = "16px",
       cursor = "pointer",
       z_index = "10",
       user_select = "none"):
-      text "\xC3\x97"  # × MULTIPLICATION SIGN
+      r.newCtIconHost(ctUiCloseSm)
   let onClose = proc() =
     capturedState.galleryHostState.val = ghsClosed
   r.addEventListener(closeChip, "click", onClose)

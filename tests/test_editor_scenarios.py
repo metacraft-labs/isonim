@@ -49,7 +49,7 @@ class EditorScenarios(unittest.TestCase):
                 self.assertEqual(actual,expected)
                 if sys.platform=='linux':
                     from helpers.editor_process_observer import LinuxProcessObserver
-                    self.assertEqual(LinuxProcessObserver().snapshot()[child.pid],row)
+                    self.assertEqual(LinuxProcessObserver(runtime.observer.arguments_for).snapshot()[child.pid],row)
                 identities.append({'role':runtime.childRoles[child.pid],'pid':child.pid,
                     'identity':row,'loadedSha256':actual})
             (runtime.artifacts/'reload-native-identities.json').write_text(json.dumps(identities,indent=2))

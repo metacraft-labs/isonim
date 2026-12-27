@@ -5,6 +5,10 @@ probe input must fail an already registered driver, rather than silently droppin
 coverage. It parses the relevant ordinary Nim call blocks, strips comments, and
 requires their unchanged action identities, producer prerequisites and collector
 membership. It does not compile/evaluate Repro's graph or substitute any producer.
+The scenarios belong to the ``full-workspace`` opt-in collection (they need a
+workspace with every declared repository checked out), so the guard requires
+that collection, and its exclusion from the default build, in place of the
+``test`` collection.
 """
 import re
 
@@ -70,7 +74,7 @@ def verify_recipe(source):
         assert {'tests/helpers/editor_scenario_filesystem_probe.py',
                 'tests/helpers/editor_scenario_registration.py', 'repro.nim',
                 'tests/scenarios/agent-harbor/editor-workflows.yaml', filename} <= names, 'Missing scenario dependency: ' + action
-        assert re.search(r'\btestExecuteActions\.add\(\s*' + variable + r'\s*\)', clean), 'Uncollected required scenario: ' + action
+        assert re.search(r'\bfullWorkspaceActions\.add\(\s*' + variable + r'\s*\)', clean), 'Uncollected required scenario: ' + action
     for collector, actions in {
         'test-editor-scenarios-native': {'isonim.scenario_execute.native', 'isonim.scenario_execute.resource_visibility'},
         'test-editor-scenarios-stress': {'isonim.scenario_execute.stream_ownership'},
@@ -80,4 +84,5 @@ def verify_recipe(source):
         variables = {references[action] for action in actions}
         match = re.search(r'collect\("' + collector + r'",\s*@\[([^]]*)\]\)', clean)
         assert match and variables <= {item.strip() for item in match[1].split(',')}, 'Missing owning collector: ' + collector
-    assert re.search(r'collect\("test",\s*testExecuteActions\)', clean), 'Required scenarios absent from full suite'
+    assert re.search(r'collect\("full-workspace",\s*fullWorkspaceActions\)', clean), 'Required scenarios absent from the full-workspace suite'
+    assert re.search(r'\bfor\s+action\s+in\s+fullWorkspaceActions\s*:\s*notDefault\.add\s+action\.id', clean), 'Full-workspace scenarios leak into the default build'

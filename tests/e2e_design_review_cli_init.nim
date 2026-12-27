@@ -14,12 +14,24 @@
 ## number of migration files we ship (REV-M3's 001+002 plus REV-M7's
 ## 003) between init and stop.
 
-import std/[os, osproc, streams, strtabs, strutils, times, unittest]
+import std/[os, osproc, posix, streams, strtabs, strutils, tempfiles, times, unittest]
 import db_connector/db_postgres
+import helpers/recorded_process
 
 const RepoRoot = currentSourcePath().parentDir().parentDir()
 const ComposeFile = RepoRoot / "process-compose.yaml"
 const MigDir = RepoRoot / "db" / "migrations"
+
+proc shippedMigrationCount(): int =
+  ## The numbered migrations in ``MigDir`` (``NNN_*.sql``; ``lib.sql`` is
+  ## shared helpers, not a migration).
+  for kind, path in walkDir(MigDir):
+    let name = path.extractFilename
+    if kind == pcFile and name.endsWith(".sql") and name.len > 3 and
+        name[0 .. 2].allCharsInSet(Digits):
+      inc result
+
+let ShippedMigrations = shippedMigrationCount()
 const CliPath = RepoRoot / "build" / "bin" / "isonim-review"
 
 proc pickFreePort(): int =
@@ -45,8 +57,10 @@ proc waitForReady(port: int; timeoutSeconds = 60): bool =
 
 proc runEndToEnd() =
   let port = pickFreePort()
-  let tmpRoot = getTempDir() / "isonim_review_e2e_init"
-  createDir(tmpRoot)
+  # A directory of this run alone: `down` below stops whichever cluster answers
+  # on the socket in it. The name is short because a socket path is limited to
+  # about 100 bytes.
+  let tmpRoot = createTempDir("isonim-pc-", "")
   let dataDir = tmpRoot / ("pg-" & $port & "-" &
       $((int(epochTime() * 1000)) mod 1000000))
   createDir(dataDir)
@@ -66,6 +80,13 @@ proc runEndToEnd() =
 
   let ready = waitForReady(port, 60)
   check ready
+  # The server's own pid file, read while it runs: teardown may only signal
+  # this one process. Without a record it signals nothing.
+  var postgres: RecordedProcess
+  try: postgres = recordProcess(dataDir / "postmaster.pid")
+  except IOError as error:
+    checkpoint(error.msg)
+    fail()
 
   # process-compose runs ``postgres-create-roles`` →
   # ``postgres-create-db`` → ``postgres-migrate`` *after* the database
@@ -86,8 +107,11 @@ proc runEndToEnd() =
     try:
       let v = conn.getValue(sql"""
         SELECT count(*) FROM public.schema_migrations""")
-      # REV-M8 added migration 004 (``fetch_layout``).
-      return parseInt(v) >= 4
+      # Every shipped migration, not a prefix of them: ``init`` below must
+      # run after the ``postgres-migrate`` step has finished, or the two
+      # apply the later migrations concurrently and ``init`` fails on a
+      # half-applied schema (observed: exit 7 with 11 of 12 rows).
+      return parseInt(v) >= ShippedMigrations
     except DbError:
       return false
   let migrateDeadline = epochTime() + 60.0
@@ -139,14 +163,24 @@ proc runEndToEnd() =
   # pins).
   check parseInt(countStr) == 12
 
-  let downCmd = "process-compose down --config " & ComposeFile.quoteShell &
-      " --unix-socket " & sock &
-      " >/dev/null 2>&1"
-  discard execShellCmd(downCmd)
+  # A server that came up too late to be recorded above still has to be
+  # stopped. The directory is this run's own, so the pid file can only name it.
+  if postgres.pid == 0:
+    try: postgres = recordProcess(dataDir / "postmaster.pid", 1_000)
+    except IOError: discard             # Still not running.
+  check postgres.isRunning
+  let downCmd = "process-compose down --unix-socket " & sock & " >/dev/null 2>&1"
+  check execShellCmd(downCmd) == 0
 
-  discard execShellCmd("pkill -9 -f 'postgres -D " & dataDir &
-      "' >/dev/null 2>&1")
-  sleep(500)
+  # `down` has to have stopped postgres. If it did not, that is a failure, and
+  # this one server is asked for an immediate shutdown, which also ends its own
+  # children, so that nothing stays behind.
+  let stoppedByDown = postgres.waitUntilGone(10_000)
+  check stoppedByDown
+  if not stoppedByDown:
+    postgres.signal(SIGQUIT)
+    if not postgres.waitUntilGone(5_000): postgres.signal(SIGKILL)
+    check postgres.waitUntilGone(5_000)
   try: removeDir(tmpRoot)
   except OSError: discard
 

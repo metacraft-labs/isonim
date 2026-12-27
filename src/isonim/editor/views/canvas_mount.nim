@@ -29,13 +29,15 @@ import isonim/core/[computation, signals, owner]
 import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/viewmodels
+import isonim/editor/preview_zoom
 import isonim/editor/streaming_preview
+import isonim/editor/edit_palette
 
 when defined(js):
   from std/dom import Element
 
 const
-  accentBlue* = "#3B82F6"
+  accentBlue* = "var(--isonim-edit-500, " & editBlue500 & ")"  ## Edit Blue (edit_palette.nim)
   handleNames* = [
     "nw", "n", "ne", "e", "se", "s", "sw", "w",
   ]
@@ -105,7 +107,7 @@ proc renderCanvasMount*[R, E](r: R; canvasDataAttr: string = ""):
               position = "absolute",
               border = "3px solid " & accentBlue,
               border_radius = "3px",
-              box_shadow = "0 0 0 6px rgba(59,130,246,.32)",
+              box_shadow = "0 0 0 6px rgba(" & editBlue500Rgb & ", .32)",
               pointer_events = "none",
               box_sizing = "border-box",
               display = "none")
@@ -116,13 +118,13 @@ proc renderCanvasMount*[R, E](r: R; canvasDataAttr: string = ""):
               padding = "5px 9px",
               border_radius = "5px",
               border = "1px solid " & accentBlue,
-              background_color = "rgba(15,23,42,.96)",
-              color = "#F8FAFC",
+              background_color = "rgba(40,40,40,.96)",
+              color = "#F3F3F3",
               font_family = "ui-monospace, SFMono-Regular, Menlo, monospace",
               font_size = "13px",
               font_weight = "600",
               line_height = "1.3",
-              box_shadow = "0 6px 18px rgba(15,23,42,.45)",
+              box_shadow = "0 6px 18px rgba(0,0,0,.4)",
               white_space = "nowrap",
               display = "none"):
           span(ref = hoverLabelText):
@@ -142,7 +144,7 @@ proc renderCanvasMount*[R, E](r: R; canvasDataAttr: string = ""):
                   border = "2px solid #FFFFFF",
                   border_radius = "3px",
                   background_color = accentBlue,
-                  box_shadow = "0 1px 3px rgba(15,23,42,.5)",
+                  box_shadow = "0 1px 3px rgba(0,0,0,.5)",
                   pointer_events = "auto",
                   box_sizing = "border-box")
   discard tree
@@ -162,8 +164,8 @@ proc renderCanvasMount*[R, E](r: R; canvasDataAttr: string = ""):
           padding = "6px 12px",
           border_radius = "6px",
           border = "1px solid " & accentBlue,
-          background_color = "rgba(59,130,246,0.18)",
-          color = accentBlue,
+          background_color = "rgba(" & editBlue500Rgb & ", 0.18)",
+          color = "var(--isonim-edit-ink, " & editBlue700 & ")",
           font_family = "ui-monospace, SFMono-Regular, Menlo, monospace",
           font_size = "12px",
           font_weight = "600",
@@ -228,9 +230,10 @@ proc applyCanvasFitStyle*[R, E](r: R; mount: CanvasMount[E];
     # Device-frame chrome (mirroring deviceFrame in page_preview.nim).
     r.setStyle(mount.wrapper, "display", "block")
     r.setStyle(mount.wrapper, "background-color", "#FFFFFF")
-    r.setStyle(mount.wrapper, "border", "1px solid rgba(255,255,255,0.12)")
+    r.setStyle(mount.wrapper, "border",
+               "1px solid var(--isonim-border-strong, #D5CFC5)")
     r.setStyle(mount.wrapper, "box-shadow",
-               "0 20px 60px rgba(0,0,0,0.38)")
+               "var(--isonim-shadow-frame, 0 18px 48px rgba(29,28,26,0.11))")
     r.setStyle(mount.wrapper, "overflow", "hidden")
     r.setStyle(mount.wrapper, "box-sizing", "border-box")
     r.setStyle(mount.wrapper, "transition", "width 0.15s")
@@ -748,7 +751,11 @@ when defined(js):
 
   proc attachIfNeeded*(binding: BridgeBinding; vm: EditorVM;
                        canvas: Element; useCanvas: bool;
-                       onVectorDbl: proc(componentPath: string) = nil) =
+                       onVectorDbl: proc(componentPath: string) = nil;
+                       tuiCols: int = 0; tuiRows: int = 0) =
+    ## PSZ-M3: ``tuiCols`` and ``tuiRows`` > 0 attach the terminal at that cell
+    ## grid, with the fixed cell font (the page preview's cell frame). 0 keeps
+    ## the component views' grid and fit-to-host font.
     ## Idempotent attach/detach reconciliation. Called from the
     ## caller's main render-effect on every tick; detaches when
     ## ``useCanvas`` flips false, re-attaches when the backend
@@ -860,8 +867,15 @@ when defined(js):
             # ``pickFontSize`` helper picks the largest size that fits
             # 120 cols / 36 rows inside the host; with the host at
             # ~1080×720 a 9-px font fills ≥95 % of the pane).
-            binding.tuiHandle = attachTuiTerminalClient(
-              streaming, host, url, 120, 36, onOpen)
+            # PSZ-M3: a page preview passes its viewport's cell grid and the
+            # fixed cell font; the component views keep the legacy grid.
+            if tuiCols > 0 and tuiRows > 0:
+              binding.tuiHandle = attachTuiTerminalClient(
+                streaming, host, url, tuiCols, tuiRows, onOpen,
+                tuiCellFontSize.int)
+            else:
+              binding.tuiHandle = attachTuiTerminalClient(
+                streaming, host, url, 120, 36, onOpen)
           else:
             setCanvasHidden(canvas, false)
             if binding.tuiHost != nil:

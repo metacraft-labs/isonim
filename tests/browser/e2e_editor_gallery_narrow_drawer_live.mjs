@@ -97,6 +97,7 @@ test("narrow viewport — sidebar history button is reachable (visible and click
   const ctx = await b.newContext({
     viewport: { width: 375, height: 812 },
   });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await page.goto(harness.editorUrl, { waitUntil: "domcontentloaded" });
@@ -143,6 +144,7 @@ test("narrow viewport — clicking history button mounts gallery in drawer mode"
   const ctx = await b.newContext({
     viewport: { width: 375, height: 812 },
   });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await page.goto(harness.editorUrl, { waitUntil: "domcontentloaded" });
@@ -218,6 +220,7 @@ test("narrow viewport — close affordance dismisses drawer without dropping the
   const ctx = await b.newContext({
     viewport: { width: 375, height: 812 },
   });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await page.goto(harness.editorUrl, { waitUntil: "domcontentloaded" });

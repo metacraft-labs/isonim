@@ -20,35 +20,11 @@ name: CI
 # checking this tree out with no siblings adjacent, where 25 of the 29 `test-c`
 # entries fail the same way.
 #
-# Siblings are cloned by `setup-dev-env`, which delegates to `clone-siblings`
-# and resolves each name in `.github/sibling-repos` against the per-commit
-# workspace lock in the manifest repo. That is the single approved sibling
-# revision source (codetracer-specs/Testing/Cross-Repo-CI-Integration.md); a
-# second hand-pinned `actions/checkout` would be another place for revisions to
-# drift away from what the workspace actually builds.
-#
-# NOTE ON THE LOCK. A BARE entry in `.github/sibling-repos` needs the probed
-# commit to CARRY a workspace lock, and `clone-siblings` fails loudly when it
-# does not -- which is what ci-reprobuild.yml (already on `setup-dev-env`) has
-# been dying of:
-#
-#   resolve-sibling-rev: no workspace lock found for isonim
-#
-# The manifest repo holds exactly one isonim lock today
-# (locks/dev/isonim/1f8087c8….xml), for an old commit; none for `dev`'s tip, and
-# on a `pull_request` event the probed commit is the PR BASE sha, not the head.
-# Locks are written by the reprobuild pre-push gate in a workspace checkout and
-# re-anchored onto mainline by `publish-workspace-lock`; isonim runs neither, so
-# no commit of it acquires one. That is a hook-coverage gap upstream of this
-# workflow and not something this file can fix.
-#
-# It no longer gates these jobs, because every entry in `.github/sibling-repos`
-# now carries an explicit SHA. `clone-siblings.sh` raises `NEED_LOCK` only for
-# an entry with an empty ref, and `lock_unavailable()` is fatal only under
-# `NEED_LOCK`; with all eight pinned it downgrades to a `::warning::` and clones
-# all eight. That is a temporary stand-in for the lock, with a stated cost --
-# see the block at the top of `.github/sibling-repos` for the SHAs' provenance
-# and for what removes them again.
+# Siblings are cloned by `setup-dev-env`, which delegates to `clone-siblings`:
+# a bare name in `.github/sibling-repos` at the revision this repo's committed
+# `repro.lock` records, a `name=<sha>` entry at that SHA. A hand-written
+# `actions/checkout` per sibling would be another place for revisions to drift
+# away from what a developer builds.
 
 on:
   push:
@@ -65,8 +41,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The Linux arm64 leg runs on the runner this job chooses: GitHub's hosted
+  # ubuntu-24.04-arm for a public repository, our own arm64 runners otherwise.
+  choose-linux-arm64:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: ubuntu-24.04-arm
+      fallback: '["self-hosted","linux","arm64"]'
+
+  # `just test` is `repro test`, which the `CI (reprobuild)` workflow runs; it
+  # covers every leg of `test-c` and `test-js` (repro.nim reads both recipes).
+  # This job runs the two recipes directly in the dev shell through `just
+  # test-c` / `just test-js`, without `repro`, because the `CI (reprobuild)`
+  # lane does not pass yet: without this job no CI lane would run the suites.
+  # It is removed as a duplicate of that lane's `repro test` step once the
+  # lane passes. Each heavy command takes a RunQuota lease through the
+  # recipes' `{{rq}}` prefix where the runner has RunQuota.
   test:
-    name: Test (${{ join(matrix.runner, '-') }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: choose-linux-arm64
+    name: Test (${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }})
     strategy:
       fail-fast: false
       matrix:
@@ -75,21 +72,21 @@ jobs:
         # single Nim. The former `nim-version` matrix (stable/2.0.0 via
         # jiro4989/setup-nim-action) does not apply here — Nim is fixed
         # by the flake, so we matrix only over the runner classes.
-        runner:
-          [
-            [self-hosted, linux, x64],
-            [self-hosted, linux, arm64],
-            [self-hosted, macos, arm64],
-          ]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - runner: [self-hosted, linux, x64]
+          - os: linux
+            arch: arm64
+            # no `runner`: choose-linux-arm64 names it
+          - runner: [self-hosted, macos, arm64]
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     steps:
-      # The manifest repo holding the workspace locks (metacraft-manifests) is
-      # private, so `secrets.GITHUB_TOKEN` cannot read it. Mint an installation
-      # token from the org's CI Token Provider app instead.
+      # `secrets.GITHUB_TOKEN` cannot read other private repos. The sibling
+      # clones and Nix's private inputs use an installation token from the
+      # org's CI Token Provider app instead.
       #
       # Spelled `secrets.` to match ci-reprobuild.yml, which is the only wiring
-      # in this repo observed to work: on run 33226741514 it minted a token and
-      # got as far as checking out the private manifest repo. isonim carries the
+      # in this repo observed to work: on run 33226741514 it minted a token that
+      # could read a private repo. isonim carries the
       # app id BOTH as a repo secret and as the org variable
       # `vars.CI_TOKEN_PROVIDER_APP_ID`; sibling repos that carry only the org
       # variable (isonim-tui) must use `vars.` there.
@@ -111,44 +108,11 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Retain the original checkout Git before bootstrap setup
-        if: runner.os == 'Linux' || runner.os == 'macOS'
-        shell: bash
-        run: |
-          checkout_git="$(command -v git)" || exit $?
-          case "$checkout_git" in /*) ;; *) exit 1 ;; esac
-          case "$checkout_git" in *$'\r'*|*$'\n'*) exit 1 ;; esac
-          test "${#checkout_git}" -le 4096 || exit 1
-          test -z "${ISONIM_CHECKOUT_GIT_PATH+x}" || exit 1
-          test -f "$GITHUB_ENV" && test ! -L "$GITHUB_ENV" && test -O "$GITHUB_ENV" || exit 1
-          printf 'ISONIM_CHECKOUT_GIT_PATH=%s\n' "$checkout_git" >> "$GITHUB_ENV"
-
-      # Bootstrap only the locked Python prerequisite; product roles stay below.
-      - name: Materialise Nix for the locked Python capture prerequisite
-        if: runner.os == 'Linux' || runner.os == 'macOS'
-        uses: metacraft-labs/metacraft-github-actions/setup-nix@dev
-        with:
-          gh-token: ${{ steps.app-token.outputs.token }}
-          token-owner: metacraft-labs
-          substituters: ${{ vars.SUBSTITUTERS }}
-          trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
-
-      - name: Bind the checkout Git templates before entering the owning shell
-        if: runner.os == 'Linux' || runner.os == 'macOS'
-        run: |
-          checkout_git="${ISONIM_CHECKOUT_GIT_PATH:?Original checkout Git was not retained}"
-          case "$checkout_git" in /*) ;; *) exit 1 ;; esac
-          test "$(command -v git)" = "$checkout_git" || exit 1
-          nix shell --inputs-from . nixpkgs#python3 --command "$BASH" -c '
-            test "$(command -v git)" = "$1" || exit 1
-            exec python3 nix/checkout-git-templates.py capture
-          ' isonim-checkout-capture "$checkout_git"
-
       # Replaces the bare `nixos-modules/.github/setup-nix` this job used to
       # run. `env-flavor: nix` gets the same Nix install and substituter trust
       # through the same action, and additionally clones `.github/sibling-repos`
       # adjacent to the checkout; `dev-exec` below is its `nix develop --command`.
-      - name: Setup dev env (clones .github/sibling-repos at lock revisions)
+      - name: Setup dev env (clones .github/sibling-repos at pinned revisions)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: nix
@@ -175,3 +139,8 @@ jobs:
 
       - name: Run JS backend tests
         run: dev-exec just test-js
+
+      # The i18n module on both backends; fetches its checksum-pinned Unicode
+      # inputs when they are absent.
+      - name: Run i18n tests
+        run: dev-exec just test-i18n

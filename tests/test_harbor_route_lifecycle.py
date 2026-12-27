@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import threading
 import unittest
+from helpers.review_daemon_token import headers as review_headers
 from helpers.editor_context_evidence import resolve_context, identity
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -123,6 +124,7 @@ class LifecycleTests(unittest.TestCase):
             ISONIM_HARBOR_URL=f'http://127.0.0.1:{self.peer.server_port}', ISONIM_REVIEW_PORT='0',
             ISONIM_EDITOR_BROWSER_BOOTSTRAP='lifecycle-browser-bootstrap')
         env.pop('ISONIM_ACP_AGENT_CMD', None)
+        self.daemon_env = env
         self.daemon = subprocess.Popen([str(ROOT / 'build/bin/isonim-review'), 'serve',
             '--agent-routes-only', '--config', str(config)], env=env, stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE, text=True)
@@ -158,7 +160,8 @@ class LifecycleTests(unittest.TestCase):
     def post(self, path, value, token=''):
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
         try:
-            connection.request('POST', path, json.dumps(value), {'Content-Type': 'application/json', 'X-IsoNim-Control': token})
+            connection.request('POST', path, json.dumps(value),
+                               review_headers(self.port, {'Content-Type': 'application/json', 'X-IsoNim-Control': token}, self.daemon_env))
             response = connection.getresponse()
             return response.status, response.read().decode()
         finally:
@@ -778,7 +781,8 @@ class LifecycleTests(unittest.TestCase):
     def test_stream_disconnect_keeps_daemon_responsive_and_turn_exclusive(self):
         self.allow_create.set()
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
-        connection.request('POST', '/api/agent/prompts', json.dumps(self.prompt()))
+        connection.request('POST', '/api/agent/prompts', json.dumps(self.prompt()),
+                           review_headers(self.port, env=self.daemon_env))
         response = connection.getresponse()
         self.assertEqual(response.status, 200)
         self.assertTrue(self.streamed.wait(5))
@@ -852,7 +856,8 @@ class LifecycleTests(unittest.TestCase):
     def test_shutdown_drains_disconnected_active_http_worker(self):
         self.allow_create.set()
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
-        connection.request('POST', '/api/agent/prompts', json.dumps(self.prompt()))
+        connection.request('POST', '/api/agent/prompts', json.dumps(self.prompt()),
+                           review_headers(self.port, env=self.daemon_env))
         response = connection.getresponse()
         self.assertEqual(response.status, 200)
         self.assertTrue(self.streamed.wait(5))
@@ -870,7 +875,8 @@ class LifecycleTests(unittest.TestCase):
         self.allow_create.set()
         self.fail_stop = True
         connection = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
-        connection.request('POST', '/api/agent/prompts', json.dumps(self.prompt()))
+        connection.request('POST', '/api/agent/prompts', json.dumps(self.prompt()),
+                           review_headers(self.port, env=self.daemon_env))
         response = connection.getresponse()
         self.assertEqual(response.status, 200)
         self.assertTrue(self.streamed.wait(5))

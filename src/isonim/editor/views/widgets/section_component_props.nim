@@ -22,13 +22,14 @@ import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/property_row
+import isonim/editor/numeric_expression
 
 const
-  textMuted = "#6B6F80"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  border = "#2A2C3A"
-  accent = "#7C7AED"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #775403)"
 
 func isComponentSchemaKey(key: string): bool =
   ## Reserved DOM fallback and native declaration identities locate CSS edits;
@@ -83,13 +84,30 @@ proc mountSectionComponentProps*[R, E](r: R; parent: E; vm: EditorVM) =
         onBindRequest = vm.inspectorBindRequestHandler(prop.name),
         onDetachRequest = vm.inspectorDetachRequestHandler(prop.name),
         wiring = vm.inspectorRowWiring(prop.name))
-      let parsed = parseNumericInput(authored)
-      if parsed.value.isSome:
+      let parsed = parseNumericDimension(authored)
+      # A unit the property accepts stays a numeric row, with that unit on
+      # its chip, whether or not the row's own list has it (`12dvh`, `10PX`):
+      # a committed value must not remount the row as a text row without its
+      # chip, scrub and steps (editor spec "Numeric Inputs": every numeric
+      # CSS value uses the unified control).
+      let unitAdmitted = parsed.value.isSome and (parsed.unit.len == 0 or
+        parsed.unit.toLowerAscii() in numericInputUnits or
+        numericUnitAccepted(prop.name, parsed.unit))
+      # CSS aspect ratios are compound literals, not arithmetic drafts. Keep
+      # "4 / 3" intact when a successful commit rebuilds this row.
+      if unitAdmitted and prop.name != "aspect-ratio":
         let numeric = createSignal(parsed.value.get)
-        let authoredUnit = PropertyUnitOption(label: parsed.unit, code: parsed.unit)
+        let code = parsed.unit.toLowerAscii()
+        let authoredUnit = PropertyUnitOption(label: code, code: code)
         let unit = createSignal(authoredUnit)
+        var units = @[authoredUnit]
+        if prop.name in ["transition-duration", "transition-delay",
+            "animation-duration", "animation-delay"]:
+          for other in ["ms", "s"]:
+            if other != code:
+              units.add PropertyUnitOption(label: other, code: other)
         cfg = propertyRowNumeric(name = prop.name, value = numeric, unit = unit,
-          units = @[authoredUnit], binding = vm.inspectorBindingFor(prop.name),
+          units = units, binding = vm.inspectorBindingFor(prop.name),
           onBindRequest = vm.inspectorBindRequestHandler(prop.name),
           onDetachRequest = vm.inspectorDetachRequestHandler(prop.name),
           wiring = vm.inspectorRowWiring(prop.name))

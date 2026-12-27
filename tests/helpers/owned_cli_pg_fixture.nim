@@ -1,8 +1,8 @@
 ## Private CLI acceptance cluster. Source draft: Linux owner controls pending;
 ## complete Darwin descendant ownership is not implemented or accepted.
 ## Reuses the qualified PGv8 foreground/private-UDS/retained-wait contract.
-import std/[json, monotimes, net, options, os, osproc, oserrors, streams, strtabs, strutils,
-            tempfiles, times, posix]
+import std/[json, locks, monotimes, net, options, os, osproc, oserrors, sets, streams, strtabs,
+            strutils, tempfiles, times, posix]
 
 when defined(linux):
   proc prctl(option: cint): cint {.importc, varargs, header: "<sys/prctl.h>".}
@@ -56,16 +56,46 @@ static int pg_owned_child_exited(int fd) {
 static int pg_owned_signal(int fd, int signal_number) {
   return pidfd_send_signal(fd, signal_number, NULL, 0);
 }
+/* Reap exactly the process the pidfd names: 1 reaped (its status in
+   *status), 0 still running, -1 not ours to reap (already reaped). */
+static int pg_reap_owned(int fd, int *status) {
+  siginfo_t info = {0};
+  if (waitid(P_PIDFD, fd, &info, WEXITED | WNOHANG) < 0) return -1;
+  if (info.si_pid == 0) return 0;
+  *status = info.si_status;
+  return 1;
+}
 """.}
   proc ownedChildFd(pid: cint): cint {.importc: "pg_owned_child_fd", nodecl.}
   proc ownedChildExited(fd: cint): cint {.importc: "pg_owned_child_exited", nodecl.}
   proc ownedSignal(fd, signalNumber: cint): cint {.importc: "pg_owned_signal", nodecl.}
+  proc reapOwned(fd: cint; status: var cint): cint {.importc: "pg_reap_owned", nodecl.}
+
+# The children the test started through startOwnedChild and has not reaped.
+# The root's sweep never signals them: they are the test's to stop. A child
+# is registered under the same lock it is started with, so a sweep cannot
+# see it unregistered.
+var heldLock: Lock
+var heldChildren: HashSet[int]
+initLock(heldLock)
+
+proc releaseChild(pid: int) =
+  {.cast(gcsafe).}:
+    withLock heldLock: heldChildren.excl pid
+
+proc isHeld(pid: int): bool =
+  {.cast(gcsafe).}:
+    withLock heldLock: result = pid in heldChildren
 
 proc startOwnedChild*(executable: string; workingDir = "";
     args: seq[string] = @[]; env: StringTableRef = nil;
     options: set[ProcessOption] = {poStdErrToStdOut}): OwnedChild =
-  let process = startProcess(executable, workingDir = workingDir,
-    args = args, env = env, options = options)
+  var process: Process
+  {.cast(gcsafe).}:
+    withLock heldLock:
+      process = startProcess(executable, workingDir = workingDir,
+        args = args, env = env, options = options)
+      heldChildren.incl process.processID
   # No status probe, wait, helper spawn, or diagnostic occurs between spawn
   # and acquiring the original child's pidfd plus nonreaping wait authority.
   let fd = ownedChildFd(process.processID.cint)
@@ -75,7 +105,9 @@ proc startOwnedChild*(executable: string; workingDir = "";
     # outer owner can recover a stuck root. Never reopen a late numeric PID.
     let failure = newException(IOError, "Immediate child pidfd capture failed")
     try: discard process.waitForExit()
-    finally: process.close()
+    finally:
+      releaseChild(process.processID)
+      process.close()
     raise failure
   OwnedChild(process: process, pidfd: fd)
 
@@ -89,10 +121,13 @@ proc processID*(child: OwnedChild): int = child.process.processID
 proc outputStream*(child: OwnedChild): Stream = child.process.outputStream
 proc running*(child: OwnedChild): bool =
   result = child.process.running()
-  if not result: child.reaped = true
+  if not result:
+    child.reaped = true
+    releaseChild(child.process.processID)
 proc waitForExit*(child: OwnedChild): int =
   result = child.process.waitForExit()
   child.reaped = true
+  releaseChild(child.process.processID)
 proc close*(child: OwnedChild) =
   if not child.reaped: raise newException(IOError, "Refuse closing live owned child")
   let fd = child.pidfd
@@ -231,12 +266,96 @@ proc queryProcesses(fixture: OwnedCliPgFixture; args: seq[string]): JsonNode =
     raise newException(IOError, "Owned native process query failed: " & response.output)
   parseJson(response.output)
 
+proc kernelListsChildren*(): bool =
+  ## Whether this kernel lists a thread's children in /proc (it needs
+  ## CONFIG_PROC_CHILDREN); the root's sweep reads only that listing.
+  fileExists("/proc/self/task/" & $getCurrentProcessId() & "/children")
+
+proc ownChildren(): seq[int] =
+  ## The root's own children, as the kernel lists them for its own threads.
+  ## No other process's /proc entry is read.
+  for kind, task in walkDir("/proc/self/task"):
+    if kind != pcDir: continue
+    try:
+      for item in readFile(task / "children").splitWhitespace():
+        result.add parseInt(item)
+    except IOError: discard # A thread that has just exited.
+
+type SweepReport* = object
+  ended*: seq[int]  ## Children of the root this sweep reaped.
+  held*: seq[int]   ## Children the test holds itself: named, never signalled.
+  complete*: bool   ## No child of the root but held ones is left.
+
+proc sweepRootChildren*(termMs = 5000, killMs = 5000): SweepReport =
+  ## End what a stopped cluster left behind, as a subreaper's own children
+  ## (prctl(2) PR_SET_CHILD_SUBREAPER, https://man7.org/linux/man-pages/man2/prctl.2.html):
+  ## the root lists its children from /proc/self/task/<tid>/children of its
+  ## own threads, binds a pidfd to each that is still its unreaped child
+  ## (waitid(WNOWAIT) on the pid just after pidfd_open), and signals and reaps
+  ## it through that pidfd, so a pid reaped and reused meanwhile is never
+  ## signalled. SIGTERM first; SIGKILL after `termMs`; it gives up after
+  ## `killMs` more. A grandchild reaches the root when its parent dies, and
+  ## the next pass sees it. Children the test started through
+  ## startOwnedChild and still holds are reported in `held` and never
+  ## signalled. Every other child of the root is ended: a test must start no
+  ## other child it means to keep (through osproc directly, say) before it
+  ## stops the fixture.
+  when defined(linux):
+    var enabled: cint
+    if prctl(37, addr enabled, 0.culong, 0.culong, 0.culong) != 0 or enabled != 1:
+      raise newException(IOError, "The root is not a child subreaper; no sweep")
+    if not kernelListsChildren():
+      raise newException(IOError, "This kernel does not list a process's children; no sweep")
+    let termDeadline = getMonoTime() + initDuration(milliseconds = termMs)
+    let killDeadline = termDeadline + initDuration(milliseconds = killMs)
+    var termed: HashSet[int]
+    while true:
+      var pending = false
+      var held: seq[int]
+      for pid in ownChildren():
+        # Bound first: from here the pidfd names this one process, whoever
+        # else reaps. Not an unreaped child of ours: never signalled.
+        let fd = ownedChildFd(pid.cint)
+        if fd < 0: continue
+        try:
+          if isHeld(pid):
+            held.add pid
+            continue
+          var status: cint
+          let reaped = reapOwned(fd, status)
+          if reaped < 0: continue # Reaped meanwhile by its other owner.
+          if reaped == 1:
+            result.ended.add pid
+            try:
+              echo "adopted owned child wait pid=", pid, " status=", status
+              flushFile(stdout)
+            except Exception: discard
+            continue
+          pending = true
+          if getMonoTime() >= termDeadline:
+            discard ownedSignal(fd, SIGKILL)
+          elif pid notin termed:
+            discard ownedSignal(fd, SIGTERM)
+            termed.incl pid
+        finally:
+          discard posix.close(fd)
+      result.held = held
+      if not pending:
+        result.complete = true
+        return
+      if getMonoTime() >= killDeadline: return
+      sleep(50)
+  else:
+    raise newException(IOError, "The root's sweep needs Linux child subreaping")
+
 proc newOwnedCliPgFixture*(repoRoot: string; port, composePort: int): OwnedCliPgFixture =
   when defined(linux):
     var enabled: cint
     if prctl(36, 1.culong, 0.culong, 0.culong, 0.culong) != 0 or
         prctl(37, addr enabled, 0.culong, 0.culong, 0.culong) != 0 or enabled != 1:
       raise newException(IOError, "Actual test-root child subreaping is required")
+    if not kernelListsChildren():
+      raise newException(IOError, "The root's sweep needs the kernel's children listing")
   else:
     raise newException(IOError, "Complete Darwin adopted-owner fixture is not implemented; no acceptance")
   result = OwnedCliPgFixture(repoRoot: repoRoot, port: port, composePort: composePort)
@@ -378,39 +497,19 @@ proc stop*(fixture: OwnedCliPgFixture): bool =
     if composeReaped:
       attempt: fixture.compose.close()
 
-  # The root is an actual Linux subreaper. The helper may only signal current
-  # descendants using held pidfds and returns exact direct-child identities.
-  # Actual waitpid remains here in their real parent, not in the query helper.
+  # The root is an actual Linux subreaper: what the cluster left behind is
+  # now the root's own child. The root ends exactly those children, from its
+  # own children listing (sweepRootChildren); children the test still holds
+  # are named, never signalled, and fail the stop.
   attempt:
-    let deadline = getMonoTime() + initDuration(milliseconds = 5000)
-    let terminalDeadline = deadline + initDuration(milliseconds = 5000)
-    var empty = false
-    while not empty and getMonoTime() < terminalDeadline:
-      let recoverySignal = if getMonoTime() < deadline: SIGTERM else: SIGKILL
-      let owned = fixture.queryProcesses(@["recover", $getCurrentProcessId(),
-        fixture.rootBirth, $recoverySignal])
-      let rows = owned["children"]
-      if rows.len == 0 and owned["ownedCount"].getInt() == 0:
-        empty = true
-        break
-      for row in rows:
-        var status: cint
-        let pid = row["pid"].getInt().Pid
-        let waited = waitpid(pid, status, WNOHANG)
-        if waited == pid:
-          # Reaping is already complete before any potentially failing report.
-          try:
-            echo "adopted owned child wait pid=", pid, " status=", status
-            flushFile(stdout)
-          except Exception: discard
-        elif waited < 0:
-          raise newException(IOError, "Actual adopted-child wait refused")
-      sleep(50)
-    if not empty:
+    let swept = sweepRootChildren(5000, 5000)
+    if swept.held.len > 0:
+      raise newException(IOError, "The test still holds children of its own at stop: " & $swept.held)
+    if not swept.complete:
       raise newException(IOError, "Inner adopted recovery incomplete; outer actual subreaper must recover and reap")
     adoptedDrained = true
-    # Outer controller retains its actual parent/adopted-wait authority if a
-    # query fails or bounded inner recovery is incomplete. No release receipt.
+    # Outer controller retains its actual parent/adopted-wait authority if
+    # bounded inner recovery is incomplete. No release receipt.
 
   attempt:
     let status = runOwnedCapture(findExe("pg_ctl"), fixture.repoRoot,

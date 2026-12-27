@@ -511,6 +511,77 @@ suite "Accessibility - ARIA Attributes":
   test "srOnlyClass returns correct class name":
     check srOnlyClass() == "sr-only"
 
+  test "boolean ARIA helpers write both states and toggle back":
+    ## ariaChecked, ariaHidden and ariaExpanded write the literal strings
+    ## "true" and "false", and a later call overwrites the earlier state.
+    let renderer = MockRenderer()
+
+    let checkbox = renderer.createElement("div")
+    renderer.ariaChecked(checkbox, true)
+    check checkbox.attributes["aria-checked"] == "true"
+    renderer.ariaChecked(checkbox, false)
+    check checkbox.attributes["aria-checked"] == "false"
+    renderer.ariaChecked(checkbox, true)
+    check checkbox.attributes["aria-checked"] == "true"
+
+    let decoration = renderer.createElement("span")
+    renderer.ariaHidden(decoration, false)
+    check decoration.attributes["aria-hidden"] == "false"
+    renderer.ariaHidden(decoration, true)
+    check decoration.attributes["aria-hidden"] == "true"
+    renderer.ariaHidden(decoration, false)
+    check decoration.attributes["aria-hidden"] == "false"
+
+    let section = renderer.createElement("button")
+    renderer.ariaExpanded(section, true)
+    check section.attributes["aria-expanded"] == "true"
+    renderer.ariaExpanded(section, false)
+    check section.attributes["aria-expanded"] == "false"
+    renderer.ariaExpanded(section, true)
+    check section.attributes["aria-expanded"] == "true"
+
+  test "each accessibility helper writes only its own attribute":
+    ## A helper sets exactly one attribute on a fresh node, so helpers
+    ## can be combined without one clobbering another's attribute.
+    let renderer = MockRenderer()
+
+    proc single(node: MockNode): (string, string) =
+      check node.attributes.len == 1
+      for name, value in node.attributes:
+        result = (name, value)
+
+    var node = renderer.createElement("div")
+    renderer.ariaLabel(node, "Close dialog")
+    check single(node) == ("aria-label", "Close dialog")
+
+    node = renderer.createElement("div")
+    renderer.ariaChecked(node, false)
+    check single(node) == ("aria-checked", "false")
+
+    node = renderer.createElement("div")
+    renderer.ariaHidden(node, false)
+    check single(node) == ("aria-hidden", "false")
+
+    node = renderer.createElement("div")
+    renderer.ariaExpanded(node, true)
+    check single(node) == ("aria-expanded", "true")
+
+    node = renderer.createElement("div")
+    renderer.ariaLive(node, "polite")
+    check single(node) == ("aria-live", "polite")
+
+    node = renderer.createElement("input")
+    renderer.ariaDescribedby(node, "field-help")
+    check single(node) == ("aria-describedby", "field-help")
+
+    node = renderer.createElement("input")
+    renderer.ariaLabelledby(node, "field-label")
+    check single(node) == ("aria-labelledby", "field-label")
+
+    node = renderer.createElement("div")
+    renderer.role(node, "dialog")
+    check single(node) == ("role", "dialog")
+
 # ============================================================================
 # Suite 2: Semantic HTML Structure (MockRenderer, C+JS)
 # ============================================================================

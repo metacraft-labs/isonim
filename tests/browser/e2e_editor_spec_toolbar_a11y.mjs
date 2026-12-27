@@ -164,6 +164,9 @@ async function startEditorServerAndDaemon() {
   const pgPort = pgState.pgPort;
 
   const workspaceRoot = mkdtempSync(join(tmpdir(), "chrm-m4-a11y-ws-"));
+  // The daemon's launch token file (in the 0700 workspace directory),
+  // which the proxy reads.
+  const reviewTokenFile = join(workspaceRoot, "review.token");
   const briefsRender = join(workspaceRoot, "briefs", "render");
   mkdirSync(briefsRender, { recursive: true });
   const briefPath = join(briefsRender, "task-app.md");
@@ -204,6 +207,8 @@ async function startEditorServerAndDaemon() {
       migrationsDir,
       "--config",
       cfgPath,
+      "--token-file",
+      reviewTokenFile,
     ],
     {
       env: {
@@ -240,6 +245,7 @@ async function startEditorServerAndDaemon() {
       PORT: String(editorPort),
       ISONIM_DAEMON_HOST: "127.0.0.1",
       ISONIM_DAEMON_PORT: String(daemonPort),
+      ISONIM_REVIEW_TOKEN_FILE: reviewTokenFile,
       EDITOR_STATIC_ROOT: editorBuildDir,
     },
     stdio: ["ignore", "pipe", "pipe"],

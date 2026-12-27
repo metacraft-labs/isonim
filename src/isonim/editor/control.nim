@@ -1,7 +1,7 @@
 ## Shared typed editor command/control host. Owns validation, revision tracking,
 ## deduplication and user approval; renderer and HTTP layers only deliver requests.
 ## No browser script evaluation and no synthetic source-operation success.
-import std/[json, options, tables]
+import std/[json, options, strutils, tables]
 import isonim/core/signals
 import isonim/editor/[types, viewmodels]
 import isonim/editor/streaming_preview
@@ -13,10 +13,31 @@ proc hasDurableSourceControl(vm: EditorVM): bool =
     (vm.workspaceEditAdapter != nil and vm.workspaceEditAdapter.durableSourceControl and
       vm.workspaceEditAdapter.compile != nil and vm.workspaceEditAdapter.reloadPreview != nil)
 
+proc sourceRefusalText*(diagnostic: string): string =
+  ## The status-bar text for a source write the control service refused.
+  ## The service reports bare codes; Saving requires an actionable
+  ## diagnostic, so each code the user can act on is explained, with the code
+  ## kept at the end for support. Any other diagnostic (a compiler or worker
+  ## message, already written for people) is returned unchanged.
+  let action =
+    case diagnostic
+    of "disconnected_instance":
+      "This tab lost its connection to the editor service. Reload the page, then make the change again."
+    of "stale_instance", "stale_connection_epoch", "wrong_workspace":
+      "This tab's editor session was replaced, for example by a newer tab or a project switch. Reload the page, then make the change again."
+    of "browser_credential_required", "ambiguous_target: explicit instance required":
+      "This tab is not authorized to write source. Reload the page, then make the change again."
+    of "source_permission_denied":
+      "Writing source is not permitted in this workspace."
+    of "stale_inspector_source_target":
+      "The selection, story or viewport changed before the change was saved. Make the change again."
+    else: ""
+  if action.len == 0: diagnostic else: action & " (" & diagnostic & ")"
+
 proc controlStoryId*(story: StoryRef): string =
   storyIdFor(story)
 
-proc controlState*(vm: EditorVM): JsonNode =
+proc controlState*(vm: EditorVM; includeElements = true): JsonNode =
   var stories = newJArray()
   for group in vm.sidebar.groups.val:
     for index, item in group.items:
@@ -24,11 +45,14 @@ proc controlState*(vm: EditorVM): JsonNode =
       stories.add(%* {"id": controlStoryId(story), "group": story.group,
         "name": story.name, "kind": $story.kind})
   var elements = newJArray()
-  for row in vm.inspector.layers.val:
-    elements.add(%* {"id": row.id, "parentId": row.parentId, "label": row.label,
-      "tag": row.tag, "sourceFile": row.sourceFile, "sourceLine": row.sourceLine})
+  if includeElements:
+    let layerRows = vm.inspector.layers.val
+    for i in 0 ..< layerRows.len:
+      elements.add(%* {"id": layerRows[i].id, "parentId": layerRows[i].parentId,
+        "label": layerRows[i].label, "tag": layerRows[i].tag,
+        "sourceFile": layerRows[i].sourceFile, "sourceLine": layerRows[i].sourceLine})
   var capabilities = %*["state", "stories", "elements", "open-story", "viewport",
-    "open-panel", "select", "command", "wait"]
+    "open-panel", "close-panel", "select", "command", "wait"]
   if vm.controlFocusAdapter != nil: capabilities.add %"focus"
   if vm.controlHighlightAdapter != nil: capabilities.add %"highlight"
   # Typed source creation/build require an explicitly durable host boundary.
@@ -64,28 +88,117 @@ proc controlState*(vm: EditorVM): JsonNode =
     "fixtures": fixtures, "buildDiagnostics": %vm.workspaceEditDiagnostics.val,
     "conversations": conversations, "capabilities": capabilities, "stories": stories, "elements": elements}
 
-proc refreshControlRevision*(vm: EditorVM): int =
-  ## Read production signals on every admission/application/approval. Human UI
-  ## actions share these signals, so a request cannot rely on an old RPC-only counter.
-  var state = vm.controlState()
-  state.delete("revision")
-  # Session activity is observable but is not a change to the target view/project.
-  state.delete("conversations")
-  state["permissions"] = %vm.workspacePermissions.val
-  state["adapterReady"] = %vm.sourceAdapterReady.val
-  state["pendingEdits"] = %vm.inspector.pendingSourceEdits.val
-  state["selectedElement"] = %vm.inspector.selectedElement.val
-  let fingerprint = $state
+proc hashMixStr(h1, h2: var uint32; s: string) {.inline.} =
+  # Fast dual 32-bit FNV-1a mixer (avoids 64-bit BigInt emulation on JS and
+  # avoids allocating a multi-megabyte JSON string for control fingerprinting).
+  when defined(js):
+    var a = cast[int32](h1)
+    var b = cast[int32](h2)
+    let n = s.len
+    var i = 0
+    while i < n:
+      {.emit: [
+        a, " = Math.imul(", a, " ^ ", s, "[", i, "], 16777619) | 0;",
+        b, " = Math.imul(", b, " ^ (", s, "[", i, "] + 31), 2246822519) | 0;"
+      ].}
+      inc i
+    {.emit: [a, " = Math.imul(", a, " ^ 0xff, 16777619) | 0;"].}
+    h1 = cast[uint32](a)
+    h2 = cast[uint32](b)
+  else:
+    for ch in s:
+      let v = uint32(ord(ch))
+      h1 = (h1 xor v) * 16777619'u32
+      h2 = (h2 xor (v + 31'u32)) * 2246822519'u32
+    h1 = (h1 xor 0xff'u32) * 16777619'u32
+
+proc hashMixInt(h1, h2: var uint32; v: int) {.inline.} =
+  let u = uint32(v)
+  when defined(js):
+    var a = cast[int32](h1)
+    var b = cast[int32](h2)
+    let x = cast[int32](u)
+    {.emit: [
+      a, " = Math.imul(", a, " ^ ", x, ", 16777619) | 0;",
+      b, " = Math.imul(", b, " ^ (", x, " ^ 0x9e3779b9), 2246822519) | 0;"
+    ].}
+    h1 = cast[uint32](a)
+    h2 = cast[uint32](b)
+  else:
+    h1 = (h1 xor u) * 16777619'u32
+    h2 = (h2 xor (u xor 0x9e3779b9'u32)) * 2246822519'u32
+
+proc hashMixJson(h1, h2: var uint32; node: JsonNode) =
+  if node == nil:
+    hashMixInt(h1, h2, 0)
+    return
+  hashMixInt(h1, h2, ord(node.kind) + 1)
+  case node.kind
+  of JNull: discard
+  of JBool: hashMixInt(h1, h2, if node.bval: 1 else: 0)
+  of JInt: hashMixInt(h1, h2, int(node.num))
+  of JFloat: hashMixStr(h1, h2, $node.fnum)
+  of JString: hashMixStr(h1, h2, node.str)
+  of JArray:
+    hashMixInt(h1, h2, node.elems.len)
+    for item in node.elems:
+      hashMixJson(h1, h2, item)
+  of JObject:
+    hashMixInt(h1, h2, node.fields.len)
+    for k, v in node.fields:
+      hashMixStr(h1, h2, k)
+      hashMixJson(h1, h2, v)
+
+proc computeControlFingerprint(vm: EditorVM; state: JsonNode): string =
+  ## The identity of what an agent can see of this tab. Every caller gets the
+  ## same value for the same tab, whether its `state` carries the elements or
+  ## not: the elements are read from the layer rows, in the fields that
+  ## `controlState` publishes. A hovered or expanded row is not a change.
+  var h1: uint32 = 2166136261'u32
+  var h2: uint32 = 3735928559'u32
+  for k, v in state.fields:
+    if k in ["revision", "conversations", "elements"]:
+      continue
+    hashMixStr(h1, h2, k)
+    hashMixJson(h1, h2, v)
+  hashMixStr(h1, h2, "elements")
+  # Read without subscribing: `controlState` subscribes its caller to the rows
+  # when it returns them.
+  let layerRows = vm.inspector.layers.value
+  hashMixInt(h1, h2, layerRows.len)
+  for i in 0 ..< layerRows.len:
+    hashMixStr(h1, h2, layerRows[i].id)
+    hashMixStr(h1, h2, layerRows[i].parentId)
+    hashMixStr(h1, h2, layerRows[i].label)
+    hashMixStr(h1, h2, layerRows[i].tag)
+    hashMixStr(h1, h2, layerRows[i].sourceFile)
+    hashMixInt(h1, h2, layerRows[i].sourceLine)
+  hashMixStr(h1, h2, "adapterReady")
+  hashMixInt(h1, h2, if vm.sourceAdapterReady.val: 1 else: 0)
+  hashMixStr(h1, h2, "pendingEdits")
+  hashMixJson(h1, h2, %vm.inspector.pendingSourceEdits.val)
+  hashMixStr(h1, h2, "selectedElement")
+  hashMixJson(h1, h2, %vm.inspector.selectedElement.val)
+  $h1 & ":" & $h2
+
+proc updateControlRevision(vm: EditorVM; state: JsonNode) =
+  let fingerprint = computeControlFingerprint(vm, state)
   if vm.controlFingerprint.len == 0:
     vm.controlFingerprint = fingerprint
   elif vm.controlFingerprint != fingerprint:
     inc vm.controlRevision
     vm.controlFingerprint = fingerprint
+
+proc refreshControlRevision*(vm: EditorVM): int =
+  ## Read production signals on every admission/application/approval. Human UI
+  ## actions share these signals, so a request cannot rely on an old RPC-only counter.
+  vm.updateControlRevision(vm.controlState(includeElements = false))
   vm.controlRevision
 
-proc controlSnapshot*(vm: EditorVM): JsonNode =
-  discard vm.refreshControlRevision()
-  vm.controlState()
+proc controlSnapshot*(vm: EditorVM; includeElements = true): JsonNode =
+  result = vm.controlState(includeElements = includeElements)
+  vm.updateControlRevision(result)
+  result["revision"] = %vm.controlRevision
 
 proc validateCommandPayload(node: JsonNode) =
   if node == nil or node.kind != JObject:
@@ -110,6 +223,7 @@ proc commandRequest*(node: JsonNode): EditorCommandRequest =
   of "open-story": result.kind = eckOpenStory
   of "viewport": result.kind = eckSetViewport
   of "open-panel": result.kind = eckOpenPanel
+  of "close-panel": result.kind = eckClosePanel
   of "select": result.kind = eckSelectItem
   of "focus": result.kind = eckFocusTarget
   of "highlight": result.kind = eckHighlightItem
@@ -160,6 +274,9 @@ proc evaluateCommand*(vm: EditorVM; request: EditorCommandRequest): EditorComman
   of eckOpenPanel:
     if request.target notin ["assistant", "inspector", "sidebar", "preview"]:
       failure = "Unknown panel."
+  of eckClosePanel:
+    if request.target notin ["assistant", "inspector", "sidebar"]:
+      failure = "Unknown panel."
   of eckFocusTarget:
     if vm.controlFocusAdapter == nil: failure = "This host has no focus renderer."
     elif request.target notin ["composer", "sidebar-search", "preview", "inspector-search"]:
@@ -175,7 +292,7 @@ proc evaluateCommand*(vm: EditorVM; request: EditorCommandRequest): EditorComman
       failure = "This host has no element focus renderer."
   of eckSave, eckRevert, eckUndo, eckRedo:
     if not vm.workspacePermissions.val.writeSource:
-      failure = "This workspace is read-only for source changes."
+      failure = "This project is view-only, so changes cannot be saved."
     elif vm.workspaceEditAdapter == nil:
       failure = "No durable workspace edit adapter is available."
     else: return vm.evaluateCommand(request.kind)
@@ -240,8 +357,14 @@ proc runEditorCommand*(vm: EditorVM; request: EditorCommandRequest): EditorComma
     let plans = vm.inspector.pendingSourceEdits.val
     let staged = vm.createStoryForComponentState(request.component, request.variantKey, request.stateKey)
     if staged.status != pesAccepted:
+      # The reason the commit was refused for (an unknown state, a plan no
+      # schema entry represents, the writer's statement), not a fixed text
+      # that names only the first of them.
       result.status = ecsFailed
-      result.diagnostic = "Unknown component/state fixture."
+      for diagnostic in staged.diagnostics:
+        result.diagnostic.add diagnostic.message & "\n"
+      if result.diagnostic.len == 0:
+        result.diagnostic = "Unknown component/state fixture."
       return
     var applied: WorkspaceEditResult
     try:
@@ -284,6 +407,12 @@ proc runEditorCommand*(vm: EditorVM; request: EditorCommandRequest): EditorComma
       vm.panels.val = PanelVisibility(sidebar: panels.sidebar, inspector: true)
       vm.setEditMode(emEdit)
     else: vm.surfaceSig.val = sPreview
+  of eckClosePanel:
+    let panels = vm.panels.val
+    if request.target == "sidebar":
+      vm.panels.val = PanelVisibility(sidebar: false, inspector: panels.inspector)
+    elif request.target in ["assistant", "inspector"]:
+      vm.panels.val = PanelVisibility(sidebar: panels.sidebar, inspector: false)
   of eckFocusTarget:
     if vm.controlFocusAdapter != nil and not vm.controlFocusAdapter(request.target):
       result.status = ecsFailed
@@ -405,7 +534,7 @@ proc admitControlOperation*(vm: EditorVM; request: JsonNode): JsonNode =
       result["error"] = %"capability_or_permission"
       result["diagnostic"] = %evaluated.diagnostic
     elif vm.agentControlApproval.val and typed.kind in
-        {eckOpenStory, eckSetViewport, eckOpenPanel, eckFocusTarget, eckSelectItem, eckHighlightItem}:
+        {eckOpenStory, eckSetViewport, eckOpenPanel, eckClosePanel, eckFocusTarget, eckSelectItem, eckHighlightItem}:
       result["status"] = %"pending"
     else:
       return vm.applyControlOperation(result)
@@ -475,3 +604,80 @@ proc deliverControlOperation*(vm: EditorVM; operation: JsonNode): JsonNode =
   if operation{"status"}.getStr() == "rejected" and operation{"approvalDecision"} != nil and
       not operation["approvalDecision"].getBool():
     return vm.resolveControlApproval(id, false)
+
+proc normalizeScreenRoute*(raw: string): string =
+  let trimmed = raw.strip()
+  if trimmed.len == 0:
+    return ""
+  var r = trimmed
+  let qIdx = r.find('?')
+  if qIdx >= 0:
+    r = r[0 ..< qIdx]
+  let hIdx = r.find('#')
+  if hIdx >= 0:
+    r = r[0 ..< hIdx]
+  if not r.startsWith("/"):
+    r = "/" & r
+  while r.len > 1 and r.endsWith("/"):
+    r.setLen(r.len - 1)
+  r.toLowerAscii()
+
+proc resolveScreenViewportSlug*(raw: string): string =
+  case raw.strip().toLowerAscii()
+  of "mobile", "phone": "phone"
+  of "phone-sm", "phonesm": "phone-sm"
+  of "phone-xl", "phonexl": "phone-xl"
+  of "tablet": "tablet"
+  of "laptop": "laptop"
+  of "desktop": "desktop"
+  of "wide": "wide"
+  of "ultrawide": "ultrawide"
+  else: ""
+
+proc findStoryForRoute*(vm: EditorVM; route: string): Option[StoryRef] =
+  let norm = normalizeScreenRoute(route)
+  if norm.len == 0:
+    return none(StoryRef)
+  # Pass 1: exact explicit `StoryItem.route` match, preferring skPage.
+  var fallback = none(StoryRef)
+  for group in vm.sidebar.groups.val:
+    for index, item in group.items:
+      if item.route.len > 0 and normalizeScreenRoute(item.route) == norm:
+        let candidate = StoryRef(group: item.group, name: item.name, kind: item.kind, index: index)
+        if item.kind == skPage:
+          return some(candidate)
+        if fallback.isNone:
+          fallback = some(candidate)
+  if fallback.isSome:
+    return fallback
+  # Pass 2: convention-based fallback for pages without an explicit `route`.
+  let slug = if norm == "/": "home" else: norm[1 .. ^1].replace("/", "-").replace("_", "-")
+  for group in vm.sidebar.groups.val:
+    for index, item in group.items:
+      if item.kind != skPage:
+        continue
+      let itemSlug = item.name.toLowerAscii().replace(" ", "-").replace("_", "-")
+      if itemSlug == slug or (norm == "/" and itemSlug in ["home", "index", "storefront"]) or
+          (slug.len > 0 and slug in itemSlug):
+        return some(StoryRef(group: item.group, name: item.name, kind: item.kind, index: index))
+  none(StoryRef)
+
+proc openScreenLink*(vm: EditorVM; route, storyId, device: string): bool {.discardable.} =
+  ## Navigate the live Preview pane to an app screen (by explicit storyId or
+  ## normalized route path) and optionally switch the viewport preset (e.g.
+  ## `mobile`/`phone` or `desktop`). Safe and generic across all IsoNim apps.
+  var target = none(StoryRef)
+  if storyId.strip().len > 0:
+    target = vm.findControlStory(storyId.strip())
+  if target.isNone and route.strip().len > 0:
+    target = vm.findStoryForRoute(route)
+  if target.isNone:
+    return false
+  let story = target.get
+  discard vm.selectStory(story)
+  vm.revealControlStory(story)
+  let vpSlug = resolveScreenViewportSlug(device)
+  if vpSlug.len > 0:
+    vm.changeViewport(builtinViewportFromSlug(vpSlug))
+  discard vm.refreshControlRevision()
+  true

@@ -137,3 +137,135 @@ standing ones as of the last sweep.
 
   This project is not in either CI job. It needs a sibling repo that is not
   in this checkout and is not listed in `.github/sibling-repos`.
+
+The focused environment metadata gate (`python3 tools/test_environment_metadata.py`,
+also in `just test-nondet`) uses the real browser platform directly. The separate
+strict owner-library integration gate is `just test-environment-owner`: set
+`CT_ARTIFACT` to the installed recorder package's `lib/codetracer-js-recorder`
+directory. Missing owner artifacts fail this explicit integration gate; they
+are never skipped. That gate imports the actual generated environment helper
+without activating recording or changing framework toolchain/dependency pins.
+
+The same-instance boot Date controls run in `test-nondet` without an owner
+artifact. `just test-boot-date-owner` is the separate strict integration gate:
+with the same `CT_ARTIFACT` setting, it requires the actual owner's IEEE bit
+conversion and strict Clock3 codec. Missing artifacts fail this gate.
+
+`test-nondet` also exercises lazy backend forwarding on C, proper windowless
+Node and Chromium, including supported TestClock/FakeAsyncContext scheduling,
+transport routing, explicit hooks/clearing and source-restoration controls.
+`just test-nondet-bridge-owner` is its separate strict actual-owner integration
+(requires `CT_ARTIFACT`). It uses the real Recorder/runtime/cursor to verify both
+Clock2 reads, not a fake replay provider. The intentionally incomplete probe
+backends leave storage visibly unconsumed; this is bridge preparation, not a
+recording/replay/conformance qualification or active framework declaration.
+
+### Internal ordinary-read foundation
+
+`just test-nondet` includes artifact-free C/windowless-JS custom-clock guard
+compatibility. Acceptance of the internal partial backend additionally REQUIRES
+`CT_ARTIFACT=<installed recorder package root> just test-replay-reads-owner`.
+Missing artifact fails closed; it is never an optional skip. This separate gate
+uses actual Recorder→strict codec→installed runtime/cursor in Chromium, both default
+and directly recordable builds, and a storage-dispatch inverse with unchanged
+positive clock/context controls. Explicit prior public env snapshot is internal
+constructor configuration, NOT reconstructed archive data or a public API. Only
+Clock2/wall Clock3, storage/cookie, viewport, media queries, validated registered-IID
+measurement and the timeout/frame preparation below are supported; all other paths
+refuse. Measurement requires stable IDs and the
+existing renderer registry to resolve the exact passed element. Unknown, missing,
+forged and superseded identities refuse before any layout or cursor read.
+The same mandatory owner gate checks viewport through logged window width then
+height, using genuine browser observations after a resize, zero platform reads
+on replay, first/second-read mismatch latching and a source-restoration control
+that exposes raw getters plus an unconsumed log record. Unregistered and other target forms still
+refuse. No automatic replay,
+protocol declaration, RNG mapping, active recording or complete replay support follows.
+
+The wall clock gate compares all 20 native Date inputs against the current stock
+Time projection: 10 exact Time values and 10 preserved genuine RangeDefects.
+Replay consumes Clock3 without reading Date or another clock; existing negative
+and seconds-range library failures are not normalized away. All full exception
+traces are retained. Raw-Date, wrong-source and normalization source inverses
+must fail specifically while ordinary clock/context controls stay positive.
+
+The private implementation is additionally compiled only by the INTERNAL
+`isonimInternalReplayReads` preparation define; this is not a supported public
+build flag/API. Ordinary/default and recordable artifacts omit its private
+RTTI/state/guards entirely. The explicit owner driver alone enables the private
+constructor; artifact-free custom compatibility also checks its negative guards.
+
+`test-replay-ssr-guard` is a mandatory artifact-free dependency of both
+`test-nondet` and `test-replay-reads-owner`. It compiles the ACTUAL native capture
+generator with ordinary, recordable and explicit internal defines. Ordinary and
+recordable output must match the exact published capture-body hash and perform
+no private selector lookup/callback/getter in controlled collision hosts. The
+internal generator retains refusal/switch-away controls; restoring unconditional
+emission must fail BOTH ordinary and recordable oracles independently. These VM
+script-registration checks supplement the mandatory real-owner Chromium tests.
+
+The mandatory owner gate also checks media-query serialization through native
+unadopted CSSOM syntax objects and logged booleans. It traps live matching and
+layout, covers repeated reads and exact owner divergence, and rejects both raw
+matching restoration and authored-query serialization mutations. Missing owner
+artifacts fail this gate rather than skipping it.
+
+`test-replay-measure-owner` is the separate mandatory registered-node geometry
+gate, also included by `test-replay-reads-owner`. One compiled runtime sets up
+genuine DSL nodes before deliberate private selection. Actual browser rect
+samples retain eight fields privately and project four publicly; changed geometry
+and traps prove values come from checked log records. Live/detached/replaced and
+duplicate identities retain existing resolver semantics. Raw restoration and
+identity-bypass source mutations must fail distinct oracles. Early stable-ID
+selection must initialize no renderer registry. The actual generic recorder's
+weak-reference Refusal stays observable; this preparation does not qualify that
+factory path for recording or settle weak-reference replay compatibility.
+
+`test-replay-timers-owner` checks the private timeout preparation through actual
+native RealClock callback observations, the recorder's strict codec and its owned
+replay scheduler. It covers new timeout registration for each repeating arm,
+cancellation, callback/microtask order, errors, delay conversion and explicit
+completion-only disposal. Cancellation has no log record. Tests compare genuine
+DOM checkpoints and reject raw-timer, missing-unregister, interval-kind and
+identity-reset source mutations. This remains internal preparation: it installs
+no automatic recording, protocol declaration or supported public build API.
+Missing owner artifacts fail the gate. Ordinary/dormant artifacts omit its
+private timer state entirely.
+
+`test-replay-frames-owner`, also mandatory in `test-replay-reads-owner`, observes
+actual original browser animation-frame callbacks and their delivered timestamp
+bits. Replay matches frame registrations and dispatches through the actual owner
+loop, consumes Clock4 without platform calls, and retains those exact bits in the
+existing private observation before the public no-argument callback erases them.
+Timers and frames share task identity across clock instances. Native canaries
+prove canceled callbacks remain absent; mixed tasks, nested frames, microtasks,
+errors, selection changes and completion-only cleanup retain their ownership.
+Raw-frame, wrong-registration/clock, one-bit timestamp corruption, split-identity
+and missing-unregister/cleanup mutations discriminate their individual failures.
+The timestamp mutation leaves public callback/dispatch/DOM checkpoint controls
+passing. This is bounded library evidence with genuine DOM checkpoints, not full
+recording, sensitive-input protection or automatic replay activation. Missing
+owner artifacts fail; ordinary/dormant builds omit all private frame machinery.
+
+`test-replay-navigation-owner`, mandatory in `test-replay-reads-owner`, checks
+private level0 navigation through the actual public facade, native History,
+owner sanitizer/codec/cursor/loop and DOM checkpoints. History intentionally
+mutates once before checking reflected URL, preserving browser base resolution
+and original exceptions. Shared cursor state retains the unholed checked URL;
+location returns its pathname. Actual owner helpers hole checked URL arguments
+using the runtime's shared sensitive state; level0 can include password fields.
+This does not implement typed level1 sinks or full privacy acceptance. Helpers
+link lexically from the real installed package and initialize lazily; missing
+linkage/exports or level1 refuse before mutation. Unavailable reflected URL or
+post-mutation helper failure makes private URL state unusable. Source inverses
+cover raw history/location, kind, authored URL, state reset and omitted holing.
+Ordinary/dormant outputs omit package imports, helper/module frames and URL state.
+
+The explicit `just test-replay-storage-output-owner` gate verifies native local
+storage writes in the deliberate private Replay preparation. Writes remain
+native outputs without a new wire record; logged reads remain independent of
+persisted browser state. Actual Recorder/codec/runtime/checkpoint tests inspect
+local and session storage separately, preserve native errors, and reject omitted,
+wrong-value and redirected writes while neutral logged reads still pass. The
+owner artifact is mandatory. This is bounded library preparation, with no public
+activation or complete typed privacy/conformance claim.

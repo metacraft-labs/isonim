@@ -4,7 +4,9 @@
 Pass a built nim-agents/tests/test_harbor_persistent_live executable, a built ah,
 and the actual Claude ACP executable. Artifacts retain HTTP/provider events and
 Linux worker PID/starttime evidence. These Linux checks intentionally observe the
-model worker beneath Harbor and the ACP adapter, not merely the server PID.
+model worker beneath Harbor and the ACP adapter, not merely the server PID. Only
+this harness's own descendants are observed (helpers/editor_process_observer.py),
+and only their arguments are read.
 """
 import argparse
 import json
@@ -17,19 +19,17 @@ import tempfile
 import time
 import urllib.request
 
+from helpers.editor_process_observer import ANY_PROGRAM, process_observer, signal_own_child_group
+
+# The harness finds its provider by its arguments (flags, or the provider
+# command it was given), so it reads the arguments of its own processes.
+OBSERVER = process_observer(ANY_PROGRAM)
+
 
 def processes():
-    result = {}
-    for path in Path('/proc').iterdir():
-        if not path.name.isdigit():
-            continue
-        try:
-            stat = (path / 'stat').read_text().rsplit(')', 1)[1].split()
-            command = (path / 'cmdline').read_bytes().replace(b'\0', b' ').decode(errors='replace')
-            result[int(path.name)] = (int(stat[1]), stat[19], command)
-        except (OSError, ValueError, IndexError):
-            pass
-    return result
+    """pid -> (ppid, start time, command) of this harness's own processes."""
+    return {pid: (row[0], row[1], ' '.join(row[2] or ()))
+            for pid, row in OBSERVER.snapshot().items()}
 
 
 def descendants(table, root):
@@ -131,11 +131,13 @@ def main():
         if driver is not None and driver.poll() is None:
             driver.terminate()
             driver.wait(timeout=10)
-        os.killpg(server.pid, signal.SIGTERM)
+        # The server leads the session it was started in; signal that group
+        # only while it is unreaped and still its leader.
+        signal_own_child_group(server, signal.SIGTERM)
         try:
             server.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            os.killpg(server.pid, signal.SIGKILL)
+            signal_own_child_group(server, signal.SIGKILL)
             server.wait()
         log.close()
 

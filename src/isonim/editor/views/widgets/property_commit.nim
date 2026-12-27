@@ -25,12 +25,15 @@
 ## Test fixture: ``tests/test_editor_viewmodels.nim`` §"inspector
 ## section writeback".
 
-import std/[math, options]
+import std/[options, strutils, times, monotimes]
 
 import isonim/core/signals
+import isonim/core/nondet
 import isonim/editor/types
+import isonim/editor/property_labels
 import isonim/editor/viewmodels
 import isonim/editor/editable_cells
+import isonim/editor/numeric_expression
 import isonim/editor/views/choice_row
 
 # --------------------------------------------------------------------------- #
@@ -45,14 +48,31 @@ import isonim/editor/views/choice_row
 # --------------------------------------------------------------------------- #
 
 func sourceScopeAbbrev*(kind: SourceScopeChoiceKind): string =
+  ## The scope chip's word. Whole words, one spelling everywhere (they
+  ## were three-letter codes -- Loc, Cls, Tok -- that read as noise).
   case kind
-  of sskLocalInstance: "Loc"
-  of sskStoryFixture: "Fix"
-  of sskComponentSchemaApi: "API"
-  of sskSharedClass: "Cls"
-  of sskComponentToken: "Tok"
-  of sskSemanticToken: "Sem"
-  of sskGlobalPrimitiveToken: "Prim"
+  of sskLocalInstance: "Local"
+  of sskStoryFixture: "Fixture"
+  of sskComponentSchemaApi: "Schema"
+  of sskSharedClass: "Class"
+  of sskComponentToken: "Token"
+  of sskSemanticToken: "Semantic"
+  of sskGlobalPrimitiveToken: "Primitive"
+
+func sourceScopeDetails*(selected: Option[SourceScopeChoice]): string =
+  ## Where the scope a field commits at lives: the scope chip's tooltip.
+  ## These lines used to sit under every field as a note.
+  if selected.isNone: return "No mapped source scope."
+  let choice = selected.get
+  result = choice.label
+  if choice.ownerLabel.len > 0: result.add " \xC2\xB7 Owner: " & choice.ownerLabel
+  if choice.sourceFile.len > 0:
+    result.add "\nSource: " & choice.sourceFile
+    if choice.sourceLine > 0: result.add ":" & $choice.sourceLine
+  elif choice.schemaKey.len > 0:
+    result.add "\nSchema: " & choice.schemaKey
+  result.add "\nKnown uses: " &
+    (if choice.usageCount > 0: $choice.usageCount else: "unknown")
 
 func sourceScopeRiskLabel*(risk: SourceScopeRiskLevel): string =
   case risk
@@ -85,37 +105,62 @@ proc inspectorProperty*(vm: EditorVM; property: string): Option[PropertyInfo] =
   ## it. The sections address properties by CSS name (the same string
   ## they already pass to ``inspectorBindingThunk``), so the lookup is
   ## by name rather than by index.
-  let element = vm.inspector.selectedElement.val
-  for prop in element.properties:
+  # Not copied: the rows ask this several times per row on every change.
+  for prop in vm.inspector.selectedElement.inPlace.properties:
     if prop.name == property:
       return some(prop)
   none(PropertyInfo)
 
 proc defaultScopeIndex*(choices: seq[SourceScopeChoice];
     prop: PropertyInfo): int =
-  ## VERBATIM from ``renderPropertyInput`` (component_edit.nim ~1905):
+  ## The scope a row commits at until the user picks one.
   ##
-  ##   var selectedScopeIndex = 0
-  ##   for i in 0 ..< scopeChoices.len:
-  ##     if scopeChoices[i].kind != sskLocalInstance and
-  ##         scopeChoices[i].editable and
-  ##         (prop.sharedCount > 0 or prop.tokenName.len > 0 or
-  ##          prop.schemaKey.len > 0):
-  ##       selectedScopeIndex = i
-  ##       break
+  ## 1. The scope whose owner authors the property's current value
+  ##    (`SourceScopeChoice.authorsValue`), preferring one keyed by the
+  ##    property's own identity. When the project cannot write that scope --
+  ##    its writer refuses it, no schema entry represents it -- the default
+  ##    is the head of the list (the local instance), never some other owner
+  ##    the value would silently be rerouted to. A scope the project cannot
+  ##    write is never the default (editor spec "Saving").
+  ## 2. When no choice states that it authors the value, a property whose
+  ##    provenance says a shared abstraction set it -- a shared-use count, a
+  ##    token, or a project schema key it was authored under -- defaults to
+  ##    the first editable non-local scope.
+  ## 3. Otherwise, and in particular for a value captured off the rendered
+  ##    preview with no provenance (`capturedWithoutProvenance`), the head of
+  ##    the list. The capture keys every property ``<element key>.<property>``
+  ##    so that a project writer can tell which element an edit is for; that
+  ##    key says nothing about who set the value, and a shared owner that
+  ##    merely could hold the property is offered, not pre-selected.
   ##
-  ## Reads as: a property that is shared, token-backed or schema-owned
-  ## defaults to the first editable non-local scope; everything else
-  ## defaults to whatever is first (in practice the local instance).
-  ##
-  ## The original also counted ``editableScopeCount`` in the same loop
-  ## and never read it; that dead local is the one thing not carried
-  ## over. The rule itself is unchanged.
+  ## Transcribed from the retired ``renderPropertyInput``
+  ## (component_edit.nim), which accepted ``prop.schemaKey.len > 0`` on its
+  ## own and took the first editable non-local scope. Once a consumer project
+  ## declared an honest shared owner for a captured property (a class rule
+  ## that styles the element but declares none of its padding), every edit of
+  ## that row was pre-selected as a shared-rule edit and a local edit was
+  ## written into the project's stylesheet.
   result = 0
+  var authored = -1
   for i in 0 ..< choices.len:
-    if choices[i].kind != sskLocalInstance and choices[i].editable and
-        (prop.sharedCount > 0 or prop.tokenName.len > 0 or
-         prop.schemaKey.len > 0):
+    if choices[i].kind == sskLocalInstance or not choices[i].authorsValue:
+      continue
+    if choices[i].schemaKey.len > 0 and choices[i].schemaKey in [
+        prop.schemaKey, prop.tokenName, prop.variantKey]:
+      authored = i
+      break
+    if authored < 0:
+      authored = i
+  if authored >= 0:
+    return if choices[authored].editable: authored else: 0
+  let provenanceNamesShared = prop.sharedCount > 0 or
+    prop.tokenName.len > 0 or
+    (prop.schemaKey.len > 0 and
+      not prop.originDetail.capturedWithoutProvenance)
+  if not provenanceNamesShared:
+    return
+  for i in 0 ..< choices.len:
+    if choices[i].kind != sskLocalInstance and choices[i].editable:
       return i
 
 proc orderedScopeIndexes*(choices: seq[SourceScopeChoice];
@@ -175,15 +220,17 @@ proc localPreviewRefusal(elementId, domPath, property: string): string =
     let path = cstring(domPath)
     let prop = cstring(property)
     {.emit: [reason, """ = (function(id,path,property) {
-      if (typeof document === 'undefined') return '';
+      if (typeof document === 'undefined' || (!id && !path)) return '';
       for (const frame of document.querySelectorAll('iframe')) {
         try {
+          // View-mode/unbridged frames cannot refuse a local declaration.
+          // Check the capability before querying targets or forcing layout.
+          if (typeof frame.contentWindow.__isonimLocalDeclarationRefusal !== 'function') continue;
           const doc = frame.contentDocument;
-          if (!doc) continue;
+          if (!doc || !frame.getClientRects().length) continue;
           const target = (id && doc.querySelector('[data-isonim-element-id="' + CSS.escape(id) + '"]')) ||
             (path && doc.querySelector(path));
-          if (target && typeof frame.contentWindow.__isonimLocalDeclarationRefusal === 'function' &&
-              frame.getClientRects().length)
+          if (target)
             return frame.contentWindow.__isonimLocalDeclarationRefusal(id,path,property);
         } catch(e) {}
       }
@@ -192,8 +239,9 @@ proc localPreviewRefusal(elementId, domPath, property: string): string =
     result = $reason
 
 proc applyPreviewStyle*(elementId, domPath, property, value: string;
-    sourceScope = sskLocalInstance) =
-  ## Show the change in the preview, now.
+    sourceScope = sskLocalInstance; condition = ""; rule = ""): bool
+    {.discardable.} =
+  ## Show the change in the preview, now. True when the preview shows it.
   ##
   ## Without this the editor accepted a value, staged it, wrote it to source --
   ## and the thing you were looking at did not move. Every part of the pipeline
@@ -229,9 +277,30 @@ proc applyPreviewStyle*(elementId, domPath, property, value: string;
   ##
   ## Recorded as well as dispatched, keyed by element and property, so a frame
   ## rebuilt before the source catches up gets the edit back on start. The
-  ## records are short strings rather than the whole stylesheet, so there is
-  ## nothing to cap or expire, and re-applying is idempotent.
-  if sourceScope == sskLocalInstance and
+  ## records are short strings rather than the whole stylesheet, and
+  ## re-applying is idempotent. They are forgotten when the preview's
+  ## document is recomputed from a source that carries them
+  ## (`forgetPreviewDeclarations`): a record outliving that is replayed over
+  ## a later write made by a path that records nothing.
+  ##
+  ## A responsive override (``condition``, a `@media` prelude) is set in the
+  ## element's rule repeated under that condition -- the rule is added to the
+  ## preview's stylesheet when it has none yet -- and is recorded under its
+  ## own key, beside the element's unconditional value.
+  ##
+  ## ``rule`` names the rule the project's writer writes, when the editor
+  ## knows it (`WorkspaceRuleDeclarations.rule`): a shared edit is shown in
+  ## that rule, so the preview renders what the written file will. Without
+  ## it the declaration is set on the rule the cascade uses -- importance,
+  ## layers, specificity and order -- and where that cannot be told soundly
+  ## (a sheet that cannot be read, a declaring rule under a condition the
+  ## preview cannot evaluate, a shadow tree, an inline style that decides
+  ## the property) nothing is set and this returns false: the preview is
+  ## not shown a value in a rule the write may not touch, and the caller
+  ## lets the write's reload show the result instead. So too for a name that
+  ## is not a CSS property, with no cell behind it: an inline text edit's
+  ## `text` is set on no rule, and this returns false.
+  if sourceScope == sskLocalInstance and condition.len == 0 and
       localPreviewRefusal(elementId, domPath, property).len > 0: return
   when defined(js):
     # The cell first, the rule second.
@@ -251,9 +320,10 @@ proc applyPreviewStyle*(elementId, domPath, property, value: string;
     let writeCell = proc(sceneId: cstring): bool =
       if sceneId.len == 0: return false
       setEditableValue($sceneId, property, value)
-    {.emit: ["""
-      (function (writeCell) {
-      if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    var applied = false
+    {.emit: [applied, """ = (function (writeCell) {
+      // No document (a test runner): no preview, nothing to disagree with.
+      if (typeof document === 'undefined' || typeof window === 'undefined') return true;
       const toJsString = (raw) => Array.isArray(raw)
         ? String.fromCharCode.apply(null, raw)
         : String(raw || '');
@@ -262,7 +332,9 @@ proc applyPreviewStyle*(elementId, domPath, property, value: string;
       const property = toJsString(""", property, """);
       const value = toJsString(""", value, """);
       const scope = toJsString(""", scopeName, """);
-      if (!id || !property) return;
+      const condition = toJsString(""", condition, """);
+      const rule = toJsString(""", rule, """);
+      if (!id || !property) return false;
 
       // Resolve once, here, and hand the scene id to the cell registry.
       // `data-isonim-src` is the key the `ui` macro registered the cell under,
@@ -280,35 +352,117 @@ proc applyPreviewStyle*(elementId, domPath, property, value: string;
         }
         if (target) break;
       }
-      if (scope === 'sskLocalInstance' && target &&
+      if (!condition && scope === 'sskLocalInstance' && target &&
           writeCell(target.getAttribute('data-isonim-src') || '')) {
-        return;
+        return true;
       }
 
       // No cell: the value lives in the stylesheet. Remember it as well as
       // applying it, so a frame rebuilt before the source catches up gets it
-      // back on start. Short records rather than a stylesheet, so there is
-      // nothing to cap or expire, and applying twice is a no-op.
+      // back on start. Short records rather than a stylesheet, and applying
+      // twice is a no-op; forgotten when the preview's document is rebuilt
+      // from a source that carries them (`forgetPreviewDeclarations`).
       const store = window.__isonimPreviewDeclarations ||
         (window.__isonimPreviewDeclarations = {});
-      const key = id + '|' + property;
-      if (value === '') delete store[key];
-      else store[key] = { id: id, path: path, property: property, value: value, scope: scope };
+      const key = id + '|' + property + (condition ? '|' + condition : '');
+      const record = { id: id, path: path, property: property, value: value,
+                       scope: scope, condition: condition, rule: rule };
+      // The frame's listener says whether it could show it (`applied`) and,
+      // for a removal, where it removed the declaration (`removedFrom`).
+      const detail = Object.assign({}, record);
       window.dispatchEvent(new CustomEvent('isonim-preview-set-declaration', {
-        detail: { id: id, path: path, property: property, value: value, scope: scope }
+        detail: detail
       }));
+      // A removal is recorded too, as the removal of that declaration from
+      // the rule it was removed from: a frame rebuilt from a document that
+      // still declares it (a Reset's write requests no reload, and the
+      // preview's document predates it) has to lose it again. Re-resolving
+      // the rule instead would find a lower rule and remove a declaration
+      // nothing removed, so a removal whose place is not known is not kept.
+      // An emptied override is recorded as before: its rule is the
+      // override's own.
+      //
+      // The records replay in the order the frame applied them: a record
+      // made again moves to the end. Updated in place, a key keeps its first
+      // position, and a shorthand recorded again (its removal, or a value)
+      // replayed BEFORE the sides recorded since its first commit: `padding:
+      // 20px` committed (its sides recorded after it as followers), then
+      // Reset, replayed the sides' 20px over the removal on the next
+      // rebuild. In the order applied, a replay does what the frame did --
+      // a shorthand set or removed after its sides resets them in its rule,
+      // a side set after its shorthand stays -- so no record needs to know
+      // which properties another covers.
+      delete store[key];
+      if (value === '' && !condition) {
+        if (detail.removedFrom) store[key] = Object.assign(record, { removedFrom: detail.removedFrom });
+      } else store[key] = record;
+      return detail.applied === true;
       })(""", writeCell, ");"].}
+    result = applied
   else:
+    # No preview to show it in, and nothing in one that could disagree.
     discard elementId
     discard property
     discard value
+    discard rule
+    result = true
 
-when defined(js):
-  proc inspectorCommitNowMs(): float {.importjs: "performance.now()".}
-else:
-  import std/monotimes
-  proc inspectorCommitNowMs(): float =
-    getMonoTime().ticks.float / 1_000_000.0
+proc forgetPreviewDeclarations*() =
+  ## Forget every value `applyPreviewStyle` is keeping for a rebuilt frame:
+  ## the source the preview is rebuilt from now carries them
+  ## (`EditorVM.previewSourceCaughtUp`).
+  ##
+  ## A record answers "what must a frame rebuilt from a document that
+  ## predates this edit show". Once the document is recomputed from the
+  ## written source, that document answers it. Kept, the record is a value
+  ## from before the write, and the reload puts it back over whatever the
+  ## file says by then: an undo's `width: 300px` replayed over the reload of
+  ## a canvas resize that wrote 270px. The records are keyed by element and
+  ## property and every recording path replaces its own, so only a path that
+  ## records nothing (the canvas resize and spacing handles, an agent
+  ## proposal) ever found a stale one -- which is why it looked like content
+  ## the history had seen before.
+  ##
+  ## A frame showing the values keeps them: this forgets what to put back, it
+  ## changes no document.
+  when defined(js):
+    {.emit: """
+      if (typeof window !== 'undefined' && window.__isonimPreviewDeclarations)
+        window.__isonimPreviewDeclarations = {};
+    """.}
+
+proc previewOverrideValue*(elementId, domPath, property,
+    condition: string): string =
+  ## What the preview's stylesheet declares for ``property`` in the
+  ## element's rule repeated under ``condition`` (a `@media` prelude), or ""
+  ## when it declares nothing there. A responsive override's commit expects
+  ## the source to say the same (`SourceEditPlan.expectedOldValue`), and its
+  ## undo puts this value back. Outside a browser there is no preview to ask.
+  when defined(js):
+    var found: cstring
+    let id = cstring(elementId)
+    let path = cstring(domPath)
+    let prop = cstring(property)
+    let media = cstring(condition)
+    {.emit: [found, """ = (function(id, path, property, condition) {
+      if (typeof document === 'undefined' || !property || !condition) return '';
+      for (const frame of document.querySelectorAll('iframe')) {
+        try {
+          if (typeof frame.contentWindow.__isonimOverrideValue !== 'function') continue;
+          const doc = frame.contentDocument;
+          const target = (id && doc.querySelector('[data-isonim-element-id="' + CSS.escape(id) + '"]')) ||
+            (path && doc.querySelector(path));
+          if (target) return frame.contentWindow.__isonimOverrideValue(id, path, property, condition) || '';
+        } catch (e) {}
+      }
+      return '';
+    })(""", id, ",", path, ",", prop, ",", media, ");"].}
+    result = $found
+  else:
+    discard elementId
+    discard domPath
+    discard property
+    discard condition
 
 proc commitInspectorValue*(vm: EditorVM; property, rawValue: string;
     scope: SourceScopeChoiceKind): PropertyCommitOutcome =
@@ -326,26 +480,31 @@ proc commitInspectorValue*(vm: EditorVM; property, rawValue: string;
   ## where ``applyInspectorValue`` (component_edit.nim:1625) is
   ## ``vm.editCssProperty(propName, normalizePrimitiveInputValue(...),
   ## scope, peoInspector)``. The normalisation is what turns ``6*4px``
-  ## into ``24px`` — ``evalNumericExpression`` inside
-  ## ``normalizePrimitiveInputValue`` is the expression parser, and it
-  ## is reached here exactly as the old path reached it.
+  ## into ``24px`` — ``normalizePrimitiveInputValue`` evaluates it with
+  ## the numeric field's evaluator (``numeric_expression``), and it is
+  ## reached here exactly as the old path reached it.
   ##
   ## What is NOT verbatim, and is the point of the exercise: the old
   ## path discarded both results. Every refusal below was already being
   ## computed and thrown away.
-  # Time this synchronous accepted commit through preview dispatch, not
-  # asynchronous source writes or a later browser frame/paint. The local
-  # route already has its own telemetry producer in editInspectorProperty.
-  let sharedPreviewStarted =
-    if scope != sskLocalInstance: inspectorCommitNowMs() else: 0.0
+  let previewStarted = nondet.now()
   let element = vm.inspector.selectedElement.val
   if element.tag.len == 0:
-    return refusal("Select an element before editing " & property & ".", scope)
+    # Plain words: the row the message sits under already names the field.
+    return refusal("Select an element first.", scope)
 
   let found = vm.inspectorProperty(property)
   if found.isNone:
-    return refusal("The selected element does not expose " & property & ".",
+    return refusal("Can't change " & propertyLabel(property) & " on this element.",
       scope)
+
+  # A preview left changed by a read that could not put it back decides
+  # nothing more: which rule an edit lands in, and whether the preview shows
+  # it, are read from its rules, and those are not the page's. Refused with
+  # the read's reason, in the status bar too, until it is replaced.
+  if vm.previewRefusesReads():
+    vm.refusePreviewRead(pcaEdit, vm.layerLabel(element.id))
+    return refusal(previewCaptureFaultMessage(vm.previewCaptureFault.val), scope)
 
   # The permission gate, read before the edit rather than at Save.
   # `applyWorkspaceFileEdits` refuses a read-only workspace with this
@@ -354,7 +513,7 @@ proc commitInspectorValue*(vm: EditorVM; property, rawValue: string;
   # the answer. Staging an edit that can never be written is itself a
   # silent failure, so the row says so at the keystroke.
   if not vm.workspacePermissions.val.writeSource:
-    return refusal("This workspace is read-only for source changes.", scope)
+    return refusal("This project is view-only, so changes cannot be saved.", scope)
 
   if vm.hasAsyncSourceProject:
     return refusal("The editor must confirm the source edit before applying it.", scope)
@@ -364,17 +523,26 @@ proc commitInspectorValue*(vm: EditorVM; property, rawValue: string;
     if reason.len > 0: return refusal(reason, scope)
   let normalized = normalizePrimitiveInputValue(property, rawValue)
 
+  # The shorthand sides this edit's rule decides, as the source renders
+  # them: returned by the edit itself, so the preview sets exactly the
+  # values this commit produced.
+  var followers: seq[(string, string)] = @[]
+  # The rule the writer writes, when it says (`previewRule`).
+  var rule = ""
   if scope == sskLocalInstance:
     let res = vm.editCssProperty(property, normalized, pesLocal, peoInspector)
     if res.status != pesAccepted:
       return refusal(firstDiagnosticMessage(res.diagnostics,
         "This edit to " & property & " was rejected."), scope)
+    followers = res.sideFollowers
   else:
     let res = vm.editSharedDesignProperty(property, normalized, scope)
     if res.status != pesAccepted:
       return refusal(firstDiagnosticMessage(res.diagnostics,
         "This scope has no source-backed writer in the project schema."),
         scope)
+    followers = res.sideFollowers
+    rule = res.previewRule
 
   # An accepted edit with no adapter is staged but unwritable. That is
   # a weaker condition than the two above — the journal is real and
@@ -393,16 +561,27 @@ proc commitInspectorValue*(vm: EditorVM; property, rawValue: string;
     elif selected.sourceKey.len > 0: selected.sourceKey
     else: selected.schemaKey
   if previewId.len > 0:
-    applyPreviewStyle(previewId, selected.domPath, property, normalized, scope)
-    # The write that follows must not reload the preview out from under this.
-    vm.previewShowsPendingEdits.val = true
-    if scope != sskLocalInstance:
-      vm.recordEditorTiming(epbkPropertyEditPreview,
-        max(0, int(ceil(inspectorCommitNowMs() - sharedPreviewStarted))),
-        "source-plan:" & property)
+    var shown = applyPreviewStyle(previewId, selected.domPath, property,
+      normalized, scope, rule = rule)
+    # A shorthand set through the CSSOM resets every longhand in its block,
+    # and a side set there wins in the CSSOM whatever the source's order: set
+    # the sides the edited rule decides to what the source renders, in order
+    # (`withRuleOrderedSides`).
+    for (side, sideValue) in followers:
+      if not applyPreviewStyle(previewId, selected.domPath, side, sideValue,
+          scope, rule = rule):
+        shown = false
+    # The write that follows must not reload the preview out from under this
+    # -- unless the preview could not show it (`applyPreviewStyle`): then that
+    # reload is what shows the written result.
+    if shown: vm.previewShowsPendingEdits.val = true
+    else: vm.previewMissesPendingEdits.val = true
 
   # The edit is staged; the browser layer debounces it into a write. Placed
   # after every refusal so a rejected edit never schedules one.
+  if scope != sskLocalInstance:
+    vm.recordEditorTiming(epbkPropertyEditPreview,
+      int(max(0'i64, (nondet.now() - previewStarted).inMilliseconds)), "source-plan:" & property)
   vm.noteCommitForAutoSave()
 
   PropertyCommitOutcome(ok: true, message: "", scope: scope,
@@ -442,7 +621,23 @@ type
     numericFormat*: proc(value: float): string {.closure.}
       ## Optional numeric display-to-CSS adapter; nil preserves ordinary rows.
     readOnlyReason*: proc(): string {.closure.}
+    unmeasured*: proc(): string {.closure.}
+      ## Why the preview's capture did not read the row's value at rest
+      ## (``PropertyInfo.unmeasured``), where the source states no
+      ## declaration either: a numeric row then shows nothing. Nil or "":
+      ## the row shows its value.
     commitAsync*: proc(value: string; done: proc(ok: bool) {.closure.}) {.closure.}
+    clipboard*: Signal[PropertyClipboardEntry]
+      ## The editor's property clipboard, behind the row's Copy property /
+      ## Paste property actions. Nil (a zeroed wiring) leaves them disabled.
+    resetReason*: proc(): string {.closure.}
+      ## Why the row's Reset cannot run now, or "" when the empty commit it
+      ## makes would be admitted and written (`propertyResetRefusal` at the
+      ## scope the row commits at). Reads source files: ask it when the user
+      ## reaches for Reset, untracked. Nil (a zeroed wiring) disables Reset.
+    resetAdmission*: proc(): string {.closure.}
+      ## `resetReason` without the question that reads source files, for a
+      ## control that shows Reset's availability reactively.
 
 proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
   ## Wire one row to ``property``.
@@ -459,35 +654,41 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
   let message = createSignal("")
   let rejected = createSignal(0)
 
-  proc currentChoices(): seq[SourceScopeChoice] =
-    let found = vm.inspectorProperty(capturedProperty)
+  proc selectedPreviewRefusal(property: string): string =
+    # The selected element's id and path, read in place (`inPlace`).
+    localPreviewRefusal(vm.inspector.selectedElement.inPlace.id,
+      vm.inspector.selectedElement.inPlace.domPath, property)
+
+  proc currentChoices(found: Option[PropertyInfo]): seq[SourceScopeChoice] =
     if found.isNone: return @[]
     result = vm.sourceScopeChoices(found.get)
     if not vm.hasAsyncSourceProject:
       discard vm.viewport.val
       discard vm.previewRenderedWidth.val
       discard vm.preview.sourceGeneration.val
-      let el = vm.inspector.selectedElement.val
-      let reason = localPreviewRefusal(el.id, el.domPath, capturedProperty)
+      let reason = selectedPreviewRefusal(capturedProperty)
       if reason.len > 0:
         for choice in result.mitems:
           if choice.kind == sskLocalInstance:
             choice.editable = false
             choice.reason = reason
 
-  proc effectiveScope(): SourceScopeChoiceKind =
-    let choices = currentChoices()
+  proc effectiveScope(choices: seq[SourceScopeChoice];
+      found: Option[PropertyInfo]): SourceScopeChoiceKind =
     if choices.len == 0:
       return sskLocalInstance
     if userPicked.val:
       for choice in choices:
         if choice.kind == selected.val:
           return selected.val
-    let found = vm.inspectorProperty(capturedProperty)
     if found.isNone:
       return sskLocalInstance
     let idx = defaultScopeIndex(choices, found.get)
     if idx >= 0 and idx < choices.len: choices[idx].kind else: sskLocalInstance
+
+  proc effectiveScope(): SourceScopeChoiceKind =
+    let found = vm.inspectorProperty(capturedProperty)
+    effectiveScope(currentChoices(found), found)
 
   proc commit(value: string) =
     let outcome = commitInspectorValue(vm, capturedProperty, value,
@@ -512,16 +713,22 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
   proc scopeOptions(): seq[CompactChoiceOption] =
     let found = vm.inspectorProperty(capturedProperty)
     let prop = if found.isSome: found.get else: PropertyInfo()
-    let choices = currentChoices()
+    # One snapshot for this operation, not a cache across renders or commits.
+    let choices = currentChoices(found)
     if choices.len == 0:
       return @[]
-    let active = effectiveScope()
+    let active = effectiveScope(choices, found)
     var selectedIndex = -1
     for i in 0 ..< choices.len:
       if choices[i].kind == active:
         selectedIndex = i
         break
     result = @[]
+    # Every chip refers to the same selection/story. Signal reads return
+    # value snapshots on JS; do not copy the complete element per option.
+    let targetId = vm.inspector.selectedElement.inPlace.id
+    let story = vm.selectedStory.val
+    let storyLabel = story.group & " / " & story.name
     for i in orderedScopeIndexes(choices, selectedIndex):
       let choice = choices[i]
       let kind = choice.kind
@@ -549,11 +756,12 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
         dataAttrs: @[("data-source-scope-editable",
           if editable: "true" else: "false"),
           ("data-source-scope-kind", $kind),
+          ("data-source-scope-label", kind.sourceScopeApplyLabel()),
           ("data-source-scope-schema", choice.schemaKey),
           ("data-source-scope-token", prop.tokenName),
           ("data-source-scope-count", $choice.usageCount),
-          ("data-source-scope-target", vm.inspector.selectedElement.val.id),
-          ("data-source-scope-story", vm.selectedStory.val.group & " / " & vm.selectedStory.val.name)] &
+          ("data-source-scope-target", targetId),
+          ("data-source-scope-story", storyLabel)] &
           refusalAttrs,
         onChoose: scopeChoiceHandler(choice))
 
@@ -572,19 +780,69 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
       commit(value)
       done(rejected.val == before)
 
+  proc readOnlyReason(): string =
+    if not vm.workspacePermissions.val.writeSource:
+      return "This project is view-only, so changes cannot be saved."
+    # A value the preview's capture did not read at rest (`unmeasured`):
+    # an edit would start from a value no one has seen, unless the source
+    # states the declaration (`authoredValue`), which is the value at rest.
+    block:
+      let unmeasured = vm.inspectorProperty(capturedProperty)
+      if unmeasured.isSome and unmeasured.get.unmeasured.len > 0 and
+          unmeasured.get.authoredValue.len == 0:
+        return unmeasured.get.unmeasured
+    let ready = vm.sourceAdapterReady.val
+    if not vm.hasAsyncSourceProject:
+      discard vm.viewport.val
+      discard vm.previewRenderedWidth.val
+      discard vm.preview.sourceGeneration.val
+      if effectiveScope() == sskLocalInstance:
+        return selectedPreviewRefusal(capturedProperty)
+      return ""
+    if not ready: return "Loading editable properties."
+    let property = vm.inspectorProperty(capturedProperty)
+    if property.isSome and property.get.origin == poSetStyle:
+      return "Read-only: native source editing does not own this inline declaration."
+    if property.isSome and property.get.nativeEditRefusal.len > 0:
+      return "Read-only: " & property.get.nativeEditRefusal
+    # An explicit binding that offers the property owns it even with no
+    # declaration (after Reset): the worker inserts a typed value into the
+    # binding's rule.
+    if property.isSome and (property.get.authoredValue.len > 0 or
+        property.get.nativeSourceOffered): return ""
+    # The project offers no declaration of it for this element. Where the
+    # preview's cascade says which declaration decides it, say so, as what the
+    # preview measures rather than as the reason: usually that rule (one the
+    # project does not opt in, or the inline style) is why a shared rule that
+    # also sets it is not offered, but a producer that cannot rank a page rule
+    # withholds the shared rule even where that rule itself decides.
+    let decider = if property.isSome: property.get.cascadeDecider else: ""
+    if decider.len > 0:
+      return "Read-only: no editable source declaration in this project owns " &
+        capturedProperty & " for this element (the preview measures " &
+        (if decider == "style": "its inline style"
+         else: cascadeDeciderPhrase(decider)) &
+        " as deciding it)."
+    "Read-only: no editable source declaration in this project owns " &
+      capturedProperty & "."
+
   InspectorRowWiring(
     cssProperty: capturedProperty,
     scopeSelected: selected,
     commitMessage: message,
     commitRejected: rejected,
     scopeOptions: scopeOptions,
-    sourceScopeChoices: currentChoices,
+    sourceScopeChoices: proc(): seq[SourceScopeChoice] =
+      currentChoices(vm.inspectorProperty(capturedProperty)),
     selectedSourceScope: proc(): Option[SourceScopeChoice] =
-      let active = effectiveScope()
-      for choice in currentChoices():
+      let found = vm.inspectorProperty(capturedProperty)
+      let choices = currentChoices(found)
+      let active = effectiveScope(choices, found)
+      for choice in choices:
         if choice.kind == active: return some(choice)
       none(SourceScopeChoice),
     commit: commit, commitAsync: asyncCommit,
+    clipboard: vm.inspector.propertyClipboard,
     authoredValue: proc(): string =
       let property = vm.inspectorProperty(capturedProperty)
       if property.isNone: return ""
@@ -593,22 +851,59 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
       # Existing synchronous adapters already provide authoring units in value.
       # Unitless display transforms (such as opacity percent) remain section-owned.
       let parsed = parseCssPropertyValue(capturedProperty, found.value)
-      if parsed.unit.len > 0: found.value else: "",
-    readOnlyReason: proc(): string =
-      if not vm.workspacePermissions.val.writeSource:
-        return "This workspace is read-only for source changes."
-      let ready = vm.sourceAdapterReady.val
-      if not vm.hasAsyncSourceProject:
-        discard vm.viewport.val
-        discard vm.previewRenderedWidth.val
-        discard vm.preview.sourceGeneration.val
-        if effectiveScope() == sskLocalInstance:
-          let el = vm.inspector.selectedElement.val
-          return localPreviewRefusal(el.id, el.domPath, capturedProperty)
-        return ""
-      if not ready: return "Loading editable properties."
+      if parsed.unit.len > 0: return found.value
+      # A value that is not a number -- a reference or function
+      # (`var(--space)`, `calc(100% - 8px)`), a keyword (`auto`, `normal`,
+      # `inherit`) -- is shown as written by a numeric row, as a native
+      # project's authored value is and as a box field shows it (editor spec
+      # "Visual box model"): after the row commits it, after an undo or
+      # another write puts it back, and when the row is rebuilt. A number
+      # typed over it is then written. A unitless number stays
+      # section-owned (opacity's percentage, a line-height ratio).
+      let text = found.value.strip()
+      if text.len > 0 and parseNumericDimension(text).value.isNone: text
+      else: "",
+    readOnlyReason: readOnlyReason,
+    unmeasured: proc(): string =
       let property = vm.inspectorProperty(capturedProperty)
-      if property.isSome and property.get.origin == poSetStyle:
-        return "Read-only: native source editing does not own this inline declaration."
-      if property.isSome and property.get.authoredValue.len > 0: return ""
-      "Read-only: the editor cannot safely edit this value’s source.")
+      if property.isNone or property.get.authoredValue.len > 0: return ""
+      property.get.unmeasured,
+    resetReason: proc(): string =
+      let reason = readOnlyReason()
+      if reason.len > 0: return reason
+      vm.propertyResetRefusal(capturedProperty, effectiveScope()),
+    resetAdmission: proc(): string =
+      let reason = readOnlyReason()
+      if reason.len > 0: return reason
+      vm.propertyResetRefusal(capturedProperty, effectiveScope(),
+        checkWrite = false))
+
+proc commitResponsiveOverrideValue*(vm: EditorVM; property, rawValue,
+    modeKey: string): PropertyCommitOutcome =
+  ## Commit a responsive override of ``property`` for the mode ``modeKey``
+  ## (editor spec "Full CSS Property Inspector": the Layout section's
+  ## responsive overrides): the same act-time refusals, preview, history and
+  ## automatic write as a row commit, through `commitResponsiveOverride`.
+  let target = vm.responsiveOverrideTarget(modeKey)
+  let selected = vm.inspector.selectedElement.val
+  let previous = previewOverrideValue(selected.id, selected.domPath, property,
+    target.breakpoint.condition)
+  let outcome = vm.commitResponsiveOverride(property, rawValue, previous,
+    target)
+  if not outcome.ok:
+    return refusal(outcome.message, sskSharedClass)
+  if not vm.sourceAdapterReady.val:
+    return PropertyCommitOutcome(ok: false,
+      message: "Staged, but no source edit adapter is ready to write it.",
+      scope: sskSharedClass, committedValue: outcome.plan.newValue)
+  let previewId =
+    if selected.id.len > 0: selected.id
+    elif selected.sourceKey.len > 0: selected.sourceKey
+    else: selected.schemaKey
+  if previewId.len > 0:
+    applyPreviewStyle(previewId, selected.domPath, property,
+      outcome.plan.newValue, sskSharedClass, outcome.plan.breakpointCondition)
+    vm.previewShowsPendingEdits.val = true
+  vm.noteCommitForAutoSave()
+  PropertyCommitOutcome(ok: true, message: "", scope: sskSharedClass,
+    committedValue: outcome.plan.newValue)

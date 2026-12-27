@@ -2,8 +2,13 @@
 ##
 ## Renders travel app components using IsoNim's ui DSL.
 ## All styling uses Wanderlust design tokens from foundations/tokens.nim.
+##
+## A component with a ViewModel (components/viewmodels.nim) renders from it:
+## the data comes from its signals and every derived value from its memos, so
+## the view computes no label or figure of its own, only presentation (colors,
+## gradients, layout). A view renders the ViewModel's state when it is built.
 
-import isonim/core/computation
+import isonim/core/[signals, computation]
 import isonim/dsl/ui
 import examples/wanderlust/foundations/tokens
 import examples/wanderlust/components/viewmodels
@@ -23,7 +28,10 @@ proc destGradient(dest: Destination): string =
   of 4: "linear-gradient(135deg, #F2CC8F 0%, #E07A5F 50%, #3D7C8C 100%)"  # amber → terracotta → teal
   else: "linear-gradient(135deg, #3D7C8C 0%, #5BA3B5 40%, #F2A68B 100%)"  # teal → peach
 
-proc renderDestinationCard*[R, E](r: R; dest: Destination): E =
+proc renderDestinationCard*[R, E](r: R; vm: DestinationCardVM): E =
+  let dest = vm.destination.val
+  let priceAmount = vm.priceAmount.val
+  let reviewCountLabel = vm.reviewCountLabel.val
   let saved = dest.isSaved
   let gradient = destGradient(dest)
   ui(r):
@@ -88,12 +96,12 @@ proc renderDestinationCard*[R, E](r: R; dest: Destination): E =
                  color = colorTextPrimary):
               text $dest.rating
             span(font_size = fontSizeXs & "px", color = colorTextTertiary):
-              text "(" & $dest.reviewCount & ")"
+              text reviewCountLabel
           # Price
           tdiv(display = "flex", align_items = "baseline", gap = "2px"):
             span(font_size = fontSizeLg & "px", font_weight = fontWeightBold,
                  color = colorTextPrimary):
-              text "$" & $dest.pricePerNight
+              text priceAmount
             span(font_size = fontSizeXs & "px", color = colorTextTertiary):
               text "/night"
 
@@ -101,7 +109,8 @@ proc renderDestinationCard*[R, E](r: R; dest: Destination): E =
 # TripCard
 # ===========================================================================
 
-proc renderTripCard*[R, E](r: R; trip: Trip): E =
+proc renderTripCard*[R, E](r: R; vm: TripCardVM): E =
+  let trip = vm.trip.val
   let statusColor = case trip.status
     of tsPlanning: colorAccent
     of tsUpcoming: colorSecondary
@@ -109,15 +118,8 @@ proc renderTripCard*[R, E](r: R; trip: Trip): E =
     of tsCompleted: colorSuccess
     of tsCancelled: colorNeutral400
 
-  let statusLabel = case trip.status
-    of tsPlanning: "Planning"
-    of tsUpcoming: "Upcoming"
-    of tsActive: "In Progress"
-    of tsCompleted: "Completed"
-    of tsCancelled: "Cancelled"
-
-  let budgetPct = if trip.totalBudget > 0:
-    (trip.spentBudget * 100) div trip.totalBudget else: 0
+  let statusLabel = vm.statusLabel.val
+  let budgetPct = vm.budgetPercent.val
 
   ui(r):
     tdiv(width = "320px", border_radius = radiusLg & "px",
@@ -185,7 +187,8 @@ proc renderTripCard*[R, E](r: R; trip: Trip): E =
 # ActivityItem
 # ===========================================================================
 
-proc renderActivityItem*[R, E](r: R; act: Activity): E =
+proc renderActivityItem*[R, E](r: R; vm: ActivityItemVM): E =
+  let act = vm.activity.val
   let catColor = case act.category
     of "Sightseeing": colorSecondary
     of "Food": colorPrimary
@@ -193,12 +196,7 @@ proc renderActivityItem*[R, E](r: R; act: Activity): E =
     of "Transport": colorNeutral500
     else: colorNeutral400
 
-  let catIcon = case act.category
-    of "Sightseeing": "\xF0\x9F\x8F\x9B"
-    of "Food": "\xF0\x9F\x8D\xBD"
-    of "Rest": "\xF0\x9F\x92\x86"
-    of "Transport": "\xF0\x9F\x9A\x97"
-    else: "\xF0\x9F\x93\x8D"
+  let catIcon = vm.categoryIcon.val
 
   ui(r):
     tdiv(display = "flex", gap = space3 & "px", padding = space3 & "px " & space4 & "px",
@@ -255,8 +253,9 @@ proc renderActivityItem*[R, E](r: R; act: Activity): E =
 # ReviewCard
 # ===========================================================================
 
-proc renderReviewCard*[R, E](r: R; rev: Review): E =
-  let fullStars = int(rev.rating)
+proc renderReviewCard*[R, E](r: R; vm: ReviewCardVM): E =
+  let rev = vm.review.val
+  let fullStars = vm.filledStars.val
   ui(r):
     tdiv(padding = space4 & "px", background_color = colorBgPrimary,
          border_radius = radiusMd & "px",
@@ -300,9 +299,13 @@ proc renderReviewCard*[R, E](r: R; rev: Review): E =
 # SearchBar
 # ===========================================================================
 
-proc renderSearchBar*[R, E](r: R; query: string = "";
-                             suggestions: seq[string] = @[]): E =
-  let hasQuery = query.len > 0
+proc renderSearchBar*[R, E](r: R; vm: SearchBarVM): E =
+  ## The suggestions dropdown shows while the ViewModel says it is open
+  ## (`hasSuggestions`: the bar is active and has suggestions).
+  let query = vm.query.val
+  let hasQuery = vm.hasQuery.val
+  let showSuggestions = vm.hasSuggestions.val
+  let suggestions = vm.suggestions.val
   ui(r):
     tdiv(display = "flex", flex_direction = "column", width = "100%",
          position = "relative"):
@@ -325,7 +328,7 @@ proc renderSearchBar*[R, E](r: R; query: string = "";
             text "\xC3\x97"
 
       # Suggestions dropdown
-      if suggestions.len > 0:
+      if showSuggestions:
         tdiv(position = "absolute", top = "52px", left = "0", right = "0",
              background_color = colorBgPrimary, border_radius = radiusMd & "px",
              box_shadow = elevationLg, border = "1px solid " & colorNeutral200,
@@ -336,6 +339,95 @@ proc renderSearchBar*[R, E](r: R; query: string = "";
                  font_size = fontSizeSm & "px", color = colorTextSecondary,
                  cursor = "pointer"):
               text sug
+
+# ===========================================================================
+# Profile
+# ===========================================================================
+
+proc renderProfile*[R, E](r: R; vm: ProfileVM): E =
+  ## A traveler's profile: the avatar (the image, or else the name's
+  ## initial) and the name, the three counts, the saved destinations and the
+  ## past trips, each list with a line in place of an empty one.
+  let name = vm.name.val
+  let avatarUrl = vm.avatarUrl.val
+  let initial = vm.initial.val
+  let tripsLabel = vm.tripsLabel.val
+  let countriesLabel = vm.countriesLabel.val
+  let savedLabel = vm.savedLabel.val
+  let saved = vm.savedDestinations.val
+  let past = vm.pastTrips.val
+  ui(r):
+    tdiv(display = "flex", flex_direction = "column", gap = space4 & "px",
+         padding = space5 & "px", background_color = colorBgPrimary,
+         border_radius = radiusLg & "px", box_shadow = elevationSm):
+
+      # Avatar and name
+      tdiv(display = "flex", align_items = "center", gap = space4 & "px"):
+        if avatarUrl.len > 0:
+          img(src = avatarUrl, alt = name, width = "64px", height = "64px",
+              border_radius = "32px")
+        else:
+          tdiv(width = "64px", height = "64px", border_radius = "32px",
+               background_color = colorPrimarySubtle,
+               display = "flex", align_items = "center",
+               justify_content = "center",
+               font_family = fontFamilyDisplay, font_size = fontSizeXl & "px",
+               font_weight = fontWeightBold, color = colorPrimary):
+            text initial
+        span(font_family = fontFamilyDisplay, font_size = fontSizeXl & "px",
+             font_weight = fontWeightBold, color = colorTextPrimary):
+          text name
+
+      # Counts
+      tdiv(display = "flex", gap = space3 & "px", flex_wrap = "wrap"):
+        for label in [tripsLabel, countriesLabel, savedLabel]:
+          let l = label
+          tdiv(flex = "1", padding = space3 & "px",
+               background_color = colorBgSecondary,
+               border_radius = radiusMd & "px", text_align = "center",
+               font_size = fontSizeSm & "px", font_weight = fontWeightSemibold,
+               color = colorTextPrimary):
+            text l
+
+      # Saved destinations
+      tdiv(display = "flex", flex_direction = "column", gap = space2 & "px"):
+        span(font_family = fontFamilyDisplay, font_size = fontSizeLg & "px",
+             font_weight = fontWeightBold, color = colorTextPrimary):
+          text "Saved destinations"
+        if saved.len == 0:
+          span(font_size = fontSizeSm & "px", color = colorTextTertiary):
+            text "Nothing saved yet"
+        for dest in saved:
+          let d = dest
+          tdiv(display = "flex", justify_content = "space-between",
+               align_items = "baseline", padding = space2 & "px 0",
+               border_bottom = "1px solid " & colorNeutral200):
+            span(font_size = fontSizeMd & "px", font_weight = fontWeightMedium,
+                 color = colorTextPrimary):
+              text d.name
+            span(font_size = fontSizeSm & "px", color = colorTextSecondary):
+              text d.country
+
+      # Past trips
+      tdiv(display = "flex", flex_direction = "column", gap = space2 & "px"):
+        span(font_family = fontFamilyDisplay, font_size = fontSizeLg & "px",
+             font_weight = fontWeightBold, color = colorTextPrimary):
+          text "Past trips"
+        if past.len == 0:
+          span(font_size = fontSizeSm & "px", color = colorTextTertiary):
+            text "No past trips yet"
+        for trip in past:
+          let t = trip
+          tdiv(display = "flex", flex_direction = "column", gap = "2px",
+               padding = space2 & "px 0",
+               border_bottom = "1px solid " & colorNeutral200):
+            span(font_size = fontSizeMd & "px", font_weight = fontWeightMedium,
+                 color = colorTextPrimary):
+              text t.name
+            span(font_size = fontSizeSm & "px", color = colorTextSecondary):
+              text t.destination
+            span(font_size = fontSizeXs & "px", color = colorTextTertiary):
+              text t.startDate & " \xE2\x86\x92 " & t.endDate
 
 # ===========================================================================
 # FilterChip

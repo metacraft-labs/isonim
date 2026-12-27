@@ -1,10 +1,74 @@
 ## JSON-RPC delivery registry. Browser leases, connection epochs and credentials
 ## isolate instances. Only an application acknowledgement completes an operation.
 import std/[asyncdispatch, asynchttpserver, json, locks, os, strutils, sysrand, tables, times, monotimes, sets]
+import ../../server/constant_time
+import ../../i18n/sha256 as digestlib
+import ./cors
+
+# Credentials. The bootstrap secret and each browser token are held by value
+# and compared with `constantTimeEquals`, never with `==` or `!=`. Agent
+# control tokens are not table keys either: each scope is stored under the
+# SHA-256 digest of its token, and admission confirms that digest with
+# `constantTimeEquals`. An early-exit comparison answers faster the more
+# leading bytes of a guess are right, which leaks the secret to a client that
+# can time its requests. A hash-table lookup does that comparison on its key,
+# so the key is the digest. The raw token is never stored and never logged:
+# the registry keeps only its digest, and hands the token to the caller once.
+
+
+const
+  maxEditConditionAnswers* = 64
+    ## The most condition answers one native inspector edit may carry.
+  maxEditConditionLength* = 512
+    ## The longest condition (an at-rule prelude) an answer may name.
+
+proc validEditConditions*(value: JsonNode): string =
+  ## Why ``value`` is not a native inspector edit's `conditions` (the
+  ## preview's answers for the stylesheet's conditions, {prelude: holds}),
+  ## or "" when it is: an object of at most `maxEditConditionAnswers`
+  ## booleans, each named by a `@media` or `@supports` prelude of at most
+  ## `maxEditConditionLength` bytes. Shared by the control route and the
+  ## native worker, so both refuse the same requests.
+  if value == nil or value.kind != JObject:
+    return "conditions must be an object of answers"
+  if value.len > maxEditConditionAnswers:
+    return "at most " & $maxEditConditionAnswers & " condition answers, not " & $value.len
+  for condition, holds in value:
+    if condition.len > maxEditConditionLength:
+      return "a condition is at most " & $maxEditConditionLength & " bytes long"
+    let lower = condition.strip().toLowerAscii()
+    var known = false
+    for keyword in ["@media", "@supports"]:
+      if lower.startsWith(keyword) and (lower.len == keyword.len or
+          lower[keyword.len] notin {'a'..'z', '0'..'9', '-', '_'}):
+        known = true
+    if not known:
+      return "a condition must be a @media or @supports prelude"
+    if holds.kind != JBool:
+      return "each condition's answer must be true or false"
+  ""
+
+proc validNativeRestoreWrite*(value: JsonNode): bool =
+  ## The exact shape of a native removal's undo receipt: the file, the offset
+  ## and whole lines a removal replaced, whether its lines were unique when
+  ## written, and the SHA-1 of the file it left. Shared with the native worker.
+  if value == nil or value.kind != JObject or value.len != 6: return false
+  for (key, kind) in [("file", JString), ("offset", JInt), ("before", JString),
+      ("after", JString), ("unique", JBool), ("afterHash", JString)]:
+    if value{key} == nil or value[key].kind != kind: return false
+  value["file"].getStr().len > 0 and value["offset"].getInt() >= 0 and
+    value["afterHash"].getStr().len == 40
 
 type
   ControlScope* = object
     workspace*, instance*, epoch*, conversation*, token*: string
+  IssuedAgentToken = object
+    ## An agent credential as the registry keeps it. `digest` is the SHA-256
+    ## of the raw token and is the table key; admission confirms it with
+    ## `constantTimeEquals`. `scope.token` is always empty: the secret is
+    ## handed back to the caller and never kept.
+    digest: string
+    scope: ControlScope
   ControlInstance = ref object
     scope: ControlScope
     browserToken: string
@@ -16,7 +80,7 @@ type
   EditorControlRegistry* = ref object
     lock: Lock
     instances: OrderedTable[string, ControlInstance]
-    tokens: Table[string, ControlScope]
+    tokens: Table[string, IssuedAgentToken]
     endpoint*: string
     browserBootstrap: string
   ControlError* = object of CatchableError
@@ -29,7 +93,7 @@ proc credential(): string =
 
 proc newEditorControlRegistry*(browserBootstrap = getEnv("ISONIM_EDITOR_BROWSER_BOOTSTRAP")): EditorControlRegistry =
   result = EditorControlRegistry(instances: initOrderedTable[string, ControlInstance](),
-    tokens: initTable[string, ControlScope](), browserBootstrap: browserBootstrap)
+    tokens: initTable[string, IssuedAgentToken](), browserBootstrap: browserBootstrap)
   initLock(result.lock)
 
 proc rpcError(id: JsonNode; code: int; message: string): JsonNode =
@@ -60,24 +124,114 @@ proc requireInstance(reg: EditorControlRegistry; params: JsonNode;
     raise newException(ControlError, "disconnected_instance")
 
 proc browserAuthorized(instance: ControlInstance; token: string) =
-  if token.len == 0 or token != instance.browserToken:
+  if token.len == 0 or not constantTimeEquals(token, instance.browserToken):
     raise newException(ControlError, "browser_credential_required")
+
+proc tokenDigest(token: string): string =
+  ## Lower-hex SHA-256 of an agent control token. Registry keys are this
+  ## digest; the raw token is never stored and never logged.
+  digestlib.toHex(digestlib.sha256(token))
+
+proc rememberAgent(reg: EditorControlRegistry; digest: string; scope: ControlScope) =
+  ## Stores ``scope`` under ``digest``, the digest of its token, without the
+  ## token itself.
+  var kept = scope
+  kept.token = ""
+  reg.tokens[digest] = IssuedAgentToken(digest: digest, scope: kept)
+
+proc storedAgent(reg: EditorControlRegistry; digest: string): IssuedAgentToken =
+  ## The grant keyed by ``digest`` (the digest of a presented token),
+  ## confirmed in constant time. A miss or a mismatched digest yields an
+  ## empty `digest`, which callers reject.
+  var issued = reg.tokens.getOrDefault(digest)
+  if not constantTimeEquals(digest, issued.digest):
+    issued = IssuedAgentToken()
+  result = issued
+
+const AgentRpcMethods* = ["editor.state", "editor.capabilities", "editor.stories",
+    "editor.elements", "editor.instances", "editor.command", "editor.wait"]
+  ## The RPC methods an agent control credential may call without the
+  ## daemon's launch token (SEC-972): an explicit allow-list. Every other
+  ## method (`editor.register`, which mints credentials, and the browser
+  ## methods) and every other route need the launch token, which agents
+  ## never hold.
+
+proc agentRpcAdmitted*(reg: EditorControlRegistry; body, credential: string): bool {.gcsafe.} =
+  ## Whether a `/api/editor/rpc` request without the launch token is admitted:
+  ## its body is one JSON-RPC call of a method in `AgentRpcMethods` and
+  ## `credential` (its `X-IsoNim-Control`) is an agent credential this
+  ## registry issued, found by its digest and confirmed in constant time. The
+  ## RPC's own per-method checks still run afterwards.
+  if credential.len == 0: return false
+  var request: JsonNode
+  try: request = parseJson(body)
+  except CatchableError: return false
+  if request.kind != JObject or request{"method"} == nil or
+     request{"method"}.kind != JString or
+     request{"method"}.getStr() notin AgentRpcMethods:
+    return false
+  {.cast(gcsafe).}:
+    acquire(reg.lock)
+    try: result = reg.storedAgent(tokenDigest(credential)).digest.len > 0
+    finally: release(reg.lock)
 
 proc agentAuthorized(reg: EditorControlRegistry; instance: ControlInstance;
     token: string): ControlScope =
-  if not reg.tokens.hasKey(token): raise newException(ControlError, "invalid_control_credential")
-  result = reg.tokens[token]
+  ## The scope of the agent credential ``token`` (its `token` field empty),
+  ## admitted for ``instance``. The token is hashed once, before the table
+  ## is touched.
+  let issued = reg.storedAgent(tokenDigest(token))
+  if issued.digest.len == 0: raise newException(ControlError, "invalid_control_credential")
+  result = issued.scope
   if result.workspace != instance.scope.workspace or result.instance != instance.scope.instance or
       result.epoch != instance.scope.epoch:
     raise newException(ControlError, "credential_scope_mismatch")
 
-proc validateBrowserScope*(reg: EditorControlRegistry; node: JsonNode; token: string): ControlScope =
+proc validateBrowserScope*(reg: EditorControlRegistry; node: JsonNode; token: string;
+    renewLease = false): ControlScope =
+  ## Admits a browser-originated agent route for the tab that holds ``node``'s
+  ## instance. By default the tab's lease must be live.
+  ##
+  ## ``renewLease`` is for session admission only (``handleSessions``): a
+  ## request carrying the tab's exact browser credential is as much proof of a
+  ## live, mounted tab as its poll, so it renews an expired lease the way
+  ## ``editor.poll`` does. Renewal happens only after the workspace, epoch and
+  ## browser credential all match, and never for an explicitly disconnected,
+  ## replaced or retired instance. An agent or another tab's credential is
+  ## refused before the lease is touched. Other browser routes must not pass it.
   acquire(reg.lock)
   try:
-    let instance = reg.requireInstance(node)
+    let instance = reg.requireInstance(node, allowExpiredLease = renewLease)
     instance.browserAuthorized(token)
+    if renewLease: instance.touched = getMonoTime()
     result = instance.scope
   finally: release(reg.lock)
+
+proc retire(reg: EditorControlRegistry; instance: ControlInstance) =
+  ## Revokes an instance for good: it can no longer be polled, renewed or
+  ## targeted, and every agent credential scoped to it is withdrawn.
+  instance.connected = false
+  var digests: seq[string]
+  for digest, issued in reg.tokens:
+    if issued.scope.instance == instance.scope.instance: digests.add digest
+  for digest in digests: reg.tokens.del(digest)
+
+proc retireReplaced(reg: EditorControlRegistry; replaced: JsonNode) =
+  ## A tab that re-registers names the identity it leaves (``replaces``), with
+  ## that identity's browser credential. Retiring it here makes the switch
+  ## final even if the tab's fire-and-forget ``editor.disconnect`` was lost, so
+  ## the tab cannot later renew an identity it has left. Only the exact
+  ## credential retires an instance; anything else is ignored rather than
+  ## refused, so a stale or unknown identity never blocks the new registration.
+  if replaced == nil or replaced.kind != JObject: return
+  let id = replaced{"instance"}.getStr()
+  if id.len == 0 or not reg.instances.hasKey(id): return
+  let instance = reg.instances[id]
+  let token = replaced{"browserToken"}.getStr()
+  if token.len == 0 or not constantTimeEquals(token, instance.browserToken) or
+      replaced{"workspace"}.getStr() != instance.scope.workspace or
+      replaced{"epoch"}.getStr() != instance.scope.epoch: return
+  reg.retire(instance)
 
 proc bindConversation*(reg: EditorControlRegistry; scope: ControlScope; conversation: string): ControlScope =
   acquire(reg.lock)
@@ -89,26 +243,28 @@ proc bindConversation*(reg: EditorControlRegistry; scope: ControlScope; conversa
     result = scope
     result.conversation = conversation
     result.token = credential()
-    reg.tokens[result.token] = result
+    reg.rememberAgent(tokenDigest(result.token), result)
   finally: release(reg.lock)
 
 proc rebindConversation*(reg: EditorControlRegistry; scope: ControlScope; conversation: string): ControlScope =
   acquire(reg.lock)
   try:
-    if not reg.tokens.hasKey(scope.token): raise newException(ControlError, "revoked_control_scope")
+    let digest = tokenDigest(scope.token)
+    if reg.storedAgent(digest).digest.len == 0:
+      raise newException(ControlError, "revoked_control_scope")
     result = scope
     result.conversation = conversation
-    reg.tokens[scope.token] = result
+    reg.rememberAgent(digest, result)
   finally: release(reg.lock)
 
 proc revokeConversation*(reg: EditorControlRegistry; conversation: string) {.gcsafe.} =
   {.cast(gcsafe).}:
     acquire(reg.lock)
     try:
-      var tokens: seq[string]
-      for token, scope in reg.tokens:
-        if scope.conversation == conversation: tokens.add token
-      for token in tokens: reg.tokens.del(token)
+      var digests: seq[string]
+      for digest, issued in reg.tokens:
+        if issued.scope.conversation == conversation: digests.add digest
+      for digest in digests: reg.tokens.del(digest)
       for instance in reg.instances.values:
         for id, operation in instance.operations.mpairs:
           if operation{"request", "conversation"}.getStr() == conversation and
@@ -116,6 +272,29 @@ proc revokeConversation*(reg: EditorControlRegistry; conversation: string) {.gcs
             operation["status"] = %"rejected"
             operation["error"] = %"conversation_closed"
     finally: release(reg.lock)
+
+proc renewsBrowserLease*(methodName: string; params: JsonNode): bool =
+  ## The browser RPCs that renew an expired lease, each only for the tab's
+  ## exact browser credential (checked by the caller before renewing).
+  ##
+  ## The poll, and the source writes the tab starts: the inspector edit or
+  ## undo admission (``editor.inspector-source``), the binding-metadata
+  ## admission (``editor.bindings-source``), and the source authorization the
+  ## launcher makes as any tab-started write begins (``editor.source-authorize``
+  ## without ``admit``). That authorization covers those inspector and binding
+  ## writes and also the tab applying an agent-queued create-story or build,
+  ## which the tab starts with its own credential after the agent queued it.
+  ## Each request carries the tab's exact browser credential when the tab sent
+  ## it, so it proves a live tab as well as a poll does, and a tab that stalled
+  ## past the lease must not lose that write. The launcher's second authorization, after it has waited for
+  ## the project lock (``admit: true``), does not renew: the wait may have
+  ## outlived the tab, so the write is admitted only while the lease is live,
+  ## which the first authorization or the tab's resumed polling keeps it.
+  ## Every other method requires a live lease.
+  case methodName
+  of "editor.poll", "editor.inspector-source", "editor.bindings-source": true
+  of "editor.source-authorize": params{"admit"} == nil or params{"admit"}.kind == JBool and not params{"admit"}.getBool()
+  else: false
 
 proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string): JsonNode =
   if request == nil or request.kind != JObject:
@@ -132,11 +311,13 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
   acquire(reg.lock)
   try:
     var output: JsonNode
+    var agentScope: ControlScope  # set once, by the one agent admission below
     if methodName == "editor.register":
-      if reg.browserBootstrap.len == 0 or token != reg.browserBootstrap:
+      if reg.browserBootstrap.len == 0 or not constantTimeEquals(token, reg.browserBootstrap):
         raise newException(ControlError, "browser_bootstrap_required")
       let workspace = params{"workspace"}.getStr()
       if workspace.len == 0: raise newException(ControlError, "missing_workspace")
+      reg.retireReplaced(params{"replaces"})
       var scope = ControlScope(workspace: workspace, instance: credential(), epoch: credential())
       scope.token = credential()
       let browserToken = credential()
@@ -144,25 +325,41 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
         connected: true, touched: getMonoTime(), snapshot: params{"state"},
         operations: initOrderedTable[string, JsonNode](), acknowledgedOperations: initHashSet[string]())
       reg.instances[scope.instance] = instance
-      reg.tokens[scope.token] = scope
+      reg.rememberAgent(tokenDigest(scope.token), scope)
       output = %* {"workspace": scope.workspace, "instance": scope.instance, "epoch": scope.epoch,
         "browserToken": browserToken, "controlToken": scope.token, "leaseSeconds": BrowserLeaseSeconds}
     else:
       # A still-mounted tab may renew an expired transport lease with its exact
-      # browser credential. Explicit disconnect/replacement remains revoked;
-      # agents cannot renew leases and remain denied until a successful poll.
-      let instance = reg.requireInstance(params, allowExpiredLease = methodName == "editor.poll")
+      # browser credential: by poll, by the source writes the tab starts (see
+      # ``renewsBrowserLease``), and by session admission (``validateBrowserScope``
+      # with ``renewLease``). No other browser method renews an expired lease;
+      # ``editor.ack`` only refreshes a live one. Explicit disconnect/replacement
+      # remains revoked; agents cannot renew leases and remain denied until the
+      # tab renews it.
+      let renews = renewsBrowserLease(methodName, params)
+      let instance = reg.requireInstance(params, allowExpiredLease = renews)
       if methodName in ["editor.poll", "editor.ack", "editor.disconnect", "editor.preference", "editor.approve", "editor.source-authorize", "editor.inspector-source", "editor.bindings-source"]:
         instance.browserAuthorized(token)
-      else: discard reg.agentAuthorized(instance, token)
+        # Only after the exact browser credential matched.
+        if renews: instance.touched = getMonoTime()
+      else: agentScope = reg.agentAuthorized(instance, token)
       case methodName
       of "editor.state", "editor.capabilities", "editor.stories", "editor.elements":
-        if instance.snapshot == nil: raise newException(ControlError, "instance_not_ready")
-        case methodName
-        of "editor.capabilities": output = instance.snapshot{"capabilities"}
-        of "editor.stories": output = instance.snapshot{"stories"}
-        of "editor.elements": output = instance.snapshot{"elements"}
-        else: output = instance.snapshot
+        # The tab's last state, which only the tab writes (at registration
+        # any JSON, later only an object): each method reads only what that
+        # state holds, and answers an error, never a result it does not have.
+        let snapshot = instance.snapshot
+        if snapshot == nil or snapshot.kind != JObject:
+          raise newException(ControlError, "instance_not_ready")
+        if methodName == "editor.state":
+          output = snapshot
+        else:
+          # `capabilities`, `stories` and `elements` are arrays.
+          let key = methodName["editor.".len .. ^1]
+          let value = snapshot{key}
+          if value == nil or value.kind != JArray:
+            raise newException(ControlError, "instance_state_incomplete: " & key)
+          output = value
       of "editor.instances":
         # Discovery remains credential-scoped; no other tab's state or credential leaks.
         output = %* [{"workspace": instance.scope.workspace, "instance": instance.scope.instance,
@@ -198,10 +395,29 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
             raise newException(ControlError, "invalid_binding_source_request")
         else:
           for key, value in request:
-            if key notin ["commandId", "command", "storyId", "target", "schemaKey", "property", "value", "expectedValue", "expectedSourceHash", "expectedRevision", "viewportWidth", "sourceValue"]:
+            if key notin ["commandId", "command", "storyId", "target", "schemaKey", "property", "value", "expectedValue", "expectedSourceHash", "expectedRevision", "viewportWidth", "sourceValue", "restoreWrite", "conditions", "expectedPriority"]:
               raise newException(ControlError, "unknown_inspector_source_field")
             if key in ["expectedRevision", "viewportWidth"]:
               if value.kind != JInt: raise newException(ControlError, "invalid_inspector_source_field_type")
+            elif key == "expectedPriority":
+              # Whether the declaration an undo or redo writes carried an
+              # `!important` when its edit was written, as the worker
+              # reported it then; the worker refuses a change since.
+              if value.kind != JString or value.getStr() notin ["important", "normal"]:
+                raise newException(ControlError, "invalid_inspector_source_field_type")
+            elif key == "conditions":
+              # The preview's answers for the stylesheet's conditions
+              # ({prelude: holds}); the worker writes with them and checks
+              # them again (`css_patch.validEditConditions`).
+              if validEditConditions(value).len > 0:
+                raise newException(ControlError, "invalid_inspector_source_conditions")
+            elif key == "restoreWrite":
+              # Undo of a removal (Reset / Fill Delete): the removal's line
+              # receipt, in exactly the shape the native worker accepts
+              # (tools/isonim_review/cmd_source_project.nim). The worker, not
+              # this admission, decides whether it restores only that line.
+              if not validNativeRestoreWrite(value):
+                raise newException(ControlError, "invalid_inspector_source_field_type")
             elif value.kind != JString:
               raise newException(ControlError, "invalid_inspector_source_field_type")
           for key in ["commandId", "command", "storyId", "target", "schemaKey", "property", "value", "expectedValue", "expectedSourceHash", "expectedRevision", "viewportWidth"]:
@@ -255,7 +471,7 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
           operation["sourcePhase"] = %"waiting"
         output = operation["request"]
       of "editor.command":
-        let scope = reg.agentAuthorized(instance, token)
+        let scope = agentScope
         let commandId = params{"commandId"}.getStr()
         if commandId.len == 0: raise newException(ControlError, "missing_command_id")
         for key, value in params:
@@ -280,7 +496,7 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
       of "editor.wait":
         let commandId = params{"operationId"}.getStr()
         if not instance.operations.hasKey(commandId): raise newException(ControlError, "unknown_operation")
-        let scope = reg.agentAuthorized(instance, token)
+        let scope = agentScope
         output = instance.operations[commandId]
         if output{"request", "conversation"}.getStr() != scope.conversation:
           raise newException(ControlError, "operation_scope_mismatch")
@@ -315,11 +531,7 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
         instance.touched = getMonoTime()
         instance.publishSnapshot(params{"state"})
       of "editor.disconnect":
-        instance.connected = false
-        var tokens: seq[string]
-        for key, scope in reg.tokens:
-          if scope.instance == instance.scope.instance: tokens.add key
-        for key in tokens: reg.tokens.del(key)
+        reg.retire(instance)
         output = %* {"disconnected": true}
       # These methods are intentionally UI-only. Delivery of approved state still
       # goes through the same browser ACK path; an agent token cannot call either.
@@ -358,12 +570,11 @@ proc rpcDispatch*(reg: EditorControlRegistry; request: JsonNode; token: string):
 proc makeControlHandler*(reg: EditorControlRegistry): proc(req: Request): Future[void] {.gcsafe.} =
   result = proc(req: Request): Future[void] {.async, gcsafe.} =
     if req.reqMethod != HttpPost:
-      await req.respond(Http405, "{}")
+      await req.respond(Http405, "{}", req.withCors([]))
       return
     var output: JsonNode
     {.cast(gcsafe).}:
       try: output = reg.rpcDispatch(parseJson(req.body), req.headers.getOrDefault("X-IsoNim-Control"))
       except CatchableError: output = rpcError(newJNull(), -32700, "parse_error")
-    await req.respond(Http200, $output, newHttpHeaders([
-      ("Content-Type", "application/json"), ("Cache-Control", "no-store"),
-      ("Access-Control-Allow-Origin", "*"), ("Access-Control-Allow-Headers", "Content-Type, X-IsoNim-Control")]))
+    await req.respond(Http200, $output, req.withCors([
+      ("Content-Type", "application/json"), ("Cache-Control", "no-store")]))

@@ -20,14 +20,15 @@ import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/css_color_literal
+import isonim/editor/views/ct_icons
 import isonim/editor/views/widgets/[property_commit, property_row, anchored_popover, variable_chip]
 
 const
-  textMuted = "#6B6F80"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  border = "#2A2C3A"
-  bgInput = "#1A1B22"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  border = "var(--isonim-border, #E5E0D7)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
 
 const colorPropertyNames = [
   "background-color", "color", "border-color", "outline-color",
@@ -35,7 +36,11 @@ const colorPropertyNames = [
   "border-bottom-color", "border-left-color"]
 
 func looksLikeColor*(value: string): bool =
-  literalColorChannels(value).valid
+  ## Any CSS <color> (editor spec "Section catalogue", "When colours
+  ## present"): literals, named and system colours, `transparent`,
+  ## `currentColor` and colour functions. The value is the one the editor
+  ## reads for the property, so a resolved reference counts by its colour.
+  isCssColorValue(value)
 
 proc collectSelectionColors*(properties: seq[PropertyInfo]): seq[string] =
   ## Walks ``properties`` and returns the de-duplicated colour values
@@ -48,8 +53,7 @@ proc collectSelectionColors*(properties: seq[PropertyInfo]): seq[string] =
     let v = prop.value.strip()
     if not looksLikeColor(v):
       continue
-    let channels = literalColorChannels(v)
-    let key = $channels
+    let key = cssColorKey(v)
     if key in seen: continue
     seen.incl key
     result.add v
@@ -82,7 +86,7 @@ proc mountSectionSelectionColors*[R, E](r: R; parent: E; vm: EditorVM) =
 
   proc mountRow(idx: int; value, property, reason: string;
       binding: Option[VariableBinding]) =
-    let channels = literalColorChannels(value)
+    let channels = decodedColorChannels(value)
     let target = vm.inspectorBindingKeyFor(property)
     let story = vm.selectedStory.val
     var active = true
@@ -94,7 +98,6 @@ proc mountSectionSelectionColors*[R, E](r: R; parent: E; vm: EditorVM) =
     var bindEl, chipHost: E
     let row = ui(r):
       tdiv(`data-selection-color-row` = $idx,
-            `data-inspector-search-label` = "Selection color",
             `data-selection-color-property` = property,
             display = "flex", flex_direction = "column", gap = "4px",
             padding = "4px 6px", border = "1px solid " & border,
@@ -102,15 +105,23 @@ proc mountSectionSelectionColors*[R, E](r: R; parent: E; vm: EditorVM) =
         tdiv(display = "flex", align_items = "center", gap = "6px"):
           tdiv(`data-selection-color-swatch` = $idx,
                 width = "16px", height = "16px",
-                border = "1px solid rgba(255, 255, 255, 0.12)",
+                border = "1px solid var(--isonim-border, #E5E0D7)",
                 border_radius = "3px", background_color = value, flex_shrink = "0")
           span(`data-selection-color-hex` = $idx,
                 flex = "1", min_width = "0", color = textPrimary,
                 font_size = "11px", font_family = "monospace"):
-            text "#" & toHex(channels.red, 2) & toHex(channels.green, 2) & toHex(channels.blue, 2)
+            # A colour the editor decodes to sRGB (hex, rgb(), hsl(), a named
+            # colour, `transparent`) shows its hex; any other colour syntax
+            # (`oklch()`, `currentColor`) shows as written.
+            text(if channels.valid:
+                   "#" & toHex(channels.red, 2) & toHex(channels.green, 2) &
+                     toHex(channels.blue, 2)
+                 else: value.strip())
           span(`data-selection-color-opacity` = $idx,
                 color = textSecondary, font_size = "11px"):
-            text $int(round(channels.alpha.float * 100 / 255)) & "%"
+            text(if channels.valid:
+                   $int(round(channels.alpha.float * 100 / 255)) & "%"
+                 else: "")
           tdiv(ref = chipHost, `data-selection-color-chip-host` = $idx,
                 `aria-disabled` = (if reason.len > 0: "true" else: "false"),
                 title = reason)
@@ -121,9 +132,10 @@ proc mountSectionSelectionColors*[R, E](r: R; parent: E; vm: EditorVM) =
                 title = reason, width = "20px", height = "20px",
                 display = (if binding.isSome: "none" else: "flex"),
                 align_items = "center", justify_content = "center",
-                color = textMuted, font_size = "12px",
+                color = textMuted,
                 cursor = (if reason.len > 0: "default" else: "pointer")):
-            text "\xE2\x97\x87"
+            # extended-icon-set/link, as every other bind button.
+            r.newCtIconHost(ctExtLink, "14px")
         if reason.len > 0:
           span(`data-selection-color-reason` = $idx, role = "note",
                 color = textMuted, font_size = "10px"):
@@ -158,7 +170,7 @@ proc mountSectionSelectionColors*[R, E](r: R; parent: E; vm: EditorVM) =
       var owners: seq[PropertyInfo]
       for prop in properties:
         if prop.name in colorPropertyNames and
-            literalColorChannels(prop.value) == literalColorChannels(value):
+            cssColorKey(prop.value) == cssColorKey(value):
           owners.add prop
       var property = ""
       var reason = ""

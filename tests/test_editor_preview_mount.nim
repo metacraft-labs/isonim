@@ -3,7 +3,7 @@
 ## not simulate browser readiness, source/compiler or Harbor outcomes. Real DOM
 ## loading, mounted content and saved load callbacks run in the companion GUI.
 import std/[unittest, strutils]
-import isonim/core/owner
+import isonim/core/[owner, batch]
 import isonim/editor/[types, viewmodels, preview_identity]
 import isonim/editor/views/preview_mount
 import isonim/testing/mock_dom
@@ -86,3 +86,26 @@ suite "Requested preview document ownership":
     check state.generation == generation
     check state.documentGeneration == revision
     check cleanups == 1
+
+  test "a mount requested in the same batch as its document runs once it has loaded":
+    # A mount that waits for its document runs from the slot that holds
+    # it, and that slot may hold the only reference to it; the mount clears
+    # the slot before it mounts. It must still mount, once, with the frame,
+    # story and state it captured. Requested in a batch, the mount runs
+    # wherever the document's load is first seen: at once, or after the
+    # batch. Run under AddressSanitizer too (see the recipe).
+    createRoot do(dispose: proc()):
+      let state = newPreviewMountState()
+      let frame = MockRenderer().createElement("iframe")
+      let story = StoryRef(group: "Cards", name: "First", kind: skComponent)
+      let hook: PreviewMountHook = proc(story: StoryRef; host: PreviewMountHost) = discard
+      batch proc() =
+        discard requestedPreviewMountDocument(frame, state, "<body></body>")
+        mountPreviewInto(frame, story, hook, state, true)
+      check state.documentGeneration == 1
+      check state.mountedDocumentGeneration == 1
+      check state.lastStory == story
+      let generation = state.generation
+      mountPreviewInto(frame, story, hook, state, false)
+      check state.generation == generation
+      dispose()

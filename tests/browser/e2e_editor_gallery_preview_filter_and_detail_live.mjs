@@ -227,6 +227,7 @@ async function openGallery(page) {
 test("gallery filters by current preview — @web shows only the web captures", async () => {
   const b = await ensureBrowser();
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (err) => errors.push(String(err)));
@@ -262,6 +263,7 @@ test("gallery filters by current preview — @web shows only the web captures", 
 test("tile score chips show the agent's real score, not the placeholder", async () => {
   const b = await ensureBrowser();
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await openGallery(page);
@@ -320,6 +322,7 @@ test("tile score chips show the agent's real score, not the placeholder", async 
 test("clicking a tile's score chip opens the detail panel with the agent's defects", async () => {
   const b = await ensureBrowser();
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   try {
     await openGallery(page);

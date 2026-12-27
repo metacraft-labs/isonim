@@ -34,7 +34,6 @@
 // Convention: ``node --test`` (matches the rest of
 // ``isonim/tests/browser/e2e_*.mjs``).
 
-import { execSync } from "node:child_process";
 import net from "node:net";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -124,32 +123,6 @@ async function probeEditorStack() {
     s.once("error", () => finish(false));
     setTimeout(() => finish(false), 1500);
   });
-}
-
-function listenerPidsOnPort(port) {
-  // Best-effort PID lookup — used for the "launcher still alive at end"
-  // sustained-render assertion. We can't directly observe the per-backend
-  // launcher PIDs from outside ``editor-serve-all``, so we lean on the
-  // editor-server.mjs proxy: a single listener on 8091 means the host
-  // process is alive, which in the editor-serve-all recipe is the
-  // parent of all the launcher subprocesses. If the parent dies, the
-  // ``trap '... kill 0'`` clause in the Justfile cleans up the
-  // children — so "8091 still listening" implies "all launchers were
-  // still alive at the end".
-  try {
-    const out = execSync(`lsof -nP -iTCP:${port} -sTCP:LISTEN -t || true`, {
-      stdio: ["ignore", "pipe", "pipe"],
-    })
-      .toString()
-      .trim();
-    if (!out) return [];
-    return out
-      .split(/\s+/)
-      .map((p) => Number(p))
-      .filter((p) => Number.isFinite(p));
-  } catch (_) {
-    return [];
-  }
 }
 
 // ----------------------------------------------------------------------
@@ -516,9 +489,9 @@ test("sustained rendering — 100 samples over 10s per backend", async (t) => {
 
         // Verify the editor-server.mjs host is still listening at the
         // end — proxy death implies launcher subtree death.
-        const pids = listenerPidsOnPort(EDITOR_PORT);
+        // A connection, not a listing of other processes' sockets.
         assert.ok(
-          pids.length > 0,
+          await probeEditorStack(),
           `${backend.name}: editor-server.mjs is no longer listening ` +
             `on port ${EDITOR_PORT} at end of sustained run — the ` +
             "host process or its launcher subtree died.",

@@ -2,6 +2,7 @@
 // CSS pixels with no transform scaling applied.
 
 import { execSync, spawn } from "node:child_process";
+import { signalOwnChildGroup, spawnOwnGroup } from "../tools/own_child_group.mjs";
 import {
   mkdtempSync,
   mkdirSync,
@@ -15,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { sendReviewTokenToDaemon } from "./browser/lib/review_daemon_token.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(__dirname, "..");
@@ -103,6 +105,8 @@ function startDaemon() {
         ISONIM_REVIEW_PGHOST: "127.0.0.1",
         ISONIM_REVIEW_PGPORT: String(pgPort),
         ISONIM_REVIEW_PORT: String(httpPort),
+        // The page calls the daemon directly: its origin must be allowed.
+        ISONIM_REVIEW_ALLOWED_ORIGINS: `http://127.0.0.1:${PAGE_PORT}`,
       },
       stdio: "ignore",
     },
@@ -181,10 +185,10 @@ function startPageServer() {
   const html = pageHtml();
   const pageDir = mkdtempSync(join(tmpdir(), "isonim-revm8s-page-"));
   writeFileSync(join(pageDir, "index.html"), html);
-  pageServer = spawn(
+  pageServer = spawnOwnGroup(
     "python3",
     ["-m", "http.server", String(PAGE_PORT), "--bind", "127.0.0.1"],
-    { cwd: pageDir, stdio: "ignore", detached: true },
+    { cwd: pageDir, stdio: "ignore" },
   );
   execSync("sleep 1");
 }
@@ -237,7 +241,7 @@ test.after(async () => {
     if (daemonProc) daemonProc.kill("SIGTERM");
   } catch {}
   try {
-    if (pageServer) process.kill(-pageServer.pid);
+    if (pageServer) signalOwnChildGroup(pageServer);
   } catch {}
   try {
     exec(`pg_ctl -D ${pgDataDir} stop -m fast`);
@@ -255,6 +259,7 @@ test("e2e_side_by_side_renders_two_captures_at_native_pixels", async () => {
   const cap2 = seedCapture("render.x", 1080, 720);
   const b = await ensureBrowser();
   const ctx = await b.newContext({ viewport: { width: 4000, height: 3000 } });
+  await sendReviewTokenToDaemon(ctx, httpPort);
   const page = await ctx.newPage();
   const url = `http://127.0.0.1:${PAGE_PORT}/?c1=${cap1}&c2=${cap2}&w1=1080&h1=2340&w2=1080&h2=720`;
   await page.goto(url);

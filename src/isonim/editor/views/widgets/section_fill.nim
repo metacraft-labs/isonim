@@ -29,6 +29,10 @@ import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/section_position
 import isonim/editor/views/widgets/variable_chip
 import isonim/editor/views/widgets/property_row  # measureAnchorRect (VBIND-M2)
+import isonim/editor/views/widgets/property_actions
+import isonim/editor/views/widgets/inspector_search
+import isonim/editor/views/widgets/section_raw_css
+import isonim/editor/views/ct_icons
 
 type
   FillEntry* = object
@@ -36,12 +40,12 @@ type
     alpha*: float
 
 const
-  textMuted = "#6B6F80"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  border = "#2A2C3A"
-  accent = "#7C7AED"
-  bgInput = "#1A1B22"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #775403)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
 
   # Phase G+1 refusal copy. Held as constants so the closures that
   # raise them stay single-statement — a multi-line `&` as the last
@@ -49,26 +53,11 @@ const
   secondaryFillNotice =
     "Only the first fill maps to a source property; additional fills " &
     "are preview-only."
-  fillDeleteNotice =
-    "The editor cannot remove this fill from its source yet."
   fillAlphaNotice =
     "Fill opacity is preview-only until fills compose an rgba() source value."
 
 proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
   let entries = createSignal[seq[FillEntry]](@[])
-  let backgroundImage = createSignal("none")
-  let backgroundSize = createSignal("auto")
-  createRenderEffect proc() =
-    let props = vm.inspector.properties.val
-    backgroundImage.val = findPropertyValue(props, "background-image", "none")
-    backgroundSize.val = findPropertyValue(props, "background-size", "auto")
-  discard r.mountPropertyRow(parent, propertyRowText(
-    name = "Image", value = backgroundImage,
-    wiring = vm.inspectorRowWiring("background-image")))
-  discard r.mountPropertyRow(parent, propertyRowText(
-    name = "Image size", value = backgroundSize,
-    wiring = vm.inspectorRowWiring("background-size")))
-
 
   # Phase G+1: the fill section hand-builds its rows rather than going
   # through ``mountPropertyRow``, so it needs the writeback wired
@@ -97,6 +86,10 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
   let boxFillWiring = vm.inspectorRowWiring("background-color")
   proc fillWiringNow(): InspectorRowWiring =
     if fillProperty() == "color": textFillWiring else: boxFillWiring
+  # The fill rows are hand-built, so they register their wirings with the
+  # section's raw CSS themselves (`property_row` does it for its rows).
+  registerSectionCssRow(boxFillWiring)
+  registerSectionCssRow(textFillWiring)
 
   # Selection identity precedes asynchronously delivered computed properties.
   # Track the actual fill-bearing input as well as ID so hydration/reload of the
@@ -156,7 +149,7 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
             padding = "0 0 2px 0",
             font_size = "10px",
             line_height = "1.35",
-            color = "#FBBF24"):
+            color = "var(--isonim-error, #BE302A)"):
         text ""
       tdiv(ref = addBtnEl,
             role = "button", tabindex = "0",
@@ -167,7 +160,11 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
   let sourceChoices = renderCompactChoiceRow[R,E](r,"","Choose fill source scope",
     proc(): seq[CompactChoiceOption] = fillWiringNow().scopeOptions(), visibleLimit = 1)
   r.setAttribute(sourceChoices.root,"data-fill-source-scope","true")
-  r.appendChild(body,sourceChoices.root)
+  let sourceScopeWrap = ui(r):
+    tdiv(display = "inline-flex", align_self = "flex-end",
+         width = "fit-content", max_width = "100%", margin_top = "2px")
+  r.appendChild(sourceScopeWrap, sourceChoices.root)
+  r.appendChild(body, sourceScopeWrap)
   let sourceImpact = ui(r):
     tdiv(`data-fill-source-impact` = "true", role = "note",
       font_size = "10px", line_height = "1.35", color = textMuted)
@@ -181,7 +178,7 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
     r.setTextContent(sourceImpact,description)
     r.setStyle(sourceImpact,"display",if description.len > 0: "block" else: "none")
 
-  proc mountRow(idx: int; entry: FillEntry) =
+  proc mountRow(idx: int) =
     ## Isolating helper — closure-captures ``idx`` from this proc's
     ## scope so each row's click handlers bind to the right index.
     ## ``for``-body ``let`` does not isolate captures across iterations.
@@ -199,6 +196,13 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
     ## Only the primary fill (idx 0) participates in M1: multi-fill
     ## compositing has no per-index canonical CSS property yet, so
     ## additional fill rows stay literal (honest M1 gap — see M2/M3).
+    # The row follows ITS entry reactively instead of being rebuilt for
+    # every new value. Rebuilding on each value change disposed the open
+    # colour picker the moment one of its fields committed, so a picker
+    # could make at most one edit per opening.
+    proc entryNow(): FillEntry =
+      let list = entries.val
+      if idx < list.len: list[idx] else: FillEntry()
     let targetId = vm.inspector.selectedElement.val.id
     let targetStory = vm.selectedStory.val
     proc currentTarget(): bool =
@@ -218,8 +222,6 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
     var chipHostEl: E
     let row = ui(r):
       tdiv(`data-fill-row` = $idx,
-            `data-inspector-search-label` = "Fill color opacity",
-            `data-inspector-search-property` = fillProperty(),
             display = "flex", flex_direction = "row",
             align_items = "center", gap = "6px",
             padding = "4px 6px",
@@ -234,9 +236,8 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
               # swatch read as an empty outline, i.e. as "no colour set" for
               # an element that has one. 34% separates it from the panel
               # without competing with the value next to it.
-              border = "1px solid rgba(255, 255, 255, 0.34)",
+              border = "1px solid var(--isonim-border-strong, #D5CFC5)",
               border_radius = "3px",
-              background_color = entry.color,
               cursor = "pointer", flex_shrink = "0")
         if binding.isSome:
           # Linked chip read-path — replaces the hex + opacity inputs
@@ -275,22 +276,27 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
                 width = "20px", height = "20px",
                 display = "flex", align_items = "center",
                 justify_content = "center",
-                color = textMuted, font_size = "12px",
+                color = textMuted,
                 cursor = "pointer"):
-            text "\xE2\x97\x87"
+            # extended-icon-set/link, as every other bind button.
+            r.newCtIconHost(ctExtLink, "14px")
         tdiv(ref = deleteEl,
               role = "button", tabindex = "0",
               `data-fill-row-delete` = $idx,
               `aria-label` = "Delete fill",
               `aria-disabled` = "true",
-              title = fillDeleteNotice,
               width = "20px", height = "20px",
               display = "flex", align_items = "center",
               justify_content = "center",
-              color = textMuted, font_size = "11px",
+              color = textMuted,
               cursor = "pointer"):
-          text "\xC3\x97"
+          r.newCtIconHost(ctUiCloseSm)
     r.appendChild(listEl, row)
+    createRenderEffect proc() =
+      r.setStyle(swatchEl, "background-color", entryNow().color)
+    # Set below for a literal (unbound) fill: the paste commits through the
+    # same `commitColor` as typing a hex value.
+    var pasteColor: proc(value: string) {.closure.}
     if binding.isSome:
       r.setAttribute(row, "data-fill-row-linked", "true")
       # VBIND-M2: the chip's chevron re-opens the picker anchored to the
@@ -332,7 +338,7 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
           vm.requestInspectorVariablePicker(fillProperty(),
             rc.x, rc.y, rc.w, rc.h))
       let colorState = createColorPopoverState()
-      proc commitColor(value: string; done: proc(ok: bool) {.closure.}) =
+      proc commitColor(value: string; done: proc(ok: bool) {.closure.}) {.closure.} =
         if not rowActive or not currentTarget():
           done(false)
           return
@@ -350,7 +356,7 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
           fillWiringNow().commitMessage.val = "Enter a complete hex color."
           done(false)
           return
-        if normalized == normalizedHexColor(entry.color):
+        if normalized == normalizedHexColor(entryNow().color):
           done(true)
           return
         fillWiringNow().commitAsync(normalized, proc(ok: bool) =
@@ -362,8 +368,12 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
               entries.val = next
           done(ok))
       discard mountColorPopover(r, row, swatchEl, colorState,
-        proc(): string = entry.color,
+        proc(): string = entryNow().color,
         proc(value: string): bool =
+          # Enter in a channel / HSL field keeps the picker open; Apply and
+          # the hex field close it. Read when the commit starts, because an
+          # asynchronous source commit completes later.
+          let closeOnSuccess = colorState.commitCloses
           colorState.pending.val = true
           var completed = false
           var accepted = false
@@ -372,59 +382,160 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
             accepted = ok
             if not rowActive or not currentTarget(): return
             colorState.pending.val = false
-            if ok: colorState.open.val = false
+            if ok:
+              if closeOnSuccess: colorState.open.val = false
+              # Still open after a committed Enter: the committed colour is
+              # the new point Cancel / Escape return to, also when the
+              # source confirmed it asynchronously.
+              else: colorState.markColorDraftCommitted()
             else: colorState.diagnostic.val = fillWiringNow().commitMessage.val)
           completed and accepted)
-      r.setInputValue(hexEl, entry.color)
-      r.setInputValue(alphaEl, $int(round(entry.alpha * 100.0)))
+      createRenderEffect proc() =
+        let current = entryNow()
+        r.setInputValue(hexEl, current.color)
+        r.setInputValue(alphaEl, $int(round(current.alpha * 100.0)))
       createRenderEffect proc() =
         let reason = fillWiringNow().readOnlyReason()
         r.setAttribute(row, "data-fill-row-readonly", if reason.len > 0: "true" else: "false")
         r.setAttribute(row, "data-fill-row-readonly-reason", reason)
         when defined(js):
           {.emit: [hexEl,".readOnly = ",reason,".length > 0;",alphaEl,".readOnly = ",reason,".length > 0;"].}
+      pasteColor = proc(value: string) =
+        let color = normalizedSourceColor(value)
+        if color.len == 0:
+          fillWiringNow().commitMessage.val = "Cannot paste " & value & " into Fill."
+          return
+        commitColor(color, proc(ok: bool) = discard)
       # Disclosure is inspection, including when the source cannot be edited.
       # The live commitColor guard refuses Apply and literal/alpha mutations;
       # mountColorPopover owns pointer/Enter/Space disclosure and cleanup.
       r.addEventListener(hexEl, "change", proc() =
         commitColor(r.inputValue(hexEl), proc(ok: bool) =
-          if not ok and rowActive: r.setInputValue(hexEl, entry.color)))
+          if not ok and rowActive: r.setInputValue(hexEl, entryNow().color)))
       r.addEventListener(alphaEl, "change", proc() =
         if not rowActive or not currentTarget(): return
         try:
           let parsed = parseFloat(r.inputValue(alphaEl))
           if classify(parsed) in {fcNan, fcInf, fcNegInf} or parsed < 0 or parsed > 100:
             raise newException(ValueError, "Invalid alpha")
-          var channels = colorChannels(entry.color)
+          var channels = colorChannels(entryNow().color)
           channels.alpha = int(round(parsed * 255 / 100))
           commitColor(channelsHex(channels), proc(ok: bool) =
-            if not ok and rowActive: r.setInputValue(alphaEl, $int(round(entry.alpha*100))))
+            if not ok and rowActive: r.setInputValue(alphaEl, $int(round(entryNow().alpha*100))))
         except ValueError:
           fillWiringNow().commitMessage.val = "Fill opacity must be from 0 to 100%."
-          r.setInputValue(alphaEl, $int(round(entry.alpha*100))))
+          r.setInputValue(alphaEl, $int(round(entryNow().alpha*100))))
+    # Property actions (editor spec "Universal Patterns": "right-click
+    # property -> Copy, then paste onto another element"). A fill entry has
+    # no More slot, so right-click is its entry point.
+    discard registerInspectorSearchText("fill " & fillProperty())
+    proc removalAdmission(): string =
+      ## Everything `removalReason` asks except the file read.
+      if idx != 0: secondaryFillNotice
+      elif binding.isSome:
+        "Detach the variable before removing this fill."
+      else: fillWiringNow().resetAdmission()
+    proc removalReason(): string =
+      let cheap = removalAdmission()
+      if cheap.len > 0: cheap else: fillWiringNow().resetReason()
+    proc removeFill() =
+      # The empty commit is planned as removing the owning declaration.
+      if rowActive and currentTarget() and idx == 0:
+        fillWiringNow().commitAsync("", proc(ok: bool) = discard)
+    let actionsConfig = PropertyActionsConfig(
+      name: "Fill",
+      clipboard: vm.inspector.propertyClipboard,
+      copyValue: proc(): string = entryNow().color,
+      copyProperty: fillProperty(),
+      paste: proc(value: string) =
+        if pasteColor != nil and rowActive and currentTarget(): pasteColor(value),
+      unavailableReason: proc(): string =
+        if idx != 0: secondaryFillNotice
+        elif binding.isSome:
+          "Detach the variable before pasting a value into this fill."
+        else: fillWiringNow().readOnlyReason(),
+      # Reset commits an empty fill through the fill's own commit, which
+      # plans it as removing the declaration that sets it (as Delete does).
+      resetReason: removalReason,
+      reset: removeFill,
+      detach: (if idx == 0 and binding.isSome:
+                 vm.inspectorDetachRequestHandler(fillProperty())
+               else: nil),
+      isBound: proc(): bool = binding.isSome)
+    let rowOwner = getOwner()
+    var actionsMenu: PropertyActionsMenu[E]
+    var actionsMounted = false
+    proc openActions() =
+      if not rowActive or not currentTarget(): return
+      if not actionsMounted:
+        actionsMounted = true
+        runWithOwner(rowOwner, proc() =
+          actionsMenu = mountPropertyActionsMenu[R, E](r, row, row, actionsConfig))
+      if not actionsMenu.state.isOpen.val: actionsMenu.open()
+    r.addEventListener(row, "contextmenu", proc(ev: auto) =
+      mixin preventDefault
+      # The hex and opacity fields keep the browser's own text menu.
+      if isEditableEventTarget(ev): return
+      when compiles(ev.preventDefault()):
+        ev.preventDefault()
+      elif defined(js):
+        proc prevent(event: typeof(ev)) {.importjs: "#.preventDefault()".}
+        prevent(ev)
+      openActions())
+    # Delete (−) of the fill removes the declaration that sets it: for a
+    # single fill that is exactly what Reset does, so it commits the same
+    # empty value through the same fill commit, and is enabled exactly where
+    # Reset is (`removalReason`). Elsewhere it stays in place, disabled with
+    # that reason, and a click explains it without changing anything.
+    #
+    # Tracked: only the answers that read no source file (permissions,
+    # binding, secondary fill, native writer, schema admission). Whether the
+    # write finds exactly one declaration reads the file -- a bridge request
+    # in a consumer -- so it is asked untracked when the user reaches for the
+    # button (hover, focus, click), as Reset asks it when its menu opens,
+    # never on every selection, viewport or pending-edit change.
+    proc showDeleteState(reason: string) =
+      r.setAttribute(deleteEl, "aria-disabled",
+        if reason.len > 0: "true" else: "false")
+      r.setAttribute(deleteEl, "title",
+        if reason.len > 0: reason else: "Delete fill")
+    proc checkDelete(): string =
+      result = untrack(removalReason)
+      showDeleteState(result)
+    createRenderEffect proc() =
+      showDeleteState(if rowActive: removalAdmission() else: "")
+    r.addEventListener(deleteEl, "pointerenter", proc() =
+      if rowActive and currentTarget(): discard checkDelete())
+    r.addEventListener(deleteEl, "focus", proc() =
+      if rowActive and currentTarget(): discard checkDelete())
     r.addEventListener(deleteEl, "click", proc() =
       if not rowActive or not currentTarget(): return
-      let reason = fillWiringNow().readOnlyReason()
+      let reason = checkDelete()
       if reason.len > 0:
         fillWiringNow().commitMessage.val = reason
         return
-      # Removal has no authored source operation. Keep the selected fill and
-      # explain refusal; a local row deletion would misrepresent persistence.
-      fillWiringNow().commitMessage.val = fillDeleteNotice)
+      removeFill())
     installPopoverTrigger(deleteEl)
 
-  proc rebuildList() =
+  proc rebuildList(count: int) =
     r.clearChildren(listEl)
-    for i in 0 ..< entries.val.len:
-      let entry = entries.val[i]
-      untrack(proc() = mountRow(i, entry))
+    for i in 0 ..< count:
+      mountRow(i)
 
+  # Rows are rebuilt when the target, its binding or the NUMBER of fills
+  # changes; a value change is rendered by the row itself (see `mountRow`).
+  # A memo, so that an unrelated property update on the same element (which
+  # re-runs anything reading the selection) does not rebuild the rows.
+  let rowsKey = createMemo(proc(): tuple[target: string,
+      binding: Option[VariableBinding], count: int] =
+    (target: fillTargetIdentity.val,
+     binding: vm.inspectorBindingFor(fillProperty()),
+     count: entries.val.len))
   createRenderEffect proc() =
-    discard fillTargetIdentity.val
-    discard vm.inspectorBindingFor(fillProperty())
-    rebuildList()
+    let count = rowsKey.val.count
+    untrack(proc() = rebuildList(count))
     r.setStyle(emptyEl, "display",
-      if entries.val.len == 0: "block" else: "none")
+      if count == 0: "block" else: "none")
 
   var sectionActive = true
   onCleanup(proc() = sectionActive = false)

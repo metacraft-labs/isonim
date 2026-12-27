@@ -4,12 +4,14 @@
 // layout becomes visible to a second user.
 
 import { execSync, spawn } from "node:child_process";
+import { signalOwnChildGroup, spawnOwnGroup } from "../tools/own_child_group.mjs";
 import { mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { sendReviewTokenToDaemon } from "./browser/lib/review_daemon_token.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(__dirname, "..");
@@ -96,6 +98,8 @@ function startDaemon() {
         ISONIM_REVIEW_PGHOST: "127.0.0.1",
         ISONIM_REVIEW_PGPORT: String(pgPort),
         ISONIM_REVIEW_PORT: String(httpPort),
+        // The page calls the daemon directly: its origin must be allowed.
+        ISONIM_REVIEW_ALLOWED_ORIGINS: `http://127.0.0.1:${PAGE_PORT}`,
       },
       stdio: "ignore",
     },
@@ -141,10 +145,10 @@ function startPageServer() {
   const html = pageHtml();
   const pageDir = mkdtempSync(join(tmpdir(), "isonim-revm8p-page-"));
   writeFileSync(join(pageDir, "index.html"), html);
-  pageServer = spawn(
+  pageServer = spawnOwnGroup(
     "python3",
     ["-m", "http.server", String(PAGE_PORT), "--bind", "127.0.0.1"],
-    { cwd: pageDir, stdio: "ignore", detached: true },
+    { cwd: pageDir, stdio: "ignore" },
   );
   execSync("sleep 1");
 }
@@ -180,7 +184,7 @@ test.after(async () => {
     if (daemonProc) daemonProc.kill("SIGTERM");
   } catch {}
   try {
-    if (pageServer) process.kill(-pageServer.pid);
+    if (pageServer) signalOwnChildGroup(pageServer);
   } catch {}
   try {
     exec(`pg_ctl -D ${pgDataDir} stop -m fast`);
@@ -215,6 +219,7 @@ test("e2e_promote_layout_visible_to_second_user", async () => {
   // Bob opens page and lists layouts — must see the workspace row.
   const b = await ensureBrowser();
   const ctx = await b.newContext();
+  await sendReviewTokenToDaemon(ctx, httpPort);
   const page = await ctx.newPage();
   await page.goto(`http://127.0.0.1:${PAGE_PORT}/?brief=render.x&user=bob`);
   await page.waitForFunction(

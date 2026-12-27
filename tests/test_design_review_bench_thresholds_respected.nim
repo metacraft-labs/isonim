@@ -19,18 +19,11 @@
 ##
 ## Each named test corresponds 1:1 to a REV-M9 Verification entry.
 
-import std/[json, os, osproc, streams, strtabs, unittest]
+import std/[json, os, osproc, unittest]
 
-import helpers/design_review_pg_fixture
+import helpers/[design_review_bench_env, design_review_pg_fixture]
 
 const RepoRootHere = currentSourcePath().parentDir().parentDir()
-const BenchBin = RepoRootHere / "build" / "bin" / "design_review_bench"
-
-proc ensureBenchBin() =
-  if not fileExists(BenchBin):
-    raise newException(IOError,
-      "design_review_bench binary not found at " & BenchBin &
-      ".  Build it with `just bench-design-review-build`.")
 
 proc seedDb(f: PgFixture) =
   ## Apply the three fixture seeders idempotently against the fixture
@@ -56,24 +49,11 @@ proc runBench(f: PgFixture; routine: string; iterations = 200): tuple[
   ## Invokes the bench binary against the fixture cluster, restricted to
   ## one routine.  Returns the (exitCode, captured-output, parsed-JSON)
   ## triple so individual tests can assert on the verdict + percentiles.
-  ensureBenchBin()
   let outDir = RepoRootHere / "bench-results"
   createDir(outDir)
-  var env = newStringTable()
-  env["ISONIM_REVIEW_PGPORT"] = $f.port
-  env["ISONIM_REVIEW_PGHOST"] = "127.0.0.1"
-  env["ISONIM_REVIEW_PGDB"]   = "isonim_design_review"
-  env["ISONIM_REVIEW_PGUSER"] = "design_review_app"
-  env["ISONIM_REVIEW_PGSEEDUSER"] = "design_review_migrator"
-  env["PATH"] = getEnv("PATH")
-  env["HOME"] = getEnv("HOME")
-  let cmd = BenchBin & " --iterations:" & $iterations &
-            " --routine:" & routine & " --no-fixtures --verbose"
-  let p = startProcess("/bin/sh", args = @["-c", cmd], env = env,
-      options = {poUsePath, poStdErrToStdOut})
-  defer: p.close()
-  result.output = p.outputStream.readAll()
-  result.exitCode = p.waitForExit()
+  (result.exitCode, result.output) = runBenchChild(f.port,
+    ["--iterations:" & $iterations, "--routine:" & routine,
+     "--no-fixtures", "--verbose"])
   # The bench always writes ``benchmark_results.json`` *unless*
   # ``--no-write`` is passed.  We re-read it to assert the routine's
   # verdict from the structured output rather than parsing stderr text.

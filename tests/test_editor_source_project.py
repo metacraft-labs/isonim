@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 import unittest
 import concurrent.futures
+from helpers.own_child_group import signal_own_child_group
 
 REPO = Path(__file__).resolve().parent.parent
 BINARY = REPO / "build/bin/isonim"
@@ -171,7 +172,7 @@ class NativeSourceProject(unittest.TestCase):
                 source_path.write_text(source_path.read_text() + "\n# Human edit while compiling\n")
             latest = source_path.read_text()
         finally:
-            if process.poll() is None: os.killpg(process.pid, signal.SIGKILL)
+            if process.poll() is None: signal_own_child_group(process, signal.SIGKILL)
             process.communicate(timeout=5)
         recovered = self.invoke_recovery(4 if intervening_edit else 0)
         self.assertEqual((self.root / ".isonim/catalog.json").read_bytes(), catalog)

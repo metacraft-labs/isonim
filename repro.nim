@@ -124,13 +124,12 @@
 ##     (43 actions asSucceeded, exit=0 — 1 tailwind extract + 21 ``nim js``
 ##     compiles + 21 node runs).
 ##
-##     **Compile-time prerequisite (provisioned):** ``src/isonim/dsl/
-##     tailwind.nim`` ``staticRead``s ``build/tailwind-styles.json`` on the JS
-##     back-end (the native path guards it behind ``when fileExists`` and
-##     tolerates absence; the JS ``staticRead``'s missing-file failure is an
-##     UNCATCHABLE compile error). Modelled as an ``isonim.tailwind_extract``
-##     ``node`` BUILD edge (``node tools/tailwind-extract.mjs`` → the real
-##     Tailwind v4 CLI) that every JS compile depends on; node_modules
+##     **Compile-time prerequisite (provisioned):** Utility-class suites need
+##     the actual ``build/tailwind-styles.json``. The loader's optional default
+##     map permits plain consumers but cannot supply utility styles. Modelled
+##     as an ``isonim.tailwind_extract`` ``node`` BUILD edge
+##     (``node tools/tailwind-extract.mjs`` → the real Tailwind v4 CLI) that
+##     the provisioned JS compiles depend on; node_modules
 ##     (``@tailwindcss/cli``) is a bootstrap prerequisite the same way the
 ##     flake toolchain is (``just build-tailwind`` runs ``[ -d node_modules ]
 ##     || yarn install`` first; the extract itself is then offline).
@@ -344,10 +343,9 @@
 ##     the CROSS-REPO siblings rather than the submodule. Three tests were in no
 ##     ``Justfile`` recipe:
 ##       - ``test_faststreams_ssr`` — genuinely stale, as above.
-##       - ``test_resource_async`` — no recorded reason, and none holds. It
-##         compiles and passes 10/10 on the C target and is now in ``test-c``
-##         (C only: it calls ``newFuture``, absent on the JS backend). It
-##         reaches ``nim_everywhere`` through ``src/isonim/core/resource.nim``.
+##       - ``test_resource_async`` — no recorded reason, and none held; it
+##         was put in ``test-c``, and was later deleted with the 1.x
+##         resource module it tested.
 ##       - ``test_editor_real_preview`` — no recorded reason either, but this
 ##         one has a real environmental dependency rather than a false
 ##         justification: it launches ``../isonim-examples/build/backends/
@@ -376,7 +374,7 @@
 ## for the ``uses:`` declarations to resolve at all ("typed tool provisioning
 ## is required for uses declarations").
 
-import std/[os, strutils]
+import std/[algorithm, strutils]
 import repro_project_dsl
 import repro_dsl_stdlib/foreign_env
 
@@ -401,6 +399,17 @@ type
     source: string
     binary: string
 
+const answersDefineStems = ["test_async_answered_now", "test_answer_handoff",
+                            "test_stream_loading"]
+  ## The tests of the async answers handed over to hydration that are built
+  ## with ``-d:isonimHydrateAnswers`` (the async value's synchronous take of
+  ## a replayed answer is compiled only under it; the client's replay
+  ## refuses to compile without it).
+
+proc answersDefines(stem: string): seq[string] =
+  ## The extra defines of `stem`'s build edges.
+  if stem in answersDefineStems: @["isonimHydrateAnswers"] else: @[]
+
 proc spec(stem: string): IsonimTestSpec =
   IsonimTestSpec(source: "tests/" & stem & ".nim",
     binary: "build/test-bin/" & stem)
@@ -414,6 +423,7 @@ proc spec(stem: string): IsonimTestSpec =
 const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_editor_control"),
   spec("test_editor_control_routes"),
+  spec("test_credential_comparison_is_constant_time"),
   spec("test_editor_agent_launch_cleanup"),
   # --- Reactive core: signals / effects / clock / context / rxcore ---
   spec("test_signals"),
@@ -421,10 +431,35 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_clock"),
   spec("test_context"),
   spec("test_rxcore"),
-  spec("test_resource_async"),      # imports nim_everywhere + /async_compat
+  # Re-entrant disposal: a cleanup that disposes the node being cleaned.
+  spec("test_reentrant_disposal"),
+  # A running computation is not re-run inside its own run.
+  spec("test_running_computation"),
+  # A computation disposed while it runs keeps its captures.
+  spec("test_running_computation_env"),
+  # Development diagnostics: stable codes, and the framework's own
+  # workloads recording none.
+  spec("test_diagnostics"),
+  spec("test_diagnostics_census"),
+  # Keyed lists: rows kept by key and updated in place; emptying in one call.
+  spec("test_map_keyed"),
+  spec("test_keyed_clear"),
+  # The opt-in deferred flush: a pending flush drained by the async layer.
+  spec("test_deferred_flush"),
+  # The split effect: compute tracked, apply untracked with its value.
+  spec("test_split_effects"),
+  # Async answers handed over to hydration: the synchronous take (under its
+  # define), the recorder, a loading boundary streamed after the shell.
+  spec("test_async_answered_now"),
+  spec("test_answer_recorder"),
+  spec("test_stream_loading"),
+  spec("test_service_streams"),     # injected-service primitives
+  spec("test_network_profile"),
+  spec("test_readiness_marks"),
   # --- DSL / SSR / streaming / round-trip ---
   spec("test_dsl"),
   spec("test_dsl_ssr"),
+  spec("test_dsl_helper_calls"),
   spec("test_ssr"),
   spec("test_ssr_routing"),
   spec("test_streaming"),
@@ -433,15 +468,32 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_benchmark"),
   # --- Renderers / native / DOM-model / accessibility / theming ---
   spec("test_native_renderer"),
+  spec("test_renderer_element_nav"),
   spec("test_nginx_module"),
   spec("test_terminal"),
   spec("test_accessibility"),
   spec("test_theme"),
-  # --- Routing / server functions / data-loading / HTTP ---
+  # --- Routing / server functions / HTTP ---
   spec("test_router"),
   spec("test_server_functions"),
-  spec("test_data_loading"),
+  spec("test_server_function_async"),
   spec("test_file_routes"),
+  # Shared content parsers, renderers and token loader.
+  spec("test_content_markdown"),
+  spec("test_content_frontmatter"),
+  spec("test_content_frontmatter_plain_flow_items"),
+  spec("test_content_anchors"),
+  spec("test_content_highlight"),
+  spec("test_content_directives"),
+  spec("test_content_prose"),
+  spec("test_content_extensions"),
+  spec("test_theming_dtcg"),
+  # --- isonim/static: static export, sitemap, robots, feeds, head, script policy ---
+  spec("test_static_export"),
+  spec("test_static_script_policy"),
+  spec("test_static_metadata"),
+  spec("test_static_feeds"),
+  spec("test_static_image_meta"),
   spec("test_http_types"),
   spec("test_form_actions"),
   spec("test_third_party"),
@@ -455,6 +507,7 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_editor_renderer_boundaries"),
   spec("test_editor_preview_mount"),
   spec("test_editor_shell_views"),
+  spec("test_editor_shell_controls"),
   spec("test_editor_loop_handlers"),
   spec("test_loop_accessors"),
   spec("test_choice_row_activation"),
@@ -501,6 +554,13 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_editor_source_write_receipts"),
   spec("test_editor_save_pipeline"),
   spec("test_editor_act_time_refusals"),
+  spec("test_editor_inspector_controls"),
+  spec("test_editor_reset_removal"),
+  spec("test_editor_section_raw_css"),
+  spec("test_editor_section_box_model"),
+  spec("test_editor_section_layout_controls"),
+  spec("test_editor_compound_values"),
+  spec("test_editor_specialized_editors"),
   spec("test_editor_section_stroke"),
   spec("test_editor_section_typography"),
   # --- SC-11 sibling-exercising editor tests (the reason for the five
@@ -551,6 +611,7 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_editor_renderer_boundaries",
   "test_editor_preview_mount",
   "test_editor_shell_views",
+  "test_editor_shell_controls",
   "test_editor_source_markup",
   "test_editor_section_source",
   "test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position",
@@ -559,24 +620,62 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_editor_widget_property_row", "test_editor_section_fill", "test_editor_source_scope_row",
   "test_editor_chat_activity",
   "test_editor_control",
+  "test_credential_comparison_is_constant_time",
   "test_editor_workspace_refresh",
   "test_editor_source_write_receipts",
   "test_editor_save_pipeline",
   "test_editor_act_time_refusals",
+  "test_editor_inspector_controls",
+  "test_editor_reset_removal",
+  "test_editor_section_raw_css",
+  "test_editor_section_box_model",
+  "test_editor_section_layout_controls",
+  "test_editor_compound_values",
+  "test_editor_specialized_editors",
   "test_editor_agent_harbor",
   "test_browser_agent_lifecycle",
+  "test_browser_agent_turn_ends_during_creation",
   # Reactive core (dual-backend; also in the native corpus above).
   "test_signals", "test_effects", "test_clock", "test_context", "test_rxcore",
-  # DSL / SSR-hydration / web-component / router / server-fn / data-loading.
+  "test_reentrant_disposal",
+  "test_running_computation", "test_running_computation_env",
+  "test_diagnostics", "test_diagnostics_census",
+  # Keyed lists (dual-backend), and emptying one in the browser renderer
+  # over a DOM shim (JS-only).
+  "test_map_keyed", "test_keyed_clear", "test_keyed_clear_web",
+  # The opt-in deferred flush (dual-backend).
+  "test_deferred_flush",
+  # The split effect (dual-backend).
+  "test_split_effects",
+  # Async answers handed over to hydration (dual-backend), and the handoff
+  # end to end over a DOM shim (JS-only).
+  "test_async_answered_now", "test_answer_recorder", "test_answer_handoff",
+  "test_stream_loading",
+  # DSL / SSR-hydration / web-component / router / server-fn.
   "test_dsl", "test_web", "test_demo_vm", "test_benchmark", "test_viewmodel",
   "test_terminal", "test_hydration", "test_ssr_hydration_e2e",
   "test_web_components_advanced", "test_third_party", "poc_monaco_host",
   "test_accessibility", "test_router", "test_server_functions",
-  "test_data_loading",
+  "test_server_function_async",
+  # Pure shared content suites run on both backends.
+  "test_content_markdown",
+  "test_content_frontmatter",
+  "test_content_frontmatter_plain_flow_items",
+  "test_content_anchors",
+  "test_content_highlight",
+  "test_content_directives",
+  "test_content_prose",
+  "test_content_extensions",
+  # isonim/static: the script policy, SEO head, feeds and image headers are
+  # pure (dual-backend).
+  "test_static_script_policy",
+  "test_static_metadata",
+  "test_static_feeds",
+  "test_static_image_meta",
   # Per-item captures and activation are contracts on both backends.
   "test_choice_row_activation", "test_loop_accessors",
   # JS-back-end-only (``{.error.}`` head unless ``defined(js)``).
-  "test_custom_elements",
+  "test_custom_elements", "test_custom_elements_shim",
   "test_editor_section_stroke", "test_editor_section_effects",
 ]
 
@@ -621,6 +720,8 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_pg_roles"),
   dr("smoke_design_review_pg_dump_restore"),
   dr("e2e_design_review_pg_process_compose"),  # via process-compose on PATH
+  dr("test_design_review_process_compose_probe"),  # process-compose on PATH, no PG
+  dr("test_owned_cli_pg_root_sweep"),              # the PG fixture's root sweep, no PG
   # Pure parse / ViewModel (MockRenderer / git / fs) — no service, no bin.
   dr("test_design_review_brief_format"),
   dr("test_design_review_brief_index"),
@@ -630,11 +731,15 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_gallery_no_setstyle"),
   dr("test_design_review_gallery_drag_rearrange_vm"),
   dr("test_design_review_gallery_side_by_side_vm"),
+  dr("test_design_review_gallery_theme_tokens"),
   # FUP-J — product fix: ``src/isonim/editor/agent_harbor.nim`` now covers
   # the ``aekMilestoneProgress`` / ``aekWorkspaceReady`` variants the landed
   # ``nim_agents`` sibling defines (and qualifies the newly-ambiguous
   # ``types.AgentFileDiff``). Pure VM test, no service.
   dr("test_design_review_editor_agent_adapter_vm"),
+  # The adapter's close requested while a session is created: the held
+  # close callback runs once, with its captured state. Pure VM test.
+  dr("test_editor_agent_adapter_close_pending"),
   dr("test_design_review_class_quota"),
   dr("test_migrated_task_app_brief_parses"),
   dr("test_migrated_settings_app_brief_parses"),
@@ -666,6 +771,8 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_cli_serve_smoke",        {drNeedsReview}),
   dr("test_design_review_cli_seed_run",           {drNeedsReview}),
   dr("test_design_review_config_agent_backend",   {drNeedsReview}),
+  # Which process a test may signal when it knows it from a pid file.
+  dr("test_recorded_process"),
   # FUP-J — stale-assertion fix: the repo ships NINE migrations
   # (``009_design_review_campaign_restart.sql``, CMP-M7); the test's
   # hardcoded ``== 8`` counts were updated to ``9``.
@@ -694,6 +801,10 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("e2e_pipeline_refuses_dirty_workspace",      {drNeedsReview}),
   # Chat / agent-routes / campaigns — serve daemon + fake-acp-agent stdio.
   dr("test_design_review_daemon_agent_routes",    {drNeedsReview, drNeedsFakeAcp}),
+  dr("test_design_review_daemon_cors",            {drNeedsReview, drNeedsFakeAcp}),
+  dr("test_design_review_daemon_route_guard",     {drNeedsReview}),
+  dr("test_design_review_agent_methods_fail_cleanly", {drNeedsReview, drNeedsFakeAcp}),
+  dr("test_design_review_daemon_token_file",      {drNeedsReview}),
   dr("test_editor_agent_route_ownership",         {}),
   dr("test_editor_scenario_protocol",             {}),
   dr("test_design_review_cli_chat",               {drNeedsReview, drNeedsFakeAcp}),
@@ -716,39 +827,196 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_cli_campaign",           {drNeedsReview, drNeedsFakeAcp}),
   dr("e2e_campaign_start_and_tick",               {drNeedsReview, drNeedsFakeAcp}),
   # Benchmark threshold suite — design_review_bench binary + PgFixture.
+  dr("test_design_review_bench_child_env",        {drNeedsBench}),
   dr("test_design_review_bench_thresholds_respected", {drNeedsBench}),
   dr("e2e_design_review_bench_runner",            {drNeedsBench}),
   dr("e2e_design_review_bench_regression",        {drNeedsBench}),
   dr("e2e_design_review_bench_published",         {drNeedsBench}),
 ]
 
+# --- The ``Justfile``'s ``test-c`` and ``test-js`` recipes -------------------
+# ``just test`` is ``repro test``, so this graph has to run at least what the
+# two recipes the former ``just test`` ran (``test-c`` + ``test-js``) run: every
+# suite under the memory manager, defines, sanitizer and runner its line gives
+# it. Rather than keep a second copy of ~340 command lines here, the graph
+# reads the two recipes from the ``Justfile`` (``staticRead`` below) and turns
+# each command line into edges:
+#
+#   * ``nim c -r [--mm:M] [-d:D]... [--out:O] [--nimcache:N] <source>``: a
+#     ``buildNimUnittest`` build edge with the same memory manager and defines,
+#     and an execute edge that runs the binary;
+#   * ``nim js -r [...] <source>``: a ``nim.js`` build edge with ``-d:nodejs``
+#     (``-r`` implies it) and a ``node`` execute edge;
+#   * ``nim js [...] --out:O <source>`` directly followed by
+#     ``python3 tools/run_nim_js_test.py O``: the build edge and the runner,
+#     which also fails on ``[FAILED]`` lines Nim's JS target can exit 0 with;
+#   * any other ``nim js`` without ``-r``: a build edge whose output stays
+#     where the recipe puts it, because the lines after it read it there;
+#   * ``python3 <script>.py``: a ``pythonUnittest`` execute edge;
+#   * any other line (a sanitizer build-and-run joined by ``&&``, a ``bash``
+#     script, ``node`` on a script, a negated ``grep``): a shell edge that runs
+#     the line as written, after the ``nim js`` build directly above it and
+#     after every build whose output it names.
+#
+# A ``nim`` line with an option this table does not list, a line that
+# continues onto the next, or a ``{{...}}`` other than ``{{rq}}`` stops the
+# evaluation with the line it could not model: a new line in either recipe is
+# either modelled exactly or refused, never dropped. Where a leg is exactly a
+# suite the graph already runs (the same source, memory manager and defines,
+# and a runner at least as strict), that edge stands for it instead of a
+# second build.
+type
+  JustLegKind = enum
+    jlNimC      ## ``nim c -r``: build + run
+    jlNimJs     ## ``nim js``: build, + ``node`` (``-r``) or the JS test runner
+    jlPython    ## ``python3 <script>.py``
+    jlShell     ## anything else, run as written
+  JustLeg = object
+    recipe: string        ## ``test-c`` or ``test-js``
+    line: string          ## the command line, ``{{rq}} `` removed
+    kind: JustLegKind
+    source: string        ## the ``.nim`` source (``nim`` legs) or the script
+    output: string        ## where the recipe's own line writes its output
+    mm: string            ## ``--mm:`` or ""
+    defines: seq[string]  ## ``-d:`` values (``nodejs`` added for ``nim js -r``)
+    run: bool             ## ``-r``
+    pyRunner: bool        ## a ``nim js`` leg paired with run_nim_js_test.py
+    name: string          ## unique per recipe: names the edges and binaries
+
+const jsTestRunner = "tools/run_nim_js_test.py"
+
+proc stemOf(path: string): string =
+  ## ``tests/routing/t_x.nim`` -> ``t_x``.
+  result = path
+  let slash = result.rfind('/')
+  if slash >= 0: result = result[slash + 1 .. ^1]
+  let dot = result.rfind('.')
+  if dot > 0: result = result[0 ..< dot]
+
+proc justRecipeLines(justfile, recipe: string): seq[string] =
+  ## The command lines of ``recipe``: its indented body, without comments,
+  ## blank lines, a leading ``@``/``-`` or the ``{{rq}}`` bridge prefix.
+  var inBody = false
+  var found = false
+  for raw in justfile.splitLines:
+    if raw.len > 0 and raw[0] notin {' ', '\t'}:
+      if inBody: break
+      if raw.startsWith(recipe & ":") or raw.startsWith(recipe & " "):
+        let colon = raw.find(':')
+        if colon > 0 and raw[0 ..< colon].strip == recipe and
+            (colon + 1 >= raw.len or raw[colon + 1] != '='):
+          inBody = true
+          found = true
+      continue
+    if not inBody: continue
+    var line = raw.strip
+    if line.len == 0 or line.startsWith("#"): continue
+    while line.len > 0 and line[0] in {'@', '-'}: line = line[1 .. ^1]
+    line = line.replace("{{rq}} ", "")
+    doAssert "{{" notin line, "repro.nim cannot expand the Justfile " &
+      "interpolation in this `" & recipe & "` line: " & line
+    doAssert not line.endsWith("\\"), "repro.nim models one command per " &
+      "line; this `" & recipe & "` line continues onto the next: " & line
+    result.add line
+  doAssert found and result.len > 0,
+    "the Justfile has no `" & recipe & ":` recipe with command lines"
+
+proc isShellCompound(line: string): bool =
+  for op in ["&&", "||", "|", ";", ">", "<", "$(", "`"]:
+    if op in line: return true
+
+proc parseNimLeg(recipe, line: string): JustLeg =
+  let words = line.splitWhitespace
+  result = JustLeg(recipe: recipe, line: line, source: words[^1])
+  result.kind = if words[1] == "c": jlNimC else: jlNimJs
+  doAssert result.source.endsWith(".nim"), "repro.nim expects the `" &
+    recipe & "` line to end with the .nim source: " & line
+  for w in words[2 ..< ^1]:
+    if w == "-r": result.run = true
+    elif w.startsWith("--mm:"): result.mm = w["--mm:".len .. ^1]
+    elif w.startsWith("-d:"): result.defines.add w["-d:".len .. ^1]
+    elif w.startsWith("--out:"): result.output = w["--out:".len .. ^1]
+    elif w.startsWith("--nimcache:"): discard  # each edge names its own
+    else:
+      doAssert false, "repro.nim does not model the option `" & w &
+        "` of this `" & recipe & "` line (add it to parseNimLeg): " & line
+  if result.kind == jlNimC:
+    doAssert result.run, "repro.nim models `nim c` lines of `" & recipe &
+      "` only with -r (build and run): " & line
+  elif result.run:
+    result.defines.add "nodejs"
+  if result.output.len == 0:
+    # Nim's default: the binary, or the .js file, next to the source.
+    result.output =
+      if result.kind == jlNimJs: result.source[0 ..< ^4] & ".js"
+      else: result.source[0 ..< ^4]
+
+proc parseJustLegs(justfile, recipe: string): seq[JustLeg] =
+  let lines = justRecipeLines(justfile, recipe)
+  var names: seq[string] = @[]
+  var i = 0
+  while i < lines.len:
+    let line = lines[i]
+    let words = line.splitWhitespace
+    var leg: JustLeg
+    if not isShellCompound(line) and words.len >= 3 and words[0] == "nim" and
+        words[1] in ["c", "js"]:
+      leg = parseNimLeg(recipe, line)
+      if leg.kind == jlNimJs and not leg.run and i + 1 < lines.len and
+          lines[i + 1] == "python3 " & jsTestRunner & " " & leg.output:
+        leg.pyRunner = true
+        leg.line.add "\n" & lines[i + 1]
+        inc i
+      # Without ``--out:`` the name is the source's, plus the memory manager
+      # and the defines the line gives (``-d:a=b`` -> ``_a_b``), so two lines
+      # that run one source under different defines stay two edges.
+      if "--out:" in line:
+        leg.name = stemOf(leg.output)
+      else:
+        leg.name = stemOf(leg.source)
+        if leg.mm.len > 0: leg.name.add "_" & leg.mm
+        for w in words:
+          if w.startsWith("-d:"):
+            leg.name.add '_'
+            for ch in w["-d:".len .. ^1]:
+              leg.name.add(if ch in {'a'..'z', 'A'..'Z', '0'..'9'}: ch else: '_')
+    elif not isShellCompound(line) and words.len == 2 and
+        words[0] == "python3" and words[1].endsWith(".py"):
+      leg = JustLeg(recipe: recipe, line: line, kind: jlPython,
+        source: words[1], name: stemOf(words[1]))
+    else:
+      # Named after the last file it names, and its place in the recipe.
+      var named = words[^1]
+      for w in words:
+        if '/' in w: named = w
+      leg = JustLeg(recipe: recipe, line: line, kind: jlShell,
+        name: stemOf(named.strip(chars = {'"', '\'', ')'})) & "_line" &
+          $(result.len + 1))
+    doAssert leg.name notin names, "two `" & recipe & "` lines would build " &
+      "the same graph output `" & leg.name & "`; give one an explicit " &
+      "--out: (" & line & ")"
+    names.add leg.name
+    result.add leg
+    inc i
+
+proc legKey(kind: JustLegKind; source, mm: string;
+            defines: openArray[string]): string =
+  ## What makes two legs the same suite run: the backend, the source, the
+  ## memory manager and the defines (in any order).
+  var d = @defines
+  d.sort()
+  $kind & "|" & source & "|" & mm & "|" & d.join(",")
+
+const justTestLegs = parseJustLegs(staticRead("Justfile"), "test-c") &
+  parseJustLegs(staticRead("Justfile"), "test-js")
+
 package isonim:
+  config:
+    contentTools: variant bool = false
+
   devEnv:
     when not defined(windows):
-      # Preserve the declared fixed hook constructor while developing siblings.
-      # Match .envrc: resolve once, validate all pairs, remove only this input.
-      var projectRoot = activeProviderProjectRoot()
-      if projectRoot.len == 0:
-        projectRoot = getCurrentDir()
-      var remainingInputs: seq[(string, string)]
-      var seenInputs: seq[string]
-      for pair in workspaceFlakeOverrides(projectRoot):
-        let name = pair[0]
-        let reference = pair[1]
-        if name.len == 0 or name[0] notin {'a'..'z', 'A'..'Z', '_'} or
-            not name.allCharsInSet({'a'..'z', 'A'..'Z', '0'..'9', '_', '-'}):
-          raise newException(ValueError, "Invalid workspace override input name")
-        if name in seenInputs:
-          raise newException(ValueError, "Duplicate workspace override input")
-        seenInputs.add(name)
-        if reference.len == 0 or reference[0] == '-':
-          raise newException(ValueError, "Invalid workspace override reference")
-        for character in reference:
-          if ord(character) < 32 or ord(character) == 127:
-            raise newException(ValueError, "Invalid workspace override reference")
-        if name != "managed-hook-reprobuild":
-          remainingInputs.add(pair)
-      useFlakeDevShell(overrideInputs = remainingInputs, workspaceOverrides = false)
+      useFlakeDevShell()
 
   defaultToolProvisioning "path"
 
@@ -771,7 +1039,55 @@ package isonim:
     # ``nim.js`` typed-tool comes from the already-declared ``nim`` above.
     "node >=20"
     "python3 >=3.9"
+    # Recipes run through `just`; CI admits the Windows binary for this role
+    # (ci/admit-native-windows-just-tool.ps1).
     "just >=1"
+    # The tools the shell edges run besides the ones above. A shell edge gets
+    # exactly this package's `uses:` tools on its PATH, so each one it calls
+    # is named here:
+    #   * the editor bundle edges (`just editor-*-build`,
+    #     `just source-editor-build`): `mkdir -p` and `cp` for the bundle
+    #     directory and its static files;
+    #   * their `build-tailwind` prerequisite: `yarn install` when
+    #     `node_modules` is missing, and `npx tailwindcss`, which
+    #     `tools/tailwind-extract.mjs` starts;
+    #   * `isonim.tool_build.isonim`: `cp`.
+    "mkdir"
+    "cp"
+    "yarn"
+    "npx"
+    # The programs the test edges themselves start (the `test` collection):
+    #   * `git`: the GUI proofs record `git rev-parse HEAD`
+    #     (`tests/test_editor_*_gui.mjs`, `test_editor_color_parity.mjs`),
+    #     `tests/helpers/native_literal_fixture.py` lists the protected tracked
+    #     sources, and the design-review workspace fixtures and the
+    #     clean-tree gate read and build real repositories;
+    #   * `shasum`: the gallery / list-history tests digest their seeded
+    #     captures with `shasum -a 256`, as `campaign_routes.nim` does;
+    #   * `ps`: the editor tests read pid/ppid of the process trees they
+    #     start, to find their own descendants
+    #     (`tests/helpers/editor_process_observer.py`,
+    #     `test_design_review_harbor_preparation.py`,
+    #     `test_editor_source_bindings_gui.mjs`,
+    #     `test_editor_selection_keys_gui.mjs`,
+    #     `e2e_design_review_editor_chat.mjs`; `test_editor_native_acp_shutdown.py`
+    #     through the observer), and `test_runquota_bridge.sh` reads the
+    #     command of the one daemon it started before it stops it. Only
+    #     `test_design_review_harbor_preparation.py` signals a process it
+    #     found so: the one preparation helper whose own ready file names
+    #     its pid, and the service whose pid file the run wrote, to test
+    #     recovery;
+    #   * `pgrep`: no test calls it now; it stays declared (and locked)
+    #     beside `ps`;
+    #   * `curl`: the design-review HTTP route tests drive the serve daemon
+    #     with it (`tests/helpers/design_review_http_fixture.nim`).
+    # The flake dev shell provides each of them (`flake.nix`), so path-mode
+    # provisioning resolves them to the shell's packages, not the host's.
+    "git"
+    "shasum"
+    "ps"
+    "pgrep"
+    "curl"
 
     # The five landed sibling Nim-library producers (SC-11 develop-mode
     # from-source consumption). ``src/isonim/editor/*`` import each of these;
@@ -798,7 +1114,17 @@ package isonim:
   # the downstream isonim renderer repos (isonim-tui / isonim-freya /
   # isonim-gpui / isonim-android / isonim-cocoa / ngx-isonim /
   # isonim-examples) consume.
-  library isonim
+  #
+  # ``sourceGitlinks`` names the submodule the exported source cannot be
+  # compiled without: ``layout/yoga_bindings.nim`` compiles the vendored
+  # Yoga C++ sources from ``src/isonim/layout/yoga`` (facebook/yoga). A
+  # consumer gets an owned copy of ``src/`` with Yoga at that place, taken
+  # at the commit this repository's gitlink records (or from an initialized
+  # submodule checkout, as found). The consumer's checkout of this repo is
+  # never initialized or changed.
+  library isonim:
+    sourceGitlinks:
+      "src/isonim/layout/yoga"
 
   build:
     # Two-edge test template (Package-Model.md §"The test template"): one
@@ -838,6 +1164,12 @@ package isonim:
       "chronicles_log_level=TRACE",
     ]
 
+    # An edge that runs a ``just`` recipe already holds the lease Reprobuild
+    # took for it. ``RQ=`` switches the recipe's own ``{{rq}}`` bridge
+    # (runquota.just) off inside it, so it does not ask the host for a second
+    # lease while it holds the first.
+    const inGraphJustEnv = [("RQ", "")]
+
     var testBuildActions: seq[BuildActionDef] = @[]
     var sourceLabelActions: seq[BuildActionDef] = @[]
     var currentShellActions: seq[BuildActionDef] = @[]
@@ -846,10 +1178,23 @@ package isonim:
     var inspectorFoundationActions: seq[BuildActionDef] = @[]
     var chatLifetimeActions: seq[BuildActionDef] = @[]
     var testExecuteActions: seq[BuildActionDef] = @[]
+    # Execute edges that resolve the private Agent Harbor producer through the
+    # workspace declaration and refuse, by design, a workspace that declares a
+    # repository it has not checked out. They form the ``full-workspace``
+    # opt-in collection, outside the default build and ``repro test``; see
+    # "What a bare ``repro build`` builds" at the end of this recipe.
+    var fullWorkspaceActions: seq[BuildActionDef] = @[]
+    var contentNativeActions: seq[BuildActionDef] = @[]
+    var contentJsActions: seq[BuildActionDef] = @[]
     var popupHeadlessActions: seq[BuildActionDef] = @[]
     var c2HeadlessActions: seq[BuildActionDef] = @[]
     var c3HeadlessActions: seq[BuildActionDef] = @[]
     var c4aHeadlessActions: seq[BuildActionDef] = @[]
+    # The edges that already run a leg of ``test-c`` / ``test-js``, by
+    # ``legKey``; ``strict`` marks a JS edge that runs through the JS test
+    # runner rather than plain ``node``.
+    var coveredLegs: seq[tuple[key: string; edge: BuildActionDef;
+                               strict: bool]] = @[]
 
     proc emitTest(source, binary: string; executeToo: bool;
                   buildActions, executeActions: var seq[BuildActionDef]) =
@@ -863,13 +1208,13 @@ package isonim:
       let edge = buildNimUnittest.build(
         source = source,
         binary = binary,
-        defines = isonimDefines,
+        defines = isonimDefines & answersDefines(stem),
         paths = isonimPaths,
         actionId = "isonim.test_build." & stem,
         # ``src`` + the nimble file are declared inputs so the monitor
         # tracks the transitively imported ``src/isonim/**`` module tree
         # (the reactive core / DSL / editor modules the tests pull in).
-        extraInputs = @["src", "isonim.nimble"] & (if stem == "test_editor_renderer_boundaries": @["tests/test_editor_source_scope_labels.nim", "tests/test_editor_shell_chat_lifetime.nim", "tests/helpers/editor_source_scope_label_cases.nim"] else: @[]) & (if stem == "test_editor_source_scope_labels": @["tests/helpers/editor_source_scope_label_cases.nim"] else: @[]))
+        extraInputs = @["src", "isonim.nimble"] & (if stem == "test_editor_renderer_boundaries": @["tests/test_editor_source_scope_labels.nim", "tests/test_editor_shell_chat_lifetime.nim", "tests/helpers/editor_source_scope_label_cases.nim"] else: @[]) & (if stem == "test_editor_source_scope_labels": @["tests/helpers/editor_source_scope_label_cases.nim"] else: @[]) & (if stem == "test_static_export": @["tests/fixtures/static-export"] else: @[]) & (if stem == "test_static_image_meta": @["tests/fixtures/images"] else: @[]))
       buildActions.add(edge.action)
       # ``registerImplicitName = false``: the BUILD edge already owns the
       # binary basename as the implicit target name; the explicit
@@ -877,9 +1222,12 @@ package isonim:
       if executeToo:
         let executeEdge = edge.testBinary.run(
           actionId = "isonim.test_execute." & stem,
+          extraInputs = (if stem == "test_theming_dtcg": @["../codetracer-design-system/brand/brand.json", "../codetracer-design-system/alias/alias.json", "../codetracer-design-system/mapped/mapped.json"] else: @[]),
           registerImplicitName = false)
         executeActions.add(executeEdge)
-        if stem == "test_editor_shell_views": currentShellActions.add(executeEdge)
+        if stem.startsWith("test_content_") or stem == "test_theming_dtcg":
+          contentNativeActions.add(executeEdge)
+        if stem in ["test_editor_shell_views", "test_editor_shell_controls"]: currentShellActions.add(executeEdge)
         if stem == "test_editor_renderer_boundaries": rendererBoundaryActions.add(executeEdge)
         if stem == "test_editor_preview_mount": previewMountActions.add(executeEdge)
         if stem in ["test_editor_source_markup", "test_editor_source_style_bindings", "test_editor_control_routes"]: inspectorFoundationActions.add(executeEdge)
@@ -897,10 +1245,25 @@ package isonim:
     for s in isonimTestSpecs:
       emitTest(s.source, s.binary, executeToo = true,
         testBuildActions, testExecuteActions)
+      coveredLegs.add((legKey(jlNimC, s.source, "",
+        answersDefines(stemOf(s.source))), testExecuteActions[^1], true))
     # Compile-only edges — BUILD half only (set B2); EXECUTE deferred.
     for s in isonimCompileOnlySpecs:
       emitTest(s.source, s.binary, executeToo = false,
         testBuildActions, testExecuteActions)
+
+    # Compilation is the behavior under test: the driver copies real source
+    # into an isolated layout and checks missing/invalid/provided map inputs.
+    # Its temporary probe binaries are not prerequisites of another action.
+    # Common contracts run on every host; POSIX also exercises permissions/links.
+    let tailwindLoaderEdge = pythonUnittest.run(
+      source = "tests/test_tailwind_loader.py",
+      actionId = "isonim.tailwind_loader",
+      extraInputs = @["src"])
+    testExecuteActions.add(tailwindLoaderEdge)
+    coveredLegs.add((legKey(jlPython, "tests/test_tailwind_loader.py", "", []),
+      tailwindLoaderEdge, true))
+    discard collect("test-tailwind-loader", @[tailwindLoaderEdge])
 
     # --- Design-review external-service suite (set (B), FUP-E1) ------------
     # Prerequisite tool binaries the design-review daemon/CLI/bench tests
@@ -925,8 +1288,8 @@ package isonim:
       command = "python3 tests/test_editor_source_metadata_transactions.py", cacheable = false,
       actionId = "isonim.source_metadata_execute",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tests/test_editor_source_metadata_transactions.py", "tests/fixtures/editor_inspector_project",
-        "tools/build_source_catalog.py", "tools/editor_server.py", "tools/isonim_review/source_project_lock.nim", drReviewBin])
+      extraInputs = @["tests/test_editor_source_metadata_transactions.py", "tests/helpers/own_child_group.py", "tests/fixtures/editor_inspector_project",
+        "tools/build_source_catalog.py", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/isonim_review/source_project_lock.nim", drReviewBin])
     testExecuteActions.add(sourceMetadataEdge)
 
     # The frontend compiler reads the generated Tailwind input.
@@ -937,7 +1300,6 @@ package isonim:
       extraOutputs = @["build/tailwind-styles.json", "build/tailwind.css"])
     testBuildActions.add(tailwindStylesEdge)
 
-
     var inspectorNativeSourceActions: seq[BuildActionDef] = @[]
     for stem in ["test_editor_inspector_source", "test_editor_source_style_provider"]:
       let edge = sh.shell(
@@ -945,16 +1307,15 @@ package isonim:
         actionId = "isonim.inspector_native_execute." & stem,
         after = @[reviewToolEdge.action],
         extraInputs = @["tests/" & stem & ".py", "tests/fixtures/editor_inspector_project",
-          "tools/build_source_catalog.py", "tools/isonim_review", "src",
-          "tests/helpers/grip_source_project.py", "tests/fixtures/grip_source_bridge",
-          "../web-site-prototypes/grip/isonim", drReviewBin])
+          "tools/build_source_catalog.py", "tools/isonim_review", "src", drReviewBin])
       inspectorNativeSourceActions.add(edge)
       testExecuteActions.add(edge)
     let sourceBindingsGuiEdge = sh.shell(
       command = "timeout --signal=TERM --kill-after=15s 180s node tests/test_editor_source_bindings_gui.mjs", cacheable = false,
       actionId = "isonim.inspector_bindings_gui_execute", after = @[reviewToolEdge.action, tailwindStylesEdge],
       extraInputs = @["tests/test_editor_source_bindings_gui.mjs", "tests/fixtures/editor_inspector_project",
-        "examples/source_project/editor.nim", "tools/editor_server.py", "tools/build_source_catalog.py", "src", "build/tailwind-styles.json", drReviewBin])
+        "examples/source_project/editor.nim", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py", "src",
+        "build/tailwind-styles.json", drReviewBin])
     inspectorNativeSourceActions.add(sourceBindingsGuiEdge)
     testExecuteActions.add(sourceBindingsGuiEdge)
     discard collect("test-editor-inspector-native-source", inspectorNativeSourceActions)
@@ -966,13 +1327,13 @@ package isonim:
       extraInputs = @[drReviewBin], extraOutputs = @["build/bin/isonim"])
     testBuildActions.add(controlCliEdge)
     let controlBrowserEdge = sh.shell(
-      command = "just editor-control-build",
+      command = "just editor-control-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.control_build.browser",
       extraInputs = @["src", "tests/helpers/editor_control_workspace.nim", "Justfile", "package.json"],
       extraOutputs = @["build/editor-control"])
     testBuildActions.add(controlBrowserEdge)
     let chatBrowserEdge = sh.shell(
-      command = "just editor-chat-build",
+      command = "just editor-chat-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.chat_activity_build.browser",
       extraInputs = @["src", "tests/helpers/editor_chat_workspace.nim", "Justfile", "package.json"],
       extraOutputs = @["build/editor-chat"])
@@ -989,15 +1350,27 @@ package isonim:
       extraInputs = @["tests/test_editor_admission_gui.mjs", "build/editor-chat"])
     testExecuteActions.add(admissionGuiEdge)
     discard collect("test-editor-admission", @[admissionGuiEdge])
+    # The deferred flush drains before the next paint (headless Chromium).
+    let deferredPaintBuildEdge = sh.shell(
+      command = "just deferred-flush-paint-build",
+      actionId = "isonim.deferred_flush_paint_build.browser",
+      extraInputs = @["src", "tests/helpers/deferred_flush_paint.nim", "tests/config.nims", "Justfile"],
+      extraOutputs = @["build/deferred-flush-paint"])
+    testBuildActions.add(deferredPaintBuildEdge)
+    testExecuteActions.add(sh.shell(
+      command = "\"${ISONIM_SCENARIO_NODE:-node}\" tests/test_deferred_flush_paint.mjs", cacheable = false,
+      actionId = "isonim.deferred_flush_paint_execute.browser",
+      after = @[deferredPaintBuildEdge],
+      extraInputs = @["tests/test_deferred_flush_paint.mjs", "build/deferred-flush-paint", "package.json"]))
     let popupBrowserEdge = sh.shell(
-      command = "just editor-popup-build",
+      command = "just editor-popup-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.popup_build.browser",
       extraInputs = @["src", "tests/helpers/editor_popup_workspace.nim", "tests/helpers/core_owner_hmr.nim", "Justfile", "package.json"],
       extraOutputs = @["build/editor-popup"])
     testBuildActions.add(popupBrowserEdge)
 
     let inspectorBrowserEdge = sh.shell(
-      command = "just editor-inspector-build", actionId = "isonim.c2_build.inspector",
+      command = "just editor-inspector-build", extraEnv = inGraphJustEnv, actionId = "isonim.c2_build.inspector",
       after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_popup_workspace.nim", "Justfile", "package.json", "build/tailwind-styles.json"],
       extraOutputs = @["build/editor-inspector"])
@@ -1007,7 +1380,7 @@ package isonim:
       actionId = "isonim.c3_execute.color_picker_gui",
       after = @[inspectorBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_color_picker_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/shown_tooltip.mjs", "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
         "build/editor-inspector", drReviewBin])
     testExecuteActions.add(c3GuiEdge)
     let c2GuardEdge = sh.shell(
@@ -1017,13 +1390,13 @@ package isonim:
     testExecuteActions.add(c2GuardEdge)
     c2HeadlessActions.add(c2GuardEdge)
     var c2SourceActions: seq[BuildActionDef] = @[]
-    for stem in ["test_editor_fill_readonly_gui", "test_editor_inspector_source_gui"]:
+    for stem in ["test_editor_fill_readonly_gui", "test_editor_inspector_source_gui", "test_editor_native_reset_gui", "test_editor_native_compiled_reset_gui", "test_editor_native_compiled_scope_sides_gui"]:
       let edge = sh.shell(
         command = "\"${ISONIM_SCENARIO_NODE:-node}\" tests/" & stem & ".mjs", cacheable = false,
         actionId = "isonim.c2_execute." & stem,
         after = @[inspectorBrowserEdge, reviewToolEdge.action],
         extraInputs = @["tests/" & stem & ".mjs", "tests/helpers/editor_control_peer.py",
-          "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+          "tests/helpers/shown_tooltip.mjs", "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
           "build/editor-inspector", drReviewBin])
       c2SourceActions.add(edge)
       testExecuteActions.add(edge)
@@ -1041,13 +1414,15 @@ package isonim:
       command = "\"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_popup_gui.mjs", cacheable = false,
       actionId = "isonim.popup_execute.gui",
       after = @[popupBrowserEdge, reviewToolEdge.action],
-      extraInputs = @["tests/test_editor_popup_gui.mjs", "examples/source_project", "build/editor-popup"])
+      extraInputs = @["tests/test_editor_popup_gui.mjs", "tests/helpers/editor_control_peer.py",
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py", "examples/source_project",
+        "build/editor-popup", drReviewBin])
     let popupSelectionRestoreEdge = sh.shell(
       command = "\"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_selection_restore_gui.mjs", cacheable = false,
       actionId = "isonim.popup_execute.selection_restore",
       after = @[popupBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_selection_restore_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tools/editor_server.py", "tools/build_source_catalog.py", "examples/source_project",
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py", "examples/source_project",
         "build/editor-popup", drReviewBin])
     testExecuteActions.add(popupOwnerHmrEdge)
     testExecuteActions.add(popupGeometryEdge)
@@ -1057,12 +1432,12 @@ package isonim:
     # outside default tests: public developers need not have the private repo.
     # An explicit invocation fails if its required sibling/import is absent.
     let colorSourceEdge = sh.shell(
-      command = "just test-editor-color-source", cacheable = false,
+      command = "just test-editor-color-source", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.popup_execute.consumer_source",
       extraInputs = @["tests/test_editor_color_source.nim", "Justfile"])
     discard collect("test-editor-color-source", @[colorSourceEdge])
     let sourceBrowserEdge = sh.shell(
-      command = "just source-editor-build",
+      command = "just source-editor-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.source_build.browser",
       extraInputs = @["src", "examples/source_project", "tools/build_source_catalog.py", "Justfile", "package.json"],
       extraOutputs = @["build/editor-source", "examples/source_project/.isonim/catalog.json"])
@@ -1070,7 +1445,7 @@ package isonim:
     # Explicit real-account acceptance target: no automatic availability skip and
     # no model playback. Keep account-dependent inference out of the default suite.
     let authoringBrowserEdge = sh.shell(
-      command = "just editor-authoring-build",
+      command = "just editor-authoring-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.authoring_build.browser",
       extraInputs = @["src", "tests/helpers/editor_authoring_workspace.nim", "Justfile", "package.json"],
       extraOutputs = @["build/editor-authoring"])
@@ -1095,12 +1470,16 @@ package isonim:
     let scenarioCleanupEdge = pythonUnittest.run(
       source = "tests/test_editor_scenario_cleanup.py",
       actionId = "isonim.authoring_execute.cleanup",
-      extraInputs = @["tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs", "tests/helpers/editor_process_observer.py"])
+      extraInputs = @[
+        "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_scenario_registration.py",
+        "tests/helpers/editor_sdk_runtime.py", "tests/helpers/editor_workspace_roles.py",
+        "tests/helpers/harbor_consumer.py",
+        "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs", "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py"])
     let closeAckEdge = node(
       args = @["tests/test_editor_close_ack.mjs"],
       actionId = "isonim.authoring_execute.close_ack",
       extraInputs = @["tests/test_editor_close_ack.mjs", "tests/helpers/editor_close_ack.mjs"])
-    testExecuteActions.add(scenarioCleanupEdge)
+    fullWorkspaceActions.add(scenarioCleanupEdge)
     testExecuteActions.add(closeAckEdge)
     let authoringResponsesEdge = pythonUnittest.run(
       source = "tests/test_editor_authoring_responses.py",
@@ -1109,12 +1488,14 @@ package isonim:
     let assistantEvidenceEdge = pythonUnittest.run(
       source = "tests/test_editor_authoring_assistant_evidence.py",
       actionId = "isonim.authoring_execute.assistant_text",
-      extraInputs = @["tests/helpers/editor_authoring_assistant_evidence.py", "tests/helpers/editor_authoring_evidence.py"])
+      extraInputs = @[
+        "tests/helpers/editor_authoring_responses.py",
+        "tests/helpers/editor_authoring_assistant_evidence.py", "tests/helpers/editor_authoring_evidence.py"])
     testExecuteActions.add(assistantEvidenceEdge)
     let providerClosureEdge = pythonUnittest.run(
       source = "tests/test_editor_provider_closure.py",
       actionId = "isonim.authoring_execute.provider_closure",
-      extraInputs = @["tests/helpers/editor_provider_closure.py", "tests/helpers/editor_provider_wire.py"])
+      extraInputs = @["tests/helpers/own_child_group.py", "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_provider_wire.py"])
     testExecuteActions.add(providerClosureEdge)
     let sdkProtocolEdge = node(
       args = @["tests/test_editor_sdk_protocol_observer.mjs"],
@@ -1159,8 +1540,8 @@ package isonim:
         "tests/scenarios/agent-harbor/authoring-response-sequencing.yaml", "tests/helpers/editor_authoring_operations.py",
         "tests/helpers/editor_authoring_responses.py", "tests/helpers/editor_authoring_assistant_evidence.py", "tests/helpers/editor_close_ack.mjs",
         "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs", "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_provider_wire.py", "tests/helpers/editor_provider_closure.py",
-        "tests/helpers/editor_sdk_runtime.py", "tests/helpers/editor_process_observer.py", "tests/helpers/editor_scenario_barrier.py",
-        "tools/editor_agent_env.py", "tools/editor_server.py", "build/bin/isonim", "build/editor-authoring",
+        "tests/helpers/editor_sdk_runtime.py", "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py", "tests/helpers/editor_scenario_barrier.py",
+        "tools/editor_agent_env.py", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "build/bin/isonim", "build/editor-authoring",
         "../web-site-prototypes/grip/isonim/src", "../web-site-prototypes/grip/isonim/tools",
         "../web-site-prototypes/grip/isonim/.isonim/source-project.json"])
     discard collect("test-editor-authoring-response-sequencing", @[responseSequencingEdge])
@@ -1173,8 +1554,8 @@ package isonim:
         "tests/helpers/editor_authoring_operations.py", "tests/helpers/editor_authoring_responses.py", "tests/helpers/editor_authoring_assistant_evidence.py",
         "tests/helpers/editor_authoring_evidence.py", "tests/helpers/editor_close_ack.mjs",
         "tests/helpers/editor_real_provider.py", "tests/helpers/editor_provider_wire.py", "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
-        "tests/helpers/editor_process_observer.py", "prompts/ai-assistant.md",
-        "tools/agent_session_launcher.py", "tools/editor_agent_env.py", "tools/editor_server.py",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py", "prompts/ai-assistant.md",
+        "tools/agent_session_launcher.py", "tools/editor_agent_env.py", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json",
         "build/bin/isonim", "build/editor-authoring", "../web-site-prototypes/grip/isonim/src",
         "../web-site-prototypes/grip/isonim/tools", "../web-site-prototypes/grip/isonim/.isonim/source-project.json"])
     discard collect("test-editor-authoring-real", @[authoringRealEdge])
@@ -1192,72 +1573,90 @@ package isonim:
       source = "tests/test_editor_scenarios.py",
       actionId = "isonim.scenario_execute.native",
       after = @[controlCliEdge, sourceBrowserEdge, scenarioHostEdge.action, preparationClockPythonEdge, preparationClockNodeEdge],
-      extraInputs = @["tests/test_editor_scenarios.py", "tests/helpers/editor_context_evidence.py", "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
+      extraInputs = @[
+        "tests/helpers/editor_process_observer.py", "tests/helpers/editor_provider_closure.py",
+        "tests/helpers/editor_sdk_runtime.py", "tests/helpers/editor_workspace_roles.py",
+        "tests/helpers/harbor_consumer.py", "tests/helpers/own_child_group.py",
+        "tests/test_editor_scenarios.py", "tests/helpers/editor_context_evidence.py", "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
         "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_scenario_barrier.py",
         "tests/helpers/editor_scenario_network_probe.py", "tests/helpers/editor_scenario_filesystem_probe.py", "tests/helpers/editor_scenario_registration.py", "repro.nim",
-        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tests/scenarios/agent-harbor/README.md", "tools/editor_server.py",
+        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tests/scenarios/agent-harbor/README.md", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json",
         "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md", "examples/source_project", "build/bin/editor-scenario-host",
         "build/bin/isonim", "build/editor-source"])
-    testExecuteActions.add(scenarioNativeEdge)
+    fullWorkspaceActions.add(scenarioNativeEdge)
     let harborOutputModesEdge = pythonUnittest.run(
       source = "tests/test_editor_harbor_output_modes.py",
       actionId = "isonim.scenario_execute.harbor_output_modes",
       after = @[controlCliEdge, sourceBrowserEdge, preparationClockPythonEdge],
-      extraInputs = @["tests/test_editor_harbor_output_modes.py", "tests/helpers/editor_scenario_runtime.py",
-        "tests/helpers/editor_process_observer.py", "tests/helpers/editor_preparation_clock.py",
+      extraInputs = @[
+        "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_workspace_roles.py",
+        "tests/helpers/harbor_consumer.py",
+        "tests/test_editor_harbor_output_modes.py", "tests/helpers/editor_scenario_runtime.py",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py", "tests/helpers/editor_preparation_clock.py",
         "tests/helpers/editor_scenario_registration.py", "tests/helpers/editor_sdk_runtime.py",
         "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_scenario_barrier.py",
         "tests/helpers/editor_scenario_network_probe.py", "tests/helpers/editor_scenario_filesystem_probe.py",
-        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tools/editor_server.py", "tools/editor_agent_env.py",
+        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/editor_agent_env.py",
         "tools/agent_session_launcher.py", "tools/build_source_catalog.py", "examples/source_project",
         "prompts/ai-assistant.md", drReviewBin, "build/bin/isonim", "build/editor-source", "repro.nim"])
-    testExecuteActions.add(harborOutputModesEdge)
+    fullWorkspaceActions.add(harborOutputModesEdge)
     discard collect("test-editor-harbor-output-modes", @[harborOutputModesEdge])
     let scenarioStressEdge = pythonUnittest.run(
       source = "tests/test_editor_scenario_stress.py",
       actionId = "isonim.scenario_execute.stream_ownership",
       after = @[controlCliEdge, sourceBrowserEdge, scenarioHostEdge.action, preparationClockPythonEdge, preparationClockNodeEdge],
-      extraInputs = @["tests/test_editor_scenario_stress.py", "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
+      extraInputs = @[
+        "tests/helpers/editor_process_observer.py", "tests/helpers/editor_provider_closure.py",
+        "tests/helpers/editor_sdk_runtime.py", "tests/helpers/editor_workspace_roles.py",
+        "tests/helpers/harbor_consumer.py", "tests/helpers/own_child_group.py",
+        "tests/test_editor_scenario_stress.py", "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
         "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_scenario_barrier.py",
         "tests/helpers/editor_scenario_network_probe.py", "tests/helpers/editor_scenario_filesystem_probe.py", "tests/helpers/editor_scenario_registration.py", "repro.nim", "tests/scenarios/agent-harbor/editor-workflows.yaml",
-        "tests/scenarios/agent-harbor/README.md", "tools/editor_server.py", "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md",
+        "tests/scenarios/agent-harbor/README.md", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md",
         "examples/source_project", "build/bin/editor-scenario-host", "build/bin/isonim", "build/editor-source"])
-    testExecuteActions.add(scenarioStressEdge)
+    fullWorkspaceActions.add(scenarioStressEdge)
     let scenarioGuiEdge = pythonUnittest.run(
       source = "tests/run_editor_scenarios_gui.py",
       actionId = "isonim.scenario_execute.gui",
       after = @[controlCliEdge, sourceBrowserEdge, preparationClockPythonEdge, preparationClockNodeEdge],
-      extraInputs = @["tests/run_editor_scenarios_gui.py", "tests/test_editor_scenarios_gui.mjs",
+      extraInputs = @[
+        "tests/helpers/editor_process_observer.py", "tests/helpers/editor_sdk_runtime.py",
+        "tests/helpers/editor_workspace_roles.py", "tests/helpers/harbor_consumer.py",
+        "tests/helpers/own_child_group.py",
+        "tests/run_editor_scenarios_gui.py", "tests/test_editor_scenarios_gui.mjs",
         "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs", "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_provider_wire.py", "tests/helpers/editor_provider_closure.py",
         "tests/helpers/editor_scenario_barrier.py", "tests/helpers/editor_scenario_network_probe.py", "tests/helpers/editor_scenario_filesystem_probe.py", "tests/helpers/editor_scenario_registration.py", "repro.nim",
         "tests/scenarios/agent-harbor/editor-workflows.yaml", "tests/scenarios/agent-harbor/README.md",
-        "tools/editor_server.py", "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md", "examples/source_project",
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md", "examples/source_project",
         "build/bin/isonim", "build/editor-source"])
-    testExecuteActions.add(scenarioGuiEdge)
+    fullWorkspaceActions.add(scenarioGuiEdge)
 
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_source_project.py",
       actionId = "isonim.source_execute.native",
       after = @[controlCliEdge],
-      extraInputs = @["tests/test_editor_source_project.py", "examples/source_project", "tools/build_source_catalog.py", "build/bin/isonim"]))
+      extraInputs = @["tests/helpers/own_child_group.py", "tests/test_editor_source_project.py", "examples/source_project", "tools/build_source_catalog.py", "build/bin/isonim"]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_native_acp_shutdown.py",
       actionId = "isonim.source_execute.native_acp_shutdown",
       after = @[controlCliEdge],
-      extraInputs = @["tests/test_editor_native_acp_shutdown.py", "tests/helpers/editor_control_peer.py",
+      extraInputs = @["tests/helpers/own_child_group.py", "tests/test_editor_native_acp_shutdown.py", "tests/helpers/review_daemon_token.py",
+        "tests/helpers/editor_process_observer.py",
+        "tests/helpers/editor_control_peer.py",
         "tools/editor_agent_env.py", "build/bin/isonim"]))
     testExecuteActions.add(node(
       args = @["tests/test_editor_source_gui.mjs"],
       actionId = "isonim.source_execute.gui_cli",
       after = @[controlCliEdge, sourceBrowserEdge],
       extraInputs = @["tests/test_editor_source_gui.mjs", "tests/helpers/editor_control_peer.py", "examples/source_project",
-        "tools/editor_server.py", "build/bin/isonim", "build/editor-source"]))
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "build/bin/isonim", "build/editor-source"]))
 
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_agent_env.py",
       actionId = "isonim.control_execute.agent_env",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tools/editor_agent_env.py", "tests/test_editor_agent_env.py", drReviewBin]))
+      extraInputs = @["tools/editor_agent_env.py", "tests/test_editor_agent_env.py",
+        "tests/helpers/review_daemon_token.py", drReviewBin]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_cli_wait.py",
       actionId = "isonim.control_execute.cli_wait",
@@ -1268,13 +1667,56 @@ package isonim:
       actionId = "isonim.control_execute.gui_cli",
       after = @[controlCliEdge, controlBrowserEdge],
       extraInputs = @["tests/test_editor_control_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tools/editor_server.py", "tools/editor_agent_env.py", "build/bin/isonim", "build/editor-control"]))
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/editor_agent_env.py", "build/bin/isonim", "build/editor-control"]))
 
+    testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_owned_child.py",
+      actionId = "isonim.chat_execute.owned_child",
+      extraInputs = @["tests/test_owned_child.py", "tools/owned_child.py"]))
+    testExecuteActions.add(node(
+      args = @["--test", "tests/test_own_child_group.mjs"],
+      actionId = "isonim.chat_execute.own_child_group",
+      extraInputs = @["tests/test_own_child_group.mjs", "tools/own_child_group.mjs"]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_server.py",
       actionId = "isonim.chat_execute.editor_server",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tests/test_editor_server.py", "tools/editor_server.py", "tools/editor_shutdown.json", drReviewBin]))
+      extraInputs = @["tests/test_editor_server.py", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", drReviewBin,
+        "examples/source_project", "tools/build_source_catalog.py", "tests/helpers/editor_control_peer.py", "src"]))
+    # The launcher's consumer-bridge contract against the private
+    # metacraft-web consumer (../metacraft-web). Outside default tests, as
+    # ``colorSourceEdge`` is: an explicit acceptance edge that fails, never
+    # skips, when the sibling is absent. Uncacheable because its subject is a
+    # sibling this graph does not declare.
+    let editorServerMetacraftWebEdge = sh.shell(
+      command = "python3 tests/test_editor_server_metacraft_web.py", cacheable = false,
+      actionId = "isonim.chat_execute.editor_server_metacraft_web",
+      after = @[reviewToolEdge.action],
+      extraInputs = @["tests/test_editor_server_metacraft_web.py", "tests/test_editor_server.py",
+        "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", drReviewBin, "examples/source_project",
+        "tools/build_source_catalog.py", "tests/helpers/editor_control_peer.py", "src"])
+    discard collect("test-editor-server-metacraft-web", @[editorServerMetacraftWebEdge])
+    testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_editor_server_artifacts.py",
+      actionId = "isonim.chat_execute.editor_server_artifacts",
+      extraInputs = @["tests/test_editor_server_artifacts.py", "tools/editor_server.py", "tools/owned_child.py",
+        "tools/editor_shutdown.json"]))
+    testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_editor_server_binds_loopback_by_default.py",
+      actionId = "isonim.chat_execute.editor_server_loopback",
+      extraInputs = @["tests/test_editor_server_binds_loopback_by_default.py", "tools/editor_server.py", "tools/owned_child.py",
+        "tools/editor_shutdown.json"]))
+    testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_editor_server_tui_bridge_token.py",
+      actionId = "isonim.chat_execute.editor_server_tui_bridge_token",
+      extraInputs = @["tests/test_editor_server_tui_bridge_token.py", "tools/editor_server.py", "tools/owned_child.py",
+        "tools/editor_shutdown.json"]))
+    testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_editor_server_review_token.py",
+      actionId = "isonim.chat_execute.editor_server_review_token",
+      after = @[reviewToolEdge.action],
+      extraInputs = @["tests/test_editor_server_review_token.py", "tools/editor_server.py", "tools/owned_child.py",
+        "tools/editor_shutdown.json", drReviewBin]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_agent_session_launcher.py",
       actionId = "isonim.chat_execute.launcher",
@@ -1283,16 +1725,21 @@ package isonim:
       source = "tests/test_harbor_route_lifecycle.py",
       actionId = "isonim.chat_execute.route_lifecycle",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tests/test_harbor_route_lifecycle.py", "tests/helpers/editor_context_snapshot.nim",
+      extraInputs = @["tests/test_harbor_route_lifecycle.py", "tests/helpers/review_daemon_token.py",
+        "tests/helpers/editor_context_snapshot.nim",
         "tests/helpers/editor_context_evidence.py", "tests/helpers/editor_context_wire.nim",
         "tests/test_design_review_class_quota.nim", "tools/tailwind-extract.mjs", "package.json", "src", drReviewBin]))
-    testExecuteActions.add(pythonUnittest.run(
+    fullWorkspaceActions.add(pythonUnittest.run(
       source = "tests/test_editor_process_observer.py",
       actionId = "isonim.chat_execute.process_observer",
-      extraInputs = @["tests/test_editor_process_observer.py", "tests/helpers/editor_process_observer.py",
+      extraInputs = @[
+        "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_workspace_roles.py",
+        "tests/helpers/harbor_consumer.py",
+        "tests/test_editor_process_observer.py", "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py",
         "tests/helpers/editor_context_evidence.py", "tests/test_editor_harbor_scenario.py",
         "tests/helpers/editor_scenario_runtime.py", "tests/helpers/editor_sdk_runtime.py",
-        "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_scenario_registration.py"]))
+        "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_scenario_registration.py",
+        "tests/helpers/owned_cli_pg_processes.py"]))
     # Optional private producer acceptance. With the sibling present, the built
     # official scenario provider must be configured and all real boundaries run.
     # The script delegates producer compilation/environment to the local launcher.
@@ -1300,15 +1747,32 @@ package isonim:
       source = "tests/test_design_review_harbor_preparation.py",
       actionId = "isonim.chat_execute.harbor_preparation",
       after = @[controlCliEdge],
-      extraInputs = @["tests/test_design_review_harbor_preparation.py", "tools/isonim_review", drReviewBin, "build/bin/isonim"]))
-
+      extraInputs = @["tests/test_design_review_harbor_preparation.py", "tests/helpers/review_daemon_token.py",
+        "tests/helpers/repro_workspace_fixture.py", "tools/editor_shutdown.json",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py",
+        "isonim.nimble", "tools/isonim_review", drReviewBin, "build/bin/isonim"]))
+    # The same suite from inside a workspace that declares another Harbor: it
+    # declares its own fixture Harbor rather than rely on having no workspace.
     testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_design_review_harbor_preparation_workspace.py",
+      actionId = "isonim.chat_execute.harbor_preparation_workspace",
+      after = @[controlCliEdge],
+      extraInputs = @["tests/test_design_review_harbor_preparation_workspace.py",
+        "tests/test_design_review_harbor_preparation.py", "tests/helpers/review_daemon_token.py",
+        "tests/helpers/repro_workspace_fixture.py", "tools/editor_shutdown.json",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py",
+        "tests/helpers/editor_workspace_roles.py", "isonim.nimble", "tools/isonim_review", drReviewBin,
+        "build/bin/isonim"]))
+
+    fullWorkspaceActions.add(pythonUnittest.run(
       source = "tests/test_editor_harbor_scenario.py",
       actionId = "isonim.chat_execute.harbor_scenario",
       after = @[reviewToolEdge.action],
-      extraInputs = @["tests/test_editor_harbor_scenario.py",
+      extraInputs = @[
+        "tests/helpers/editor_workspace_roles.py", "tests/helpers/harbor_consumer.py",
+        "tests/test_editor_harbor_scenario.py", "tests/helpers/review_daemon_token.py",
         "tests/helpers/editor_context_evidence.py",
-        "tests/helpers/editor_process_observer.py",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py",
         "tests/scenarios/agent-harbor/editor-session-continuity.yaml", drReviewBin]))
 
     let fakeAcpToolEdge = buildNimUnittest.build(
@@ -1346,9 +1810,20 @@ package isonim:
         # FakeBridge / fake-acp helpers) are declared inputs alongside
         # ``src`` so a fixture/migration edit invalidates the affected
         # design-review edges.
-        extraInputs = @["src", "db", "tests/helpers", "isonim.nimble"] &
-          (if s.stem == "test_design_review_harbor_build":
-            @["tools/isonim_review"] else: @[]))
+        # ``src`` compiles in tools/editor_shutdown.json (shutdown_policy's
+        # staticRead), so every edge declares it. The review tool's modules
+        # (tools/isonim_review: config, cmd_init, cmd_db_health, local_harbor
+        # and the files they compile in) are imported by many of these tests,
+        # directly or through tests/helpers (design_review_http_fixture), so
+        # every edge declares the folder rather than a per-test list that
+        # would miss the next importer. The Harbor build and local Harbor
+        # tests import local_harbor, which embeds tools/owned_child.py.
+        extraInputs = @["src", "db", "tests/helpers", "isonim.nimble",
+          "tools/editor_shutdown.json", "tools/isonim_review"] &
+          (if s.stem in ["test_design_review_harbor_build",
+                         "test_design_review_local_harbor"]:
+            @["tools/owned_child.py"]
+          else: @[]))
       testBuildActions.add(edge.action)
       var req: seq[string] = @[]
       if drNeedsReview in s.needs: req.add drReviewBin
@@ -1361,13 +1836,7 @@ package isonim:
         requiredBinaries = req,
         registerImplicitName = false)
       testExecuteActions.add(executeEdge)
-      if s.stem == "test_design_review_harbor_build":
-        testExecuteActions.add(pythonUnittest.run(
-          source = "tests/test_design_review_harbor_own_producer.py",
-          actionId = "isonim.dr_execute.harbor_own_producer",
-          after = @[edge.action],
-          extraInputs = @["tools/isonim_review", binary,
-            "tests/test_design_review_harbor_own_producer.py"]))
+      coveredLegs.add((legKey(jlNimC, source, "", []), executeEdge, true))
 
     # --- JS-backend suite (set (A), FUP-E2) --------------------------------
     # Two edges per JS test: a ``nim.js`` BUILD edge (compile the JS back-end
@@ -1378,16 +1847,12 @@ package isonim:
     # sets to ``nim js -r`` too, so the edge reproduces the repo's own JS
     # compile environment (the engine build does not read ``config.nims``).
     #
-    # Compile-time prerequisite: ``src/isonim/dsl/tailwind.nim`` ``staticRead``s
-    # ``build/tailwind-styles.json`` on the JS back-end. The native back-end
-    # guards that read behind ``when fileExists`` and tolerates the file's
-    # absence (empty style map); the JS/nimscript path uses a bare
-    # ``staticRead`` whose missing-file failure is an UNCATCHABLE compile
-    # error (the ``try/except`` around it does not catch it). So the file must
-    # exist before any JS compile. The repo generates it with ``just
-    # build-tailwind`` (``node tools/tailwind-extract.mjs`` → the real Tailwind
-    # v4 CLI); modelled here as a ``node`` BUILD edge that every JS compile
-    # depends on via ``after``. node_modules (``@tailwindcss/cli`` + deps) is a
+    # Provisioned utility-class suites must consume actual extracted styles;
+    # the optional default-map fallback is not a substitute for those inputs.
+    # The repo generates them with ``just build-tailwind``
+    # (``node tools/tailwind-extract.mjs`` → the real Tailwind v4 CLI), modelled
+    # as a ``node`` BUILD edge retained in the JS consumers' ``after`` lists.
+    # node_modules (``@tailwindcss/cli`` + deps) is a
     # bootstrap prerequisite the same way the flake dev shell is — the repo's
     # own ``build-tailwind`` recipe runs ``[ -d node_modules ] || yarn
     # install`` before the extract; once installed the extract is offline
@@ -1396,13 +1861,13 @@ package isonim:
     # Production flex-direction selection metadata prerequisite. No source/ACK
     # substitution; standard Just entries execute the strict JS guard.
     let flexMetadataHeadlessEdge = sh.shell(
-      command = "just test-editor-flex-metadata-headless", cacheable = false,
+      command = "just test-editor-flex-metadata-headless", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.flex_metadata_execute.headless",
       after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/test_editor_flex_metadata.nim", "tools/run_nim_js_test.py",
         "Justfile", "tests/config.nims", "config.nims", "build/tailwind-styles.json"])
     let flexMetadataBrowserEdge = sh.shell(
-      command = "just editor-flex-metadata-build",
+      command = "just editor-flex-metadata-build", extraEnv = inGraphJustEnv,
       actionId = "isonim.flex_metadata_build.browser",
       after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_flex_metadata_workspace.nim",
@@ -1413,7 +1878,7 @@ package isonim:
       cacheable = false, actionId = "isonim.flex_metadata_execute.gui",
       after = @[flexMetadataBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_flex_metadata_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
         "build/editor-flex-metadata", drReviewBin])
     testBuildActions.add(flexMetadataBrowserEdge)
     testExecuteActions.add(flexMetadataHeadlessEdge)
@@ -1434,14 +1899,14 @@ package isonim:
       cacheable = false, actionId = "isonim.c4a_execute.compounds",
       after = @[inspectorBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_inspector_compounds_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
         "build/editor-inspector", drReviewBin])
     let c4aGestureEdge = sh.shell(
       command = "timeout --signal=TERM --kill-after=15s 180s \"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_inspector_gestures_gui.mjs",
       cacheable = false, actionId = "isonim.c4a_execute.gestures",
       after = @[inspectorBrowserEdge, reviewToolEdge.action],
       extraInputs = @["tests/test_editor_inspector_gestures_gui.mjs", "tests/helpers/editor_control_peer.py",
-        "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/build_source_catalog.py",
+        "tests/helpers/stop_editor_server.mjs", "tests/fixtures/editor_inspector_project", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
         "build/editor-inspector", drReviewBin])
     let c4aColorEdge = sh.shell(
       command = "timeout --signal=TERM --kill-after=15s 180s \"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_color_parity.mjs",
@@ -1450,15 +1915,19 @@ package isonim:
       extraInputs = @["src", "tests/test_editor_color_parity.mjs", "tests/helpers/editor_color_validation.nim",
         "config.nims", "tests/config.nims", "build/tailwind-styles.json"])
     var c4aGuiActions = @[c4aCompoundEdge, c4aGestureEdge, c4aColorEdge]
-    for name in ["test_editor_source_style_gui", "test_editor_source_style_values_gui"]:
+    # The values case runs a native catalog build, `--describe` and the GUI
+    # scrub. The editor-stabilisation run `source-style-values-gui-t600`
+    # (2026-11-04, isonim 15f6d922f, 24-core host, load 75-94) passed in
+    # 285 s against the former 180 s limit, so it declares 420 s.
+    for (name, limit) in [("test_editor_source_style_gui", "180s"),
+                          ("test_editor_source_style_values_gui", "420s")]:
       let gripEdge = sh.shell(
-        command = "timeout --signal=TERM --kill-after=15s 180s \"${ISONIM_SCENARIO_NODE:-node}\" tests/" & name & ".mjs",
+        command = "timeout --signal=TERM --kill-after=15s " & limit & " \"${ISONIM_SCENARIO_NODE:-node}\" tests/" & name & ".mjs",
         cacheable = false, actionId = "isonim.c4a_execute." & name,
         after = @[tailwindStylesEdge, reviewToolEdge.action],
         extraInputs = @["src", "tests/" & name & ".mjs", "tests/helpers/editor_source_style_workspace.nim",
-          "tests/helpers/editor_control_peer.py", "tools/editor_server.py", "tools/build_source_catalog.py",
-          "../web-site-prototypes/grip/isonim", "tests/helpers/grip_source_project.py",
-          "tests/fixtures/grip_source_bridge", "build/tailwind-styles.json", drReviewBin])
+          "tests/helpers/editor_control_peer.py", "tests/helpers/stop_editor_server.mjs", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "tools/build_source_catalog.py",
+          "../web-site-prototypes/grip/isonim", "build/tailwind-styles.json", drReviewBin])
       c4aGuiActions.add(gripEdge)
     for action in c4aGuiActions: testExecuteActions.add(action)
 
@@ -1467,6 +1936,7 @@ package isonim:
     for stem in isonimJsTestSpecs:
       let jsSource = "tests/" & stem & ".nim"
       let jsOut = "build/js-test/" & stem & ".js"
+      let pureContent = stem.startsWith("test_content_")
       let jsCompileEdge = nim.js(
         source = jsSource,
         output = jsOut,
@@ -1477,25 +1947,26 @@ package isonim:
         # ``-d:nodejs`` (emits ``process.exit``); this compile-only edge has no
         # ``-r``, so it must add ``-d:nodejs`` itself for ``node`` to propagate
         # the failing exit code to the ``isonim.js_execute.<stem>`` edge.
-        defines = isonimDefines & @["nodejs"],
+        defines = isonimDefines & @["nodejs"] & answersDefines(stem),
         paths = isonimPaths,
         hintsOff = true,
         warningsOff = true,
         actionId = "isonim.js_build." & stem,
-        after = @[tailwindStylesEdge],
-        extraInputs = @["src", "build/tailwind-styles.json", "isonim.nimble"] & (if stem == "test_editor_renderer_boundaries": @["tests/test_editor_source_scope_labels.nim", "tests/test_editor_shell_chat_lifetime.nim", "tests/helpers/editor_source_scope_label_cases.nim"] else: @[]))
+        after = (if pureContent: @[] else: @[tailwindStylesEdge]),
+        extraInputs = @["src", "isonim.nimble"] & (if pureContent: @[] else: @["build/tailwind-styles.json"]) & (if stem == "test_editor_renderer_boundaries": @["tests/test_editor_source_scope_labels.nim", "tests/test_editor_shell_chat_lifetime.nim", "tests/helpers/editor_source_scope_label_cases.nim"] else: @[]) & (if stem == "test_static_image_meta": @["tests/fixtures/images"] else: @[]))
       testBuildActions.add(jsCompileEdge)
       jsBuildActions.add(jsCompileEdge)
       let guardedC2 = stem in ["test_effects", "test_editor_widget_property_row", "test_editor_color_popover", "test_editor_section_fill", "test_editor_source_scope_row"]
+      let pyRunner = stem in ["test_editor_shell_views", "test_editor_shell_controls", "test_editor_renderer_boundaries", "test_editor_preview_mount", "test_editor_source_markup", "test_editor_workspace_refresh", "test_editor_source_write_receipts", "test_editor_save_pipeline", "test_editor_act_time_refusals", "test_editor_inspector_controls", "test_editor_reset_removal", "test_editor_section_raw_css", "test_editor_section_box_model", "test_editor_section_layout_controls", "test_editor_compound_values", "test_editor_specialized_editors"] or guardedC2 or stem in ["test_editor_chat_view_lifetime", "test_editor_chat_tabs_vm", "test_editor_chat_activity"] or stem == "test_editor_color_picker" or stem in ["test_editor_section_source", "test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"] or stem in ["test_map_keyed", "test_keyed_clear", "test_keyed_clear_web", "test_deferred_flush", "test_split_effects"] or stem in ["test_async_answered_now", "test_answer_recorder", "test_answer_handoff", "test_stream_loading"]
       let jsExecuteEdge =
-        if stem in ["test_editor_shell_views", "test_editor_renderer_boundaries", "test_editor_preview_mount", "test_editor_source_markup", "test_editor_workspace_refresh", "test_editor_source_write_receipts", "test_editor_save_pipeline", "test_editor_act_time_refusals"] or guardedC2 or stem in ["test_editor_chat_view_lifetime", "test_editor_chat_tabs_vm", "test_editor_chat_activity"] or stem == "test_editor_color_picker" or stem in ["test_editor_section_source", "test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"]:
+        if pyRunner:
           sh.shell(command = "python3 tools/run_nim_js_test.py " & jsOut, cacheable = false,
             actionId = "isonim.js_execute." & stem, after = @[jsCompileEdge],
             extraInputs = @[jsOut, "tools/run_nim_js_test.py"])
         else:
           node(args = @[jsOut], actionId = "isonim.js_execute." & stem,
             after = @[jsCompileEdge], extraInputs = @[jsOut])
-      if stem == "test_editor_shell_views": currentShellActions.add(jsExecuteEdge)
+      if stem in ["test_editor_shell_views", "test_editor_shell_controls"]: currentShellActions.add(jsExecuteEdge)
       if stem == "test_editor_renderer_boundaries": rendererBoundaryActions.add(jsExecuteEdge)
       if stem == "test_editor_preview_mount": previewMountActions.add(jsExecuteEdge)
       if stem == "test_editor_source_markup": inspectorFoundationActions.add(jsExecuteEdge)
@@ -1507,6 +1978,9 @@ package isonim:
       if stem in ["test_editor_section_source", "test_editor_source_scope_row", "test_editor_section_component_props"]: sourceLabelActions.add(jsExecuteEdge)
       if stem in ["test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"]: c4aHeadlessActions.add(jsExecuteEdge)
       jsExecuteActions.add(jsExecuteEdge)
+      coveredLegs.add((legKey(jlNimJs, jsSource, "",
+        @["nodejs"] & answersDefines(stem)), jsExecuteEdge, pyRunner))
+      if pureContent: contentJsActions.add(jsExecuteEdge)
       if stem in ["test_editor_color_popover", "test_signals"]: popupHeadlessActions.add(jsExecuteEdge)
 
     # FUP-J — JS compile-only stems: a ``nim.js`` BUILD edge with NO node
@@ -1528,7 +2002,7 @@ package isonim:
       jsBuildActions.add(jsCompileOnlyEdge)
 
     let sourceLabelsBrowserEdge = sh.shell(
-      command = "just editor-source-labels-build", cacheable = false,
+      command = "just editor-source-labels-build", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.source_labels_build.browser", after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_source_scope_browser.nim", "Justfile", "build/tailwind-styles.json"],
       extraOutputs = @["build/editor-source-labels"])
@@ -1540,20 +2014,20 @@ package isonim:
     testExecuteActions.add(sourceLabelsGuiEdge)
     discard collect("test-editor-source-labels-gui", @[sourceLabelsGuiEdge])
     let previewMountBrowserEdge = sh.shell(
-      command = "just editor-preview-mount-build", cacheable = false,
+      command = "just editor-preview-mount-build", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.preview_mount_build.browser", after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_preview_mount_browser.nim", "Justfile", "build/tailwind-styles.json"],
       extraOutputs = @["build/editor-preview-mount"])
     let previewMountGuiEdge = sh.shell(
-      command = "timeout --signal=TERM --kill-after=15s 180s \"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_preview_mount_gui.mjs",
+      command = "timeout --signal=TERM --kill-after=15s 180s \"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_preview_mount_gui.mjs && timeout --signal=TERM --kill-after=15s 180s \"${ISONIM_SCENARIO_NODE:-node}\" tests/test_editor_page_preview_mount_gui.mjs",
       cacheable = false, actionId = "isonim.preview_mount_execute.gui", after = @[previewMountBrowserEdge],
-      extraInputs = @["tests/test_editor_preview_mount_gui.mjs", "build/editor-preview-mount"])
+      extraInputs = @["tests/test_editor_preview_mount_gui.mjs", "tests/test_editor_page_preview_mount_gui.mjs", "build/editor-preview-mount"])
     testBuildActions.add(previewMountBrowserEdge)
     testExecuteActions.add(previewMountGuiEdge)
     discard collect("test-editor-preview-mount", previewMountActions)
     discard collect("test-editor-preview-mount-gui", @[previewMountGuiEdge])
     let rendererBoundaryBrowserEdge = sh.shell(
-      command = "just editor-renderer-boundaries-build", cacheable = false,
+      command = "just editor-renderer-boundaries-build", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.renderer_boundary_build.browser", after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_renderer_boundary_browser.nim", "Justfile", "build/tailwind-styles.json"],
       extraOutputs = @["build/editor-renderer-boundaries"])
@@ -1567,7 +2041,7 @@ package isonim:
     discard collect("test-editor-renderer-boundaries", rendererBoundaryActions)
     discard collect("test-editor-renderer-boundaries-gui", @[rendererBoundaryGuiEdge])
     let chatLifetimeBrowserEdge = sh.shell(
-      command = "just editor-chat-lifetime-build", cacheable = false,
+      command = "just editor-chat-lifetime-build", extraEnv = inGraphJustEnv, cacheable = false,
       actionId = "isonim.chat_lifetime_build.browser", after = @[tailwindStylesEdge],
       extraInputs = @["src", "tests/helpers/editor_chat_lifetime_browser.nim", "Justfile", "build/tailwind-styles.json"],
       extraOutputs = @["build/editor-chat-lifetime"])
@@ -1603,20 +2077,223 @@ package isonim:
       source = "tests/test_editor_scenario_resources.py",
       actionId = "isonim.scenario_execute.resource_visibility",
       after = @[controlCliEdge, sourceBrowserEdge, scenarioHostEdge.action, preparationClockPythonEdge, preparationClockNodeEdge],
-      extraInputs = @["tests/test_editor_scenario_resources.py", "tests/helpers/editor_scenario_runtime.py",
+      extraInputs = @[
+        "tests/helpers/editor_provider_closure.py", "tests/helpers/editor_sdk_runtime.py",
+        "tests/helpers/editor_workspace_roles.py", "tests/helpers/harbor_consumer.py",
+        "tests/test_editor_scenario_resources.py", "tests/helpers/editor_scenario_runtime.py",
         "tests/helpers/editor_preparation_clock.py", "tests/helpers/editor_preparation_clock.mjs",
-        "tests/helpers/editor_process_observer.py", "tests/helpers/editor_context_evidence.py",
+        "tests/helpers/editor_process_observer.py", "tests/helpers/own_child_group.py", "tests/helpers/editor_context_evidence.py",
         "tests/helpers/editor_scenario_provider.py", "tests/helpers/editor_scenario_barrier.py",
         "tests/helpers/editor_scenario_network_probe.py", "tests/helpers/editor_scenario_filesystem_probe.py", "tests/helpers/editor_scenario_registration.py", "repro.nim",
-        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tools/editor_server.py",
+        "tests/scenarios/agent-harbor/editor-workflows.yaml", "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json",
         "tools/editor_agent_env.py", "tools/agent_session_launcher.py", "prompts/ai-assistant.md",
         "examples/source_project", "build/bin/editor-scenario-host", "build/bin/isonim", "build/editor-source"])
-    testExecuteActions.add(scenarioResourcesEdge)
+    fullWorkspaceActions.add(scenarioResourcesEdge)
     discard collect("test-editor-scenarios-native", @[scenarioNativeEdge, scenarioResourcesEdge])
     discard collect("test-editor-scenarios-stress", @[scenarioStressEdge])
     discard collect("test-editor-scenarios-gui", @[scenarioGuiEdge])
     discard collect("test-editor-scenarios", @[scenarioNativeEdge, scenarioResourcesEdge, scenarioStressEdge, scenarioGuiEdge])
+    # The mutation gate intentionally compiles a disposable modified source
+    # tree at runtime, so it is a test boundary rather than a build prerequisite.
+    let proseMutation = sh.shell(
+      command = "bash tests/test_content_prose_mutation.sh", cacheable = false,
+      actionId = "isonim.content_prose_mutation",
+      extraInputs = @["tests/test_content_prose_mutation.sh", "tests/test_content_prose.nim",
+        "src/isonim/content/markdown.nim", "src/isonim/content/anchors.nim",
+        "src/isonim/content/prose.nim", "src/isonim/content/fragments.nim", "src/isonim/ssr/escape.nim"])
+    testExecuteActions.add(proseMutation)
+    discard collect("test-content-prose-mutation", @[proseMutation])
+    # Native CLI integration is an explicit optional target. Pure parser and
+    # fragment tests above remain in normal C/JS content gates; no tool absence
+    # can become a skipped success, and a default core build needs no CLI.
+    if contentTools.value:
+      var contentToolActions: seq[BuildActionDef] = @[]
+      for stem in ["test_content_math", "test_content_diagrams",
+          "test_static_image_variants", "test_static_ogimage_render"]:
+        let binary = "build/test-bin/" & stem
+        let edge = buildNimUnittest.build(
+          source = "tests/" & stem & ".nim", binary = binary,
+          defines = isonimDefines, paths = isonimPaths,
+          extraInputs = @["src/isonim/content", "src/isonim/static", "src/isonim/ssr/escape.nim",
+            "tests/helpers/content_tool_fixture.nim", "tests/fixtures/images"])
+        let execute = sh.shell(
+          command = "nix develop .#content-tools --command " & binary,
+          cacheable = false, actionId = "isonim.content_tools_execute." & stem,
+          after = @[edge.action], extraInputs = @[binary, "flake.nix", "flake.lock"])
+        contentToolActions.add(execute)
+        testBuildActions.add(edge.action)
+        testExecuteActions.add(execute)
+      let toolsMutation = sh.shell(
+        command = "nix develop .#content-tools --command python3 tests/test_content_tools_mutation.py",
+        cacheable = false, actionId = "isonim.content_tools_mutation",
+        extraInputs = @["tests/test_content_tools_mutation.py", "tests/test_content_math.nim",
+          "tests/test_content_diagrams.nim", "tests/helpers/content_tool_fixture.nim",
+          "src/isonim/content", "src/isonim/static", "src/isonim/ssr/escape.nim", "flake.nix", "flake.lock"])
+      testExecuteActions.add(toolsMutation)
+      discard collect("test-content-tools", contentToolActions)
+      discard collect("test-content-tools-mutation", @[toolsMutation])
+    discard collect("test-content", contentNativeActions & contentJsActions & @[proseMutation])
+    discard collect("test-content-c", contentNativeActions)
+    discard collect("test-content-js", contentJsActions)
+    # --- Every leg of the ``Justfile``'s ``test-c`` and ``test-js`` --------
+    # (``justTestLegs``; see the comment above its definition.) A leg the
+    # graph already runs is represented by that edge; every other one gets
+    # edges of its own under ``build/just/``. ``test-c`` and ``test-js``
+    # collect each recipe's legs, so ``repro build test-c`` runs what
+    # ``just test-c`` runs.
+    var recipeLegActions = [newSeq[BuildActionDef](), newSeq[BuildActionDef]()]
+    var builtJs: seq[tuple[output: string, edge: BuildActionDef]] = @[]
+    # The last shell leg that compiled each ``.nim`` source. A shell line
+    # compiles without ``--nimcache:``, so two of them on one source (the
+    # sanitizer lines under ``--mm:orc`` and ``--mm:arc``) share the
+    # checkout-local nimcache that ``config.nims`` keys by module and
+    # debug/release only. The recipe ran them one after the other; run in
+    # parallel they overwrite each other's object files and the link fails.
+    # Each such leg therefore runs after the previous one on its source.
+    var shellBySource: seq[tuple[source: string, edge: BuildActionDef]] = @[]
+    for i, leg in justTestLegs:
+      let slot = if leg.recipe == "test-c": 0 else: 1
+      let tag = leg.recipe.replace("-", "_")
+      let key = legKey(leg.kind, leg.source, leg.mm, leg.defines)
+      # An existing JS edge stands only for a leg that runs its output, and
+      # for a runner-paired leg only when it uses the runner too; a leg that
+      # only builds is read at its own path by the lines after it.
+      let coverable =
+        case leg.kind
+        of jlNimC, jlPython: true
+        of jlNimJs: leg.run or leg.pyRunner
+        of jlShell: false
+      var covered = false
+      if coverable:
+        for (k, edge, strict) in coveredLegs:
+          if k == key and (leg.kind != jlNimJs or strict or not leg.pyRunner):
+            recipeLegActions[slot].add edge
+            covered = true
+            break
+      if covered: continue
+      case leg.kind
+      of jlNimC:
+        let binary = "build/just/" & leg.name & "__" & tag
+        let edge = buildNimUnittest.build(
+          source = leg.source, binary = binary,
+          defines = isonimDefines & leg.defines, paths = isonimPaths,
+          mm = leg.mm,
+          actionId = "isonim." & tag & "_build." & leg.name,
+          extraInputs = @["src", "isonim.nimble"])
+        testBuildActions.add(edge.action)
+        let run = edge.testBinary.run(
+          actionId = "isonim." & tag & "." & leg.name,
+          registerImplicitName = false)
+        testExecuteActions.add(run)
+        recipeLegActions[slot].add run
+      of jlNimJs:
+        # A leg that runs its output (``-r``, or the runner line paired with
+        # it) builds under ``build/just/``; one that only builds keeps the
+        # recipe's path, which the lines after it read.
+        let jsOut =
+          if leg.run or leg.pyRunner: "build/just/" & leg.name & "__" & tag & ".js"
+          else: leg.output
+        let compile = nim.js(
+          source = leg.source, output = jsOut,
+          defines = isonimDefines & leg.defines, paths = isonimPaths,
+          hintsOff = true, warningsOff = true,
+          actionId = "isonim." & tag & "_build." & leg.name,
+          after = @[tailwindStylesEdge],
+          extraInputs = @["src", "isonim.nimble", "build/tailwind-styles.json"])
+        testBuildActions.add(compile)
+        builtJs.add((leg.output, compile))
+        let run =
+          if leg.pyRunner:
+            sh.shell(command = "python3 " & jsTestRunner & " " & jsOut,
+              cacheable = false, actionId = "isonim." & tag & "." & leg.name,
+              after = @[compile], extraInputs = @[jsOut, jsTestRunner])
+          elif leg.run:
+            node(args = @[jsOut], actionId = "isonim." & tag & "." & leg.name,
+              after = @[compile], extraInputs = @[jsOut])
+          else:
+            compile
+        testExecuteActions.add(run)
+        recipeLegActions[slot].add run
+      of jlPython:
+        let run = pythonUnittest.run(source = leg.source,
+          actionId = "isonim." & tag & "." & leg.name,
+          extraInputs = @[leg.source])
+        testExecuteActions.add(run)
+        recipeLegActions[slot].add run
+      of jlShell:
+        # After the build directly above (the recipe line that produced what
+        # this one runs) and every build whose output the line names.
+        var deps: seq[BuildActionDef] = @[]
+        var inputs: seq[string] = @[]
+        if i > 0 and justTestLegs[i - 1].recipe == leg.recipe and
+            justTestLegs[i - 1].kind == jlNimJs and
+            not justTestLegs[i - 1].run and not justTestLegs[i - 1].pyRunner:
+          deps.add builtJs[^1].edge
+          inputs.add builtJs[^1].output
+        var named: seq[string] = @[]
+        for w in leg.line.splitWhitespace:
+          named.add w.strip(chars = {'"', '\'', '(', ')'})
+        for (output, edge) in builtJs:
+          if output in named and output notin inputs:
+            deps.add edge
+            inputs.add output
+        var sources: seq[string] = @[]
+        for w in named:
+          if w.endsWith(".nim") and w notin sources: sources.add w
+        for (source, edge) in shellBySource:
+          if source in sources: deps.add edge
+        let run = sh.shell(command = leg.line, cacheable = false,
+          actionId = "isonim." & tag & "." & leg.name,
+          after = deps, extraInputs = inputs)
+        for source in sources:
+          var replaced = false
+          for entry in shellBySource.mitems:
+            if entry.source == source:
+              entry.edge = run
+              replaced = true
+          if not replaced: shellBySource.add (source, run)
+        testExecuteActions.add(run)
+        recipeLegActions[slot].add run
+    discard collect("test-c", recipeLegActions[0])
+    discard collect("test-js", recipeLegActions[1])
     discard collect("test", testExecuteActions)
+    discard collect("full-workspace", fullWorkspaceActions)
+    # --- What a bare ``repro build`` builds --------------------------------
+    # Without a default, a bare ``repro build`` builds every edge outside the
+    # ``test`` collection, which takes in the acceptance edges that only run
+    # with what a normal host does not have: the metacraft-web consumer checks
+    # (``test-editor-color-source``, ``test-editor-server-metacraft-web``: the
+    # private ``../metacraft-web`` sibling) and the real-account authoring chain (``editor-authoring-runtime``,
+    # ``test-editor-sdk-native``, ``test-editor-authoring-real``: a supported
+    # Claude ACP provider and its account). The default is therefore every
+    # edge except the ``test`` runs and that chain. Each of them still runs,
+    # unchanged, when its collection is named:
+    # ``repro build test-editor-color-source`` and so on. Naming the
+    # collection is the opt-in; a switch read from the environment would not
+    # be one, because the graph is cached across invocations that differ
+    # only in their environment.
+    #
+    # The ``full-workspace`` collection is the same kind of opt-in. Its edges
+    # (the official Agent Harbor scenarios, the scenario cleanup, the process
+    # observer and the Harbor scenario) resolve the ``agent-harbor`` producer
+    # through the workspace declaration, and the product refuses a workspace
+    # in which a declared repository is not checked out
+    # (``tools/isonim_review/workspace_roles.py``). That refusal is correct and
+    # stays; these edges therefore run only in a complete workspace, when
+    # ``repro build full-workspace`` is named. Their build prerequisites
+    # (``isonim.scenario_build.native_host`` and the shared producers) stay in
+    # the default build, as ``isonim.authoring_build.browser`` does for the
+    # real-account chain.
+    let optInAcceptance = [colorSourceEdge, editorServerMetacraftWebEdge, sdkRuntimeEdge,
+      sdkRuntimeValidationEdge, sdkNativeEdge, authoringRealEdge]
+    var notDefault: seq[string] = @[]
+    for action in testExecuteActions: notDefault.add action.id
+    for action in optInAcceptance: notDefault.add action.id
+    for action in fullWorkspaceActions: notDefault.add action.id
+    var defaultActions: seq[BuildActionDef] = @[]
+    for action in registeredBuildActions():
+      if action.id notin notDefault: defaultActions.add action
+    defaultBuildAction(collect("default", defaultActions))
     discard collect("test-builds", testBuildActions)
     discard collect("js-test", jsExecuteActions)
     discard collect("js-test-builds", jsBuildActions)

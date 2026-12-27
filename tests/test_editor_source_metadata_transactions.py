@@ -24,6 +24,7 @@ import threading
 import time
 import unittest
 import urllib.request
+from helpers.own_child_group import signal_own_child_group
 
 REPO = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("isonim_source_server", REPO / "tools/editor_server.py")
@@ -114,7 +115,7 @@ class MetadataTransactionTests(unittest.TestCase):
 
     def tearDown(self):
         if self.process and self.process.poll() is None:
-            os.killpg(self.process.pid, signal.SIGKILL)
+            signal_own_child_group(self.process, signal.SIGKILL)
             self.process.communicate(timeout=5)
 
     def test_no_metadata_positive_control_persists_requested_source_and_catalog(self):
@@ -167,7 +168,7 @@ class MetadataTransactionTests(unittest.TestCase):
 
     def test_interrupted_writer_read_is_nonmutating_and_explicit_recovery_restores_bytes_and_modes(self):
         active = self.start()
-        os.killpg(self.process.pid, signal.SIGKILL)
+        signal_own_child_group(self.process, signal.SIGKILL)
         self.process.communicate(timeout=5)
         for option in ["--describe", "--snapshot"]:
             result = self.invoke(option, expected=4)

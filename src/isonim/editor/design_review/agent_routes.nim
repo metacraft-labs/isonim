@@ -7,7 +7,7 @@
 ## A disconnected response stream is drained without closing the conversation.
 ## Explicit direct ACP backends retain their existing initialization behavior.
 
-import std/[asyncdispatch, asyncnet, asynchttpserver, atomics, base64, json, locks,
+import std/[algorithm, asyncdispatch, asyncnet, asynchttpserver, atomics, base64, json, locks,
             options, os, osproc, sequtils, streams, strutils, tables, times, sha1]
 
 when defined(posix): import std/posix
@@ -21,6 +21,7 @@ import nim_agents
 
 import ../shutdown_policy
 import ./control_routes
+import ./cors
 import ./log_setup
 import ./context_budget
 import ./brief_format
@@ -80,6 +81,8 @@ type
     ## ``db`` is optional — when nil project context skips the
     ## active-campaigns section.
     assistantPromptPath*: string
+    extraPromptPaths*: seq[string]
+    extraPromptDir*: string
     primerEnabled*: bool
     workspaceRoot*: string
     db*: ReviewDb
@@ -114,6 +117,8 @@ proc newAgentRegistry*(extraArgs: seq[string] = @[];
     customCmd: string = "";
     customArgs: seq[string] = @[];
     assistantPromptPath: string = "";
+    extraPromptPaths: seq[string] = @[];
+    extraPromptDir: string = "";
     primerEnabled: bool = true;
     workspaceRoot: string = "";
     db: ReviewDb = nil;
@@ -124,8 +129,10 @@ proc newAgentRegistry*(extraArgs: seq[string] = @[];
   ##
   ## ``primerEnabled`` is the retained configuration name for provider role
   ## instructions; false deliberately disables them. ``assistantPromptPath``
-  ## selects the complete instruction file. ``workspaceRoot`` is the fallback
-  ## project root and ``db`` provides active campaigns for per-turn project data.
+  ## selects the complete instruction file, and ``extraPromptPaths`` /
+  ## ``extraPromptDir`` supply optional host/platform addenda appended in
+  ## deterministic order. ``workspaceRoot`` is the fallback project root and
+  ## ``db`` provides active campaigns for per-turn project data.
   result = AgentRegistry(
     sessions: initTable[string, AgentSessionState](),
     activePrompts: initTable[string, bool](),
@@ -138,6 +145,8 @@ proc newAgentRegistry*(extraArgs: seq[string] = @[];
     customArgs: customArgs,
     extraArgs: extraArgs,
     assistantPromptPath: assistantPromptPath,
+    extraPromptPaths: extraPromptPaths,
+    extraPromptDir: extraPromptDir,
     primerEnabled: primerEnabled,
     workspaceRoot: workspaceRoot,
     db: db)
@@ -150,6 +159,55 @@ proc newAgentRegistry*(extraArgs: seq[string] = @[];
   of aakCustom:
     info "agent registry initialised", backend = "custom",
       cmd = customCmd
+
+proc resolveExtraPromptPaths*(extraPaths: seq[string];
+    extraDir: string = ""): seq[string] =
+  ## Resolve and validate optional host-provided prompt addenda.
+  ## Explicit files come first in caller order, followed by immediate ``*.md``
+  ## entries from ``extraDir`` sorted lexicographically. Missing explicit files
+  ## or a missing explicit directory fail closed.
+  result = @[]
+  for raw in extraPaths:
+    let p = raw.strip()
+    if p.len == 0:
+      continue
+    if not fileExists(p):
+      raise newException(AgentBackendUnavailableError,
+        "IsoNim extra system instruction file is missing: " & p)
+    if p notin result:
+      result.add(p)
+  let dirPath = extraDir.strip()
+  if dirPath.len > 0:
+    if not dirExists(dirPath):
+      raise newException(AgentBackendUnavailableError,
+        "IsoNim extra system instruction directory is missing: " & dirPath)
+    var dirFiles: seq[string] = @[]
+    for kind, path in walkDir(dirPath):
+      if kind in {pcFile, pcLinkToFile} and
+         path.extractFilename().toLowerAscii().endsWith(".md"):
+        dirFiles.add(path)
+    dirFiles.sort()
+    for p in dirFiles:
+      if p notin result:
+        result.add(p)
+
+proc loadAssistantInstructions*(basePath: string;
+    extraPaths: seq[string] = @[]; extraDir: string = ""): string =
+  ## Load the base AI Assistant role instructions and append any configured
+  ## host/platform prompt addenda separated by a blank line.
+  if basePath.len == 0 or not fileExists(basePath):
+    raise newException(AgentBackendUnavailableError,
+      "IsoNim system instruction file is missing")
+  result = readFile(basePath)
+  if result.strip.len == 0:
+    raise newException(AgentBackendUnavailableError,
+      "IsoNim system instruction file is empty")
+  for extraPath in resolveExtraPromptPaths(extraPaths, extraDir):
+    let extra = readFile(extraPath)
+    if extra.strip.len == 0:
+      raise newException(AgentBackendUnavailableError,
+        "IsoNim extra system instruction file is empty: " & extraPath)
+    result.add "\n\n" & extra
 
 proc attachDb*(reg: AgentRegistry; db: ReviewDb) =
   ## CMP-M5 — late-bind the design-review DB handle onto the agent
@@ -482,11 +540,8 @@ proc createAcpSession*(reg: AgentRegistry; cwd = "";
       if reg.backend != aakClaude:
         raise newException(AgentBackendUnavailableError,
           "System instruction delivery is unsupported for the selected ACP provider; configure a supported provider or explicitly disable instructions")
-      if reg.assistantPromptPath.len == 0 or not fileExists(reg.assistantPromptPath):
-        raise newException(AgentBackendUnavailableError, "IsoNim system instruction file is missing")
-      instructions = readFile(reg.assistantPromptPath)
-      if instructions.strip.len == 0:
-        raise newException(AgentBackendUnavailableError, "IsoNim system instruction file is empty")
+      instructions = loadAssistantInstructions(
+        reg.assistantPromptPath, reg.extraPromptPaths, reg.extraPromptDir)
     var scoped: ControlScope
     var environment: string
     var prefix: seq[string]
@@ -838,22 +893,20 @@ proc isTextChunk*(update: SessionUpdate): bool =
 #  SSE framing.                                                                #
 # --------------------------------------------------------------------------- #
 
-proc sseHeaderBlock(): string =
+proc sseHeaderBlock(req: Request): string =
   ## Headers + a blank line — the prelude every SSE response sends
   ## before the first event.
   ##
-  ## CORS: the editor sidebar fetches from a different origin
-  ## (editor on :8090, daemon on :8113), so the SSE response must
-  ## carry ``Access-Control-Allow-Origin`` or Chromium will reject
-  ## the body before the first ``data:`` frame is dispatched.
+  ## CORS: a page from an allowed origin (`cors.nim`) fetching the
+  ## daemon directly needs ``Access-Control-Allow-Origin`` on the SSE
+  ## response, or Chromium rejects the body before the first ``data:``
+  ## frame; any other origin gets none.
   result = "HTTP/1.1 200 OK\c\L"
   result.add "Content-Type: " & SseContentType & "\c\L"
   result.add "Cache-Control: no-store\c\L"
   result.add "Connection: close\c\L"
   result.add "X-Accel-Buffering: no\c\L"
-  result.add "Access-Control-Allow-Origin: *\c\L"
-  result.add "Access-Control-Allow-Methods: GET, POST, OPTIONS\c\L"
-  result.add "Access-Control-Allow-Headers: Content-Type\c\L"
+  result.add corsHeaderLines(req)
   result.add "\c\L"
 
 proc encodeSseEvent*(eventType, data: string): string =
@@ -871,18 +924,12 @@ proc encodeSseEvent*(eventType, data: string): string =
 
 proc respondJson*(req: Request; code: HttpCode; body: string)
     {.async, gcsafe.} =
-  ## CORS: the editor sidebar fetches across origins
-  ## (editor on :8090, daemon on :8113), so every JSON response must
-  ## carry ``Access-Control-Allow-Origin`` or the browser will block
-  ## the body even though the preflight succeeded.  Mirrors the
-  ## headers already on ``api_handlers.respondJson`` for the
-  ## ``/api/design-review/*`` routes.
-  let headers = newHttpHeaders([
+  ## CORS: only for a page from an allowed origin (`cors.nim`), as on
+  ## ``api_handlers.respondJson`` for the ``/api/design-review/*``
+  ## routes.
+  let headers = req.withCors([
     ("Content-Type", "application/json"),
     ("Cache-Control", "no-store"),
-    ("Access-Control-Allow-Origin", "*"),
-    ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
-    ("Access-Control-Allow-Headers", "Content-Type, X-IsoNim-Control"),
   ])
   await req.respond(code, body, headers)
 
@@ -928,7 +975,7 @@ proc handleSessions*(reg: AgentRegistry; req: Request)
       if node{"editor"} != nil:
         if reg.controlRegistry == nil: raise newException(ControlError, "control_unavailable")
         scope = reg.controlRegistry.validateBrowserScope(node["editor"],
-          req.headers.getOrDefault("X-IsoNim-Control"))
+          req.headers.getOrDefault("X-IsoNim-Control"), renewLease = true)
         if (cwd.len > 0 and cwd != reg.workspaceRoot) or
             (projectRoot.len > 0 and projectRoot != reg.workspaceRoot):
           raise newException(ControlError, "scoped_workspace_root_mismatch")
@@ -948,7 +995,7 @@ proc handleSessions*(reg: AgentRegistry; req: Request)
       if scope.instance.len > 0:
         let node = parseJson(req.body)
         scope = reg.controlRegistry.validateBrowserScope(node["editor"],
-          req.headers.getOrDefault("X-IsoNim-Control"))
+          req.headers.getOrDefault("X-IsoNim-Control"), renewLease = true)
     var state: AgentSessionState
     {.cast(gcsafe).}:
       state = createAcpSession(reg,
@@ -1206,13 +1253,19 @@ proc runAgentTurn*(reg: AgentRegistry; state: AgentSessionState;
           "System instruction delivery is not supported for this provider")
       let launcher = currentSourcePath().parentDir.parentDir.parentDir.parentDir.parentDir /
         "tools" / "agent_session_launcher.py"
-      if instructionEnabled and not fileExists(reg.assistantPromptPath):
-        raise newException(AgentBackendUnavailableError, "IsoNim session instructions are missing")
+      var resolvedExtraPrompts: seq[string] = @[]
+      if instructionEnabled:
+        if reg.assistantPromptPath.len == 0 or not fileExists(reg.assistantPromptPath):
+          raise newException(AgentBackendUnavailableError, "IsoNim session instructions are missing")
+        resolvedExtraPrompts = resolveExtraPromptPaths(reg.extraPromptPaths, reg.extraPromptDir)
       if instructionEnabled or active.controlScope.instance.len > 0 or reg.harborModel.len > 0:
         if not fileExists(launcher):
           raise newException(AgentBackendUnavailableError, "IsoNim provider launcher is missing")
         var launcherArgs = @[launcher]
-        if instructionEnabled: launcherArgs.add @["--instructions", reg.assistantPromptPath]
+        if instructionEnabled:
+          launcherArgs.add @["--instructions", reg.assistantPromptPath]
+          for extraPath in resolvedExtraPrompts:
+            launcherArgs.add @["--extra-instructions", extraPath]
         if active.controlScope.instance.len > 0:
           launcherArgs.add @["--environment", controlEnvironmentPath(active.sessionId)]
         providerArgs = launcherArgs & @["--", binary] & providerArgs
@@ -1533,7 +1586,7 @@ proc handlePrompts*(reg: AgentRegistry; req: Request)
       f.write($summary & "\n")
     except IOError:
       discard
-  let prelude = sseHeaderBlock()
+  let prelude = sseHeaderBlock(req)
   if not await sendSseLine(req.client, prelude):
     info "agent SSE client disconnected before prelude",
       sessionId = sessionId

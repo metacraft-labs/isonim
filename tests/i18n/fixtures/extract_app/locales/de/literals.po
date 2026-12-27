@@ -1,0 +1,18 @@
+msgid ""
+msgstr ""
+"Language: de\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"X-L10N-Format: messageformat-2\n"
+
+msgctxt "verb"
+msgid "Open"
+msgstr "Öffnen"
+
+msgid "Save the draft"
+msgstr "Entwurf speichern"
+
+msgid "Removed feature"
+msgstr "Entfernte Funktion"
+
+#~ msgid "Ancient"
+#~ msgstr "Uralt"

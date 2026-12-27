@@ -12,9 +12,12 @@ let vm=createEditorVM()
 let toolbar=createSpecEditorToolbarVM()
 var mounts=0;var unmounts=0
 vm.sidebar.groups.val=buildStoryboard()
+# A story the mount hook draws (components and, since the page preview mounts
+# it too, pages) gets an empty document, as a project that adopts mounting
+# supplies; the hook adds the one fixture button.
 vm.preview.hook=proc(story:StoryRef;platform:Platform):ProjectPreview =
   ProjectPreview(status:ppsRendered,story:story,title:story.name,
-    documentHtml: (if story.kind in {skComponent,skPattern,skGuideline}: "<!doctype html><html><body></body></html>" else: "<!doctype html><html><body><button id='fixture-action' style='width:160px;height:60px'>Fixture action</button></body></html>"),
+    documentHtml: (if story.kind in {skComponent,skPattern,skGuideline,skPage}: "<!doctype html><html><body></body></html>" else: "<!doctype html><html><body><button id='fixture-action' style='width:160px;height:60px'>Fixture action</button></body></html>"),
     metadata:StoryRenderMetadata(story:story,sourceFile:"declared-browser-fixture.nim",sourceLine:1))
 vm.preview.sourceGeneration.val=vm.preview.sourceGeneration.val+1
 vm.previewMount=proc(story:StoryRef;host:PreviewMountHost) =

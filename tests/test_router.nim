@@ -595,6 +595,140 @@ suite "Layout Persistence":
 
       dispose()
 
+suite "Pattern matching — results and counts":
+  test "a failed match carries no params":
+    let m = matchPath(parsePattern("/users/:id/posts"), "/users/42/comments")
+    check m.matched == false
+    check m.params.len == 0
+    let p = matchPrefix(parsePattern("/users/:id/posts"), "/users/42/comments/1")
+    check p.matched == false
+    check p.params.len == 0
+
+  test "consumedSegmentCount is the number of pattern segments":
+    check consumedSegmentCount(parsePattern("/")) == 0
+    check consumedSegmentCount(parsePattern("/users")) == 1
+    check consumedSegmentCount(parsePattern("/users/:id/posts")) == 3
+
+suite "RouteParams — signal identity and parsing":
+  test "a signal taken before its param exists is the one navigation updates":
+    let p = newRouteParams()
+    let q = p.get("q")
+    check q.val == ""
+    p.updateFrom(@[("q", "x")])
+    check q.val == "x"
+    check p.get("q") == q
+
+  test "getInt is 0 for an empty or non-numeric param":
+    createRoot do (dispose: proc()):
+      let p = newRouteParams()
+      let n = p.getInt("n")
+      check n.val == 0
+      p.updateFrom(@[("n", "12")])
+      check n.val == 12
+      p.updateFrom(@[("n", "abc")])
+      check n.val == 0
+      p.updateFrom(@[("n", "")])
+      check n.val == 0
+      dispose()
+
+suite "Router — parent entries without a component":
+  test "a parent with no component and no matching child does not match its own path":
+    createRoot do (dispose: proc()):
+      let fallback = proc() = discard
+      let r = createRouter(@[
+        RouteEntry(
+          pattern: parsePattern("/users"),
+          layout: proc() = discard,
+          children: @[
+            RouteEntry(pattern: parsePattern("/:id"), component: proc() = discard),
+          ],
+        ),
+        RouteEntry(pattern: parsePattern("/users"), component: fallback),
+      ], "/users")
+      check r.matchedIndex.val == 1
+      check r.matchChain.val.len == 1
+      check r.matchChain.val[0].component == fallback
+      dispose()
+
+  test "an exact match on a parent keeps the parent's params":
+    createRoot do (dispose: proc()):
+      let r = createRouter(@[
+        RouteEntry(
+          pattern: parsePattern("/org/:orgId"),
+          component: proc() = discard,
+          children: @[
+            RouteEntry(pattern: parsePattern("/users/:userId"), component: proc() = discard),
+          ],
+        ),
+      ], "/org/5")
+      check r.matchedIndex.val == 0
+      check r.currentParams() == @[("orgId", "5")]
+      check r.routeParams.get("orgId").val == "5"
+      check r.matchChain.val[0].params == @[("orgId", "5")]
+      dispose()
+
+suite "Outlet — depth and disposal":
+  test "a component sees the next outlet depth while it renders, and the depth is restored after":
+    createRoot do (dispose: proc()):
+      var seenAt0, seenAt1 = -1
+      let chain = createSignal(@[
+        MatchChainEntry(component: proc() = seenAt0 = outletDepth, params: @[]),
+        MatchChainEntry(component: proc() = seenAt1 = outletDepth, params: @[]),
+      ])
+      let before = outletDepth
+      discard createOutletState(chain, 0)
+      check seenAt0 == 1
+      check outletDepth == before
+      discard createOutletState(chain, 1)
+      check seenAt1 == 2
+      check outletDepth == before
+      dispose()
+
+  test "a swapped-out child is disposed":
+    createRoot do (dispose: proc()):
+      var cleanedA = 0
+      let childA = proc() = onCleanup(proc() = inc cleanedA)
+      let childB = proc() = discard
+      let chain = createSignal(@[MatchChainEntry(component: childA, params: @[])])
+      discard createOutletState(chain, 0)
+      check cleanedA == 0
+      chain.val = @[MatchChainEntry(component: childB, params: @[])]
+      check cleanedA == 1
+      dispose()
+
+  test "a child is disposed when the chain no longer reaches the outlet's depth":
+    createRoot do (dispose: proc()):
+      var cleaned = 0
+      let parent = proc() = discard
+      let child = proc() = onCleanup(proc() = inc cleaned)
+      let chain = createSignal(@[
+        MatchChainEntry(component: parent, params: @[]),
+        MatchChainEntry(component: child, params: @[]),
+      ])
+      discard createOutletState(chain, 1)
+      check cleaned == 0
+      chain.val = @[MatchChainEntry(component: parent, params: @[])]
+      check cleaned == 1
+      # The same child coming back is rendered afresh.
+      var rendered = 0
+      let counted = proc() = inc rendered
+      chain.val = @[
+        MatchChainEntry(component: parent, params: @[]),
+        MatchChainEntry(component: counted, params: @[]),
+      ]
+      check rendered == 1
+      dispose()
+
+  test "disposing the outlet's owner disposes its child":
+    var cleaned = 0
+    createRoot do (dispose: proc()):
+      let child = proc() = onCleanup(proc() = inc cleaned)
+      let chain = createSignal(@[MatchChainEntry(component: child, params: @[])])
+      discard createOutletState(chain, 0)
+      check cleaned == 0
+      dispose()
+    check cleaned == 1
+
 when defined(js):
   # Inject a minimal window shim for History API tests in Node.js
   {.emit: """

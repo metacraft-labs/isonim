@@ -20,16 +20,23 @@ import isonim/editor/views/widgets/anchored_popover
 import isonim/core/owner
 import isonim/core/computation
 import isonim/dsl/ui
+import isonim/editor/views/ct_icons
 
 const
-  bgSurface = "#1E293B"
-  bgInput = "#0F172A"
-  bgSidebar = "#151D2E"
-  border = "#334155"
-  textPrimary = "#F1F5F9"
-  textMuted = "#64748B"
-  textDim = "#475569"
-  accent = "#3B82F6"
+  bgSurface = "var(--isonim-bg-surface, #F2EFE9)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
+  bgSidebar = "var(--isonim-bg-sidebar, #FAF8F4)"
+  border = "var(--isonim-border, #E5E0D7)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  accent = "var(--isonim-accent, #775403)"
+  # Design call (2026-12): a selected scope chip has no fill; accent text
+  # (the theme's text accent) and an accent outline at partial strength.
+  # Unselected chips keep the plain border and dim to 70 % on hover
+  # (``[data-compact-choice-enabled]`` in index.html).
+  activeText = "var(--isonim-accent-hot, #775403)"
+  activeEdge = "var(--isonim-accent-border, rgba(155, 115, 0, 0.5))"
 
 type
   CompactChoiceOption* = object
@@ -86,6 +93,13 @@ func compactChoiceVisibleIndexes(options: seq[CompactChoiceOption];
     else:
       result[^1] = selectedIndex
 
+proc callOwned*(callback: sink proc()) =
+  ## Call ``callback`` holding a reference of its own, so the closure stays
+  ## alive while it runs even when it replaces the last other reference to
+  ## itself (ARC/ORC free a closure's environment when its count reaches
+  ## zero: https://nim-lang.org/docs/destructors.html).
+  callback()
+
 proc compactChoiceHandler(enabled: bool; callback: proc()): proc() =
   let capturedEnabled = enabled
   let capturedCallback = callback
@@ -100,14 +114,16 @@ when defined(js):
   proc readChoiceKey[E: dom.Event | dom_api.Event](ev: E): cstring
     {.importjs: "(#.key || '')".}
 
-  proc choiceKey(ev: dom.Event | dom_api.Event): string =
+  proc choiceKey*(ev: dom.Event | dom_api.Event): string =
     # A plain Event has no key; normalize it before Nim string conversion.
     $readChoiceKey(ev)
 
-proc choiceKey[E](ev: E): string =
+proc choiceKey*[E](ev: E): string =
   ev.key
 
-proc bindChoiceKeyboard[R, E](r: R; node: E; enabled: bool; choose: proc()) =
+proc bindChoiceKeyboard*[R, E](r: R; node: E; enabled: bool; choose: proc()) =
+  ## Enter or Space on ``node`` runs ``choose`` while ``enabled`` (a
+  ## `role="button"` element gets no keyboard activation of its own).
   mixin preventDefault
   # The click path is installed by the DSL. Keydown needs the event payload:
   # a no-argument callback would also choose while tabbing through the strip.
@@ -159,16 +175,15 @@ proc buildColumnChip[R, E](r: R; option: CompactChoiceOption;
           justify_content = "center",
           padding = "4px 12px",
           border = "1px solid " & (
-              if selected: "transparent"
-              else: "rgba(255,255,255,0.08)"),
+              if selected: activeEdge
+              else: border),
           border_radius = "6px",
-          background_color = (
-              if selected: accent else: "transparent"),
+          background_color = "transparent",
           color = (
-              if selected: "#FFFFFF"
-              elif enabled: "#A0A2B0"
+              if selected: activeText
+              elif enabled: textMuted
               else: textDim),
-          opacity = (if enabled: "1" else: "0.35"),
+          opacity = (if enabled: "1" else: "var(--isonim-disabled-opacity, 0.35)"),
           font_size = "11px",
           font_weight = (if selected: "600" else: "500"),
           line_height = "1",
@@ -176,7 +191,7 @@ proc buildColumnChip[R, E](r: R; option: CompactChoiceOption;
               if enabled: "pointer" else: "not-allowed"),
           white_space = "nowrap", overflow = "hidden",
           text_overflow = "ellipsis",
-          transition = "background-color 120ms ease, color 120ms ease, border-color 120ms ease",
+          transition = "opacity 0.12s, background-color 120ms ease, color 120ms ease, border-color 120ms ease",
           onclick = choose):
       text option.visibleText()
   bindChoiceKeyboard(r, result, enabled and option.onChoose != nil, choose)
@@ -197,7 +212,7 @@ proc buildColumnPopupChip[R, E](r: R; option: CompactChoiceOption): E =
               if enabled: "true" else: "false"),
           `data-compact-choice-overflow-option` = "true",
           display = "grid",
-          grid_template_columns = "34px minmax(0, 1fr)",
+          grid_template_columns = "58px minmax(0, 1fr)",
           align_items = "center", column_gap = "5px",
           min_height = "22px",
           padding = "3px 4px",
@@ -230,7 +245,8 @@ proc buildRowChip[R, E](r: R; option: CompactChoiceOption): E =
   let choose = compactChoiceHandler(enabled, option.onChoose)
   result = ui(r):
     tdiv(role = "button", tabindex = (if enabled: "0" else: "-1"),
-          title = option.label,
+          # No title of its own: the strip's tooltip (where the scope
+          # lives) shows through; a refused chip sets its reason as title.
           `aria-label` = option.ariaLabel,
           `aria-pressed` = (if selected: "true" else: "false"),
           `aria-disabled` = (if enabled: "false" else: "true"),
@@ -241,16 +257,16 @@ proc buildRowChip[R, E](r: R; option: CompactChoiceOption): E =
           display = "flex", align_items = "center",
           justify_content = "center",
           padding = "0 7px",
-          border = "1px solid " & (if selected: accent else: border),
-          border_radius = "10px",
-          background_color = (if selected: accent &
-              "55" else: bgInput),
-          color = (if enabled: (if selected: textPrimary else: textMuted) else: textDim),
+          border = "1px solid " & (if selected: activeEdge else: border),
+          border_radius = "4px",
+          background_color = (if selected: "transparent" else: bgInput),
+          color = (if enabled: (if selected: activeText else: textMuted) else: textDim),
           font_size = "10px",
           font_weight = (if selected: "700" else: "500"),
           line_height = "1",
-          box_shadow = (if selected: "inset 0 0 0 1px rgba(147,197,253,.28)" else: "none"),
+          box_shadow = "none",
           cursor = (if enabled: "pointer" else: "default"),
+          transition = "opacity 0.12s",
           white_space = "nowrap", overflow = "hidden",
           text_overflow = "ellipsis",
           onclick = choose):
@@ -258,6 +274,8 @@ proc buildRowChip[R, E](r: R; option: CompactChoiceOption): E =
   bindChoiceKeyboard(r, result, enabled and option.onChoose != nil, choose)
   for (key, value) in option.dataAttrs:
     r.setAttribute(result, key, value)
+  # bindChoiceKeyboard owns activation, including popup callbacks. A generic
+  # popover trigger here would synthesize a second click after that choice.
 
 proc buildRowPopupChip[R, E](r: R; option: CompactChoiceOption): E =
   ## Build a single overflow-popup row for the horizontal row.
@@ -273,7 +291,7 @@ proc buildRowPopupChip[R, E](r: R; option: CompactChoiceOption): E =
           `data-compact-choice-enabled` = (
               if enabled: "true" else: "false"),
           display = "grid",
-          grid_template_columns = "34px minmax(0, 1fr)",
+          grid_template_columns = "58px minmax(0, 1fr)",
           align_items = "center", column_gap = "5px",
           min_height = "22px",
           padding = "3px 4px",
@@ -294,6 +312,8 @@ proc buildRowPopupChip[R, E](r: R; option: CompactChoiceOption): E =
   bindChoiceKeyboard(r, result, enabled and option.onChoose != nil, choose)
   for (key, value) in option.dataAttrs:
     r.setAttribute(result, key, value)
+  # bindChoiceKeyboard owns activation, including popup callbacks. A generic
+  # popover trigger here would synthesize a second click after that choice.
 
 # ---- horizontal row (static + thunk overloads) -----------------------------
 
@@ -326,9 +346,14 @@ proc renderCompactChoiceRow*[R, E](r: R; label, ariaLabel: string;
           overflow = "visible",
           role = "group",
           `aria-label` = ariaLabel,
-          `data-compact-choice-row` = "true"):
+          `data-compact-choice-row` = "true",
+          # A labelled row is a field: in the Inspector its name sits inside
+          # the field's well, like every other field's (browser.nim,
+          # "Inspector text roles").
+          `data-compact-choice-field` = (if hasLabel: "true" else: "false")):
       if hasLabel:
-        span(font_size = "10px", color = textMuted,
+        span(`data-compact-choice-label` = "true",
+              font_size = "10px", color = textMuted,
               white_space = "nowrap", overflow = "hidden",
               text_overflow = "ellipsis"):
           text label
@@ -372,16 +397,16 @@ proc renderCompactChoiceRow*[R, E](r: R; label, ariaLabel: string;
                 # v4: strip background is gone; give the overflow chevron its
                 # own pill border so it matches the new chip styling.
                 border = "1px solid " & border,
-                border_radius = "10px",
+                border_radius = "4px",
                 `aria-label` = "More " & ariaLabel):
-          text "\xE2\x8C\x84"
+          r.newCtIconHost(ctUiChevronDown, "14px")
         tdiv(ref = popupListNode,
               `data-compact-choice-popup` = "true",
               position = "absolute", right = "0", top = "22px",
               z_index = "30", min_width = "170px",
               padding = "4px", border = "1px solid " & border,
               border_radius = "4px", background_color = bgSidebar,
-              box_shadow = "0 8px 24px rgba(0,0,0,0.28)")
+              box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))")
     r.appendChild(stripNode, detailsNode)
     installDetailsPopover(detailsNode, summaryNode, popupListNode)
     result.overflowNode = summaryNode
@@ -405,9 +430,9 @@ proc renderCompactChoiceRow*[R, E](r: R; label, ariaLabel: string;
   var previousSignature = ""
   var disposeChildren: proc()
   var first = true
+  # The option chips live in a root under the row's owner, released on each
+  # remount and disposed with that owner.
   let parentOwner = getOwner()
-  onCleanup(proc() =
-    if disposeChildren != nil: disposeChildren())
   createRenderEffect proc() =
     let options = optionsThunk()
     latest = options
@@ -439,7 +464,14 @@ proc renderCompactChoiceRow*[R, E](r: R; label, ariaLabel: string;
             ariaLabel:option.ariaLabel,selected:option.selected,enabled:option.enabled,
             dataAttrs:option.dataAttrs,onChoose:proc() =
               if active and position < latest.len and latest[position].enabled and latest[position].onChoose != nil:
-                latest[position].onChoose())
+                # A choice writes the signals the options are computed from,
+                # so the strip's effect replaces `latest` while the callback
+                # runs. Called in place -- or through a `let`, which ARC
+                # infers as a cursor -- the native (ARC/ORC) build freed the
+                # running callback's closure under it: a use-after-free when
+                # a row's scope was chosen after a commit. `callOwned` takes
+                # its own reference for the call.
+                callOwned(latest[position].onChoose))
         var safeOptions: seq[CompactChoiceOption]
         for index,option in options: safeOptions.add guardedOption(option,index)
         mounted = renderCompactChoiceRow[R,E](r,label,ariaLabel,safeOptions,
@@ -530,14 +562,14 @@ proc renderCompactChoiceColumn*[R, E](r: R; ariaLabel: string;
                 border_top = "1px solid " & border,
                 `aria-label` = "More " & ariaLabel,
                 `data-compact-choice-overflow` = "true"):
-          text "\xE2\x96\xBE"
+          r.newCtIconHost(ctUiChevronDown, "14px")
         tdiv(ref = popupListNode,
               `data-compact-choice-popup` = "true",
               position = "absolute", left = chipWidth, top = "0",
               z_index = "30", min_width = "170px",
               padding = "4px", border = "1px solid " & border,
               border_radius = "4px", background_color = bgSidebar,
-              box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+              box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
               `data-compact-choice-overflow-popup` = "true")
     r.appendChild(primaryHost, detailsNode)
     installDetailsPopover(detailsNode, summaryNode, popupListNode)
@@ -604,14 +636,14 @@ proc renderCompactChoiceColumn*[R, E](r: R; ariaLabel: string;
               border_top = "1px solid " & border,
               `aria-label` = "More " & ariaLabel,
               `data-compact-choice-overflow` = "true"):
-        text "\xE2\x96\xBE"
+        r.newCtIconHost(ctUiChevronDown, "14px")
       tdiv(ref = popupListNode,
               `data-compact-choice-popup` = "true",
             position = "absolute", left = chipWidth, top = "0",
             z_index = "30", min_width = "170px",
             padding = "4px", border = "1px solid " & border,
             border_radius = "4px", background_color = bgSidebar,
-            box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+            box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
             `data-compact-choice-overflow-popup` = "true")
   installDetailsPopover(detailsNode, summaryNode, popupListNode)
   # detailsNode is appended/removed by the rebuild effect when the

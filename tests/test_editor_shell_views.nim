@@ -23,11 +23,13 @@ import isonim/editor/types
 import isonim/editor/views/shell
 import isonim/editor/views/chat_panel
 import isonim/editor/views/component_edit
+import isonim/editor/views/design_review_mount
 import isonim/editor/views/component_detail
 import isonim/editor/views/foundations_page
 import isonim/editor/views/page_preview
 import isonim/editor/views/storyboard
 import isonim/editor/views/vector_editor
+import isonim/editor/views/ct_icons
 
 proc findByAttr(node: MockNode; name, value: string): MockNode =
   if node.kind == mnkElement and name in node.attributes and
@@ -365,7 +367,7 @@ suite "Editor Shell Views (M2)":
       check label != nil
       check label.textContent == "Nothing selected"
       check label.styles.getOrDefault("color").toLowerAscii() ==
-        "#6b6f80"  # textMuted
+        textMuted.toLowerAscii()  # textMuted
       let chevron = findByAttr(
         panel, "data-inspector-selection-chevron", "true")
       check chevron != nil
@@ -400,7 +402,7 @@ suite "Editor Shell Views (M2)":
       vm.inspector.selectedElement.val = ElementRef(tag: "div")
       check label.textContent == "Group"
       check label.styles.getOrDefault("color").toLowerAscii() ==
-        "#ecedf3"  # textPrimary
+        textPrimary.toLowerAscii()  # textPrimary
       check chevron.styles.getOrDefault("display") == "inline"
       vm.inspector.selectedElement.val = ElementRef(tag: "h2")
       check label.textContent == "Text"
@@ -439,14 +441,16 @@ suite "Editor Shell Views (M2)":
         let actions = findByAttr(header,
           "data-inspector-section-actions", slug)
         check actions != nil
-        # Chevron caret on the far right. Glyph mirrors the expanded
-        # state — ``▾`` open, ``▸`` collapsed.
+        # Chevron caret on the far right. The CodeTracer icon mirrors the
+        # expanded state — chevron-down open, chevron-right collapsed.
         let sectionChevron = findByAttr(header,
           "data-inspector-section-chevron", slug)
         check sectionChevron != nil
         let expectedChevron =
-          if slug in defaultOpenSlugs: "\xE2\x96\xBE" else: "\xE2\x96\xB8"
-        check sectionChevron.textContent == expectedChevron
+          if slug in defaultOpenSlugs: "ctUiChevronDown" else: "ctUiChevronRight"
+        check sectionChevron.attributes.getOrDefault("data-icon") == expectedChevron
+        check sectionChevron.textContent ==
+          (if slug in defaultOpenSlugs: ctUiChevronDown else: ctUiChevronRight)
         # Body display tracks the expanded state.
         let body = findByAttr(panel,
           "data-inspector-section-body", slug)
@@ -488,13 +492,15 @@ suite "Editor Shell Views (M2)":
       let strokeChevron = findByAttr(panel,
         "data-inspector-section-chevron", "stroke")
       check strokeChevron != nil
-      check strokeChevron.textContent == "\xE2\x96\xBE"
+      check strokeChevron.attributes.getOrDefault("data-icon") == "ctUiChevronDown"
+      check strokeChevron.textContent == ctUiChevronDown
       # Click again — Stroke collapses, body hides, chevron flips.
       strokeHeader.fireEvent("click")
       check not vm.inspector.expandedSections.val.contains(isStroke)
       check strokeHeader.attributes.getOrDefault("data-expanded") == "false"
       check strokeBody.styles.getOrDefault("display") == "none"
-      check strokeChevron.textContent == "\xE2\x96\xB8"
+      check strokeChevron.attributes.getOrDefault("data-icon") == "ctUiChevronRight"
+      check strokeChevron.textContent == ctUiChevronRight
 
       # Clicking a default-open section header collapses it.
       let positionHeader = findByAttr(panel,
@@ -592,7 +598,7 @@ suite "Editor Shell Views (M2)":
       r.setInputValue(hex, "#778899")
       hex.fireEvent("change")
       check admissions == 1
-      check message.textContent == "This workspace is read-only for source changes."
+      check message.textContent == "This project is view-only, so changes cannot be saved."
       check vm.inspector.selectedElement.val == before
       check vm.inspector.undoStack.val.len == 0
       check vm.inspector.pendingSourceEdits.val.len == 0
@@ -726,8 +732,17 @@ suite "Editor Shell Views (M2)":
       vm.vectorEditor.symbols.val = @[
         VectorSymbol(name: "Circle", category: "Icons",
             svgContent: "<svg></svg>"),
+        # The Layers panel lists the shapes a symbol draws, so this symbol
+        # draws two: selecting its "Rectangle" layer is exercised on a real
+        # shape, and the second shape is the default active layer (the
+        # panel's rule for a symbol with two or more named shapes), so the
+        # selection is seen to move.
         VectorSymbol(name: "Rectangle", category: "Icons",
-            svgContent: "<svg></svg>"),
+            svgContent: "<svg viewBox=\"0 0 24 24\">" &
+              "<rect data-name=\"Rectangle\" x=\"4\" y=\"4\" " &
+              "width=\"16\" height=\"16\"/>" &
+              "<circle data-name=\"Dot\" cx=\"12\" cy=\"12\" r=\"2\"/>" &
+              "</svg>"),
         VectorSymbol(name: "Line", category: "Icons", svgContent: "<svg></svg>")
       ]
 
@@ -808,11 +823,52 @@ suite "Editor Shell Views (M2)":
       check vectorToolbar != nil
       check vectorToolbar.attributes["data-vector-pending-source-edits"] == "0"
 
-      let layer = findByAttr(vector, "aria-label", "Select vector layer Rectangle")
-      check layer != nil
-      layer.fireEvent("keydown")
+      # A symbol that draws no shapes has no layers: the panel lists no rows
+      # and says so, rather than listing rows for objects that do not exist.
+      discard vm.selectVectorSymbol(0)
+      check vm.vectorEditor.selectedSymbol.val == 0
+      check findByAttr(vector, "data-vector-layers-empty", "true") != nil
+      check findByAttr(vector, "aria-label",
+        "Select vector layer Rectangle") == nil
+      check findByAttr(vector, "aria-label", "Select vector layer Circle") == nil
+      check findByAttr(vector, "aria-label", "Select vector layer Line") == nil
+
+      # A symbol that draws shapes lists one row per shape, named by its
+      # ``data-name``, and no empty note.
+      discard vm.selectVectorSymbol(1)
       check vm.vectorEditor.selectedSymbol.val == 1
-      check layer.attributes["aria-selected"] == "true"
+      check findByAttr(vector, "data-vector-layers-empty", "true") == nil
+      let layer = findByAttr(vector, "aria-label", "Select vector layer Rectangle")
+      let dot = findByAttr(vector, "aria-label", "Select vector layer Dot")
+      check layer != nil
+      check dot != nil
+      if layer != nil and dot != nil:
+        check layer.attributes["aria-selected"] == "false"
+        check dot.attributes["aria-selected"] == "true"
+        # A layer row is a role="button": Tab and an arrow key move past it
+        # without selecting it or cancelling the key; Enter selects it and
+        # cancels the key, as does Space (which would otherwise scroll).
+        for key in ["Tab", "ArrowDown", "Escape"]:
+          let inert = MockEvent(`type`: "keydown", key: key)
+          layer.fireEventWith("keydown", inert)
+          check inert.defaultPrevented == false
+          check layer.attributes["aria-selected"] == "false"
+          check dot.attributes["aria-selected"] == "true"
+        let enter = MockEvent(`type`: "keydown", key: "Enter")
+        layer.fireEventWith("keydown", enter)
+        check enter.defaultPrevented == true
+        check layer.attributes["aria-selected"] == "true"
+        check dot.attributes["aria-selected"] == "false"
+        # Selecting a layer of the open symbol keeps that symbol open.
+        check vm.vectorEditor.selectedSymbol.val == 1
+        let dotRow = findByAttr(vector, "aria-label", "Select vector layer Dot")
+        check dotRow != nil
+        if dotRow != nil:
+          let space = MockEvent(`type`: "keydown", key: " ")
+          dotRow.fireEventWith("keydown", space)
+          check space.defaultPrevented == true
+          check dotRow.attributes["aria-selected"] == "true"
+          check vm.vectorEditor.selectedSymbol.val == 1
 
       # Phase A demolition (2026-05-28): the inspector's 12 sub-tabs
       # ("Show Fill inspector section" / …) are gone. The sidebar
@@ -863,69 +919,54 @@ suite "Editor Shell Views (M2)":
 
       vm.flowPlayer.steps.val = userFlows()[0].steps
       let flowShell = renderEditorShell[MockRenderer, MockNode](r, vm)
-      # Playback has one canonical owner; the storyboard body does not
-      # regain the removed per-view toolbar or duplicate mode controls.
-      let playback = findByAttr(flowShell, "data-toolbar-cluster", "flow-playback")
-      check playback != nil
-      check countByAttr(flowShell, "data-toolbar-cluster", "flow-playback") == 1
-      let canonicalBar = findByAttr(flowShell, "data-preview-chrome-bar", "true")
-      check findByAttr(canonicalBar, "data-toolbar-cluster", "flow-playback") == playback
-      let storyboardBody = findByAttr(flowShell, "data-storyboard-canvas", "true")
-      check storyboardBody != nil
-      check findByAttr(storyboardBody, "data-toolbar-cluster", "flow-playback") == nil
-      let playControl = findByAttr(playback, "aria-label", "Play flow")
-      let nextControl = findByAttr(playback, "aria-label", "Next flow step")
-      let previousControl = findByAttr(playback, "aria-label", "Previous flow step")
-      let stopControl = findByAttr(playback, "aria-label", "Stop flow")
-      check playControl != nil
-      check nextControl != nil
-      check previousControl != nil
-      check stopControl != nil
-      check playControl.attributes["aria-disabled"] == "false"
-      playControl.fireEvent("click")
-      check vm.flowPlayer.playState.val == psPlaying
-      check playControl.attributes["aria-label"] == "Pause flow"
-      check playControl.attributes["aria-pressed"] == "true"
-      playControl.fireEvent("click")
-      check vm.flowPlayer.playState.val == psPaused
-      check playControl.attributes["aria-label"] == "Play flow"
-      nextControl.fireEvent("click")
-      check vm.flowPlayer.currentStep.val == 1
-      previousControl.fireEvent("click")
-      check vm.flowPlayer.currentStep.val == 0
-      playControl.fireEvent("click")
-      stopControl.fireEvent("click")
-      check playControl.attributes["aria-pressed"] == "false"
-      let savedFlowSteps = vm.flowPlayer.steps.val
-      vm.flowPlayer.steps.val = @[]
-      check playControl.attributes["aria-disabled"] == "true"
-      check nextControl.attributes["aria-disabled"] == "true"
-      check previousControl.attributes["aria-disabled"] == "true"
-      check stopControl.attributes["aria-disabled"] == "true"
-      for control in [playControl, nextControl, previousControl, stopControl]:
-        control.fireEvent("click")
-      check vm.flowPlayer.playState.val == psStopped
-      check vm.flowPlayer.currentStep.val == 0
-      vm.flowPlayer.steps.val = savedFlowSteps
-      check playControl.attributes["aria-disabled"] == "false"
+      # Consolidation removes duplicate inner toolbars, not playback.
+      # The canonical chrome owns exactly one functional set of controls.
+      let flowChrome = findByAttr(flowShell, "data-preview-chrome-bar", "true")
+      let flowCanvas = findByAttr(flowShell, "data-storyboard-canvas", "true")
+      require flowChrome != nil
+      require flowCanvas != nil
+      for label in ["Next flow step", "Previous flow step", "Play flow", "Stop flow"]:
+        check countByAttr(flowShell, "aria-label", label) == 1
+        require findByAttr(flowChrome, "aria-label", label) != nil
+        check findByAttr(flowCanvas, "aria-label", label) == nil
       check vm.flowPlayer.playState.val == psStopped
 
-      discard vm.nextFlowStep()
+      findByAttr(flowChrome, "aria-label", "Next flow step").fireEvent("click")
       check vm.flowPlayer.currentStep.val == 1
       let secondStep = findByAttr(flowShell, "aria-label",
         "Select story Pages / Empty State")
       check secondStep != nil
       check secondStep.attributes["aria-current"] == "true"
 
-      discard vm.prevFlowStep()
+      findByAttr(flowChrome, "aria-label", "Previous flow step").fireEvent("click")
       check vm.flowPlayer.currentStep.val == 0
 
-      vm.flowPlayer.play()
+      let play = findByAttr(flowChrome, "aria-label", "Play flow")
+      play.fireEvent("click")
       check vm.flowPlayer.playState.val == psPlaying
-
-      discard vm.stopFlow()
+      check play.attributes["aria-pressed"] == "true"
+      play.fireEvent("click")
+      check vm.flowPlayer.playState.val == psPaused
+      findByAttr(flowChrome, "aria-label", "Stop flow").fireEvent("click")
       check vm.flowPlayer.playState.val == psStopped
       check vm.flowPlayer.currentStep.val == 0
+      check play.attributes["aria-pressed"] == "false"
+      let initialZoom = vm.storyboard.zoom.val
+      findByAttr(flowChrome, "aria-label", "Zoom storyboard in").fireEvent("click")
+      check vm.storyboard.zoom.val > initialZoom
+      let zoomedIn = vm.storyboard.zoom.val
+      # Fit fits the storyboard's content (editor spec "Canvas Features":
+      # "zooms to fit all content"; never above 100%), replacing the reset
+      # to the 100% origin; tests/test_editor_shell_controls.nim checks the
+      # fitted geometry.
+      findByAttr(flowChrome, "aria-label", "Fit storyboard").fireEvent("click")
+      check vm.storyboard.zoom.val <= 1.0
+      check vm.storyboard.zoom.val != zoomedIn
+      let fitted = (vm.storyboard.zoom.val, vm.storyboard.panX.val,
+        vm.storyboard.panY.val)
+      findByAttr(flowChrome, "aria-label", "Fit storyboard").fireEvent("click")
+      check (vm.storyboard.zoom.val, vm.storyboard.panX.val,
+        vm.storyboard.panY.val) == fitted
       storyButton.fireEvent("click")
       check vm.selectedStory.val.name == "Active task"
 
@@ -1152,6 +1193,12 @@ suite "Editor Shell Views (M2)":
       check findByAttr(backend, "data-preview-backend", "web") != nil
       let viewport = findByAttr(shell, "data-toolbar-cluster", "viewport")
       check findByAttr(viewport, "data-preview-viewport", "desktop") != nil
+      let overflow = findByAttr(viewport, "data-preview-viewport-overflow", "true")
+      check overflow != nil
+      check overflow.attributes["title"] ==
+        "Current viewport: " & vm.viewport.val.label & "; choose another size"
+      check overflow.attributes["aria-description"] ==
+        "Current viewport: " & vm.viewport.val.label
 
       editChip.fireEvent("click")
       check vm.editMode.val == emEdit
@@ -1219,7 +1266,17 @@ suite "Editor Shell Views (M2)":
       viewChip.fireEvent("click")
       check vm.commandState(eckInspect).status == ecsSucceeded
       check vm.editMode.val == emView
-      editChip2.fireEvent("keydown")
+      # The chip reads the key (editor spec, "Preview-pane chrome layout"):
+      # Tab, and a modifier key pressed alone, leave the mode where it is;
+      # Enter chooses the chip.
+      for key in ["Tab", "Shift"]:
+        let passed = MockEvent(`type`: "keydown", key: key)
+        editChip2.fireEventWith("keydown", passed)
+        check not passed.defaultPrevented
+        check vm.editMode.val == emView
+      let enter = MockEvent(`type`: "keydown", key: "Enter")
+      editChip2.fireEventWith("keydown", enter)
+      check enter.defaultPrevented
       check vm.commandState(eckEdit).status == ecsSucceeded
       check vm.editMode.val == emEdit
 
@@ -1329,6 +1386,70 @@ suite "Editor Shell Views (M2)":
       check vm.variants.variants.val[0].properties[0].value == "success"
       check disabled != nil
       check disabled.attributes["data-compact-choice-row"] == "true"
+
+      dispose()
+
+  test "component detail shows why a component commit was refused":
+    ## A refused commit changes nothing, so the reason is shown where it was
+    ## made (editor spec "Saving"): under the property panel's header, as an
+    ## alert carrying the full text in `title`. The project's writer here
+    ## states, without a write (`WorkspaceEditAdapter.editRefusal`), that it
+    ## cannot write the one value it refuses; it reads nothing else, and
+    ## nothing is ever written. The next accepted commit clears the reason.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let vm = createEditorVM()
+      let story = StoryRef(group: "StatusBadge", name: "Neutral",
+        kind: skComponent, index: 0)
+      vm.sidebar.groups.val = @[
+        StoryGroup(name: "Components", kind: skComponent, expanded: true,
+          items: @[StoryItem(name: story.name, kind: story.kind,
+            group: story.group)])
+      ]
+      vm.variants.variants.val = @[ComponentVariantDefinition(
+        component: "StatusBadge", variantKey: "base", story: story,
+        properties: @[ComponentPropertyDefinition(name: "tone",
+          kind: cpkEnum, value: "neutral",
+          options: @["neutral", "success", "error"],
+          sourceFile: "components/status_badge.nim", sourceLine: 12,
+          schemaKey: "status.tone")])]
+      const reason = "components/status_badge.nim cannot hold this tone value."
+      vm.workspaceEditAdapter = WorkspaceEditAdapter(
+        bridgeLabel: "stating writer",
+        schema: @[WorkspaceEditableSchemaEntry(key: "components",
+          kind: wskComponentVariant, file: "components/status_badge.nim",
+          path: "components", property: "")],
+        editRefusal: proc(plan: SourceEditPlan;
+            schema: WorkspaceEditableSchemaEntry): string =
+          if plan.newValue == "success": reason else: "")
+      discard vm.selectStory(story)
+
+      let detail = renderComponentDetail[MockRenderer, MockNode](r, vm)
+      let refusal = findByAttr(detail, "data-component-edit-refusal", "true")
+      check refusal != nil
+      if refusal != nil:
+        check refusal.attributes["role"] == "alert"
+        check refusal.styles["display"] == "none"
+        check refusal.textContent == ""
+      let success = findByAttr(detail, "aria-label",
+        "Apply component property tone option success")
+      check success != nil
+      if success != nil and refusal != nil:
+        success.fireEvent("click")
+        check vm.variants.variants.val[0].properties[0].value == "neutral"
+        let shown = findByAttr(detail, "data-component-edit-refusal", "true")
+        check shown == refusal
+        check refusal.textContent == reason & " Nothing was changed."
+        check refusal.attributes["title"] == reason & " Nothing was changed."
+        check refusal.styles["display"] == "block"
+        let error = findByAttr(detail, "aria-label",
+          "Apply component property tone option error")
+        check error != nil
+        if error != nil:
+          error.fireEvent("click")
+          check vm.variants.variants.val[0].properties[0].value == "error"
+          check refusal.textContent == ""
+          check refusal.styles["display"] == "none"
 
       dispose()
 
@@ -1467,6 +1588,263 @@ suite "Editor Shell Views (M2)":
 
       dispose()
 
+  proc platformStory(): StoryRef =
+    StoryRef(group: "StatusBadge", name: "Neutral", kind: skComponent, index: 0)
+
+  proc platformEditor(declared: seq[ComponentPropertyDefinition]): EditorVM =
+    ## An editor on one component story. With ``declared`` properties the
+    ## project states the component's schema; without, the editor builds it.
+    let story = platformStory()
+    result = createEditorVM()
+    result.sidebar.groups.val = @[
+      StoryGroup(name: "Components", kind: skComponent, expanded: true,
+        items: @[StoryItem(name: story.name, kind: story.kind,
+          group: story.group)])
+    ]
+    if declared.len > 0:
+      result.variants.variants.val = @[ComponentVariantDefinition(
+        component: "StatusBadge", variantKey: "neutral", story: story,
+        properties: declared)]
+    result.preview.hook = proc(story: StoryRef;
+        platform: Platform): ProjectPreview =
+      ProjectPreview(status: ppsRendered, story: story,
+        title: story.group & " / " & story.name,
+        documentHtml: "<main>" & story.name & "</main>")
+    discard result.selectStory(story)
+
+  proc declaredPlatform(value: string; options: seq[string] = @[];
+      kind = cpkPlatform): ComponentPropertyDefinition =
+    ComponentPropertyDefinition(name: "platform", kind: kind,
+      value: value, options: options,
+      sourceFile: "components/status_badge.nim", sourceLine: 4,
+      schemaKey: "components.status-badge.properties.platform")
+
+  proc storedPlatform(vm: EditorVM): string =
+    for variant in vm.variants.variants.val:
+      if variant.story == platformStory():
+        for prop in variant.properties:
+          if prop.name == "platform":
+            return prop.value
+
+  proc platformControl(detail: MockNode): MockNode =
+    findByAttr(detail, "data-component-property-control", "platform")
+
+  proc platformControl(vm: EditorVM): MockNode =
+    platformControl(renderComponentDetail[MockRenderer, MockNode](
+      MockRenderer(), vm))
+
+  proc optionLabels(control: MockNode; pressed: string): seq[string] =
+    ## The distinct aria-labels of the options whose aria-pressed is
+    ## ``pressed`` (an option in the strip is listed in the popup too).
+    for node in findAllByAttr(control, "aria-pressed", pressed):
+      let label = node.attributes.getOrDefault("aria-label")
+      if label notin result:
+        result.add label
+
+  const platformOptionPrefix = "Apply component property platform option "
+
+  test "platform property marks the option holding the stored value pressed":
+    ## The pressed option is the one that holds the stored identifier, in the
+    ## strip and in the popup, before and after a choice; no other is pressed.
+    createRoot do (dispose: proc()):
+      let vm = platformEditor(@[])
+      var control = vm.platformControl()
+      require control != nil
+      check vm.storedPlatform() == $pbWeb
+      check control.optionLabels("true") == @[platformOptionPrefix & "Web"]
+      check control.optionLabels("false").len == 6
+      check platformOptionPrefix & "Web" notin control.optionLabels("false")
+
+      let tui = findByAttr(control, "aria-label", platformOptionPrefix & "TUI")
+      require tui != nil
+      tui.fireEvent("click")
+      check vm.storedPlatform() == $pbTui
+      control = vm.platformControl()
+      require control != nil
+      check control.optionLabels("true") == @[platformOptionPrefix & "TUI"]
+      check control.optionLabels("false").len == 6
+      check platformOptionPrefix & "TUI" notin control.optionLabels("false")
+
+      dispose()
+
+  test "a declared platform property without options offers the backends":
+    ## A project may declare the property without listing options. A stored
+    ## backend identifier is then chosen among the backends by display name:
+    ## no text field shows the identifier.
+    createRoot do (dispose: proc()):
+      let vm = platformEditor(@[declaredPlatform($pbTui)])
+      var control = vm.platformControl()
+      require control != nil
+      check control.tag != "input"
+      check control.textContent.contains("TUI")
+      check not control.textContent.contains($pbTui)
+      check control.optionLabels("true") == @[platformOptionPrefix & "TUI"]
+      for name in ["Web", "GPUI", "Freya", "Cocoa", "Android", "iOS"]:
+        check platformOptionPrefix & name in control.optionLabels("false")
+
+      let freya = findByAttr(control, "aria-label",
+        platformOptionPrefix & "Freya")
+      check freya != nil
+      if freya != nil:
+        freya.fireEvent("click")
+      check vm.storedPlatform() == $pbFreya
+      control = vm.platformControl()
+      require control != nil
+      check control.optionLabels("true") == @[platformOptionPrefix & "Freya"]
+
+      dispose()
+
+  test "an empty platform value offers the backends and presses none":
+    createRoot do (dispose: proc()):
+      let vm = platformEditor(@[declaredPlatform("")])
+      let control = vm.platformControl()
+      require control != nil
+      check control.tag == "div"
+      check control.optionLabels("true").len == 0
+      check control.optionLabels("false").len == 7
+
+      dispose()
+
+  test "a platform value that names no backend keeps its text field":
+    ## The project's own word, a wire name or a display name: the field shows
+    ## it as written and stores what is typed as typed.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      for word in ["kiosk", "web", "TUI"]:
+        checkpoint("stored value " & word)
+        let vm = platformEditor(@[declaredPlatform(word)])
+        let field = vm.platformControl()
+        require field != nil
+        check field.tag == "input"
+        check r.inputValue(field) == word
+        r.setInputValue(field, "Tablet")
+        field.fireEvent("change")
+        check vm.storedPlatform() == "Tablet"
+
+      dispose()
+
+  test "a platform property changes control as its value names a backend":
+    ## In one mounted view: committing an identifier replaces the text field
+    ## with the options, undo brings the field back, redo the options.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let vm = platformEditor(@[declaredPlatform("kiosk")])
+      let detail = renderComponentDetail[MockRenderer, MockNode](r, vm)
+      let field = detail.platformControl()
+      require field != nil
+      check field.tag == "input"
+
+      r.setInputValue(field, $pbTui)
+      field.fireEvent("change")
+      check detail.platformControl().optionLabels("true") ==
+        @[platformOptionPrefix & "TUI"]
+      # The replaced field's own blur commits nothing further.
+      field.fireEvent("blur")
+      check vm.storedPlatform() == $pbTui
+      check vm.variants.undoStack.val.len == 1
+
+      check vm.undoComponentVariantEdit()
+      let restored = detail.platformControl()
+      require restored != nil
+      check restored.tag == "input"
+      check r.inputValue(restored) == "kiosk"
+
+      check vm.redoComponentVariantEdit()
+      check detail.platformControl().optionLabels("true") ==
+        @[platformOptionPrefix & "TUI"]
+
+      dispose()
+
+  test "a platform property with declared options offers only those":
+    createRoot do (dispose: proc()):
+      for (value, shown) in [($pbWeb, "Web"), ("web", "web")]:
+        checkpoint("declared option " & value)
+        let vm = platformEditor(@[declaredPlatform(value, @[value])])
+        let control = vm.platformControl()
+        require control != nil
+        check control.optionLabels("false").len == 0
+        check control.optionLabels("true") == @[platformOptionPrefix & shown]
+
+      dispose()
+
+  test "a property of another kind is not offered the backends":
+    ## Whatever its value: empty, or the same text as a backend identifier.
+    createRoot do (dispose: proc()):
+      for value in ["", $pbWeb]:
+        checkpoint("text value '" & value & "'")
+        let vm = platformEditor(@[declaredPlatform(value, kind = cpkText)])
+        let textField = vm.platformControl()
+        require textField != nil
+        check textField.tag == "input"
+
+      dispose()
+
+  test "platform property names backends in plain words, stores stable ids":
+    ## Editor spec: the editor shows no internal identifiers. The platform
+    ## property's value, options and their aria-labels read the backends'
+    ## display names (Web, TUI, ...), never the `PreviewBackend` enum names
+    ## (pbWeb, pbTui, ...); the stored value stays the stable identifier.
+    createRoot do (dispose: proc()):
+      let r = MockRenderer()
+      let story = StoryRef(group: "StatusBadge", name: "Neutral",
+        kind: skComponent, index: 0)
+      let vm = createEditorVM()
+      vm.sidebar.groups.val = @[
+        StoryGroup(name: "Components", kind: skComponent, expanded: true,
+          items: @[StoryItem(name: story.name, kind: story.kind,
+            group: story.group)])
+      ]
+      vm.preview.hook = proc(story: StoryRef;
+          platform: Platform): ProjectPreview =
+        ProjectPreview(status: ppsRendered, story: story,
+          title: story.group & " / " & story.name,
+          documentHtml: "<main>" & story.name & "</main>")
+      discard vm.selectStory(story)
+      let detail = renderComponentDetail[MockRenderer, MockNode](r, vm)
+      let platform = findByAttr(detail, "data-component-property-control",
+        "platform")
+      check platform != nil
+      if platform == nil:
+        dispose()
+        return
+
+      var leaks: seq[string] = @[]
+      proc collectLeaks(node: MockNode) =
+        var shown: seq[string] = @[]
+        if node.kind == mnkText:
+          shown.add node.text
+        for name, value in node.attributes:
+          shown.add name & "=" & value
+        for text in shown:
+          for backend in PreviewBackend:
+            if text.contains($backend):
+              leaks.add text
+        for child in node.children:
+          collectLeaks(child)
+      collectLeaks(platform)
+      check leaks.len == 0
+      if leaks.len > 0: echo "internal backend names shown: ", leaks
+
+      for name in ["Web", "TUI", "GPUI", "Freya", "Cocoa", "Android", "iOS"]:
+        check findByAttr(platform, "aria-label",
+          "Apply component property platform option " & name) != nil
+      check platform.textContent.contains("Web")
+
+      let tui = findByAttr(platform, "aria-label",
+        "Apply component property platform option TUI")
+      check tui != nil
+      if tui != nil:
+        tui.fireEvent("click")
+        var stored = ""
+        for variant in vm.variants.variants.val:
+          if variant.story == story:
+            for prop in variant.properties:
+              if prop.name == "platform":
+                stored = prop.value
+        check stored == $pbTui
+
+      dispose()
+
   test "editor_dom_mount_has_empty_agent_state":
     createRoot do (dispose: proc()):
       let r = MockRenderer()
@@ -1558,7 +1936,7 @@ suite "Layers header search":
       check search.attributes["placeholder"] == "Search layers"
       let field = panel.findByAttr("data-sidebar-search-field", "layers")
       check field != nil
-      check field.styles["background-color"] == "#1A1B26"
+      check field.styles["background-color"] == bgSurface
       check field.styles["border"] == "1px solid " & border
       check field.styles["height"] == "28px"
       check search.styles["background-color"] == "transparent"
@@ -1575,7 +1953,8 @@ suite "Layers header search":
       check panel.findByAttr("data-scene-graph-row", "action") != nil
       check panel.findByAttr("data-scene-graph-row", "root") != nil
       check panel.findByAttr("data-scene-graph-row", "root").attributes["aria-expanded"] == "true"
-      check panel.findByAttr("data-scene-graph-twisty", "root").textContent == "\xE2\x96\xBE"
+      check panel.findByAttr("data-scene-graph-twisty", "root").attributes.getOrDefault("data-icon") == "ctUiChevronDown"
+      check panel.findByAttr("data-scene-graph-twisty", "root").textContent == ctUiChevronDown
       check panel.findByAttr("data-scene-graph-row", "title") == nil
       check vm.inspector.selectedElement.val.id == "title"
       check vm.inspector.expandedLayerIds.val == savedExpansion
@@ -1822,8 +2201,8 @@ suite "Phase N — sidebar header consistency":
     # don't break the contract.
     check (height == "44px" or minHeight == "44px")
     let borderBottom = node.styles.getOrDefault("border-bottom")
-    # ``borderFaint`` is the canonical separator token (#1F212C).
-    check borderBottom.toLowerAscii.contains("#1f212c")
+    # ``borderFaint`` is the canonical separator token.
+    check borderBottom.toLowerAscii.contains(borderFaint.toLowerAscii)
 
   test "left sidebar header is 44 px tall with a borderFaint separator":
     createRoot do (dispose: proc()):
@@ -1967,7 +2346,7 @@ suite "Phase Q — chrome bar height aligns with sidebar headers":
       let vm = createEditorVM()
       let bar = renderPreviewChromeBar[MockRenderer, MockNode](r, vm)
       let borderBottom = bar.styles.getOrDefault("border-bottom")
-      check borderBottom.toLowerAscii.contains("#1f212c")
+      check borderBottom.toLowerAscii.contains(borderFaint.toLowerAscii)
       dispose()
 
   test "chrome bar bookends carry the sidebar toggle buttons":
@@ -2154,7 +2533,69 @@ suite "Per-item shell effects":
           let status = if j <= i: "loading" else: "idle"
           check findByAttr(tabs[j], "data-ai-assistant-tab-status", status) != nil
           check entries[j].children[0].styles["background-color"] ==
-            (if j <= i: "#F59E0B" else: "#A0A2B0")
+            (if j <= i: "var(--isonim-warn, #995C00)"
+             else: "var(--isonim-text-muted, #646058)")
+      dispose()
+
+  test "canonical chrome preserves host metadata across viewport rebuilds":
+    createRoot do (dispose: proc()):
+      let vm = createEditorVM()
+      let chrome = renderPreviewChromeBar[MockRenderer, MockNode](MockRenderer(), vm)
+      for slug in ["view", "comment", "edit"]:
+        let pill = findByAttr(chrome, "data-preview-mode", slug)
+        require pill != nil
+        check pill.attributes["aria-label"] == "Switch to " & slug & " mode"
+      require findByAttr(chrome, "data-preview-backend", "web") != nil
+      require findByAttr(chrome, "data-preview-viewport", "desktop") != nil
+      vm.changePlatform(pbTui)
+      let tuiViewport = pinnedViewports(pbTui)[0]
+      require findByAttr(chrome, "data-preview-viewport", tuiViewport.slug) != nil
+      vm.changePlatform(pbWeb)
+      require findByAttr(chrome, "data-preview-viewport", "desktop") != nil
+      dispose()
+
+  test "viewport strip presses only the pill of the active viewport":
+    ## Wide is an overflow-menu viewport on web, not a strip pill. Before the
+    ## fix the strip kept the last pinned pill pressed (Desktop) while Wide was
+    ## the active viewport, both at creation and after a change.
+    createRoot do (dispose: proc()):
+      let vm = createEditorVM()
+      let strip = ["desktop", "laptop", "tablet", "phone"]
+      proc pressed(chrome: MockNode): seq[string] =
+        for slug in strip:
+          let pill = findByAttr(chrome, "data-preview-viewport", slug)
+          if pill != nil and pill.attributes.getOrDefault("aria-pressed") == "true":
+            result.add slug
+      vm.changeViewport(makeBuiltinViewport(pvkWide))
+      let chrome = renderPreviewChromeBar[MockRenderer, MockNode](MockRenderer(), vm)
+      check pressed(chrome).len == 0
+      let overflow = findByAttr(chrome, "data-preview-viewport-overflow", "true")
+      check overflow != nil
+      check overflow.attributes["title"] ==
+        "Current viewport: Wide; choose another size"
+      vm.changeViewport(makeBuiltinViewport(pvkDesktop))
+      check pressed(chrome) == @["desktop"]
+      vm.changeViewport(makeBuiltinViewport(pvkWide))
+      check pressed(chrome).len == 0
+      vm.changeViewport(makeBuiltinViewport(pvkPhone))
+      check pressed(chrome) == @["phone"]
+      dispose()
+
+  test "foundation catalog remains usable without a story but spec still needs one":
+    createRoot do (dispose: proc()):
+      let vm = createEditorVM()
+      let shell = renderEditorShell[MockRenderer, MockNode](MockRenderer(), vm)
+      let overlay = findByAttr(shell, "data-no-story-overlay", "true")
+      require overlay != nil
+      vm.setActiveView(evFoundationsPage)
+      check vm.selectedStory.val.name.len == 0
+      check overlay.styles["display"] == "none"
+      vm.setEditMode(emSpec)
+      check overlay.styles["display"] == "flex"
+      vm.setEditMode(emView)
+      check overlay.styles["display"] == "none"
+      vm.setActiveView(evComponentDetail)
+      check overlay.styles["display"] == "flex"
       dispose()
 
   test "hovering each retained breadcrumb changes only that chip":
@@ -2171,8 +2612,51 @@ suite "Per-item shell effects":
       require chips.len == 2
       for i, chip in chips:
         chip.fireEvent("mouseenter")
-        check chip.styles["color"] == "#9CA0B0"
+        check chip.styles["color"] == textSecondary
         check chips[1-i].styles["color"] != chip.styles["color"]
         chip.fireEvent("mouseleave")
         check chip.styles["color"] == chips[1-i].styles["color"]
       dispose()
+
+suite "Editor shell disposal":
+  ## Each test above mounts a whole editor. If a disposed editor stays
+  ## reachable, the JS run of this file runs out of Node's default heap.
+
+  test "disposing the shell releases its design-review state":
+    let vm = createEditorVM()
+    var mounted: DesignReviewState
+    createRoot do (dispose: proc()):
+      discard renderEditorShell[MockRenderer, MockNode](MockRenderer(), vm)
+      mounted = ensureDesignReviewState(vm)
+      dispose()
+    require mounted != nil
+    # The disposed shell's state stops following the editor...
+    vm.selectedStory.val = StoryRef(group: "Task App / Pages", name: "Inbox",
+                                    kind: skPage, index: 0)
+    check mounted.briefId.val.len == 0
+    # ...and is no longer cached for it: a new holder gets a fresh state.
+    createRoot do (dispose: proc()):
+      let fresh = ensureDesignReviewState(vm)
+      check fresh != mounted
+      check fresh.briefId.val.len > 0
+      dispose()
+
+  test "design-review state stays shared while any holder lives":
+    let vm = createEditorVM()
+    var first, second: DesignReviewState
+    var disposeFirst, disposeSecond: proc()
+    createRoot do (dispose: proc()):
+      disposeFirst = dispose
+      first = ensureDesignReviewState(vm)
+    createRoot do (dispose: proc()):
+      disposeSecond = dispose
+      second = ensureDesignReviewState(vm)
+    check first == second
+    disposeFirst()
+    vm.selectedStory.val = StoryRef(group: "Task App / Pages", name: "Inbox",
+                                    kind: skPage, index: 0)
+    check second.briefId.val.len > 0
+    createRoot do (dispose: proc()):
+      check ensureDesignReviewState(vm) == second
+      dispose()
+    disposeSecond()

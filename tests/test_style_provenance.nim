@@ -21,6 +21,7 @@ import std/[unittest, os, osproc, strutils, strformat, options, algorithm,
             sequtils]
 import isonim/core/[signals, owner]
 import isonim/editor/viewmodels
+import isonim/dsl/[style_binding, style_provenance]
 
 const
   repoRoot = currentSourcePath().parentDir.parentDir
@@ -337,6 +338,42 @@ suite "DSE the headless editor consumes provenance":
         it.kind == sdkUnsafeDetachment)
       dispose()
 
+  test "one reading of a token reference, shared with the editor":
+    # `var(--name[, fallback])` names the custom property only; `$key` is one
+    # key, so whitespace of any kind ends it (review R1).
+    check tokenReferenceIn("var(--zc-space-token, 4px)") == "zc-space-token"
+    check tokenReferenceIn("var(--a,var(--b))") == "a"
+    check tokenReferenceIn("var(--a)") == "a"
+    check tokenReferenceIn("token(semantic.a)") == "semantic.a"
+    check tokenReferenceIn("$a") == "a"
+    for v in ["$a b", "$ a", "$a\tb", "$a\nb", "$a var(--b)"]:
+      checkpoint v
+      check tokenReferenceIn(v) == ""
+    check styleAttrBinding("padding", "var(--zc-space-token, 4px)").token ==
+      "zc-space-token"
+
+  test "an authored var() with a fallback links the custom property":
+    # The linked chip's key is the custom property, so it resolves through
+    # the foundations instead of showing a broken link named after the
+    # fallback text.
+    let wire = encodeStyleBindings(@[
+      styleAttrBinding("padding", "var(--zc-space-token, 4px)")])
+    createRoot proc(dispose: proc()) =
+      let vm = createEditorVM()
+      vm.foundations.tokens.val = @[
+        FoundationTokenEntry(key: "zc-space-token", kind: ftkSpacingScale,
+          value: "12px", sourceFile: "tokens.nim", sourceLine: 7)]
+      let inner = domRef("fixture.nim", 35, "", "", "12px", wire,
+        elementId = "inner")
+      check vm.selectInspectorElement(inner)
+      let bound = vm.inspectorBindingFor("padding")
+      check bound.isSome
+      check bound.get.variableKey == "zc-space-token"
+      check bound.get.state == vbsBound
+      check bound.get.resolvedValue == "12px"
+      check vm.foundationImpact("zc-space-token").affectedProperties.len == 1
+      dispose()
+
   test "a token the foundations do not know is broken, not absent":
     # The failure mode requirement 8 exists to prevent: a binding that cannot
     # be resolved must be VISIBLE. `vbsBoundMissing` is the inspector's
@@ -406,3 +443,60 @@ suite "DSE the headless editor consumes provenance":
       check vm.inspector.editDiagnostics.val.len == 0
       check vm.inspectorBindingFor("padding").isNone
       dispose()
+
+suite "DSE the binding readers and the wire format":
+  # The compile-time readers (`style_binding`) and the payload codec
+  # (`style_provenance`) called directly, on the inputs an author writes.
+
+  test "an inline style splits on `;`, trims, and skips empty declarations":
+    let bindings = inlineStyleBindings("  color :  red ; ;padding:4px;")
+    check bindings.len == 2
+    check bindings[0].property == "color"
+    check bindings[0].value == "red"
+    check bindings[0].kind == sbkInlineStyle
+    check bindings[0].detail == "style-attr:color"
+    check bindings[1].property == "padding"
+    check bindings[1].value == "4px"
+    check unresolvedBindings(bindings).len == 0
+
+  test "a declaration without a property is unresolved, not an empty property":
+    for text in [": red", "color"]:
+      let bindings = inlineStyleBindings(text)
+      check bindings.len == 1
+      check bindings[0].kind == sbkUnresolved
+      check bindings[0].property == ""
+      check bindings[0].detail == "style-attr:" & text
+      check bindings[0].note.len > 0
+
+  test "unresolvedBindings keeps exactly the unresolved records":
+    let all = inlineStyleBindings("color: red; nonsense; padding: 1px")
+    check all.len == 3
+    let unresolved = unresolvedBindings(all)
+    check unresolved.len == 1
+    check unresolved[0].kind == sbkUnresolved
+    check unresolved[0].detail == "style-attr:nonsense"
+
+  test "a separator inside a field survives the wire format":
+    let original = @[
+      StyleBinding(property: "font-family", value: "a;b|c\\d",
+        kind: sbkInlineStyle, detail: "style-attr:font-family"),
+      StyleBinding(kind: sbkUnresolved, detail: "class:x",
+        note: "why; and | how")]
+    let decoded = decodeStyleBindings(encodeStyleBindings(original))
+    check decoded.len == 2
+    check decoded[0].property == "font-family"
+    check decoded[0].value == "a;b|c\\d"
+    check decoded[0].kind == sbkInlineStyle
+    check decoded[1].kind == sbkUnresolved
+    check decoded[1].note == "why; and | how"
+
+  test "the attribute escape covers every markup-significant character":
+    check htmlAttrEscape("<a href=\"x\">&</a>") ==
+      "&lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;"
+
+  test "a record with an unknown kind tag decodes as unresolved":
+    let decoded = decodeStyleBindings("color|red|zzz|x;padding|1px|inl")
+    check decoded.len == 2
+    check decoded[0].kind == sbkUnresolved
+    check decoded[0].detail == "x"
+    check decoded[1].kind == sbkInlineStyle

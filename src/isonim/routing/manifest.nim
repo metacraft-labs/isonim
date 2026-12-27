@@ -38,15 +38,21 @@
 ## | `prefix` | `false` | the pattern also matches every path below it |
 ## | `progressive` | `false` (`true` for `action`) | a `POST` a no-JS form may submit |
 ## | `target` | `""` | where a progressive entry's no-JS form is redirected (303); "" = the same-origin `Referer`, else `/` |
+## | `json` | `false` | pages only: the page also answers `Page.data` as JSON, for an `Accept` preferring `application/json` and, when its pattern ends in a path parameter, for a `.json` suffix on it |
+## | `cacheOverrides` | `[]` | `[cpPrivateNoStore, ...]`: the policies the canonicalization hook or the handler may give one response instead of `cache` (`ctx.setCachePolicy`); each must be at least as strict as `cache` (a compile-time error otherwise); not on `rpc` |
+## | `stream` | `false` | pages: a streaming page, whose handler is `proc(ctx, req, page: PageStream): Future[Resp]`: it flushes its shell, then reads and streams the rest, and returns the page's data (route_dispatch.nim, `runStreamRoute`); `get` entries: a streaming data entry, whose handler is `proc(ctx, req, stream: DataStream): Future[void]` and which declares no response type (`runStreamData`; it has a `<name>Path` and no `<name>Call`) |
 ##
 ## Omitted types are named after the entry: `rTopic` uses `TopicRequest`
-## and `TopicResponse` (a page's handler returns `Page[TopicResponse]`).
+## and `TopicResponse` (a page's handler returns `Page[TopicResponse]`; a
+## streaming page's returns `TopicResponse`, its data).
 ## A request type is a plain object: its fields are filled from the path
 ## parameters of the same name, then the body, then the query.
 ##
 ## **Generated, both targets.**  The enum `ForumRoute`;
 ## `routeSpecs(ForumRoute)` and `spec(r)` (the declared entries as
-## `RouteSpec`); `<name>Path(req)` for every page and data entry.
+## `RouteSpec`); `<name>Path(req)` for every page and data entry (a
+## template: a program carries the path building of the paths it builds,
+## at the call).
 ##
 ## **Generated, C target.**  `ForumRouteHandlers`, an object with one
 ## handler field per page, data and `any` entry, and
@@ -58,8 +64,14 @@
 ##
 ## **Generated, JS target.**  `<name>Call(req): Future[Resp]` for each data
 ## and mutation entry (fetch, CSRF and context headers, stale responses
-## dropped: route_client.nim); `<name>Navigate(req)` and
-## `<name>Link(parent, req, text)` for each page.
+## dropped, an idempotency key and one resend of a write answered `503`
+## with `Retry-After`: route_client.nim, rpc_client.nim);
+## `<name>Navigate(req)` (a template) and `<name>Link(parent, req, text)`
+## for each page, which navigate through the active navigator
+## (navigator.nim): IsoNim's `Router`, or the application's own;
+## `<name>Data(req): Future[Resp]` for each page with `json = true` (its
+## JSON variant, by `Accept`, navigation-scoped: what a client router
+## renders a page from without loading its document).
 
 import std/[macros, strutils, sets]
 import route_spec, navigate, client_context
@@ -86,8 +98,9 @@ type
     httpMethod: string
     reqType, respType: NimNode
     auth, csrf, cache, canonical, contextScope: NimNode
-    prefix, progressive: bool
+    prefix, progressive, json, stream: bool
     target: string
+    cacheOverrides: seq[NimNode]
 
 proc derivedTypeName(name, suffix: string): NimNode =
   var base = name
@@ -143,6 +156,14 @@ proc parseEntry(stmt: NimNode): EntryDef =
       of "canonical": result.canonical = a[1]
       of "contextScope": result.contextScope = a[1]
       of "prefix": result.prefix = boolOption(a[1])
+      of "json": result.json = boolOption(a[1])
+      of "stream": result.stream = boolOption(a[1])
+      of "cacheOverrides":
+        if a[1].kind != nnkBracket:
+          error("`cacheOverrides` is a list of cache policies, e.g. " &
+            "[cpPrivateNoStore]", a[1])
+        for p in a[1]:
+          result.cacheOverrides.add p
       of "progressive": result.progressive = boolOption(a[1])
       of "target":
         if a[1].kind notin {nnkStrLit, nnkTripleStrLit, nnkRStrLit}:
@@ -182,6 +203,20 @@ proc parseEntry(stmt: NimNode): EntryDef =
     error(nameStr & ": only POST entries can be progressive", stmt)
   if result.target.len > 0 and not result.progressive:
     error(nameStr & ": `target` applies to progressive entries only", stmt)
+  if result.json:
+    if result.kind != rkPage:
+      error(nameStr & ": `json` applies to page entries only (a data " &
+        "entry answers JSON already)", stmt)
+  if result.stream and not (result.kind == rkPage or
+                            (result.kind == rkApi and result.httpMethod == "GET")):
+    error(nameStr & ": `stream` applies to page and get entries only (a " &
+      "state-changing entry answers one JSON value)", stmt)
+  if result.stream and result.kind == rkApi and positional.len > 1:
+    error(nameStr & ": a streaming get entry declares no response type " &
+      "(its handler writes the body through a DataStream)", positional[1])
+  if result.kind == rkRpc and result.cacheOverrides.len > 0:
+    error("the `rpc` entry takes no `cacheOverrides`: server functions " &
+      "are always cpPrivateNoStore", stmt)
 
   if result.auth.isNil: result.auth = ident"aOptional"
   if result.csrf.isNil: result.csrf = ident"csrfNone"
@@ -193,6 +228,45 @@ proc parseEntry(stmt: NimNode): EntryDef =
     result.contextScope = (if stateChanging and result.kind != rkAny:
                              ident"csAccount"
                            else: ident"csNavigation")
+
+proc overridesSeq(e: EntryDef): NimNode =
+  ## `@[...]` of the entry's `cacheOverrides` as a `seq[CachePolicy]`.
+  var lit = nnkBracket.newTree()
+  for p in e.cacheOverrides:
+    lit.add p
+  if lit.len == 0:
+    return newCall(nnkBracketExpr.newTree(ident"newSeq", ident"CachePolicy"))
+  nnkPrefix.newTree(ident"@", lit)
+
+proc csrfBindingCheck(e: EntryDef): NimNode =
+  ## A compile-time error when the entry's CSRF exemption is one bound to
+  ## signature authentication (`signatureBoundExemptions`, isonim-auth.md
+  ## §2.5) and its `auth` is not `aSignature`. The check runs on the
+  ## EVALUATED values (a `when` over the entry's own expressions), so a
+  ## named constant or a constructed `CsrfPolicy` is refused like a literal.
+  result = newStmtList()
+  if e.kind == rkRpc or e.csrf.isNil: return
+  let auth = e.auth
+  let csrf = e.csrf
+  let msg = newLit($e.name & ": a CSRF exemption bound to signature authentication (" &
+    $signatureBoundExemptions & ") is valid only with auth = aSignature (isonim-auth.md §2.5: the " &
+    "request's signature stands in for the CSRF token)")
+  result.add quote do:
+    when csrfBindingRefused(`auth`, `csrf`):
+      {.error: `msg`.}
+
+proc overrideChecks(e: EntryDef): NimNode =
+  ## A compile-time error for each override weaker than the entry's cache
+  ## policy (`isAtLeastAsStrict`, policy.nim).
+  result = newStmtList()
+  for p in e.cacheOverrides:
+    let cache = e.cache
+    let msg = newLit($e.name & ": cacheOverrides names " & p.repr &
+      ", which is weaker than the entry's cache policy " & cache.repr &
+      " (a per-response policy may only make a response stricter)")
+    result.add quote do:
+      when not isAtLeastAsStrict(`p`, `cache`):
+        {.error: `msg`.}
 
 proc specConstr(e: EntryDef): NimNode =
   nnkObjConstr.newTree(ident"RouteSpec",
@@ -211,7 +285,10 @@ proc specConstr(e: EntryDef): NimNode =
     newColonExpr(ident"canonical", e.canonical),
     newColonExpr(ident"contextScope", e.contextScope),
     newColonExpr(ident"progressive", newLit(e.progressive)),
-    newColonExpr(ident"target", newLit(e.target)))
+    newColonExpr(ident"target", newLit(e.target)),
+    newColonExpr(ident"json", newLit(e.json)),
+    newColonExpr(ident"cacheOverrides", overridesSeq(e)),
+    newColonExpr(ident"stream", newLit(e.stream)))
 
 proc handlerType(e: EntryDef): NimNode =
   let ctxDef = newIdentDefs(ident"ctx", ident"RequestContext")
@@ -220,14 +297,26 @@ proc handlerType(e: EntryDef): NimNode =
     nnkProcTy.newTree(nnkFormalParams.newTree(
       nnkBracketExpr.newTree(ident"Future", ident"void"), ctxDef), newEmptyNode())
   of rkPage:
-    nnkProcTy.newTree(nnkFormalParams.newTree(
-      nnkBracketExpr.newTree(ident"Future",
-        nnkBracketExpr.newTree(ident"Page", e.respType)),
-      ctxDef, newIdentDefs(ident"req", e.reqType)), newEmptyNode())
+    if e.stream:
+      nnkProcTy.newTree(nnkFormalParams.newTree(
+        nnkBracketExpr.newTree(ident"Future", e.respType),
+        ctxDef, newIdentDefs(ident"req", e.reqType),
+        newIdentDefs(ident"page", ident"PageStream")), newEmptyNode())
+    else:
+      nnkProcTy.newTree(nnkFormalParams.newTree(
+        nnkBracketExpr.newTree(ident"Future",
+          nnkBracketExpr.newTree(ident"Page", e.respType)),
+        ctxDef, newIdentDefs(ident"req", e.reqType)), newEmptyNode())
   else:
-    nnkProcTy.newTree(nnkFormalParams.newTree(
-      nnkBracketExpr.newTree(ident"Future", e.respType),
-      ctxDef, newIdentDefs(ident"req", e.reqType)), newEmptyNode())
+    if e.stream:
+      nnkProcTy.newTree(nnkFormalParams.newTree(
+        nnkBracketExpr.newTree(ident"Future", ident"void"),
+        ctxDef, newIdentDefs(ident"req", e.reqType),
+        newIdentDefs(ident"stream", ident"DataStream")), newEmptyNode())
+    else:
+      nnkProcTy.newTree(nnkFormalParams.newTree(
+        nnkBracketExpr.newTree(ident"Future", e.respType),
+        ctxDef, newIdentDefs(ident"req", e.reqType)), newEmptyNode())
 
 macro routeManifest*(enumName: untyped; body: untyped): untyped =
   ## Declares a route manifest (see the module documentation).
@@ -252,6 +341,9 @@ macro routeManifest*(enumName: untyped; body: untyped): untyped =
 
   let enumStr = $enumName
   result = newStmtList()
+  for e in entries:
+    result.add overrideChecks(e)
+    result.add csrfBindingCheck(e)
 
   # The enum.
   var enumTy = nnkEnumTy.newTree(newEmptyNode())
@@ -290,7 +382,7 @@ macro routeManifest*(enumName: untyped; body: untyped): untyped =
       let reqT = e.reqType
       let pat = newLit(e.path)
       result.add quote do:
-        proc `pathProc`*(req: `reqT`): string =
+        template `pathProc`*(req: `reqT`): string =
           buildPath(`pat`, req)
 
   var cSide = newStmtList()
@@ -336,10 +428,15 @@ macro routeManifest*(enumName: untyped; body: untyped): untyped =
     of rkPage, rkApi:
       blk.add newLetStmt(h, newDotExpr(hSym, e.name))
       let ctxP = genSym(nskParam, "ctx")
-      let respT = if e.kind == rkPage: nnkBracketExpr.newTree(ident"Page", e.respType)
+      let respT = if e.kind == rkPage and not e.stream:
+                    nnkBracketExpr.newTree(ident"Page", e.respType)
                   else: e.respType
-      let call = newCall(nnkBracketExpr.newTree(ident"runRoute", e.reqType, respT),
-                         ctxP, s, h)
+      let call =
+        if e.stream and e.kind == rkApi:
+          newCall(nnkBracketExpr.newTree(ident"runStreamData", e.reqType), ctxP, s, h)
+        else:
+          let runProc = if e.stream: ident"runStreamRoute" else: ident"runRoute"
+          newCall(nnkBracketExpr.newTree(runProc, e.reqType, respT), ctxP, s, h)
       runner = newProc(params = [nnkBracketExpr.newTree(ident"Future", ident"void"),
                                  newIdentDefs(ctxP, ident"RequestContext")],
                        body = call, procType = nnkLambda)
@@ -395,22 +492,41 @@ macro routeManifest*(enumName: untyped; body: untyped): untyped =
     let reqT = e.reqType
     case e.kind
     of rkApi:
+      if e.stream:
+        continue      # a streaming data entry: `<name>Path` only
       let callProc = ident($e.name & "Call")
       let respT = e.respType
       let m = newLit(e.httpMethod)
       let pat = newLit(e.path)
       let scope = e.contextScope
+      # A template, so a client is compiled only where it is called: a
+      # bundle pays (in size, and in json_decode.nim's checks of its types)
+      # only for the routes it uses.
       jsSide.add quote do:
-        proc `callProc`*(req: `reqT`): Future[`respT`] =
+        template `callProc`*(req: `reqT`): Future[`respT`] =
           callRoute[`reqT`, `respT`](`m`, `pat`, req, `scope`)
+        template `callProc`*(req: `reqT`; idempotencyKey: string): Future[`respT`] =
+          ## The same call with the caller's idempotency key (one logical
+          ## write retried by the caller: route_client.callRoute).
+          callRoute[`reqT`, `respT`](`m`, `pat`, req, `scope`, idempotencyKey)
     of rkPage:
       let navProc = ident($e.name & "Navigate")
       let linkProc = ident($e.name & "Link")
+      # A template, like `<name>Call`: a bundle carries the navigation of
+      # the pages it navigates to, at the call, and no helper per page.
       jsSide.add quote do:
-        proc `navProc`*(req: `reqT`) =
+        template `navProc`*(req: `reqT`) =
           navigate(`pathProc`(req))
         proc `linkProc`*[P](parent: P; req: `reqT`; text: string) =
           Link(parent, `pathProc`(req), text)
+      if e.json:
+        let dataProc = ident($e.name & "Data")
+        let respT = e.respType
+        let pat = newLit(e.path)
+        let scope = e.contextScope
+        jsSide.add quote do:
+          template `dataProc`*(req: `reqT`): Future[`respT`] =
+            callPageData[`reqT`, `respT`](`pat`, req, `scope`)
     else:
       discard
 

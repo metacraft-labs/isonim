@@ -28,12 +28,12 @@ when not fileExists(yogaHeader):
     "  working tree via --path, so it must be provisioned there.".}
 
 # Include path needed for Nim-generated C files that reference the Yoga header
-{.passC: "-I" & yogaInclude.}
+{.passc: "-I" & yogaInclude.}
 
 when defined(macosx):
-  {.passL: "-lc++".}
+  {.passl: "-lc++".}
 else:
-  {.passL: "-lstdc++".}
+  {.passl: "-lstdc++".}
 
 # Guarded by the same predicate as the `{.error.}` above: `nim check` keeps
 # going past `{.error.}` and would otherwise bury the actionable message under

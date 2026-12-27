@@ -23,7 +23,8 @@
 // Convention: ``node --test`` (not ``npx playwright test``) — matches
 // the rest of ``isonim/tests/browser/e2e_*.mjs``.
 
-import { execSync, spawn } from "node:child_process";
+import { execSync } from "node:child_process";
+import { signalOwnChildGroup, spawnOwnGroup } from "../../tools/own_child_group.mjs";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,10 +56,10 @@ function buildEditor() {
 }
 
 function startPageServer() {
-  pageServer = spawn(
+  pageServer = spawnOwnGroup(
     "python3",
     ["-m", "http.server", String(PAGE_PORT), "--bind", "127.0.0.1"],
-    { cwd: editorBuildDir, stdio: "ignore", detached: true },
+    { cwd: editorBuildDir, stdio: "ignore" },
   );
   for (let i = 0; i < 60; i++) {
     try {
@@ -108,7 +109,7 @@ test.after(async () => {
     if (browser) await browser.close();
   } catch {}
   try {
-    if (pageServer) process.kill(-pageServer.pid);
+    if (pageServer) signalOwnChildGroup(pageServer);
   } catch {}
 });
 

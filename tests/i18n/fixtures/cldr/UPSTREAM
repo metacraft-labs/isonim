@@ -1,0 +1,8 @@
+Repository: https://github.com/unicode-org/cldr
+Tag:        release-49
+Commit:     96e54b273d2da4ec6fbad350ba19ff23fa24a588
+Files:      common/supplemental/plurals.xml, common/supplemental/ordinals.xml
+Licence:    Unicode-3.0 (LICENSE, copied from the same commit)
+Use:        the plural and ordinal rules tools/cldr/gen_cldr.nim compiles, and
+            the @integer/@decimal samples tests/i18n/t_cldr_plural_samples.nim
+            checks every generated locale against. Unmodified.

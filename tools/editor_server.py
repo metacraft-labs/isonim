@@ -7,10 +7,15 @@ Consumers only provide their static directory, project root, and listen port.
 from __future__ import annotations
 
 import argparse
+import gzip
+import html
 import json
 import functools
 import http.client
 import http.server
+import importlib.util
+import ipaddress
+import mimetypes
 import os
 from pathlib import Path
 import shutil
@@ -19,6 +24,7 @@ import re
 import select
 import socket
 import signal
+import stat
 import secrets
 import threading
 import sys
@@ -32,6 +38,32 @@ import urllib.request
 
 REPO = Path(__file__).resolve().parent.parent
 
+# WebSocket bridge routes, the same table isonim-examples'
+# tools/editor-server.mjs proxies (its BRIDGE_PORTS) and that
+# bridgePortForBackend in src/isonim/editor/streaming_preview.nim names. The
+# browser connects to ws://<host>/bridge/<backend> (or /tui-bridge for the
+# terminal transport) and the launcher listening on 127.0.0.1:<port> receives
+# the upgrade with its path rewritten to "/", as a direct client would send it.
+BRIDGE_PORTS = {
+    'tui': 8102,       # the deprecated pixel TUI launcher, kept for one cycle
+    'tui-term': 8112,  # the D/M/P terminal launcher, reached through /tui-bridge
+    'gpui': 8103,
+    'freya': 8104,
+    'cocoa': 8105,
+    'android': 8106,
+    'ios': 8107,
+}
+BRIDGE_PATH = re.compile(r'^/bridge/([a-z]+)(?:/.*)?$')
+TUI_BRIDGE_PATH = re.compile(r'^/tui-bridge(?:/.*)?$')
+
+
+def bridge_port(path: str) -> int | None:
+    """The launcher port for a bridge path, or None when it is not a bridge route."""
+    if TUI_BRIDGE_PATH.match(path):
+        return BRIDGE_PORTS['tui-term']
+    match = BRIDGE_PATH.match(path)
+    return BRIDGE_PORTS.get(match.group(1)) if match else None
+
 
 def public_source_manifest(manifest: dict) -> dict:
     """Expose catalog identity capabilities without private source locations."""
@@ -40,11 +72,47 @@ def public_source_manifest(manifest: dict) -> dict:
         public["editableStyleSources"] = []
     return public
 
+def _load_owned_child():
+    """tools/owned_child.py, loaded by path: this file also runs as a module
+    loaded from elsewhere (the tests), where tools/ is not on sys.path."""
+    spec = importlib.util.spec_from_file_location("isonim_owned_child", Path(__file__).resolve().with_name("owned_child.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+owned_child = _load_owned_child()
+
 # Two sequential native HTTP deadlines (creation/delivery and stop), then
-# owned Harbor TERM/KILL/reap and scheduling margin. Session stops run concurrently.
+# owned Harbor TERM/KILL/reap and scheduling margin. Session stops run
+# concurrently. Every process this launcher starts runs under its own
+# owned-child supervisor with one of the policy's budgets
+# (tools/owned_child.py).
 SHUTDOWN_POLICY = json.loads((REPO / "tools/editor_shutdown.json").read_text())
-DAEMON_SHUTDOWN_SECONDS = (2 * SHUTDOWN_POLICY["http_request_seconds"] +
-    SHUTDOWN_POLICY["harbor_teardown_seconds"] + SHUTDOWN_POLICY["supervisor_margin_seconds"])
+_POLICY_ERRORS = owned_child.policy_errors(SHUTDOWN_POLICY)
+if _POLICY_ERRORS:
+    raise RuntimeError("tools/editor_shutdown.json breaks its rules: " + "; ".join(_POLICY_ERRORS))
+SUPERVISORS = SHUTDOWN_POLICY["supervisors"]
+# The daemon's own worst case; the launcher's supervisors wait this long
+# between SIGTERM and SIGKILL. Tests lower it on a loaded module.
+DAEMON_SHUTDOWN_SECONDS = SUPERVISORS["launcher"]["stop_seconds"]
+
+# A source metadata read (`source-project --snapshot`) describes every editable
+# style and parses the whole compiled catalog. On a 24-core host it took 4.2-16.7 s
+# at load 86-102 for the GRIP provider project (2.3 MB reply, 2026-11-04), so the
+# former 5 s limit failed healthy reads under load; 60 s matches the `--describe`
+# limit of the source-style tests. ISONIM_SOURCE_READ_TIMEOUT_SECONDS overrides it.
+# The read runs under the per-instance source lock, so an operation of this
+# editor instance would queue behind a slow read. None can: this read is the
+# editor's initial one, and until it lands the source adapter is not ready, so an
+# edit staged meanwhile "schedules nothing" (editor spec "Saving").
+SOURCE_READ_TIMEOUT_SECONDS = float(os.environ.get("ISONIM_SOURCE_READ_TIMEOUT_SECONDS", "60"))
+# Editor spec "Native project source capabilities": "Reads wait for the editor's
+# active transaction or report that the project is busy". A busy project and a
+# read that outlived its limit are transient and carry their own codes (HTTP 503
+# with Retry-After); only a malformed project is "Source project contract is invalid".
+SOURCE_PROJECT_BUSY = "source-project-busy"
+SOURCE_READ_TIMEOUT = "source-read-timeout"
 
 
 def install_vendor_assets(destination: Path) -> None:
@@ -87,88 +155,131 @@ def shutdown_signals():
         yield
     finally:
         for signum, handler in previous.items():
-            signal.signal(signum, handler)
-
-
-def owned_session_groups(session_id, ps_executable=None, known_groups=None):
-    # Enumerate only numeric PIDs; kernel session identities cover child PGs
-    # created by Repro while excluding other editors and detached services.
-    groups = set()
-    identities = known_groups if known_groups is not None else {}
-    for group, members in list(identities.items()):
-        for pid in list(members):
-            try:
-                if os.getsid(pid) == session_id and os.getpgid(pid) == group:
-                    groups.add(group)
-            except ProcessLookupError:
-                pass
-    try:
-        if os.getsid(session_id) == session_id:
-            groups.add(session_id)
-            identities.setdefault(session_id, set()).add(session_id)
-    except ProcessLookupError:
-        pass
-    try:
-        pids = subprocess.check_output([ps_executable or "ps", "-e", "-o", "pid="], text=True, timeout=SHUTDOWN_POLICY["enumeration_seconds"])
-    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-        print(f"Owned session {session_id}: process enumeration failed; signalling known groups: {error}", file=sys.stderr)
-        return groups
-    for item in pids.split():
-        try:
-            pid = int(item)
-            if os.getsid(pid) == session_id:
-                group = os.getpgid(pid)
-                groups.add(group)
-                identities.setdefault(group, set()).add(pid)
-        except ValueError:
-            print(f"Owned session {session_id}: invalid PID in process enumeration", file=sys.stderr)
-        except OSError as error:
-            if isinstance(error, ProcessLookupError):
-                continue
-            print(f"Owned session {session_id}: cannot inspect PID {item}: {error}", file=sys.stderr)
-    return groups
-
-
-def signal_owned_session(session_id, signum, ps_executable=None, known_groups=None):
-    groups = owned_session_groups(session_id, ps_executable, known_groups)
-    for group in groups:
-        try:
-            os.killpg(group, signum)
-        except ProcessLookupError:
-            pass
+            # `signal.signal` answers None when the previous handler was not
+            # installed from Python (a library loaded into the process, such
+            # as a build monitor's LD_PRELOAD shim, set it). Python cannot
+            # reinstate such a handler, and passing None back raises
+            # TypeError, which replaced the shutdown's 128+signum exit status
+            # with 1. `stop` stays installed then; it ignores repeats.
+            # https://docs.python.org/3/library/signal.html#signal.signal
+            if handler is not None:
+                signal.signal(signum, handler)
 
 
 @contextmanager
-def owned_process(args, require_clean_exit=False, **kwargs):
-    ps_executable = shutil.which("ps")
-    if not ps_executable:
-        raise RuntimeError("Owned editor processes require the POSIX ps executable")
+def removed_on_exit(directory):
+    """Remove ``directory`` (the daemon's private token directory) on exit."""
     try:
-        subprocess.run([ps_executable, "-e", "-o", "pid="], check=True, stdout=subprocess.DEVNULL, timeout=SHUTDOWN_POLICY["enumeration_seconds"])
-    except (OSError, subprocess.SubprocessError) as error:
-        raise RuntimeError(f"POSIX ps preflight failed: {error}") from error
-    known_groups = {}
-    process = subprocess.Popen(args, start_new_session=True, **kwargs)
+        yield directory
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def start_owned(args, kind, **kwargs):
+    """Start ``args`` under an owned-child supervisor with ``kind``'s budget.
+
+    Returns the supervisor's Popen: its ``poll``/``wait``/``returncode`` are
+    the child's own, and ``child_pid`` is the child's pid, for identity only.
+    """
+    budget = SUPERVISORS[kind]
+    stop_seconds = DAEMON_SHUTDOWN_SECONDS if kind == "launcher" else budget["stop_seconds"]
+    process = owned_child.start(args, stop_seconds, budget["sweep_seconds"], **kwargs)
+    process.owned_bound = stop_seconds + budget["sweep_seconds"]
+    return process
+
+
+def stop_owned(process):
+    """Stop one owned child through its supervisor, within its bound.
+
+    Answers whether the supervisor exited; it is never SIGKILLed.
+    """
+    return owned_child.stop(process, process.owned_bound)
+
+
+@contextmanager
+def owned_process(args, require_clean_exit=False, kind="launcher", **kwargs):
+    """Run ``args`` for the scope; stop it, and only it, when the scope ends.
+
+    The child leads its own session and group under a supervisor of its own,
+    which ends the child's group on SIGTERM (SIGKILL after its stop budget) or
+    when this launcher ends for any reason. Nothing is chosen from a process
+    listing. A graceful daemon shutdown also closes its own Harbor children.
+    """
+    process = start_owned(args, kind, **kwargs)
     try:
         yield process
     finally:
-        # A graceful daemon shutdown also closes the independently owned Harbor
-        # group. Kill the wrapper group only if graceful shutdown cannot finish.
-        signal_owned_session(process.pid, signal.SIGTERM, ps_executable, known_groups)
-        try:
-            process.wait(timeout=DAEMON_SHUTDOWN_SECONDS)
-        except subprocess.TimeoutExpired:
-            print("Owned editor process exceeded shutdown budget; provider closure is unconfirmed", file=sys.stderr)
-            signal_owned_session(process.pid, signal.SIGKILL, ps_executable, known_groups)
-            process.wait()
-        finally:
-            # Command wrappers may exit before descendants; reclaim their group.
-            signal_owned_session(process.pid, signal.SIGKILL, ps_executable, known_groups)
+        running = process.poll() is None
+        closed = stop_owned(process)
+        if not closed or (running and process.returncode == -signal.SIGKILL):
+            print("Owned editor process exceeded shutdown budget; provider closure is unconfirmed"
+                  + ("" if closed else f": supervisor {process.pid} is still stopping its child"), file=sys.stderr)
         if require_clean_exit and process.returncode != 0:
             raise RuntimeError(f"Owned editor daemon did not exit cleanly: {process.returncode}")
 
 
-def await_daemon(process, lines, timeout):
+# The review daemon requires its launch token on every request but `/health`
+# (`spec/isonim-editor.md` § Network access, SEC-972), in this header. The
+# proxy reads it from the daemon's token file at each request it forwards
+# and never takes a client's.
+REVIEW_TOKEN_HEADER = "X-IsoNim-Review-Token"
+REVIEW_TOKEN_TEXT = re.compile(r"\A[0-9a-f]{64}\n?\Z")
+
+
+def review_token_file_for(daemon_url: str, explicit: str = "") -> str:
+    """The daemon's token file: ``explicit``, else ``$ISONIM_REVIEW_TOKEN_FILE``,
+    else the daemon's default for the URL's port
+    (``<runtime>/isonim-review/token-<port>``, ``<runtime>`` being
+    ``$XDG_RUNTIME_DIR`` or ``~/.isonim/run``)."""
+    if explicit:
+        return explicit
+    if os.environ.get("ISONIM_REVIEW_TOKEN_FILE"):
+        return os.environ["ISONIM_REVIEW_TOKEN_FILE"]
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or os.path.join(os.path.expanduser("~"), ".isonim", "run")
+    port = urllib.parse.urlsplit(daemon_url).port or 80
+    return os.path.join(runtime, "isonim-review", f"token-{port}")
+
+
+def is_loopback_url(url: str) -> bool:
+    """Whether ``url``'s host is ``localhost`` or a loopback IP address, as
+    written (a name or number that only resolves to one is not)."""
+    try:
+        host = urllib.parse.urlsplit(url).hostname or ""
+    except ValueError:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host.split("%")[0]).is_loopback
+    except ValueError:
+        return False
+
+
+def daemon_review_token(daemon_url: str, path: str) -> str | None:
+    """The launch token to send to the daemon at ``daemon_url``: the one in
+    ``path`` (``read_review_token``), and None, without reading it, when the
+    URL is not loopback. The daemon listens on loopback only; its token goes
+    to no other host."""
+    if not is_loopback_url(daemon_url):
+        return None
+    return read_review_token(path)
+
+
+def read_review_token(path: str) -> str | None:
+    """The launch token in the review daemon's token file, or None.
+
+    None when no file is configured, it cannot be read, it is a symlink, it
+    is not a regular file of this user of mode 0600, or it does not hold
+    exactly a token (and an optional newline). Never raises, and never puts
+    the token in a message.
+    """
+    text = read_private_file(path)
+    if text is None or not REVIEW_TOKEN_TEXT.match(text):
+        return None
+    return text.rstrip("\n")
+
+
+def await_daemon(process, lines, timeout, token_file=""):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if process.poll() is not None:
@@ -180,7 +291,11 @@ def await_daemon(process, lines, timeout):
         if line.startswith("READY "):
             port = int(line.split()[1])
             endpoint = f"http://127.0.0.1:{port}"
-            req = urllib.request.Request(endpoint + "/api/agent/sessions", method="OPTIONS")
+            token = read_review_token(token_file)
+            if token is None:
+                raise RuntimeError("Editor daemon wrote no readable token file")
+            req = urllib.request.Request(endpoint + "/api/agent/sessions", method="OPTIONS",
+                                         headers={REVIEW_TOKEN_HEADER: token})
             with urllib.request.urlopen(req, timeout=5) as response:
                 if response.status != 204:
                     raise RuntimeError("Editor daemon readiness check failed")
@@ -188,17 +303,183 @@ def await_daemon(process, lines, timeout):
     raise TimeoutError("Editor daemon did not become ready; see startup output")
 
 
-def inject_origin_meta(html, browser_bootstrap=""):
-    meta = ('<script>const apiMeta=document.createElement("meta");'
-            'apiMeta.name="isonim-review-api";apiMeta.content=location.origin;'
-            'document.head.appendChild(apiMeta);</script>')
+# The front proxy listens on the loopback interface only, and refuses any other
+# address before it binds (`require_loopback_bind`). The page it serves carries
+# the browser bootstrap secret, which registers an editor instance and obtains
+# control credentials for the workspace, and the proxy presents the tui-term
+# launcher's launch token on the page's behalf. From another machine, reach it
+# through an SSH port forward (`ssh -L <port>:127.0.0.1:<port> <host>`), which
+# keeps the page's origin a loopback one.
+DEFAULT_BIND = "127.0.0.1"
+
+
+def is_loopback_bind(bind: str) -> bool:
+    """Whether listening on ``bind`` admits only clients on this host.
+
+    Loopback is ``localhost`` (any case), any 127.0.0.0/8 address and ``::1``.
+    Every other value is treated as reachable from the network: the empty
+    string and the wildcard addresses listen on every interface, and a host
+    name other than ``localhost`` may resolve to anything, so it is never
+    assumed to be loopback.
+    """
+    if bind.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(bind).is_loopback
+    except ValueError:
+        return False
+
+
+def loopback_addresses_of(name: str) -> list[str]:
+    """The addresses ``name`` resolves to, in the resolver's order, if
+    every one is a loopback address; otherwise (none, unresolvable, or any
+    that is not loopback) the empty list. Scope ids are dropped."""
+    try:
+        infos = socket.getaddrinfo(name, None, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return []
+    addresses = []
+    for info in infos:
+        address = info[4][0].split("%", 1)[0]
+        try:
+            if not ipaddress.ip_address(address).is_loopback:
+                return []
+        except ValueError:
+            return []
+        if address not in addresses:
+            addresses.append(address)
+    return addresses
+
+
+def resolves_to_loopback_only(name: str) -> bool:
+    """Whether every address ``name`` resolves to is a loopback address.
+
+    False when it resolves to none, or cannot be resolved.
+    """
+    return bool(loopback_addresses_of(name))
+
+
+def require_loopback_bind(bind: str) -> str:
+    """The address to listen on for ``--bind bind``; ``ValueError`` unless
+    it is a loopback address.
+
+    A numeric address is its own. ``localhost`` qualifies only when this
+    host resolves it to loopback addresses alone, and then the address to
+    listen on is the checked one (an IPv4 one if there is one), so the
+    listener never resolves the name again.
+    """
+    if not is_loopback_bind(bind):
+        raise ValueError(f"--bind {bind!r} is not a loopback address; the editor listens on loopback "
+                         "only (from another machine: ssh -L <port>:127.0.0.1:<port> <host>)")
+    if bind.lower() != "localhost":
+        return bind
+    addresses = loopback_addresses_of(bind)
+    if not addresses:
+        raise ValueError("--bind localhost does not resolve to loopback addresses only on this host; "
+                         "pass --bind 127.0.0.1")
+    return next((a for a in addresses if ":" not in a), addresses[0])
+
+
+def require_loopback_listener(server) -> None:
+    """Raise ``ValueError`` unless ``server`` is bound to a loopback address
+    (checked after binding, whatever it was asked to bind)."""
+    address = str(server.server_address[0]).split("%", 1)[0]
+    try:
+        loopback = ipaddress.ip_address(address).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback:
+        raise ValueError(f"the editor listener is bound to {address!r}, not a loopback address")
+
+
+def own_hosts(bind: str, port: int) -> frozenset[str]:
+    """The ``Host`` values a front proxy listening on ``bind``:``port``
+    answers: the listen address as a browser writes it, and ``localhost``;
+    for the ``localhost`` bind, ``127.0.0.1`` too. Lower case."""
+    host = bind.lower()
+    names = {f"[{host}]" if ":" in host else host, "localhost"}
+    if host == "localhost":
+        names.add("127.0.0.1")
+    return frozenset(f"{name}:{port}" for name in names)
+
+
+def own_origins(bind: str, port: int) -> frozenset[str]:
+    """The page origins of a front proxy listening on ``bind``:``port``:
+    ``http://`` and each of ``own_hosts``. Never derived from a request's
+    ``Host`` header."""
+    return frozenset(f"http://{host}" for host in own_hosts(bind, port))
+
+
+# The tui-term launcher (isonim-examples `isonim-examples-tui-term`) requires
+# its launch token on every upgrade, as the subprotocol
+# `isonim-tui-serve.token.<64 hex>`. The editor tab offers none, so the proxy
+# adds it to the `/tui-bridge` upgrades it forwards, from the file the launcher
+# wrote with `--token-file`, read at each upgrade.
+TUI_TERM_TOKEN_PROTOCOL_PREFIX = "isonim-tui-serve.token."
+TUI_TERM_TOKEN_TEXT = re.compile(r"\A[0-9a-f]{64}\n\Z")
+
+
+def read_tui_term_token(path: str) -> str | None:
+    """The launch token in the launcher's token file, or None.
+
+    None when no file is configured, it cannot be read, it is a symlink, it
+    is not a regular file of this user of mode 0600 (as the launcher writes
+    it), or it does not hold exactly a token and a newline. Never raises,
+    and never puts the token in a message.
+    """
+    text = read_private_file(path)
+    return text[:-1] if text is not None and TUI_TERM_TOKEN_TEXT.match(text) else None
+
+
+def read_private_file(path: str) -> str | None:
+    """The ASCII text of a token file, or None: no path, unreadable, a
+    symlink, or not a regular file of this user of mode 0600. Never raises."""
+    if not path:
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or stat.S_IMODE(st.st_mode) != 0o600:
+            return None
+        data = os.read(fd, 4096)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        return data.decode("ascii")
+    except UnicodeDecodeError:
+        return None
+
+
+def with_launch_token(offered: str | None, token: str) -> str:
+    """The subprotocols to forward: the browser's, without any token entry
+    of its own, then this launcher's token."""
+    entries = [entry.strip() for entry in (offered or "").split(",")]
+    kept = [entry for entry in entries if entry and not entry.startswith(TUI_TERM_TOKEN_PROTOCOL_PREFIX)]
+    return ", ".join(kept + [TUI_TERM_TOKEN_PROTOCOL_PREFIX + token])
+
+
+def inject_origin_meta(page, api_origin, browser_bootstrap=""):
+    """``page`` with the ``isonim-review-api`` meta tag naming ``api_origin``
+    (one of this proxy's ``own_origins``, never a request's ``Host``) and,
+    when set, the ``isonim-editor-bootstrap`` one; both HTML-escaped."""
+    meta = f'<meta name="isonim-review-api" content="{html.escape(api_origin, quote=True)}">'
     if browser_bootstrap:
-        meta += ('<script>const controlMeta=document.createElement("meta");'
-                  'controlMeta.name="isonim-editor-bootstrap";controlMeta.content='
-                  + json.dumps(browser_bootstrap) + ';document.head.appendChild(controlMeta);</script>')
-    html = re.sub(r'<meta\b[^>]*\bname=["\']isonim-review-api["\'][^>]*>',
-                  '', html, flags=re.IGNORECASE)
-    return re.sub(r'</head>', meta + '</head>', html, count=1, flags=re.IGNORECASE).encode()
+        meta += f'<meta name="isonim-editor-bootstrap" content="{html.escape(browser_bootstrap, quote=True)}">'
+    page = re.sub(r'<meta\b[^>]*\bname=["\'](?:isonim-review-api|isonim-editor-bootstrap)["\'][^>]*>',
+                  '', page, flags=re.IGNORECASE)
+    return re.sub(r'</head>', lambda _: meta + '</head>', page, count=1, flags=re.IGNORECASE).encode()
+
+
+class SourceReadTransient(Exception):
+    """A source metadata read that may succeed if repeated: the project is busy."""
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
 
 
 class EditorHTTPServer(http.server.ThreadingHTTPServer):
@@ -209,19 +490,105 @@ class EditorHTTPServer(http.server.ThreadingHTTPServer):
         self.source_jobs_lock = threading.Lock()
         self.source_recovery = None
         self.source_closing = False
+        self.app_backend_lock = threading.Lock()
+        self.app_backend_proc = None
+        self.app_backend_url = ""
+        self.app_backend_cmd = None
+        # Supervisors still stopping their child past their bound. They are
+        # never signalled again, only reaped once they exit.
+        self.retired_lock = threading.Lock()
+        self.retired_owned = []
         super().__init__(*args, **kwargs)
+
+    def retire_owned(self, process):
+        """Stop an owned child through its supervisor; keep it to reap later
+        if the supervisor is still stopping it past its bound."""
+        if not stop_owned(process):
+            with self.retired_lock:
+                self.retired_owned.append(process)
+
+    def keep_owned(self, process):
+        """Ask an owned child's supervisor to stop and keep it, without
+        waiting: it may still be ending what its child left. ``server_close``
+        waits for it until its bound, counted from now, ends."""
+        self.reap_retired()
+        process.send_signal(signal.SIGTERM)  # Its supervisor; a no-op once reaped.
+        process.owned_deadline = time.monotonic() + process.owned_bound
+        with self.retired_lock:
+            self.retired_owned.append(process)
+
+    def reap_retired(self):
+        with self.retired_lock:
+            self.retired_owned = [process for process in self.retired_owned if process.poll() is None]
+
+    def ensure_app_backend(self, source_root: Path, command: list[str]) -> str:
+        with self.app_backend_lock:
+            # The backend itself, not only its supervisor, which outlives it
+            # while it ends what the backend left behind.
+            if self.app_backend_proc is not None and self.app_backend_proc.child_running() and self.app_backend_cmd == command:
+                return self.app_backend_url
+            if self.app_backend_proc is not None:
+                # Through its own supervisor: never a group id taken from a
+                # backend that may already be reaped. Kept, not waited for:
+                # this request needs only the new backend.
+                self.keep_owned(self.app_backend_proc)
+                self.app_backend_proc = None
+                self.app_backend_url = ""
+            with socket.socket() as probe:
+                probe.bind(("127.0.0.1", 0))
+                backend_port = probe.getsockname()[1]
+            resolved_cmd = [str(part).replace("{port}", str(backend_port)) for part in command]
+            env = {**os.environ, "PORT": str(backend_port), "ISONIM_APP_BACKEND_PORT": str(backend_port)}
+            proc = start_owned(
+                resolved_cmd, "app_backend", cwd=source_root, env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            )
+            deadline = time.monotonic() + 8.0
+            ready = False
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    err = (proc.stderr.read() if proc.stderr else "").strip()
+                    raise RuntimeError(f"App backend exited with {proc.returncode}: {err[-500:]}")
+                try:
+                    with socket.create_connection(("127.0.0.1", backend_port), timeout=0.25):
+                        ready = True
+                        break
+                except OSError:
+                    time.sleep(0.05)
+            if not ready:
+                self.retire_owned(proc)
+                raise TimeoutError("App backend did not become ready in time")
+            self.app_backend_proc = proc
+            self.app_backend_url = f"http://127.0.0.1:{backend_port}"
+            self.app_backend_cmd = list(command)
+            return self.app_backend_url
 
     def server_close(self):
         # Source producers belong to this editor service, including jobs whose
         # browser disconnected. Reclaim their process groups before recovery.
+        with self.app_backend_lock:
+            backend = self.app_backend_proc
+            self.app_backend_proc = None
         with self.source_jobs_lock:
             self.source_closing = True
             jobs = list(self.source_jobs)
-        for process in jobs:
+        # Ask every supervisor at once, then wait for each within its bound.
+        owned = ([backend] if backend is not None else []) + jobs
+        for process in owned:
             if process.poll() is None:
-                try: os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError: pass
-            process.wait(timeout=5)
+                process.send_signal(signal.SIGTERM)  # Its supervisor; a no-op once reaped.
+        for process in owned:
+            self.retire_owned(process)
+        # The kept ones, each until its own bound ends.
+        with self.retired_lock:
+            kept = [process for process in self.retired_owned if hasattr(process, "owned_deadline")]
+        for process in kept:
+            try:
+                process.wait(timeout=max(0.0, process.owned_deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                print(f"Owned editor process closure unconfirmed: supervisor {process.pid} is still stopping its child",
+                      file=sys.stderr)
+        self.reap_retired()
         if jobs and self.source_recovery:
             root, binary = self.source_recovery
             recovered = subprocess.run([str(binary), "source-project", str(root), "--recover"],
@@ -231,10 +598,25 @@ class EditorHTTPServer(http.server.ThreadingHTTPServer):
         super().server_close()
 
 
+_COMPRESSIBLE_SUFFIXES = frozenset({
+    ".js", ".mjs", ".css", ".html", ".json", ".svg", ".txt", ".xml", ".wasm",
+})
+_IMMUTABLE_PREFIXES = ("/public/third_party/", "/vendor/", "/fonts/", "/public/fonts/")
+_GZIP_CACHE_LOCK = threading.Lock()
+_GZIP_CACHE: dict[tuple[str, int, int], bytes] = {}
+_GZIP_CACHE_MAX_ENTRIES = 64
+
+
 class EditorHandler(http.server.SimpleHTTPRequestHandler):
     daemon_url: str
     frontend_url: str = ""
     browser_bootstrap: str = ""
+    # Set by `serve_proxy` once the listener is bound (`own_hosts`,
+    # `own_origins`).
+    own_hosts: frozenset = frozenset()
+    own_origins: frozenset = frozenset()
+    tui_term_token_file: str = ""
+    review_token_file: str = ""
     source_root: Path | None = None
     source_binary: Path | None = None
     source_lock = threading.Lock()
@@ -248,13 +630,30 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
         # Forward only the editor control credential, never backend credentials.
         if self.headers.get("X-IsoNim-Control"):
             headers["X-IsoNim-Control"] = self.headers["X-IsoNim-Control"]
+        # The daemon's launch token, read now from its token file; a client's
+        # is never forwarded (the headers are built here, not copied).
+        if target_url is None or target_url == self.daemon_url:
+            token = daemon_review_token(self.daemon_url, self.review_token_file)
+            if token is None:
+                return self.send_error(502, "Editor daemon token unavailable")
+            headers[REVIEW_TOKEN_HEADER] = token
+        # The page's `Origin` goes to a kept frontend, so it can check it
+        # too, only when it is exactly this proxy's own. `refused` lets a
+        # GET or HEAD outside `/api/` through with any `Origin` (a page may
+        # load this one's assets), and that one is not forwarded. Nothing
+        # goes to the daemon: it refuses any origin it was not told to
+        # allow, and to it this proxy is a same-host client.
+        origins = self.headers.get_all("Origin") or []
+        if (target_url is not None and target_url == self.frontend_url
+                and len(origins) == 1 and origins[0] in self.own_origins):
+            headers["Origin"] = origins[0]
         headers_sent = False
         try:
             conn.request(self.command, self.path, body, headers)
             response = conn.getresponse()
             page = None
             if inject_meta and response.status == 200 and 'text/html' in response.getheader('Content-Type', ''):
-                page = inject_origin_meta(response.read().decode(), self.browser_bootstrap)
+                page = inject_origin_meta(response.read().decode(), self.request_origin, self.browser_bootstrap)
             self.send_response(response.status)
             self.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
             for name in ("Content-Length", "Allow", "Retry-After"):
@@ -282,8 +681,365 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             self.close_connection = True
             conn.close()
 
-    def do_GET(self) -> None:
+    def resolve_safe_subpath(self, base: Path, rel: str) -> Path | None:
+        clean = urllib.parse.unquote(rel).lstrip("/")
+        if not clean or ".." in clean.split("/") or "\\" in clean:
+            return None
+        base_resolved = base.resolve()
+        candidate = (base_resolved / clean).resolve()
+        if not candidate.is_relative_to(base_resolved) or not candidate.is_file():
+            return None
+        return candidate
+
+    def serve_file_with_range(self, target: Path, head_only: bool = False) -> None:
+        size = target.stat().st_size
+        ctype, _ = mimetypes.guess_type(str(target))
+        if target.suffix.lower() == ".mp4":
+            ctype = "video/mp4"
+        elif target.suffix.lower() == ".webm":
+            ctype = "video/webm"
+        elif target.suffix.lower() == ".svg":
+            ctype = "image/svg+xml"
+        ctype = ctype or "application/octet-stream"
+        range_header = self.headers.get("Range")
+        start, end = 0, size - 1
+        status = 200
+        if range_header and range_header.startswith("bytes="):
+            spec = range_header[6:].split(",", 1)[0].strip()
+            parts = spec.split("-", 1)
+            try:
+                if parts[0] == "":
+                    suffix = int(parts[1])
+                    if suffix <= 0:
+                        raise ValueError("invalid suffix")
+                    start = max(0, size - suffix)
+                    end = size - 1
+                else:
+                    start = int(parts[0])
+                    end = int(parts[1]) if len(parts) > 1 and parts[1] != "" else size - 1
+                if start < 0 or end < start or start >= size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                end = min(end, size - 1)
+                status = 206
+            except ValueError:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        length = max(0, end - start + 1) if size > 0 else 0
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        if head_only or length == 0:
+            return
+        try:
+            with target.open("rb") as fh:
+                fh.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = fh.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def resolve_artifact_file(self, rel: str) -> Path | None:
+        roots = []
+        if self.source_root:
+            roots.append(self.source_root / ".isonim" / "artifacts")
+        roots.append(Path(self.directory) / "artifacts")
+        for root in roots:
+            if root.is_dir():
+                found = self.resolve_safe_subpath(root, rel)
+                if found is not None:
+                    return found
+        return None
+
+    def resolve_asset_file(self, rel: str) -> Path | None:
+        roots = []
+        if self.source_root:
+            roots.append(self.source_root / "assets")
+            roots.append(self.source_root / ".isonim" / "assets")
+        roots.append(Path(self.directory) / "assets")
+        for root in roots:
+            if root.is_dir():
+                found = self.resolve_safe_subpath(root, rel)
+                if found is not None:
+                    return found
+        return None
+
+    def materialize_live_site(self) -> tuple[bool, dict]:
+        domain = "app.isonim.app"
+        if not self.source_root:
+            return False, {"ok": False, "diagnostic": "No source project root configured"}
+        manifest_path = self.source_root / ".isonim" / "source-project.json"
+        manifest = {}
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text())
+            except (OSError, ValueError):
+                manifest = {}
+        slug = str(manifest.get("publishDomain") or "").strip()
+        if not slug:
+            ws = str(manifest.get("workspace") or self.source_root.name or "app").strip().lower()
+            ws = re.sub(r"[^a-z0-9-]+", "-", ws).strip("-") or "app"
+            if ws.startswith("sunroom"):
+                slug = "sunroom.isonim.app"
+            else:
+                slug = f"{ws}.isonim.app"
+        domain = slug
+        live_dir = self.source_root / ".isonim" / "live"
+        live_dir.mkdir(parents=True, exist_ok=True)
+        publish_cmd = manifest.get("publish")
+        if isinstance(publish_cmd, list) and publish_cmd:
+            proc = subprocess.run([str(x) for x in publish_cmd], cwd=self.source_root,
+                                  capture_output=True, text=True, timeout=60)
+            if proc.returncode != 0:
+                return False, {"ok": False, "diagnostic": proc.stderr[-2000:] or proc.stdout[-2000:] or "Publish command failed"}
+        elif not (live_dir / "index.html").is_file():
+            catalog_rel = manifest.get("catalog", ".isonim/catalog.json")
+            catalog_path = (self.source_root / catalog_rel).resolve()
+            html = ""
+            if catalog_path.is_relative_to(self.source_root.resolve()) and catalog_path.is_file():
+                try:
+                    catalog = json.loads(catalog_path.read_text())
+                    stories = catalog.get("stories", [])
+                    preferred = next((s for s in stories if s.get("kind") == "page" and s.get("documentHtml")), None)
+                    if preferred is None:
+                        preferred = next((s for s in stories if s.get("documentHtml")), None)
+                    if preferred:
+                        html = preferred["documentHtml"]
+                except (OSError, ValueError, KeyError):
+                    html = ""
+            if not html:
+                html = "<!doctype html><html><body><h1>Published with IsoNim</h1></body></html>"
+            (live_dir / "index.html").write_text(html, encoding="utf-8")
+        return True, {"ok": True, "url": "/live/", "domain": domain}
+
+    def match_app_backend_url(self, path: str) -> str | None:
+        if not self.source_root:
+            return None
+        if path.startswith(("/api/editor/", "/api/agent/", "/api/review/")):
+            return None
+        manifest_path = self.source_root / ".isonim" / "source-project.json"
+        if not manifest_path.is_file():
+            return None
+        try:
+            manifest = json.loads(manifest_path.read_text())
+        except (OSError, ValueError):
+            return None
+        cfg = manifest.get("appBackend")
+        if not isinstance(cfg, dict):
+            return None
+        cmd = cfg.get("command")
+        if not isinstance(cmd, list) or not cmd:
+            return None
+        prefixes = cfg.get("apiPrefixes")
+        if not isinstance(prefixes, list) or not prefixes:
+            prefixes = ["/api/"]
+        for prefix in prefixes:
+            p = str(prefix)
+            if p and (path == p.rstrip("/") or path.startswith(p)):
+                return self.server.ensure_app_backend(self.source_root, [str(x) for x in cmd])
+        return None
+
+    def serve_live_request(self, path: str, head_only: bool = False) -> None:
+        if path == "/live":
+            self.send_response(302)
+            self.send_header("Location", "/live/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        rel = path[len("/live/"):] or "index.html"
+        rel_clean = rel.strip("/")
+        rel_candidates = [rel]
+        if rel_clean and not rel_clean.endswith(".html"):
+            rel_candidates.append(rel_clean + ".html")
+            rel_candidates.append(rel_clean + "/index.html")
+        candidates = []
+        if self.source_root:
+            candidates.append(self.source_root / ".isonim" / "live")
+            candidates.append(self.source_root / "live")
+        for root in candidates:
+            if root.is_dir():
+                for candidate_rel in rel_candidates:
+                    found = self.resolve_safe_subpath(root, candidate_rel)
+                    if found is not None:
+                        return self.serve_file_with_range(found, head_only=head_only)
+        # Fallback: materialize on demand for /live/
+        if rel_clean in ("", "index.html", "admin") and self.source_root:
+            ok, _ = self.materialize_live_site()
+            if ok:
+                for candidate_rel in rel_candidates:
+                    found = self.resolve_safe_subpath(self.source_root / ".isonim" / "live", candidate_rel)
+                    if found is not None:
+                        return self.serve_file_with_range(found, head_only=head_only)
+        self.send_error(404, "Live preview not published yet")
+
+    def serve_static_cached(self, path: str, head_only: bool = False) -> bool:
+        fs_path = Path(self.translate_path(path))
+        if not fs_path.is_file():
+            return False
+        try:
+            st = fs_path.stat()
+        except OSError:
+            return False
+        etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        cache_control = (
+            "public, max-age=3600"
+            if path.startswith(_IMMUTABLE_PREFIXES)
+            else "public, max-age=0, must-revalidate"
+        )
+        inm = self.headers.get("If-None-Match", "")
+        if etag in inm:
+            self.send_response(304)
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return True
+        ctype = self.guess_type(str(fs_path))
+        accept_enc = self.headers.get("Accept-Encoding", "")
+        use_gzip = (
+            "gzip" in accept_enc
+            and st.st_size >= 1024
+            and fs_path.suffix.lower() in _COMPRESSIBLE_SUFFIXES
+        )
+        if use_gzip:
+            cache_key = (str(fs_path), st.st_mtime_ns, st.st_size)
+            with _GZIP_CACHE_LOCK:
+                payload = _GZIP_CACHE.get(cache_key)
+            if payload is None:
+                try:
+                    raw = fs_path.read_bytes()
+                except OSError:
+                    return False
+                payload = gzip.compress(raw, compresslevel=4)
+                with _GZIP_CACHE_LOCK:
+                    if len(_GZIP_CACHE) >= _GZIP_CACHE_MAX_ENTRIES:
+                        _GZIP_CACHE.clear()
+                    _GZIP_CACHE[cache_key] = payload
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_control)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Last-Modified", self.date_time_string(st.st_mtime))
+            self.end_headers()
+            if not head_only:
+                try:
+                    self.wfile.write(payload)
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+            return True
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", cache_control)
+        self.send_header("Content-Length", str(st.st_size))
+        self.send_header("Last-Modified", self.date_time_string(st.st_mtime))
+        self.end_headers()
+        if not head_only:
+            try:
+                with fs_path.open("rb") as fh:
+                    shutil.copyfileobj(fh, self.wfile, length=65536)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+        return True
+
+    @property
+    def request_origin(self) -> str:
+        """The member of ``own_origins`` this request was made to (its
+        ``Host``, which ``refused`` has checked, selects it); never a value
+        taken from the request."""
+        asked = "http://" + self.headers.get("Host", "").lower()
+        return next(origin for origin in self.own_origins if origin == asked)
+
+    def refused(self) -> bool:
+        """Answer a request this proxy serves only to its own page, first.
+
+        The ``Host`` must be exactly one of ``own_hosts`` (letter case
+        aside), sent once; anything else is ``421``, whatever the path: a
+        page that reached this port under another name is not this proxy's
+        page. Then ``Origin``: a WebSocket upgrade must carry exactly one,
+        this proxy's own; an ``/api/`` request, and any request that is not
+        a GET or HEAD, may carry none (a command-line client), but not
+        another (``403``). Every browser sends ``Origin`` on a WebSocket
+        handshake and on a cross-origin request that is not a GET or HEAD.
+        """
+        hosts = self.headers.get_all("Host") or []
+        if len(hosts) != 1 or hosts[0].lower() not in self.own_hosts:
+            self.send_error(421, "Misdirected Request: not this server's host")
+            return True
         path = urllib.parse.urlsplit(self.path).path
+        origins = self.headers.get_all("Origin") or []
+        own = len(origins) == 1 and origins[0] in self.own_origins
+        if self.headers.get("Upgrade", "").lower() == "websocket":
+            allowed = own
+        elif path.startswith("/api/") or self.command not in ("GET", "HEAD"):
+            allowed = own or not origins
+        else:
+            return False
+        if not allowed:
+            self.send_error(403, "Origin not allowed")
+        return not allowed
+
+    def do_HEAD(self) -> None:
+        if self.refused():
+            return
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/artifacts/"):
+            target = self.resolve_artifact_file(path[len("/artifacts/"):])
+            if target is None:
+                return self.send_error(404, "Artifact not found")
+            return self.serve_file_with_range(target, head_only=True)
+        if path.startswith("/assets/"):
+            target = self.resolve_asset_file(path[len("/assets/"):])
+            if target is None:
+                return self.send_error(404, "Asset not found")
+            return self.serve_file_with_range(target, head_only=True)
+        if path == "/live" or path.startswith("/live/"):
+            return self.serve_live_request(path, head_only=True)
+        if path not in ("/", "/index.html") and not self.frontend_url:
+            if self.serve_static_cached(path, head_only=True):
+                return
+        super().do_HEAD()
+
+    def do_GET(self) -> None:
+        if self.refused():
+            return
+        path = urllib.parse.urlsplit(self.path).path
+        if path in ("/favicon.ico", "/__isonim/hmr") and not (Path(self.directory) / path.lstrip("/")).is_file():
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path.startswith("/artifacts/"):
+            target = self.resolve_artifact_file(path[len("/artifacts/"):])
+            if target is None:
+                return self.send_error(404, "Artifact not found")
+            return self.serve_file_with_range(target, head_only=False)
+        if path.startswith("/assets/"):
+            target = self.resolve_asset_file(path[len("/assets/"):])
+            if target is None:
+                return self.send_error(404, "Asset not found")
+            return self.serve_file_with_range(target, head_only=False)
+        if path == "/live" or path.startswith("/live/"):
+            return self.serve_live_request(path, head_only=False)
         if path == "/api/editor/source/catalog" and self.source_root:
             manifest_path = self.source_root / ".isonim/source-project.json"
             if not manifest_path.exists() and not manifest_path.is_symlink():
@@ -292,11 +1048,14 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             # only the later describe call. Native snapshot also owns the OS
             # project lock, so another native worker cannot publish mid-read.
             with self.source_lock:
+                retry_after = None
                 try:
                     if self.source_binary:
                         described = subprocess.run([str(self.source_binary), "source-project", str(self.source_root), "--snapshot"],
-                            cwd=self.source_root, capture_output=True, text=True, timeout=5)
+                            cwd=self.source_root, capture_output=True, text=True, timeout=SOURCE_READ_TIMEOUT_SECONDS)
                         snapshot = json.loads(described.stdout)
+                        if snapshot.get("code") == SOURCE_PROJECT_BUSY:
+                            raise SourceReadTransient(SOURCE_PROJECT_BUSY, snapshot.get("diagnostic", "Source project transaction is busy."))
                         if described.returncode or not snapshot.get("ok"):
                             raise ValueError(snapshot.get("diagnostic", "Invalid editable source metadata"))
                         manifest = snapshot["manifest"]
@@ -316,11 +1075,19 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                             raise ValueError("Catalog path escapes workspace")
                         output = {"catalog": json.loads(catalog_path.read_text()), "manifest": public_source_manifest(manifest)}
                     status = 200
+                except subprocess.TimeoutExpired:
+                    output = {"ok": False, "code": SOURCE_READ_TIMEOUT,
+                              "diagnostic": f"Source project read did not finish within {SOURCE_READ_TIMEOUT_SECONDS:g} s; the project may be busy."}
+                    status, retry_after = 503, "1"
+                except SourceReadTransient as busy:
+                    output = {"ok": False, "code": busy.code, "diagnostic": str(busy)}
+                    status, retry_after = 503, "1"
                 except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
                     output = {"ok": False, "diagnostic": "Source project contract is invalid: " + str(error)}
                     status = 400
                 data = json.dumps(output).encode()
             self.send_response(status)
+            if retry_after: self.send_header("Retry-After", retry_after)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
@@ -328,20 +1095,43 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(data)
             return
         if path.startswith("/api/"):
+            try:
+                backend_url = self.match_app_backend_url(path)
+            except (OSError, RuntimeError, TimeoutError) as error:
+                self.log_error("app backend startup failed: %s", error)
+                return self.send_error(502, "Project app backend unavailable")
+            if backend_url:
+                return self.api_request(backend_url)
             return self.api_request()
+        if self.headers.get("Upgrade", "").lower() == "websocket":
+            # A launcher's stream is a same-origin bridge route, whether or
+            # not a frontend is kept behind this server.
+            port = bridge_port(path)
+            if port is not None:
+                protocols = None
+                if TUI_BRIDGE_PATH.match(path):
+                    token = read_tui_term_token(self.tui_term_token_file)
+                    if token is None:
+                        return self.send_error(502, "tui-term launcher has no launch token (start it with "
+                                               "--token-file and pass the file to this server)")
+                    protocols = with_launch_token(self.headers.get("Sec-WebSocket-Protocol"), token)
+                return self.pipe_upgrade('127.0.0.1', port, '/', f'127.0.0.1:{port}', 'Launcher unavailable',
+                                         protocols)
         if self.frontend_url:
             if self.headers.get("Upgrade", "").lower() == "websocket":
                 return self.upgrade_frontend()
             return self.api_request(self.frontend_url, inject_meta=path in ("/", "/index.html"))
         if path in ("/", "/index.html"):
             data = (Path(self.directory) / "index.html").read_text()
-            data = inject_origin_meta(data, self.browser_bootstrap)
+            data = inject_origin_meta(data, self.request_origin, self.browser_bootstrap)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
+            return
+        if self.serve_static_cached(path, head_only=False):
             return
         super().do_GET()
 
@@ -361,9 +1151,13 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             def authorize(admit=False):
                 admission = dict(params)
                 admission["admit"] = admit
+                headers = {"Content-Type": "application/json", "X-IsoNim-Control": self.headers.get("X-IsoNim-Control", "")}
+                token = daemon_review_token(self.daemon_url, self.review_token_file)
+                if token is not None:
+                    headers[REVIEW_TOKEN_HEADER] = token
                 request = urllib.request.Request(self.daemon_url + "/api/editor/rpc",
                     data=json.dumps({"jsonrpc": "2.0", "id": "source", "method": "editor.source-authorize", "params": admission}).encode(),
-                    headers={"Content-Type": "application/json", "X-IsoNim-Control": self.headers.get("X-IsoNim-Control", "")})
+                    headers=headers)
                 with urllib.request.urlopen(request, timeout=3) as response:
                     authorization = json.load(response)
                 if "error" in authorization: raise ValueError(authorization["error"]["message"])
@@ -386,15 +1180,16 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                         payload.write_text(json.dumps(command))
                         with self.server.source_jobs_lock:
                             if self.server.source_closing: raise ValueError("Editor source service is shutting down")
-                            process = subprocess.Popen([str(self.source_binary), "source-project", str(self.source_root), str(payload)],
-                                cwd=self.source_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
+                            process = start_owned([str(self.source_binary), "source-project", str(self.source_root), str(payload)],
+                                "source_job", cwd=self.source_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                             self.server.source_jobs.add(process)
                             self.server.source_recovery = (self.source_root, self.source_binary)
                         try:
                             stdout, stderr = process.communicate(timeout=120)
                         except subprocess.TimeoutExpired:
-                            try: os.killpg(process.pid, signal.SIGKILL)
-                            except ProcessLookupError: pass
+                            # Its supervisor ends the job's group; the pipes
+                            # close when the supervisor and the job have exited.
+                            process.send_signal(signal.SIGTERM)
                             stdout, stderr = process.communicate()
                             recovered = subprocess.run([str(self.source_binary), "source-project", str(self.source_root), "--recover"],
                                 capture_output=True, text=True, timeout=5)
@@ -404,9 +1199,9 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                             try: output = json.loads(stdout)
                             except json.JSONDecodeError: output = {"ok": False, "diagnostic": "Source worker failed: " + stderr[-16000:]}
                         finally:
-                            # Reclaim build descendants even if their wrapper exited.
-                            try: os.killpg(process.pid, signal.SIGKILL)
-                            except ProcessLookupError: pass
+                            # The supervisor already reclaimed the job's group
+                            # before it exited; stop it if anything above raised.
+                            self.server.retire_owned(process)
                             with self.server.source_jobs_lock: self.server.source_jobs.discard(process)
                     checkpoint("native_exited")
                     if output.get("manifest"):
@@ -432,9 +1227,29 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             self.wfile.write(data)
 
     def do_POST(self) -> None:
+        if self.refused():
+            return
+        if self.path == "/api/editor/publish":
+            ok, payload = self.materialize_live_site()
+            data = json.dumps(payload).encode()
+            self.send_response(200 if ok else 500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path == "/api/editor/source/operation" and self.source_root and self.source_binary:
             return self.source_operation()
-        if self.path.startswith("/api/"):
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/api/"):
+            try:
+                backend_url = self.match_app_backend_url(path)
+            except (OSError, RuntimeError, TimeoutError) as error:
+                self.log_error("app backend startup failed: %s", error)
+                return self.send_error(502, "Project app backend unavailable")
+            if backend_url:
+                return self.api_request(backend_url)
             return self.api_request()
         if self.frontend_url:
             return self.api_request(self.frontend_url)
@@ -442,12 +1257,25 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
 
     def upgrade_frontend(self):
         endpoint = urllib.parse.urlsplit(self.frontend_url)
+        return self.pipe_upgrade(endpoint.hostname, endpoint.port, self.path, endpoint.netloc, 'Editor frontend unavailable')
+
+    def pipe_upgrade(self, host, port, target, host_header, unavailable, protocols=None):
+        """Forward a WebSocket upgrade to ``host:port`` and pipe raw bytes both ways.
+
+        The upstream sees this request line (``target``) and Host header, and
+        every other header as the browser sent it, except
+        ``Sec-WebSocket-Protocol`` when ``protocols`` replaces it. After the
+        upstream's 101 response, frames are opaque to this server.
+        """
         upstream = None
         try:
-            upstream = socket.create_connection((endpoint.hostname, endpoint.port), timeout=5)
+            upstream = socket.create_connection((host, port), timeout=5)
             headers = dict(self.headers)
-            headers['Host'] = endpoint.netloc
-            head = f'{self.command} {self.path} HTTP/1.1\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in headers.items()) + '\r\n'
+            headers['Host'] = host_header
+            if protocols is not None:
+                headers = {k: v for k, v in headers.items() if k.lower() != 'sec-websocket-protocol'}
+                headers['Sec-WebSocket-Protocol'] = protocols
+            head = f'{self.command} {target} HTTP/1.1\r\n' + ''.join(f'{k}: {v}\r\n' for k, v in headers.items()) + '\r\n'
             upstream.sendall(head.encode())
             while True:
                 readable, _, _ = select.select([self.connection, upstream], [], [], 1)
@@ -457,22 +1285,33 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                     destination = upstream if source is self.connection else self.connection
                     destination.sendall(data)
         except OSError as error:
-            self.log_error('frontend upgrade failed: %s', error)
-            if upstream is None: self.send_error(502, 'Editor frontend unavailable')
+            self.log_error('upgrade to %s:%d failed: %s', host, port, error)
+            if upstream is None: self.send_error(502, unavailable)
         finally:
             self.close_connection = True
             if upstream: upstream.close()
 
     def do_OPTIONS(self) -> None:
-        if self.path.startswith("/api/"):
+        if self.refused():
+            return
+        path = urllib.parse.urlsplit(self.path).path
+        if path.startswith("/api/"):
+            try:
+                backend_url = self.match_app_backend_url(path)
+            except (OSError, RuntimeError, TimeoutError):
+                backend_url = None
+            if backend_url:
+                return self.api_request(backend_url)
             return self.api_request()
         self.send_error(404)
 
 
-def serve(directory: Path, project_root: Path, port: int, bind: str = "0.0.0.0",
+def serve(directory: Path, project_root: Path, port: int, bind: str = DEFAULT_BIND,
           daemon_url: str = "", command: list[str] | None = None,
           config: Path | None = None, daemon_binary: Path | None = None,
-          startup_timeout: float = 1800, frontend_command: list[str] | None = None) -> None:
+          startup_timeout: float = 1800, frontend_command: list[str] | None = None,
+          tui_term_token_file: str = "", daemon_token_file: str = "") -> None:
+    require_loopback_bind(bind)
     directory, project_root = directory.resolve(), project_root.resolve()
     if not (directory / "index.html").is_file():
         raise ValueError(f"Editor index missing: {directory / 'index.html'}")
@@ -496,11 +1335,15 @@ def serve(directory: Path, project_root: Path, port: int, bind: str = "0.0.0.0",
                     "--default-assistant-prompt", str(REPO / "prompts" / "ai-assistant.md")]
             if config:
                 args += ["--config", str(config.resolve())]
+            # The daemon's token file, in a fresh private (0700) directory.
+            token_dir = tempfile.mkdtemp(prefix="isonim-review-")
+            review_token_file = os.path.join(token_dir, "token")
+            args += ["--token-file", review_token_file]
             env = dict(os.environ)
             browser_bootstrap = secrets.token_hex(32)
             env["ISONIM_EDITOR_BROWSER_BOOTSTRAP"] = browser_bootstrap
-            with owned_process(args, require_clean_exit=True, cwd=project_root, env=env, stderr=subprocess.PIPE,
-                                text=True, bufsize=1) as daemon:
+            with removed_on_exit(token_dir), owned_process(args, require_clean_exit=True, cwd=project_root, env=env,
+                                                           stderr=subprocess.PIPE, text=True, bufsize=1) as daemon:
                 lines = queue.Queue()
                 def relay():
                     for line in daemon.stderr:
@@ -509,13 +1352,17 @@ def serve(directory: Path, project_root: Path, port: int, bind: str = "0.0.0.0",
                         if line.startswith("READY "):
                             lines.put(line)
                 threading.Thread(target=relay, daemon=True).start()
-                ready_url = await_daemon(daemon, lines, startup_timeout)
-                serve_frontend(directory, project_root, port, bind, ready_url, command, daemon, frontend_command, browser_bootstrap, daemon_binary)
+                ready_url = await_daemon(daemon, lines, startup_timeout, review_token_file)
+                serve_frontend(directory, project_root, port, bind, ready_url, command, daemon, frontend_command, browser_bootstrap, daemon_binary,
+                               tui_term_token_file, review_token_file)
         else:
-            serve_frontend(directory, project_root, port, bind, daemon_url, command, frontend_command=frontend_command, browser_bootstrap=os.environ.get("ISONIM_EDITOR_BROWSER_BOOTSTRAP", ""), source_binary=daemon_binary)
+            serve_frontend(directory, project_root, port, bind, daemon_url, command, frontend_command=frontend_command, browser_bootstrap=os.environ.get("ISONIM_EDITOR_BROWSER_BOOTSTRAP", ""), source_binary=daemon_binary,
+                           tui_term_token_file=tui_term_token_file,
+                           review_token_file=review_token_file_for(daemon_url, daemon_token_file))
 
 
-def serve_frontend(directory, project_root, port, bind, daemon_url, command, daemon=None, frontend_command=None, browser_bootstrap="", source_binary=None):
+def serve_frontend(directory, project_root, port, bind, daemon_url, command, daemon=None, frontend_command=None, browser_bootstrap="", source_binary=None,
+                   tui_term_token_file="", review_token_file=""):
     if frontend_command:
         # An existing write/live-reload frontend remains private behind the
         # common origin. A bind collision is a startup error, never a fallback.
@@ -534,13 +1381,20 @@ def serve_frontend(directory, project_root, port, bind, daemon_url, command, dae
                         if response.status == 200: break
                 except OSError: time.sleep(.1)
             else: raise TimeoutError('Editor frontend did not become ready')
-            return serve_proxy(directory, port, bind, daemon_url, daemon, frontend_url, frontend, browser_bootstrap, project_root, source_binary)
+            return serve_proxy(directory, port, bind, daemon_url, daemon, frontend_url, frontend, browser_bootstrap, project_root, source_binary,
+                               tui_term_token_file, review_token_file)
 
     if command:
         endpoint = urllib.parse.urlsplit(daemon_url)
         env = {**os.environ, "ISONIM_DAEMON_HOST": endpoint.hostname,
                 "ISONIM_DAEMON_PORT": str(endpoint.port), "PORT": str(port),
                 "ISONIM_EDITOR_BIND": bind, "EDITOR_STATIC_ROOT": str(directory)}
+        if tui_term_token_file:
+            env["ISONIM_TUI_TERM_TOKEN_FILE"] = tui_term_token_file
+        # The frontend proxies to the daemon itself (editor-server.mjs reads
+        # this variable).
+        if review_token_file:
+            env["ISONIM_REVIEW_TOKEN_FILE"] = review_token_file
         with owned_process(command, cwd=project_root, env=env) as frontend:
             while frontend.poll() is None:
                 if daemon and daemon.poll() is not None:
@@ -549,14 +1403,39 @@ def serve_frontend(directory, project_root, port, bind, daemon_url, command, dae
             if frontend.returncode:
                 raise RuntimeError(f"Editor frontend exited with {frontend.returncode}")
         return
-    return serve_proxy(directory, port, bind, daemon_url, daemon, browser_bootstrap=browser_bootstrap, source_root=project_root, source_binary=source_binary)
+    return serve_proxy(directory, port, bind, daemon_url, daemon, browser_bootstrap=browser_bootstrap, source_root=project_root, source_binary=source_binary,
+                       tui_term_token_file=tui_term_token_file, review_token_file=review_token_file)
 
 
-def serve_proxy(directory, port, bind, daemon_url, daemon=None, frontend_url='', frontend=None, browser_bootstrap='', source_root=None, source_binary=None):
-    handler = type("InstanceHandler", (EditorHandler,), {"daemon_url": daemon_url, "frontend_url": frontend_url, "browser_bootstrap": browser_bootstrap, "source_root": source_root, "source_binary": source_binary or REPO / "build/bin/isonim-review", "source_lock": threading.Lock(), "source_results": {}})
-    with EditorHTTPServer(
-            (bind, port), functools.partial(handler, directory=str(directory))) as server:
-        print(f"Editor listening on http://{bind}:{server.server_port}/", flush=True)
+class EditorHTTPServer6(EditorHTTPServer):
+    """The front proxy on an IPv6 address, such as the ``::1`` loopback."""
+    address_family = socket.AF_INET6
+
+
+def instance_handler(bind, daemon_url, frontend_url='', browser_bootstrap='', source_root=None, source_binary=None,
+                     tui_term_token_file='', review_token_file=''):
+    """The request handler class for one front proxy listening on ``bind``
+    (loopback: ``serve_proxy`` refuses any other address)."""
+    return type("InstanceHandler", (EditorHandler,), {"daemon_url": daemon_url, "frontend_url": frontend_url,
+        "browser_bootstrap": browser_bootstrap, "source_root": source_root,
+        "source_binary": source_binary or REPO / "build/bin/isonim-review", "source_lock": threading.Lock(), "source_results": {},
+        "tui_term_token_file": tui_term_token_file,
+        "review_token_file": review_token_file or review_token_file_for(daemon_url)})
+
+
+def serve_proxy(directory, port, bind, daemon_url, daemon=None, frontend_url='', frontend=None, browser_bootstrap='', source_root=None, source_binary=None,
+                tui_term_token_file='', review_token_file=''):
+    address = require_loopback_bind(bind)
+    handler = instance_handler(bind, daemon_url, frontend_url, browser_bootstrap, source_root, source_binary,
+                               tui_term_token_file, review_token_file)
+    server_class = EditorHTTPServer6 if ":" in address else EditorHTTPServer
+    with server_class(
+            (address, port), functools.partial(handler, directory=str(directory))) as server:
+        require_loopback_listener(server)
+        handler.own_hosts = own_hosts(bind, server.server_port) | own_hosts(address, server.server_port)
+        handler.own_origins = own_origins(bind, server.server_port) | own_origins(address, server.server_port)
+        host = f"[{bind}]" if ":" in bind else bind
+        print(f"Editor listening on http://{host}:{server.server_port}/", flush=True)
         server.timeout = 0.2
         while True:
             if daemon and daemon.poll() is not None:
@@ -566,13 +1445,22 @@ def serve_proxy(directory, port, bind, daemon_url, daemon=None, frontend_url='',
             server.handle_request()
 
 
-if __name__ == "__main__":
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--directory", required=True, type=Path)
     parser.add_argument("--project-root", required=True, type=Path)
     parser.add_argument("--port", required=True, type=int)
-    parser.add_argument("--bind", default="0.0.0.0")
+    parser.add_argument("--bind", default=DEFAULT_BIND,
+                        help="Listen address (default: %(default)s). Loopback only: localhost, 127.0.0.0/8 "
+                             "or ::1; any other address is refused. From another machine, use "
+                             "ssh -L <port>:127.0.0.1:<port> <host>.")
+    parser.add_argument("--tui-term-token-file", default=os.environ.get("ISONIM_TUI_TERM_TOKEN_FILE", ""),
+                        help="The tui-term launcher's --token-file, read at each /tui-bridge upgrade "
+                             "(default: $ISONIM_TUI_TERM_TOKEN_FILE)")
     parser.add_argument("--daemon-url", default="")
+    parser.add_argument("--daemon-token-file", default="",
+                        help="With --daemon-url: the daemon's launch token file, read at each request "
+                             "(default: $ISONIM_REVIEW_TOKEN_FILE, else the daemon's default for the URL's port)")
     parser.add_argument("--config", type=Path)
     parser.add_argument("--daemon-binary", type=Path, help="Use an already built editor daemon")
     parser.add_argument("--startup-timeout", type=float, default=1800)
@@ -580,9 +1468,15 @@ if __name__ == "__main__":
     commands.add_argument("--command", nargs=argparse.REMAINDER)
     commands.add_argument("--frontend-command", nargs=argparse.REMAINDER,
                           help="Keep an existing frontend behind the common proxy")
+    return parser
+
+
+if __name__ == "__main__":
+    parser = build_parser()
     args = parser.parse_args()
     try:
         serve(args.directory, args.project_root, args.port, args.bind, args.daemon_url,
-              args.command, args.config, args.daemon_binary, args.startup_timeout, args.frontend_command)
+              args.command, args.config, args.daemon_binary, args.startup_timeout, args.frontend_command,
+              args.tui_term_token_file, args.daemon_token_file)
     except (OSError, ValueError, RuntimeError, TimeoutError) as error:
         parser.exit(1, f"editor_server: {error}\n")

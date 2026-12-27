@@ -70,6 +70,7 @@ test.after(async () => {
 test("e2e_history_button_mounted_in_real_editor_bundle", async () => {
   const b = await ensureBrowser();
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   // Surface JS errors so we catch regressions where the daemon-
   // discovery path throws.
@@ -118,7 +119,7 @@ test("e2e_history_button_click_in_real_editor_opens_gallery_host", async () => {
   // REV-M8 — defends the second failure mode the first REV-M8 review
   // identified: the button mounts but clicking it shows an empty
   // gallery because the production fetch loop wasn't wired.  With
-  // ``startGalleryFetchOnOpen`` + ``fetchGalleryTiles`` landed, the
+  // ``startGalleryFetchOnOpen`` (the open gallery's tile fetch) landed, the
   // gallery overlay host's ``data-gallery-host-open`` flips to "true"
   // on click and the daemon receives ``list-history`` traffic.  We
   // can't reach into the editor's story-selection state from a
@@ -128,6 +129,7 @@ test("e2e_history_button_click_in_real_editor_opens_gallery_host", async () => {
   // is present so the user actually sees the panel.
   const b = await ensureBrowser();
   const ctx = await b.newContext({ viewport: { width: 1440, height: 900 } });
+  await harness.sendDaemonToken(ctx);
   const page = await ctx.newPage();
   await page.goto(harness.editorUrl);
   // The gallery host starts hidden (display:none until the daemon-

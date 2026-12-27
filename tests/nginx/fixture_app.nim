@@ -10,7 +10,16 @@
 ## server functions of fixture_rpc.nim under `/api/v1/rpc`.
 ##
 ## It also serves the SSR -> hydrate round trip of hydration_app.nim (the
-## string and streaming renderers `hydration` and `hydration-stream`).
+## string and streaming renderers `hydration` and `hydration-stream`), and
+## the route manifest of tests/routing/negotiation_manifest.nim (IFP-M26:
+## JSON variants, per-response cache policies, handler-raised not-found)
+## as the async app `negotiation` at `/neg/`, and the streaming pages of
+## tests/routing/streaming_manifest.nim (IFP-M30) as the async app
+## `streaming` at `/stream/`.
+##
+## ngx-isonim sets `ctx.bodyWriter` and `ctx.hydration` on IsoNim's
+## request context before an async app runs, so the streaming pages stream
+## through the module's own transport with nothing added here.
 ##
 ## Sessions: the cookie `sid=user|staff|admin` is a session with that role,
 ## whose CSRF token is `csrf-<sid>`.  Signatures: `X-Signature:
@@ -27,6 +36,8 @@ import isonim/server/[context, rpc]
 import isonim/routing/client_context
 import fixture_manifest
 import hydration_app
+import ../routing/negotiation_app
+import ../routing/streaming_app
 
 const
   instanceId* = "fixture-instance"
@@ -37,6 +48,7 @@ proc homePage(ctx: RequestContext; req: HomeRequest): Future[Page[HomeResponse]]
   let html = "<!doctype html><html><head><meta charset=\"utf-8\">" &
     "<title>IsoNim nginx fixture</title>" &
     clientContextMeta(instanceId, incarnationId, token) &
+    traceparentMeta(ctx) &
     "</head><body><h1 id=\"title\">IsoNim nginx fixture</h1>" &
     "<p>Value: <span id=\"value\"></span></p>" &
     rSubscribeForm(ctx, SubscribeRequest(),
@@ -108,8 +120,15 @@ proc installHooks*() =
         return nil,
     verifySignature: proc(ctx: RequestContext; route: string): Future[bool] {.async.} =
       return ctx.request.header("X-Signature") == "valid-" & route,
-    currentIncarnation: proc(): string = incarnationId)
-  canonicalizer = canonicalizeTopic
+    currentIncarnation: proc(): string = incarnationId,
+    onCachePolicyRefused: recordCacheRefusal,
+    pageHeaders: streamingPageHeaders,
+    mappedExceptions: mappedStreamingExceptions())
+  # One hook for both manifests: each answers for its own entries.
+  canonicalizer = proc(ctx: RequestContext; route: string;
+                       policy: CanonicalPolicy): Future[CanonicalOutcome] =
+    if isNegotiationRoute(route): negotiationCanonicalizer(ctx, route, policy)
+    else: canonicalizeTopic(ctx, route, policy)
 
 proc fixtureApp*(): RequestHandler =
   manifestApp(handlers())
@@ -117,4 +136,6 @@ proc fixtureApp*(): RequestHandler =
 proc registerApps*() =
   installHooks()
   registerAsyncApp("fixture", fixtureApp())
+  registerAsyncApp("negotiation", negotiationApp())
+  registerAsyncApp("streaming", streamingApp())
   registerHydrationApps()

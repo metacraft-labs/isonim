@@ -130,11 +130,15 @@ proc setLayoutStyle*(engine: LayoutEngine; viewHandle: int64; prop, value: strin
     let numVal = parseLayoutFloat(value)
     if numVal > 0: YGNodeStyleSetHeight(node, cfloat(numVal))
   of "min-width":
+    # 0 is a real value here, as in CSS: no minimum. It clears a minimum set
+    # earlier (a renderer seeds a text view's `min-width` with its measured
+    # text width; a view allowed to truncate sets `min-width: 0`).
+    # https://developer.mozilla.org/en-US/docs/Web/CSS/min-width
     let numVal = parseLayoutFloat(value)
-    if numVal > 0: YGNodeStyleSetMinWidth(node, cfloat(numVal))
+    if numVal >= 0: YGNodeStyleSetMinWidth(node, cfloat(numVal))
   of "min-height":
     let numVal = parseLayoutFloat(value)
-    if numVal > 0: YGNodeStyleSetMinHeight(node, cfloat(numVal))
+    if numVal >= 0: YGNodeStyleSetMinHeight(node, cfloat(numVal))
   of "max-width":
     let numVal = parseLayoutFloat(value)
     if numVal > 0: YGNodeStyleSetMaxWidth(node, cfloat(numVal))

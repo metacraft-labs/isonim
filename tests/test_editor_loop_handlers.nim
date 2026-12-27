@@ -85,12 +85,18 @@ suite "Loop callback identity":
       require vm.openVectorEditor(StoryRef(group: "Vector Symbols",
         name: "Symbol", kind: skVectorSymbol, index: 0))
       let root = renderVectorEditor[MockRenderer, MockNode](MockRenderer(), vm)
-      var dots: seq[MockNode]
-      for i in 0 ..< 5:
-        dots.add root.byAttr("data-vector-usage-dot", $i)[0]
+      # Each dot is activated from another usage, so a handler bound to the
+      # wrong dot (or one that ignores the key) cannot pass by leaving the
+      # index where the previous step put it.
       for dotIndex in [3, 1, 4, 2, 0]:
-        for event in ["click", "keydown"]:
-          dots[dotIndex].fireEvent(event)
+        for event in ["click", "Enter"]:
+          vm.vectorEditorUsageIndex.val = (dotIndex + 1) mod 5
+          let dot = root.byAttr("data-vector-usage-dot", $dotIndex)[0]
+          if event == "click":
+            dot.fireEvent("click")
+          else:
+            dot.fireEventWith("keydown",
+              MockEvent(`type`: "keydown", key: event))
           check vm.vectorEditorUsageIndex.val == dotIndex
       dispose()
 

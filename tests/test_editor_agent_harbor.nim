@@ -1,9 +1,3 @@
-# Existing HTTP/SSE transport callbacks are justified for this isolated adapter
-# request and event-parser boundary: they provide deterministic wire responses,
-# while the real task serializer and stream state reducers execute unchanged.
-# No filesystem/compiler boundary is mocked; real-server integration remains
-# a separate acceptance scope. Request field locations follow the immutable
-# public AgentHarbor OpenAPI CreateTaskRequest contract.
 ## Controlled HTTP peers isolate existing adapter/wire normalization tests;
 ## they do not represent model or production Harbor E2E behavior. The typed
 ## input regression uses real common mapping and real editor ViewModel code
@@ -145,11 +139,15 @@ suite "editor Agent Harbor adapter":
     check node["prompt"].kind == JString
     check node["prompt"].getStr.contains("Make it clearer")
     check node["prompt"].getStr.contains("story: TaskRow/Active")
-    let resourceLines = node["prompt"].getStr.split("\n\n").filterIt(it.startsWith("resource: "))
+    # nim-agents' harborPromptText renders each resource as one
+    # `resource: {"uri": ..., "mimeType": ...}` JSON block (nim-agents
+    # 3a57431, "keep resource identities in Harbor prompt text").
+    const resourcePrefix = "resource: "
+    let resourceLines = node["prompt"].getStr.split("\n\n").filterIt(it.startsWith(resourcePrefix))
     doAssert resourceLines.len == 1, "exactly one selected source resource is required"
-    let sourceResource = parseJson(resourceLines[0]["resource: ".len .. ^1])
-    check sourceResource["uri"].getStr == "file:///work/isonim/src/Button.nim#L42"
-    check sourceResource["mimeType"].getStr == "text/x-nim"
+    let resource = parseJson(resourceLines[0][resourcePrefix.len .. ^1])
+    check resource == %*{"uri": "file:///work/isonim/src/Button.nim#L42",
+                         "mimeType": "text/x-nim"}
     check node["agents"][0]["type"].getStr() == "acp"
     check node["agents"][0]["acpStdioLaunchCommand"]["binary"].getStr() == "mock-agent"
 

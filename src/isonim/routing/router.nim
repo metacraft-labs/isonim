@@ -1,3 +1,4 @@
+import ../core/nondet as nondet
 ## isonim/routing/router.nim
 ##
 ## Signal-based router. Integrates with the History API on JS
@@ -9,9 +10,8 @@
 
 import ../core/[signals, computation]
 when defined(js):
-  import ../core/owner
   import client_context
-import match, params, outlet
+import match, params, outlet, navigator
 export params, outlet
 
 type
@@ -30,7 +30,9 @@ type
     matchChain*: Signal[seq[MatchChainEntry]]  ## full match chain for nested routes (M1)
 
 var activeRouter*: Router
-  ## The currently active router instance. Used by global navigate().
+  ## The currently active router instance. `createRouter` also installs it
+  ## as the active navigator (navigator.nim), which global navigate() and
+  ## `Link` call.
 
 proc findMatchChain(routes: seq[RouteEntry]; path: string): (int, seq[MatchChainEntry]) =
   ## Find the first matching route, including nested children.
@@ -103,11 +105,8 @@ when defined(js):
   proc replaceState(h: History; state: JsRoot; title: cstring; url: cstring)
     {.importcpp: "#.replaceState(#, #, #)".}
 
-  proc addEventListener(w: WindowObj; event: cstring; handler: proc(e: JsRoot))
-    {.importcpp: "#.addEventListener(#, #)".}
-
-  proc removeEventListener(w: WindowObj; event: cstring; handler: proc(e: JsRoot))
-    {.importcpp: "#.removeEventListener(#, #)".}
+  import std/jsffi
+  import ../web/dom_api as eventDom
 
 when defined(js):
   proc hasWindow(): bool =
@@ -115,10 +114,10 @@ when defined(js):
     {.emit: [result, " = (typeof window !== 'undefined');"].}
 
   proc getWindowPathname(): string =
-    ## Read window.location.pathname.
-    var cs: cstring
-    {.emit: [cs, " = window.location.pathname;"].}
-    result = $cs
+    nondet.location()
+
+proc navigate*(router: Router; path: string; replace = false)
+  ## (Defined below; `createRouter` installs it as the navigator.)
 
 proc createRouter*(routes: seq[RouteEntry]; initialPath: string): Router =
   ## Create a router from route definitions with an explicit initial path.
@@ -148,6 +147,9 @@ proc createRouter*(routes: seq[RouteEntry]; initialPath: string): Router =
     router.updateMatch()
 
   activeRouter = router
+  # The router is the target of global navigate() and `Link` from now on
+  # (navigator.nim), until another navigator is installed.
+  setNavigator(proc (path: string; replace: bool) = router.navigate(path, replace))
   result = router
 
 proc createRouter*(routes: seq[RouteEntry]): Router =
@@ -166,16 +168,13 @@ proc createRouter*(routes: seq[RouteEntry]): Router =
   when defined(js):
     if hasWindow():
       # Listen for browser back/forward
-      let popstateHandler = proc(e: JsRoot) =
+      let popstateHandler = proc(e: eventDom.Event) =
         # A navigation: responses to navigation-scoped requests sent
         # before it are dropped (URL-Schema.md §5.4).
         bumpNavigationGeneration()
         router.currentPath.val = getWindowPathname()
 
-      window.addEventListener(cstring"popstate", popstateHandler)
-
-      onCleanup proc() =
-        window.removeEventListener(cstring"popstate", popstateHandler)
+      discard nondet.listen(cast[JsObject](window), "popstate", popstateHandler)
 
   result = router
 
@@ -189,9 +188,9 @@ proc navigate*(router: Router; path: string; replace = false) =
     bumpNavigationGeneration()
     if hasWindow():
       if replace:
-        window.history.replaceState(nil, cstring"", cstring(path))
+        nondet.replaceState(path)
       else:
-        window.history.pushState(nil, cstring"", cstring(path))
+        nondet.pushState(path)
 
   router.currentPath.val = path
 

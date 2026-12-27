@@ -6,6 +6,7 @@
 import std/strutils
 
 import isonim/editor/types
+import examples/wanderlust/story_documents
 
 const WanderlustSource* = "examples/wanderlust/stories.nim"
 
@@ -40,9 +41,9 @@ func flowStepScreen(group, name: string): StoryRef =
       StoryRef()
   of "Discover & Save":
     case name
-    of "Types 'beach' in search bar":
+    of "Types 'culture' in search bar":
       StoryRef(group: "Pages", name: "Home / Discover", kind: skPage)
-    of "Applies Beach and Budget filters":
+    of "Applies Culture and Food filters":
       StoryRef(group: "Pages", name: "Search Results", kind: skPage)
     of "Taps heart icon to save Lisbon":
       StoryRef(group: "Pages", name: "Search Results", kind: skPage)
@@ -121,10 +122,10 @@ func buildWanderlustStoryboard*(): seq[StoryGroup] =
     name: "Discover & Save", kind: skFlow, expanded: true,
     description: "User searches for destinations and saves favorites",
     items: @[
-      StoryItem(name: "Types 'beach' in search bar",
+      StoryItem(name: "Types 'culture' in search bar",
                 description: "Search active with suggestions",
                 kind: skFlow, group: "Discover & Save"),
-      StoryItem(name: "Applies Beach and Budget filters",
+      StoryItem(name: "Applies Culture and Food filters",
                 description: "Filtered results grid",
                 kind: skFlow, group: "Discover & Save"),
       StoryItem(name: "Taps heart icon to save Lisbon",
@@ -252,7 +253,7 @@ func buildWanderlustStoryboard*(): seq[StoryGroup] =
     items: @[
       StoryItem(name: "Sunny", description: "26°C clear skies",
                 kind: skComponent, group: "WeatherBadge"),
-      StoryItem(name: "Cloudy", description: "18°C overcast",
+      StoryItem(name: "Cloudy", description: "22°C overcast",
                 kind: skComponent, group: "WeatherBadge"),
     ])
 
@@ -344,7 +345,7 @@ func pagePreviewBody(story: StoryRef): string =
   of "Home / Discover":
     "Hero destination Santorini, trending destinations, saved Morocco trip"
   of "Search Results":
-    "Filtered destination grid with Lisbon, Banff, Santorini, and budget chips"
+    "Results for culture with the Culture and Food filters: Marrakech and Lisbon"
   of "Destination Detail":
     "Santorini detail with reviews, weather, photos, and plan trip action"
   of "Trip Planner":
@@ -358,6 +359,11 @@ func pagePreviewBody(story: StoryRef): string =
 
 proc wanderlustPreviewHook*(story: StoryRef;
                             platform: Platform): ProjectPreview =
+  ## The example's preview of `story`: its title and summary line, and, for
+  ## the web preview, the document its view renders (`storyDocument`). A flow
+  ## step shows the screen it names. A story with no view, and every story on
+  ## another backend, has no document: the other backends render the views
+  ## themselves, and the web preview shows the title and summary line.
   let metadata = story.storyMetadata()
   if metadata.title.len == 0:
     return ProjectPreview(status: ppsUnsupportedStory, story: story)
@@ -380,10 +386,19 @@ proc wanderlustPreviewHook*(story: StoryRef;
     of skVectorSymbol:
       "Vector symbol fixture for " & story.name.toLowerAscii()
 
+  let document =
+    if platform != pbWeb:
+      ""
+    elif story.kind == skFlow:
+      storyDocument(flowStepScreen(story.group, story.name))
+    else:
+      storyDocument(story)
+
   ProjectPreview(
     status: ppsRendered,
     story: StoryRef(group: story.group, name: story.name, kind: story.kind,
       index: metadata.story.index),
     title: metadata.title,
     bodyText: body,
+    documentHtml: document,
     metadata: metadata)

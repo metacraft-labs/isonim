@@ -96,6 +96,27 @@ proc allTrips*(): seq[Trip] =
   @[activeTrip(), upcomingTrip(), planningTrip(), completedTrip()]
 
 # ===========================================================================
+# Traveler profile
+# ===========================================================================
+
+proc travelerName*(): string = "Alex Rivera"
+
+proc travelerTripsCount*(): int =
+  ## Every trip the traveler has taken, not only the ones the profile lists.
+  12
+
+proc travelerCountriesVisited*(): int = 9
+
+proc savedDestinations*(): seq[Destination] =
+  ## The destinations the traveler saved (Santorini and Reykjavik).
+  for dest in allDestinations():
+    if dest.isSaved: result.add dest
+
+proc pastTrips*(): seq[Trip] =
+  ## The past trips the profile lists.
+  @[completedTrip()]
+
+# ===========================================================================
 # Itinerary (Day 3 of Morocco trip)
 # ===========================================================================
 
@@ -151,6 +172,23 @@ proc santoriniReviews*(): seq[Review] =
 proc trendingSearches*(): seq[string] =
   @["Bali", "Patagonia", "Amalfi Coast", "New Zealand",
     "Maldives", "Swiss Alps", "Costa Rica"]
+
+# ===========================================================================
+# Search results
+# ===========================================================================
+
+proc searchResultsQuery*(): string =
+  ## What the traveler typed on the search results page.
+  "culture"
+
+proc searchFilterTags*(): seq[string] =
+  ## The tags the search results page offers as filter chips.
+  @["Culture", "Food", "Beach", "Nature", "Budget"]
+
+proc searchResultsFilter*(): SearchFilter =
+  ## The filters applied on the search results page: culture and food, which
+  ## Marrakech and Lisbon both carry.
+  SearchFilter(tags: @["Culture", "Food"], sortBy: "popular")
 
 # ===========================================================================
 # Weather

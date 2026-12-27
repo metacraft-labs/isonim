@@ -30,7 +30,7 @@
 ##   pages/index.nim       → expects `IndexPage` proc
 ##   pages/users/[id].nim  → expects `IdPage` proc
 
-import std/[strutils, macros, os]
+import std/[algorithm, strutils, macros, os]
 
 proc pathFromFile*(baseDir, filePath: string): string =
   ## Derive a route path from a filesystem path relative to a base directory.
@@ -78,6 +78,22 @@ proc pathFromFile*(baseDir, filePath: string): string =
     result.add('/')
     result.add(seg)
 
+proc pageFiles*(dir: string): seq[string] =
+  ## The page files under `dir`: every regular file whose name ends in
+  ## `.nim`, at any depth, as `dir` joined with its path below `dir`,
+  ## sorted bytewise by that path. Hidden files and directories count like
+  ## any other; symbolic links are neither listed nor followed. This is
+  ## what `find <dir> -name '*.nim' -type f | sort` printed under the C
+  ## locale, without starting a program, so it also works where the
+  ## compiler runs with no shell tools.
+  ##
+  ## Usable at compile time (the VM implements `walkDir`) and at run time.
+  for path in walkDirRec(dir, yieldFilter = {pcFile},
+                         followFilter = {pcDir}):
+    if path.endsWith(".nim"):
+      result.add(path)
+  result.sort(system.cmp[string])
+
 proc componentNameFromFile*(filePath: string): string =
   ## Derive the expected component proc name from a file path.
   ## Convention: capitalize the filename (without extension) and append "Page".
@@ -115,29 +131,20 @@ macro fileRoutes*(baseDir: static[string]): untyped =
   ## The `baseDir` is resolved relative to the project directory (the
   ## directory of the main `.nim` file being compiled).
   ##
-  ## Uses `staticExec("find ...")` to list files at compile time, so the
-  ## directory scanning works identically on C and JS backends.
+  ## Lists the files at compile time with `pageFiles`, so the directory
+  ## scanning works identically on C and JS backends and needs no external
+  ## program.
 
   # Resolve baseDir relative to the project directory (where the main
-  # .nim file lives), since staticExec runs from the macro source file's
-  # directory, not the caller's.
+  # .nim file lives), not the macro source file's directory.
   let projDir = getProjectPath()
   let absDir =
     if baseDir.isAbsolute: baseDir
     else: projDir / baseDir
 
-  let findCmd = "find " & absDir & " -name '*.nim' -type f | sort"
-  let findOutput = staticExec(findCmd)
-
-  let lines = findOutput.strip().splitLines()
-
   var routeNodes = newNimNode(nnkBracket)
 
-  for line in lines:
-    let filePath = line.strip()
-    if filePath.len == 0:
-      continue
-
+  for filePath in pageFiles(absDir):
     let routePath = pathFromFile(absDir, filePath)
     let compName = componentNameFromFile(filePath)
 

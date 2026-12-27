@@ -386,9 +386,9 @@ proc mountSpecPane*[R, E](r: R; parent: E; vm: SpecPaneVM;
           `type` = "button",
           padding = "6px 14px",
           border_radius = "4px",
-          border = "1px solid #2F3140",
+          border = "1px solid var(--isonim-border, #E5E0D7)",
           background_color = "transparent",
-          color = "#D5D6DB",
+          color = "var(--isonim-text-primary, #1D1C1A)",
           cursor = "pointer",
           font_size = "13px"):
           text("Cancel")
@@ -398,9 +398,9 @@ proc mountSpecPane*[R, E](r: R; parent: E; vm: SpecPaneVM;
           `type` = "button",
           padding = "6px 14px",
           border_radius = "4px",
-          border = "1px solid #7C7CDA",
-          background_color = "#7C7CDA",
-          color = "#FFFFFF",
+          border = "1px solid var(--isonim-accent-button, #ECC930)",
+          background_color = "var(--isonim-accent-button, #ECC930)",
+          color = "var(--isonim-accent-on-button, #1D1C1A)",
           cursor = "pointer",
           font_size = "13px"):
           text("Save")

@@ -4,17 +4,29 @@
 ## No CSS, no colors, no rendering — only signals, memos, and enums.
 ## Created via withViewModel inside createRoot.
 
-import std/[algorithm, hashes, json, math, options, sequtils, strutils, tables]
-from std/unicode import runeLen, runeSubStr
-import isonim/core/[signals, computation, owner, batch]
+import isonim/core/nondet as nondet
+import std/[algorithm, hashes, json, math, options, sequtils, sets, strutils, tables]
+from std/unicode import runeLen, runeSubStr, Rune, toUTF8
+import isonim/core/[signals, computation, batch]
 import isonim/viewmodel
+import isonim/services/[async_value, streams, actions]
 import isonim/editor/types
+import isonim/editor/property_labels
+import isonim/editor/preview_zoom
+import isonim/editor/preview_fullscreen
 import isonim/editor/html_classes
+import isonim/editor/css_patch
 import isonim/editor/css_color_literal
+import isonim/editor/css_value_grammar
+import isonim/editor/numeric_expression
+import isonim/editor/numeric_precision
 import isonim/editor/design_review/context_policy
 import isonim/editor/element_semantics
 import isonim/editor/streaming_preview
+import isonim/editor/selection_reread
 import nim_agents/activity
+from nim_everywhere/platform import parseJsonText
+from nim_agents/client import AgentEvent, aekCompleted, aekThoughtChunk
 import isonim/dsl/tailwind
 import isonim/editor/agent_context
 
@@ -22,6 +34,30 @@ when defined(js):
   # `Element` only. A plain `import std/dom` collides with this module's own
   # `NodeType`, and a whole DOM namespace is more than one field's type needs.
   from std/dom import Element
+  from std/jsffi import JsObject
+
+type
+  LayerIdKey* = distinct string
+    ## Fast hash key for layer IDs. On the JS backend, `std/hashes.hash(string)`
+    ## runs 64-bit `hashFarm` via emulated `BigInt` arithmetic, costing seconds
+    ## on thousands of long CSS-path IDs; 32-bit FNV-1a with `Math.imul` avoids
+    ## `BigInt` allocations while keeping full string equality on lookup.
+
+proc `==`*(a, b: LayerIdKey): bool {.inline.} =
+  string(a) == string(b)
+
+proc hash*(k: LayerIdKey): Hash {.inline.} =
+  when defined(js):
+    let s = string(k)
+    var h: int32 = -2128831035'i32
+    let n = s.len
+    var i = 0
+    while i < n:
+      {.emit: [h, " = Math.imul(", h, " ^ ", s, "[", i, "], 16777619) | 0;"].}
+      inc i
+    Hash(h)
+  else:
+    hashes.hash(string(k))
 
 ## Where a project mounts a story's UI, and the hook that does it.
 ##
@@ -47,10 +83,32 @@ type PreviewMountHook* = proc(story: StoryRef; host: PreviewMountHost) {.closure
   ## parses, rewrites or re-serialises the project's markup.
 
 import isonim/editor/style_provenance_decode
+from isonim/core/graph import trackRead
 
 export types
 export streaming_preview
 export style_provenance_decode
+
+template inPlace*[T](s: Signal[T]): untyped =
+  ## The value of ``s``, read as `val` reads it -- tracked inside a
+  ## computation -- but not copied: for a read-only use within the
+  ## expression, such as a field read, a loop over a field or a non-`var`
+  ## argument.
+  ##
+  ## On the JS backend `val` returns a deep copy, and an `ElementRef` is a
+  ## whole subtree with its matched rules. The inspector's rows ask the
+  ## selected element for one property, its id or its rules several times
+  ## per row each time it changes (`property_commit.inspectorRowWiring`), so
+  ## every commit and every undo of an inspector value copied it hundreds
+  ## of times: on the example's card, about 0.7 s of the 2 s such a step
+  ## held the main thread.
+  ##
+  ## Keep nothing it returns past the expression: a later write of ``s``
+  ## replaces the value, which the kept one no longer follows. Use `val` to
+  ## keep a snapshot.
+  let signalRead = s
+  trackRead(signalRead)
+  signalRead.value
 
 # ===========================================================================
 # All ViewModel types (single type block for forward references)
@@ -74,7 +132,18 @@ type
       ## search query becomes non-empty. Restored when the query is
       ## cleared so the user's manual collapse / expand state isn't
       ## lost by the filter's auto-expand behaviour.
+    expandedFolders*: Signal[Table[string, bool]]
+      ## Set of expanded sidebar folder keys (`"<group>/<folderPath>"`).
+      ## Folders also auto-expand transiently whenever `searchQuery` matches
+      ## a story inside them, without mutating this manual set.
     filteredItems*: Memo[seq[StoryGroup]]
+
+  StoryboardCommandKind* = enum
+    sckNone, sckZoomIn, sckZoomOut, sckFit
+
+  StoryboardCommand* = object
+    kind*: StoryboardCommandKind
+    serial*: int ## Distinguishes repeated presses of the same control.
 
   StoryboardVM* = ref object of ViewModel
     ## Canvas showing screen thumbnails connected by flow arrows.
@@ -84,6 +153,10 @@ type
     panX*, panY*: Signal[float] ## Canvas pan offset
     selectedItem*: Signal[int]  ## Index into canvasItems (-1 = none)
     hoveredItem*: Signal[int]
+    command*: Signal[StoryboardCommand]
+      ## The chrome bar's zoom and Fit controls ask the mounted storyboard
+      ## canvas, which alone knows its laid-out size and content extent, to
+      ## zoom about its centre or fit its content (``requestStoryboard``).
 
   PreviewValueRequest* = object
     ## "Put this value on the element in the preview."
@@ -101,13 +174,61 @@ type
     generation*: int
     elementId*, domPath*, property*, value*: string
     sourceScope*: SourceScopeChoiceKind
+    followers*: seq[(string, string)]
+      ## Declarations to set right after this one, in order: the shorthand
+      ## sides the edit's rule decides (`sideFollowersBefore/After`).
+    condition*: string
+      ## The `@media` prelude of a responsive override
+      ## (`SourceEditPlan.breakpointCondition`): the value is shown in the
+      ## element's rule repeated under that condition, not in the rule the
+      ## cascade uses at the preview width. Empty for every other edit.
+    rule*: string
+      ## The rule the project's writer writes, when the editor knows it
+      ## (`CSSPropertyEditTransaction.previewRule`); "" otherwise.
+    andThen*: seq[PreviewValueRequest]
+      ## More values to show, in order, after this one and its followers, as
+      ## part of the same request. Revert and Discard withdraw every edit
+      ## that is not written at once, and the preview shows the value each
+      ## one leaves, as undoing them one by one would
+      ## (`InspectorVM.discardCssPropertyEdits`). One request rather than one
+      ## per edit: the preview view decides once, for all of them, whether
+      ## the preview has to be reloaded (`EditorVM.notePreviewValueApplied`),
+      ## and several writes of this signal inside one `batch` would reach the
+      ## view as the last of them only. The `generation` and `andThen` of
+      ## these values are not read. Empty for every other request.
+
+  BoxCanvasDraft* = object
+    ## A drag of a canvas margin or padding handle that has not been released
+    ## (see `InspectorVM.boxCanvasDraft`).
+    handle*: string
+      ## The side the handle sits on, as its longhand (`padding-top`).
+    property*: string
+      ## What the drag edits: ``handle``, or its shorthand (`padding`) for a
+      ## drag that moves every side.
+    value*: string
+      ## The CSS value the drag previews; "" until the pointer has moved.
+    authored*: string
+      ## The dragged side's value as its field showed it at the press
+      ## (`1.5rem`); the drag keeps its unit.
+    selection*: string
+      ## The story and element the drag was started on. A drag belongs to
+      ## that selection; another one discards it.
 
   InspectorVM* = ref object of ViewModel
     designSystemSchema*: Signal[DesignSystemSchema]
     selectedElement*: Signal[ElementRef]
+    reread*: SelectionReread
+      ## When the selection is read again after a read left values out
+      ## (`PropertyInfo.unmeasured`), and whether the inspector offers it.
     previewValueRequest*: Signal[PreviewValueRequest]
       ## Set by undo/redo; applied by the preview view. See
       ## `PreviewValueRequest`.
+    historyNotice*: Signal[string]
+      ## Why the last undo or redo moved nothing that can be seen, or "".
+      ## Undoing an edit that an accepted agent proposal replaced before it
+      ## was written withdraws nothing: the file keeps the proposal. The
+      ## status bar says so, so the keystroke is not read as ignored.
+      ## Cleared by the next undo, redo or staged edit.
     breadcrumbTrail*: Signal[seq[BreadcrumbEntry]]
       ## The status-bar element path. Display state, not selection:
       ## it is the ancestor chain of the last selection that arrived
@@ -123,9 +244,55 @@ type
       ## recognised as part of the same walk rather than as a new
       ## selection from outside.
     layers*: Signal[seq[ElementLayerRow]]
+    layersRevision*: int
+      ## Rises whenever the published fields of `layers` may have changed. The
+      ## browser keeps the element list it publishes until this number changes.
     layerSearch*: Signal[string]
     sectionSearch*: Signal[string]
+    preSearchExpandedSections*: seq[InspectorSection]
+      ## The open/closed state the inspector had when a section search
+      ## began. A search opens the sections whose rows match; clearing it
+      ## puts the inspector back the way it was (``setSectionSearch``).
+    propertyClipboard*: Signal[PropertyClipboardEntry]
+      ## "Copy property" / "Paste property" (editor spec "Universal
+      ## Patterns"). One per editor, so a value copied on one element
+      ## pastes onto another.
     expandedSections*: Signal[seq[InspectorSection]]
+    rawCssSections*: Signal[seq[InspectorSection]]
+      ## Sections switched to raw CSS text editing by their Raw CSS toggle
+      ## (editor spec "Universal Patterns": "Raw CSS toggle -- switch to raw
+      ## CSS text editing for any section"). A section listed here shows its
+      ## declarations as CSS text in place of its rows. Per editor session;
+      ## every section starts on its rows.
+    boxModelShown*: Signal[bool]
+      ## Whether the Layout section's visual box model is open (editor spec
+      ## "Specialized Editors": "Visual box model"; its disclosure is the
+      ## `Show box model controls` button). Per editor session; closed when
+      ## the editor opens.
+    layoutControlsShown*: Signal[bool]
+      ## Whether the Layout section's auto layout, grid, constraint and
+      ## responsive override controls are open (its disclosure is the
+      ## `Show layout auto grid constraint controls` button). Per editor
+      ## session; closed when the editor opens.
+    advancedControlsShown*: Signal[seq[string]]
+      ## The properties whose specialized editor is open (editor spec
+      ## "Specialized Editors": the gradient editor for `background-image`,
+      ## the shadow editor for `box-shadow`, the Bezier curve editor for
+      ## `transition-timing-function`; each disclosure is the `Show advanced
+      ## <property> controls` button). Per editor session; every one is
+      ## closed when the editor opens.
+    boxCanvasDraft*: Signal[BoxCanvasDraft]
+      ## The margin or padding side a canvas handle is dragging, and the
+      ## value it previews (editor spec "Visual box model": "drag handles on
+      ## canvas for live preview"). Empty when no drag is in progress. The
+      ## preview bridge writes it; the box model shows it in its fields and
+      ## commits it on release (`section_box_model`).
+    boxCanvasCommit*: proc(property, value: string;
+        done: proc(ok, changed: bool; message: string) {.closure.}) {.closure.}
+      ## Where a canvas handle's drag is committed on release: the box
+      ## model installs it while it is mounted, so the drag commits through
+      ## the same row pipeline as the box model's field for that property.
+      ## Nil while no box model is mounted.
     sectionsUserSet*: Signal[seq[InspectorSection]]
     revealSectionRequest*: Signal[int]
       ## Bumped when something asks for the Source section to be scrolled
@@ -138,6 +305,15 @@ type
       ## the first time it is seen" rule, and for the same reason: a default
       ## that re-asserts itself is not a default, it is an override.
     focusedControlId*: Signal[string]
+      ## The inspector control that last held keyboard focus, as the key the
+      ## view derives from it (``data-isonim-focus-id``, or the property row
+      ## and the control's accessible name). Kept after focus leaves the
+      ## inspector, so a browser-history entry can be stamped with it when
+      ## the editor navigates away and the control refocused on Back.
+    focusRestoreRequest*: Signal[int]
+      ## Bumped when ``focusedControlId`` should be given keyboard focus
+      ## again (browser-history traversal back to an entry that recorded
+      ## one). A counter for the same reason as ``revealSectionRequest``.
     commandPaletteHooksReady*: Signal[bool]
     expandedLayerIds*: Signal[seq[string]]
     hoveredElementId*: Signal[string]
@@ -148,6 +324,15 @@ type
     conflicts*: Signal[seq[CSSSourceConflict]]
     undoStack*: Signal[seq[CSSPropertyEditTransaction]]
     redoStack*: Signal[seq[CSSPropertyEditTransaction]]
+    unwrittenUndos*: seq[CSSPropertyEditTransaction]
+      ## Entries undone after their write, while the plan of that undo is
+      ## still pending, as they were when undone. A new edit ends redo
+      ## (`pruneCutOffRedo` and each history's own commit) and takes them off
+      ## the redo stack, but does not write the undo: Revert and Discard
+      ## still drop its plan, and the file keeps the edit, so they put the
+      ## entry back from here (`unwrittenUndosToPutBack`). An entry whose
+      ## undo is no longer pending (written, or withdrawn by a redo) is
+      ## ignored and dropped the next time one is added.
     lastHistoryId*: int
       ## Last ``SourceEditPlan.historyId`` handed to a history entry. One
       ## counter for the inspector, component-property, foundation and vector
@@ -222,6 +407,20 @@ type
     diagnostics*: Signal[seq[VectorDiagnostic]]
     undoStack*: Signal[seq[VectorEditTransaction]]
     redoStack*: Signal[seq[VectorEditTransaction]]
+    unwrittenUndos*: seq[VectorEditTransaction]
+      ## As `InspectorVM.unwrittenUndos`, for this history.
+    historySteps*: Signal[int]
+      ## Counts the undo and redo steps of the vector history, written once
+      ## a step is complete (its document and both stacks are current), so a
+      ## reader sees an undo or redo as such: a commit changes the stacks
+      ## but not this count. The vector view follows it to load the open
+      ## symbol again from its file after a step it holds no canvas for.
+    historyStepSymbol*: string
+      ## The symbol whose edit the last undo or redo step took back or made
+      ## again (its name), written before ``historySteps``. The vector view
+      ## reloads the open symbol only after a step of its own edit
+      ## (``openVectorSymbolSource``); the document cannot say that, since it
+      ## stays the open symbol's whichever symbol's edit a step changed.
     searchFilter*: Signal[string]
     filteredSymbols*: Memo[seq[VectorSymbol]]
     selectedSymbol*: Signal[int] ## Index into symbols (-1 = none)
@@ -250,6 +449,8 @@ type
     diagnostics*: Signal[seq[FoundationEditDiagnostic]]
     undoStack*: Signal[seq[FoundationEditHistoryEntry]]
     redoStack*: Signal[seq[FoundationEditHistoryEntry]]
+    unwrittenUndos*: seq[FoundationEditHistoryEntry]
+      ## As `InspectorVM.unwrittenUndos`, for this history.
     availableCategories*: Memo[seq[FoundationTokenKind]]
     filteredTokens*: Memo[seq[FoundationTokenEntry]]
     selectedToken*: Memo[FoundationTokenEntry]
@@ -263,8 +464,27 @@ type
     selectedVariant*: Signal[int]
     undoStack*: Signal[seq[ComponentVariantEditHistoryEntry]]
     redoStack*: Signal[seq[ComponentVariantEditHistoryEntry]]
+    unwrittenUndos*: seq[ComponentVariantEditHistoryEntry]
+      ## As `InspectorVM.unwrittenUndos`, for this history.
     variantMatrix*: Memo[seq[ComponentVariantMatrixCell]]
     hasDiagnostics*: Memo[bool]
+
+  AgentTurn* = object
+    ## One prompt sent through a turn source: the question a turn answers.
+    ## `number` tells a turn from the one before it, so the same text sent
+    ## twice is two turns.
+    number*: int
+    prompt*: string
+    context*: AgentPromptContext
+
+  AgentTurnSource* = proc(turn: AgentTurn): ServiceStream[string] {.closure.}
+    ## Starts a turn. The stream yields the turn's stop reason and then
+    ## finishes; it fails when the transport fails, and stays open when
+    ## delivery ended without a terminal event (the backend may still be
+    ## running). Cancelling it silences the transport's callbacks.
+
+  AgentTurnCall = ref object
+    source: AgentTurnSource
 
   AgentChatVM* = ref object of ViewModel
     cancelSupported*: Signal[bool]
@@ -296,11 +516,25 @@ type
     cancelAdapter*: AgentCancelAdapter
     asyncAgentAdapter*: bool
     promptInFlightState: Signal[bool]
+      ## Set by an adapter that tracks its own flight instead of a turn source.
+    turnQuestion: Signal[Option[AgentTurn]]
+    turnCall: AgentTurnCall
+    turn*: AsyncValue[seq[string]]
+      ## The current turn of a turn source (`configureAgentTurnSource`).
     closingSessionState: Signal[bool]
     cancelAsyncAdapter*: proc() {.closure.}
     closeAdapter*: proc(done: proc(ok: bool) {.closure.}) {.closure.}
-
-  ChatConfigurationDisposer* = proc() {.closure.}
+    proposalStaging*: proc(plan: var SourceEditPlan): string {.closure.}
+      ## Installed by the editor that owns this chat (`adoptChat`): what the
+      ## editor records on each plan of a proposal when it arrives, which is
+      ## when the proposal is staged -- the agent wrote it against the source
+      ## as it was then. It records the priority of the declaration the plan
+      ## targets (`SourceEditPlan.expectedPriority`), so the acceptance
+      ## refuses a priority that appeared or disappeared before it (editor
+      ## spec "Saving"). It returns why the plan contradicts the source as it
+      ## is when it arrives, or "": an `!important` the agent states that the
+      ## declaration does not carry, or the converse. Nil for a chat no
+      ## editor owns: its plans keep what the agent stated.
 
   ChatSession* = ref object
     ## One Assistant-tab chat. Each session owns its own ``AgentChatVM``
@@ -312,9 +546,6 @@ type
     id*: string
     title*: Signal[string]
     vm*: AgentChatVM
-    # Successful factory resources live until session close or mount teardown.
-    # Failed attempts dispose their private scope before the session is appended.
-    disposeConfiguration: proc() {.closure.}
 
   ReviewResultsVM* = ref object of ViewModel
     violations*: Signal[seq[Violation]]
@@ -372,6 +603,9 @@ type
       ## ``sSpec`` shows the brief markdown viewer and hides the
       ## right-side property panel.
     panels*: Signal[PanelVisibility]
+    editorTheme*: Signal[string]
+      ## Active editor UI theme: `"gold"` (Gold Dark, default) or `"light"` (Warm Light Editorial).
+      ## Persisted to localStorage under `isonim-editor-theme` and mirrored onto `data-theme`.
     leftSidebarWidth*: Signal[int]
       ## 2026-05-28: drag-resizable left sidebar width. Clamps to
       ## [180, 420] via ``clampLeftSidebarWidth``. The shell.nim
@@ -394,6 +628,24 @@ type
       ## Empty set = ALL platforms (default). When non-empty, the
       ## left-edge backend strip only surfaces the listed backends.
     viewport*: Signal[PreviewViewport]
+    previewZoom*: Signal[PreviewZoom]
+      ## PSZ-M1: how the device frame is shown in the preview area (Fit or a
+      ## fixed level). Read from and written to the story URL (``zoom``).
+    previewArea*: Signal[PreviewArea]
+      ## PSZ-M1: the preview area's measured client box. The view reports it;
+      ## Fit is recomputed from it, so a resize refits the frame.
+    previewCellWidth*: Signal[float]
+      ## PSZ-M3: the column width of a cell viewport's grid, in CSS pixels at
+      ## the preview font. The page sets it from the terminal font it measures
+      ## (``ttyCellWidthPx``); it starts at the 0.6 em estimate, which only a
+      ## headless test keeps. Every cell frame size reads this one value.
+    previewFullScreen*: Signal[bool]
+      ## PSZ-M2: the reviewer asked for full screen. Read from and written to
+      ## the story URL (``fullscreen``). It takes effect only while the web page
+      ## preview is shown: see ``previewFullScreenActive``.
+    previewControlsRevealed*: Signal[bool]
+      ## PSZ-M2: the pointer is in the reveal corner, or keyboard focus is in the
+      ## floating controls. Only read in full screen.
     workspaceId*: string
     controlInstanceId*: string
     controlStoryRevealAdapter*: proc() {.closure.}
@@ -408,13 +660,33 @@ type
       ## Pending transactions retain their mappings and operation identity.
     sourceProjectBuildInFlight*: bool
     sourceProjectOperationSerial*: int
+    sourceCatalogReadWithdraw*: proc() {.closure.}
+      ## Withdraws the installed source project's first catalog read; its
+      ## answer, should it still arrive, then writes nothing. Opening a
+      ## workspace calls it (``applyWorkspace``).
     inspectorSourceCommit*: proc(element: ElementRef; property, value: string;
       scope: SourceScopeChoiceKind; done: proc(ok: bool; diagnostic: string) {.closure.}) {.closure.}
       ## Optional asynchronous native source transaction. Completion is delivered
       ## only after source validation, build and catalog publication or rollback.
+    inspectorSourceRemovalRefusal*: proc(element: ElementRef; property: string;
+      scope: SourceScopeChoiceKind): string {.closure.}
+      ## The native source project's statement, for the declaration that owns
+      ## ``property`` on ``element``, of why its writer cannot remove it ("" when
+      ## it can). Installed with ``inspectorSourceCommit``. The native worker
+      ## states removal per editable declaration and ships the statement with
+      ## the editable-style metadata it refreshes after every write, so this
+      ## reads no source file. Nil: the connection states nothing, and Reset
+      ## and Fill Delete are refused with that reason.
     sourceBindingMetadataHash*, sourceBindingMetadataSaved*: string
-    sourceBindingMetadataSaving*, sourceBindingMetadataSaveAgain*: bool
-    sourceBindingMetadataWaiters*: seq[proc(ok: bool; diagnostic: string) {.closure.}]
+    sourceBindingMetadataSaving*: bool
+    sourceBindingMetadataSaveAgain*: bool
+      ## A metadata save is waiting on ``sourceWriteLane`` for the write
+      ## that runs. Written beside the lane, which does not say whether an
+      ## action's run is waiting or running; read as a plain field by hosts
+      ## and tests, like ``sourceBindingMetadataSaving``.
+    sourceWriteLane*: Lane
+      ## The source project's writes (metadata saves, inspector edits,
+      ## builds) run on it one at a time, across the attaches of one model.
     sourceBindingMetadataDirty*: Signal[bool]
       ## Nil for hosts without the opt-in project sidecar consumer.
     sourceBindingMetadataSave*: proc(done: proc(ok: bool; diagnostic: string) {.closure.}) {.closure.}
@@ -444,6 +716,44 @@ type
       ## recompiled yet, so it would replace a frame showing the new value with
       ## one showing the old -- and the user would watch their edit flash away
       ## a second after making it.
+    previewMissesPendingEdits*: Signal[bool]
+      ## Set by any commit, undo or redo since the last write whose value the
+      ## preview could not show (`applyPreviewStyle` returned false), and
+      ## cleared only by that write: it forces the write's reload, which is
+      ## what shows such an edit. (An undo or redo that leaves nothing to
+      ## write reloads the preview at once instead, and clears it:
+      ## `notePreviewValueApplied`; Revert and Discard, which leave nothing to
+      ## write, clear it too.) A separate flag rather than
+      ## `previewShowsPendingEdits` going false, because the next commit the
+      ## preview does show must not take the reload back -- a padding edit the
+      ## preview could not show and a margin edit it could, written together,
+      ## would otherwise leave the padding unshown.
+    previewHoldRelease*: Signal[int]
+      ## Bumped when a write ends without reloading the preview (it failed, or
+      ## the project only stages edits): the preview releases a canvas drag's
+      ## held value (see `component_edit`), since no reload will replace it.
+    previewSourceCaughtUp*: Signal[int]
+      ## Bumped when the document the preview is rebuilt from is about to be
+      ## recomputed from a source that carries every edit committed so far:
+      ## a write that wrote the whole journal AND requests the preview's
+      ## reload (`livePreviewReloadGeneration`, which recomputes
+      ## `preview.current` from the written source), or a native project's
+      ## compiled catalog with nothing pending. The preview then forgets the
+      ## values it was keeping for a rebuilt frame
+      ## (`property_commit.forgetPreviewDeclarations`).
+      ##
+      ## Those records are what an inspector commit, an undo or a redo shows,
+      ## kept so that a rebuild of the frame from a document that predates
+      ## them puts them back. Kept past such a reload, they are put back over
+      ## a file that has moved on: an undo's 300px was replayed over the
+      ## reload of a later canvas resize that wrote 270px, and the preview
+      ## kept 300px while the file said 270px. Bumped before the reload is
+      ## requested, so the reloaded frame finds none.
+      ##
+      ## Never on a write that requests no reload (the commits it carries
+      ## already showed their values): `preview.current` still holds the
+      ## document from before that write, and a rebuild of the frame that is
+      ## not a reload (View, then Edit) needs the records to show it.
     previewRenderedWidth*: Signal[int]
       ## The width in CSS pixels the preview iframe is ACTUALLY laid out at,
       ## or 0 before anything has measured it.
@@ -463,6 +773,17 @@ type
       ## query whether or not they remember it, and the editor saying so is
       ## the difference between a scoped change and a surprise.
     workspacePermissions*: Signal[EditorWorkspacePermissions]
+    workspaceSettingSpecs*: Signal[seq[WorkspaceSettingSpec]]
+      ## Project-defined workspace-wide setting pickers rendered in the central
+      ## top bar and/or organized Settings Menu popover.
+    workspaceSettingValues*: Signal[Table[string, string]]
+      ## Active workspace-wide setting values keyed by `WorkspaceSettingSpec.key`.
+    workspaceSettingChangedHook*: WorkspaceSettingChangedHook
+      ## Optional project callback notified whenever a workspace setting changes.
+    storySettingValues*: Signal[Table[string, Table[string, string]]]
+      ## Active per-story setting values keyed by `storySettingsKey(story)` -> `settingKey`.
+    storySettingChangedHook*: StorySettingChangedHook
+      ## Optional project callback notified whenever a story-scoped setting changes.
     sourceAdapterReady*: Signal[bool]
     workspaceEditStage*: Signal[WorkspaceEditStage]
     locallyEditedTokens*: Signal[seq[string]]
@@ -493,6 +814,12 @@ type
     workspaceEditRequiredTestCommands*: Signal[seq[string]]
     workspaceEditReviewDiagnostics*: Signal[seq[WorkspaceEditDiagnostic]]
     livePreviewReloadGeneration*: Signal[int]
+    previewCaptureFault*: Signal[PreviewCaptureFault]
+      ## The last read of the browser preview at rest that could not put the
+      ## page back, or was refused because an earlier one could not
+      ## (`reportPreviewCaptureFault`); empty when there is none to show. The
+      ## status bar shows it, with a Reload preview action while the page is
+      ## left changed.
     commandStates*: Signal[seq[EditorCommandState]]
     commandPaletteOpen*: Signal[bool]
     performanceBudgets*: Signal[seq[EditorPerformanceBudget]]
@@ -516,8 +843,10 @@ type
     nextChatNumber: int
     chatClosePending: bool
     configureChat*: proc(chat: AgentChatVM) {.closure.}
-    trackChatConfiguration*: proc(dispose: ChatConfigurationDisposer): ChatConfigurationDisposer {.closure.}
-      ## Optional presentation owner records only scopes it establishes.
+    configureWorkspaceChat*: proc(chat: AgentChatVM) {.closure.}
+      ## Explicit project-owned adapter composition. Browser mounts preserve
+      ## this choice; nil selects the normal daemon transport. Unlike the
+      ## presentation bridge this callback survives UI unmount/remount.
     activeChatId*: Signal[string]
       ## Identifier of the currently active chat session. Used by the
       ## Assistant-tab strip in ``shell.nim`` to highlight the active
@@ -544,6 +873,16 @@ type
       ## drives `selectBackend` on the streaming-preview VM and mirrors
       ## `availableBackends` into the disabled state.
     hasSelection*: Memo[bool]
+
+func `==`*(a, b: PreviewValueRequest): bool =
+  ## Field by field, `andThen` included. Spelled out because the type holds
+  ## values of its own type, for which the generic object comparison the
+  ## request's signal uses cannot be instantiated.
+  a.generation == b.generation and a.elementId == b.elementId and
+    a.domPath == b.domPath and a.property == b.property and
+    a.value == b.value and a.sourceScope == b.sourceScope and
+    a.followers == b.followers and a.condition == b.condition and
+    a.rule == b.rule and a.andThen == b.andThen
 
 func hash*(key: PropertyBindingKey): Hash =
   ## Phase E.1: enables ``Table[PropertyBindingKey, VariableBinding]``.
@@ -579,9 +918,10 @@ proc recordEditorTiming*(editor: EditorVM; kind: EditorPerformanceBudgetKind;
     durationMs: int; detail: string)
 proc detachStyleClass*(editor: EditorVM; property: string): StyleOperationResult {.discardable.}
 proc promptInFlight*(chat: AgentChatVM): bool =
-  ## Preserve bool reads/writes while tracking every lifecycle transition.
+  ## The current turn is in flight (asked, and neither finished nor
+  ## failed), or an adapter without a turn source says its prompt is.
   if chat.promptInFlightState == nil: chat.promptInFlightState = createSignal(false)
-  chat.promptInFlightState.val
+  chat.promptInFlightState.val or (chat.turn != nil and chat.turn.inFlight)
 
 proc `promptInFlight=`*(chat: AgentChatVM; value: bool) =
   if chat.promptInFlightState == nil: chat.promptInFlightState = createSignal(false)
@@ -601,6 +941,7 @@ proc agentPromptReady*(chat: AgentChatVM): bool =
     chat.sessionStatus.val != asLoading
 
 proc createAgentChatVM*(): AgentChatVM
+proc adoptChat(vm: EditorVM; chat: AgentChatVM)
 
 # ===========================================================================
 # Multi-chat session helpers (Assistant tab)
@@ -665,79 +1006,6 @@ proc createChatSession*(id: string; title = ""): ChatSession =
     title: createSignal(displayed),
     vm: createAgentChatVM())
 
-when defined(js):
-  proc reportChatCleanupWarning(message: cstring) {.importjs: "console.warn(#)".}
-
-proc reportChatCleanupFailure(message: string) =
-  try:
-    when defined(js):
-      reportChatCleanupWarning(message.cstring)
-    else:
-      stderr.writeLine(message)
-  except Exception:
-    discard # Diagnostic failure is always secondary to ownership cleanup.
-
-proc disposeChatConfiguration(session: ChatSession) =
-  let dispose = session.disposeConfiguration
-  session.disposeConfiguration = nil
-  if dispose != nil:
-    try:
-      dispose()
-    except Exception:
-      let cleanupError = getCurrentException()
-      reportChatCleanupFailure("chat configuration cleanup failed: " & cleanupError.msg)
-
-proc configureChatSession*(vm: EditorVM; session: ChatSession) =
-  ## Configure initial and new chats under identical per-session ownership.
-  ## Failed attempts clean only their own scope. Successful scopes live until
-  ## successful close or the presentation owner that established them ends.
-  if vm.configureChat == nil: return
-  if session.disposeConfiguration != nil:
-    raise newException(ValueError, "Chat configuration already has an owner")
-  var disposeAttempt: proc()
-  var unregister: ChatConfigurationDisposer
-  var disposed = false
-  let disposeOnce = proc() =
-    if not disposed:
-      disposed = true
-      let release = unregister
-      unregister = nil
-      let cleanup = disposeAttempt
-      disposeAttempt = nil
-      var firstSecondaryError: ref Exception
-      try:
-        if release != nil: release()
-      except Exception:
-        firstSecondaryError = getCurrentException()
-      try:
-        if cleanup != nil: cleanup()
-      except Exception:
-        if firstSecondaryError == nil: firstSecondaryError = getCurrentException()
-      if firstSecondaryError != nil: raise firstSecondaryError
-  try:
-    createRoot proc(dispose: proc()) =
-      disposeAttempt = dispose
-      vm.configureChat(session.vm)
-    session.disposeConfiguration = disposeOnce
-    if vm.trackChatConfiguration != nil:
-      unregister = vm.trackChatConfiguration(proc() =
-        if not disposed:
-          session.disposeConfiguration = nil
-          try:
-            disposeOnce()
-          except Exception:
-            let cleanupError = getCurrentException()
-            reportChatCleanupFailure("chat configuration cleanup failed: " & cleanupError.msg))
-  except Exception:
-    let originalError = getCurrentException()
-    session.disposeConfiguration = nil
-    try:
-      disposeOnce()
-    except Exception:
-      let cleanupError = getCurrentException()
-      reportChatCleanupFailure("new chat configuration cleanup failed: " & cleanupError.msg)
-    raise originalError
-
 proc createNewChat*(vm: EditorVM): string {.discardable.} =
   ## Append a fresh chat session, activate it, and return its id.
   ## Session ids use a monotonically increasing number prefixed with
@@ -749,7 +1017,11 @@ proc createNewChat*(vm: EditorVM): string {.discardable.} =
   let id = "chat-" & $vm.nextChatNumber
   let title = defaultChatTitleFor(nextIndex)
   let session = createChatSession(id, title)
-  vm.configureChatSession(session)
+  vm.adoptChat(session.vm)
+  if vm.configureChat != nil:
+    vm.configureChat(session.vm)
+  elif vm.configureWorkspaceChat != nil:
+    vm.configureWorkspaceChat(session.vm)
   vm.chats.update proc(prev: seq[ChatSession]): seq[ChatSession] =
     result = prev
     result.add session
@@ -799,7 +1071,6 @@ proc removeClosedChat(vm: EditorVM; id: string): bool {.discardable.} =
       break
   if targetIdx < 0:
     return false
-  sessions[targetIdx].disposeChatConfiguration()
   let wasActive = vm.activeChatId.val == id
   vm.chats.update proc(prev: seq[ChatSession]): seq[ChatSession] =
     result = @[]
@@ -913,6 +1184,7 @@ func commandLabel*(kind: EditorCommandKind): string =
   of eckOpenStory: "Open story"
   of eckSetViewport: "Choose viewport"
   of eckOpenPanel: "Open panel"
+  of eckClosePanel: "Close panel"
   of eckSelectItem: "Select item"
   of eckFocusTarget: "Move focus"
   of eckHighlightItem: "Highlight item"
@@ -975,7 +1247,7 @@ func commandShortcut*(kind: EditorCommandKind): string =
   of eckOpenCommandPalette: "Mod+K"
   of eckNavigateLayersUp: "ArrowUp"
   of eckNavigateLayersDown: "ArrowDown"
-  of eckOpenStory, eckSetViewport, eckOpenPanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview: ""
+  of eckOpenStory, eckSetViewport, eckOpenPanel, eckClosePanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview: ""
 
 func commandScope*(kind: EditorCommandKind): string =
   case kind
@@ -1022,6 +1294,7 @@ func commandDescription*(kind: EditorCommandKind): string =
   of eckOpenStory: "Open a named story in the workspace."
   of eckSetViewport: "Choose a supported preview viewport."
   of eckOpenPanel: "Open an editor panel."
+  of eckClosePanel: "Close an editor panel."
   of eckSelectItem: "Select a named element without moving keyboard focus."
   of eckFocusTarget: "Move keyboard focus to a named editor control."
   of eckBuildProject: "Build the current project and refresh its story catalog."
@@ -1316,6 +1589,19 @@ func previewViewportWidth*(viewport: PreviewViewport): int =
 func previewViewportHeight*(viewport: PreviewViewport): int =
   viewport.height
 
+func previewFrameSize*(viewport: PreviewViewport;
+    cellWidthPx: float = tuiCellAdvanceEm * tuiCellFontSize):
+    tuple[width, height: int] =
+  ## The device frame's size in CSS pixels at 100% (PSZ-M3). A pixel viewport
+  ## is its own size. A cell viewport is its cell grid at the preview font plus
+  ## the frame border; ``cellWidthPx`` is the measured column width
+  ## (``EditorVM.previewCellWidth``). The 0.6 em default is the headless
+  ## estimate: an 80x24 frame is 674x396 there, 677x396 with the browser's font.
+  if viewport.isCells:
+    tuiCellFrameSize(viewport.width, viewport.height, cellWidthPx)
+  else:
+    (width: viewport.width, height: viewport.height)
+
 func previewViewportSlug*(viewport: PreviewViewport): string =
   if viewport.slug.len > 0: viewport.slug
   else: makeBuiltinViewport(viewport.kind).slug
@@ -1461,13 +1747,6 @@ func cssSourcePlanKind*(prop: PropertyInfo; request: PropertyEditRequest;
   of poInherited:
     cspPropertyAddition
 
-proc tryParseFloatValue(raw: string; value: var float): bool =
-  try:
-    value = raw.parseFloat()
-    classify(value) notin {fcNan, fcInf, fcNegInf}
-  except ValueError:
-    false
-
 func propertyEvidenceRow(family: string; properties: seq[string];
     status: LongTailPropertyEvidenceStatus; sourceWrite, headlessValidation,
     browserBehavior, visualEvidence, metacraftEvidence: bool;
@@ -1568,19 +1847,49 @@ func hasUnsupportedNumericUnit(raw: string): bool =
     return false
 
   let suffix = text[index .. ^1].toLowerAscii()
-  if suffix in ["px", "rem", "em", "vw", "vh", "ch", "%", "ms", "s"]:
+  if suffix in cssLengthUnits or suffix in ["%", "ms", "s"]:
     return false
   suffix.allIt(it.isAlphaAscii)
 
 func tokenNameFromRaw(raw: string): string =
-  let text = raw.strip()
-  if text.startsWith("token(") and text.endsWith(")"):
-    return text[6 ..< text.len - 1].strip()
-  if text.startsWith("$") and text.len > 1:
-    return text[1 .. ^1].strip()
-  if text.startsWith("var(--") and text.endsWith(")"):
-    return text[6 ..< text.len - 1].strip()
-  ""
+  ## The token a value references, or "": `dsl/style_provenance`'s reading,
+  ## so the inspector and the DSL's provenance agree on every spelling
+  ## (`var(--name[, fallback])` names the custom property only).
+  tokenReferenceIn(raw)
+
+func familyListParts(text: string): seq[string] =
+  ## ``text`` cut at the commas that separate its families. A comma inside a
+  ## quoted name, after a backslash or inside a comment belongs to that name
+  ## or comment (CSS Fonts 4 §2.1: a quoted family name is a string, and its
+  ## contents are the name; CSS Syntax 3 §4.3.7 escapes, §4.3.2 comments).
+  var start = 0
+  var i = 0
+  var quote = '\0'
+  while i < text.len:
+    let c = text[i]
+    if c == '\\':
+      i += 2
+      continue
+    if quote != '\0':
+      if c == quote: quote = '\0'
+    elif c in {'"', '\''}:
+      quote = c
+    elif c == '/' and i + 1 < text.len and text[i + 1] == '*':
+      let close = text.find("*/", i + 2)
+      if close < 0: break
+      i = close + 2
+      continue
+    elif c == ',':
+      result.add text[start ..< i]
+      start = i + 1
+    inc i
+  result.add text[start ..< text.len]
+
+func holdsVarReference(text: string): bool =
+  ## Whether ``text`` holds a real `var()` reference: one outside a string
+  ## and outside a comment (CSS Syntax 3 §4.3.2: a comment is not part of
+  ## the value, so `#FFF /* var(--x) */` holds none).
+  hasVarReference(stripCssComments(text).text)
 
 proc parseCssPropertyValue*(property, raw: string;
     variant = crvBase): CSSPropertyValue =
@@ -1592,7 +1901,16 @@ proc parseCssPropertyValue*(property, raw: string;
   if token.len > 0:
     result.kind = cvkTokenReference
     result.tokenName = token
-    result.canonical = "token(" & token & ")"
+    # A `var()` reference is CSS and is written as typed: its fallback and
+    # any other part stay, so every writer (CSS, the native source worker,
+    # the example's stylesheet) receives a valid declaration (editor spec:
+    # "Editing the token keeps the use-site `var()` binding intact";
+    # "Planned interaction parity": a value is written as it is or refused).
+    # The token identity is `tokenName`, not the written text. Only the
+    # design-schema spellings (`token(key)`, `$key`) keep the `token(key)`
+    # form their token workflows read.
+    if not text.startsWith("var(--"):
+      result.canonical = "token(" & token & ")"
     return
 
   if text.startsWith("calc(") and text.endsWith(")"):
@@ -1606,7 +1924,16 @@ proc parseCssPropertyValue*(property, raw: string;
     return
   if prop == "font-family":
     result.kind = cvkFontStack
-    result.canonical = text.split(',').mapIt(it.strip()).join(", ")
+    # A family list the editor already took (any holding a lower-case
+    # `var(`, which `validFontFamilyList` admits) keeps its written form; a
+    # `var()` spelled otherwise (`VAR(--f),serif`) is accepted only as valid
+    # at parse time and is written exactly as typed (editor spec "Planned
+    # interaction parity": a value is written as it is or refused).
+    # Only the separating commas are spaced; a quoted name, an escaped
+    # comma and a comment are written as typed (spec "Planned interaction
+    # parity": a value is written or refused, never changed).
+    if not holdsVarReference(text) or "var(" in text:
+      result.canonical = familyListParts(text).mapIt(it.strip()).join(", ")
     return
   if prop == "z-index":
     result.kind = cvkZIndex
@@ -1617,7 +1944,9 @@ proc parseCssPropertyValue*(property, raw: string;
     if text.endsWith("%"):
       var parsed = 0.0
       if tryParseFloatValue(text[0 ..< text.len - 1], parsed):
-        result.numeric = parsed / 100.0
+        # The ratio at the percent's precision: `80.0126%` is `0.800126`,
+        # not the binary64 quotient `0.8001260000000001`.
+        result.numeric = percentToRatio(parsed)
         result.canonical = $result.numeric
     else:
       discard tryParseFloatValue(text, result.numeric)
@@ -1653,19 +1982,34 @@ proc parseCssPropertyValue*(property, raw: string;
       text.toLowerAscii().startsWith("rgba(") or text.toLowerAscii().startsWith("hsl(") or
       text.toLowerAscii().startsWith("hsla("):
     result.kind = cvkColor
-    result.canonical = text.toLowerAscii()
+    # A colour is written in lower case, which CSS reads the same (function
+    # names, hex digits, units and keywords are ASCII case-insensitive). A
+    # custom property name is not (CSS Variables 1 §2; editor spec "Token
+    # names are case-sensitive"): `rgb(var(--Ink) 0 0)` folded would name
+    # `--ink`. A colour holding `var()` is therefore written as typed.
+    result.canonical = if holdsVarReference(text): text else: text.toLowerAscii()
     return
   if text.endsWith("%"):
     result.kind = cvkPercentage
     result.unit = "%"
     discard tryParseFloatValue(text[0 ..< text.len - 1], result.numeric)
     return
-  for unit in ["px", "rem", "em", "vw", "vh", "ch", "ms", "s"]:
-    if text.endsWith(unit):
+  # A word is never a length, even one ending in a unit's letters
+  # (`contents`, `stretch`, `list-item`, a custom `brand-ticks`).
+  if not cssIdentifier(text):
+    let (number, unit) = splitCssDimension(text)
+    if number.len > 0 and (unit.toLowerAscii() in cssLengthUnits or
+        unit in ["ms", "s"]):
       result.kind = cvkLength
       result.unit = unit
-      discard tryParseFloatValue(text[0 ..< text.len - unit.len], result.numeric)
+      discard tryParseFloatValue(number, result.numeric)
       return
+    for unit in ["px", "rem", "em", "vw", "vh", "ch", "ms", "s"]:
+      if text.endsWith(unit):
+        result.kind = cvkLength
+        result.unit = unit
+        discard tryParseFloatValue(text[0 ..< text.len - unit.len], result.numeric)
+        return
   if text in ["auto", "none", "inherit", "initial", "unset", "block", "flex",
       "grid", "inline", "inline-block", "visible", "hidden", "clip", "scroll",
       "auto", "relative", "absolute", "fixed", "sticky", "solid", "dashed",
@@ -1677,116 +2021,89 @@ proc parseCssPropertyValue*(property, raw: string;
     return
   result.kind = cvkKeyword
 
-func cssFunctionName(raw: string): string =
-  let text = raw.strip().toLowerAscii()
-  let paren = text.find('(')
-  if paren <= 0:
-    return text
-  text[0 ..< paren]
-
-func cssFunctionCalls(raw: string): seq[string] =
-  for part in raw.splitWhitespace:
-    let fn = cssFunctionName(part)
-    if fn.len > 0:
-      result.add fn
-
-func isCompleteFunction(raw: string): bool =
-  let text = raw.strip()
-  if '(' notin text:
-    return true
-  text.count('(') == text.count(')') and text.endsWith(")")
-
-func validAspectRatio(raw: string): bool =
-  let text = raw.strip()
-  if text in ["auto", "inherit", "initial", "unset"]:
-    return true
-  let slash = text.find('/')
-  if slash <= 0 or slash >= text.len - 1:
-    return false
-  var left, right: float
-  tryParseFloatValue(text[0 ..< slash].strip(), left) and
-    tryParseFloatValue(text[slash + 1 .. ^1].strip(), right) and
-    left > 0 and right > 0
-
-func validKeywordForProperty(propName, raw: string): bool =
-  let text = raw.strip().toLowerAscii()
-  case propName
-  of "width", "height", "min-width", "min-height", "max-width", "max-height",
-      "top", "right", "bottom", "left", "inset", "margin", "margin-top",
-      "margin-right", "margin-bottom", "margin-left", "padding", "padding-top",
-      "padding-right", "padding-bottom", "padding-left", "gap", "row-gap",
-      "column-gap", "font-size", "letter-spacing", "word-spacing", "border-width",
-      "border-radius", "border-top-left-radius", "border-top-right-radius",
-      "border-bottom-right-radius", "border-bottom-left-radius", "border-top-width", "border-right-width", "border-bottom-width",
-      "border-left-width":
-    var numeric = 0.0
-    if tryParseFloatValue(text, numeric): return numeric == 0
-    if text in ["inherit", "initial", "unset", "revert", "revert-layer"]: return true
-    if text == "auto": return propName in ["width", "height", "min-width", "min-height",
-      "top", "right", "bottom", "left", "inset", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left"]
-    if text == "none": return propName in ["max-width", "max-height"]
-    if text == "normal": return propName in ["gap", "row-gap", "column-gap", "letter-spacing", "word-spacing"]
-    if text in ["min-content", "max-content", "fit-content", "stretch"]:
-      return propName in ["width", "height", "min-width", "min-height", "max-width", "max-height"]
-    false
-  of "overflow", "overflow-x", "overflow-y":
-    text in ["visible", "hidden", "clip", "scroll", "auto"]
-  of "overscroll-behavior":
-    text in ["auto", "contain", "none"]
-  of "position":
-    text in ["static", "relative", "absolute", "fixed", "sticky"]
-  of "border-style":
-    text in ["none", "hidden", "dotted", "dashed", "solid", "double",
-      "groove", "ridge", "inset", "outset"]
-  of "text" & "-transform":
-    text in ["none", "capitalize", "uppercase", "lowercase", "inherit",
-      "initial", "unset"]
-  of "white-space":
-    text in ["normal", "nowrap", "pre", "pre-wrap", "pre-line",
-      "break-spaces", "inherit", "initial", "unset"]
-  of "text" & "-overflow":
-    text in ["clip", "ellipsis"]
-  of "background-size":
-    text in ["auto", "cover", "contain", "inherit", "initial", "unset"]
-  of "background-position":
-    text in ["left", "right", "top", "bottom", "center", "inherit",
-      "initial", "unset"] or text.splitWhitespace().allIt(it in [
-        "left", "right", "top", "bottom", "center"])
-  of "mix-blend-mode":
-    text in ["normal", "multiply", "screen", "overlay", "darken", "lighten",
-      "color-dodge", "color-burn", "hard-light", "soft-light", "difference",
-      "exclusion", "hue", "saturation", "color", "luminosity"]
-  else:
-    true
-
-func validFilterValue(raw: string): bool =
-  let text = raw.strip().toLowerAscii()
-  if text in ["none", "inherit", "initial", "unset"]:
-    return true
-  if not isCompleteFunction(text):
-    return false
-  for fn in cssFunctionCalls(text):
-    if fn notin ["blur", "brightness", "contrast", "drop-shadow",
-        "grayscale", "hue-rotate", "invert", "opacity", "saturate", "sepia"]:
-      return false
-  true
-
 func validTransformValue(raw: string): bool =
+  ## `transform: none | <transform-list>`: transform functions with their
+  ## argument counts and types (CSS Transforms 1 §6, §11).
   let text = raw.strip().toLowerAscii()
-  if text in ["none", "inherit", "initial", "unset", "center", "top",
-      "bottom", "left", "right"]:
+  if text in cssWideKeywords or text == "none" or "var(" in text:
     return true
-  if not isCompleteFunction(text):
-    return false
-  if '(' notin text:
-    return true
-  for fn in cssFunctionCalls(text):
-    if fn notin ["matrix", "matrix3d", "perspective", "rotate", "rotate3d",
-        "rotatex", "rotatey", "rotatez", "scale", "scale3d", "scalex",
-        "scaley", "scalez", "skew", "skewx", "skewy", "translate",
-        "translate3d", "translatex", "translatey", "translatez"]:
-      return false
-  true
+  isCompleteFunction(text) and validTransformList(text)
+
+const ownGrammarProperties = ["rotate", "translate", "scale",
+  "transform-origin", "font", "transition", "perspective", "text-indent",
+  "flex"]
+  ## Properties judged as a whole by their own grammar, not by the value
+  ## kinds and units of the single-value rules.
+
+func ownGrammarProblem(propName, raw: string): string =
+  ## Why ``raw`` is not a value of ``propName`` (one of
+  ## `ownGrammarProperties`), or "" when it is one.
+  let text = raw.strip().toLowerAscii()
+  if text in cssWideKeywords or "var(" in text: return ""
+  case propName
+  of "rotate":
+    if validRotateProperty(text): ""
+    else: "rotate takes none, an angle, or an axis (x, y, z or three numbers) and an angle."
+  of "translate":
+    if validTranslateProperty(text): ""
+    else: "translate takes none, or one or two lengths or percentages and an optional z length."
+  of "scale":
+    if validScaleProperty(text): ""
+    else: "scale takes none, or one to three numbers or percentages."
+  of "transform-origin":
+    if validTransformOrigin(text): ""
+    else: "transform-origin takes position keywords or lengths and percentages for x and y, and an optional z length."
+  of "font":
+    if validFontShorthandValue(text): ""
+    else: "font takes a system font, or optional style, variant, weight and width, then a size, an optional / line-height, and a family list."
+  of "perspective":
+    if validPerspectiveProperty(text): ""
+    else: "perspective takes none or a non-negative length."
+  of "text-indent":
+    if validTextIndent(text): ""
+    else: "text-indent takes a length or percentage, with optional hanging and each-line."
+  of "flex":
+    if validFlexShorthand(text): ""
+    else: "flex takes none, or a grow factor, an optional shrink factor and a basis (non-negative factors; basis auto, content or a non-negative length or percentage)."
+  of "transition":
+    if validTransitionShorthand(text): ""
+    else: "transition takes comma-separated transitions, each a property, a non-negative duration, an easing function and a delay, each at most once."
+  else: ""
+
+func cssValueKindWords(kind: CSSValueKind): string =
+  ## A value kind as a refusal names it to the user (never the enum name).
+  case kind
+  of cvkKeyword: "this keyword"
+  of cvkLength: "a length"
+  of cvkPercentage: "a percentage"
+  of cvkLengthPercentage: "a length or percentage"
+  of cvkColor: "a colour"
+  of cvkGradient: "a gradient"
+  of cvkShadow: "a shadow"
+  of cvkFontStack: "a font family list"
+  of cvkZIndex: "a number"
+  of cvkOpacity: "an opacity"
+  of cvkTimingFunction: "a timing function"
+  of cvkTokenReference: "a design token"
+  of cvkTransform: "a transform"
+  of cvkTransition: "a transition"
+  of cvkFilter: "a filter"
+  of cvkOverflow: "an overflow value"
+  of cvkAccessibility: "an accessibility value"
+
+const nonNegativeLengthProperties = ["width", "height", "min-width",
+  "min-height", "max-width", "max-height", "block-size", "inline-size",
+  "min-block-size", "min-inline-size", "max-block-size", "max-inline-size",
+  "font-size", "line-height", "gap", "row-gap", "column-gap", "border-width",
+  "border-top-width", "border-right-width", "border-bottom-width",
+  "border-left-width", "column-width", "column-rule-width", "flex-basis"]
+  ## Properties whose lengths and percentages have no negative values: CSS
+  ## Sizing 3 §3.1-3.3 and CSS Logical 1 §4 (sizes), CSS Fonts 4 §2.5
+  ## (font-size), CSS Inline 3 §4.2 (line-height), CSS Box Alignment 3 §8.1
+  ## (gaps), CSS Backgrounds 3 §4.3 (`<line-width>`), CSS Multi-column 1
+  ## §2.1 and §4.2, and CSS Flexbox 1 §7.3.3 (flex-basis takes `<'width'>`).
+  ## perspective has its own grammar. Padding, radii and outline widths
+  ## keep their own messages below.
 
 func cssDiagnostic(kind: PropertyEditDiagnosticKind; prop: PropertyInfo;
     message: string): PropertyEditDiagnostic =
@@ -1797,34 +2114,169 @@ func cssDiagnostic(kind: PropertyEditDiagnosticKind; prop: PropertyInfo;
     line: prop.sourceLine,
     property: prop.name)
 
-proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
-    normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
-  if request.newValue.strip.len == 0:
-    return @[]
+proc cssComponentAccepted(property, value: string): bool
 
+func cssLengthTakingProperty(propName: string): bool =
+  ## Whether ``propName`` takes a length in CSS where the editor's value
+  ## categories do not list one (or not every form of one), so that a
+  ## length it refuses there is one it cannot check, not one the property
+  ## refuses: `border-spacing` (CSS Tables 3 §6.2), `border-image-width` and
+  ## `border-image-outset` (Backgrounds 3 §6.5-6.6), a side's border
+  ## shorthand (§4.4, its width), `background` (§3.10, its position and
+  ## size), `column-width` and `column-rule-width` (Multi-column 1 §2.1,
+  ## §4.2), `stroke-width` (SVG 2), `tab-size` (Text 3 §4.2),
+  ## `text-decoration-thickness` and `text-underline-offset` (Text
+  ## Decoration 4 §2.4, §2.7), `scroll-margin*` and `scroll-padding*`
+  ## (Scroll Snap 1 §4.1-4.2), `word-spacing` and `outline-width`.
+  propName in ["word-spacing", "outline-width", "border-spacing",
+    "border-image-width", "border-image-outset", "border-top", "border-right",
+    "border-bottom", "border-left", "background", "column-width",
+    "column-rule-width", "stroke-width", "tab-size",
+    "text-decoration-thickness", "text-underline-offset"] or
+    propName.startsWith("scroll-margin") or propName.startsWith("scroll-padding")
+
+func cssNumberTakingProperty(propName: string): bool =
+  ## Of `cssLengthTakingProperty`'s properties, those that also take a plain
+  ## number: `tab-size` (Text 3 §4.2), `border-image-width` and
+  ## `border-image-outset` (Backgrounds 3 §6.5-6.6), `stroke-width` (SVG 2).
+  propName in ["tab-size", "border-image-width", "border-image-outset",
+    "stroke-width"]
+
+func cssPercentTakingProperty(propName: string): bool =
+  ## Of `cssLengthTakingProperty`'s properties, those that also take a
+  ## percentage.
+  propName in ["border-image-width", "background", "stroke-width",
+    "text-decoration-thickness", "text-underline-offset"] or
+    propName.startsWith("scroll-padding")
+
+func borderPropertyTakesColour(propName: string): bool =
+  ## Of the border category and the `border-*` properties, those whose own
+  ## grammar takes a colour: the colour longhands, `border`, a side's or a
+  ## logical side's shorthand (CSS Backgrounds 3 §4.1, §4.4; CSS Logical 1)
+  ## and `outline` (CSS UI 4).
+  propName.endsWith("-color") or propName in ["border", "border-top",
+    "border-right", "border-bottom", "border-left", "border-block",
+    "border-inline", "border-block-start", "border-block-end",
+    "border-inline-start", "border-inline-end", "outline"]
+
+proc cssValueShapeDiagnostics(prop: PropertyInfo;
+    normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
+  ## The single-value rules: the value's kind, unit, range and keyword.
   let category = cssPropertyCategory(prop.name)
   let allowed = allowedValueKinds(category)
   let propName = prop.name.normalizedCssName()
   let raw = normalized.raw.strip()
+  if propName in ownGrammarProperties and normalized.kind != cvkTokenReference:
+    let problem = ownGrammarProblem(propName, raw)
+    if problem.len > 0:
+      result.add cssDiagnostic(pedInvalidCssValue, prop, problem)
+    return
   let isRadius = propName == "border-radius" or
     (propName.startsWith("border-") and propName.endsWith("-radius"))
-  if (isRadius and normalized.kind notin {cvkKeyword, cvkLength,
+  # Two properties the category table leaves without lengths take them:
+  # `word-spacing` a length or percentage like `letter-spacing` (CSS Text 4
+  # §8.1), `outline-width` a `<line-width>` length (CSS UI 4 §4.2).
+  let spacingLength = (propName == "word-spacing" and
+      normalized.kind in {cvkLength, cvkPercentage, cvkLengthPercentage}) or
+    (propName == "outline-width" and
+      normalized.kind in {cvkLength, cvkLengthPercentage})
+  # A border width is a `<line-width>` (CSS Backgrounds 3 §4.3): the border
+  # category's colours are the colour longhands' and the shorthand's, not
+  # the widths'. `border-image-width` is not one (§6.5: lengths, percentages,
+  # numbers or auto); it refuses a colour too, in the general words.
+  let isBorderWidth = propName == "border-width" or
+    (propName.startsWith("border-") and propName.endsWith("-width"))
+  let isLineWidth = isBorderWidth and propName != "border-image-width"
+  # The border category lists colours for its colour longhands and its
+  # shorthands; a border property whose own grammar takes none refuses one:
+  # a style is keywords (CSS Backgrounds 3 §4.2), border-spacing lengths and
+  # border-collapse a keyword (CSS Tables 3), border-image* an image,
+  # numbers or keywords (Backgrounds 3 §6), outline-offset a length (CSS UI 4).
+  let colourNotTaken = normalized.kind == cvkColor and
+    (propName.startsWith("border") or category == cpcBorder) and
+    not borderPropertyTakesColour(propName)
+  # Text that first reads as a length but is no list of lengths (`2 px`,
+  # `opacity 1s`) in a property that takes lengths: a kind sentence would
+  # call it a length the property refuses; the reason that says what is
+  # wrong with it comes later and is the one shown.
+  var unchecked = false
+  let misreadLength = cssLengthTakingProperty(propName) and
+    normalized.kind == cvkLength and not raw.splitWhitespace().allIt(
+      splitCssDimension(it).number.len > 0 and
+      splitCssDimension(it).unit.toLowerAscii() in cssLengthUnits)
+  if not spacingLength and ((isRadius and normalized.kind notin {cvkKeyword, cvkLength,
       cvkPercentage, cvkLengthPercentage, cvkTokenReference}) or
+      (isBorderWidth and normalized.kind == cvkColor) or colourNotTaken or
       (not isRadius and normalized.kind notin allowed and not (
-      propName == "opacity" and normalized.kind == cvkOpacity)):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "This property does not accept " & $normalized.kind & " values.")
+      propName == "opacity" and normalized.kind == cvkOpacity))):
+    # A math function reads as a length-or-percentage before its operands
+    # are typed. In a property that takes lengths or percentages that kind
+    # is no reason: the math function's own check below says what is wrong
+    # (`calc(2)` in font-size is a number, `calc(1px + )` is incomplete), so
+    # the kind sentence, which would say the property takes no lengths, is
+    # left out when that check refuses, and is put in words that hold when
+    # it does not (the value is still refused, as before).
+    # Some properties take lengths in CSS although their category here does
+    # not list them, or not every form of one (`cssLengthTakingProperty`).
+    let lengthInCss = cssLengthTakingProperty(propName)
+    let takesLengths = isRadius or isBorderWidth or lengthInCss or
+      allowed.anyIt(it in {cvkLength, cvkPercentage, cvkLengthPercentage})
+    # Such a length the editor's category refuses is one it cannot check,
+    # not one the property refuses.
+    # (Lengths only: `opacity 1s` or `2 px` is no list of lengths, whatever
+    # kind it first reads as.)
+    let lengthList = raw.splitWhitespace().allIt(
+      splitCssDimension(it).number.len > 0 and
+      splitCssDimension(it).unit.toLowerAscii() in cssLengthUnits)
+    # A math value is unchecked only when it is well formed as a length (or
+    # a length-percentage, where the property takes percentages): malformed
+    # math (`calc(1px + )`, `calc(10px + 1s)`) is refused for that, with the
+    # calc() reason below, whatever the property's lengths.
+    # (A number too, where the property takes one: `tab-size: calc(2)`.)
+    var mathTypes = if cssPercentTakingProperty(propName): cssLengthPercentTypes
+                    else: cssLengthTypes
+    if cssNumberTakingProperty(propName): mathTypes.incl cmtNumber
+    let wellFormedMath = normalized.kind == cvkLengthPercentage and
+      (not raw.toLowerAscii().startsWith("calc(") or
+       cssMathFunctionCall(raw, mathTypes))
+    let uncheckedLength = lengthInCss and
+      ((normalized.kind == cvkLength and lengthList) or
+       wellFormedMath or
+       (normalized.kind == cvkPercentage and cssPercentTakingProperty(propName)))
+    # For these the calc() check below does not know their lengths either,
+    # so its sentence would call a well-formed calc() malformed: the
+    # unchecked-length reason comes first instead.
+    let mathValue = normalized.kind == cvkLengthPercentage and takesLengths and
+      not uncheckedLength
+    let mathRefused = mathValue and raw.toLowerAscii().startsWith("calc(") and
+      not cssMathFunctionCall(raw, cssMathTypesFor(propName, cssComponentAccepted))
+    unchecked = uncheckedLength and not (isLineWidth and normalized.kind == cvkColor)
+    if not mathRefused:
+      result.add cssDiagnostic(pedInvalidCssValue, prop,
+        if isLineWidth and normalized.kind == cvkColor:
+          "`" & propName & "` takes a width (a length, thin, medium or thick), not a colour."
+        elif uncheckedLength:
+          "The editor cannot check " & raw & " for `" & propName &
+            "` yet, so it is not written."
+        else:
+          "`" & propName & "` does not take " & cssValueKindWords(normalized.kind) &
+            " (" & raw & ").")
 
   if hasUnsupportedNumericUnit(raw):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Unsupported CSS unit in '" & raw & "'.")
-  if normalized.kind == cvkLength and normalized.unit notin ["px", "rem", "em",
-      "vw", "vh", "ch", "ms", "s"]:
+  if normalized.kind == cvkLength and
+      normalized.unit.toLowerAscii() notin cssLengthUnits and
+      normalized.unit notin ["ms", "s"]:
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Unsupported CSS length unit '" & normalized.unit & "'.")
   if normalized.kind == cvkLength:
     var parsed = 0.0
-    if not tryParseFloatValue(raw[0 ..< raw.len - normalized.unit.len], parsed):
+    let amount = raw[0 ..< raw.len - normalized.unit.len]
+    # The amount is one CSS number token (CSS Syntax 3 §4.3.12): `1.px` is
+    # a number, a `.` and an identifier, not a dimension.
+    if not tryParseFloatValue(amount, parsed) or
+        splitCssDimension(amount).number != amount:
       result.add cssDiagnostic(pedInvalidCssValue, prop,
         "CSS length values must use a numeric amount.")
     if normalized.unit in ["ms","s"] and propName notin
@@ -1832,7 +2284,8 @@ proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
       result.add cssDiagnostic(pedInvalidCssValue,prop,"This property requires a spatial CSS length unit.")
   if normalized.kind == cvkPercentage:
     var parsed = 0.0
-    if raw.len <= 1 or not tryParseFloatValue(raw[0 ..< raw.len - 1], parsed):
+    if raw.len <= 1 or not tryParseFloatValue(raw[0 ..< raw.len - 1], parsed) or
+        splitCssDimension(raw[0 ..< raw.len - 1]).number != raw[0 ..< raw.len - 1]:
       result.add cssDiagnostic(pedInvalidCssValue, prop,
         "CSS percentage values must use a numeric amount.")
   if normalized.kind in {cvkLength, cvkPercentage} and
@@ -1841,6 +2294,14 @@ proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
         (propName.startsWith("border-") and propName.endsWith("radius"))):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Padding and corner radius values cannot be negative.")
+  if propName in nonNegativeLengthProperties and
+      normalized.kind in {cvkLength, cvkPercentage} and normalized.numeric < 0:
+    result.add cssDiagnostic(pedInvalidCssValue, prop,
+      propName & " cannot be negative.")
+  if propName == "outline-width" and normalized.kind == cvkLength and
+      normalized.numeric < 0:
+    result.add cssDiagnostic(pedInvalidCssValue, prop,
+      "Outline widths cannot be negative.")
   if propName in ["transition-duration", "transition-delay", "animation-duration",
       "animation-delay"] and normalized.kind == cvkLength and
       normalized.numeric < 0:
@@ -1857,9 +2318,15 @@ proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
       result.add cssDiagnostic(pedInvalidCssValue, prop,
         "Opacity must be numeric.")
   if normalized.kind == cvkZIndex:
+    # `auto | <integer>` (CSS 2.1 §9.9.1): a sign and digits only, so a
+    # fraction or an exponent (`1.0`, `1e2`, `1e-2`) is refused, as `order`
+    # refuses it (``cssIntegerText``, CSS Values 4 §5.2).
+    # `auto` is z-index's keyword (CSS 2.1 §9.9.1, CSS Positioned Layout 3
+    # §4.1), in any case.
     var parsed = 0.0
-    if normalized.canonical.contains(".") or
-        not tryParseFloatValue(normalized.canonical, parsed):
+    if normalized.canonical.strip().toLowerAscii() != "auto" and
+        (not cssIntegerText(normalized.canonical) or
+        not tryParseFloatValue(normalized.canonical, parsed)):
       result.add cssDiagnostic(pedInvalidCssValue, prop,
         "z-index must be an integer.")
   if normalized.kind == cvkColor and not validCssColorLiteral(raw):
@@ -1874,43 +2341,305 @@ proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
   if normalized.kind == cvkGradient and not raw.endsWith(")"):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Gradient values must be complete function calls.")
-  if normalized.kind == cvkTimingFunction and raw notin ["ease", "linear",
-      "ease-in", "ease-out", "ease-in-out", "step-start", "step-end"] and
-      not raw.startsWith("cubic-bezier(") and not raw.startsWith("steps("):
+  if normalized.kind == cvkTimingFunction and isCompleteFunction(raw) and
+      not validTimingFunctionList(raw.toLowerAscii()):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Timing functions must use a known keyword or function.")
   if normalized.kind == cvkTimingFunction and not isCompleteFunction(raw):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Timing function calls must be complete.")
+  if normalized.kind == cvkLengthPercentage and
+      raw.toLowerAscii().startsWith("calc(") and
+      not cssMathFunctionCall(raw, cssMathTypesFor(propName, cssComponentAccepted)):
+    result.add cssDiagnostic(pedInvalidCssValue, prop,
+      "calc() must hold a complete, finite expression whose operands have the types this property takes.")
   if normalized.kind == cvkOverflow and not validKeywordForProperty(propName, raw):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Unsupported keyword '" & raw & "' for " & propName & ".")
-  if propName in ["filter", "backdrop-filter"] and not validFilterValue(raw):
+  if propName in ["filter", "backdrop-filter"] and not validFilterList(raw.toLowerAscii()):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Filter values must use supported CSS filter functions.")
-  if propName in ["transform", "transform-origin", "translate", "scale",
-      "rotate"] and not validTransformValue(raw):
+  if propName == "transform" and not validTransformValue(raw):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Transform values must use supported CSS transform functions.")
+  if propName in ["transition-property", "transition-duration",
+      "transition-delay"] and not validTransitionValue(propName, raw):
+    result.add cssDiagnostic(pedInvalidCssValue, prop,
+      if propName == "transition-property":
+        "Transition property must be all, none, or CSS property names."
+      else:
+        "Transition times must be comma-separated durations in s or ms.")
+  if propName in ["box-shadow", "text-shadow"] and not validShadowValue(raw):
+    result.add cssDiagnostic(pedInvalidCssValue, prop,
+      "Shadow values must be none or complete shadow layers.")
   if propName == "aspect-ratio" and not validAspectRatio(raw):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Aspect ratio must be auto or a positive width / height pair.")
-  if normalized.kind == cvkKeyword and not validKeywordForProperty(propName, raw):
+  if (normalized.kind == cvkKeyword or (propName in keywordOnlyProperties and
+      normalized.kind in {cvkLength, cvkPercentage})) and
+      not validKeywordForProperty(propName, raw):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Unsupported keyword '" & raw & "' for " & propName & ".")
+  if propName == "font-family" and not validFontFamilyList(raw):
+    result.add cssDiagnostic(pedInvalidCssValue, prop,
+      "Font families must be a comma-separated list of names or quoted strings.")
+  # A property with a grammar of its own (a shadow, a transform, a filter, a
+  # transition time list, an aspect ratio, a family list) says what is wrong
+  # in its own words. Its reason is the true one for any value it refuses, a
+  # lone math function included (`box-shadow: calc(10px + 5px)` is a length,
+  # not a shadow layer, but box-shadow does take lengths, inside one), so it
+  # comes first -- the reason a row shows -- and the generic kind and calc()
+  # sentences, which would say the property takes no lengths or that a
+  # well-formed calc() is malformed, are left out (the value is refused all
+  # the same).
+  const grammarReasons = [
+    "Filter values must use supported CSS filter functions.",
+    "Transform values must use supported CSS transform functions.",
+    "Transition property must be all, none, or CSS property names.",
+    "Transition times must be comma-separated durations in s or ms.",
+    "Shadow values must be none or complete shadow layers.",
+    "Aspect ratio must be auto or a positive width / height pair.",
+    "Font families must be a comma-separated list of names or quoted strings."]
+  # An unchecked length is refused for that alone: the calc() and amount
+  # checks below read the property with the same incomplete grammar, so
+  # their sentences would call a well-formed value malformed.
+  if unchecked:
+    result = result.filterIt(not it.message.startsWith("calc() must hold") and
+      it.message != "CSS length values must use a numeric amount.")
+    # A reason the property's own range gives (`column-width` cannot be
+    # negative) says more than that the editor cannot check it: it leads.
+    if result.len > 1 and result[0].message.startsWith("The editor cannot check "):
+      result.add result[0]
+      result.delete(0)
+  if misreadLength and result.len > 1 and
+      result[0].message.startsWith("`" & propName & "` does not take "):
+    result.delete(0)
+  var own = -1
+  for i, d in result:
+    if d.message in grammarReasons:
+      own = i
+      break
+  if own >= 0:
+    let kindPrefix = "`" & propName & "` does not take "
+    var ordered = @[result[own]]
+    for i, d in result:
+      if i == own or d.message.startsWith(kindPrefix) or
+          d.message.startsWith("calc() must hold a complete"):
+        continue
+      ordered.add d
+    result = ordered
+
+proc cssValueDiagnostics(prop: PropertyInfo;
+    normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
+  ## A value a whole-value grammar shows valid (a CSS-wide keyword, a list,
+  ## a multi-component value, checked function arguments) is accepted;
+  ## anything else is judged by the single-value rules.
+  let propName = prop.name.normalizedCssName()
+  if (propName in gridLineProperties or propName in counterProperties) and
+      normalized.kind != cvkTokenReference:
+    # A whole-value grammar decides these on its own (CSS Grid 2 §8.3-8.4,
+    # CSS Lists 3 §4), whatever single value the text first parses as:
+    # `grid-row: 1 / -1 / 2` or `( 1 ) / ( 3 )` is not a placement however
+    # its parts read.
+    if validGridLineOrCounterValue(propName, normalized.raw):
+      return @[]
+    return @[cssDiagnostic(pedInvalidCssValue, prop,
+      if propName in counterProperties:
+        propName & " must be none or counter names, each optionally " &
+          "followed by an integer."
+      else:
+        propName & " must be " & (case propName
+          of "grid-row", "grid-column": "one or two grid lines separated by /"
+          of "grid-area": "one to four grid lines separated by /"
+          else: "one grid line") &
+          ": auto, a line name, a non-zero integer with an optional name, " &
+          "or span with a positive integer, a name, or both.")]
+  if cssValueAcceptedByGrammar(propName, normalized.raw.strip(),
+      cssComponentAccepted):
+    return @[]
+  result = cssValueShapeDiagnostics(prop, normalized)
+  if result.len > 0 and multiComponentLimit(propName) > 0:
+    # A list of the property's own values: name the first part it refuses.
+    let parts = cssSpaceItems(normalized.raw.strip())
+    if parts.len > 1:
+      for part in parts:
+        if part == "/": continue
+        let partProblems = cssValueShapeDiagnostics(prop,
+          parseCssPropertyValue(prop.name, part, normalized.variant))
+        if partProblems.len > 0 and not cssValueAcceptedByGrammar(propName,
+            part, cssComponentAccepted):
+          # First, so the row shows the part it refuses.
+          result.insert(cssDiagnostic(pedInvalidCssValue, prop,
+            "In '" & part & "': " & partProblems[0].message), 0)
+          break
+
+proc cssComponentAccepted(property, value: string): bool =
+  cssValueDiagnostics(PropertyInfo(name: property, directStyleAllowed: true),
+    parseCssPropertyValue(property, value)).len == 0
+
+func designTokenSpelling(raw: string): bool =
+  ## Whether ``raw`` is in one of the design-schema token spellings
+  ## (`token(key)`, `$key`), which are not CSS and are written in the
+  ## `token(key)` form (`parseCssPropertyValue`). Such a value holding a
+  ## `var()` -- `$a var(--b)` -- would be written changed, so the parse-time
+  ## relaxation below does not admit it (editor spec "Planned interaction
+  ## parity": a value is written as it is or refused, never changed). A
+  ## value starting with `var(--` is written as typed and is not one.
+  tokenNameFromRaw(raw).len > 0 and not raw.strip().startsWith("var(--")
+
+proc validateCssValue(prop: PropertyInfo; request: PropertyEditRequest;
+    normalized: CSSPropertyValue; varRelaxed: bool): seq[PropertyEditDiagnostic]
+
+proc arithmeticReading(property, raw: string): tuple[count: int, value: string]
+
+func spacedUnitText(raw: string): string =
+  ## `2 px` -> `2px`: the text joined, when ``raw`` is one number, white
+  ## space and a CSS unit or `%`; else "".
+  let parts = raw.strip().splitWhitespace()
+  if parts.len != 2: return ""
+  let (number, unit) = splitCssDimension(parts[0])
+  if number.len == 0 or number != parts[0] or unit.len > 0: return ""
+  let u = parts[1].toLowerAscii()
+  if u == "%" or u in cssLengthUnits or u in ["deg", "rad", "grad", "turn",
+      "s", "ms", "hz", "khz", "dpi", "dpcm", "dppx", "x", "fr"]:
+    parts[0] & parts[1]
+  else: ""
+
+const SharedDisplayContentsMessage = "Shared display: contents edits are " &
+  "not allowed because descendants lose layout ownership."
+
+func setsDisplayContents(property: string; value: CSSPropertyValue): bool =
+  ## Whether ``value`` is `display: contents` as CSS reads it: comments are
+  ## not part of a value, and a keyword is the name it spells in any case.
+  ## A value whose keyword only the element can tell (`var()`, `inherit`) is
+  ## not known here to be it.
+  property.normalizedCssName() == "display" and
+    keywordText(value.canonical.withoutCssComments()) == "contents"
+
+proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
+    normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
+  result = validateCssValue(prop, request, normalized,
+    not designTokenSpelling(normalized.raw))
+  # A number and its unit separated by a space (`2 px`) are two values to
+  # CSS (Syntax 3 §4.3.3: a dimension is a number immediately followed by
+  # its unit). That is what is wrong with it, so it is the reason shown,
+  # ahead of what the property's grammar makes of the two parts.
+  # The joined text is offered only when the property takes it; otherwise
+  # the property's own reason leads and the space is noted after it.
+  if result.len > 0:
+    let spaced = spacedUnitText(normalized.raw)
+    if spaced.len > 0:
+      result = result.filterIt(it.message notin [
+        "CSS length values must use a numeric amount.",
+        "CSS percentage values must use a numeric amount."])
+      var joined = request
+      joined.newValue = spaced
+      let joinedReasons = validateCssValue(prop, joined,
+        parseCssPropertyValue(prop.name, spaced, normalized.variant),
+        not designTokenSpelling(spaced))
+      if joinedReasons.len == 0:
+        result.insert(cssDiagnostic(pedInvalidCssValue, prop, "`" &
+          normalized.raw.strip() & "`: a unit must touch its number (write `" &
+          spaced & "`)."), 0)
+      else:
+        # Nothing but the space was said about it: the property's reason is
+        # the one the joined text meets (`font-size: -1.5 em` -> font-size
+        # cannot be negative).
+        if result.len == 0: result.add joinedReasons[0]
+        result.add cssDiagnostic(pedInvalidCssValue, prop, "`" &
+          normalized.raw.strip() & "`: a unit must touch its number.")
+  # Text typed as arithmetic that CSS reads as several values (`100 -50px`),
+  # refused although its arithmetic result would be accepted, is refused
+  # with that reading named, not only the property's grammar.
+  if result.len > 0:
+    let reading = arithmeticReading(prop.name, normalized.raw)
+    if reading.value.len > 0:
+      var evaluated = request
+      evaluated.newValue = reading.value
+      if validateCssValue(prop, evaluated,
+          parseCssPropertyValue(prop.name, reading.value, normalized.variant),
+          true).len == 0:
+        result[0].message = "`" & normalized.raw.strip() & "` was read as " &
+          $reading.count & " values, not as one expression: a sign " &
+          "attached to a number after a space starts a new value. For " &
+          "arithmetic, put spaces on both sides of the operator " &
+          "(`100 - 50px`). " & result[0].message
+
+proc validateCssValue(prop: PropertyInfo; request: PropertyEditRequest;
+    normalized: CSSPropertyValue; varRelaxed: bool): seq[PropertyEditDiagnostic] =
+  if request.newValue.strip.len == 0:
+    return @[]
+  # One declaration value, with every var() well formed (CSS Variables 1 §3;
+  # editor spec "Raw CSS toggle"). An open comment is reported by the
+  # comment handling below.
+  let structure = declarationValueProblem(normalized.raw)
+  if structure.len > 0 and structure != "A comment in the value is not closed.":
+    return @[cssDiagnostic(pedInvalidCssValue, prop, structure)]
+  if "/*" in normalized.raw:
+    # A comment is not part of the value (CSS Syntax 3 §4.3.2): the value
+    # around it is what is checked. One left open swallows what follows.
+    let (closed, stripped) = stripCssComments(normalized.raw)
+    if not closed:
+      return @[cssDiagnostic(pedInvalidCssValue, prop,
+        "A comment in the value is not closed.")]
+    if stripped.strip.len == 0:
+      return @[cssDiagnostic(pedInvalidCssValue, prop,
+        "A value cannot be only a comment.")]
+    if stripped != normalized.raw:
+      var bare = request
+      bare.newValue = stripped
+      return validateCssValue(prop, bare,
+        parseCssPropertyValue(prop.name, stripped, normalized.variant),
+        varRelaxed)
+  # Checked once comments are gone: a comment ends the name before it.
+  if hasVarReference(normalized.raw):
+    let reference = varReferenceProblem(normalized.raw)
+    if reference.len > 0:
+      return @[cssDiagnostic(pedInvalidCssValue, prop, reference)]
+  # A value holding a well-formed var() is valid at parse time (CSS
+  # Variables 1 §3.1): whatever the text beside the reference, it is not
+  # judged by the property's grammar, even beside a CSS-wide keyword. The
+  # reference is matched as CSS reads it (CSS Syntax 3): the function name
+  # in any case, with whitespace or comments inside the parentheses, which
+  # `hasVarReference` and `varReferenceProblem` above already allow. A value
+  # in a design-schema token spelling (`designTokenSpelling`), which would
+  # be written changed, is judged as before, by the property's grammar,
+  # except beside a CSS-wide keyword. This is the one place that
+  # relaxation lives.
+  let hasVar = hasVarReference(normalized.raw)
+  let wideAmongParts = cssWideKeywordAmongParts(normalized.raw)
+  if wideAmongParts and not hasVar:
+    return @[cssDiagnostic(pedInvalidCssValue, prop,
+      "A CSS-wide keyword (inherit, initial, unset, revert, revert-layer) must be the whole value.")]
+  let parseTimeValid = hasVar and (varRelaxed or wideAmongParts)
+  result = if parseTimeValid: @[] else: cssValueDiagnostics(prop, normalized)
   if normalized.kind == cvkTokenReference and normalized.tokenName.len == 0:
     result.add cssDiagnostic(pedInvalidTokenReference, prop,
       "Token references must name a token.")
-  if normalized.kind == cvkTokenReference and normalized.tokenName == "missing":
-    result.add cssDiagnostic(pedInvalidTokenReference, prop,
-      "Unknown design token '" & normalized.tokenName & "'.")
-  if propName == "display" and
-      normalized.canonical == "contents" and prop.sharedCount > 0:
+  if prop.sharedCount > 0 and prop.name.setsDisplayContents(normalized):
     result.add cssDiagnostic(pedInvalidPropertyCombination, prop,
-      "Shared display: contents edits are not allowed because descendants lose layout ownership.")
+      SharedDisplayContentsMessage)
   if prop.origin == poSetStyle and not prop.directStyleAllowed:
     result.add cssDiagnostic(pedSchemaViolation, prop,
       "Direct style edits are blocked unless the project source map explicitly allows them.")
+
+func capturedWithoutProvenance*(originDetail: string): bool =
+  ## True when ``originDetail`` marks a value read off the rendered preview
+  ## with nothing recording what authored it: the iframe DOM bridge's named
+  ## capture (``iframe-dom:``) or its computed-style capture (``computed:``).
+  ## Both routes overwrite this detail with the authored construct
+  ## (``class:p-4``, a token reference) whenever the element's style
+  ## provenance names one (`style_provenance_decode.withStyleProvenance`,
+  ## `authoredOnlyProperties`), so the prefix survives only on a value nobody
+  ## is known to have written.
+  ##
+  ## Such a value is not text in any file, so it cannot verify a write
+  ## (`sourcePlan`'s expected old value), and it is not evidence that any
+  ## shared owner sets it: the capture gives every property a schema key
+  ## derived from the element (``<element key>.<property>``), which names
+  ## the element, not an owner (`defaultScopeIndex`).
+  originDetail.startsWith("iframe-dom:") or
+    originDetail.startsWith("computed:")
 
 func diagnostic(kind: PropertyEditDiagnosticKind; prop: PropertyInfo;
     message: string): PropertyEditDiagnostic =
@@ -1995,8 +2724,7 @@ proc sourcePlan(prop: PropertyInfo; request: PropertyEditRequest;
     # same capture by a different route and needs the same exemption; it was
     # added later and this was missed, which is exactly the kind of thing two
     # spellings of one idea cost.
-    if prop.originDetail.startsWith("iframe-dom:") or
-       prop.originDetail.startsWith("computed:"): ""
+    if prop.originDetail.capturedWithoutProvenance: ""
     else: prop.value
   let variantSuffix =
     if prop.variantKey.len > 0: ":" & prop.variantKey else: ""
@@ -2045,83 +2773,9 @@ func primitiveUnitFromText(raw: string): string =
   else:
     ""
 
-proc evalNumericExpression(raw: string; value: var float): bool =
-  let text = raw.strip()
-  if text.len == 0:
-    return false
-  var i = 0
-
-  proc skipSpaces() =
-    while i < text.len and text[i].isSpaceAscii:
-      inc i
-
-  proc parseFactor(v: var float): bool =
-    skipSpaces()
-    if i >= text.len:
-      return false
-    var sign = 1.0
-    if text[i] == '+':
-      inc i
-    elif text[i] == '-':
-      sign = -1.0
-      inc i
-    skipSpaces()
-    let start = i
-    var sawDigit = false
-    while i < text.len and (text[i].isDigit or text[i] == '.'):
-      if text[i].isDigit:
-        sawDigit = true
-      inc i
-    if not sawDigit:
-      return false
-    try:
-      v = sign * text[start ..< i].parseFloat()
-      true
-    except ValueError:
-      false
-
-  proc parseTerm(v: var float): bool =
-    if not parseFactor(v):
-      return false
-    while true:
-      skipSpaces()
-      if i >= text.len or text[i] notin {'*', '/'}:
-        return true
-      let op = text[i]
-      inc i
-      var rhs = 0.0
-      if not parseFactor(rhs):
-        return false
-      if op == '*':
-        v *= rhs
-      else:
-        if abs(rhs) < 0.000001:
-          return false
-        v /= rhs
-
-  proc parseExpr(v: var float): bool =
-    if not parseTerm(v):
-      return false
-    while true:
-      skipSpaces()
-      if i >= text.len or text[i] notin {'+', '-'}:
-        return true
-      let op = text[i]
-      inc i
-      var rhs = 0.0
-      if not parseTerm(rhs):
-        return false
-      if op == '+':
-        v += rhs
-      else:
-        v -= rhs
-
-  if not parseExpr(value):
-    return false
-  skipSpaces()
-  i == text.len
-
 func renderPrimitiveNumber(value: float): string =
+  ## A unit-cycled number (``cyclePrimitiveUnit``). Typed arithmetic is
+  ## written with ``arithmeticResultText``, not this.
   if abs(value - round(value)) < 0.000001:
     $int(round(value))
   else:
@@ -2132,12 +2786,88 @@ func renderPrimitiveNumber(value: float): string =
       rendered = rendered[0 ..< rendered.len - 1]
     rendered
 
+func arithmeticResultText(value: float): string =
+  ## The text of a typed expression's result, spelled as the numeric row
+  ## spells its committed value (``formatExactNumber``, CSS number token
+  ## text), so either path writes the same digits; never `-0`.
+  numberTokenText(if value == 0.0: 0.0 else: value)
+
+const slashSeparatedProperties = ["aspect-ratio", "border-radius",
+  "border-image", "font", "grid", "grid-area", "grid-column", "grid-row",
+  "grid-template", "background", "mask", "mask-border"]
+  ## Properties whose grammar uses `/` between components (CSS Sizing 4
+  ## §5.1, Backgrounds 3 §4.4 and §5.1, Fonts 4 §2.8, Grid 2 §7.4, §8.4,
+  ## Masking 1 §7.6 and §8.7, Backgrounds 3 §3.10): there a `/` is a
+  ## separator, never a division (`grid-row: 1 / -1`).
+
+func componentCount(text: string): int =
+  ## How many whitespace-separated values ``text`` reads as. A new value
+  ## starts where an operand follows another operand with no operator
+  ## between them (`1 -1`, `+1 +1 +1px`, `0 -16px`). A sign attached to a
+  ## number starts a new component (CSS Syntax 3 §4.3.12), so `100 -50px` is
+  ## two values, while `100 - 50px`, `100-50px`, `100 /4px` and `2 ^ 2px`
+  ## are one expression: an operator standing alone, or ending a word, or a
+  ## word starting with `*`, `/` or `^`, continues it. `^` is the numeric
+  ## field's power operator (``numeric_expression``) and no CSS value uses
+  ## it, so a spaced `^` continues the expression on every path (editor
+  ## spec "Planned interaction parity").
+  ##
+  ## A parenthesised group is one operand however it is spaced
+  ## (`( 1+2 )px`, `-( 2 + 3 )`): inside it, up to the word that closes it,
+  ## nothing starts a new value. A group is a `(` that opens a word or
+  ## follows an operator or another `(`, as the numeric field reads one. A
+  ## function's parenthesis follows its name (`rgb(0 0 0)`,
+  ## `repeat(2, 1fr)`) and keeps its arguments separate.
+  const operators = {'+', '-', '*', '/', '^'}
+  var previousIsOperand = false
+  var previousEndsInOperator = false
+  var depth = 0
+    ## Open arithmetic groups.
+  var functions: seq[bool]
+    ## Every open parenthesis, outermost first: whether it is a group.
+  for word in text.splitWhitespace():
+    let inGroup = depth > 0
+    let operatorOnly = word.allIt(it in operators)
+    let continues = word[0] in {'*', '/', '^'}
+    if result == 0 or (not inGroup and not operatorOnly and not continues and
+        previousIsOperand and not previousEndsInOperator):
+      inc result
+    for i, c in word:
+      if c == '(':
+        let group = i == 0 or word[i - 1] in operators + {'('}
+        functions.add group
+        if group: inc depth
+      elif c == ')' and functions.len > 0:
+        if functions.pop(): dec depth
+    previousIsOperand = not operatorOnly
+    previousEndsInOperator = word[^1] in operators
+
+func severalComponents(text: string): bool =
+  componentCount(text) > 1
+
 proc normalizePrimitiveInputValue*(property, raw: string): string =
   ## Normalize direct primitive input before it becomes a source plan.
+  ##
+  ## Typed arithmetic applies to a single numeric value (editor spec
+  ## "Numeric Inputs"; "Planned interaction parity": a value is written or
+  ## refused, never changed) and is evaluated by the numeric field's own
+  ## evaluator (``numeric_expression``), so an expression gives the same
+  ## result whichever path commits it. A number typed without arithmetic,
+  ## sign included, is returned as typed. A value of several components (`flex: 1 -1`,
+  ## `margin: 0 -16px`) or one whose `/` is a separator
+  ## (`grid-row: 1 / -1`) is returned as typed, for the property's own
+  ## validation to admit or refuse.
   let text = raw.strip()
   if text.len == 0:
     return ""
-  if property.normalizedCssName() == "aspect-ratio" and text.contains("/"):
+  let prop = property.normalizedCssName()
+  # A custom property's value is arbitrary tokens (CSS Variables 1 §2): it is
+  # written as typed, whatever it holds.
+  if prop.startsWith("--"):
+    return text
+  if prop in slashSeparatedProperties and text.contains("/"):
+    return text
+  if severalComponents(text):
     return text
   if text.startsWith("token(") or text.startsWith("var(") or
       text.startsWith("rgb") or text.startsWith("hsl") or text.contains("gradient("):
@@ -2146,12 +2876,33 @@ proc normalizePrimitiveInputValue*(property, raw: string): string =
   let expr =
     if unit.len > 0: text[0 ..< text.len - unit.len].strip()
     else: text
-  if not expr.anyIt(it in {'+', '-', '*', '/'}):
+  # A number typed without arithmetic, sign included (`+2`, `-0px`, `1e-2`),
+  # is written exactly as typed ("Numeric Inputs").
+  if not expr.hasArithmetic():
     return text
-  var computed = 0.0
-  if evalNumericExpression(expr, computed):
-    return renderPrimitiveNumber(computed) & unit
+  let computed = evaluateNumericExpression(expr)
+  if computed.isSome:
+    return arithmeticResultText(computed.get) & unit
   text
+
+proc arithmeticReading(property, raw: string): tuple[count: int, value: string] =
+  ## When ``raw`` is read as several values (`100 -50px`) but would be one
+  ## arithmetic expression if its spaces were ignored, how many values it
+  ## reads as and what the expression evaluates to; else (0, "").
+  let text = raw.strip()
+  let prop = property.normalizedCssName()
+  if prop.startsWith("--") or
+      (prop in slashSeparatedProperties and text.contains("/")):
+    return
+  let count = componentCount(text)
+  if count < 2:
+    return
+  let unit = primitiveUnitFromText(text)
+  let expr = text[0 ..< text.len - unit.len].strip()
+  if expr.hasArithmetic():
+    let computed = evaluateNumericExpression(expr)
+    if computed.isSome:
+      result = (count, arithmeticResultText(computed.get) & unit)
 
 proc cyclePrimitiveUnit*(property, raw: string): string =
   let text = normalizePrimitiveInputValue(property, raw)
@@ -2287,6 +3038,22 @@ proc syncFlowStep(vm: EditorVM; story: StoryRef) =
       vm.flowPlayer.currentStep.val = i
       return
 
+proc clearInspectorSelection*(editor: EditorVM)
+  ## Declared here because ``setSelectedStory`` clears the selection on a story
+  ## change; defined with the inspector helpers below.
+
+proc setSelectedStory*(editor: EditorVM; story: StoryRef) =
+  ## Writes ``selectedStory`` for a route other than ``selectStory``: a flow
+  ## step, the vector editor, the browser test hook. An element belongs to the
+  ## story whose tree it came from, so a different story drops the inspector
+  ## selection, as ``selectStory`` does (PSZ-M3 notes 24 and 25). The same
+  ## story keeps its selection.
+  let changed = not sameStory(editor.selectedStory.val, story)
+  batch proc() =
+    if changed:
+      editor.clearInspectorSelection()
+    editor.selectedStory.val = story
+
 proc selectFlowStep*(editor: EditorVM; index: int): bool {.discardable.} =
   ## Select a flow step and synchronize the story, canvas item, and action.
   let steps = editor.flowPlayer.steps.val
@@ -2298,7 +3065,7 @@ proc selectFlowStep*(editor: EditorVM; index: int): bool {.discardable.} =
     return false
 
   editor.flowPlayer.currentStep.val = index
-  editor.selectedStory.val = story
+  editor.setSelectedStory(story)
   editor.activeView.val = evStoryboard
   editor.storyboard.selectedItem.val = editor.findCanvasItem(story)
   true
@@ -2357,12 +3124,26 @@ proc applyFoundationStoryScope(editor: EditorVM; story: StoryRef) =
 
 proc selectStory*(editor: EditorVM; story: StoryRef): bool {.discardable.} =
   ## Select a story and move the shell to the view that owns that story kind.
+  ##
+  ## A different story drops the inspector selection. An element belongs to
+  ## the story whose tree it came from: the workspace's initial element
+  ## (the DestinationCard root) was still selected when the URL route moved
+  ## to a page, so the status bar kept naming a component the page does not
+  ## show (PSZ-M3 note 24). Selecting the same story again keeps it.
   if not editor.hasStory(story):
     return false
 
-  # Publish one coherent selection transition before dependent views render.
+  # These fields describe one navigation. Publish a coherent state before
+  # observers rebuild surfaces/controls, rather than rendering each partial
+  # story, surface and schema update. Outermost batches flush synchronously;
+  # enclosing callers retain their own batch boundary.
+  let previous = editor.selectedStory.val
+  let changed = previous.group != story.group or previous.name != story.name or
+    previous.kind != story.kind
   batch proc() =
     let nextView = viewForStory(story)
+    if changed:
+      editor.clearInspectorSelection()
     # M-EVP-8: selecting a non-vector-symbol story while the vector editor
     # is open closes it before routing to the new view. Selecting the same
     # vector-symbol story keeps the editor open (no-op on the target /
@@ -2386,19 +3167,19 @@ proc selectStory*(editor: EditorVM; story: StoryRef): bool {.discardable.} =
     editor.syncFlowStep(story)
     editor.recordEditorTiming(epbkStorySelection, 1,
       "story-selection:" & story.group & "/" & story.name)
-    # RS-M12: publish the ``select-story`` packet to the active bridge.
-    # On the JS target, ``canvas_mount.attachIfNeeded``'s reactive
-    # effect ALSO fires `sendCurrentStory` on its next tick — the
-    # `lastSentStoryId` guard inside the bridge binding dedupes the
-    # two send paths, so packets land exactly once. This explicit
-    # call lets headless test harnesses (and any future native render
-    # surfaces) trigger the send without driving the canvas mount
-    # render effect.
-    let storyId = storyIdFor(story)
-    let kindWire = storyKindWire(story.kind)
-    if editor.streamingPreview != nil:
-      editor.streamingPreview.publishSelectStory(story.group, story.name,
-                                                  kindWire, storyId)
+  # RS-M12: publish the ``select-story`` packet to the active bridge.
+  # On the JS target, ``canvas_mount.attachIfNeeded``'s reactive
+  # effect ALSO fires `sendCurrentStory` on its next tick — the
+  # `lastSentStoryId` guard inside the bridge binding dedupes the
+  # two send paths, so packets land exactly once. This explicit
+  # call lets headless test harnesses (and any future native render
+  # surfaces) trigger the send without driving the canvas mount
+  # render effect.
+  let storyId = storyIdFor(story)
+  let kindWire = storyKindWire(story.kind)
+  if editor.streamingPreview != nil:
+    editor.streamingPreview.publishSelectStory(story.group, story.name,
+                                                kindWire, storyId)
   true
 
 proc computeVectorEditorUsages*(editor: EditorVM; symbolName: string):
@@ -2484,21 +3265,41 @@ proc findVectorSymbolStoryByComponentPath*(editor: EditorVM;
         return true
   false
 
+proc loadVectorSymbolDocument(editor: EditorVM; index: int)
+
 proc openVectorEditor*(editor: EditorVM; story: StoryRef): bool {.discardable.} =
   ## M-EVP-8: open the vector editor on the supplied vector-symbol
   ## story. Snapshots the prior view into ``previousView`` so ESC /
   ## the back affordance can restore it, populates the usage list and
   ## resets the carousel index. Returns false when ``story`` is not a
   ## vector-symbol story so callers can guard.
+  ##
+  ## The vector document becomes the chosen symbol's (editor spec "Opening
+  ## the vector editor"): an edit made on the canvas is committed against
+  ## it, so its transaction -- and the undo or redo of it -- is that
+  ## symbol's. When the document already is that symbol's it is kept: it
+  ## is the symbol's current document (every commit and history step keeps
+  ## it so). Otherwise it is imported from the symbol's content as the
+  ## symbol list holds it, which every commit and history step keeps equal
+  ## to what the symbol's file holds, so a symbol opened again shows its
+  ## edits, undo and redo as they left its file.
   if story.kind != skVectorSymbol:
     return false
   if editor.activeView.val != evVectorEditor:
     editor.previousView.val = editor.activeView.val
   editor.vectorEditorTarget.val = some(story)
+  let symbols = editor.vectorEditor.symbols.val
+  for i, sym in symbols:
+    if sym.name == story.name:
+      if editor.vectorEditor.document.val.source.symbolKey == sym.name:
+        editor.vectorEditor.selectedSymbol.val = i
+      else:
+        editor.loadVectorSymbolDocument(i)
+      break
   editor.vectorEditorUsages.val =
     editor.computeVectorEditorUsages(story.name)
   editor.vectorEditorUsageIndex.val = 0
-  editor.selectedStory.val = story
+  editor.setSelectedStory(story)
   editor.activeView.val = evVectorEditor
   true
 
@@ -2603,19 +3404,23 @@ proc setRightSidebarTab*(editor: EditorVM; tab: RightSidebarTab) =
   discard editor
   discard tab
 
+const
+  rightPanelMinWidth* = 240
+  rightPanelMaxWidth* = 420
+  leftSidebarMinWidth* = 180
+  leftSidebarMaxWidth* = 420
+  sidebarResizeKeyStep* = 16
+    ## Editor spec "Resizable sidebars": one Arrow key press on a focused
+    ## resize handle moves it by this many pixels.
+  sidebarWidthsStorageKey* = "isonim-editor-sidebar-widths"
+
 func clampRightPanelWidth*(width: int): int =
-  # M-EVP-14 Wave Chrome CR-3: lowered the minimum from 240 → 200 so the
-  # AI inspector rail can shrink below the previous floor. The reviewer
-  # consistently flagged the right-rail as dominating the editor chrome
-  # vs the preview pane; the new floor lets users (and the default
-  # below) reclaim ~40 px of horizontal real estate for the preview.
-  max(200, min(420, width))
-
-proc setRightPanelWidth*(editor: EditorVM; width: int) =
-  editor.rightPanelWidth.val = clampRightPanelWidth(width)
-
-proc adjustRightPanelWidth*(editor: EditorVM; delta: int) =
-  editor.setRightPanelWidth(editor.rightPanelWidth.val + delta)
+  ## Editor spec "Resizable sidebars": the right sidebar is clamped to
+  ## [240, 420]. M-EVP-14 CR-3 had lowered only this floor to 200, but both
+  ## right-sidebar surfaces always rendered a 240 px CSS ``min-width``, so
+  ## a 200..239 value was reported (``data-right-panel-width``) and never
+  ## shown. The VM, the drag shims and the rendered bounds now agree.
+  max(rightPanelMinWidth, min(rightPanelMaxWidth, width))
 
 func clampLeftSidebarWidth*(width: int): int =
   ## 2026-05-28: matches the [180, 420] clamp the sidebar's inline
@@ -2623,10 +3428,41 @@ func clampLeftSidebarWidth*(width: int): int =
   ## resize handle pre-clamps too (so the cursor doesn't run off the
   ## sidebar edge during a drag), but the VM also clamps so headless
   ## tests and programmatic callers can't push the signal out of range.
-  max(180, min(420, width))
+  max(leftSidebarMinWidth, min(leftSidebarMaxWidth, width))
 
-proc setLeftSidebarWidth*(editor: EditorVM; width: int) =
-  editor.leftSidebarWidth.val = clampLeftSidebarWidth(width)
+proc persistSidebarWidths*(editor: EditorVM) =
+  ## Editor spec "Resizable sidebars": both widths persist through the
+  ## platform storage seam. The setters write when a width changed, except
+  ## during a drag (``persist = false``): the drag writes once, on release.
+  ## Storage is optional; a denied or failing store keeps the widths in
+  ## memory. A no-op off the browser, like the other editor preferences.
+  when defined(js):
+    try:
+      nondet.storageSet(sidebarWidthsStorageKey,
+        $(%*{"left": editor.leftSidebarWidth.val,
+             "right": editor.rightPanelWidth.val}))
+    except: discard # Optional preference: storage denial keeps memory state.
+  else:
+    discard editor
+
+proc setRightPanelWidth*(editor: EditorVM; width: int; persist = true) =
+  let next = clampRightPanelWidth(width)
+  if next == editor.rightPanelWidth.val:
+    return
+  editor.rightPanelWidth.val = next
+  if persist:
+    editor.persistSidebarWidths()
+
+proc adjustRightPanelWidth*(editor: EditorVM; delta: int) =
+  editor.setRightPanelWidth(editor.rightPanelWidth.val + delta)
+
+proc setLeftSidebarWidth*(editor: EditorVM; width: int; persist = true) =
+  let next = clampLeftSidebarWidth(width)
+  if next == editor.leftSidebarWidth.val:
+    return
+  editor.leftSidebarWidth.val = next
+  if persist:
+    editor.persistSidebarWidths()
 
 proc adjustLeftSidebarWidth*(editor: EditorVM; delta: int) =
   editor.setLeftSidebarWidth(editor.leftSidebarWidth.val + delta)
@@ -2736,8 +3572,8 @@ func rowToElement(row: ElementLayerRow; previous: ElementRef): ElementRef =
     depth: row.depth)
 
 func rowIndex(rows: seq[ElementLayerRow]; id: string): int =
-  for i, row in rows:
-    if row.id == id:
+  for i in 0 ..< rows.len:
+    if rows[i].id == id:
       return i
   -1
 
@@ -2773,13 +3609,19 @@ proc parseLayerTreeRows(raw: string; selectedId, hoveredId: string;
     expandedIds: seq[string]): seq[ElementLayerRow] =
   if raw.strip.len == 0:
     return @[]
+  # `parseJsonText` raises `JsonParsingError` on the JS backend too, where
+  # `parseJson` lets `JSON.parse`'s JavaScript error escape; this runs in the
+  # browser on text the preview iframe sends.
   let parsed =
     try:
-      parseJson(raw)
+      parseJsonText(raw)
     except JsonParsingError:
       return @[]
   if parsed.kind != JArray:
     return @[]
+  var expandedSet = initHashSet[LayerIdKey](expandedIds.len)
+  for eid in expandedIds:
+    expandedSet.incl LayerIdKey(eid)
   for item in parsed.elems:
     if item.kind != JObject:
       continue
@@ -2799,20 +3641,100 @@ proc parseLayerTreeRows(raw: string; selectedId, hoveredId: string;
       sourceLine: item{"sourceLine"}.getInt(0),
       depth: item{"depth"}.getInt(0),
       childCount: childCount,
-      expanded: childCount > 0 and (id in expandedIds or item{"expanded"}.getBool(true)),
+      expanded: childCount > 0 and (LayerIdKey(id) in expandedSet or item{"expanded"}.getBool(true)),
       selected: id == selectedId,
       hovered: id == hoveredId,
       hidden: item{"hidden"}.getBool(false),
       locked: item{"locked"}.getBool(false))
 
+when defined(js):
+  proc previewDomLayerRowsJs*(raw: JsObject; selectedId, hoveredId: string;
+      expandedIds: seq[string]): seq[ElementLayerRow] =
+    ## Direct JS-array ingestion for the browser scene-graph reader, avoiding a
+    ## multi-megabyte `JSON.stringify` + pure-Nim `parseJson` roundtrip.
+    var n = 0
+    {.emit: [n, " = Array.isArray(", raw, ") ? ", raw, ".length : 0;"].}
+    if n <= 0:
+      return @[]
+    var expandedSet = initHashSet[LayerIdKey](expandedIds.len)
+    for eid in expandedIds:
+      expandedSet.incl LayerIdKey(eid)
+    result = newSeqOfCap[ElementLayerRow](n)
+    # Intern repeated JS strings (`parentId` matches a previously converted `id`,
+    # and `tag`/`sourceFile`/`schemaKey` repeat across thousands of rows) so
+    # `cstrToNimstr` does not allocate redundant byte arrays.
+    var strCache: JsObject
+    {.emit: [strCache, " = new Map();"].}
+    proc internCstr(cache: JsObject; c: cstring): string =
+      if c.len == 0: return ""
+      var hit: bool
+      var cached: string
+      {.emit: [
+        "var _v = ", cache, ".get(", c, ");",
+        "if (_v !== undefined) { ", hit, " = true; ", cached, " = _v; } else { ", hit, " = false; }"
+      ].}
+      if hit: return cached
+      result = $c
+      {.emit: [cache, ".set(", c, ", ", result, ");"].}
+    var i = 0
+    while i < n:
+      var idC, parentIdC, labelC, tagC, sourceKeyC, schemaKeyC, domPathC, sourceFileC: cstring
+      var sourceLine, depth, childCount: int
+      var expandedRaw, hiddenRaw, lockedRaw: bool
+      {.emit: ["""
+        var _it = """, raw, """[""", i, """];
+        if (_it) {
+          """, idC, """ = String(_it.id || '');
+          """, parentIdC, """ = String(_it.parentId || '');
+          """, tagC, """ = String(_it.tag || 'element');
+          """, labelC, """ = String(_it.label || _it.tag || 'element');
+          """, sourceKeyC, """ = String(_it.sourceKey || _it.id || '');
+          """, schemaKeyC, """ = String(_it.schemaKey || '');
+          """, domPathC, """ = String(_it.domPath || '');
+          """, sourceFileC, """ = String(_it.sourceFile || '');
+          """, sourceLine, """ = (_it.sourceLine | 0);
+          """, depth, """ = (_it.depth | 0);
+          """, childCount, """ = (_it.childCount | 0);
+          """, expandedRaw, """ = (_it.expanded !== false);
+          """, hiddenRaw, """ = Boolean(_it.hidden);
+          """, lockedRaw, """ = Boolean(_it.locked);
+        } else {
+          """, idC, """ = '';
+        }
+      """].}
+      if idC.len > 0:
+        let id = internCstr(strCache, idC)
+        result.add ElementLayerRow(
+          id: id,
+          parentId: internCstr(strCache, parentIdC),
+          label: $labelC,
+          tag: internCstr(strCache, tagC),
+          sourceKey: internCstr(strCache, sourceKeyC),
+          schemaKey: internCstr(strCache, schemaKeyC),
+          domPath: $domPathC,
+          sourceFile: internCstr(strCache, sourceFileC),
+          sourceLine: sourceLine,
+          depth: depth,
+          childCount: childCount,
+          expanded: childCount > 0 and (LayerIdKey(id) in expandedSet or expandedRaw),
+          selected: id == selectedId,
+          hovered: id == hoveredId,
+          hidden: hiddenRaw,
+          locked: lockedRaw)
+      inc i
+
 func withLayerSelection(rows: seq[ElementLayerRow]; selectedId,
     hoveredId: string; expandedIds: seq[string]): seq[ElementLayerRow] =
+  var expandedSet = initHashSet[LayerIdKey](expandedIds.len)
+  for eid in expandedIds:
+    expandedSet.incl LayerIdKey(eid)
+  result = newSeqOfCap[ElementLayerRow](rows.len)
   for row in rows:
     var copy = row
     copy.selected = copy.id == selectedId
     copy.hovered = copy.id == hoveredId
     if copy.childCount > 0:
-      copy.expanded = copy.id in expandedIds or row.expanded
+      copy.expanded = LayerIdKey(copy.id) in expandedSet or row.expanded
     result.add copy
 
 func breadcrumbTrailFrom(element: ElementRef): seq[BreadcrumbEntry] =
@@ -2907,13 +3829,19 @@ proc breadcrumbPath*(inspector: InspectorVM): tuple[
   let own = element.breadcrumbTrailFrom()
   (own, own.high)
 
-proc setSelectionTree*(inspector: InspectorVM; rows: seq[ElementLayerRow]) =
-  let selectedId = inspector.selectedElement.val.fallbackElementId()
-  inspector.layers.val = rows.withLayerSelection(selectedId,
-    inspector.hoveredElementId.val, inspector.expandedLayerIds.val)
+proc setSelectionTree*(inspector: InspectorVM; rows: seq[ElementLayerRow];
+    alreadyStyled = false) =
+  inc inspector.layersRevision
+  if alreadyStyled:
+    inspector.layers.val = rows
+  else:
+    let selectedId = inspector.selectedElement.val.fallbackElementId()
+    inspector.layers.val = rows.withLayerSelection(selectedId,
+      inspector.hoveredElementId.val, inspector.expandedLayerIds.val)
   inspector.pruneBreadcrumbTrail(rows)
 
 proc refreshLayerFlags(inspector: InspectorVM) =
+  inc inspector.layersRevision
   inspector.layers.val = inspector.layers.val.withLayerSelection(
     inspector.selectedElement.val.fallbackElementId(),
     inspector.hoveredElementId.val,
@@ -2952,6 +3880,11 @@ proc seedStyleProvenanceBindings(editor: EditorVM; element: ElementRef)
   ## ``sameTokenKey``, both defined further down this module, and the call
   ## site is selection, which is defined here.
 
+proc withSourceAuthoredValues(editor: EditorVM; element: ElementRef): ElementRef
+  ## Forward-declared: the body drafts the pending journal
+  ## (`draftedDeclarationFile`), defined further down this module, and the
+  ## call site is selection, which is defined here.
+
 proc selectInspectorElement*(editor: EditorVM; element: ElementRef;
     origin = soExternal): bool {.discardable.} =
   ## Selecting an element also publishes its *authored* style provenance:
@@ -2983,18 +3916,52 @@ proc selectInspectorElement*(editor: EditorVM; element: ElementRef;
   # rendered element and used to say so nowhere. It says so here, on the same
   # signal the inspector already renders edit diagnostics from, at the moment
   # the user looks at the element.
+  # A value the capture read off the rendered preview is the computed one
+  # (`1.5px` for an authored `1.50px`); where the project's writer reads the
+  # declaration that decides it from source, its authored text is shown and
+  # kept instead (`withSourceAuthoredValues`).
+  next = editor.withSourceAuthoredValues(next)
   editor.inspector.publishStyleProvenance(next)
   editor.inspector.selectedElement.val = next
   editor.seedStyleProvenanceBindings(next)
   editor.inspector.applyKindDefaultExpansion(next)
   editor.inspector.noteBreadcrumbSelection(next, origin)
   if editor.inspector.layers.val.len == 0:
+    inc editor.inspector.layersRevision
     editor.inspector.layers.val = @[next.rowFromElement()]
   else:
     editor.inspector.refreshLayerFlags()
   editor.recordEditorTiming(epbkElementSelection, 1,
     "element-selection:" & next.id)
   true
+
+proc refreshInspectorSelection*(editor: EditorVM; element: ElementRef): bool =
+  ## The preview read the selected element again: its values replace the ones
+  ## shown. It is no new selection, so the breadcrumb, the open sections and
+  ## the reasons shown for earlier edits stay. False when ``element`` is not
+  ## the selection.
+  let current = editor.inspector.selectedElement.val
+  let id = element.fallbackElementId()
+  if id.len == 0 or current.fallbackElementId() != id: return false
+  var next = editor.withSourceAuthoredValues(element)
+  next.id = current.id
+  if next.styleBindings.len == 0: next.styleBindings = current.styleBindings
+  editor.inspector.selectedElement.val = next
+  true
+
+proc previewReadAwaitsCommit*(editor: EditorVM): bool =
+  ## Whether an edit is on its way to the source, so a read of the preview
+  ## would come between it and its answer: a canvas drag, an edit the
+  ## automatic write has not written yet, a write in progress. A refused
+  ## write, and edits a project only stages, are not waited for. Reactive.
+  if editor.inspector.boxCanvasDraft.val.property.len > 0: return true
+  let stage = editor.workspaceEditStage.val
+  if stage in {wesApplying, wesFormatting, wesRegenerating, wesCompiling,
+      wesReloading, wesReviewing}: return true
+  let adapter = editor.workspaceEditAdapter
+  if stage != wesFailed and not adapter.isNil and not adapter.stagingOnly and
+      editor.inspector.pendingSourceEdits.val.len > 0: return true
+  editor.sourceWriteLane != nil and editor.sourceWriteLane.busy
 
 proc previewDomElementRef*(metadata: StoryRenderMetadata; tag, testId,
     className, role, elementPath, ancestry, sourceFile: string;
@@ -3003,7 +3970,7 @@ proc previewDomElementRef*(metadata: StoryRenderMetadata; tag, testId,
     fontSize, fontWeight, lineHeight, boxShadow, opacity, rectWidth,
     rectHeight, textContent, elementId, sourceKey, schemaKey, ancestorIds,
     layerTreeJson: string; styleBindings = "";
-    computedStyles = ""): ElementRef =
+    computedStyles = ""; sideRules = ""): ElementRef =
   ## Build the generic inspector selection produced by the browser iframe DOM
   ## bridge. Projects own the preview HTML/source metadata; the editor owns the
   ## normalized ElementRef and editable property model.
@@ -3129,7 +4096,7 @@ proc previewDomElementRef*(metadata: StoryRenderMetadata; tag, testId,
         ancestors = treeAncestry.labels
         parsedAncestorIds = treeAncestry.ids
 
-  ElementRef(
+  result = ElementRef(
     id: identity,
     sourceKey: if sourceKey.len > 0: sourceKey else: identity,
     domPath: elementPath,
@@ -3157,6 +4124,98 @@ proc previewDomElementRef*(metadata: StoryRenderMetadata; tag, testId,
     ancestors: ancestors,
     ancestorIds: parsedAncestorIds,
     styleBindings: styleBindings)
+  # Which declaration block decides each shorthand side, as the preview
+  # measured it: one `side<TAB>rule` line per side (`decidingRule`).
+  # The `@matched` line lists every rule matching the element.
+  for line in sideRules.splitLines():
+    let tab = line.find('\t')
+    if tab <= 0: continue
+    let side = line[0 ..< tab]
+    if side == "@matched":
+      result.matchedRules = line[tab + 1 .. ^1].split('\x1f')
+      continue
+    # `@cascade<TAB>property<TAB>decider<TAB>conditions<TAB>homes<TAB>
+    # deciders<TAB>via<TAB>undecided[<TAB>unsure[<TAB>homesAny<TAB>unsureAny
+    # <TAB>decidersAny]]`: which declaration
+    # decides the property at rest, by the preview runtime's resolver
+    # (`cascadeDecider` and the fields after it); lists separated by U+001F.
+    if side == "@cascade":
+      let answer = line[tab + 1 .. ^1].split('\t')
+      if answer.len < 4 or answer[0].len == 0: continue
+      # A line of the earlier form (no deciders) states only a decider.
+      let stated = answer.len >= 7
+      if not stated and answer[1].len == 0: continue
+      proc listed(field: string): seq[string] =
+        for name in field.split('\x1f'):
+          if name.len > 0: result.add name
+      for prop in result.properties.mitems:
+        if prop.name == answer[0]:
+          prop.cascadeDecider = answer[1]
+          prop.cascadeConditions = answer[2]
+          prop.cascadeHomes = listed(answer[3])
+          prop.cascadeStated = stated
+          prop.cascadeDeciders =
+            if stated: listed(answer[4])
+            elif answer[1].len > 0: @[answer[1]]
+            else: @[]
+          prop.cascadeVia = if stated: answer[5] else: ""
+          prop.cascadeUndecided = if stated: answer[6] else: ""
+          prop.cascadeUnsure = if answer.len >= 8: listed(answer[7]) else: @[]
+          prop.cascadeAnyStated = answer.len >= 11
+          if prop.cascadeAnyStated:
+            prop.cascadeHomesAny = listed(answer[8])
+            prop.cascadeUnsureAny = listed(answer[9])
+            prop.cascadeDecidersAny = listed(answer[10])
+      continue
+    # `@withheld<TAB>properties<TAB>reason`: what the capture did not read
+    # at rest (a state rule a running animation depends on stayed in force),
+    # the properties separated by U+001F. Each is shown empty and marked
+    # (`unmeasured`), never as the value the page shows in that state
+    # (editor spec "Visual box model": sizes and sides are read at rest).
+    if side == "@withheld":
+      let fields = line[tab + 1 .. ^1].split('\t')
+      let reason =
+        if fields.len > 1 and fields[1].strip().len > 0: fields[1].strip()
+        else: "Not measured."
+      for name in fields[0].split('\x1f'):
+        if name.len == 0: continue
+        var found = false
+        for prop in result.properties.mitems:
+          if prop.name == name:
+            prop.value = ""
+            prop.unmeasured = reason
+            found = true
+        if not found:
+          result.properties.add PropertyInfo(name: name, value: "",
+            unmeasured: reason, origin: poInherited,
+            originDetail: "iframe-dom:" & result.schemaKey & ":" & name,
+            sourceFile: result.sourceFile, sourceLine: result.sourceLine,
+            schemaKey: result.schemaKey & "." & name, directStyleAllowed: true)
+      continue
+    # `@declared<TAB>property<TAB>rule<TAB>text`: what the deciding rule's
+    # block holds for the property in the preview's stylesheet
+    # (`previewDeclared`).
+    if side == "@declared":
+      let declared = line[tab + 1 .. ^1].split('\t')
+      if declared.len < 3 or declared[0].len == 0 or declared[1].len == 0:
+        continue
+      for prop in result.properties.mitems:
+        if prop.name == declared[0]:
+          prop.previewDeclaredRule = declared[1]
+          prop.previewDeclared = declared[2 .. ^1].join("\t")
+      continue
+    # `side<TAB>rule[<TAB>specified]`: the deciding block's own text for the
+    # side when it is not a plain length becomes its authored value, so a
+    # variable or function is shown and refused by a canvas drag as written
+    # ("Visual box model": a side that is not a number cannot be dragged
+    # without replacing it), not read as the length it resolves to.
+    let columns = line[tab + 1 .. ^1].split('\t')
+    for prop in result.properties.mitems:
+      if prop.name == side:
+        prop.decidingRule = columns[0]
+        if columns.len > 1 and prop.authoredValue.len == 0:
+          prop.authoredValue = columns[1]
+          prop.authoredFromCapture = true
 
 proc previewDomElementRef*(metadata: StoryRenderMetadata; tag, testId,
     className, sourceFile: string; sourceLine: int; backgroundColor, color,
@@ -3170,10 +4229,22 @@ proc previewDomLayerRows*(raw: string; selectedId = ""; hoveredId = "";
     expandedIds: seq[string] = @[]): seq[ElementLayerRow] =
   parseLayerTreeRows(raw, selectedId, hoveredId, expandedIds)
 
+proc previewRefusesReads*(editor: EditorVM): bool
+proc refusePreviewRead*(editor: EditorVM; action: PreviewCaptureAction;
+    element: string)
+
 proc selectInspectorElementById*(editor: EditorVM; id: string;
     origin = soExternal): bool {.discardable.} =
   for row in editor.inspector.layers.val:
     if row.id == id:
+      # A preview left changed by a read that could not put it back reads
+      # nothing more, so it cannot supply this element's values: the
+      # selection stays where it is (and in the preview, which refuses the
+      # same request), rather than showing a row with no values read.
+      if editor.previewRefusesReads():
+        editor.refusePreviewRead(pcaSelect,
+          if row.label.len > 0: row.label else: row.tag)
+        return false
       # ``elementFromRow`` walks the tree's parent links, so the
       # selection carries its whole ancestor path. ``rowToElement``
       # alone reports the row as its own only ancestor, which collapsed
@@ -3269,6 +4340,87 @@ proc changeViewport*(editor: EditorVM; viewport: PreviewViewport) =
   ## extent on its next render.
   editor.viewport.val = viewport
 
+proc normalizeEditorTheme*(raw: string): string =
+  ## Studio Dark is hidden (2026-12-08): a saved "dark" opens Gold Dark.
+  case raw.strip().toLowerAscii()
+  of "light", "warm-light": "light"
+  else: "gold"
+
+proc setEditorTheme*(editor: EditorVM; theme: string) =
+  ## Switch between `"gold"` (Gold Dark) and `"light"` (Warm Light Editorial).
+  let next = normalizeEditorTheme(theme)
+  editor.editorTheme.val = next
+  when defined(js):
+    try:
+      nondet.storageSet("isonim-editor-theme", next)
+    except: discard
+    let jsTheme = cstring(next)
+    {.emit: ["if (typeof document !== 'undefined' && document.documentElement) { document.documentElement.setAttribute('data-theme', ", jsTheme, "); }"].}
+
+proc setPreviewZoomFit*(editor: EditorVM) =
+  ## PSZ-M1: show the device frame fitted to the preview area. The fixed level
+  ## is kept, so leaving Fit returns to the level that was shown before.
+  editor.previewZoom.val = PreviewZoom(mode: pzmFit,
+    level: editor.previewZoom.val.level)
+
+proc setPreviewZoomLevel*(editor: EditorVM; level: float) =
+  ## PSZ-M1: show the device frame at a fixed level (clamped to the zoom range).
+  editor.previewZoom.val = fixedPreviewZoom(level)
+
+proc stepPreviewZoomBy*(editor: EditorVM; direction: int) =
+  ## PSZ-M1: one zoom step in ``direction`` (> 0 in, < 0 out) from the scale now
+  ## shown. The step list is ``previewZoomSteps`` in preview_zoom.nim.
+  let (width, height) = previewFrameSize(editor.viewport.val,
+    editor.previewCellWidth.val)
+  editor.previewZoom.val = stepPreviewZoom(editor.previewZoom.val,
+    width, height, editor.previewArea.val, direction)
+
+proc previewFullScreenShown*(editor: EditorVM): bool =
+  ## PSZ-M2/M3: full screen is offered where the zoom cluster is: the page
+  ## preview on every backend (web and streamed, PSZ-M3), with the preview
+  ## surface (not Spec) showing.
+  editor.activeView.val == evPagePreview and editor.surfaceSig.val == sPreview
+
+proc previewFullScreenActive*(editor: EditorVM): bool =
+  ## PSZ-M2: the screen is full screen now. The flag alone is not enough: a
+  ## flag left over from the page preview must not hide the sidebars of another
+  ## view, so the shell clears the flag when the page preview stops being shown.
+  editor.previewFullScreen.val and editor.previewFullScreenShown()
+
+proc setPreviewFullScreen*(editor: EditorVM; on: bool) =
+  ## PSZ-M2: enter (``on``) or leave full screen. Entering is refused where full
+  ## screen is not offered, so the flag cannot start in a view that cannot show it.
+  if on and not editor.previewFullScreenShown():
+    return
+  editor.previewFullScreen.val = on
+  if not on:
+    editor.previewControlsRevealed.val = false
+
+proc togglePreviewFullScreen*(editor: EditorVM) =
+  ## PSZ-M2: the one toggle behind the chrome-bar button and the key. Leaving is
+  ## always allowed; entering needs the page preview to be shown.
+  editor.setPreviewFullScreen(not editor.previewFullScreen.val)
+
+proc setPreviewControlsRevealed*(editor: EditorVM; revealed: bool) =
+  ## PSZ-M2: show or hide the floating controls. A value that did not change
+  ## writes nothing, so pointer moves in the corner do not churn the signal.
+  if editor.previewControlsRevealed.val != revealed:
+    editor.previewControlsRevealed.val = revealed
+
+proc revealPreviewControlsAt*(editor: EditorVM; x, y, areaWidth: int) =
+  ## PSZ-M2: a pointer at ``(x, y)`` in the centre column's box moved. Only in
+  ## full screen does it matter; the zone test is ``inRevealZone``.
+  if editor.previewFullScreenActive():
+    editor.setPreviewControlsRevealed(inRevealZone(x, y, areaWidth))
+
+proc setPreviewArea*(editor: EditorVM; width, height: int) =
+  ## PSZ-M1: record the preview area's measured client box. Called by the view
+  ## when it resizes; a measurement that did not change writes nothing.
+  let next = PreviewArea(width: max(0, width), height: max(0, height))
+  let current = editor.previewArea.val
+  if current.width != next.width or current.height != next.height:
+    editor.previewArea.val = next
+
 proc setSurface*(editor: EditorVM; surface: Surface) =
   ## TBAR-M3: flip the editor's top-bar surface. The shell's reactive
   ## effects observe ``surfaceSig`` and gate the property-inspector
@@ -3286,13 +4438,16 @@ proc isPreviewOnlyControlsVisible*(editor: EditorVM): bool =
 func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument
 func diagnoseUnsupportedVectorSvgFeatures*(svg: string;
     schemaKey = ""): seq[VectorDiagnostic]
+func diagnoseUnkeptVectorSvgContent*(svg: string;
+    schemaKey = ""): seq[VectorDiagnostic]
 func diagnoseUnsupportedVectorPathEditing*(doc: VectorDocument): seq[VectorDiagnostic]
+proc followVectorSymbolDocument(editor: EditorVM; doc: VectorDocument)
 
-proc selectVectorSymbol*(editor: EditorVM; index: int): bool {.discardable.} =
+proc loadVectorSymbolDocument(editor: EditorVM; index: int) =
+  ## Make the symbol at ``index`` (in range) the selected one, with the
+  ## vector document imported from its content as the symbol list holds it,
+  ## and the document's diagnostics. The history is left as it is.
   let symbols = editor.vectorEditor.symbols.val
-  if index < 0 or index >= symbols.len:
-    return false
-
   editor.vectorEditor.selectedSymbol.val = index
   let doc = importVectorDocumentSvg(symbols[index], symbols[index].svgContent)
   editor.vectorEditor.document.val = doc
@@ -3300,7 +4455,16 @@ proc selectVectorSymbol*(editor: EditorVM; index: int): bool {.discardable.} =
     doc.validateVectorAccessibility() &
     symbols[index].svgContent.diagnoseUnsupportedVectorSvgFeatures(
       doc.source.schemaKey) &
+    symbols[index].svgContent.diagnoseUnkeptVectorSvgContent(
+      doc.source.schemaKey) &
     doc.diagnoseUnsupportedVectorPathEditing()
+
+proc selectVectorSymbol*(editor: EditorVM; index: int): bool {.discardable.} =
+  let symbols = editor.vectorEditor.symbols.val
+  if index < 0 or index >= symbols.len:
+    return false
+
+  editor.loadVectorSymbolDocument(index)
   editor.vectorEditor.undoStack.val = @[]
   editor.vectorEditor.redoStack.val = @[]
   true
@@ -3356,6 +4520,7 @@ proc redoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.}
 proc undoVectorEdit*(editor: EditorVM): bool {.discardable.}
 proc redoVectorEdit*(editor: EditorVM): bool {.discardable.}
 proc undoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.}
+proc foundationStepRefusal(editor: EditorVM; redo: bool): string
 proc redoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.}
 proc undoComponentVariantEdit*(editor: EditorVM): bool {.discardable.}
 proc redoComponentVariantEdit*(editor: EditorVM): bool {.discardable.}
@@ -3382,27 +4547,82 @@ proc scheduleStagedWrite(editor: EditorVM) =
 func historyEntryOnDisk[T](entry: T): bool =
   entry.lastWrite.recorded and entry.lastWriteApplied
 
-func splitUnsavedHistory[T](undo, redo: seq[T]): tuple[kept, unsaved,
+func undoStillPending[T](entry: T; pending: seq[SourceEditPlan]): bool =
+  ## Whether ``entry`` was undone after its write and that undo is staged but
+  ## not written: the journal holds the plan that restores exactly the lines
+  ## its write replaced (`restorePlan`). A restoring plan is never replaced
+  ## by a later edit (`replacesJournaledPlan`), so it stays pending until it
+  ## is written, a redo withdraws it, or Revert drops it. A redo of the entry
+  ## after its undo was written restores the undo's own write, a different
+  ## receipt, so it is not taken for the undo.
+  let id = entry.sourceEdit.historyId
+  id > 0 and entry.historyEntryOnDisk and pending.anyIt(
+    it.historyId == id and it.restoreWrite.recorded and
+      it.restoreWrite.sequence == entry.lastWrite.sequence)
+
+proc noteUnwrittenUndo[T](unwritten: var seq[T]; entry: T;
+    pending: seq[SourceEditPlan]) =
+  ## Remember ``entry``, just undone, while its undo is pending (see
+  ## `InspectorVM.unwrittenUndos`), and forget the entries whose undo no
+  ## longer is.
+  var kept: seq[T] = @[]
+  for remembered in unwritten:
+    if remembered.sourceEdit.historyId != entry.sourceEdit.historyId and
+        remembered.undoStillPending(pending):
+      kept.add remembered
+  if entry.undoStillPending(pending):
+    kept.add entry
+  unwritten = kept
+
+func unwrittenUndosToPutBack[T](redo, unwritten: seq[T];
+    pending: seq[SourceEditPlan]): seq[T] =
+  ## The entries whose undo Revert/Discard drops unwritten, so that the file
+  ## keeps their edit and the model must show it again, in the order the
+  ## edits were made (most recently undone first: undo walks back from the
+  ## latest edit), so that putting them back in this order redoes them as
+  ## they were made.
+  ##
+  ## Those on top of the redo stack whose write is on disk, and those a later
+  ## edit took off the redo stack (it ended redo) while their undo is still
+  ## pending (``unwritten``, from `noteUnwrittenUndo`). ``pending`` is the
+  ## journal before Revert empties it.
+  var r = redo.high
+  while r >= 0 and redo[r].historyEntryOnDisk:
+    result.add redo[r]
+    dec r
+  var added = false
+  for entry in unwritten:
+    let id = entry.sourceEdit.historyId
+    if result.anyIt(it.sourceEdit.historyId == id) or
+        not entry.undoStillPending(pending):
+      continue
+    result.add entry
+    added = true
+  if added:
+    result.sort(proc(a, b: T): int =
+      cmp(a.sourceEdit.historyId, b.sourceEdit.historyId))
+
+func splitUnsavedHistory[T](undo, redo: seq[T]; unwritten: seq[T] = @[];
+    pending: seq[SourceEditPlan] = @[]): tuple[kept, unsaved,
     reapply: seq[T]] =
   ## What Revert/Discard throws away from a component-property, foundation or
   ## vector history now that it survives writes.
   ##
   ## ``unsaved``: undo-stack entries above the last one whose write is on
-  ## disk, top first; their model changes are reverted. ``reapply``: redo-stack
-  ## entries whose undo never reached disk, most recently undone first; the
-  ## discarded undo is reversed so the model again matches the file. Everything
-  ## else on the redo stack stops being redoable, which is what discarding it
-  ## means. Same rule as `discardCssPropertyEdits`: written work is kept.
+  ## disk, top first; their model changes are reverted. ``reapply``: the
+  ## entries whose undo never reached disk (`unwrittenUndosToPutBack`), in
+  ## the order they were made; the discarded undo is reversed so the model
+  ## again matches the file. Everything else on the redo stack stops being
+  ## redoable, which is what discarding it means. Same rule as
+  ## `discardCssPropertyEdits`: written work is kept. Without ``unwritten``
+  ## and ``pending`` (the `isDirty` memos) only the redo stack is read.
   var top = undo.len
   while top > 0 and not undo[top - 1].historyEntryOnDisk:
     dec top
   result.kept = undo[0 ..< top]
   for i in countdown(undo.high, top):
     result.unsaved.add undo[i]
-  var r = redo.high
-  while r >= 0 and redo[r].historyEntryOnDisk:
-    result.reapply.add redo[r]
-    dec r
+  result.reapply = unwrittenUndosToPutBack(redo, unwritten, pending)
 
 type
   EditorHistoryKind* = enum
@@ -3549,7 +4769,7 @@ proc commandRequirementFailure(editor: EditorVM;
     if editor.sourceBindingMetadataSave == nil: return "Binding metadata connection unavailable."
     return ""
 
-  if kind in {eckOpenStory, eckSetViewport, eckOpenPanel, eckSelectItem,
+  if kind in {eckOpenStory, eckSetViewport, eckOpenPanel, eckClosePanel, eckSelectItem,
       eckFocusTarget, eckHighlightItem}:
     return "This command requires a typed target payload."
 
@@ -3582,7 +4802,7 @@ proc commandRequirementFailure(editor: EditorVM;
   if kind in {eckApply, eckSave} and
       editor.inspector.pendingSourceEdits.val.len > 0:
     if not permissions.writeSource:
-      return "This workspace is read-only for source changes."
+      return "This project is view-only, so changes cannot be saved."
     if not editor.sourceAdapterReady.val:
       return "No source edit adapter is ready."
     return ""
@@ -3603,7 +4823,7 @@ proc commandRequirementFailure(editor: EditorVM;
     if source.file.len == 0:
       return "No source metadata is available for the selected element."
     if not permissions.writeSource:
-      return "This workspace is read-only for source changes."
+      return "This project is view-only, so changes cannot be saved."
     if not editor.sourceAdapterReady.val:
       return "No source edit adapter is ready."
 
@@ -3658,7 +4878,7 @@ proc commandRequirementFailure(editor: EditorVM;
       eckFocusInspector, eckIncrementProperty, eckDecrementProperty, eckUndo,
       eckRedo, eckToggleSidebar, eckToggleInspector, eckOpenCommandPalette,
       eckNavigateLayersUp, eckNavigateLayersDown, eckOpenStory, eckSetViewport,
-      eckOpenPanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview:
+      eckOpenPanel, eckClosePanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview:
     ""
 
 proc evaluateCommand*(editor: EditorVM;
@@ -3714,15 +4934,25 @@ proc failCommand(editor: EditorVM; kind: EditorCommandKind;
 proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardable.}
 proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnostic
 
+proc refuseHistoryCommand(editor: EditorVM; kind: EditorCommandKind;
+    message: string; file = ""; property = ""): EditorCommandState =
+  ## Report an undo/redo refused at the keystroke: the command fails with
+  ## ``message``, which the status bar shows (editor spec "Saving": a
+  ## refusal the editor can know at the act is made at the act, with the
+  ## reason in the status bar). Nothing else changes: the history, the
+  ## journal, the preview and the file stay exactly as they were.
+  editor.workspaceEditStage.val = wesFailed
+  editor.workspaceEditDiagnostics.val = @[workspaceDiagnostic(wedSourceConflict,
+    message, file = file, property = property)]
+  editor.failCommand(kind, message)
+
 proc refuseInspectorHistory(editor: EditorVM; kind: EditorCommandKind;
     refusal: PropertyEditDiagnostic): EditorCommandState =
   ## A refused undo/redo changes nothing but what it reports: the history,
   ## the journal, the preview and the file stay exactly as they were.
   editor.inspector.editDiagnostics.val = @[refusal]
-  editor.workspaceEditStage.val = wesFailed
-  editor.workspaceEditDiagnostics.val = @[workspaceDiagnostic(wedSourceConflict,
-    refusal.message, file = refusal.file, property = refusal.property)]
-  editor.failCommand(kind, refusal.message)
+  editor.refuseHistoryCommand(kind, refusal.message, refusal.file,
+    refusal.property)
 proc sendAgentPrompt*(editor: EditorVM): bool {.discardable.}
 
 proc setEditMode*(editor: EditorVM; mode: EditMode) =
@@ -3788,11 +5018,44 @@ proc discardCssPropertyEdits*(inspector: InspectorVM)
   ## Forward-declared: `runEditorCommand`'s Revert arm delegates to it, and it
   ## is defined further down with the rest of the edit-history machinery.
 
+proc settleHistoryCommand(editor: EditorVM; redo: bool;
+    journalBefore: seq[SourceEditPlan]; modelBefore: ElementRef)
+
+proc delegatedHistoryRefusal(editor: EditorVM; target: EditorHistoryKind;
+    redo: bool): string =
+  ## Undo (or redo) the top entry of the vector, foundation or component
+  ## property history for the editor's Undo/Redo, and say why it was refused,
+  ## or "" when it moved. The reason is the step's own, asked of the
+  ## history before the step and the same every time the same refusal is
+  ## repeated (`foundationStepRefusal`; the step still shows it in its
+  ## panel); a step that refuses without saying why is still refused. The
+  ## command must not report success for a step that did not move (editor
+  ## spec "Saving": a refused undo or redo is refused at the keystroke, with
+  ## the reason in the status bar).
+  let refused = (if redo: "Redo" else: "Undo") & " refused. Nothing was changed."
+  let reason =
+    if target == ehkFoundation: editor.foundationStepRefusal(redo) else: ""
+  let moved =
+    case target
+    of ehkVector:
+      if redo: editor.redoVectorEdit() else: editor.undoVectorEdit()
+    of ehkFoundation:
+      if redo: editor.redoFoundationTokenEdit()
+      else: editor.undoFoundationTokenEdit()
+    of ehkVariant:
+      if redo: editor.redoComponentVariantEdit()
+      else: editor.undoComponentVariantEdit()
+    of ehkInspector, ehkNone: true
+  if moved: ""
+  elif reason.len > 0: reason
+  else: refused
+
 proc runEditorCommand*(editor: EditorVM;
     kind: EditorCommandKind): EditorCommandState {.discardable.} =
   ## Dispatch a framework-owned editor command with deterministic state.
   if kind in {eckUndo, eckRedo}:
     editor.pruneCutOffRedo()
+    editor.inspector.historyNotice.val = ""
   let available = editor.evaluateCommand(kind)
   if available.status == ecsDisabled:
     return editor.failCommand(kind, available.diagnostic)
@@ -3811,7 +5074,7 @@ proc runEditorCommand*(editor: EditorVM;
   of eckInspect:
     editor.setEditMode(emView)
     editor.recordEditorTiming(epbkModeSwitch, 1, "command:view")
-  of eckOpenStory, eckSetViewport, eckOpenPanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview:
+  of eckOpenStory, eckSetViewport, eckOpenPanel, eckClosePanel, eckSelectItem, eckFocusTarget, eckHighlightItem, eckBuildProject, eckCapturePreview:
     return editor.failCommand(kind, "This command requires a typed target payload.")
   of eckApply:
     discard
@@ -3826,9 +5089,19 @@ proc runEditorCommand*(editor: EditorVM;
     # The other three histories follow the same rule for the same reason:
     # they survive writes now, so "revert to the first entry" would throw
     # away values that are already on disk. See `splitUnsavedHistory`.
+    #
+    # The inspector's half also asks the preview to show what the file holds
+    # again, as undoing each withdrawn edit would: its edits are the ones the
+    # preview shows before they are written.
+    #
+    # An undo staged but not written is found from the journal as it was
+    # before Revert, since a later edit may have taken its entry off the
+    # redo stack (`unwrittenUndosToPutBack`).
+    let pending = editor.inspector.pendingSourceEdits.val
     editor.inspector.discardCssPropertyEdits()
     let foundationSplit = splitUnsavedHistory(editor.foundations.undoStack.val,
-      editor.foundations.redoStack.val)
+      editor.foundations.redoStack.val, editor.foundations.unwrittenUndos,
+      pending)
     if foundationSplit.unsaved.len > 0 or foundationSplit.reapply.len > 0:
       var updatedTokens = editor.foundations.tokens.val
       var selectedKey = ""
@@ -3847,7 +5120,7 @@ proc runEditorCommand*(editor: EditorVM;
       editor.foundations.tokens.val = updatedTokens
       editor.foundations.selectedTokenKey.val = selectedKey
     let variantSplit = splitUnsavedHistory(editor.variants.undoStack.val,
-      editor.variants.redoStack.val)
+      editor.variants.redoStack.val, editor.variants.unwrittenUndos, pending)
     if variantSplit.unsaved.len > 0 or variantSplit.reapply.len > 0:
       var updatedVariants = editor.variants.variants.val
       var selected = editor.variants.selectedVariant.val
@@ -3868,21 +5141,28 @@ proc runEditorCommand*(editor: EditorVM;
       editor.variants.variants.val = updatedVariants
       editor.variants.selectedVariant.val = selected
     let vectorSplit = splitUnsavedHistory(editor.vectorEditor.undoStack.val,
-      editor.vectorEditor.redoStack.val)
-    if vectorSplit.unsaved.len > 0:
-      editor.vectorEditor.document.val = vectorSplit.unsaved[^1].beforeDocument
-    if vectorSplit.reapply.len > 0:
-      editor.vectorEditor.document.val = vectorSplit.reapply[^1].afterDocument
+      editor.vectorEditor.redoStack.val, editor.vectorEditor.unwrittenUndos,
+      pending)
+    # Each reverted or reapplied edit leaves its own symbol's document (the
+    # last one per symbol wins, as for the tokens and variants above); the
+    # open document follows only an edit of the open symbol.
+    for history in vectorSplit.unsaved:
+      editor.followVectorSymbolDocument(history.beforeDocument)
+    for history in vectorSplit.reapply:
+      editor.followVectorSymbolDocument(history.afterDocument)
     editor.foundations.undoStack.val = foundationSplit.kept & foundationSplit.reapply
     editor.foundations.redoStack.val = @[]
+    editor.foundations.unwrittenUndos = @[]
     editor.foundations.impacts.val = @[]
     editor.foundations.diagnostics.val = @[]
     editor.variants.undoStack.val = variantSplit.kept & variantSplit.reapply
     editor.variants.redoStack.val = @[]
+    editor.variants.unwrittenUndos = @[]
     editor.variants.diagnostics.val = @[]
     editor.variants.stateDiagnostics.val = @[]
     editor.vectorEditor.undoStack.val = vectorSplit.kept & vectorSplit.reapply
     editor.vectorEditor.redoStack.val = @[]
+    editor.vectorEditor.unwrittenUndos = @[]
     editor.inspector.conflicts.val = @[]
     editor.inspector.editDiagnostics.val = @[]
     editor.chat.accumulatedEdits.val = @[]
@@ -3891,6 +5171,13 @@ proc runEditorCommand*(editor: EditorVM;
     editor.workspaceEditGeneratedArtifacts.val = @[]
     editor.workspaceEditRequiredTestCommands.val = @[]
     editor.workspaceEditReviewDiagnostics.val = @[]
+    # Nothing is pending now, so neither flag has a write to describe
+    # (`notePreviewValueApplied` clears them as well, once the preview view
+    # has applied the inspector's request). Left set, the next write that
+    # sets neither -- a foundation token edit's -- took its value to be on
+    # screen already and skipped the reload that shows it.
+    editor.previewShowsPendingEdits.val = false
+    editor.previewMissesPendingEdits.val = false
   of eckSave:
     if editor.sourceBindingMetadataDirty != nil and editor.sourceBindingMetadataDirty.val:
       editor.sourceBindingMetadataSave(proc(ok: bool; diagnostic: string) =
@@ -3951,17 +5238,25 @@ proc runEditorCommand*(editor: EditorVM;
         return editor.refuseInspectorHistory(kind, refusal)
       case target
       of ehkInspector:
-        if redo: discard editor.inspector.redoCssPropertyEdit()
-        else: discard editor.inspector.undoCssPropertyEdit()
-      of ehkVector:
-        if redo: discard editor.redoVectorEdit()
-        else: discard editor.undoVectorEdit()
-      of ehkFoundation:
-        if redo: discard editor.redoFoundationTokenEdit()
-        else: discard editor.undoFoundationTokenEdit()
-      of ehkVariant:
-        if redo: discard editor.redoComponentVariantEdit()
-        else: discard editor.undoComponentVariantEdit()
+        let journalBefore = editor.inspector.pendingSourceEdits.val
+        let modelBefore = editor.inspector.selectedElement.val
+        let saidBefore = editor.inspector.editDiagnostics.val
+        let moved =
+          if redo: editor.inspector.redoCssPropertyEdit()
+          else: editor.inspector.undoCssPropertyEdit()
+        if moved:
+          editor.settleHistoryCommand(redo, journalBefore, modelBefore)
+        else:
+          # Refused by the step itself (`refuseHistoryStep`), which says why
+          # in the inspector's diagnostics: not a success either.
+          let said = editor.inspector.editDiagnostics.val
+          return editor.refuseHistoryCommand(kind,
+            if said.len > 0 and said != saidBefore: said[0].message
+            else: (if redo: "Redo" else: "Undo") & " refused. Nothing was changed.")
+      of ehkVector, ehkFoundation, ehkVariant:
+        let refusal = editor.delegatedHistoryRefusal(target, redo)
+        if refusal.len > 0:
+          return editor.refuseHistoryCommand(kind, refusal)
       of ehkNone:
         discard
   of eckToggleSidebar:
@@ -4052,6 +5347,25 @@ proc toggleGroup*(sidebar: SidebarVM; groupName: string) =
       if result[i].name == groupName:
         result[i].expanded = not result[i].expanded
 
+proc toggleFolder*(sidebar: SidebarVM; folderKey: string) =
+  sidebar.expandedFolders.update proc(prev: Table[string, bool]): Table[string, bool] =
+    result = prev
+    if result.getOrDefault(folderKey, false):
+      result.del folderKey
+    else:
+      result[folderKey] = true
+
+proc setFolderExpanded*(sidebar: SidebarVM; folderKey: string; expanded: bool) =
+  sidebar.expandedFolders.update proc(prev: Table[string, bool]): Table[string, bool] =
+    result = prev
+    if expanded:
+      result[folderKey] = true
+    else:
+      result.del folderKey
+
+proc isFolderExpanded*(sidebar: SidebarVM; folderKey: string): bool =
+  sidebar.expandedFolders.val.getOrDefault(folderKey, false)
+
 proc setSearch*(sidebar: SidebarVM; query: string) =
   ## M-EVP-9: update the live search query. When the query transitions
   ## from empty -> non-empty, snapshot the current expansion state so
@@ -4103,10 +5417,50 @@ proc setActiveCategory*(sidebar: SidebarVM; kind: StoryKind;
   else:
     sidebar.setSectionExpanded(section, true)
 
-proc revealControlStory*(editor: EditorVM; story: StoryRef) =
-  ## Explicit navigation reveals its destination; ordinary selection and manual
-  ## disclosure keep their existing behavior. Clear a filter before expanding:
-  ## setSearch restores the user's saved disclosure state on clear.
+proc expandStoryFolders*(sidebar: SidebarVM; story: StoryRef) =
+  ## Expand the ancestor taxonomy folders leading to `story`'s primary
+  ## placement inside its `StoryGroup` so its row is visible in the sidebar.
+  if story.group.len == 0 or story.name.len == 0:
+    return
+  var primaryPath = ""
+  var hasRootPlacement = false
+  for g in sidebar.groups.val:
+    if g.name == story.group and g.kind == story.kind:
+      for item in g.items:
+        if item.name == story.name:
+          if item.folderPaths.len == 0:
+            hasRootPlacement = true
+          else:
+            for fp in item.folderPaths:
+              if fp.strip().len == 0:
+                hasRootPlacement = true
+              elif primaryPath.len == 0:
+                primaryPath = fp
+          break
+      break
+  if hasRootPlacement or primaryPath.len == 0:
+    return
+  var parts: seq[string] = @[]
+  for seg in primaryPath.split('/'):
+    let clean = seg.strip()
+    if clean.len > 0:
+      parts.add clean
+  if parts.len == 0:
+    return
+  sidebar.expandedFolders.update proc(prev: Table[string, bool]): Table[string, bool] =
+    result = prev
+    var accum = ""
+    for seg in parts:
+      accum = if accum.len == 0: seg else: accum & " / " & seg
+      result[story.group & "/" & accum] = true
+
+proc revealStoryInSidebar*(editor: EditorVM; story: StoryRef;
+                           openSidebar = false) =
+  ## Reveal `story` in the left sidebar by expanding its section, group, and
+  ## taxonomy folders (clearing a mismatched search if needed), and scroll the
+  ## active row into view when mounted in a browser shell.
+  if story.group.len == 0 or story.name.len == 0 or not editor.hasStory(story):
+    return
   let visible = editor.sidebar.filteredItems.val
   var destinationMatches = false
   for group in visible:
@@ -4120,9 +5474,17 @@ proc revealControlStory*(editor: EditorVM; story: StoryRef) =
     for i in 0 ..< result.len:
       if result[i].name == story.group and result[i].kind == story.kind:
         result[i].expanded = true
-  let panels = editor.panels.val
-  editor.panels.val = PanelVisibility(sidebar: true, inspector: panels.inspector)
+  editor.sidebar.expandStoryFolders(story)
+  if openSidebar:
+    let panels = editor.panels.val
+    editor.panels.val = PanelVisibility(sidebar: true, inspector: panels.inspector)
   if editor.controlStoryRevealAdapter != nil: editor.controlStoryRevealAdapter()
+
+proc revealControlStory*(editor: EditorVM; story: StoryRef) =
+  ## Explicit navigation reveals its destination; ordinary selection and manual
+  ## disclosure keep their existing behavior. Clear a filter before expanding:
+  ## setSearch restores the user's saved disclosure state on clear.
+  editor.revealStoryInSidebar(story, openSidebar = true)
 
 proc categoryHasStories*(sidebar: SidebarVM; kind: StoryKind): bool =
   ## M-EVP-9: returns true if at least one workspace has a story of
@@ -4166,7 +5528,18 @@ proc setSection*(inspector: InspectorVM; section: InspectorSection) =
   inspector.activeSection.val = section
 
 proc setSectionSearch*(inspector: InspectorVM; query: string) =
+  ## Editor spec "Section catalogue": the search filters sections and opens
+  ## the ones whose rows match. Opening is done by the view, which knows the
+  ## mounted rows; this records the open/closed state from before the
+  ## search so that clearing the query restores it rather than leaving every
+  ## section the search happened to open.
+  let wasSearching = inspector.sectionSearch.val.strip().len > 0
+  let searching = query.strip().len > 0
+  if searching and not wasSearching:
+    inspector.preSearchExpandedSections = inspector.expandedSections.val
   inspector.sectionSearch.val = query
+  if wasSearching and not searching:
+    inspector.expandedSections.val = inspector.preSearchExpandedSections
 
 proc setSectionExpanded*(inspector: InspectorVM; section: InspectorSection;
     expanded: bool) =
@@ -4188,6 +5561,41 @@ proc toggleSectionExpanded*(inspector: InspectorVM; section: InspectorSection) =
     touched.add section
     inspector.sectionsUserSet.val = touched
   inspector.setSectionExpanded(section, section notin inspector.expandedSections.val)
+
+proc sectionShowsRawCss*(inspector: InspectorVM;
+    section: InspectorSection): bool =
+  ## Whether ``section`` is switched to raw CSS text editing. Reactive.
+  section in inspector.rawCssSections.val
+
+proc toggleSectionRawCss*(inspector: InspectorVM; section: InspectorSection) =
+  ## The section's Raw CSS toggle: switch between its rows and its
+  ## declarations as CSS text.
+  var next = inspector.rawCssSections.val
+  let at = next.find(section)
+  if at >= 0: next.delete(at)
+  else: next.add section
+  inspector.rawCssSections.val = next
+
+proc toggleBoxModel*(inspector: InspectorVM) =
+  ## The Layout section's `Show box model controls` disclosure.
+  inspector.boxModelShown.val = not inspector.boxModelShown.val
+
+proc toggleLayoutControls*(inspector: InspectorVM) =
+  ## The Layout section's `Show layout auto grid constraint controls`
+  ## disclosure.
+  inspector.layoutControlsShown.val = not inspector.layoutControlsShown.val
+
+proc toggleAdvancedControls*(inspector: InspectorVM; property: string) =
+  ## A property's `Show advanced <property> controls` disclosure.
+  var next = inspector.advancedControlsShown.val
+  let at = next.find(property)
+  if at >= 0: next.delete(at)
+  else: next.add property
+  inspector.advancedControlsShown.val = next
+
+proc advancedControlsOpen*(inspector: InspectorVM; property: string): bool =
+  ## Whether ``property``'s specialized editor is open. Reactive.
+  property in inspector.advancedControlsShown.val
 
 proc applyKindDefaultExpansion*(inspector: InspectorVM; element: ElementRef) =
   ## Re-seed the untouched sections for what is now selected.
@@ -4307,11 +5715,10 @@ proc hydrateInspectorExpansionFromStorage*(vm: EditorVM) =
   ## Storage key: ``isonim:inspector:expanded``.
   ## Payload: comma-separated slug list (eg. ``position,layout,fill``).
   when defined(js):
-    var raw: cstring
-    {.emit: ["try { ", raw,
-      " = (window.localStorage && window.localStorage.getItem('isonim:inspector:expanded')) || ''; } catch (e) { ",
-      raw, " = ''; }"].}
-    applyExpandedSectionsFromStorage(vm.inspector, $raw)
+    var raw = ""
+    try: raw = nondet.storageGet("isonim:inspector:expanded")
+    except: discard # Preserve optional preferences even for native JS storage errors.
+    applyExpandedSectionsFromStorage(vm.inspector, raw)
   else:
     discard
 
@@ -4329,6 +5736,13 @@ proc expandRelevantSections*(inspector: InspectorVM) =
 proc rememberInspectorFocus*(inspector: InspectorVM; id: string) =
   inspector.focusedControlId.val = id
 
+proc requestInspectorFocusRestore*(inspector: InspectorVM; id: string) =
+  ## Asks the mounted inspector to focus the control ``id`` names. An empty
+  ## id only forgets the remembered control: there is nothing to restore.
+  inspector.focusedControlId.val = id
+  if id.len > 0:
+    inspector.focusRestoreRequest.val = inspector.focusRestoreRequest.val + 1
+
 proc clearSelection*(inspector: InspectorVM) =
   inspector.selectedElement.val = ElementRef()
   inspector.editDiagnostics.val = @[]
@@ -4336,6 +5750,11 @@ proc clearSelection*(inspector: InspectorVM) =
   inspector.refreshLayerFlags()
 
 func sameSourceJournalSlot(a, b: SourceEditPlan): bool =
+  # A responsive override is its own declaration: the property's value under
+  # one breakpoint, beside -- not instead of -- its value in the base rule
+  # or under another breakpoint (`SourceEditPlan.breakpointCondition`).
+  if a.breakpointCondition != b.breakpointCondition:
+    return false
   if a.conflictKey.len > 0 and b.conflictKey.len > 0:
     return a.conflictKey == b.conflictKey
   if a.schemaKey.len > 0 and b.schemaKey.len > 0:
@@ -4353,7 +5772,22 @@ func replacesJournaledPlan(plan, existing: SourceEditPlan): bool =
   ## a pending restoration of an already-written edit. That one removes text
   ## the file really contains; dropping it would leave the undone edit on
   ## disk while the model says it is gone.
-  plan.sameSourceJournalSlot(existing) and not existing.restoreWrite.recorded
+  ##
+  ## Nor does a plan replace one that belongs to a different history entry.
+  ## Each history entry's plan is written in history order, against the file
+  ## the plan before it left, exactly as if each edit had been written on its
+  ## own: the same `patchFile` call on the same bytes, so the same patch and
+  ## the same write receipt. Collapsing two entries into one write produces a
+  ## file no sequence of separate writes produces (a removal and a later
+  ## value become one in-place rewrite; a value is checked against one that
+  ## was never written), and undoing either entry then has to restore
+  ## against text that never existed.
+  ##
+  ## Replacing stays for plans of one entry (an entry that re-journals its own
+  ## plan) and for plans no history entry owns.
+  plan.sameSourceJournalSlot(existing) and not existing.restoreWrite.recorded and
+    (plan.historyId == 0 or existing.historyId == 0 or
+      plan.historyId == existing.historyId)
 
 proc inheritUnwrittenExpectation(inspector: InspectorVM;
     plan: var SourceEditPlan)
@@ -4365,10 +5799,15 @@ func unwrittenExpectation(pending: seq[SourceEditPlan];
   result = plan
   if result.expectedOldValue.len == 0:
     return
+  # The first such plan in journal (history) order: when a plan no history
+  # entry owns replaces the pending plans of two entries, the later one
+  # expects the earlier one's unwritten value, and only the earlier one's
+  # expectation is what the file holds.
   for existing in pending:
     if result.replacesJournaledPlan(existing) and
         existing.expectedOldValue.len > 0:
       result.expectedOldValue = existing.expectedOldValue
+      return
 
 func journaledPlans(pending: seq[SourceEditPlan]; plan: SourceEditPlan;
     replaceExisting: bool): tuple[plans: seq[SourceEditPlan],
@@ -4396,9 +5835,19 @@ func withoutJournalEntry(pending: seq[SourceEditPlan];
     plan: SourceEditPlan): seq[SourceEditPlan] =
   pending.filterIt(not it.sameSourceJournalEntry(plan))
 
+func withSlotFrom(element: ElementRef; plan: SourceEditPlan;
+    source: ElementRef): ElementRef
+func sameElementAs(a, b: ElementRef): bool
+proc requestPreviewValue(inspector: InspectorVM; element: ElementRef;
+                         property, value: string;
+                         sourceScope = sskLocalInstance; condition = "";
+                         followers: seq[(string, string)] = @[];
+                         rule = "")
+
 proc journalSourceEdit*(inspector: InspectorVM; plan: SourceEditPlan;
     replaceExisting = true) =
   ## Single source-edit journal used by manual controls and accepted AI plans.
+  inspector.historyNotice.val = ""
   var plan = plan
   if replaceExisting and not plan.restoreWrite.recorded:
     plan = inspector.pendingSourceEdits.val.unwrittenExpectation(plan)
@@ -4418,12 +5867,41 @@ proc journalSourceEdit*(inspector: InspectorVM; plan: SourceEditPlan;
     # The replaced plan's edit will never be written on its own, so its
     # history entry must not be undone as if it had been. See `superseded`.
     var stack = inspector.undoStack.val
+    var lowest = -1
     for i in 0 ..< stack.len:
       if stack[i].sourceEdit.historyId in displaced:
         stack[i].superseded = true
+        if lowest < 0: lowest = i
     inspector.undoStack.val = stack
+    # Until the change is written the inspector shows what the file holds
+    # for the declaration: the state before the earliest edit it replaced.
+    # The superseded value is neither on disk nor pending, and the change is
+    # no history entry, so showing it would be a value nothing will write;
+    # a failed write of the change is reported in the status bar. Once the
+    # change is written, `followUnownedWrite` shows it.
+    if plan.historyId == 0 and lowest >= 0:
+      let beneath = stack[lowest]
+      let selected = inspector.selectedElement.val
+      if selected.sameElementAs(beneath.beforeElement):
+        inspector.selectedElement.val =
+          selected.withSlotFrom(plan, beneath.beforeElement)
+        inspector.requestPreviewValue(beneath.beforeElement, plan.property,
+          beneath.sourceEdit.oldValue, beneath.sourceEdit.sourceScope,
+          beneath.sourceEdit.breakpointCondition,
+          beneath.sideFollowersBefore, beneath.previewRule)
   inspector.conflicts.val = @[]
   inspector.editDiagnostics.val = @[]
+
+func asNextHistoryEntry(inspector: InspectorVM;
+    plan: SourceEditPlan): SourceEditPlan =
+  ## ``plan`` with the identity `stampHistoryEntry` will give it, for the
+  ## act-time checks that draft the journal a commit will leave before the
+  ## commit is recorded. The identity decides which pending plans it
+  ## replaces (`replacesJournaledPlan`), so drafting it unstamped would
+  ## check a journal the commit does not leave.
+  result = plan
+  if result.historyId == 0:
+    result.historyId = inspector.lastHistoryId + 1
 
 proc stampHistoryEntry(inspector: InspectorVM; plan: var SourceEditPlan) =
   ## Give a new history entry's plan its identity. See `historyId`.
@@ -4436,12 +5914,16 @@ proc inheritUnwrittenExpectation(inspector: InspectorVM;
   ## A value-verified plan that will replace a still-unwritten plan for the
   ## same slot is checked against what the FILE says -- which is what the
   ## replaced plan expected -- not against the value the replaced plan would
-  ## have written and never did. Without this, two choices made within the
-  ## auto-save debounce (``tone=success`` then ``tone=warning``) staged a plan
-  ## expecting ``success`` against a file still saying ``neutral``, and the
-  ## write was refused as a source conflict. Applied by `journalSourceEdit`
-  ## to every replacing plan; history-recording paths also call it first so
-  ## the entry they keep carries the same expectation as the journal.
+  ## have written and never did. Applied by `journalSourceEdit` to every
+  ## replacing plan; history-recording paths also call it, after stamping the
+  ## entry, so the entry they keep carries the same expectation as the
+  ## journal.
+  ##
+  ## Only a plan of the same history entry, or one no entry owns, replaces a
+  ## pending plan (`replacesJournaledPlan`). Two choices made within the
+  ## auto-save debounce (``tone=success`` then ``tone=warning``) are two
+  ## entries: both plans are written, in order, so the second's expectation
+  ## ``success`` is what the file says when it is written.
   plan = inspector.pendingSourceEdits.val.unwrittenExpectation(plan)
 
 proc dropPendingHistoryPlans(inspector: InspectorVM; historyId: int) =
@@ -4568,9 +6050,13 @@ const shorthandSideProperties = [
   ("border-radius", ["border-top-left-radius", "border-top-right-radius",
     "border-bottom-right-radius", "border-bottom-left-radius"]),
   ("padding", ["padding-top", "padding-right", "padding-bottom",
-    "padding-left"])]
+    "padding-left"]),
+  # The box model's `Margin, all sides` field commits the margin shorthand
+  # (editor spec "Specialized Editors": "Visual box model"); its side fields
+  # follow it as the padding sides follow `padding`.
+  ("margin", ["margin-top", "margin-right", "margin-bottom", "margin-left"])]
 
-func shorthandSideValues(value: string): seq[string] =
+func shorthandSideValues*(value: string): seq[string] =
   ## The four side values of a simple 1-4 value shorthand, in CSS clockwise
   ## order, or nothing when the value is not that simple (an elliptical
   ## radius with `/`, a function such as `var()` or `calc()`, a keyword list).
@@ -4578,6 +6064,46 @@ func shorthandSideValues(value: string): seq[string] =
   if text.len == 0 or '/' in text or '(' in text:
     return
   let parts = text.splitWhitespace()
+  case parts.len
+  of 1: @[parts[0], parts[0], parts[0], parts[0]]
+  of 2: @[parts[0], parts[1], parts[0], parts[1]]
+  of 3: @[parts[0], parts[1], parts[2], parts[1]]
+  of 4: parts
+  else: @[]
+
+func cssTopLevelTokens(text: string): seq[string] =
+  ## ``text`` split at whitespace outside parentheses.
+  var depth = 0
+  var token = ""
+  for c in text:
+    if c == '(': inc depth
+    elif c == ')' and depth > 0: dec depth
+    if c in Whitespace and depth == 0:
+      if token.len > 0: result.add token
+      token = ""
+    else:
+      token.add c
+  if token.len > 0: result.add token
+
+const substitutionFunctions = ["var(", "env(", "attr(", "token("]
+
+func shorthandSidesAsWritten*(value: string): seq[string] =
+  ## The four side values of a shorthand, each as written, in CSS clockwise
+  ## order, or nothing when which side gets what cannot be read from the
+  ## text. Beyond `shorthandSideValues` it takes a single value of any form
+  ## -- `var(--space)`, `calc(1rem + 2px)` -- as every side's, and a 2-4
+  ## value list whose values are functions other than a substitution
+  ## (`var()` and the like may stand for several values, so their
+  ## positions are not known). An elliptical radius (`/`)
+  ## is not read.
+  let text = value.strip()
+  if text.len == 0 or '/' in text:
+    return
+  let parts = cssTopLevelTokens(text)
+  if parts.len > 1:
+    for part in parts:
+      for function in substitutionFunctions:
+        if function in part.toLowerAscii(): return
   case parts.len
   of 1: @[parts[0], parts[0], parts[0], parts[0]]
   of 2: @[parts[0], parts[1], parts[0], parts[1]]
@@ -4595,27 +6121,269 @@ func withShorthandSides(element: ElementRef; property,
   ## The side rows read the element's side properties, captured off the
   ## rendered DOM; the shorthand row read the edit. After Corner radius 12 the
   ## row said 12 and the preview showed 12px on every corner, while TL/TR/BR/
-  ## BL still said 0 -- before and after the write (isonim-pm issue
-  ## 2026-10-14-consumer-corner-radius-edit-is-previewed-then-refused-only-at-save).
+  ## BL still said 0 -- before and after the write.
   ##
-  ## Only sides without an authored value follow: an authored side is its own
-  ## source declaration, which this edit did not change.
+  ## A side follows unless it is its own source declaration, which this edit
+  ## did not change: a native catalog states which declaration decides each
+  ## side (`sourceOwner`); without that, an authored side is taken to be its
+  ## own. A side whose owner is the shorthand follows, authored value
+  ## included, so the box model does not show the previous part until the
+  ## catalog is published again. A value that is a single variable or
+  ## function applies to every side, as written (`shorthandSidesAsWritten`).
   result = element
   for (shorthand, sides) in shorthandSideProperties:
     if property != shorthand:
       continue
-    let values = shorthandSideValues(value)
+    let values = shorthandSidesAsWritten(value)
     if values.len != 4:
       return
     for i, side in sides:
       for prop in result.properties.mitems:
-        if prop.name == side and prop.authoredValue.len == 0:
+        if prop.name != side: continue
+        # Without the catalog's statement, an authored side is its own
+        # declaration -- but not one the capture merely read for display
+        # (`authoredFromCapture`): "without either, every side follows".
+        let follows =
+          if prop.sourceOwner.len > 0: prop.sourceOwner == shorthand
+          else: prop.authoredValue.len == 0 or prop.authoredFromCapture
+        if follows:
           prop.value = values[i]
+          if prop.authoredValue.len > 0: prop.authoredValue = values[i]
     return
+
+func shorthandGroup(property: string): tuple[found: bool; shorthand: string;
+    sides: seq[string]] =
+  ## The simple shorthand ``property`` is, or is a side of, with its sides.
+  for (shorthand, sides) in shorthandSideProperties:
+    if property == shorthand or property in sides:
+      return (true, shorthand, @sides)
+
+func shorthandOverriddenReason*(shorthand: string; sides: seq[string];
+    rule: string): string =
+  ## Why an edit of ``shorthand`` would change nothing that renders: each of
+  ## ``sides`` is decided by its own declaration in the same rule, declared
+  ## after the shorthand or `!important` over it. ``rule`` names the rule
+  ## when the writer does ("" otherwise).
+  var named: seq[string] = @[]
+  for side in sides: named.add "`" & side & "`"
+  let listed =
+    if named.len <= 1: named.join("")
+    else: named[0 ..< named.len - 1].join(", ") & " and " & named[^1]
+  let where = if rule.len > 0: " in `" & rule & "`" else: " in its rule"
+  "The " & listed & " declarations" & where & " override `" & shorthand &
+    "`, so this edit would not change it."
+
+func nativeShorthandOverridden*(element: ElementRef;
+    property: string): string =
+  ## In a native source project, whose catalog states which declaration
+  ## decides each side in its rule (`PropertyInfo.sourceOwner`): the reason
+  ## an edit of the simple shorthand ``property`` would move no side -- every
+  ## side is decided by its own declaration -- or "". A side the catalog
+  ## says nothing about follows the shorthand ("Visual box model": without
+  ## either, every side follows the shorthand).
+  let group = shorthandGroup(property)
+  if not group.found or property != group.shorthand: return ""
+  # The shorthand must itself be a declaration of the rule: sides that are
+  # their own owners because nothing else is declared would follow a
+  # shorthand added after them.
+  var declared = false
+  for prop in element.properties:
+    if prop.name == property and prop.sourceOwner == property: declared = true
+  if not declared: return ""
+  var own: seq[string] = @[]
+  for side in group.sides:
+    for prop in element.properties:
+      if prop.name == side and prop.sourceOwner == side:
+        own.add side
+  if own.len == group.sides.len:
+    return shorthandOverriddenReason(property, own, "")
+
+const UnknownSide* = "?"
+
+func ruleSideWinner*(declarations: seq[WorkspaceRuleDeclaration];
+    shorthand, side: string): int =
+  ## The index of the declaration that decides ``side`` within one rule (an
+  ## `!important` declaration over a normal one, among equals the later
+  ## one), or -1 when the rule declares neither the side nor its shorthand.
+  result = -1
+  for j, declaration in declarations:
+    if declaration.property != side and declaration.property != shorthand:
+      continue
+    if result < 0 or declaration.important or
+        not declarations[result].important:
+      result = j
+
+func renderedRuleSides*(declarations: seq[WorkspaceRuleDeclaration];
+    shorthand: string; sides: openArray[string]): tuple[ok: bool;
+      values: seq[string]] =
+  ## What one rule renders for each side of ``shorthand``: the CSS cascade
+  ## within one declaration block -- an `!important` declaration over a
+  ## normal one, and among equals the later one
+  ## (https://www.w3.org/TR/css-cascade-4/#cascade-sort) -- with the winning
+  ## shorthand expanded to that side. A value carries ` !important` when its
+  ## declaration did. "" for a side the rule declares nothing for, and
+  ## `UnknownSide` for one a winning shorthand gives a value its text does not
+  ## say (`shorthandSidesAsWritten`: a multi-value list with `var()`, an
+  ## elliptical radius) -- per side, so the other sides are still read.
+  result.ok = true
+  result.values = newSeq[string](sides.len)
+  for i, side in sides:
+    let winner = ruleSideWinner(declarations, shorthand, side)
+    if winner < 0:
+      continue
+    let declaration = declarations[winner]
+    let priority = if declaration.important: " !important" else: ""
+    if declaration.property == side:
+      result.values[i] = declaration.value.strip() & priority
+    else:
+      let parts = shorthandSidesAsWritten(declaration.value)
+      result.values[i] =
+        if parts.len != 4: UnknownSide else: parts[i] & priority
+
+func withoutPriority(value: string): string =
+  splitCssPriority(value).value
+
+func sameRenderedValue(captured, declared: string): bool =
+  ## Whether a captured side value can be the value ``declared`` gives it,
+  ## for a capture that does not say which rule decides the side
+  ## (`decidingRule`). Equal text agrees, two different pixel lengths do not;
+  ## anything else (another unit, a keyword) is taken to agree.
+  let a = captured.strip().toLowerAscii()
+  let b = declared.withoutPriority().toLowerAscii()
+  if a == b: return true
+  proc px(text: string): (bool, float) =
+    var number = text
+    if number.endsWith("px"): number = number[0 ..< number.len - 2]
+    elif number != "0": return (false, 0.0)
+    try: (true, parseFloat(number))
+    except ValueError: (false, 0.0)
+  let (aPx, aValue) = px(a)
+  let (bPx, bValue) = px(b)
+  not (aPx and bPx) or abs(aValue - bValue) < 1e-9
+
+func slotPropertyIndex(element: ElementRef; plan: SourceEditPlan): int =
+  ## The index of ``element``'s property that shows the declaration
+  ## ``plan`` writes, or -1. A responsive override is never the
+  ## element's property: the row shows the base declaration.
+  result = -1
+  if plan.property.len == 0 or plan.breakpointCondition.len > 0:
+    return
+  for i, prop in element.properties:
+    if prop.name != plan.property:
+      continue
+    let variantSuffix =
+      if prop.variantKey.len > 0: ":" & prop.variantKey else: ""
+    let own = SourceEditPlan(file: prop.sourceFile, line: prop.sourceLine,
+      property: prop.name, schemaKey: prop.schemaKey,
+      sourceScope: plan.sourceScope,
+      conflictKey: prop.sourceFile & ":" & $prop.sourceLine & ":" &
+        prop.name & variantSuffix)
+    if own.sameSourceJournalSlot(plan):
+      return i
+    # A shared scope's plan is keyed by the scope's declaration, not the
+    # row's (`sharedScopePlan`); the row is that declaration's when it names
+    # the same schema entry, or sits at the same source location.
+    if plan.sourceScope != sskLocalInstance and
+        ((plan.schemaKey.len > 0 and prop.schemaKey == plan.schemaKey) or
+         (plan.file.len > 0 and prop.sourceFile == plan.file and
+          plan.line > 0 and prop.sourceLine == plan.line)):
+      return i
+
+func slotValue(element: ElementRef; plan: SourceEditPlan): string =
+  let index = element.slotPropertyIndex(plan)
+  if index >= 0: element.properties[index].value else: plan.newValue
+
+func slotValueOr(element: ElementRef; plan: SourceEditPlan;
+    fallback: string): string =
+  let index = element.slotPropertyIndex(plan)
+  if index >= 0: element.properties[index].value else: fallback
+
+func reboundOver(plan: SourceEditPlan; under: string): SourceEditPlan =
+  ## A superseded edit's plan, applied again over ``under``: the value the
+  ## file holds for its declaration at that moment.
+  ##
+  ## A superseded plan's expectation is not fixed when it is superseded.
+  ## One change can supersede two pending edits of a declaration, and each
+  ## is applied again later over whatever is then current: the change's
+  ## value, or the lower edit's once that one is applied again. Each is
+  ## checked against the value beneath it in history order, so the writes
+  ## are those of separate writes in that order.
+  result = plan
+  result.oldValue = under
+  if result.expectedOldValue.len > 0:
+    result.expectedOldValue = under
+
+func withSlotFrom(element: ElementRef; plan: SourceEditPlan;
+    source: ElementRef): ElementRef =
+  ## ``element`` with the declaration ``plan`` writes -- and, for a simple
+  ## shorthand, each of its sides -- as ``source`` shows them. Two snapshots
+  ## of one element differ there and nowhere else when they differ only by
+  ## an edit of that declaration.
+  result = element
+  let index = element.slotPropertyIndex(plan)
+  let theirsAt = source.slotPropertyIndex(plan)
+  if index < 0 or theirsAt < 0:
+    return
+  result.properties[index] = source.properties[theirsAt]
+  let group = shorthandGroup(plan.property)
+  if not group.found:
+    return
+  for side in group.sides:
+    for theirs in source.properties:
+      if theirs.name != side: continue
+      for mine in result.properties.mitems:
+        if mine.name == side:
+          mine = theirs
+
+func sameElementAs(a, b: ElementRef): bool =
+  a.fallbackElementId.len > 0 and a.fallbackElementId == b.fallbackElementId
+
+func withSlotValue(element: ElementRef; plan: SourceEditPlan;
+    value: string): ElementRef =
+  ## ``element`` showing ``value`` for the declaration ``plan`` writes, its
+  ## shorthand sides following as after an edit (`withShorthandSides`).
+  result = element
+  let index = element.slotPropertyIndex(plan)
+  if index < 0:
+    return
+  result.properties[index].value = value
+  result = result.withShorthandSides(plan.property, value)
 
 type PreparedPropertyEdit* = object
   outcome*: PropertyEditResult
   transaction*: CSSPropertyEditTransaction
+
+func designTokenUndefined(schema: DesignSystemSchema;
+    foundationTokens: seq[FoundationTokenEntry]; key: string): bool =
+  ## Whether the project defines design tokens -- token nodes of its design
+  ## schema or foundation tokens -- and none of them is ``key`` (compared as
+  ## `sameTokenKey` does, ignoring case). A project that defines no tokens
+  ## says nothing about which keys exist, so no key is undefined in it.
+  let wanted = key.toLowerAscii()
+  var definesTokens = foundationTokens.len > 0
+  for token in foundationTokens:
+    if token.key.toLowerAscii() == wanted: return false
+  for node in schema.nodes:
+    if node.kind in {dsnFoundation, dsnSemanticToken, dsnComponentToken}:
+      definesTokens = true
+      if node.key.toLowerAscii() == wanted: return false
+  definesTokens
+
+func unknownDesignTokenDiagnostics(schema: DesignSystemSchema;
+    foundationTokens: seq[FoundationTokenEntry]; prop: PropertyInfo;
+    normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
+  ## A design-schema token spelling (`token(key)`, `$key`) names a token the
+  ## project defines (`designTokenUndefined`); one it does not define is
+  ## refused with the reason. A `var(--name)` is never refused for its name:
+  ## a custom property needs no declaration (CSS Variables 1 §3; an
+  ## undefined one is invalid at computed-value time, where its fallback
+  ## applies).
+  if normalized.kind != cvkTokenReference or
+      not designTokenSpelling(normalized.raw):
+    return
+  if designTokenUndefined(schema, foundationTokens, normalized.tokenName):
+    result.add cssDiagnostic(pedInvalidTokenReference, prop,
+      "Unknown design token '" & normalized.tokenName & "'.")
 
 proc preparePropertyEdit*(inspector: InspectorVM;
     request: PropertyEditRequest): PreparedPropertyEdit =
@@ -4645,7 +6413,7 @@ proc preparePropertyEdit*(inspector: InspectorVM;
     if normalizedRequest.newValue.strip.len == 0 or element.sourceFile.len == 0:
       outcome = withStatus(pesRejected, @[
         diagnostic(pedUnknownProperty, element, normalizedRequest.property,
-          "The selected element does not expose this property.")
+          "Can't change this setting on this element.")
       ])
       return PreparedPropertyEdit(outcome: outcome)
     prop = PropertyInfo(
@@ -4684,6 +6452,8 @@ proc preparePropertyEdit*(inspector: InspectorVM;
 
   let normalized = parseCssPropertyValue(prop.name, normalizedRequest.newValue)
   diagnostics.add prop.validateCssPropertyValue(normalizedRequest, normalized)
+  diagnostics.add unknownDesignTokenDiagnostics(inspector.designSystemSchema.val,
+    inspector.availableVariables.val, prop, normalized)
 
   if diagnostics.len > 0:
     outcome = withStatus(pesRejected, diagnostics)
@@ -4692,6 +6462,10 @@ proc preparePropertyEdit*(inspector: InspectorVM;
   var updated = element
   if propIndex >= 0:
     updated.properties[propIndex].value = normalized.canonical
+    # An authored value shown for the row is the edit's text now
+    # (`withSourceAuthoredValues`), until the next capture reads it again.
+    if updated.properties[propIndex].authoredValue.len > 0:
+      updated.properties[propIndex].authoredValue = normalized.canonical
   else:
     var added = prop
     added.value = normalized.canonical
@@ -4709,9 +6483,12 @@ proc acceptPreparedPropertyEdit*(inspector: InspectorVM; prepared: PreparedPrope
     saved = false; applySelection = true) =
   if prepared.outcome.status != pesAccepted: return
   var transaction = prepared.transaction
+  # Stamped first: the entry's identity decides which pending plan, if any,
+  # its plan replaces and so inherits an expectation from (see
+  # `replacesJournaledPlan`).
+  inspector.stampHistoryEntry(transaction.sourceEdit)
   if not saved:
     inspector.inheritUnwrittenExpectation(transaction.sourceEdit)
-  inspector.stampHistoryEntry(transaction.sourceEdit)
   # A completed source write belongs to its captured element. Changing selection
   # while a build runs must not write the result into the new element's controls.
   if applySelection and inspector.selectedElement.val.fallbackElementId() == transaction.beforeElement.fallbackElementId():
@@ -4788,9 +6565,7 @@ func resolveWorkspaceSchema(adapter: WorkspaceEditAdapter;
   # saying "this file owns whatever you send me". A schema that names its
   # properties individually keeps refusing, which is the stricter contract
   # and still available.
-  let capturedOnly =
-    plan.originDetail.startsWith("iframe-dom:") or
-    plan.originDetail.startsWith("computed:")
+  let capturedOnly = plan.originDetail.capturedWithoutProvenance
   if plan.file.len == 0 or capturedOnly:
     for entry in adapter.schema:
       if entry.property.len == 0:
@@ -4808,9 +6583,8 @@ proc sourcePlanAdmissionRefusal(editor: EditorVM;
   ## the plan and the schema only, so it is already known when the user
   ## commits. Asked only at the write, the edit was previewed, journaled and
   ## put in history first, and then refused by a status-bar alert while the
-  ## preview kept showing it (isonim-pm issue
-  ## 2026-10-14-consumer-corner-radius-edit-is-previewed-then-refused-only-at-save).
-  ## Editor spec "Saving": an edit no rule owns is refused at the commit.
+  ## preview kept showing it. Editor spec "Saving": an edit no rule owns is
+  ## refused at the commit.
   ##
   ## No adapter means nothing to ask: such an edit is reported as staged but
   ## unwritable where it was made. The native asynchronous source project owns
@@ -4825,7 +6599,364 @@ proc sourcePlanAdmissionRefusal(editor: EditorVM;
       plan.file.len > 0 and resolved.entry.file != plan.file:
     return "The source plan file does not match the resolved project " &
       "schema file."
+  # An empty value is planned as a removal (`cssSourcePlanKind`), and Reset
+  # commits exactly that. Each schema entry states whether its writer can
+  # remove the declaration it owns; one that cannot would otherwise be handed
+  # a removal and leave an empty declaration behind.
+  # A responsive override goes inside a breakpoint's `@media` block. Only a
+  # writer that states it writes there is handed one; any other would write
+  # it into the base rule, changing every width (editor spec "Saving": an
+  # edit no rule owns is refused at the commit).
+  if plan.breakpointCondition.len > 0 and not resolved.entry.breakpointOverrides:
+    let file =
+      if resolved.entry.file.len > 0: resolved.entry.file else: plan.file
+    return "This project's source writer cannot write a " & plan.property &
+      " override inside " & plan.breakpointCondition & " in " & file & "."
+  if plan.planKind == cspPropertyRemoval and not resolved.entry.removable:
+    let file =
+      if resolved.entry.file.len > 0: resolved.entry.file else: plan.file
+    # Named as what would be removed: a token entry's removal is the
+    # removal of the token's definition, not of the declaration that uses it.
+    if resolved.entry.kind == wskToken and resolved.entry.property.startsWith("--"):
+      return "This project's source writer cannot remove the " &
+        resolved.entry.property & " token from " & file & "."
+    return "This project's source writer cannot remove the " & plan.property &
+      " declaration from " & file & "."
   ""
+
+proc removalWriteRefusal(editor: EditorVM; plan: SourceEditPlan): string
+proc withRecordedPriority(editor: EditorVM;
+    plan: SourceEditPlan): SourceEditPlan
+proc withRuleOrderedSides(editor: EditorVM;
+    transaction: var CSSPropertyEditTransaction): string
+proc settleRuleSides(adapter: WorkspaceEditAdapter;
+    beforeContent, afterContent: string;
+    schema: WorkspaceEditableSchemaEntry;
+    transaction: var CSSPropertyEditTransaction): string
+
+func onDiskExpectation(pending: seq[SourceEditPlan];
+    plan: SourceEditPlan): SourceEditPlan =
+  ## ``plan`` expecting what the source holds before the pending edits of its
+  ## entry are written. Each pending plan of an entry is written in journal
+  ## order and expects the value the one before it writes; a new plan that
+  ## expects the last one's value therefore expects, of the source as it is
+  ## now, what the first one expects. Anything else is left as it is.
+  ##
+  ## A pending undo or redo of a written edit (`restoreWrite`) is part of the
+  ## chain: it puts back the value it restores (its ``newValue``) over the
+  ## value that write left, which is what the source holds now (its
+  ## ``oldValue``; it verifies its lines, not a value, so it expects none).
+  result = plan
+  if plan.expectedOldValue.len == 0 or plan.schemaKey.len == 0: return
+  var first = -1
+  var last = -1
+  for i, existing in pending:
+    if existing.schemaKey == plan.schemaKey and
+        existing.breakpointCondition == plan.breakpointCondition:
+      if first < 0: first = i
+      last = i
+  if last >= 0 and pending[last].newValue.strip() == plan.expectedOldValue.strip():
+    let head = pending[first]
+    result.expectedOldValue =
+      if head.restoreWrite.recorded and head.expectedOldValue.len == 0:
+        head.oldValue
+      else:
+        head.expectedOldValue
+
+proc writerEditRefusal(editor: EditorVM; plan: SourceEditPlan): string =
+  ## The project writer's statement against changing ``plan``'s declaration
+  ## for its entry alone (`WorkspaceEditAdapter.editRefusal`), or "". Part
+  ## of the commit-time check only: callers that track signals use
+  ## `sourcePlanAdmissionRefusal`.
+  ##
+  ## The writer answers from the source as it is now, so the plan it is asked
+  ## about expects what the source holds now (`onDiskExpectation`), not the
+  ## value an earlier, still unwritten edit of the same entry left in the
+  ## model.
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or adapter.editRefusal.isNil or editor.hasAsyncSourceProject:
+    return
+  let resolved = adapter.resolveWorkspaceSchema(plan)
+  if not resolved.ok: return
+  adapter.editRefusal(
+    editor.inspector.pendingSourceEdits.val.onDiskExpectation(plan),
+    resolved.entry)
+
+func capitalizeFirst(text: string): string =
+  result = text
+  if result.len > 0: result[0] = result[0].toUpperAscii()
+
+const cascadePlaceMark = " @in "
+  ## Separates a rule's name from where it is in a decider the preview's
+  ## cascade resolver names (`PropertyInfo.cascadeDecider`): a rule whose
+  ## name another rule carries, or a shadow tree's rule.
+
+func cascadeDeciderRule*(name: string): string =
+  ## The rule name of a decider the resolver names, without its place.
+  let at = name.rfind(cascadePlaceMark)
+  if at < 0 or name.startsWith("@animation"): name else: name[0 ..< at]
+
+func cascadeDeciderPhrase*(name: string): string =
+  ## A declaration the preview's cascade resolver names as deciding a
+  ## property (`PropertyInfo.cascadeDecider`), as a message names it: the
+  ## inline style, an animation, or the rule in backticks, followed by
+  ## where it is when the resolver says (`name @in place`).
+  if name == "style": "the element's inline style"
+  elif name == "@animation": "a script animation"
+  elif name.startsWith("@animation "):
+    "the CSS animation `" & name["@animation ".len .. ^1] & "`"
+  else:
+    let at = name.rfind(cascadePlaceMark)
+    if at < 0: "`" & name & "`"
+    else: "`" & name[0 ..< at] & "` (" & name[at + cascadePlaceMark.len .. ^1] & ")"
+
+proc decidedElsewhereRefusal(editor: EditorVM; plan: SourceEditPlan): string =
+  ## Why a value edit would change nothing the selected element renders, or
+  ## "": the writer writes it into a rule (`WorkspaceEditAdapter.editRule`)
+  ## that another declaration outranks for the selected element, before the
+  ## edit and after it (editor spec "Saving": an edit changes the one
+  ## declaration that owns the property for the selected element). Written,
+  ## a shared class rule would change only the other elements that use it,
+  ## and the user would see an accepted edit with no effect, so it is
+  ## refused at the act, naming the deciding rule. Any scope whose plan the
+  ## writer puts in a named rule is asked: the editor example's writer puts
+  ## a local edit of a class-mapped property in the class rule too.
+  ##
+  ## Which declaration decides the property, and where a normal declaration
+  ## would outrank it, is the preview's cascade, measured when the selection
+  ## was captured by the resolver its edits use (`PropertyInfo.
+  ## cascadeDecider`, `cascadeHomes`). The edit keeps the declaration's
+  ## priority and inserts a missing one as a normal declaration
+  ## (`css_patch.cssValueEdit`), so the written rule decides after the edit
+  ## exactly when it decides now or is one of those homes. A rule the
+  ## capture knows twice by that name (the same selector in two style
+  ## sheets) is judged only on a stated answer, which tells the two apart:
+  ## where an edit of one would decide and of the other would not
+  ## (`cascadeUnsure`), the edit is refused because the preview cannot tell
+  ## which one it writes. The rule of the name that declares the property is
+  ## taken for the writer's only where the writer says its rule declares it
+  ## (`editRuleDeclares`); otherwise every rule of the name counts
+  ## (`cascadeHomesAny`), and, where the writer does not say, an answer
+  ## either way that cannot tell refuses the edit. Nothing is refused when either side cannot say:
+  ## no writer statement, a rule the capture does not know by that name, an
+  ## unsound or unmeasured answer, or a deciding rule under a condition the
+  ## written rule does not share (`@media (max-width: 640px)`) -- there the
+  ## edit still changes what renders wherever that condition does not hold. A removal
+  ## is not refused (a declaration nothing renders can be removed), nor a
+  ## responsive override (its own `@media` rule), nor a native project's
+  ## edit (its catalog offers only a rule that owns the property). Reads no
+  ## file.
+  if plan.planKind == cspPropertyRemoval or
+      plan.breakpointCondition.len > 0 or editor.hasAsyncSourceProject:
+    return
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or adapter.editRule.isNil: return
+  let resolved = adapter.resolveWorkspaceSchema(plan)
+  if not resolved.ok: return
+  let rule = adapter.editRule(plan, resolved.entry)
+  if rule.len == 0: return
+  # More than one matching rule carries the writer's name (the same selector
+  # in two style sheets): only a stated answer, which tells such rules
+  # apart (`cascadeUnsure`), can say whether the edit changes what renders.
+  let matched = editor.inspector.selectedElement.inPlace.matchedRules.count(rule)
+  if matched == 0: return
+  # A token-scope edit of a row writes the token, not ``rule``: ``rule`` is
+  # the element's rule whose `var()` carries the token (`editRule`), and it
+  # keeps its declaration as it is. So it decides after the edit exactly
+  # when it decides now: there is no home to insert into, and a deciding
+  # rule under another condition decides at the preview's conditions, which
+  # is what the user sees the edit against.
+  let tokenScope = plan.sourceScope in {sskComponentToken, sskSemanticToken,
+    sskGlobalPrimitiveToken}
+  for prop in editor.inspector.selectedElement.inPlace.properties:
+    if prop.name != plan.property: continue
+    if matched != 1 and not prop.cascadeStated: return
+    let decider = prop.cascadeDecider
+    let others =
+      if tokenScope:
+        "changing the token would not change what this element renders; " &
+          "it would change only the token's other uses."
+      else:
+        "changing it in `" & rule & "` would not change what this element " &
+          "renders; it would change only the other elements that use `" &
+          rule & "`."
+    if prop.cascadeStated:
+      # Which of the resolver's answers holds for the writer's rule: where
+      # the writer says its rule declares the property, the rule of its
+      # name that declares it is the writer's (`cascadeHomes`,
+      # `cascadeUnsure`, `cascadeDeciders`); where it says its rule does not,
+      # every rule of the name counts (`cascadeHomesAny`, ...); where it does
+      # not say, both: the edit is admitted only where an edit of every rule
+      # of the name decides, and the preview cannot tell where either answer
+      # cannot (review F6).
+      let statement =
+        if adapter.editRuleDeclares.isNil: wrdUnknown
+        else: adapter.editRuleDeclares(plan, resolved.entry)
+      let everyRule = prop.cascadeAnyStated and statement != wrdDeclares
+      let homes = if everyRule: prop.cascadeHomesAny else: prop.cascadeHomes
+      let deciders = if everyRule: prop.cascadeDecidersAny else: prop.cascadeDeciders
+      var unsureNames = if everyRule: prop.cascadeUnsureAny else: prop.cascadeUnsure
+      if everyRule and statement == wrdUnknown:
+        for name in prop.cascadeUnsure:
+          if name notin unsureNames: unsureNames.add name
+      # The resolver's whole answer (`cascadeStated`): the rules whose edit
+      # decides one of the property's longhands at rest (`cascadeHomes`),
+      # or, for a token, the rules that decide one now (`cascadeDeciders`):
+      # the token's `var()` in ``rule`` renders only where ``rule`` does.
+      if prop.cascadeUndecided.len > 0:
+        return "The preview cannot tell which declaration decides " &
+          plan.property & " for this element (" & prop.cascadeUndecided &
+          "), so " & others
+      if (if tokenScope: rule in deciders
+          else: rule in homes):
+        return
+      if deciders.len == 0: return
+      if not tokenScope:
+        # A deciding rule under a condition ``rule`` does not share: the
+        # edit still changes what renders wherever it does not hold.
+        for conditions in prop.cascadeConditions.split('\x1f'):
+          if conditions.len > 0 and not rule.startsWith(conditions & " "):
+            return
+      # The writer names a rule the resolver cannot tell apart from another
+      # that carries its name and declares the property too (or, none
+      # declaring it, cannot judge): an edit of one would decide the property
+      # and of another would not, or, for a token, one of them decides it
+      # now. The resolver names a deciding rule with its place exactly when
+      # another rule of its name declares the property (`cascadeDecider`).
+      var phrases: seq[string] = @[]
+      for name in deciders: phrases.add cascadeDeciderPhrase(name)
+      let namedLikeRule = deciders.anyIt(
+        it != rule and cascadeDeciderRule(it) == rule)
+      let unsure =
+        if tokenScope: namedLikeRule
+        else: rule in unsureNames
+      if unsure:
+        return "The preview cannot tell whether changing " & plan.property &
+          (if tokenScope: " through the token" else: " in `" & rule & "`") &
+          " would change what this element renders: `" & rule & "` names " &
+          "more than one rule that may style it and declares " &
+          plan.property & ", or a rule the preview cannot judge, and it " &
+          "cannot tell which one the edit writes (" &
+          phrases.join(", ") & (if phrases.len == 1: " decides " else: " decide ") &
+          plan.property & " for this element now)."
+      if rule in deciders:
+        # ``rule`` decides it, through a later declaration in it that an
+        # edit of the property itself would not replace.
+        let through = if prop.cascadeVia.len > 0: prop.cascadeVia
+                      else: "flow-relative or `all`"
+        return "`" & rule & "` decides " & plan.property & " for this " &
+          "element through its later `" & through & "` declaration, so " &
+          "changing " & plan.property & " in `" & rule & "` would not " &
+          "change what this element renders."
+      if namedLikeRule:
+        # A rule of the writer's name decides it, and an edit of no rule of
+        # that name would: never named as deciding "ahead of" itself.
+        var listed: seq[string] = @[]
+        for name in deciders:
+          let at = name.rfind(cascadePlaceMark)
+          listed.add(if name != rule and cascadeDeciderRule(name) == rule:
+              "a rule named `" & rule & "` (" & name[at + cascadePlaceMark.len .. ^1] & ")"
+            else: cascadeDeciderPhrase(name))
+        return listed.join(", ").capitalizeFirst() &
+          (if listed.len == 1: " decides " else: " decide ") & plan.property &
+          " for this element" &
+          (if prop.cascadeVia.len > 0 and phrases.len == 1:
+            " through its `" & prop.cascadeVia & "` declaration" else: "") &
+          ", but an edit of " & plan.property & " in no rule named `" & rule &
+          "` would decide it, so changing it in `" & rule & "` would not " &
+          "change what this element renders."
+      var named: seq[string] = @[]
+      for name in deciders: named.add cascadeDeciderPhrase(name)
+      let deciding =
+        if named.len == 1: named[0].capitalizeFirst() & " decides "
+        else: named.join(", ").capitalizeFirst() & " decide "
+      let through =
+        if prop.cascadeVia.len > 0 and named.len == 1:
+          " (through its `" & prop.cascadeVia & "` declaration)"
+        else: ""
+      return deciding & plan.property & " for this element" & through &
+        " ahead of `" & rule & "`" &
+        (if tokenScope: ", whose var() carries the token, so " else: ", so ") &
+        others
+    if decider.len == 0 or decider == rule:
+      return
+    if not tokenScope:
+      if rule in prop.cascadeHomes:
+        return
+      if prop.cascadeConditions.len > 0 and
+          not rule.startsWith(prop.cascadeConditions & " "):
+        return
+    let deciding = cascadeDeciderPhrase(decider).capitalizeFirst()
+    if tokenScope:
+      return deciding & " decides " & plan.property & " for this element " &
+        "ahead of `" & rule & "`, whose var() carries the token, so " & others
+    return deciding & " decides " & plan.property & " for this element " &
+      "ahead of `" & rule & "`, so " & others
+
+proc planWritesShared(editor: EditorVM; plan: SourceEditPlan): bool =
+  ## Whether the declaration ``plan`` writes is a shared owner's: its scope
+  ## or source scope says so, or the entry the writer resolves it to
+  ## (`resolveWorkspaceSchema`, the entry the write hands it to) is a token,
+  ## one the project's design schema states is a class or token definition,
+  ## or one that states it itself (`WorkspaceEditableSchemaEntry.owner`). The
+  ## entry, not the plan's own schema key: a key the schema does not know is
+  ## resolved by file and property, and then the plan writes whatever that
+  ## entry owns.
+  ##
+  ## An entry that states no owner is taken for shared where the project
+  ## says its declaration is in a style rule -- it writes responsive
+  ## overrides of that rule, or its writer names the rule (`editRule`) --
+  ## since a rule styles whatever its selector matches. Otherwise nothing
+  ## says it is shared, and the plan's own scope stands.
+  if plan.scope == pesShared or plan.sourceScope in {sskSharedClass,
+      sskComponentToken, sskSemanticToken, sskGlobalPrimitiveToken}:
+    return true
+  let adapter = editor.workspaceEditAdapter
+  let resolved = adapter.resolveWorkspaceSchema(plan)
+  if not resolved.ok: return false
+  let entry = resolved.entry
+  if entry.kind == wskToken or entry.owner == weoShared: return true
+  for node in editor.inspector.designSystemSchema.val.nodes:
+    if node.key == entry.key and node.kind in {dsnClassDefinition,
+        dsnFoundation, dsnSemanticToken, dsnComponentToken}:
+      return true
+  if entry.owner == weoElement: return false
+  if entry.breakpointOverrides: return true
+  if adapter.editRule.isNil: return false
+  untrack(proc(): string = adapter.editRule(plan, entry)).len > 0
+
+proc sharedOwnerRefusal(editor: EditorVM; plan: SourceEditPlan): string =
+  ## Why ``plan``'s value is refused for the shared declaration it writes, or
+  ## "". A row's own validation (`validateCssPropertyValue`) knows only what
+  ## the row states of its value's origin (`sharedCount`), and a row read off
+  ## the preview states nothing; where the edit is written is known once it
+  ## is planned (`planWritesShared`). Asked of CSS declarations only, as a
+  ## proposal's value is (`proposalValueRefusal`).
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or editor.hasAsyncSourceProject: return
+  if not plan.property.setsDisplayContents(
+      parseCssPropertyValue(plan.property, plan.newValue)): return
+  let resolved = adapter.resolveWorkspaceSchema(plan)
+  if resolved.ok and resolved.entry.kind in {wskSourceMap, wskToken} and
+      editor.planWritesShared(plan):
+    return SharedDisplayContentsMessage
+
+proc sourcePlanCommitRefusal(editor: EditorVM; plan: SourceEditPlan): string =
+  ## Everything a commit of ``plan`` is refused for at the act: the schema
+  ## admission, a value the shared declaration it writes cannot take
+  ## (`sharedOwnerRefusal`), the writer's own statement, an edit of a rule
+  ## another declaration overrides for the selected element
+  ## (`decidedElsewhereRefusal`), and -- for a removal -- whether the write
+  ## it joins can find the one declaration to remove (`removalWriteRefusal`).
+  result = editor.sourcePlanAdmissionRefusal(plan)
+  if result.len == 0:
+    result = editor.sharedOwnerRefusal(plan)
+  if result.len == 0:
+    result = editor.writerEditRefusal(plan)
+  if result.len == 0:
+    result = editor.decidedElsewhereRefusal(plan)
+  if result.len == 0:
+    result = editor.removalWriteRefusal(plan)
 
 proc editInspectorProperty*(editor: EditorVM;
     request: PropertyEditRequest): PropertyEditResult {.discardable.} =
@@ -4834,12 +6965,27 @@ proc editInspectorProperty*(editor: EditorVM;
     # Refused here, before the model, history or journal move, rather than
     # by the automatic write afterwards. See `sourcePlanAdmissionRefusal`.
     let plan = prepared.transaction.sourceEdit
-    let refusal = editor.sourcePlanAdmissionRefusal(plan)
+    let refusal = editor.sourcePlanCommitRefusal(plan)
     if refusal.len > 0:
       prepared.outcome = PropertyEditResult(status: pesRejected,
         diagnostics: @[PropertyEditDiagnostic(kind: pedSchemaViolation,
           message: refusal & " Nothing was changed.", file: plan.file, line: plan.line,
           property: plan.property)])
+    else:
+      # Whether the declaration it expects carries an `!important` now, for
+      # the write to tell a priority that appears or disappears later.
+      prepared.transaction.sourceEdit =
+        editor.withRecordedPriority(prepared.transaction.sourceEdit)
+      prepared.outcome.sourceEdit = prepared.transaction.sourceEdit
+      let overridden = editor.withRuleOrderedSides(prepared.transaction)
+      if overridden.len > 0:
+        prepared.outcome = PropertyEditResult(status: pesRejected,
+          diagnostics: @[PropertyEditDiagnostic(kind: pedSchemaViolation,
+            message: overridden & " Nothing was changed.", file: plan.file,
+            line: plan.line, property: plan.property)])
+      else:
+        prepared.outcome.sideFollowers = prepared.transaction.sideFollowersAfter
+        prepared.outcome.previewRule = prepared.transaction.previewRule
   result = prepared.outcome
   if result.status == pesAccepted:
     editor.inspector.acceptPreparedPropertyEdit(prepared)
@@ -4927,6 +7073,59 @@ proc editCssProperty*(editor: EditorVM; property, newValue: string;
   editor.editInspectorProperty(PropertyEditRequest(
     property: property, newValue: newValue, kind: pekCss, scope: scope,
     origin: origin))
+
+proc canvasShorthandSides*(editor: EditorVM; shorthand, value: string):
+    tuple[refusal: string; known: bool; sides: seq[string]] =
+  ## For a canvas drag of the simple shorthand ``shorthand`` (the spacing
+  ## handle's uniform padding) on the selection, asked when the drag starts:
+  ## the sides an edit of it to ``value`` would move once written (``known``
+  ## false when that cannot be told -- then every side follows), or why it
+  ## would move none (editor spec "Visual box model": a shorthand edit moves
+  ## the sides the shorthand decides; "Edit Mode": a release another
+  ## declaration decides for the element is refused at the act). Changes
+  ## nothing: the edit is planned and drafted in memory only, as a commit
+  ## plans it (`editInspectorProperty`).
+  let element = untrack(proc(): ElementRef = editor.inspector.selectedElement.val)
+  let group = shorthandGroup(shorthand)
+  if element.tag.len == 0 or not group.found or shorthand != group.shorthand:
+    return
+  if editor.hasAsyncSourceProject:
+    # The writer's own statement first: its refusal of the shorthand (every
+    # side declared after it) and the sides it decides.
+    for prop in element.properties:
+      if prop.name == shorthand:
+        if prop.nativeEditRefusal.len > 0:
+          return (prop.nativeEditRefusal, true, @[])
+        if prop.nativeShorthandSidesStated:
+          return ("", true, prop.nativeShorthandSides)
+    let refusal = element.nativeShorthandOverridden(shorthand)
+    if refusal.len > 0: return (refusal, true, @[])
+    # The catalog states each side's owner; a side it says nothing about
+    # follows.
+    var stated = false
+    for side in group.sides:
+      for prop in element.properties:
+        if prop.name == side:
+          if prop.sourceOwner.len > 0: stated = true
+          if prop.sourceOwner.len == 0 or prop.sourceOwner == shorthand:
+            result.sides.add side
+    result.known = stated
+    if not stated: result.sides = @[]
+    return
+  var prepared = untrack(proc(): PreparedPropertyEdit =
+    editor.inspector.preparePropertyEdit(PropertyEditRequest(
+      property: shorthand, newValue: value, kind: pekCss, scope: pesLocal,
+      origin: peoInspector)))
+  if prepared.outcome.status != pesAccepted: return
+  if untrack(proc(): string =
+      editor.sourcePlanCommitRefusal(prepared.transaction.sourceEdit)).len > 0:
+    return
+  let overridden = untrack(proc(): string =
+    editor.withRuleOrderedSides(prepared.transaction))
+  if overridden.len > 0: return (overridden, true, @[])
+  if prepared.transaction.shorthandSidesKnown:
+    result.known = true
+    result.sides = prepared.transaction.shorthandMovedSides
 
 proc editLayoutProperty*(editor: EditorVM; property, newValue: string;
     scope = pesUnspecified; origin = peoInspector): PropertyEditResult {.discardable.} =
@@ -5120,6 +7319,30 @@ func replayOverDiskValue(plan: SourceEditPlan; diskValue: string): SourceEditPla
   result.expectedOldValue = diskValue
   result.restoreWrite = SourceWriteReceipt()
 
+func valueBeneath(undo: seq[CSSPropertyEditTransaction];
+    pending: seq[SourceEditPlan];
+    txn: CSSPropertyEditTransaction): tuple[value: string; below: int] =
+  ## What the declaration of superseded entry ``txn`` holds at its place in
+  ## history, read from the history and never from the selection: the value
+  ## of the nearest edit to the same declaration below it when that edit
+  ## was applied again over the change that superseded ``txn`` (it is
+  ## pending, or written after that change), else the change's own value
+  ## (``txn.sourceEdit.oldValue``, set by `followUnownedWrite`). ``below``
+  ## is that edit's index in ``undo``, or -1.
+  for i in countdown(undo.high, 0):
+    let entry = undo[i]
+    if not entry.sourceEdit.sameSourceJournalSlot(txn.sourceEdit):
+      continue
+    let id = entry.sourceEdit.historyId
+    let appliedAgain = (id > 0 and pending.anyIt(it.historyId == id)) or
+      (not entry.superseded and entry.historyEntryOnDisk and
+        entry.lastWrite.sequence > txn.supersededAt)
+    if appliedAgain:
+      return (entry.afterElement.slotValueOr(txn.sourceEdit,
+        entry.sourceEdit.newValue), i)
+    break
+  (txn.sourceEdit.oldValue, -1)
+
 proc inspectorHistoryStep*(inspector: InspectorVM;
     redo: bool): InspectorHistoryStep =
   ## Decide how the top inspector history entry is undone or redone, without
@@ -5134,7 +7357,10 @@ proc inspectorHistoryStep*(inspector: InspectorVM;
     # Its last plan never reached disk; withdrawing it is the whole step.
     return InspectorHistoryStep(kind: ihsDropPending)
   if not redo:
-    if not txn.saved:
+    if not txn.saved or txn.superseded:
+      # A superseded entry's value never reached disk (`superseded`): the
+      # change no history entry owns that replaced it is what the file
+      # holds, and undoing the entry withdraws nothing from it.
       return InspectorHistoryStep(kind: ihsDropPending)
     if txn.lastWrite.recorded and txn.lastWriteApplied:
       return InspectorHistoryStep(kind: ihsRestoreWrite,
@@ -5148,6 +7374,13 @@ proc inspectorHistoryStep*(inspector: InspectorVM;
         "added to the source without a recorded location, so the line it " &
         "wrote cannot be identified and undoing it could overwrite other " &
         "edits. No source was changed.")
+  # Redo of an edit a change superseded: its value never reached disk, so
+  # it is applied again over what the declaration holds at that point in
+  # history (`valueBeneath`, `reboundOver`).
+  if txn.superseded:
+    return InspectorHistoryStep(kind: ihsReplayPlan,
+      plan: txn.sourceEdit.reboundOver(inspector.undoStack.val.valueBeneath(
+        inspector.pendingSourceEdits.val, txn).value))
   # Redo. An appended declaration is position-independent: appending it again
   # restores it exactly and cannot touch anything else.
   if txn.sourceEdit.expectedOldValue.len == 0:
@@ -5161,48 +7394,82 @@ proc inspectorHistoryStep*(inspector: InspectorVM;
       plan: txn.restorePlan(redo = true))
   InspectorHistoryStep(kind: ihsReplayPlan, plan: txn.sourceEdit)
 
-proc journalSupersededBelow(inspector: InspectorVM; plan: SourceEditPlan) =
+proc journalSupersededBelow(inspector: InspectorVM;
+    undone: CSSPropertyEditTransaction): tuple[restaged: bool;
+                                 entry: CSSPropertyEditTransaction] =
   ## After undoing an edit, the previous edit to the same slot is current
   ## again. If its plan was replaced in the journal before being written, its
-  ## effect is not on disk, so journal it again.
+  ## effect is not on disk, so journal it again -- and show it: the model
+  ## takes the value that will be written, not the one the undone edit found
+  ## (the change that superseded it).
+  let plan = undone.sourceEdit
   var stack = inspector.undoStack.val
   for i in countdown(stack.high, 0):
     if stack[i].sourceEdit.sameSourceJournalSlot(plan):
       if stack[i].superseded:
+        # Applied again over what the undone edit leaves (`reboundOver`).
+        # The state beneath it is the one the undone edit leaves, shorthand
+        # sides included; so is what its own undo later returns to.
+        let under = undone.beforeElement.slotValueOr(plan, plan.oldValue)
+        stack[i].sourceEdit = stack[i].sourceEdit.reboundOver(under)
+        stack[i].beforeElement =
+          if stack[i].beforeElement.sameElementAs(undone.beforeElement):
+            stack[i].beforeElement.withSlotFrom(plan, undone.beforeElement)
+          else: stack[i].beforeElement.withSlotValue(plan, under)
+        stack[i].sideFollowersBefore = undone.sideFollowersBefore
         stack[i].superseded = false
         stack[i].saved = false
         inspector.undoStack.val = stack
         inspector.journalSourceEdit(stack[i].sourceEdit)
+        let restaged = stack[i].sourceEdit
+        let selected = inspector.selectedElement.val
+        inspector.selectedElement.val =
+          if selected.sameElementAs(stack[i].afterElement):
+            selected.withSlotFrom(restaged, stack[i].afterElement)
+          else:
+            selected.withSlotValue(restaged,
+              stack[i].afterElement.slotValue(restaged))
+        return (true, stack[i])
       return
 
-proc supersedePendingBelow(inspector: InspectorVM; plan: SourceEditPlan) =
-  ## Before an exact redo of an edit, withdraw a still-unwritten plan of the
-  ## previous edit to the same slot: the redo restores text written on top of
-  ## the state BEFORE that plan, and the redone edit wins the slot anyway.
-  var stack = inspector.undoStack.val
-  for i in countdown(stack.high, 0):
-    if stack[i].sourceEdit.sameSourceJournalSlot(plan):
-      let id = stack[i].sourceEdit.historyId
-      if id > 0 and inspector.pendingSourceEdits.val.anyIt(
-          it.historyId == id and not it.restoreWrite.recorded):
-        inspector.dropPendingHistoryPlans(id)
-        stack[i].superseded = true
-        inspector.undoStack.val = stack
-      return
-
-proc requestPreviewValue(inspector: InspectorVM; element: ElementRef;
-                         property, value: string;
-                         sourceScope = sskLocalInstance) =
-  ## Ask the preview view to show `value`. See `PreviewValueRequest`.
+func previewValueFor(element: ElementRef; property, value: string;
+                     sourceScope = sskLocalInstance; condition = "";
+                     followers: seq[(string, string)] = @[];
+                     rule = ""): PreviewValueRequest =
+  ## The value `requestPreviewValue` asks the preview to show, without a
+  ## `generation`; one with no `property` when the element names no id the
+  ## preview can find it by.
   let elementId =
     if element.id.len > 0: element.id
     elif element.sourceKey.len > 0: element.sourceKey
     else: element.schemaKey
   if elementId.len == 0 or property.len == 0: return
-  inspector.previewValueRequest.val = PreviewValueRequest(
-    generation: inspector.previewValueRequest.val.generation + 1,
-    elementId: elementId, domPath: element.domPath,
-    property: property, value: value, sourceScope: sourceScope)
+  PreviewValueRequest(elementId: elementId, domPath: element.domPath,
+    property: property, value: value, sourceScope: sourceScope,
+    followers: followers, condition: condition, rule: rule)
+
+proc requestPreviewValues(inspector: InspectorVM;
+                          values: seq[PreviewValueRequest]) =
+  ## Ask the preview view to show each of `values`, in order, as one request
+  ## (`PreviewValueRequest.andThen`). A value with no `property` is left
+  ## out, and with none left nothing is asked.
+  var request = PreviewValueRequest()
+  for value in values:
+    if value.property.len == 0: continue
+    if request.property.len == 0: request = value
+    else: request.andThen.add value
+  if request.property.len == 0: return
+  request.generation = inspector.previewValueRequest.val.generation + 1
+  inspector.previewValueRequest.val = request
+
+proc requestPreviewValue(inspector: InspectorVM; element: ElementRef;
+                         property, value: string;
+                         sourceScope = sskLocalInstance; condition = "";
+                         followers: seq[(string, string)] = @[];
+                         rule = "") =
+  ## Ask the preview view to show `value`. See `PreviewValueRequest`.
+  inspector.requestPreviewValues(@[previewValueFor(element, property, value,
+    sourceScope, condition, followers, rule)])
 
 proc refuseHistoryStep(inspector: InspectorVM; step: InspectorHistoryStep) =
   inspector.editDiagnostics.val = @[PropertyEditDiagnostic(
@@ -5224,6 +7491,7 @@ proc undoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.} =
   ## own write replaced (its receipt), never "whatever text equals the value",
   ## so a sibling edit that shares the value is untouched. When nothing
   ## identifies those lines the undo is refused and nothing changes.
+  inspector.historyNotice.val = ""
   let step = inspector.inspectorHistoryStep(redo = false)
   case step.kind
   of ihsNone:
@@ -5254,16 +7522,52 @@ proc undoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.} =
     inspector.journalSourceEdit(step.plan)
   of ihsNone, ihsRefuse:
     discard
-  inspector.journalSupersededBelow(txn.sourceEdit)
+  # Undoing a superseded entry withdraws nothing, so nothing below it is
+  # current again (`inspectorHistoryStep`).
+  let restaged =
+    if txn.superseded: (restaged: false, entry: CSSPropertyEditTransaction())
+    else: inspector.journalSupersededBelow(txn)
   inspector.editDiagnostics.val = @[]
-  inspector.requestPreviewValue(txn.beforeElement, txn.sourceEdit.property,
-                                txn.sourceEdit.oldValue, txn.sourceEdit.sourceScope)
+  if restaged.restaged:
+    let below = restaged.entry
+    # The re-staged value is now what lies under the undone edit, so undoing
+    # it again after a redo returns to that value.
+    var redo = inspector.redoStack.val
+    let under = below.afterElement.slotValue(below.sourceEdit)
+    redo[^1].beforeElement =
+      if redo[^1].beforeElement.sameElementAs(below.afterElement):
+        redo[^1].beforeElement.withSlotFrom(below.sourceEdit, below.afterElement)
+      else: redo[^1].beforeElement.withSlotValue(below.sourceEdit, under)
+    redo[^1].sideFollowersBefore = below.sideFollowersAfter
+    redo[^1].sourceEdit.oldValue = under
+    inspector.redoStack.val = redo
+    inspector.requestPreviewValue(inspector.selectedElement.val,
+                                  below.sourceEdit.property,
+                                  below.sourceEdit.newValue,
+                                  below.sourceEdit.sourceScope,
+                                  below.sourceEdit.breakpointCondition,
+                                  below.sideFollowersAfter, below.previewRule)
+  else:
+    # For a superseded entry this is the state the change left, which
+    # `followUnownedWrite` recorded as the entry's before state, shorthand
+    # sides and their preview followers included.
+    inspector.requestPreviewValue(txn.beforeElement, txn.sourceEdit.property,
+                                  txn.sourceEdit.oldValue, txn.sourceEdit.sourceScope,
+                                  txn.sourceEdit.breakpointCondition,
+                                  txn.sideFollowersBefore, txn.previewRule)
+  if txn.superseded:
+    inspector.historyNotice.val = "Undone: this " & txn.sourceEdit.property &
+      " edit had been replaced by an accepted agent proposal before it was " &
+      "saved, so the file keeps the proposal."
+  inspector.unwrittenUndos.noteUnwrittenUndo(inspector.redoStack.val[^1],
+    inspector.pendingSourceEdits.val)
   true
 
 proc redoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.} =
   ## The same, forwards. Symmetric with `undoCssPropertyEdit` on purpose: redo
   ## withdraws a still-unwritten undo, appends an appended declaration again,
   ## or exactly inverts the written undo, and shows the value it restores.
+  inspector.historyNotice.val = ""
   let step = inspector.inspectorHistoryStep(redo = true)
   case step.kind
   of ihsNone:
@@ -5275,7 +7579,25 @@ proc redoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.} =
     discard
 
   let stack = inspector.redoStack.val
-  let txn = stack[^1]
+  var txn = stack[^1]
+  if txn.superseded:
+    # Undoing it again returns to the state it was applied over: the edit
+    # beneath it, when that one was applied again, else the change that
+    # superseded it (which ``beforeElement`` already shows).
+    let beneath = inspector.undoStack.val.valueBeneath(
+      inspector.pendingSourceEdits.val, txn)
+    if beneath.below >= 0:
+      let under = inspector.undoStack.val[beneath.below]
+      if txn.beforeElement.sameElementAs(under.afterElement):
+        txn.beforeElement = txn.beforeElement.withSlotFrom(step.plan,
+          under.afterElement)
+      else:
+        txn.beforeElement = txn.beforeElement.withSlotValue(step.plan,
+          beneath.value)
+      txn.sideFollowersBefore = under.sideFollowersAfter
+    txn.sourceEdit = step.plan
+    # Staged again: from here it is an ordinary entry whose plan is pending.
+    txn.superseded = false
   inspector.selectedElement.val = txn.afterElement
   inspector.redoStack.val = stack[0 ..< stack.len - 1]
   case step.kind
@@ -5285,7 +7607,9 @@ proc redoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.} =
     else:
       inspector.removeJournaledSourceEdit(txn.sourceEdit)
   of ihsRestoreWrite:
-    inspector.supersedePendingBelow(txn.sourceEdit)
+    # The entries below keep any plan still pending: their writes come first
+    # in the batch, and this receipt was written on top of what they write
+    # (`replacesJournaledPlan`).
     inspector.journalSourceEdit(step.plan, replaceExisting = false)
   of ihsInvertPlan, ihsReplayPlan:
     inspector.journalSourceEdit(step.plan)
@@ -5297,7 +7621,9 @@ proc redoCssPropertyEdit*(inspector: InspectorVM): bool {.discardable.} =
     result.add txn
   inspector.editDiagnostics.val = @[]
   inspector.requestPreviewValue(txn.afterElement, txn.sourceEdit.property,
-                                txn.sourceEdit.newValue, txn.sourceEdit.sourceScope)
+                                txn.sourceEdit.newValue, txn.sourceEdit.sourceScope,
+                                txn.sourceEdit.breakpointCondition,
+                                txn.sideFollowersAfter, txn.previewRule)
   true
 
 proc nextWriteReceipt(inspector: InspectorVM;
@@ -5355,17 +7681,69 @@ proc discardCssPropertyEdits*(inspector: InspectorVM) =
   ## The saved entries stay in the history, because they are still things the
   ## user did and still things Ctrl+Z should walk back through. What is
   ## discarded stops being redoable, which is what discarding it means.
+  ##
+  ## An undo that was staged but not written is discarded too. The file
+  ## still holds the edit it undid, so that edit is put back -- on the undo
+  ## stack and in the model -- the way `splitUnsavedHistory` puts back the
+  ## other histories' edits. Without it the model kept the undone value while
+  ## the file kept the edit, and the edit could no longer be redone.
+  ##
+  ## And the preview is made to show what the file holds. Each withdrawn edit
+  ## was shown there when it was made, and the preview keeps that value for a
+  ## frame rebuilt later (`property_commit.applyPreviewStyle`); nothing else
+  ## takes it back, so the preview kept showing the edit and a rebuilt frame
+  ## (View, then Edit) showed it again. So the preview is asked, in one
+  ## request (`PreviewValueRequest.andThen`), to show the value each
+  ## withdrawn edit leaves, the latest edit's first, as undoing them one by
+  ## one would, and then each edit put back, as redoing it would. Showing a
+  ## value replaces the one the preview keeps, so a rebuilt frame shows the
+  ## file too. A value the preview cannot show that way -- an inline text
+  ## edit's text -- is shown by reloading the preview from the file
+  ## (`EditorVM.notePreviewValueApplied`).
   let stack = inspector.undoStack.val
   var firstUnsaved = -1
   for idx, txn in stack:
     if not txn.saved:
       firstUnsaved = idx
       break
+  var kept = stack
+  var changed = false
+  var shown: seq[PreviewValueRequest] = @[]
   if firstUnsaved >= 0:
+    for i in countdown(stack.high, firstUnsaved):
+      let txn = stack[i]
+      shown.add previewValueFor(txn.beforeElement, txn.sourceEdit.property,
+        txn.sourceEdit.oldValue, txn.sourceEdit.sourceScope,
+        txn.sourceEdit.breakpointCondition, txn.sideFollowersBefore,
+        txn.previewRule)
     inspector.selectedElement.val = stack[firstUnsaved].beforeElement
-    inspector.undoStack.val = stack[0 ..< firstUnsaved]
+    kept = stack[0 ..< firstUnsaved]
+    changed = true
+  # The undos never written, most recently undone first: undo walks back from
+  # the latest edit, so that is the earliest of them, and putting them back
+  # in this order redoes them in the order they were made. A later edit
+  # ends redo without writing the undo, so the entries it took off the redo
+  # stack are among them (`unwrittenUndosToPutBack`).
+  for undone in unwrittenUndosToPutBack(inspector.redoStack.val,
+      inspector.unwrittenUndos, inspector.pendingSourceEdits.val):
+    var txn = undone
+    # Its write is on disk: a later Revert keeps it.
+    txn.saved = true
+    shown.add previewValueFor(txn.afterElement, txn.sourceEdit.property,
+      txn.sourceEdit.newValue, txn.sourceEdit.sourceScope,
+      txn.sourceEdit.breakpointCondition, txn.sideFollowersAfter,
+      txn.previewRule)
+    inspector.selectedElement.val = txn.afterElement
+    kept.add txn
+    changed = true
+  if changed:
+    inspector.undoStack.val = kept
   inspector.clearSourceEditJournal()
   inspector.redoStack.val = @[]
+  inspector.unwrittenUndos = @[]
+  # Last, with nothing left pending, so the preview view's answer finds no
+  # write to come (`EditorVM.notePreviewValueApplied`).
+  inspector.requestPreviewValues(shown)
 
 proc markCssPropertyEditsSaved*(inspector: InspectorVM) =
   ## The journal is what is UNSAVED, so a successful save empties it.
@@ -5414,6 +7792,119 @@ proc creditHistoryWrite[T](undo, redo: var seq[T]; id: int;
       redo[i].lastWriteApplied = false
       return (false, true)
 
+proc followUnownedWrite(editor: EditorVM; patch: WorkspaceFilePatch) =
+  ## A written change no history entry owns (an accepted or reverted agent
+  ## proposal) is what the file now holds for its declaration, so the model,
+  ## the preview and the history's snapshots take its value.
+  ##
+  ## Without it the inspector kept showing the pending edit the change had
+  ## replaced, and undoing every edit returned the model to the value before
+  ## them while the file kept the change.
+  ##
+  ## The change is settled exactly as a commit of it is: a simple
+  ## shorthand's sides follow it only where its rule's declaration order
+  ## lets it decide them (`settleRuleSides`, given the bytes this write
+  ## actually replaced), and the preview is told those sides and the rule.
+  ## After `padding: 20px; padding-top: 24px;` the top stays 24px.
+  ##
+  ## In every snapshot the history holds for the element, the properties
+  ## the change moved take their new values, except an entry's own value
+  ## for the declaration (its ``afterElement``): undoing such an entry
+  ## leaves the change (it is no step of its own), and redoing it puts the
+  ## entry's value back. A superseded entry's before state becomes the
+  ## state the change left, with its preview followers, since undoing it
+  ## withdraws nothing; its plan is checked against the change's value
+  ## unless an edit is applied over the change first (`valueBeneath`).
+  let plan = patch.plan
+  if plan.historyId > 0 or plan.restoreWrite.recorded:
+    return
+  let inspector = editor.inspector
+  let value = plan.newValue
+  let selected = inspector.selectedElement.val
+  let shown = selected.slotPropertyIndex(plan) >= 0
+  # The element the declaration belongs to, as it stands now: the selection
+  # when it shows the declaration, else that element's latest snapshot in
+  # history (an entry's after state, or the before state of one whose own
+  # value is not on disk). Settled the same way either way, so a proposal
+  # accepted while another element is selected does not spread a shorthand
+  # over sides its rule's declaration order decides otherwise.
+  var subject = ElementRef()
+  var hasSubject = shown
+  if shown:
+    subject = selected
+  else:
+    let stack = inspector.undoStack.val
+    for i in countdown(stack.high, 0):
+      if stack[i].afterElement.slotPropertyIndex(plan) >= 0:
+        subject =
+          if stack[i].superseded: stack[i].beforeElement
+          else: stack[i].afterElement
+        hasSubject = true
+        break
+  var change = CSSPropertyEditTransaction(sourceEdit: plan,
+    beforeElement: subject, afterElement: subject.withSlotValue(plan, value))
+  let adapter = editor.workspaceEditAdapter
+  if hasSubject and not editor.hasAsyncSourceProject and
+      plan.breakpointCondition.len == 0 and not adapter.isNil and
+      not adapter.ruleDeclarations.isNil:
+    if settleRuleSides(adapter, patch.beforeContent, patch.afterContent,
+        patch.schema, change).len > 0:
+      # A side a later or `!important` shorthand still overrides: the
+      # write changed nothing that renders.
+      change.afterElement = subject
+  # What the change moved on this element, by property name.
+  var moved: seq[(string, string)] = @[]
+  if hasSubject:
+    for prop in change.afterElement.properties:
+      var was = ""
+      var found = false
+      for old in subject.properties:
+        if old.name == prop.name:
+          was = old.value
+          found = true
+      if not found or was != prop.value:
+        moved.add (prop.name, prop.value)
+  if shown:
+    inspector.selectedElement.val = change.afterElement
+    inspector.requestPreviewValue(selected, plan.property, value,
+      plan.sourceScope, plan.breakpointCondition, change.sideFollowersAfter,
+      change.previewRule)
+  proc follow(element: ElementRef): ElementRef =
+    if hasSubject and element.sameElementAs(subject):
+      result = element
+      for (name, movedValue) in moved:
+        for prop in result.properties.mitems:
+          if prop.name == name:
+            prop.value = movedValue
+    else:
+      result = element.withSlotValue(plan, value)
+  let sequence = inspector.lastWriteSequence
+  proc rebase(stack: var seq[CSSPropertyEditTransaction]) =
+    for entry in stack.mitems:
+      let sameSlot = entry.sourceEdit.sameSourceJournalSlot(plan)
+      if sameSlot and entry.superseded:
+        entry.beforeElement =
+          if hasSubject and entry.beforeElement.sameElementAs(subject):
+            change.afterElement
+          else: entry.beforeElement.withSlotValue(plan, value)
+        entry.sideFollowersBefore = change.sideFollowersAfter
+        if change.previewRule.len > 0:
+          entry.previewRule = change.previewRule
+        entry.sourceEdit.oldValue = value
+        if entry.sourceEdit.expectedOldValue.len > 0:
+          entry.sourceEdit.expectedOldValue = value
+        entry.supersededAt = sequence
+      else:
+        entry.beforeElement = follow(entry.beforeElement)
+        if not sameSlot:
+          entry.afterElement = follow(entry.afterElement)
+  var undo = inspector.undoStack.val
+  var redo = inspector.redoStack.val
+  undo.rebase()
+  redo.rebase()
+  inspector.undoStack.val = undo
+  inspector.redoStack.val = redo
+
 proc recordHistoryWrites(editor: EditorVM; patches: seq[WorkspaceFilePatch]) =
   ## Credit each completed write to the history entry, in whichever history,
   ## whose plan produced it. History ids are handed out by one counter, so an
@@ -5428,6 +7919,7 @@ proc recordHistoryWrites(editor: EditorVM; patches: seq[WorkspaceFilePatch]) =
   for patch in patches:
     let id = patch.plan.historyId
     if id <= 0:
+      editor.followUnownedWrite(patch)
       continue
     let receipt = editor.inspector.nextWriteReceipt(patch)
     if editor.inspector.creditInspectorWrite(id, receipt):
@@ -5519,20 +8011,6 @@ proc journalSupersededHistoryBelow[T](editor: EditorVM; stack: seq[T];
         editor.scheduleStagedWrite()
       return
 
-proc withdrawPendingHistoryBelow[T](editor: EditorVM; stack: seq[T];
-    plan: SourceEditPlan) =
-  ## Before redoing an entry whose write is (or will again be) on disk,
-  ## withdraw a still-unwritten forward plan of the previous entry for the
-  ## same slot: the redone entry wins the slot, and that plan's expected old
-  ## value no longer describes the file.
-  for i in countdown(stack.high, 0):
-    if stack[i].sourceEdit.sameSourceJournalSlot(plan):
-      let id = stack[i].sourceEdit.historyId
-      if id > 0 and editor.inspector.pendingSourceEdits.val.anyIt(
-          it.historyId == id and not it.restoreWrite.recorded):
-        editor.inspector.dropPendingHistoryPlans(id)
-      return
-
 proc actualConflictMatchesPlan(actual: CSSSourceConflict;
     plan: SourceEditPlan): bool =
   if actual.file != plan.file:
@@ -5542,6 +8020,16 @@ proc actualConflictMatchesPlan(actual: CSSSourceConflict;
   actual.property.len > 0 and actual.property in [
     plan.schemaKey, plan.tokenName, plan.variantKey, plan.conflictKey]
 
+func sourceScopeChoiceLabel*(kind: SourceScopeChoiceKind): string
+
+func sourceScopeConflictPhrase*(kind: SourceScopeChoiceKind): string =
+  ## A source scope in plain words, for a sentence: "the pending edit to the
+  ## shared class". The scope chip's own label (`sourceScopeChoiceLabel`,
+  ## "Shared class", "Local instance") in the middle of a sentence; never
+  ## the enum's name, which `$` would give.
+  let label = sourceScopeChoiceLabel(kind)
+  "the " & label[0].toLowerAscii & label[1 .. ^1]
+
 proc detectSourceJournalConflicts*(inspector: InspectorVM;
     actualValues: seq[CSSSourceConflict]): seq[CSSSourceConflict] =
   ## Accepts project-owned current source values and reports mismatches.
@@ -5549,15 +8037,24 @@ proc detectSourceJournalConflicts*(inspector: InspectorVM;
   var conflicts: seq[CSSSourceConflict] = @[]
   for plan in inspector.pendingSourceEdits.val:
     for actual in actualValues:
+      # Compared as the writers compare it (`cssValueMatches`): the value's
+      # layout in the source (line breaks, indentation, comments between its
+      # parts) is not a change to it, and nor is an `!important` the editor
+      # shows the value without -- unless it appeared or disappeared since the
+      # edit was made (`SourceEditPlan.expectedPriority`), which is.
       if actual.actualConflictMatchesPlan(plan) and
-          actual.actualValue != plan.expectedOldValue:
+          (not actual.actualValue.cssValueMatches(plan.expectedOldValue) or
+            (plan.expectedPriority != dpUnknown and
+              actual.actualValue.cssPriorityChange(
+                plan.expectedPriority == dpImportant).len > 0)):
         conflicts.add CSSSourceConflict(
           file: plan.file,
           property: plan.property,
           expectedOldValue: plan.expectedOldValue,
           actualValue: actual.actualValue,
-          message: "Source changed before the pending " & $plan.sourceScope &
-            " edit could be saved; retry after reloading or rebasing the source.")
+          message: "Source changed before the pending edit to " &
+            sourceScopeConflictPhrase(plan.sourceScope) &
+            " could be saved; retry after reloading or rebasing the source.")
   inspector.conflicts.val = conflicts
   if conflicts.len > 0:
     inspector.editDiagnostics.val = conflicts.mapIt(PropertyEditDiagnostic(
@@ -5780,7 +8277,7 @@ func resolveDesignSourceOwnership*(schema: DesignSystemSchema;
 
   if not foundProperty:
     result.diagnostics.add designDiagnostic(dsdMissingSourceOwnership,
-      "Selected element does not expose property '" & property & "'.",
+      "Can't change " & propertyLabel(property) & " on this element.",
       element.sourceFile, element.sourceLine, property, element.schemaKey)
     return
 
@@ -5893,7 +8390,8 @@ func propertyDiagnosticFromDesign(kind: PropertyEditDiagnosticKind;
     property: design.property)
 
 proc planLayoutControlEdit*(schema: DesignSystemSchema; element: ElementRef;
-    command: LayoutControlCommand): LayoutControlPlan =
+    command: LayoutControlCommand;
+    foundationTokens: seq[FoundationTokenEntry] = @[]): LayoutControlPlan =
   result.command = command
   result.capabilities = layoutControlCapabilities(command.family)
   if command.family == lcfResponsiveOverride:
@@ -6004,7 +8502,8 @@ proc planLayoutControlEdit*(schema: DesignSystemSchema; element: ElementRef;
     newValue: command.value, kind: pekLayout, scope: command.scope,
     origin: peoInspector)
   let normalized = parseCssPropertyValue(command.property, command.value)
-  let diagnostics = routedProp.validateCssPropertyValue(request, normalized)
+  let diagnostics = routedProp.validateCssPropertyValue(request, normalized) &
+    unknownDesignTokenDiagnostics(schema, foundationTokens, routedProp, normalized)
   if diagnostics.len > 0:
     result.diagnostics = diagnostics
     return
@@ -6036,7 +8535,8 @@ proc planLayoutControlEdit*(schema: DesignSystemSchema; element: ElementRef;
 proc planLayoutControlEdit*(editor: EditorVM;
     command: LayoutControlCommand): LayoutControlPlan =
   planLayoutControlEdit(editor.designSystemSchema.val,
-    editor.inspector.selectedElement.val, command)
+    editor.inspector.selectedElement.val, command,
+    editor.foundations.tokens.val)
 
 proc planResponsiveLayoutOverride*(editor: EditorVM; modeKey, property,
     value: string; family = lcfResponsiveOverride): LayoutControlPlan =
@@ -6130,9 +8630,49 @@ func propertyOrDefault(element: ElementRef; property, fallback: string): Propert
     sourceLine: element.sourceLine, schemaKey: element.schemaKey & "." & property,
     directStyleAllowed: true)
 
+const ReadOnlySourceRefusal = "This project is view-only, so changes cannot be saved."
+
+proc stagedWriteRefusal(editor: EditorVM): string =
+  ## Why an edit staged into the source journal (a canvas gesture, a
+  ## component property or state, a foundation token, a vector edit) can
+  ## never be written here, or "".
+  ##
+  ## A native-inspector composition (`hasAsyncSourceProject`) writes through
+  ## its native worker, and only from the inspector's property fields
+  ## (`inspectorSourceCommit`); it has no workspace edit adapter, and every
+  ## write of the journal goes through one (`requireWorkspaceAdapter`). An
+  ## edit staged there was previewed, put in history and left pending, and
+  ## since nothing could write it nothing was scheduled: it stayed dirty with
+  ## no report. Editor spec "Saving": a refusal the editor can know at the
+  ## act is made at the act, so it is refused before the preview, the
+  ## history or the journal move.
+  ##
+  ## A catalog-only composition (no native inspector, no adapter) is not
+  ## refused: it keeps preview-only edits by design and claims no source
+  ## persistence (spec "Native project source capabilities").
+  if editor.hasAsyncSourceProject and editor.workspaceEditAdapter.isNil:
+    return "This project's native source writer changes source only " &
+      "through the inspector's property fields; this edit cannot be " &
+      "written. Nothing was changed."
+  ## The reason a row's commit gives in a workspace read-only for source
+  ## changes (`property_commit.commitInspectorValue`); a canvas gesture gives
+  ## the same one.
+
 proc stageDirectCanvasPlan(editor: EditorVM; operation: DirectCanvasOperation;
     beforeElement, afterElement: ElementRef; prop: PropertyInfo;
     plan: SourceEditPlan): DirectCanvasOperationResult =
+  # The questions a row's commit asks at the act (`sourcePlanCommitRefusal`:
+  # the schema admission, the writer's own statement, a rule another
+  # declaration overrides for the element), asked of the plan the gesture
+  # stages, before anything is staged.
+  let refusal = editor.sourcePlanCommitRefusal(plan)
+  if refusal.len > 0:
+    result = DirectCanvasOperationResult(ok: false, operation: operation,
+      diagnostics: @[PropertyEditDiagnostic(kind: pedSchemaViolation,
+        message: refusal & " Nothing was changed.", file: plan.file,
+        line: plan.line, property: plan.property)])
+    editor.inspector.editDiagnostics.val = result.diagnostics
+    return
   let record = EditRecord(
     file: plan.file,
     line: plan.line,
@@ -6146,8 +8686,9 @@ proc stageDirectCanvasPlan(editor: EditorVM; operation: DirectCanvasOperation;
     editOrigin: peoInspector,
     sourcePlanKind: plan.planKind)
   var plan = plan
-  editor.inspector.inheritUnwrittenExpectation(plan)
   editor.inspector.stampHistoryEntry(plan)
+  editor.inspector.inheritUnwrittenExpectation(plan)
+  plan = editor.withRecordedPriority(plan)
   editor.inspector.selectedElement.val = afterElement
   editor.inspector.journalSourceEdit(plan)
   editor.inspector.undoStack.update proc(prev: seq[CSSPropertyEditTransaction]): seq[
@@ -6255,6 +8796,28 @@ proc stageDirectCanvasOperation(editor: EditorVM;
     op.property = op.command.directCanvasPropertyFor()
   if op.property.len == 0:
     op.property = "style"
+
+  # A gesture or command that stages a source edit is refused at the act in a
+  # workspace that is read-only for source changes, as a row's commit is
+  # (`property_commit.commitInspectorValue`), with the row's reason: staging
+  # an edit that can never be written would put it in the preview, the
+  # history and the journal first (editor spec "Saving"). Commands that stage
+  # nothing themselves (Open source, Duplicate, Ask AI, Copy styles, ...)
+  # are not.
+  let stages = op.kind != dcokContextCommand or
+    op.command in {dcccPasteStyles, dcccReset, dcccDetach, dcccPromote, dcccWrap}
+  # And where nothing can write what it would stage (`stagedWriteRefusal`).
+  let refusal =
+    if not stages: ""
+    elif not editor.workspacePermissions.val.writeSource: ReadOnlySourceRefusal
+    else: editor.stagedWriteRefusal()
+  if refusal.len > 0:
+    result = DirectCanvasOperationResult(ok: false, operation: op,
+      diagnostics: @[PropertyEditDiagnostic(kind: pedSchemaViolation,
+        message: refusal, file: beforeElement.sourceFile,
+        line: beforeElement.sourceLine, property: op.property)])
+    editor.inspector.editDiagnostics.val = result.diagnostics
+    return
 
   case op.kind
   of dcokResize, dcokSpacing, dcokReorder:
@@ -6406,6 +8969,16 @@ proc applyDirectCanvasOperation*(editor: EditorVM;
   ## staged.
   result = editor.stageDirectCanvasOperation(operation)
   if result.ok:
+    # A canvas gesture's value is on screen only as the frame's own hold (an
+    # inline style, the edited text, the moved node): the preview keeps no
+    # record of it, and a rebuild of the frame from `preview.current` loses
+    # it. So its write must reload the preview from the written source, even
+    # when the same write carries a commit or an undo that showed its value
+    # (`previewMissesPendingEdits`). Without this, an undo and a resize
+    # written together requested no reload, and View then Edit showed the
+    # width from before the resize while the file held the new one.
+    if result.sourceEdit.property.len > 0:
+      editor.previewMissesPendingEdits.val = true
     editor.scheduleStagedWrite()
 
 proc applyDirectCanvasResize*(editor: EditorVM; property,
@@ -6531,18 +9104,150 @@ func sourceScopeSummary(kind: SourceScopeChoiceKind; usageCount: int): string =
   else:
     "updates the mapped project source"
 
+type SourceScopeOwner = object
+  ## The project schema node that owns ``prop`` on the selected element at
+  ## one source scope, as `sourceScopeOwner` decides it.
+  node: DesignSchemaNode
+    ## Empty key: no node owns the property here.
+  ambiguous: bool
+    ## Source-ownership edges for this element and property name different
+    ## nodes of this scope, so which one owns it is not known.
+  authorsValue: bool
+    ## The owner is known to set the value the element shows: the node is
+    ## keyed by the property's own identity, or it is the element's (by key
+    ## or ownership edge) and declares a value for the property. A node
+    ## reached only through its component's design chain does not.
+
+func identityOwnsProperty(node: DesignSchemaNode; element: ElementRef;
+    prop: PropertyInfo): bool =
+  ## The node's key is the property's or the element's own schema identity.
+  node.property == prop.name and node.key in [prop.schemaKey, prop.tokenName,
+    prop.variantKey, element.schemaKey]
+
+func edgeOwner(schema: DesignSystemSchema; ownership: DesignSourceOwnership;
+    element: ElementRef; prop: PropertyInfo): tuple[ok, unverified: bool,
+    node: DesignSchemaNode] =
+  ## The node a `DesignSourceOwnership` edge maps this element's property to,
+  ## matched with the writer's own predicate (`ownershipMatches`).
+  ##
+  ## ``unverified`` (with ``ok`` false and ``node`` set): the edge is scoped
+  ## to a DOM path and the element has none, so the writer's predicate
+  ## accepts it without checking it. That is not evidence that the edge names
+  ## this element (the presentation rule of `designSourceOwnershipIsAmbiguous`),
+  ## so it never makes its node the owner.
+  if not ownership.ownershipMatches(element, prop):
+    return
+  let key = if ownership.nodeKey.len > 0: ownership.nodeKey
+    else: ownership.schemaKey
+  let found = schema.findDesignNode(key)
+  if found.ok and found.node.property == prop.name:
+    if ownership.domPath.len > 0 and element.domPath.len == 0:
+      result = (false, true, found.node)
+    else:
+      result = (true, false, found.node)
+
+func ownerComponents(schema: DesignSystemSchema; element: ElementRef;
+    prop: PropertyInfo): seq[string] =
+  ## The components whose design chain the property belongs to: those named
+  ## by the nodes that own it by identity or by an ownership edge, at any
+  ## scope.
+  func addComponents(into: var seq[string]; node: DesignSchemaNode) =
+    for component in @[node.component] & node.components:
+      if component.len > 0 and component notin into:
+        into.add component
+  for node in schema.nodes:
+    if node.identityOwnsProperty(element, prop):
+      result.addComponents(node)
+  for ownership in schema.sourceOwnership:
+    let owned = schema.edgeOwner(ownership, element, prop)
+    if owned.ok:
+      result.addComponents(owned.node)
+
+func sourceScopeOwner(schema: DesignSystemSchema; element: ElementRef;
+    prop: PropertyInfo; kind: SourceScopeChoiceKind): SourceScopeOwner =
+  ## The node of scope ``kind`` that owns ``prop`` on ``element``, in order:
+  ##
+  ## 1. a node keyed by the property's or the element's own schema identity
+  ##    (schema key, token, variant key);
+  ## 2. the node a `DesignSourceOwnership` edge maps this element's property
+  ##    to (`ownershipMatches`, the writer's resolution predicate) -- edges
+  ##    that name different nodes of this scope, or a DOM-path edge the
+  ##    element's path cannot confirm, make it ambiguous;
+  ## 3. the one node of this scope for the same property that belongs to a
+  ##    component the property's identified owners (1 and 2, any scope)
+  ##    belong to: the rest of that component's design chain -- its token,
+  ##    the semantic token and primitive behind it. The schema records chain
+  ##    membership by component, not which member a rule uses, so when that
+  ##    component has more than one such node here, which one is this
+  ##    element's is not known and the scope is ambiguous rather than given
+  ##    to whichever is listed first.
+  ##
+  ## Nothing else makes a node the owner. A node that only shares the
+  ## property name styles some other element; offering it here offered a
+  ## shared edit of an unrelated rule on every element with that property,
+  ## and a property no identity, edge or component maps has no owner at this
+  ## scope (editor spec "Inspector UI for Shared Properties": the shared path
+  ## names the owner of this property).
+  for node in schema.nodes:
+    if node.kind.sourceScopeKindForNode() == kind and
+        node.identityOwnsProperty(element, prop):
+      result.node = node
+      result.authorsValue = node.value.strip.len > 0 or
+        node.key in [prop.schemaKey, prop.tokenName, prop.variantKey]
+      return
+  # Steps 2 and 3 collect the candidate in a local and set ``result`` once:
+  # returning a fresh `SourceScopeOwner` from inside these loops leaked the
+  # node copies under ORC (LeakSanitizer, 2026-10-22).
+  var owner = DesignSchemaNode()
+  var ambiguous = false
+  for ownership in schema.sourceOwnership:
+    let owned = schema.edgeOwner(ownership, element, prop)
+    if owned.node.kind.sourceScopeKindForNode() != kind or
+        not (owned.ok or owned.unverified):
+      continue
+    if owned.unverified or
+        (owner.key.len > 0 and owner.key != owned.node.key):
+      ambiguous = true
+      break
+    owner = owned.node
+  if not ambiguous and owner.key.len > 0:
+    result.node = owner
+    result.authorsValue = owner.value.strip.len > 0
+    return
+  if not ambiguous:
+    let components = schema.ownerComponents(element, prop)
+    if components.len > 0:
+      for node in schema.nodes:
+        if node.property != prop.name or
+            node.kind.sourceScopeKindForNode() != kind:
+          continue
+        if node.component in components or
+            node.components.anyIt(it in components):
+          if owner.key.len > 0 and owner.key != node.key:
+            ambiguous = true
+            break
+          owner = node
+  if ambiguous:
+    result.ambiguous = true
+  else:
+    result.node = owner
+
 proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
     prop: PropertyInfo): seq[SourceScopeChoice] =
+  # The choice builder only needs the package name. Capturing ``schema``
+  # here makes the JS backend deep-copy the complete project schema into
+  # its closure for every property row and every capability refresh.
+  let ownerPackage = schema.ownerPackage
   proc makeChoice(kind: SourceScopeChoiceKind; ownerLabel = "";
       file = ""; line = 0; schemaKey = ""; editable = false;
       usageCount = 0; affectedComponents: seq[string] = @[];
       affectedStories: seq[StoryRef] = @[]; reason = "";
-      impact = DesignSchemaImpact()): SourceScopeChoice =
+      impact = DesignSchemaImpact(); authorsValue = false): SourceScopeChoice =
     let risk = if prop.nativeSourceToken and kind == sskSemanticToken: ssrHigh else: sourceScopeRisk(impact, usageCount)
     let label = kind.sourceScopeChoiceLabel()
     let owner =
       if ownerLabel.len > 0: ownerLabel
-      elif schema.ownerPackage.len > 0: schema.ownerPackage
+      elif ownerPackage.len > 0: ownerPackage
       else: "Project"
     let summary = if prop.nativeSourceToken and kind == sskSemanticToken:
       "Known direct matches: " & $usageCount & ". Inherited or unsupported references may also change."
@@ -6566,7 +9271,7 @@ proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
       editable: editable, usageCount: scopeImpact.usageCount,
       affectedComponents: scopeImpact.affectedComponents,
       affectedStories: scopeImpact.affectedStories, riskLevel: risk,
-      impact: scopeImpact, reason: reason)
+      impact: scopeImpact, reason: reason, authorsValue: authorsValue)
 
   result.add makeChoice(sskLocalInstance, "Selected instance",
     if prop.sourceFile.len > 0: prop.sourceFile else: element.sourceFile,
@@ -6579,8 +9284,11 @@ proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
   for kind in [sskStoryFixture, sskComponentSchemaApi, sskSharedClass,
       sskComponentToken, sskSemanticToken, sskGlobalPrimitiveToken]:
     let nativeKind = if prop.nativeSourceToken: sskSemanticToken else: sskSharedClass
+    # A binding that offers the property with no declaration (re-offered
+    # after Reset, including a shorthand's sides) owns it as well: the
+    # worker inserts the typed value into the binding's rule.
     if prop.nativeSourceShared and kind == nativeKind and
-        prop.sourceFile.len > 0 and prop.authoredValue.len > 0 and
+        prop.sourceFile.len > 0 and (prop.authoredValue.len > 0 or prop.nativeSourceOffered) and
         ((prop.nativeSourceToken and prop.tokenName.len > 0 and prop.schemaKey.startsWith("tokens.native.")) or
           (not prop.nativeSourceToken and prop.schemaKey.startsWith("classes.native."))):
       # The native manifest owns an exact declaration, including derived sides
@@ -6590,21 +9298,17 @@ proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
       result.add makeChoice(kind, ownerLabel = prop.originDetail,
         file = prop.sourceFile, line = prop.sourceLine, schemaKey = prop.schemaKey,
         editable = true, usageCount = prop.sharedCount,
-        reason = "This edit changes the shared source declaration.")
+        reason = "This edit changes the shared source declaration.",
+        authorsValue = true)
       continue
-    var best = DesignSchemaNode()
-    for node in schema.nodes:
-      if node.property != prop.name:
-        continue
-      if node.kind.sourceScopeKindForNode() != kind:
-        continue
-      if best.key.len == 0 or node.key in [
-          prop.schemaKey, prop.tokenName, prop.variantKey, element.schemaKey]:
-        best = node
-        if node.key in [prop.schemaKey, prop.tokenName, prop.variantKey,
-            element.schemaKey]:
-          break
-    if best.key.len == 0:
+    let owner = schema.sourceScopeOwner(element, prop, kind)
+    let best = owner.node
+    if owner.ambiguous:
+      result.add makeChoice(kind, reason = "Multiple " &
+        kind.sourceScopeChoiceLabel() & " owners are mapped to this " &
+        "property on the selected element; choose a source-backed schema " &
+        "key first.")
+    elif best.key.len == 0:
       let propSuggestsKind =
         (kind == sskStoryFixture and prop.schemaKey.startsWith("fixtures.")) or
         (kind == sskComponentSchemaApi and
@@ -6631,7 +9335,10 @@ proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
           schemaKey = prop.schemaKey,
           editable = prop.hasSource or prop.directStyleAllowed,
           usageCount = prop.sharedCount,
-          reason = "Property source map exposes this scope without a full schema node.")
+          reason = "Property source map exposes this scope without a full schema node.",
+          # Offered only because the property's own provenance names this
+          # scope (its schema key, token or shared-use count).
+          authorsValue = true)
       else:
         result.add makeChoice(kind, reason =
           "No project schema owner is currently mapped for this scope.")
@@ -6651,15 +9358,19 @@ proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
         affectedComponents = best.components,
         affectedStories = best.stories,
         reason = "Source-backed " & kind.sourceScopeChoiceLabel().toLowerAscii(),
-        impact = impact)
+        impact = impact,
+        # A node that only could hold the property (a rule with no such
+        # declaration, another member of the component's chain) does not
+        # author what the element shows.
+        authorsValue = owner.authorsValue)
 
 func sharedScopePlan(prop: PropertyInfo; request: PropertyEditRequest;
     choices: seq[SourceScopeChoice]; choice: SourceScopeChoice): SourceEditPlan
 
 proc sourceScopeChoices*(editor: EditorVM; prop: PropertyInfo): seq[
     SourceScopeChoice] =
-  result = sourceScopeChoices(editor.designSystemSchema.val,
-    editor.inspector.selectedElement.val, prop)
+  result = sourceScopeChoices(editor.designSystemSchema.inPlace,
+    editor.inspector.selectedElement.inPlace, prop)
   # Native source editing owns CSS constants, not winning inline declarations.
   # Keep their disclosure metadata while projecting the adapter's refusal.
   if editor.hasAsyncSourceProject and prop.origin == poSetStyle:
@@ -6675,32 +9386,73 @@ proc sourceScopeChoices*(editor: EditorVM; prop: PropertyInfo): seq[
   if not editor.workspaceEditAdapter.isNil and not editor.hasAsyncSourceProject:
     let request = PropertyEditRequest(property: prop.name, newValue: prop.value,
       kind: pekCss, scope: pesShared, origin: peoInspector)
-    let choices = result
+    let offered = result
+    let writer = editor.workspaceEditAdapter.editRefusal
     for choice in result.mitems:
       if choice.kind == sskLocalInstance or not choice.editable:
         continue
-      let refusal = editor.sourcePlanAdmissionRefusal(
-        prop.sharedScopePlan(request, choices, choice))
+      # Admission reads plan identity, destination and removal capability,
+      # not disclosure metadata. Actual edit plans retain the full choices;
+      # copying that graph into each read-only probe only to discard it is
+      # unnecessary (see sourcePlanAdmissionRefusal/workspacePlanKeys).
+      var refusal = editor.sourcePlanAdmissionRefusal(
+        prop.sharedScopePlan(request, @[], choice))
+      # Then the writer's own statement (`WorkspaceEditAdapter.editRefusal`),
+      # which the commit asks too (`writerEditRefusal`). It may need the
+      # plan's choices -- the selected element is the local-instance
+      # choice's identity -- so this probe carries the ones offered. It
+      # reads no file (its contract), and is asked untracked so a writer that
+      # happens to read a signal cannot subscribe the caller's render to it.
+      # A scope the writer refuses is shown disabled with the writer's reason
+      # and is never the default (editor spec "Saving").
+      if refusal.len == 0 and not writer.isNil:
+        let plan = prop.sharedScopePlan(request, offered, choice)
+        refusal = untrack(proc(): string = editor.writerEditRefusal(plan))
+      # And a rule another declaration overrides for this element, which the
+      # commit refuses too (`decidedElsewhereRefusal`).
+      if refusal.len == 0 and not editor.workspaceEditAdapter.editRule.isNil:
+        let plan = prop.sharedScopePlan(request, offered, choice)
+        refusal = untrack(proc(): string = editor.decidedElsewhereRefusal(plan))
       if refusal.len > 0:
         choice.editable = false
         choice.reason = refusal
 
-proc sourceScopeImpacts*(schema: DesignSystemSchema; element: ElementRef;
-    prop: PropertyInfo): seq[SourceScopeImpact] =
-  for choice in sourceScopeChoices(schema, element, prop):
+func sourceScopeImpacts(choices: seq[SourceScopeChoice]): seq[SourceScopeImpact] =
+  for choice in choices:
     if choice.kind != sskLocalInstance and
         (choice.schemaKey.len > 0 or choice.usageCount > 0):
       result.add choice.impact
 
+proc sourceScopeImpacts*(schema: DesignSystemSchema; element: ElementRef;
+    prop: PropertyInfo): seq[SourceScopeImpact] =
+  sourceScopeImpacts(sourceScopeChoices(schema, element, prop))
+
 proc sourceScopeImpacts*(editor: EditorVM; prop: PropertyInfo): seq[
     SourceScopeImpact] =
-  sourceScopeImpacts(editor.designSystemSchema.val,
-    editor.inspector.selectedElement.val, prop)
+  sourceScopeImpacts(editor.designSystemSchema.inPlace,
+    editor.inspector.selectedElement.inPlace, prop)
 
 func sharedDesignCategory*(prop: PropertyInfo;
     sourceScope = sskLocalInstance): SharedDesignEditorCategory =
   let name = prop.name.normalizedCssName()
-  if cssPropertyCategory(name) == cpcColor or name in [
+  if sourceScope == sskSharedClass and name in ["background-size",
+      "border-style", "outline-offset", "filter", "transform", "flex-wrap",
+      "overflow", "aspect-ratio",
+      # The Layout section's auto layout, grid and constraint rows
+      # (`section_layout_controls`; tests/test_editor_section_layout_controls).
+      # `display` is not among them: the layout mode commits it at the local
+      # instance until a shared writer for it is tested.
+      "flex-direction", "align-items", "justify-content",
+      "grid-template-columns", "grid-template-rows", "grid-auto-flow",
+      "position", "top", "right", "bottom", "left", "min-width", "max-width",
+      "min-height", "max-height",
+      # Fill's advanced background-image controls (`gradient_editor`;
+      # tests/test_editor_specialized_editors).
+      "background-position", "background-repeat"]:
+    # Compound declarations use the existing class writer and CSS validator.
+    # Each admitted family is covered by source write + exact undo tests.
+    sdecSharedClass
+  elif cssPropertyCategory(name) == cpcColor or name in [
       "background", "background-color", "color", "border-color",
       "outline-color"]:
     sdecColor
@@ -6719,12 +9471,6 @@ func sharedDesignCategory*(prop: PropertyInfo;
   elif cssPropertyCategory(name) == cpcTransitions or
       name.startsWith("transition") or name.startsWith("animation"):
     sdecMotion
-  elif sourceScope == sskSharedClass and name in [
-      "background-size", "border-style", "outline-offset", "filter",
-      "transform", "flex-wrap", "overflow", "aspect-ratio"]:
-    # These literal class declarations have file-write and Undo/redo coverage.
-    # Token families still require their own supported semantic editor.
-    sdecSharedClass
   else:
     sdecUnsupported
 
@@ -6820,19 +9566,6 @@ func firstChoiceOfKind(choices: seq[SourceScopeChoice];
     if choice.kind == kind:
       return choice
 
-func matchingSourceScopeNodes(schema: DesignSystemSchema; element: ElementRef;
-    prop: PropertyInfo; kind: SourceScopeChoiceKind): seq[DesignSchemaNode] =
-  for node in schema.nodes:
-    if node.property == prop.name and node.kind.sourceScopeKindForNode() == kind:
-      result.add node
-
-func exactSourceScopeNode(nodes: seq[DesignSchemaNode]; element: ElementRef;
-    prop: PropertyInfo): DesignSchemaNode =
-  for node in nodes:
-    if node.key in [prop.schemaKey, prop.tokenName, prop.variantKey,
-        element.schemaKey]:
-      return node
-
 func sourceScopeDiagnosticsForChoice(schema: DesignSystemSchema;
     element: ElementRef; prop: PropertyInfo; choice: SourceScopeChoice;
     requestedKind: SourceScopeChoiceKind): seq[PropertyEditDiagnostic] =
@@ -6843,12 +9576,9 @@ func sourceScopeDiagnosticsForChoice(schema: DesignSystemSchema;
       file: prop.sourceFile, line: prop.sourceLine, property: prop.name)
     return
 
-  let nodes = matchingSourceScopeNodes(schema, element, prop, requestedKind)
-  if nodes.len > 1 and exactSourceScopeNode(nodes, element, prop).key.len == 0:
-    result.add PropertyEditDiagnostic(kind: pedSchemaViolation,
-      message: "Multiple " & requestedKind.sourceScopeChoiceLabel() &
-        " owners match this property; choose a source-backed schema key first.",
-      file: prop.sourceFile, line: prop.sourceLine, property: prop.name)
+  # Which node owns the property here, and whether that is ambiguous, was
+  # decided when the choice was built (`sourceScopeOwner`); an ambiguous or
+  # unowned scope is a non-editable choice carrying its reason.
   if not choice.editable:
     result.add PropertyEditDiagnostic(kind: pedSchemaViolation,
       message:
@@ -6863,6 +9593,11 @@ func sharedScopePlan(prop: PropertyInfo; request: PropertyEditRequest;
   result = prop.sourcePlan(request, choices)
   result.sourceScope = choice.kind
   result.planKind = choice.kind.sourcePlanKindForScope(result.planKind)
+  # An empty value at any scope removes the declaration that scope owns
+  # (Reset), as it does locally. A property with no value has nothing to
+  # remove, and its empty plan keeps the scope's ordinary kind.
+  if request.newValue.strip.len == 0 and prop.value.strip.len > 0:
+    result.planKind = cspPropertyRemoval
   if choice.sourceFile.len > 0:
     result.file = choice.sourceFile
   if choice.sourceLine > 0:
@@ -6874,7 +9609,6 @@ func sharedScopePlan(prop: PropertyInfo; request: PropertyEditRequest;
     result.tokenName = result.schemaKey
   if choice.kind != sskLocalInstance:
     result.scope = pesShared
-  result.sourceScopeChoices = choices
   result.originDetail = "shared-design:" & choice.kind.sourceScopeChoiceLabel() &
     ":" & result.schemaKey
   result.previewBefore = result.property & ": " & result.oldValue
@@ -6883,15 +9617,23 @@ func sharedScopePlan(prop: PropertyInfo; request: PropertyEditRequest;
     result.property & ":" & $choice.kind
 
 proc sharedDesignEditorFor(editor: EditorVM; prop: PropertyInfo;
-    choice: SourceScopeChoice; proposedValue = ""): SharedDesignPropertyEditor =
-  let valueText = if proposedValue.len > 0: proposedValue else: prop.value
+    choice: SourceScopeChoice; choices: seq[SourceScopeChoice];
+    proposedValue = ""; removal = false): SharedDesignPropertyEditor =
+  ## ``removal`` plans an empty value (Reset). Without it an empty proposal
+  ## means "no proposal" and the current value stands in.
+  let valueText =
+    if removal: ""
+    elif proposedValue.len > 0: proposedValue
+    else: prop.value
   let request = PropertyEditRequest(property: prop.name, newValue: valueText,
     kind: if cssPropertyCategory(prop.name) in {cpcLayout, cpcFlexGrid}: pekLayout else: pekCss,
     scope: if choice.kind == sskLocalInstance: pesLocal else: pesShared,
     origin: peoInspector)
   let normalized = parseCssPropertyValue(prop.name,
     normalizePrimitiveInputValue(prop.name, valueText))
-  var diagnostics = prop.validateCssPropertyValue(request, normalized)
+  var diagnostics = prop.validateCssPropertyValue(request, normalized) &
+    unknownDesignTokenDiagnostics(editor.designSystemSchema.val,
+      editor.foundations.tokens.val, prop, normalized)
   let category = prop.sharedDesignCategory(choice.kind)
   var status = sdesEditable
   var readOnlyReason = ""
@@ -6910,7 +9652,7 @@ proc sharedDesignEditorFor(editor: EditorVM; prop: PropertyInfo;
       line: if choice.sourceLine > 0: choice.sourceLine else: prop.sourceLine,
       property: prop.name)
 
-  let plan = prop.sharedScopePlan(request, editor.sourceScopeChoices(prop), choice)
+  let plan = prop.sharedScopePlan(request, choices, choice)
   result = SharedDesignPropertyEditor(
     property: prop.name,
     category: category,
@@ -6934,36 +9676,72 @@ proc sharedDesignEditorFor(editor: EditorVM; prop: PropertyInfo;
         @[],
     diagnostics: diagnostics)
 
-proc sharedDesignPropertyEditors*(editor: EditorVM): seq[
+proc sharedDesignPropertyEditors*(editor: EditorVM; mappedOnly = false): seq[
     SharedDesignPropertyEditor] =
+  ## Build from one fresh scope snapshot per property. The source summary only
+  ## displays declared owners, so omit its hypothetical scopes before making
+  ## their plans/previews rather than constructing and discarding them later.
+  ## Ordinary callers retain all scopes, including unsupported diagnostics.
+  var mappedKeys: seq[string]
+  if mappedOnly:
+    for node in editor.designSystemSchema.val.nodes:
+      mappedKeys.add node.key
   for prop in editor.inspector.selectedElement.val.properties:
-    for choice in editor.sourceScopeChoices(prop):
-      if choice.kind == sskLocalInstance:
+    let choices = editor.sourceScopeChoices(prop)
+    for choice in choices:
+      if choice.kind == sskLocalInstance or
+          (mappedOnly and choice.schemaKey notin mappedKeys):
         continue
-      let candidate = editor.sharedDesignEditorFor(prop, choice)
+      let candidate = editor.sharedDesignEditorFor(prop, choice, choices)
       if candidate.status != sdesUnsupported or candidate.diagnostics.len > 0:
         result.add candidate
 
+func coalescedSourcePreviewPlans(previews: seq[CSSSourcePreview]): seq[
+    SourceEditPlan] =
+  ## One plan per declaration (`sameSourceJournalSlot`), in the order each
+  ## declaration was first edited: the latest edit's plan, diffed from the
+  ## value before the first edit.
+  ##
+  ## The journal keeps one plan per history entry, because each entry is
+  ## written as its own step (`replacesJournaledPlan`), so two edits of one
+  ## declaration -- choosing a scope, which commits the row's current value
+  ## there, then typing a new value -- leave two previews. A commit preview
+  ## describes what a declaration becomes, so it shows their net change once
+  ## rather than one row per step, the first of which may change nothing.
+  for preview in previews:
+    var slot = -1
+    for i, earlier in result:
+      if earlier.sameSourceJournalSlot(preview.plan):
+        slot = i
+        break
+    if slot < 0:
+      result.add preview.plan
+    else:
+      var combined = preview.plan
+      combined.oldValue = result[slot].oldValue
+      combined.previewBefore = result[slot].previewBefore
+      result[slot] = combined
+
 proc sharedDesignCommitPreviews*(editor: EditorVM): seq[
     SharedDesignCommitPreview] =
-  for preview in editor.inspector.sourcePreviews.val:
-    var choice = SourceScopeChoice(kind: preview.plan.sourceScope,
-      label: preview.plan.sourceScope.sourceScopeChoiceLabel())
-    for candidate in preview.plan.sourceScopeChoices:
-      if candidate.kind == preview.plan.sourceScope:
+  for plan in editor.inspector.sourcePreviews.val.coalescedSourcePreviewPlans():
+    var choice = SourceScopeChoice(kind: plan.sourceScope,
+      label: plan.sourceScope.sourceScopeChoiceLabel())
+    for candidate in plan.sourceScopeChoices:
+      if candidate.kind == plan.sourceScope:
         choice = candidate
         break
-    var prop = PropertyInfo(name: preview.plan.property,
-      value: preview.plan.oldValue,
-      sourceFile: preview.plan.file,
-      sourceLine: preview.plan.line,
-      schemaKey: preview.plan.schemaKey,
-      tokenName: preview.plan.tokenName)
+    var prop = PropertyInfo(name: plan.property,
+      value: plan.oldValue,
+      sourceFile: plan.file,
+      sourceLine: plan.line,
+      schemaKey: plan.schemaKey,
+      tokenName: plan.tokenName)
     for elementProp in editor.inspector.selectedElement.val.properties:
-      if elementProp.name == preview.plan.property:
+      if elementProp.name == plan.property:
         prop = elementProp
         break
-    result.add editor.commitPreviewFor(prop, preview.plan, choice)
+    result.add editor.commitPreviewFor(prop, plan, choice)
 
 proc planSharedDesignEdit*(editor: EditorVM; property, newValue: string;
     sourceScope: SourceScopeChoiceKind): SharedDesignEditResult =
@@ -6984,7 +9762,7 @@ proc planSharedDesignEdit*(editor: EditorVM; property, newValue: string;
       break
   if not found:
     let diagnostic = PropertyEditDiagnostic(kind: pedUnknownProperty,
-      message: "The selected element does not expose this shared property.",
+      message: "Can't change this shared setting on this element.",
       file: element.sourceFile, line: element.sourceLine, property: property)
     return SharedDesignEditResult(status: pesRejected,
       diagnostics: @[diagnostic])
@@ -6997,13 +9775,450 @@ proc planSharedDesignEdit*(editor: EditorVM; property, newValue: string;
     return SharedDesignEditResult(status: pesRejected,
       diagnostics: scopeDiagnostics)
 
-  let editorVm = editor.sharedDesignEditorFor(prop, choice, newValue)
+  let editorVm = editor.sharedDesignEditorFor(prop, choice, choices, newValue,
+    removal = newValue.strip.len == 0 and prop.value.strip.len > 0)
   if editorVm.status != sdesEditable or editorVm.diagnostics.len > 0:
     return SharedDesignEditResult(status: pesRejected, editor: editorVm,
       diagnostics: editorVm.diagnostics)
 
   SharedDesignEditResult(status: pesAccepted, editor: editorVm,
     sourceEdit: editorVm.commitPreview.plan)
+
+proc plannedInspectorCommit(editor: EditorVM; property, value: string;
+    scope: SourceScopeChoiceKind; localFallback: string):
+    tuple[plan: SourceEditPlan; refusal: string] =
+  ## The source plan a row commit of ``value`` at ``scope`` would stage,
+  ## planned WITHOUT staging it -- the same planning `commitInspectorValue`
+  ## reaches through `editCssProperty` (local instance) or
+  ## `editSharedDesignProperty` (any shared scope) -- or the refusal that
+  ## planning gives. ``localFallback`` is the message for a local refusal
+  ## that carries no diagnostic text. Shared by Reset's availability
+  ## (`propertyResetRefusal`, an empty value) and the act-time check of a
+  ## commit that is made of several edits (`propertyValueCommitRefusal`).
+  if scope == sskLocalInstance:
+    let prepared = editor.inspector.preparePropertyEdit(PropertyEditRequest(
+      property: property, newValue: value, kind: pekCss, scope: pesLocal,
+      origin: peoInspector))
+    if prepared.outcome.status != pesAccepted:
+      for d in prepared.outcome.diagnostics:
+        if d.message.len > 0: return (SourceEditPlan(), d.message)
+      return (SourceEditPlan(), localFallback)
+    return (prepared.transaction.sourceEdit, "")
+  let planned = editor.planSharedDesignEdit(property,
+    normalizePrimitiveInputValue(property, value), scope)
+  if planned.status != pesAccepted:
+    for d in planned.diagnostics:
+      if d.message.len > 0: return (SourceEditPlan(), d.message)
+    return (SourceEditPlan(),
+      "This scope has no source-backed writer in the project schema.")
+  (planned.sourceEdit, "")
+
+proc propertyResetRefusal*(editor: EditorVM; property: string;
+    scope: SourceScopeChoiceKind; checkWrite = true): string =
+  ## Why Reset cannot run for ``property`` at ``scope`` now, or "" when it can.
+  ##
+  ## Editor spec "Universal Patterns": Reset reverts a property to its token,
+  ## class or inherited value, by removing the declaration that sets it.
+  ## Reset commits an empty value through the row's normal commit, which
+  ## plans it as a removal. This plans that very edit without staging it and
+  ## asks the questions its commit will ask -- the project schema entry must
+  ## state that its writer can remove the declaration, and the write the
+  ## removal joins must find exactly one declaration to remove -- so Reset is
+  ## enabled only where the write would succeed (editor spec "Saving": a
+  ## refusal the editor can know at the act is made at the act).
+  ##
+  ## ``checkWrite = false`` skips the one question that reads source files
+  ## (whether the write finds exactly one declaration). Every other answer
+  ## is the same, the writer's `editRefusal` included. A control that re-evaluates reactively uses it, and asks
+  ## the full question untracked when the user reaches for the control: in
+  ## a bridge-backed project every file read is a request.
+  let element = editor.inspector.selectedElement.val
+  if element.tag.len == 0:
+    return "Select an element before resetting " & property & "."
+  var prop = PropertyInfo()
+  var found = false
+  for candidate in element.properties:
+    if candidate.name == property:
+      prop = candidate
+      found = true
+      break
+  if not found:
+    return "Can't change " & propertyLabel(property) & " on this element."
+  if prop.value.strip.len == 0:
+    return "There is no " & property & " declaration to reset."
+  if not editor.workspacePermissions.val.writeSource:
+    return "This project is view-only, so changes cannot be saved."
+  # The row's commit goes to the native source writer whenever that boundary
+  # is installed (`inspectorRowWiring.commitAsync`). Whether it can remove the
+  # declaration is stated per editable declaration by the native project
+  # (`inspectorSourceRemovalRefusal`), from metadata it already holds -- no
+  # file is read here, whatever ``checkWrite`` says. The worker repeats the
+  # check under the project lock at the act.
+  if editor.hasAsyncSourceProject or editor.inspectorSourceCommit != nil:
+    if editor.inspectorSourceRemovalRefusal == nil:
+      return "This source connection does not state whether it can remove " &
+        "the " & property & " declaration."
+    let statement = editor.inspectorSourceRemovalRefusal(element, property,
+      scope)
+    if statement.len > 0: return statement
+    let prepared = editor.inspector.preparePropertyEdit(PropertyEditRequest(
+      property: property, newValue: "", kind: pekCss,
+      scope: if scope == sskLocalInstance: pesLocal else: pesShared,
+      origin: peoInspector))
+    if prepared.outcome.status != pesAccepted:
+      for d in prepared.outcome.diagnostics:
+        if d.message.len > 0: return d.message
+      return "This " & property & " declaration cannot be removed."
+    return ""
+  if editor.workspaceEditAdapter.isNil:
+    return "No source edit adapter is ready to remove this declaration."
+  let planned = editor.plannedInspectorCommit(property, "", scope,
+    "This " & property & " declaration cannot be removed.")
+  if planned.refusal.len > 0:
+    # A shared scope the writer refuses a value edit for is shown disabled
+    # with that reason (`sourceScopeChoices`). Reset is a removal, and a
+    # removal the scope's entry cannot make at all says so first: that is
+    # why Reset is refused, whatever a value edit there would meet.
+    if scope != sskLocalInstance:
+      let choices = editor.sourceScopeChoices(prop)
+      let choice = choices.firstChoiceOfKind(scope)
+      if choice.kind == scope and choice.schemaKey.len > 0:
+        let removal = prop.sharedScopePlan(PropertyEditRequest(
+          property: property, newValue: "", kind: pekCss, scope: pesShared,
+          origin: peoInspector), choices, choice)
+        if removal.planKind == cspPropertyRemoval:
+          let stated = editor.sourcePlanAdmissionRefusal(removal)
+          if stated.len > 0 and stated != UnrepresentableSourceEditMessage:
+            return stated
+    return planned.refusal
+  let plan = planned.plan
+  if checkWrite:
+    return editor.sourcePlanCommitRefusal(plan)
+  # Without the file read, still every question the commit asks that reads
+  # no file -- the writer's own statement included (`writerEditRefusal`), so
+  # a reactively shown Reset (a Fill entry's Delete) is not offered where the
+  # writer would refuse the removal for this element.
+  result = editor.sourcePlanAdmissionRefusal(plan)
+  if result.len == 0:
+    result = untrack(proc(): string = editor.writerEditRefusal(plan))
+
+proc propertyValueCommitRefusal*(editor: EditorVM; property, value: string;
+    scope: SourceScopeChoiceKind): string =
+  ## Why a row commit of ``value`` for ``property`` at ``scope`` would be
+  ## refused at the act, or "" when it would be admitted -- asked WITHOUT
+  ## staging anything.
+  ##
+  ## Editor spec "Saving": a refusal the editor can know at the act is made
+  ## at the act, so a refused change never reaches the preview, the history
+  ## or the journal. One row commits one edit and is checked by making it.
+  ## A commit made of several edits -- a section's raw CSS
+  ## (`section_raw_css`) -- has to know that every one of them would be
+  ## admitted before it makes the first, or a refusal of the third would
+  ## leave the first two applied. This asks each the questions its own
+  ## commit asks (`commitInspectorValue`, then `editInspectorProperty` or
+  ## `editSharedDesignProperty`): the selection exposes the property, the
+  ## workspace is writable, the value validates, a project schema or source
+  ## map entry represents the plan, and the project's writer does not refuse
+  ## it (`editRefusal`). It reads no file.
+  ##
+  ## A native source project (`inspectorSourceCommit`) admits its own
+  ## writes; only the value's validation is asked here, and the worker
+  ## decides the rest under the project lock.
+  let element = editor.inspector.selectedElement.val
+  if element.tag.len == 0:
+    # Plain words: shown under the field it concerns, so no CSS name.
+    return "Select an element first."
+  var found = false
+  for candidate in element.properties:
+    if candidate.name == property:
+      found = true
+      break
+  if not found:
+    return "Can't change " & propertyLabel(property) & " on this element."
+  if not editor.workspacePermissions.val.writeSource:
+    return "This project is view-only, so changes cannot be saved."
+  if editor.hasAsyncSourceProject or editor.inspectorSourceCommit != nil:
+    let prepared = editor.inspector.preparePropertyEdit(PropertyEditRequest(
+      property: property, newValue: value, kind: pekCss,
+      scope: if scope == sskLocalInstance: pesLocal else: pesShared,
+      origin: peoInspector))
+    if prepared.outcome.status != pesAccepted:
+      for d in prepared.outcome.diagnostics:
+        if d.message.len > 0: return d.message
+      return "This edit to " & property & " was rejected."
+    return ""
+  let planned = editor.plannedInspectorCommit(property, value, scope,
+    "This edit to " & property & " was rejected.")
+  if planned.refusal.len > 0: return planned.refusal
+  editor.sourcePlanCommitRefusal(planned.plan)
+
+# --------------------------------------------------------------------------- #
+#  Responsive overrides (editor spec "Full CSS Property Inspector": the Layout
+#  section exposes responsive overrides as source-backed CSS concepts).
+# --------------------------------------------------------------------------- #
+
+type
+  ResponsiveOverrideTarget* = object
+    ## A responsive mode a Layout override can be written for, and where.
+    modeKey*: string
+      ## The mode's `layoutModeKey`: "tablet" or "mobile".
+    label*: string
+      ## "Tablet" or "Mobile", as the viewport cluster names its presets.
+    width*: int
+      ## The width the mode is laid out at: the preview's own width while the
+      ## preview shows that mode, the mode's preset width (Tablet 1024px,
+      ## Phone 390px) otherwise.
+    breakpoint*: ResponsiveBreakpoint
+      ## The project breakpoint an override for the mode is written in: the
+      ## narrowest one the stylesheet defines that applies at ``width``.
+      ## Its condition is empty when none applies.
+    refusal*: string
+      ## Why no override can be written for the mode, or "".
+
+  ResponsiveOverrideOutcome* = object
+    ok*: bool
+    message*: string
+      ## The refusal, never empty when ``ok`` is false.
+    plan*: SourceEditPlan
+
+const ResponsiveOverrideModes = [
+  (kind: pvkTablet, key: "tablet", label: "Tablet"),
+  (kind: pvkPhone, key: "mobile", label: "Mobile")]
+  ## The modes below Desktop the viewport cluster shows. Desktop is the base
+  ## rule, which every Layout row already edits.
+
+func breakpointApplies(bp: ResponsiveBreakpoint; width: int): bool =
+  bp.condition.len > 0 and (bp.maxWidth < 0 or width <= bp.maxWidth) and
+    (bp.minWidth < 0 or width >= bp.minWidth)
+
+proc responsiveOverrideTargets*(editor: EditorVM): seq[ResponsiveOverrideTarget] =
+  ## Where an override for each mode below Desktop would be written.
+  ##
+  ## The breakpoints are the project's own (`EditorWorkspace.
+  ## responsiveBreakpoints`, read from its stylesheet): the editor never
+  ## invents a media query. A mode with no breakpoint, or whose breakpoint
+  ## also applies at Desktop -- writing there would change Desktop too, so it
+  ## would not be an override -- is refused with that reason.
+  let current = editor.viewport.val
+  let desktopWidth = makeBuiltinViewport(pvkDesktop).width
+  let breakpoints = editor.responsiveBreakpoints.val
+  for mode in ResponsiveOverrideModes:
+    var width = makeBuiltinViewport(mode.kind).width
+    if layoutModeKey(current) == mode.key:
+      width =
+        if editor.previewRenderedWidth.val > 0: editor.previewRenderedWidth.val
+        else: current.width
+    var target = ResponsiveOverrideTarget(modeKey: mode.key, label: mode.label,
+      width: width)
+    for bp in breakpoints:
+      if bp.breakpointApplies(width):
+        target.breakpoint = bp
+        break
+    if breakpoints.len == 0:
+      target.refusal = "The project's stylesheet defines no breakpoints, so " &
+        "there is nowhere to write a " & mode.label & " override."
+    elif target.breakpoint.condition.len == 0:
+      target.refusal = "No breakpoint in the project's stylesheet applies to " &
+        mode.label & " (" & $width & "px wide), so there is nowhere to " &
+        "write its override."
+    elif target.breakpoint.breakpointApplies(desktopWidth):
+      target.refusal = "The breakpoint that applies to " & mode.label & " (" &
+        target.breakpoint.condition & ") applies at Desktop (" &
+        $desktopWidth & "px) too, so a declaration there would not override " &
+        mode.label & " alone."
+    result.add target
+
+proc responsiveOverrideTarget*(editor: EditorVM;
+    modeKey: string): ResponsiveOverrideTarget =
+  ## `responsiveOverrideTargets`' entry for ``modeKey``; an unknown mode is
+  ## refused.
+  for target in editor.responsiveOverrideTargets():
+    if target.modeKey == modeKey:
+      return target
+  ResponsiveOverrideTarget(modeKey: modeKey, label: modeKey,
+    refusal: "There is no " & modeKey & " mode to write an override for.")
+
+proc responsiveOverrideScope*(editor: EditorVM;
+    property: string): tuple[choice: SourceScopeChoice, refusal: string] =
+  ## The scope a responsive override of ``property`` is written at: the
+  ## selection's class rule. An override is a declaration in a rule repeated
+  ## inside a breakpoint's `@media` block; the local instance and the token,
+  ## schema and fixture scopes have no rule to repeat.
+  let element = editor.inspector.selectedElement.val
+  if element.tag.len == 0:
+    return (SourceScopeChoice(), "Select an element before setting a " &
+      "responsive override.")
+  var prop = PropertyInfo()
+  var found = false
+  for candidate in element.properties:
+    if candidate.name == property:
+      prop = candidate
+      found = true
+      break
+  if not found:
+    return (SourceScopeChoice(), "Can't change " & propertyLabel(property) &
+      " on this element.")
+  var unwritable = -1
+  let choices = editor.sourceScopeChoices(prop)
+  for i, choice in choices:
+    if choice.kind != sskSharedClass: continue
+    if choice.editable: return (choice, "")
+    if unwritable < 0: unwritable = i
+  if unwritable >= 0:
+    let reason = choices[unwritable].reason
+    return (choices[unwritable],
+      if reason.len > 0: reason
+      else: "The class rule that owns " & property & " has no source-backed " &
+        "writer in the project schema.")
+  (SourceScopeChoice(), "No class rule owns " & property & " for this " &
+    "element. A responsive override is written into the element's class " &
+    "rule repeated inside a breakpoint, and its other scopes have no rule " &
+    "to repeat.")
+
+proc responsiveOverridePlan(editor: EditorVM; property, value,
+    previousValue: string; target: ResponsiveOverrideTarget): tuple[
+    plan: SourceEditPlan; refusal: string] =
+  ## The plan a responsive override of ``property`` to ``value`` for
+  ## ``target`` would stage, planned without staging it, or the refusal its
+  ## commit would give. ``previousValue`` is what the breakpoint's rule
+  ## declares for the property now ("" for none), which the write verifies.
+  if editor.inspector.selectedElement.val.tag.len == 0:
+    return (SourceEditPlan(), "Select an element before setting a " &
+      "responsive override.")
+  if not editor.workspacePermissions.val.writeSource:
+    return (SourceEditPlan(), "This project is view-only, so changes cannot be saved.")
+  if editor.hasAsyncSourceProject or editor.inspectorSourceCommit != nil:
+    return (SourceEditPlan(), "The native source connection does not write " &
+      "responsive overrides.")
+  if target.refusal.len > 0:
+    return (SourceEditPlan(), target.refusal)
+  let scope = editor.responsiveOverrideScope(property)
+  if scope.refusal.len > 0:
+    return (SourceEditPlan(), scope.refusal)
+  let planned = editor.plannedInspectorCommit(property, value, sskSharedClass,
+    "This " & property & " override was rejected.")
+  if planned.refusal.len > 0:
+    return (SourceEditPlan(), planned.refusal)
+  var plan = planned.plan
+  let condition = target.breakpoint.condition
+  plan.breakpointCondition = condition
+  plan.oldValue = previousValue.strip()
+  plan.expectedOldValue = previousValue.strip()
+  if value.strip().len == 0:
+    plan.planKind = cspPropertyRemoval
+    plan.newValue = ""
+  let refusal = editor.sourcePlanCommitRefusal(plan)
+  if refusal.len > 0:
+    return (SourceEditPlan(), refusal)
+  (plan, "")
+
+proc responsiveOverrideRefusal*(editor: EditorVM; property, value,
+    previousValue: string; target: ResponsiveOverrideTarget): string =
+  ## Why a responsive override of ``property`` to ``value`` for ``target``
+  ## would be refused at the act, or "" -- asked without staging anything
+  ## (editor spec "Saving": a refusal the editor can know at the act is made
+  ## at the act).
+  editor.responsiveOverridePlan(property, value, previousValue, target).refusal
+
+proc commitResponsiveOverride*(editor: EditorVM; property, value,
+    previousValue: string;
+    target: ResponsiveOverrideTarget): ResponsiveOverrideOutcome =
+  ## Set ``property`` to ``value`` for ``target``'s mode only: the
+  ## declaration is written in the selection's class rule repeated inside the
+  ## mode's breakpoint, and an empty value removes that declaration. One
+  ## edit on the undo timeline, journaled for the automatic write like any
+  ## row commit; refused at the act, with nothing changed, for every reason
+  ## `responsiveOverrideRefusal` gives.
+  ##
+  ## The selection's value changes only when the override applies at the
+  ## width the preview is showing; elsewhere the inspector keeps showing the
+  ## value that applies there.
+  let planned = editor.responsiveOverridePlan(property, value, previousValue,
+    target)
+  if planned.refusal.len > 0:
+    editor.inspector.editDiagnostics.val = @[PropertyEditDiagnostic(
+      kind: pedSchemaViolation, message: planned.refusal, property: property)]
+    return ResponsiveOverrideOutcome(ok: false, message: planned.refusal)
+  var plan = planned.plan
+  editor.inspector.stampHistoryEntry(plan)
+  editor.inspector.inheritUnwrittenExpectation(plan)
+  plan = editor.withRecordedPriority(plan)
+  let beforeElement = editor.inspector.selectedElement.val
+  var afterElement = beforeElement
+  if editor.activeBreakpoint.val.condition == plan.breakpointCondition and
+      plan.newValue.len > 0:
+    for i, prop in afterElement.properties:
+      if prop.name == property:
+        afterElement.properties[i].value = plan.newValue
+        if prop.authoredValue.len > 0:
+          afterElement.properties[i].authoredValue = plan.newValue
+        break
+    afterElement = afterElement.withShorthandSides(property, plan.newValue)
+  let record = EditRecord(file: plan.file, line: plan.line,
+    property: plan.property, oldValue: plan.oldValue, newValue: plan.newValue,
+    origin: poTailwindClass, originDetail: plan.originDetail, scope: plan.scope,
+    sourceScope: plan.sourceScope, isShared: true, editOrigin: peoInspector,
+    sourcePlanKind: plan.planKind)
+  editor.inspector.selectedElement.val = afterElement
+  editor.inspector.journalSourceEdit(plan)
+  editor.inspector.undoStack.update proc(prev: seq[CSSPropertyEditTransaction]): seq[
+      CSSPropertyEditTransaction] =
+    result = prev
+    result.add CSSPropertyEditTransaction(record: record, sourceEdit: plan,
+      beforeElement: beforeElement, afterElement: afterElement)
+  editor.inspector.redoStack.val = @[]
+  editor.inspector.editDiagnostics.val = @[]
+  editor.workspaceEditStage.val = wesDirty
+  editor.chat.accumulatedEdits.update proc(prev: seq[EditRecord]): seq[EditRecord] =
+    result = prev
+    result.add record
+  ResponsiveOverrideOutcome(ok: true, plan: plan)
+
+proc withTokenValueExpectation(editor: EditorVM;
+    plan: SourceEditPlan): SourceEditPlan =
+  ## ``plan`` expecting its token's value instead of a direct `var()`
+  ## reference to that token, for a token-scope plan of a row whose value is
+  ## that reference. The token is the foundation token the plan's schema key
+  ## names; its value is the editor's (with an unwritten edit of it, the
+  ## act-time question maps it back to the source, `onDiskExpectation`).
+  result = plan
+  if plan.sourceScope notin {sskComponentToken, sskSemanticToken,
+      sskGlobalPrimitiveToken} or plan.planKind == cspPropertyRemoval:
+    return
+  # The row's priority (`!important`) and the comments around it are not
+  # part of the reference.
+  let reference = plan.expectedOldValue.cssValueWithoutPriority().strip()
+  if not (reference.startsWith("var(") and reference.endsWith(")")):
+    return
+  # A comment inside the var() is whitespace, as CSS reads it.
+  let inner = reference[4 .. ^2].withoutCssComments().strip()
+  for token in editor.foundations.tokens.val:
+    if token.schemaKey.len > 0 and token.schemaKey == plan.schemaKey and
+        token.property.startsWith("--") and inner == token.property:
+      result.expectedOldValue = token.value
+      return
+
+proc withCapturedTokenExpectation(editor: EditorVM;
+    plan: SourceEditPlan): SourceEditPlan =
+  ## ``plan`` expecting its token's value, for a token-scope plan that
+  ## expects nothing: a row read from the preview without provenance
+  ## (`computed:`, `iframe-dom:`, `capturedWithoutProvenance`). Applied only
+  ## after the act-time check admitted the plan as it was -- the project's
+  ## writer admits a row that expects nothing only where the element's own
+  ## declaration is a direct `var()` of the token -- so the write can still
+  ## tell the token changed underneath (editor spec "Saving": such a change
+  ## is refused by the write itself). The token's value is the editor's;
+  ## with an unwritten edit of it, that edit is written first.
+  result = plan
+  if plan.sourceScope notin {sskComponentToken, sskSemanticToken,
+      sskGlobalPrimitiveToken} or plan.planKind == cspPropertyRemoval or
+      plan.expectedOldValue.len > 0:
+    return
+  for token in editor.foundations.tokens.val:
+    if token.schemaKey.len > 0 and token.schemaKey == plan.schemaKey and
+        token.property.startsWith("--") and token.value.len > 0:
+      result.expectedOldValue = token.value
+      return
 
 proc editSharedDesignProperty*(editor: EditorVM; property, newValue: string;
     sourceScope: SourceScopeChoiceKind): SharedDesignEditResult {.discardable.} =
@@ -7012,10 +10227,17 @@ proc editSharedDesignProperty*(editor: EditorVM; property, newValue: string;
     editor.inspector.editDiagnostics.val = result.diagnostics
     return
 
+  # A row whose value is a direct `var(--token)` reference, edited at that
+  # token's scope, expects the token's value -- the reference is its value
+  # by definition and verifies nothing -- so the write can still tell the
+  # token changed underneath (editor spec "Saving": such a change is refused
+  # by the write itself).
+  result.sourceEdit = editor.withTokenValueExpectation(result.sourceEdit)
   # The scope was admitted on the field's current value, but a plan's
   # identity can depend on the value committed (a token reference sets its
-  # token). Check the plan that will actually be journaled.
-  let admission = editor.sourcePlanAdmissionRefusal(result.sourceEdit)
+  # token, an empty value removes the declaration). Check the plan that will
+  # actually be journaled.
+  let admission = editor.sourcePlanCommitRefusal(result.sourceEdit)
   if admission.len > 0:
     let refused = PropertyEditDiagnostic(kind: pedSchemaViolation,
       message: admission & " Nothing was changed.",
@@ -7024,19 +10246,48 @@ proc editSharedDesignProperty*(editor: EditorVM; property, newValue: string;
     editor.inspector.editDiagnostics.val = @[refused]
     return SharedDesignEditResult(status: pesRejected, editor: result.editor,
       diagnostics: @[refused])
+  # Admitted expecting nothing: a token-scope edit of a captured row now
+  # expects the token's value, asked again so a model the source no longer
+  # matches is refused here rather than by the write.
+  let captured = editor.withCapturedTokenExpectation(result.sourceEdit)
+  if captured.expectedOldValue != result.sourceEdit.expectedOldValue:
+    let stale = editor.sourcePlanCommitRefusal(captured)
+    if stale.len > 0:
+      let refused = PropertyEditDiagnostic(kind: pedSchemaViolation,
+        message: stale & " Nothing was changed.",
+        file: captured.file, line: captured.line, property: property)
+      editor.inspector.editDiagnostics.val = @[refused]
+      return SharedDesignEditResult(status: pesRejected, editor: result.editor,
+        diagnostics: @[refused])
+    result.sourceEdit = captured
   var plan = result.sourceEdit
-  editor.inspector.inheritUnwrittenExpectation(plan)
   editor.inspector.stampHistoryEntry(plan)
+  editor.inspector.inheritUnwrittenExpectation(plan)
+  plan = editor.withRecordedPriority(plan)
   let beforeElement = editor.inspector.selectedElement.val
   var afterElement = beforeElement
   for i, prop in afterElement.properties:
     if prop.name == property:
       afterElement.properties[i].value = plan.newValue
-      afterElement.properties[i].sourceFile = plan.file
-      afterElement.properties[i].sourceLine = plan.line
-      afterElement.properties[i].schemaKey = plan.schemaKey
-      afterElement.properties[i].tokenName = plan.tokenName
-      afterElement.properties[i].originDetail = plan.originDetail
+      if prop.authoredValue.len > 0:
+        afterElement.properties[i].authoredValue = plan.newValue
+      # A property keyed by its element (`<element key>.<property>`, the
+      # preview capture's key) keeps its identity, location and origin --
+      # its token too, which the schema resolution also keys on --
+      # they are what its local-instance scope writes to, and they say how
+      # its value was read. Moving them to the shared plan's file, key and
+      # origin made every later "local" edit of the row -- and Detach,
+      # which is one -- write into the shared rule, expecting the shared
+      # value as text in the element's own file, instead of giving this
+      # element its own override (editor spec "Edit Routing").
+      let elementOwned = beforeElement.schemaKey.len > 0 and
+        prop.schemaKey == beforeElement.schemaKey & "." & prop.name
+      if not elementOwned:
+        afterElement.properties[i].sourceFile = plan.file
+        afterElement.properties[i].sourceLine = plan.line
+        afterElement.properties[i].schemaKey = plan.schemaKey
+        afterElement.properties[i].tokenName = plan.tokenName
+        afterElement.properties[i].originDetail = plan.originDetail
       break
   afterElement = afterElement.withShorthandSides(property, plan.newValue)
 
@@ -7045,14 +10296,24 @@ proc editSharedDesignProperty*(editor: EditorVM; property, newValue: string;
     origin: poThemeToken, originDetail: plan.originDetail, scope: plan.scope,
     sourceScope: plan.sourceScope, isShared: plan.scope == pesShared,
     editOrigin: peoInspector, sourcePlanKind: plan.planKind)
-  editor.inspector.selectedElement.val = afterElement
+  var transaction = CSSPropertyEditTransaction(record: record,
+    sourceEdit: plan, beforeElement: beforeElement, afterElement: afterElement)
+  let overridden = editor.withRuleOrderedSides(transaction)
+  if overridden.len > 0:
+    let refused = PropertyEditDiagnostic(kind: pedSchemaViolation,
+      message: overridden & " Nothing was changed.", file: plan.file,
+      line: plan.line, property: property)
+    editor.inspector.editDiagnostics.val = @[refused]
+    return SharedDesignEditResult(status: pesRejected, editor: result.editor,
+      diagnostics: @[refused])
+  result.sideFollowers = transaction.sideFollowersAfter
+  result.previewRule = transaction.previewRule
+  editor.inspector.selectedElement.val = transaction.afterElement
   editor.inspector.journalSourceEdit(plan)
   editor.inspector.undoStack.update proc(prev: seq[CSSPropertyEditTransaction]): seq[
       CSSPropertyEditTransaction] =
     result = prev
-    result.add CSSPropertyEditTransaction(record: record,
-      sourceEdit: plan, beforeElement: beforeElement,
-      afterElement: afterElement)
+    result.add transaction
   editor.inspector.redoStack.val = @[]
   editor.inspector.editDiagnostics.val = @[]
   editor.workspaceEditStage.val = wesDirty
@@ -7072,7 +10333,7 @@ proc detachSharedDesignProperty*(editor: EditorVM;
       break
   if not found:
     let diagnostic = PropertyEditDiagnostic(kind: pedUnknownProperty,
-      message: "The selected element does not expose a detachable shared style property.",
+      message: "This element has no shared style to detach.",
       file: element.sourceFile, line: element.sourceLine, property: property)
     editor.inspector.editDiagnostics.val = @[diagnostic]
     return SharedDesignEditResult(status: pesRejected,
@@ -7725,7 +10986,7 @@ proc detachStyleClass*(editor: EditorVM; property: string): StyleOperationResult
   let found = editor.findSelectedStyleProperty(property)
   if not found.ok:
     return rejectStyleOperation(scokDetachClass, found.prop,
-      "The selected element does not expose a detachable style property.")
+      "This element has no style to detach.")
   let prop = found.prop
   let className = prop.originDetail.classNameFromOriginDetail()
   if className.len == 0:
@@ -7753,7 +11014,7 @@ proc promoteLocalOverride*(editor: EditorVM; property: string;
   let found = editor.findSelectedStyleProperty(property)
   if not found.ok:
     return rejectStyleOperation(scokPromoteLocalOverride, found.prop,
-      "The selected element does not expose a promotable style property.")
+      "This element has no style to promote.")
   let prop = found.prop
   if prop.origin != poSetStyle and prop.sharedCount > 0:
     return rejectStyleOperation(scokPromoteLocalOverride, prop,
@@ -7802,7 +11063,7 @@ proc tokenizeStyleValue*(editor: EditorVM; property,
   let found = editor.findSelectedStyleProperty(property)
   if not found.ok:
     return rejectStyleOperation(scokTokenizeValue, found.prop,
-      "The selected element does not expose a tokenizable style property.",
+      "This element has no style to turn into a token.",
       tokenKey = tokenKey)
   let prop = found.prop
   if tokenKey.strip().len == 0:
@@ -7906,17 +11167,19 @@ func isTokenAliasValue(value: string): bool =
   value.startsWith("token(") or value.startsWith("$")
 
 func validCssLength(value: string): bool =
+  ## Whether ``value`` is a length a Foundations length token may hold. The
+  ## amount must be a finite number, as the inspector's length check
+  ## requires (`tryParseFloatValue`): `1e999px` overflows to infinity, and
+  ## `infpx` or `nanpx` name no number at all, so each is refused rather
+  ## than written into the token.
   let normalized = value.strip().toLowerAscii()
   if normalized == "0":
     return true
   for suffix in ["px", "rem", "em", "%", "vh", "vw"]:
     if normalized.endsWith(suffix):
-      let number = normalized[0 ..< normalized.len - suffix.len]
-      try:
-        discard parseFloat(number)
-        return true
-      except ValueError:
-        return false
+      var amount = 0.0
+      return tryParseFloatValue(normalized[0 ..< normalized.len - suffix.len],
+        amount)
   false
 
 func tokenMatchesSearch(token: FoundationTokenEntry; query: string): bool =
@@ -8018,12 +11281,24 @@ proc validateFoundationTokenEdit(editor: EditorVM; token: FoundationTokenEntry;
     if not parsed.ok and not aliasLike:
       result.add foundationDiagnostic(fedInvalidTokenValue, token,
         "Color tokens must use a hex color or token alias.")
-  if token.kind == ftkSemanticColor and
-      value.isTokenAliasValue:
-    let target = tokenNameFromRaw(value)
-    if editor.foundations.tokens.val.hasAliasCycle(token.key, target):
+  # A token alias names one token the project defines, as a use site's
+  # design-token spelling must (`unknownDesignTokenDiagnostics`), and does
+  # not close a cycle -- whatever the edited token's kind: the chain is
+  # read through every token's `aliasOf` (`hasAliasCycle`). An alias with
+  # no key (`token()`, `$a b`), to an undefined key, or closing a cycle
+  # would be written and break this token and every use of it.
+  if value.isTokenAliasValue:
+    let aliasKey = tokenNameFromRaw(value)
+    if aliasKey.len == 0:
+      result.add foundationDiagnostic(fedInvalidTokenValue, token,
+        "Token references must name a token.")
+    elif designTokenUndefined(editor.designSystemSchema.val,
+        editor.foundations.tokens.val, aliasKey):
+      result.add foundationDiagnostic(fedInvalidTokenValue, token,
+        "Unknown design token '" & aliasKey & "'.")
+    elif editor.foundations.tokens.val.hasAliasCycle(token.key, aliasKey):
       result.add foundationDiagnostic(fedAliasCycle, token,
-        "Semantic token aliases cannot form a cycle.")
+        "Token aliases cannot form a cycle.")
   if token.kind in {ftkSpacingScale, ftkRadiusScale, ftkBreakpoint} and
       not value.validCssLength and not value.isTokenAliasValue:
     result.add foundationDiagnostic(fedInvalidTokenValue, token,
@@ -8082,11 +11357,104 @@ proc selectFoundationToken*(editor: EditorVM; key: string): bool {.discardable.}
       return true
   false
 
+type DependentTokenEdit = enum
+  dteNone      ## no later edit of the token is in effect
+  dteWritten   ## one is in effect and was written
+  dtePending   ## one is in effect and not written yet
+
+proc dependentTokenEdit(editor: EditorVM; mine: SourceEditPlan): DependentTokenEdit =
+  ## Whether a later edit of the token ``mine`` edits is still in effect: an
+  ## entry of any history, newer than ``mine`` and keyed by the same schema
+  ## entry, that is on its undo stack (it was not undone), or a pending plan
+  ## of such an edit. A row edit at the token's scope expects the value
+  ## ``mine`` gives the token, and once written it is the value on disk; an
+  ## undo of ``mine`` would either leave the pending one expecting a value
+  ## nothing writes, or put back lines its write replaced.
+  ##
+  ## A pending plan counts only while its edit is in effect: its entry is on
+  ## an undo stack. A plan whose entry is on a redo stack is that entry
+  ## being taken back, which is what makes the undo of ``mine`` possible.
+  ## So is a plan whose entry is on no stack at all: the restoration of an
+  ## edit that was undone and whose redo entry a later edit then cut off.
+  ## That edit is gone from the timeline, and the restoration puts back the
+  ## value ``mine`` gives the token, which the undo of ``mine`` then expects.
+  result = dteNone
+  if mine.historyId <= 0 or mine.schemaKey.len == 0: return
+  var inEffect: seq[int] = @[]
+  template collectInEffect(stack: untyped) =
+    for e in stack.val:
+      if e.sourceEdit.historyId > 0: inEffect.add e.sourceEdit.historyId
+  collectInEffect(editor.inspector.undoStack)
+  collectInEffect(editor.vectorEditor.undoStack)
+  collectInEffect(editor.foundations.undoStack)
+  collectInEffect(editor.variants.undoStack)
+  for plan in editor.inspector.pendingSourceEdits.val:
+    if plan.schemaKey == mine.schemaKey and plan.historyId > mine.historyId and
+        plan.historyId in inEffect:
+      return dtePending
+  template scanApplied(stack: untyped) =
+    for e in stack.val:
+      if e.sourceEdit.schemaKey == mine.schemaKey and
+          e.sourceEdit.historyId > mine.historyId:
+        result = dteWritten
+  scanApplied(editor.inspector.undoStack)
+  scanApplied(editor.vectorEditor.undoStack)
+  scanApplied(editor.foundations.undoStack)
+  scanApplied(editor.variants.undoStack)
+
+proc foundationStepRefusal(editor: EditorVM; redo: bool): string =
+  ## Why undoing (or redoing) the top Foundations entry is refused at the
+  ## act, or "" -- asked without moving anything, by the step itself and by
+  ## the editor's Undo/Redo, which reports this reason
+  ## (`delegatedHistoryRefusal`). See `undoFoundationTokenEdit` and
+  ## `redoFoundationTokenEdit` for the two rules.
+  if not redo:
+    let stack = editor.foundations.undoStack.val
+    if stack.len == 0: return
+    let entry = stack[^1]
+    let dependent = editor.dependentTokenEdit(entry.sourceEdit)
+    if dependent != dteNone:
+      return "Undo refused: a later" &
+        (if dependent == dtePending: ", unwritten" else: ", written") &
+        " edit of the " & entry.key & " token depends on this one. Undo " &
+        "that edit first. Nothing was changed."
+  else:
+    let stack = editor.foundations.redoStack.val
+    if stack.len == 0: return
+    let entry = stack[^1]
+    # Cut off exactly as `liveRedo` reads it: older than the newest undo entry.
+    if @[entry].liveRedo(editor.newestUndoId()).len == 0:
+      return "Redo refused: a later edit was made after this edit of the " &
+        entry.key & " token was undone, so it can no longer be redone. " &
+        "Nothing was changed."
+
 proc undoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
+  ## Undo the latest foundation token edit. The editor's own Undo runs it
+  ## through the one history timeline (`runEditorCommand(eckUndo)`), which
+  ## reaches it only when it is the newest edit. Called directly, a later
+  ## edit of the same token that is still in effect -- an inspector row's
+  ## edit at the token's scope, which expects the value this edit gives the
+  ## token -- may depend on it (`dependentTokenEdit`):
+  ##
+  ## - not written yet, it would be left expecting a value nothing writes;
+  ## - written, the lines this edit wrote are no longer on disk, so the
+  ##   write would refuse to put back what they replaced, and the undo would
+  ##   stay pending.
+  ##
+  ## Either way the undo is refused at the act, with nothing changed and the
+  ## reason in the Foundations diagnostics, until that later edit is undone
+  ## (editor spec "Saving": a refusal the editor can know at the act is made
+  ## at the act). A later edit that was undone does not count, written or
+  ## not: its undo puts back the value this edit gave the token.
   let stack = editor.foundations.undoStack.val
   if stack.len == 0:
     return false
   let entry = stack[^1]
+  let refusal = editor.foundationStepRefusal(redo = false)
+  if refusal.len > 0:
+    editor.foundations.diagnostics.val = @[FoundationEditDiagnostic(
+      kind: fedMissingTokenSchema, message: refusal, key: entry.key)]
+    return false
   var updated = editor.foundations.tokens.val
   for i, token in updated:
     if token.key.sameTokenKey(entry.key):
@@ -8102,15 +11470,31 @@ proc undoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
     result = prev
     result.add entry
   editor.applySourceHistoryStep(step, entry.sourceEdit, replaceExisting = true)
+  editor.foundations.unwrittenUndos.noteUnwrittenUndo(entry,
+    editor.inspector.pendingSourceEdits.val)
   editor.journalSupersededHistoryBelow(editor.foundations.undoStack.val,
     entry.sourceEdit)
   true
 
 proc redoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
+  ## Redo the most recently undone foundation token edit. The editor's own
+  ## Redo runs it through the one history timeline, which first drops redo
+  ## entries a later edit cut off (`pruneCutOffRedo`). Called directly, the
+  ## top entry may be such an entry -- an inspector row edited the token at
+  ## its scope after this edit was undone -- and redoing it would stage a
+  ## plan that expects a value the later edit replaced, which the write then
+  ## refuses and leaves pending. So it is refused at the act, with nothing
+  ## changed and the reason in the Foundations diagnostics (editor spec
+  ## "Saving": a refusal the editor can know at the act is made at the act).
   let stack = editor.foundations.redoStack.val
   if stack.len == 0:
     return false
   let entry = stack[^1]
+  let refusal = editor.foundationStepRefusal(redo = true)
+  if refusal.len > 0:
+    editor.foundations.diagnostics.val = @[FoundationEditDiagnostic(
+      kind: fedMissingTokenSchema, message: refusal, key: entry.key)]
+    return false
   var updated = editor.foundations.tokens.val
   for i, token in updated:
     if token.key.sameTokenKey(entry.key):
@@ -8118,9 +11502,6 @@ proc redoFoundationTokenEdit*(editor: EditorVM): bool {.discardable.} =
       break
   let step = editor.inspector.sourceHistoryStep(
     editor.foundations.undoStack.val, editor.foundations.redoStack.val, redo = true)
-  if step.kind in {ihsDropPending, ihsRestoreWrite}:
-    editor.withdrawPendingHistoryBelow(editor.foundations.undoStack.val,
-      entry.sourceEdit)
   editor.foundations.tokens.val = updated
   editor.foundations.selectedTokenKey.val = entry.key
   editor.foundations.redoStack.val = stack[0 ..< stack.len - 1]
@@ -8152,10 +11533,33 @@ proc editFoundationToken*(editor: EditorVM; key, newValue: string): FoundationEd
   if diagnostics.len > 0:
     editor.foundations.diagnostics.val = diagnostics
     return FoundationEditResult(status: pesRejected, diagnostics: diagnostics)
+  # Refused at the act where nothing could write it (`stagedWriteRefusal`).
+  let unwritable = editor.stagedWriteRefusal()
+  if unwritable.len > 0:
+    let diagnostic = FoundationEditDiagnostic(kind: fedMissingTokenSchema,
+      message: unwritable, key: key, file: token.sourceFile,
+      line: token.sourceLine)
+    editor.foundations.diagnostics.val = @[diagnostic]
+    return FoundationEditResult(status: pesRejected,
+      diagnostics: @[diagnostic])
 
   var plan = token.sourcePlan(newValue)
-  editor.inspector.inheritUnwrittenExpectation(plan)
+  # And what the project's writer states against writing this token now
+  # (`WorkspaceEditAdapter.editRefusal`: no declaration of it, or several),
+  # which the write would otherwise refuse after the edit was previewed and
+  # journaled, leaving it pending (editor spec "Saving": a refusal the editor
+  # can know at the act is made at the act).
+  let writerRefusal = editor.writerEditRefusal(plan)
+  if writerRefusal.len > 0:
+    let diagnostic = FoundationEditDiagnostic(kind: fedMissingTokenSchema,
+      message: writerRefusal & " Nothing was changed.", key: key,
+      file: token.sourceFile, line: token.sourceLine)
+    editor.foundations.diagnostics.val = @[diagnostic]
+    return FoundationEditResult(status: pesRejected,
+      diagnostics: @[diagnostic])
   editor.inspector.stampHistoryEntry(plan)
+  editor.inspector.inheritUnwrittenExpectation(plan)
+  plan = editor.withRecordedPriority(plan)
   var updatedTokens = editor.foundations.tokens.val
   updatedTokens[tokenIndex].value = newValue.strip()
   if newValue.strip().isTokenAliasValue:
@@ -8210,6 +11614,33 @@ func componentPropertyKindLabel*(kind: ComponentPropertyKind): string =
   of cpkDensity: "density"
   of cpkPlatform: "platform"
   of cpkAccessibilityLabel: "accessibility label"
+
+func componentPropertyOptionLabel*(kind: ComponentPropertyKind;
+    option: string): string =
+  ## The words the editor shows for a component property value or option.
+  ## A platform is stored as its stable `PreviewBackend` identifier
+  ## (`pbTui`), which source and stories keep, and shown by the backend's
+  ## display name (`TUI`); the editor shows no internal identifiers. Every
+  ## other kind, and a platform value that names no backend, shows as written.
+  if kind == cpkPlatform:
+    for backend in PreviewBackend:
+      if option == $backend:
+        return backendLabel(backend)
+  option
+
+func componentPropertyOptions*(prop: ComponentPropertyDefinition): seq[string] =
+  ## The stored values the editor offers for a component property: its
+  ## declared options. A platform declared without options offers every
+  ## backend, stored by its stable identifier, while its value is empty or is
+  ## one of those identifiers. Any other platform value is the project's own
+  ## word: nothing is offered for it, and it stays editable as text.
+  result = prop.options
+  if prop.kind == cpkPlatform and result.len == 0:
+    var backends: seq[string] = @[]
+    for backend in PreviewBackend:
+      backends.add $backend
+    if prop.value.len == 0 or prop.value in backends:
+      result = backends
 
 func componentStateKindLabel*(kind: ComponentStateKind): string =
   case kind
@@ -8689,6 +12120,11 @@ proc ensureComponentPropertySchemaForSelectedStory*(editor: EditorVM): bool {.
   controls.add state("success", cskSuccess, "false", @["false", "true"], 31)
   controls.add state("settlement-ready", cskProjectSpecific, "false",
     @["false", "true"], 32)
+  # Stored as the stable backend identifiers; the view shows each by its
+  # display name (`componentPropertyOptionLabel`).
+  var platformOptions: seq[string] = @[]
+  for backend in PreviewBackend:
+    platformOptions.add $backend
   var all = editor.variants.variants.val
   all.add ComponentVariantDefinition(
     component: story.group,
@@ -8711,9 +12147,7 @@ proc ensureComponentPropertySchemaForSelectedStory*(editor: EditorVM): bool {.
       prop("density", cpkDensity, "comfortable",
         @["compact", "comfortable"], 7),
       prop("platform", cpkPlatform, $editor.platform.val,
-        @["pbWeb", "pbTui", "pbGpui", "pbFreya", "pbCocoa", "pbAndroid",
-          "pbIos"],
-        8),
+        platformOptions, 8),
       prop("ariaLabel", cpkAccessibilityLabel,
         story.group & " " & story.name, @[], 9)
     ],
@@ -8857,8 +12291,8 @@ proc addPendingComponentPlan(editor: EditorVM; plan: SourceEditPlan) =
 proc stageComponentVariantJournal(editor: EditorVM;
     beforeVariant, afterVariant: ComponentVariantDefinition;
     selectedBefore, selectedAfter: int; plan: var SourceEditPlan) =
-  editor.inspector.inheritUnwrittenExpectation(plan)
   editor.inspector.stampHistoryEntry(plan)
+  editor.inspector.inheritUnwrittenExpectation(plan)
   let staged = plan
   editor.addPendingComponentPlan(staged)
   editor.variants.undoStack.update proc(prev: seq[ComponentVariantEditHistoryEntry]): seq[
@@ -8871,6 +12305,37 @@ proc stageComponentVariantJournal(editor: EditorVM;
       selectedAfter: selectedAfter,
       sourceEdit: staged)
   editor.variants.redoStack.val = @[]
+
+proc componentCommitRefusal(editor: EditorVM;
+    variant: ComponentVariantDefinition;
+    plan: SourceEditPlan): seq[ComponentVariantDiagnostic] =
+  ## Why ``plan``, the plan of a component-variant commit (a field, property
+  ## or state value, or a story created for a state), is refused at the act,
+  ## as the diagnostic the commit is refused with, or none.
+  ##
+  ## It asks what the inspector's commit asks (`sourcePlanCommitRefusal`)
+  ## that applies to a component plan: the schema admission
+  ## (`sourcePlanAdmissionRefusal`), then the writer's own statement
+  ## (`writerEditRefusal`). A component plan is never a removal and carries
+  ## no selected element, so the removal and cascade questions do not apply.
+  ##
+  ## Asked when the edit is committed, before the variant, the journal or the
+  ## history move, as the Foundations page and the inspector's rows ask it.
+  ## A plan no schema entry represents, or a value the writer states it
+  ## cannot write (a line break in a writer's single-line `key=value` entry,
+  ## say), is then refused at the act with its reason, instead of being shown
+  ## and staged and refused only by the write afterwards (editor spec
+  ## "Saving": a refusal the editor can know at the act is made at the act).
+  ## The admission comes first: the writer's statement is made only about a
+  ## plan the schema resolves.
+  var refusal = editor.sourcePlanAdmissionRefusal(plan)
+  if refusal.len == 0:
+    refusal = editor.writerEditRefusal(plan)
+  if refusal.len > 0:
+    result.add ComponentVariantDiagnostic(kind: cvdMissingVariantSchema,
+      message: refusal & " Nothing was changed.",
+      component: variant.component, variantKey: variant.variantKey,
+      field: plan.property, file: plan.file, line: plan.line)
 
 func sourcePlan(variant: ComponentVariantDefinition;
     field: ComponentVariantField; newValue: string): SourceEditPlan =
@@ -8915,6 +12380,15 @@ proc validateComponentVariantEdit(variant: ComponentVariantDefinition;
 
 proc editComponentVariantField*(editor: EditorVM; component, variantKey, fieldName,
     newValue: string): ComponentVariantEditResult {.discardable.} =
+  # Refused at the act where nothing could write it (`stagedWriteRefusal`).
+  block:
+    let unwritable = editor.stagedWriteRefusal()
+    if unwritable.len > 0:
+      let diagnostic = ComponentVariantDiagnostic(kind: cvdMissingVariantSchema,
+        message: unwritable, component: component, variantKey: variantKey)
+      editor.variants.diagnostics.val = @[diagnostic]
+      return ComponentVariantEditResult(status: pesRejected,
+        diagnostics: @[diagnostic])
   var variantIndex = -1
   var fieldIndex = -1
   var variant = ComponentVariantDefinition()
@@ -8952,6 +12426,13 @@ proc editComponentVariantField*(editor: EditorVM; component, variantKey, fieldNa
   var plan = variant.sourcePlan(field, newValue)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
+  if refused.len > 0:
+    editor.variants.diagnostics.val = refused
+    return ComponentVariantEditResult(status: pesRejected,
+      diagnostics: refused, affectedStory: variant.story)
   let selectedBefore = editor.variants.selectedVariant.val
   var updated = editor.variants.variants.val
   updated[variantIndex].fields[fieldIndex].value = newValue.strip()
@@ -8966,6 +12447,15 @@ proc editComponentVariantField*(editor: EditorVM; component, variantKey, fieldNa
 proc editComponentProperty*(editor: EditorVM; component, variantKey,
     propertyName, newValue: string; mode = cpemManual): ComponentVariantEditResult {.
         discardable.} =
+  # Refused at the act where nothing could write it (`stagedWriteRefusal`).
+  block:
+    let unwritable = editor.stagedWriteRefusal()
+    if unwritable.len > 0:
+      let diagnostic = ComponentVariantDiagnostic(kind: cvdMissingVariantSchema,
+        message: unwritable, component: component, variantKey: variantKey)
+      editor.variants.diagnostics.val = @[diagnostic]
+      return ComponentVariantEditResult(status: pesRejected,
+        diagnostics: @[diagnostic])
   var variantIndex = -1
   var propIndex = -1
   var variant = ComponentVariantDefinition()
@@ -9007,6 +12497,13 @@ proc editComponentProperty*(editor: EditorVM; component, variantKey,
   var plan = variant.sourcePlan(prop, newValue, mode)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
+  if refused.len > 0:
+    editor.variants.diagnostics.val = refused
+    return ComponentVariantEditResult(status: pesRejected,
+      diagnostics: refused, affectedStory: variant.story)
   let selectedBefore = editor.variants.selectedVariant.val
   var updated = editor.variants.variants.val
   updated[variantIndex].properties[propIndex].value = newValue.strip()
@@ -9021,6 +12518,15 @@ proc editComponentProperty*(editor: EditorVM; component, variantKey,
 proc editComponentStateControl*(editor: EditorVM; component, variantKey,
     stateKey, newValue: string; mode = cpemManual): ComponentVariantEditResult {.
         discardable.} =
+  # Refused at the act where nothing could write it (`stagedWriteRefusal`).
+  block:
+    let unwritable = editor.stagedWriteRefusal()
+    if unwritable.len > 0:
+      let diagnostic = ComponentVariantDiagnostic(kind: cvdMissingVariantSchema,
+        message: unwritable, component: component, variantKey: variantKey)
+      editor.variants.diagnostics.val = @[diagnostic]
+      return ComponentVariantEditResult(status: pesRejected,
+        diagnostics: @[diagnostic])
   var variantIndex = -1
   var stateIndex = -1
   var variant = ComponentVariantDefinition()
@@ -9058,6 +12564,13 @@ proc editComponentStateControl*(editor: EditorVM; component, variantKey,
   var plan = variant.sourcePlan(state, newValue, mode)
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
+  # Whether the schema represents it and what the project's writer states
+  # against writing it (`componentCommitRefusal`), before anything moves.
+  let refused = editor.componentCommitRefusal(variant, plan)
+  if refused.len > 0:
+    editor.variants.diagnostics.val = refused
+    return ComponentVariantEditResult(status: pesRejected,
+      diagnostics: refused, affectedStory: variant.story)
   let selectedBefore = editor.variants.selectedVariant.val
   var updated = editor.variants.variants.val
   updated[variantIndex].stateControls[stateIndex].value = newValue.strip()
@@ -9073,6 +12586,15 @@ proc editComponentStateControl*(editor: EditorVM; component, variantKey,
 
 proc createStoryForComponentState*(editor: EditorVM; component, variantKey,
     stateKey: string): ComponentVariantEditResult {.discardable.} =
+  # Refused at the act where nothing could write it (`stagedWriteRefusal`).
+  block:
+    let unwritable = editor.stagedWriteRefusal()
+    if unwritable.len > 0:
+      let diagnostic = ComponentVariantDiagnostic(kind: cvdMissingVariantSchema,
+        message: unwritable, component: component, variantKey: variantKey)
+      editor.variants.diagnostics.val = @[diagnostic]
+      return ComponentVariantEditResult(status: pesRejected,
+        diagnostics: @[diagnostic])
   var variantIndex = -1
   var stateIndex = -1
   var variant = ComponentVariantDefinition()
@@ -9137,6 +12659,14 @@ proc createStoryForComponentState*(editor: EditorVM; component, variantKey,
       variantKey & ":" & stateKey & ":story")
   plan.sourceScopeChoices = @[componentScopeChoice(plan.sourceScope,
     plan.schemaKey, plan.file, plan.line, impact)]
+  # Creating the story stages a source edit, so it is a commit like the
+  # value edits above: refused at the act, before the variant, the journal,
+  # the history or the scheduled write move (`componentCommitRefusal`).
+  let refused = editor.componentCommitRefusal(variant, plan)
+  if refused.len > 0:
+    editor.variants.diagnostics.val = refused
+    return ComponentVariantEditResult(status: pesRejected,
+      diagnostics: refused, affectedStory: variant.story)
   let selectedBefore = editor.variants.selectedVariant.val
   var updated = editor.variants.variants.val
   for i, control in updated[variantIndex].stateControls:
@@ -9182,6 +12712,8 @@ proc undoComponentVariantEdit*(editor: EditorVM): bool {.discardable.} =
     result = prev
     result.add entry
   editor.applySourceHistoryStep(step, entry.sourceEdit, replaceExisting = true)
+  editor.variants.unwrittenUndos.noteUnwrittenUndo(entry,
+    editor.inspector.pendingSourceEdits.val)
   editor.journalSupersededHistoryBelow(editor.variants.undoStack.val,
     entry.sourceEdit)
   true
@@ -9195,9 +12727,6 @@ proc redoComponentVariantEdit*(editor: EditorVM): bool {.discardable.} =
   discard updated.replaceVariant(entry.afterVariant)
   let step = editor.inspector.sourceHistoryStep(
     editor.variants.undoStack.val, editor.variants.redoStack.val, redo = true)
-  if step.kind in {ihsDropPending, ihsRestoreWrite}:
-    editor.withdrawPendingHistoryBelow(editor.variants.undoStack.val,
-      entry.sourceEdit)
   editor.variants.variants.val = updated
   editor.variants.selectedVariant.val = entry.selectedAfter
   editor.variants.redoStack.val = stack[0 ..< stack.len - 1]
@@ -9249,6 +12778,8 @@ proc failWorkspaceEdit(editor: EditorVM; diagnostics: seq[WorkspaceEditDiagnosti
     if diagnostics.len > 0: "bridge-error:" & diagnostics[0].message
     else: "bridge-error:workspace edit failed"
   editor.recordEditorTiming(epbkSaveReload, 1, detail)
+  # No reload follows a failed write: a canvas drag's held value goes.
+  editor.previewHoldRelease.val = editor.previewHoldRelease.val + 1
   editor.workspaceEditStage.val = stage
   editor.workspaceEditDiagnostics.val = diagnostics
   editor.workspaceBridgeRecovered.val = false
@@ -9320,6 +12851,7 @@ type DraftedWorkspacePlan = object
   ok: bool
   patch: WorkspaceFilePatch
   diagnostics: seq[WorkspaceEditDiagnostic]
+  matchedPriority: DeclarationPriority
 
 proc stampedForWrite(editor: EditorVM; plan: SourceEditPlan): SourceEditPlan =
   ## ``plan`` as the write sends it: stamped with the width the preview is
@@ -9328,6 +12860,11 @@ proc stampedForWrite(editor: EditorVM; plan: SourceEditPlan): SourceEditPlan =
   result.viewportWidth =
     if editor.previewRenderedWidth.val > 0: editor.previewRenderedWidth.val
     else: editor.viewport.val.width
+
+const StaleSourcePlanMessage = "Source changed before the pending edit " &
+  "could be applied; reload or rebase the stale source plan, then retry."
+  ## The write's coarse check (`draftWorkspacePlan`): the value a pending
+  ## edit expects is no longer anywhere in its file.
 
 proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
     drafts: var seq[WorkspaceFileDraft]; plan: SourceEditPlan): DraftedWorkspacePlan =
@@ -9409,11 +12946,18 @@ proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
     result.ok = true
     return
 
+  # A coarse check before the writer's own: the value the editor shows must
+  # still be in the file, as written or as the CSS tokenizer reads it
+  # (`css_patch.cssTextHoldsValue`): a value a stylesheet spreads over lines,
+  # indents with tabs or interleaves with spaced comments is the value shown
+  # on one line, and its layout is not a source change; what its tokens say
+  # -- strings and `url(...)` included -- still has to be there.
   if plan.expectedOldValue.len > 0 and
       not adapter.allowMissingExpectedOldValue and
-      plan.expectedOldValue notin drafts[draftPos].currentContent:
+      not drafts[draftPos].currentContent.cssTextHoldsValue(
+        plan.expectedOldValue):
     result.diagnostics.add workspaceDiagnostic(wedSourceConflict,
-      "Source changed before the pending edit could be applied; reload or rebase the stale source plan, then retry.",
+      StaleSourcePlanMessage,
       file = targetFile,
       schemaKey = resolved.entry.key,
       property = plan.property)
@@ -9450,6 +12994,7 @@ proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
 
   drafts[draftPos].currentContent = patch.afterContent
   result.patch = patch
+  result.matchedPriority = patchResult.matchedPriority
   result.ok = true
 
 proc nextHistoryStep(editor: EditorVM; redo: bool): InspectorHistoryStep =
@@ -9485,19 +13030,6 @@ func stepJournal(pending: seq[SourceEditPlan]; step: InspectorHistoryStep;
   of ihsNone, ihsRefuse:
     pending
 
-func withdrawnBelow[T](pending: seq[SourceEditPlan]; undoStack: seq[T];
-    plan: SourceEditPlan): seq[SourceEditPlan] =
-  ## The journal after `withdrawPendingHistoryBelow` / `supersedePendingBelow`:
-  ## the nearest same-slot entry below loses its unwritten forward plan.
-  result = pending
-  for i in countdown(undoStack.high, 0):
-    if undoStack[i].sourceEdit.sameSourceJournalSlot(plan):
-      let id = undoStack[i].sourceEdit.historyId
-      if id > 0 and pending.anyIt(it.historyId == id and
-          not it.restoreWrite.recorded):
-        result = pending.withoutHistoryPlans(id)
-      return
-
 func restagedBelow[T](pending: seq[SourceEditPlan]; stackBelow: seq[T];
     plan: SourceEditPlan): seq[SourceEditPlan] =
   ## The journal after `journalSupersededHistoryBelow`: the nearest same-slot
@@ -9515,13 +13047,19 @@ func restagedBelow[T](pending: seq[SourceEditPlan]; stackBelow: seq[T];
 
 func restagedSupersededBelow(pending: seq[SourceEditPlan];
     stackBelow: seq[CSSPropertyEditTransaction];
-    plan: SourceEditPlan): seq[SourceEditPlan] =
-  ## The journal after the inspector's `journalSupersededBelow`.
+    undone: CSSPropertyEditTransaction): seq[SourceEditPlan] =
+  ## The journal after the inspector's `journalSupersededBelow`, which an
+  ## undo of a superseded entry does not run (`undoCssPropertyEdit`).
   result = pending
+  if undone.superseded:
+    return
+  let plan = undone.sourceEdit
   for i in countdown(stackBelow.high, 0):
     if stackBelow[i].sourceEdit.sameSourceJournalSlot(plan):
       if stackBelow[i].superseded:
-        result = pending.journaledPlans(stackBelow[i].sourceEdit,
+        let under = undone.beforeElement.slotValueOr(plan, plan.oldValue)
+        result = pending.journaledPlans(
+          stackBelow[i].sourceEdit.reboundOver(under),
           replaceExisting = true).plans
       return
 
@@ -9531,7 +13069,7 @@ func historyJournal[T](pending: seq[SourceEditPlan]; undoStack, redoStack: seq[T
   ## The journal the component-property, foundation or vector undo/redo
   ## leaves: the same steps, in the same order, as `undoFoundationTokenEdit`,
   ## `redoFoundationTokenEdit`, the component-property pair and the vector
-  ## pair (vector neither withdraws nor re-stages).
+  ## pair (vector does not re-stage).
   if not redo:
     let entry = undoStack[^1]
     result = pending.stepJournal(step, entry.sourceEdit, replaceExisting)
@@ -9540,17 +13078,14 @@ func historyJournal[T](pending: seq[SourceEditPlan]; undoStack, redoStack: seq[T
         entry.sourceEdit)
   else:
     let entry = redoStack[^1]
-    result = pending
-    if restagesBelow and step.kind in {ihsDropPending, ihsRestoreWrite}:
-      result = result.withdrawnBelow(undoStack, entry.sourceEdit)
-    result = result.stepJournal(step, entry.sourceEdit, replaceExisting)
+    result = pending.stepJournal(step, entry.sourceEdit, replaceExisting)
 
 proc journalAfterHistoryCommand(editor: EditorVM; redo: bool;
     step: InspectorHistoryStep): seq[SourceEditPlan] =
   ## The journal the next undo/redo command will leave, computed with the
   ## same journal rules (`journaledPlans`, `withoutHistoryPlans`, ...) in the
   ## same order as the command applies them -- including the earlier edit an
-  ## undo stages again and the plan a redo withdraws. Nothing changes.
+  ## undo stages again. Nothing changes.
   let pending = editor.inspector.pendingSourceEdits.val
   case editor.nextHistoryKind(redo)
   of ehkNone:
@@ -9561,14 +13096,10 @@ proc journalAfterHistoryCommand(editor: EditorVM; redo: bool;
       let stack = inspector.undoStack.val
       let txn = stack[^1]
       pending.stepJournal(step, txn.sourceEdit, replaceExisting = true)
-        .restagedSupersededBelow(stack[0 ..< stack.high], txn.sourceEdit)
+        .restagedSupersededBelow(stack[0 ..< stack.high], txn)
     else:
       let txn = inspector.redoStack.val[^1]
-      var journal = pending
-      if step.kind == ihsRestoreWrite:
-        journal = journal.withdrawnBelow(inspector.undoStack.val,
-          txn.sourceEdit)
-      journal.stepJournal(step, txn.sourceEdit, replaceExisting = true)
+      pending.stepJournal(step, txn.sourceEdit, replaceExisting = true)
   of ehkVector:
     pending.historyJournal(editor.vectorEditor.undoStack.val,
       editor.vectorEditor.redoStack.val, step, redo,
@@ -9582,6 +13113,674 @@ proc journalAfterHistoryCommand(editor: EditorVM; redo: bool;
       editor.variants.redoStack.val, step, redo,
       replaceExisting = true, restagesBelow = true)
 
+proc withRecordedPriority(editor: EditorVM;
+    plan: SourceEditPlan): SourceEditPlan =
+  ## ``plan`` with `expectedPriority` recorded: whether the declaration it
+  ## expects carries an `!important` now, at the act, as its writer reports
+  ## it (`WorkspacePatchResult.matchedPriority`). The inspector shows a value
+  ## without its priority, so the expected value cannot say; the write then
+  ## refuses a declaration whose priority appeared or disappeared since --
+  ## a change someone else made after the edit was staged (editor spec
+  ## "Saving"). Read exactly as `removalWriteRefusal` reads: the journal this
+  ## commit leaves, drafted in memory in order with the write's own per-plan
+  ## step (`draftWorkspacePlan`). Nothing is written, nothing is refused
+  ## here, and a writer that does not say -- or a draft that fails, which the
+  ## write will report -- leaves it unknown, checking nothing.
+  ##
+  ## Recorded also for a plan that expects no value (a shared-scope edit of
+  ## a row read off the preview, whose authored value the editor does not
+  ## know): the writer still matches one declaration and keeps its
+  ## priority, so a priority someone else adds or removes before the write
+  ## is still their change. A plan that adds a declaration matches none and
+  ## stays unknown.
+  result = plan
+  if editor.hasAsyncSourceProject:
+    return
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or adapter.patchFile.isNil or adapter.readFile.isNil:
+    return
+  let mine = editor.inspector.asNextHistoryEntry(plan)
+  let journal = editor.inspector.pendingSourceEdits.val.journaledPlans(mine,
+    replaceExisting = true).plans
+  var drafts: seq[WorkspaceFileDraft] = @[]
+  for pending in journal:
+    let drafted = adapter.draftWorkspacePlan(drafts,
+      editor.stampedForWrite(pending))
+    if not drafted.ok:
+      return
+    if pending.historyId == mine.historyId:
+      result.expectedPriority = drafted.matchedPriority
+      return
+
+proc adoptChat(vm: EditorVM; chat: AgentChatVM) =
+  ## Make ``chat`` this editor's: a proposal it receives is staged against
+  ## this editor's source (`AgentChatVM.proposalStaging`). Each plan records
+  ## the priority of the declaration it targets as the writer reads it now,
+  ## exactly as an inspector commit records it (`withRecordedPriority`),
+  ## unless the agent stated one. A plan the writer cannot read now -- no
+  ## adapter yet, no schema entry, a native-inspector composition, a plan
+  ## that is not a CSS declaration -- keeps `dpUnknown`, and its write checks
+  ## no priority, as before.
+  ##
+  ## A priority the agent states is kept, and compared with what the writer
+  ## reads now: when they disagree the agent proposed against another
+  ## source, which is reported at once (the proposal needs a rebase, with
+  ## this reason) rather than at acceptance as a change "since this edit was
+  ## made" that nobody made.
+  if chat.isNil: return
+  let editor = vm
+  chat.proposalStaging = proc(plan: var SourceEditPlan): string =
+    var unstated = plan
+    unstated.expectedPriority = dpUnknown
+    let read = editor.withRecordedPriority(unstated).expectedPriority
+    if plan.expectedPriority == dpUnknown:
+      plan.expectedPriority = read
+    elif read != dpUnknown and read != plan.expectedPriority:
+      result = plan.file & " declares " & plan.property &
+        (if read == dpImportant: " with an `!important` this proposal does not expect"
+         else: " without the `!important` this proposal expects") &
+        ", as it stood when the proposal arrived."
+
+proc removalWriteRefusal(editor: EditorVM; plan: SourceEditPlan): string =
+  ## Why the write a removal joins could not remove its declaration, or "".
+  ##
+  ## Which declaration owns a property is a fact of the file, but it is known
+  ## at the act: the write is one transaction over the journal, so the check
+  ## drafts the journal this commit leaves (`journaledPlans`: the plan
+  ## replaces a pending one for the same slot), in order, with the write's
+  ## own per-plan step (`draftWorkspacePlan`), exactly as the undo/redo
+  ## pre-check does (`inspectorHistoryRefusal`). Nothing is written. A removal
+  ## whose writer finds no declaration, or more than one, is refused at the
+  ## commit instead of being previewed, journaled and refused by the write.
+  ##
+  ## Only removals: every other edit's file-dependent failure stays with the
+  ## write (editor spec "Saving"). A pending edit that cannot be written is
+  ## reported by the write, not blamed on the removal.
+  if plan.planKind != cspPropertyRemoval or editor.hasAsyncSourceProject:
+    return
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or adapter.patchFile.isNil or adapter.readFile.isNil:
+    return
+  let journal = editor.inspector.pendingSourceEdits.val.journaledPlans(
+    editor.inspector.asNextHistoryEntry(plan), replaceExisting = true).plans
+  var drafts: seq[WorkspaceFileDraft] = @[]
+  for i, pending in journal:
+    let drafted = adapter.draftWorkspacePlan(drafts,
+      editor.stampedForWrite(pending))
+    if drafted.ok:
+      continue
+    if i < journal.high:
+      return
+    let reason =
+      if drafted.diagnostics.len > 0: drafted.diagnostics[0].message
+      else: "The " & plan.property & " declaration cannot be removed."
+    return reason
+
+proc withRuleOrderedSides(editor: EditorVM;
+    transaction: var CSSPropertyEditTransaction): string =
+  ## Settle the sides of a simple shorthand after an edit of the shorthand or
+  ## of one of its sides, from the declaration order the writer produces.
+  ##
+  ## `withShorthandSides` makes every unauthored side follow an edited
+  ## shorthand. That is the cascade only when nothing after the shorthand in
+  ## its rule declares the side: after `padding: 20px; padding-top: 24px;`
+  ## the top is 24px, after `padding-top: 24px; padding: 20px;` it is 20px,
+  ## and a side edited in place before the shorthand still renders the
+  ## shorthand's value. Which one it is is a fact of the file the write will
+  ## produce, so it is read from that file:
+  ## the journal this commit leaves is drafted in memory, exactly as the
+  ## write will apply it (`draftWorkspacePlan`; nothing is written), and the
+  ## writer reports the rule's declarations before and after
+  ## (`ruleDeclarations`). Nothing is remembered on the selection, so a
+  ## recaptured element is settled the same way.
+  ##
+  ## Only the sides this rule decides move. A side whose captured value is
+  ## not what the rule gave it before is decided elsewhere (another rule, an
+  ## `@media` override, an inline style), and this edit does not reach it.
+  ## The values each decided side renders before and after are kept on the
+  ## transaction for the preview (`sideFollowersBefore/After`).
+  ##
+  ## Left as `withShorthandSides` made it when the writer cannot say: no
+  ## `ruleDeclarations`, a native source project (its catalog reports each
+  ## side's owner), a responsive override, a shorthand that does not expand.
+  ##
+  ## Also records, for any shared class edit, the rule the writer writes
+  ## (`CSSPropertyEditTransaction.previewRule`), so the preview shows the
+  ## edit in that rule and renders what the written file will.
+  let plan = transaction.sourceEdit
+  let group = shorthandGroup(plan.property)
+  if editor.hasAsyncSourceProject or plan.breakpointCondition.len > 0:
+    return
+  if not group.found and plan.sourceScope != sskSharedClass:
+    return
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or adapter.ruleDeclarations.isNil or
+      adapter.patchFile.isNil or adapter.readFile.isNil:
+    return
+  let pending = editor.inspector.pendingSourceEdits.val
+  var current: seq[WorkspaceFileDraft] = @[]
+  for plan in pending:
+    if not adapter.draftWorkspacePlan(current, editor.stampedForWrite(plan)).ok:
+      return
+  var drafts: seq[WorkspaceFileDraft] = @[]
+  var drafted: DraftedWorkspacePlan
+  for plan in pending.journaledPlans(editor.inspector.asNextHistoryEntry(plan),
+      replaceExisting = true).plans:
+    drafted = adapter.draftWorkspacePlan(drafts, editor.stampedForWrite(plan))
+    if not drafted.ok:
+      return
+  let file = drafted.patch.file
+  let afterContent = drafts[drafts.draftIndex(file)].currentContent
+  var beforeContent: string
+  let currentPos = current.draftIndex(file)
+  if currentPos >= 0:
+    beforeContent = current[currentPos].currentContent
+  else:
+    let read = adapter.readFile(file)
+    if not read.ok:
+      return
+    beforeContent = read.content
+  settleRuleSides(adapter, beforeContent, afterContent, drafted.patch.schema,
+    transaction)
+
+proc settleRuleSides(adapter: WorkspaceEditAdapter;
+    beforeContent, afterContent: string;
+    schema: WorkspaceEditableSchemaEntry;
+    transaction: var CSSPropertyEditTransaction): string =
+  ## The settling step of `withRuleOrderedSides`, given the file before and
+  ## after the edit's own write. A commit drafts both in memory; a written
+  ## change no history entry owns (`followUnownedWrite`) passes the bytes
+  ## its write actually replaced, so its sides are settled by the very same
+  ## rules.
+  let plan = transaction.sourceEdit
+  let group = shorthandGroup(plan.property)
+  let afterRule = adapter.ruleDeclarations(plan, afterContent, schema)
+  if afterRule.ok and plan.sourceScope == sskSharedClass:
+    transaction.previewRule = afterRule.rule
+  if not group.found:
+    return
+  let beforeRule = adapter.ruleDeclarations(plan, beforeContent, schema)
+  if not beforeRule.ok or not afterRule.ok:
+    return
+  let before = renderedRuleSides(beforeRule.declarations, group.shorthand,
+    group.sides)
+  let after = renderedRuleSides(afterRule.declarations, group.shorthand,
+    group.sides)
+  let target = afterRule.rule
+  # An edit of a side that a later or `!important` shorthand in the same rule
+  # still overrides would change nothing that renders: refused at the act,
+  # with that reason (editor spec "Native project source capabilities").
+  # Only a value, not a removal: removing a declaration nothing renders
+  # changes nothing either, and Reset keeps its own admission.
+  if plan.property != group.shorthand and plan.newValue.strip().len > 0:
+    let at = group.sides.find(plan.property)
+    let winner = ruleSideWinner(afterRule.declarations, group.shorthand,
+      plan.property)
+    if at >= 0 and winner >= 0 and
+        afterRule.declarations[winner].property == group.shorthand:
+      let shorthandDeclaration = afterRule.declarations[winner]
+      let ruleName = if target.len > 0: " in `" & target & "`" else: ""
+      return (if shorthandDeclaration.important:
+          "The `!important` `" & group.shorthand & "` declaration" & ruleName
+        else:
+          "A later `" & group.shorthand & "` declaration" & ruleName) &
+        " overrides " & plan.property & ", so this edit would not change it."
+  # The reverse: an edit of the shorthand whose every side the same rule
+  # declares after it (or `!important` over it) moves no side, so it would
+  # change nothing that renders either: refused at the act with that reason
+  # (editor spec "Visual box model": a shorthand edit moves the sides the
+  # shorthand decides; "Saving").
+  if plan.property == group.shorthand and plan.newValue.strip().len > 0:
+    var own: seq[string] = @[]
+    for side in group.sides:
+      let winner = ruleSideWinner(afterRule.declarations, group.shorthand, side)
+      if winner >= 0 and afterRule.declarations[winner].property == side:
+        own.add side
+    if own.len == group.sides.len:
+      return shorthandOverriddenReason(group.shorthand, own, target)
+  var movedSides: seq[string] = @[]
+  var followersBefore, followersAfter: seq[(string, string)] = @[]
+  for i, side in group.sides:
+    var captured, compared, capturedAuthored, deciding = ""
+    var exposed = false
+    for prop in transaction.beforeElement.properties:
+      if prop.name == side:
+        captured = prop.value
+        capturedAuthored = prop.authoredValue
+        compared = if prop.authoredValue.len > 0: prop.authoredValue else: prop.value
+        deciding = prop.decidingRule
+        exposed = true
+    # Which declaration block decides the side now. The capture measured it
+    # when it can say (`decidingRule`); then this rule decides it exactly
+    # when the capture names it, and a side nothing declares is this rule's
+    # once it declares one. Otherwise the side's value is compared with what
+    # the rule gave it, which tells only two pixel lengths apart.
+    # Trusted only when the capture knows the writer's rule by that name: a
+    # rule it cannot see under the writer's name (another spelling of the
+    # selector, a sheet it could not read) is compared by value instead.
+    let measured = deciding.len > 0 and target.len > 0 and
+      target in transaction.beforeElement.matchedRules
+    let decidedBefore =
+      if measured: deciding == target
+      else: before.values[i].len > 0 and
+        (not exposed or before.values[i] == UnknownSide or
+          sameRenderedValue(compared, before.values[i]))
+    let decidedAfter = after.values[i].len > 0 and
+      (if measured: decidedBefore or deciding == "none"
+       else: before.values[i].len == 0 or decidedBefore)
+    # A side's own declaration overlaps only itself in the CSSOM; a
+    # shorthand's overlaps every side. A side the shorthand gives a value it
+    # does not spell out, or a substitution (`var()`), needs no follower:
+    # setting the shorthand already gives it that value.
+    let overlaps = plan.property == group.shorthand or side == plan.property
+    proc settable(value: string): bool =
+      if value.len == 0 or value == UnknownSide: return false
+      for function in substitutionFunctions:
+        if function in value.toLowerAscii(): return false
+      true
+    if decidedBefore and overlaps and settable(before.values[i]):
+      followersBefore.add (side, before.values[i])
+    if decidedAfter and overlaps and settable(after.values[i]):
+      followersAfter.add (side, after.values[i])
+    if plan.property == group.shorthand and decidedAfter:
+      let winner = ruleSideWinner(afterRule.declarations, group.shorthand, side)
+      if winner >= 0 and afterRule.declarations[winner].property == group.shorthand:
+        movedSides.add side
+    if not exposed:
+      continue
+    for prop in transaction.afterElement.properties.mitems:
+      if prop.name == side:
+        # Keep the measurement true to the edit: a side this rule now
+        # decides is this rule's; one it stopped declaring is unmeasured
+        # until the next capture.
+        if measured:
+          if decidedAfter: prop.decidingRule = target
+          elif decidedBefore: prop.decidingRule = ""
+        if decidedAfter and after.values[i] != UnknownSide:
+          prop.value = after.values[i].withoutPriority()
+          if prop.authoredValue.len > 0: prop.authoredValue = prop.value
+        elif side != plan.property:
+          prop.value = captured
+          prop.authoredValue = capturedAuthored
+  transaction.sideFollowersBefore = followersBefore
+  transaction.sideFollowersAfter = followersAfter
+  if plan.property == group.shorthand:
+    transaction.shorthandMovedSides = movedSides
+    transaction.shorthandSidesKnown = true
+
+proc draftedDeclarationFile(editor: EditorVM; adapter: WorkspaceEditAdapter;
+    journal: seq[SourceEditPlan]; plan: SourceEditPlan): tuple[ok: bool;
+    content: string; schema: WorkspaceEditableSchemaEntry] =
+  ## The file holding ``plan``'s declaration as ``journal`` leaves it once
+  ## written: every plan drafted in memory, in order, by the write's own
+  ## per-plan step (`draftWorkspacePlan`). Nothing is written.
+  let resolved = adapter.resolveWorkspaceSchema(plan)
+  if not resolved.ok:
+    return
+  let target =
+    if resolved.entryOwnsFile: resolved.entry.file
+    elif plan.file.len > 0: plan.file
+    else: resolved.entry.file
+  var drafts: seq[WorkspaceFileDraft] = @[]
+  for pending in journal:
+    if not adapter.draftWorkspacePlan(drafts, editor.stampedForWrite(pending)).ok:
+      return
+  let at = drafts.draftIndex(target)
+  if at >= 0:
+    return (true, drafts[at].currentContent, resolved.entry)
+  let read = adapter.readFile(target)
+  if not read.ok:
+    return
+  (true, read.content, resolved.entry)
+
+func sameDeclaredValue(property, source, declared: string): bool =
+  ## Whether ``source``, a declaration's text in the project's source, is
+  ## the value ``declared`` -- the preview stylesheet's serialisation of the
+  ## same declaration -- holds: the same keywords and functions (case
+  ## aside), and each number the same number with the same unit (`1.50em`
+  ## and `1.5em`, `2PX` and `2px`, `1e-2px` and `0.01px`, `+2px` and `2px`,
+  ## but not `0` and `0px`). A simple shorthand is compared side by side, as
+  ## the stylesheet may shorten it (`1.50px 1.50px` reads back as `1.5px`).
+  func number(token: string): tuple[ok: bool; value: float; unit: string] =
+    var i = 0
+    if i < token.len and token[i] in {'+', '-'}: inc i
+    var digits = false
+    while i < token.len and token[i] in Digits:
+      inc i
+      digits = true
+    if i < token.len and token[i] == '.':
+      inc i
+      while i < token.len and token[i] in Digits:
+        inc i
+        digits = true
+    if not digits: return
+    if i + 1 < token.len and token[i] in {'e', 'E'} and
+        (token[i + 1] in Digits or (i + 2 < token.len and
+          token[i + 1] in {'+', '-'} and token[i + 2] in Digits)):
+      inc i, 2
+      while i < token.len and token[i] in Digits: inc i
+    try: (true, parseFloat(token[0 ..< i]), token[i .. ^1].toLowerAscii())
+    except ValueError: (false, 0.0, "")
+  func same(a, b: string): bool =
+    let x = a.strip()
+    let y = b.strip()
+    if x.toLowerAscii() == y.toLowerAscii(): return true
+    let p = number(x)
+    let q = number(y)
+    p.ok and q.ok and p.unit == q.unit and
+      abs(p.value - q.value) <= 1e-9 * max(1.0, abs(p.value))
+  func tokens(text: string): seq[string] =
+    ## Numbers (with their exponent and unit), identifiers and single
+    ## punctuation characters, whitespace dropped: `calc(10% + 1.50px)` is
+    ## `calc ( 10% + 1.50px )`.
+    let t = text.strip()
+    var i = 0
+    while i < t.len:
+      let c = t[i]
+      if c in Whitespace:
+        inc i
+        continue
+      let signed = c in {'+', '-'} and i + 1 < t.len and
+        (t[i + 1] in Digits or (t[i + 1] == '.' and i + 2 < t.len and
+          t[i + 2] in Digits)) and
+        (result.len == 0 or i == 0 or t[i - 1] in Whitespace + {'(', ','})
+      if c in Digits or signed or (c == '.' and i + 1 < t.len and
+          t[i + 1] in Digits):
+        var j = i + 1
+        while j < t.len and t[j] in Digits + {'.'}: inc j
+        if j + 1 < t.len and t[j] in {'e', 'E'} and (t[j + 1] in Digits or
+            (j + 2 < t.len and t[j + 1] in {'+', '-'} and t[j + 2] in Digits)):
+          inc j, 2
+          while j < t.len and t[j] in Digits: inc j
+        while j < t.len and (t[j] in Letters or t[j] == '%'): inc j
+        result.add t[i ..< j]
+        i = j
+      elif c in Letters + {'-', '_'} or ord(c) >= 128:
+        var j = i + 1
+        while j < t.len and (t[j] in Letters + Digits + {'-', '_'} or
+            ord(t[j]) >= 128):
+          inc j
+        result.add t[i ..< j]
+        i = j
+      else:
+        result.add $c
+        inc i
+  func sameTokens(x, y: string): bool =
+    let a = tokens(x)
+    let b = tokens(y)
+    if a.len == 0 or a.len != b.len: return false
+    for i in 0 ..< a.len:
+      if not same(a[i], b[i]): return false
+    true
+  if declared.strip().len == 0 or source.strip().len == 0: return false
+  let group = shorthandGroup(property)
+  if group.found and property == group.shorthand:
+    let a = shorthandSidesAsWritten(source)
+    let b = shorthandSidesAsWritten(declared)
+    if a.len != 4 or b.len != 4: return false
+    for i in 0 ..< 4:
+      if not sameTokens(a[i], b[i]): return false
+    return true
+  sameTokens(source, declared)
+
+proc withSourceAuthoredValues(editor: EditorVM; element: ElementRef): ElementRef =
+  ## ``element`` with the authored text of each declaration the project's
+  ## writer reads from source as its ``authoredValue`` (editor spec "Numeric
+  ## Inputs": "A number typed without arithmetic is kept exactly as
+  ## authored"; "Visual box model": "Typed and shown values keep their
+  ## authored precision").
+  ##
+  ## The preview's capture reads computed values (`computed:`,
+  ## `iframe-dom:`), and the CSSOM serialises a declaration the same way:
+  ## `padding-top: 1.50px` reads back as `1.5px`, `+2px` as `2px`, `1e-2px`
+  ## as `0.01px`, `2PX` as `2px`, and `width: 50%` as the used pixels. A row
+  ## shown that value rewrites the author's spelling on its next edit (a unit
+  ## chip click wrote `1.5em` over `1.50px`). A native project's catalog
+  ## states each declaration's source text (`source_browser`); this is the
+  ## same statement for a project whose writer reads its rules
+  ## (`WorkspaceEditAdapter.ruleDeclarations`).
+  ##
+  ## Taken only where the source and the capture agree on which declaration
+  ## it is, so a value is never shown from a declaration that does not
+  ## render:
+  ##
+  ## - the property was captured without provenance (a DSL binding, a native
+  ##   catalog or another source already says what was written, and is kept);
+  ## - the preview measured which rule decides it (`cascadeDecider`, or for a
+  ##   shorthand side `decidingRule`), that rule is the one matching rule of
+  ##   that name, and it is the rule the writer reads for the property's own
+  ##   schema entry (or, for a side of a simple shorthand, the shorthand's);
+  ## - within that rule, the declaration is the cascade's within one block
+  ##   (`ruleSideWinner`; a side through a simple shorthand as written,
+  ##   `renderedRuleSides`), each name involved is declared once (a repeated
+  ##   one may be an invalid declaration the browser dropped), no other
+  ##   longhand or shorthand of it is declared there (`padding-block`,
+  ##   `border` over `border-width`), and a pixel length agrees with the
+  ##   captured one (`sameRenderedValue`: a preview that has not yet
+  ##   rendered the source is not read as the source).
+  ##
+  ## - and the preview's stylesheet holds that same declaration in that rule
+  ##   (`previewDeclared`, compared number for number and unit for unit by
+  ##   `sameDeclaredValue`): a block changed in place by a script, a source
+  ##   the preview has not rendered yet, an authored unitless `0` (held as
+  ##   `0px`), or another rule setting the property through `all` or a
+  ##   logical property (the capture then reads nothing) all keep the
+  ##   rendered value.
+  ##
+  ## A value through a substitution function is left to the capture, which
+  ## reads one only where it measures the side depends on that name.
+  ##
+  ## The pending journal is drafted first (`draftedDeclarationFile`), so a
+  ## selection captured after an accepted, unwritten edit reads what the
+  ## write will leave. Nothing is read in an async (native) source project,
+  ## or without a writer that reads its rules.
+  result = element
+  if editor.hasAsyncSourceProject: return
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or adapter.ruleDeclarations.isNil or
+      adapter.readFile.isNil:
+    return
+  let journal = untrack(proc(): seq[SourceEditPlan] =
+    editor.inspector.pendingSourceEdits.val)
+  # One read of each entry's rule per selection.
+  var read = initTable[string, WorkspaceRuleDeclarations]()
+  for prop in result.properties.mitems:
+    if prop.authoredValue.len > 0 and not prop.authoredFromCapture: continue
+    if not prop.originDetail.capturedWithoutProvenance: continue
+    if prop.variantKey.len > 0 or prop.schemaKey.len == 0: continue
+    let group = shorthandGroup(prop.name)
+    let side = group.found and prop.name != group.shorthand
+    let decider =
+      if prop.cascadeDecider.len > 0: prop.cascadeDecider
+      elif side: prop.decidingRule
+      else: ""
+    if decider.len == 0 or decider in ["style", "none"] or
+        element.matchedRules.count(decider) != 1:
+      continue
+    # The property's own entry, then (for a side) its shorthand's: the
+    # writer reads the same rule for either.
+    let suffix = "." & prop.name
+    if not prop.schemaKey.endsWith(suffix): continue
+    let stem = prop.schemaKey[0 ..< prop.schemaKey.len - suffix.len]
+    var keys = @[prop.schemaKey]
+    if side: keys.add stem & "." & group.shorthand
+    var rule = WorkspaceRuleDeclarations()
+    for key in keys:
+      let plan = SourceEditPlan(file: prop.sourceFile, line: prop.sourceLine,
+        property: key[stem.len + 1 .. ^1], schemaKey: key,
+        sourceScope: sskSharedClass, scope: pesShared)
+      let resolved = adapter.resolveWorkspaceSchema(plan)
+      if not resolved.ok or resolved.entry.key != key: continue
+      if key notin read:
+        let drafted = editor.draftedDeclarationFile(adapter, journal, plan)
+        read[key] =
+          if drafted.ok: adapter.ruleDeclarations(plan, drafted.content,
+            drafted.schema)
+          else: WorkspaceRuleDeclarations()
+      if read[key].ok:
+        rule = read[key]
+        break
+    if not rule.ok or rule.rule != decider: continue
+    var declarations = rule.declarations
+    for declaration in declarations.mitems:
+      declaration.property = declaration.property.strip().toLowerAscii()
+    # The names that set this property in the rule, and the ones that may
+    # set it in a way this reading does not follow.
+    let names = if side: @[prop.name, group.shorthand]
+                elif group.found: @[prop.name] & @(group.sides)
+                else: @[prop.name]
+    var clear = true
+    for i, declaration in declarations:
+      let name = declaration.property
+      if name in names:
+        for j in i + 1 ..< declarations.len:
+          if declarations[j].property == name: clear = false
+      elif group.found and name in group.sides:
+        # Another side of the same shorthand sets only itself.
+        discard
+      elif declarationMaySet(name, prop.name) or
+          (group.found and declarationMaySet(name, group.shorthand)):
+        clear = false
+    if not clear: continue
+    var value = ""
+    if side:
+      let at = group.sides.find(prop.name)
+      let rendered = renderedRuleSides(declarations, group.shorthand,
+        group.sides)
+      if at < 0 or rendered.values[at].len == 0 or
+          rendered.values[at] == UnknownSide:
+        continue
+      value = rendered.values[at].withoutPriority().strip()
+    else:
+      let winner = ruleSideWinner(declarations, prop.name, prop.name)
+      if winner < 0: continue
+      # A simple shorthand is its own value only while no side declared
+      # after it (or `!important` over it) overrides part of it.
+      if group.found and group.sides.anyIt(
+          ruleSideWinner(declarations, prop.name, it) != winner):
+        continue
+      value = declarations[winner].value.strip()
+    if value.len == 0 or not sameRenderedValue(prop.value, value): continue
+    # The preview's stylesheet must hold the same declaration in that rule:
+    # otherwise the source is not what renders (a script changed the block
+    # in place, the source changed and the preview has not rendered it, or
+    # another rule sets the property through `all` or a logical property,
+    # which the capture reports by reading nothing). An authored unitless
+    # zero differs from the `0px` the stylesheet holds and is left to the
+    # rendered value, which a row steps and cycles as pixels.
+    if prop.previewDeclaredRule != decider or
+        not sameDeclaredValue(prop.name, value, prop.previewDeclared):
+      continue
+    # A substitution (`var()`, `env()`, `attr()`) renders through a name the
+    # preview's CSSOM may since have been given another way (a page script
+    # changing the rule in place, an alias of the same value): the capture
+    # reads one only where it measures that the side depends on that very
+    # name (`sourceSpecified` in the preview runtime), and that reading is
+    # kept, here and where it withholds one.
+    if substitutionFunctions.anyIt(it in value.toLowerAscii()): continue
+    prop.authoredValue = value
+    # Shown and kept as written, like the capture's own reading of a
+    # variable; whether a side is its own declaration for a shorthand edit
+    # stays the writer's rule order to settle (`settleRuleSides`).
+    prop.authoredFromCapture = true
+
+proc settleHistoryCommand(editor: EditorVM; redo: bool;
+    journalBefore: seq[SourceEditPlan]; modelBefore: ElementRef) =
+  ## After an inspector undo or redo, show what the rule renders.
+  ##
+  ## A history entry's snapshots were taken when it was made. A change no
+  ## history entry owns can have rewritten its shorthand since (an accepted
+  ## agent proposal), so an undo that removes a side's declaration leaves
+  ## that side to the shorthand the change wrote, not to the value the
+  ## snapshot remembers: on `padding: 20px;` after undoing a written
+  ## `padding-top: 24px`, the top renders 20px, not the 18px it was before
+  ## either edit.
+  ##
+  ## So the sides are settled from the file the command leaves, by the same
+  ## step a commit uses (`settleRuleSides`): the journal before and after
+  ## the command drafted in memory, exactly as the write will apply it. The
+  ## element is the history's (the command shows it whatever was selected).
+  ## The inspector, the preview request and the moved entry's snapshot take
+  ## the result, so the next undo or redo starts from what the file renders.
+  ## Left as the command made it when the writer cannot say (no
+  ## `ruleDeclarations`, a native source project, a responsive override, a
+  ## property that is not part of a simple shorthand).
+  let inspector = editor.inspector
+  if editor.hasAsyncSourceProject:
+    return
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or adapter.ruleDeclarations.isNil or
+      adapter.patchFile.isNil or adapter.readFile.isNil:
+    return
+  let stack = if redo: inspector.undoStack.val else: inspector.redoStack.val
+  if stack.len == 0:
+    return
+  let moved = stack[^1]
+  var plan = moved.sourceEdit
+  if plan.breakpointCondition.len > 0 or not shorthandGroup(plan.property).found:
+    return
+  # Identifies the declaration only: its own value is what the drafts say.
+  plan.restoreWrite = SourceWriteReceipt()
+  plan.newValue = ""
+  let before = editor.draftedDeclarationFile(adapter, journalBefore, plan)
+  let after = editor.draftedDeclarationFile(adapter,
+    inspector.pendingSourceEdits.val, plan)
+  if not before.ok or not after.ok:
+    return
+  if not adapter.ruleDeclarations(plan, before.content, before.schema).ok:
+    return
+  let afterRule = adapter.ruleDeclarations(plan, after.content, after.schema)
+  if not afterRule.ok:
+    return
+  let shown = inspector.selectedElement.val
+  var settled = CSSPropertyEditTransaction(sourceEdit: plan,
+    beforeElement:
+      if modelBefore.sameElementAs(shown): modelBefore
+      elif redo: moved.beforeElement
+      else: moved.afterElement,
+    afterElement: shown)
+  if settleRuleSides(adapter, before.content, after.content, after.schema,
+      settled).len > 0:
+    return
+  # Only a side this rule declares once the command is written takes the
+  # settled value. A side it leaves to another rule keeps what the command
+  # restored: the snapshot it returns to holds that other rule's value,
+  # which the commit-time settle (whose fallback is the state before the
+  # edit) cannot know here.
+  let group = shorthandGroup(plan.property)
+  let declared = renderedRuleSides(afterRule.declarations, group.shorthand,
+    group.sides)
+  var corrected = shown
+  for i, side in group.sides:
+    if declared.values[i].len == 0 or declared.values[i] == UnknownSide:
+      continue
+    for theirs in settled.afterElement.properties:
+      if theirs.name != side: continue
+      for mine in corrected.properties.mitems:
+        if mine.name == side:
+          mine.value = theirs.value
+          mine.authoredValue = theirs.authoredValue
+          mine.decidingRule = theirs.decidingRule
+  if corrected == shown:
+    return
+  inspector.selectedElement.val = corrected
+  let rule = if settled.previewRule.len > 0: settled.previewRule
+             else: moved.previewRule
+  inspector.requestPreviewValue(corrected, moved.sourceEdit.property,
+    corrected.slotValueOr(moved.sourceEdit, ""),
+    moved.sourceEdit.sourceScope, moved.sourceEdit.breakpointCondition,
+    settled.sideFollowersAfter, rule)
+  if redo:
+    var undo = inspector.undoStack.val
+    undo[^1].afterElement = corrected
+    undo[^1].sideFollowersAfter = settled.sideFollowersAfter
+    inspector.undoStack.val = undo
+  else:
+    var undone = inspector.redoStack.val
+    undone[^1].beforeElement = corrected
+    undone[^1].sideFollowersBefore = settled.sideFollowersAfter
+    inspector.redoStack.val = undone
+
 proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnostic =
   ## Why the next undo/redo must be refused, or an empty message.
   ##
@@ -9589,15 +13788,14 @@ proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnost
   ## preview and source untouched. The write that follows the command is one
   ## transaction over the journal the command leaves, so the check computes
   ## that journal (`journalAfterHistoryCommand`: the step's own plan, the
-  ## earlier edit an undo stages again, the plans a redo withdraws) and drafts
+  ## earlier edit an undo stages again) and drafts
   ## it in memory, in order, with the write's own per-plan step
   ## (`draftWorkspacePlan`) after the write's journal-ownership check.
   ## Nothing is written.
   ##
   ## It used to simulate only pending restorations, and then only the step's
   ## own plan. The command succeeded and the write refused the transaction:
-  ## history and preview had moved, the plans stayed pending (isonim-pm issue
-  ## 2026-10-13-unsafe-undo-with-a-pending-same-file-edit-is-refused-only-at-save).
+  ## history and preview had moved, the plans stayed pending.
   ##
   ## A command that only withdraws plans adds nothing the write could refuse,
   ## so it is never refused here, even while another pending edit cannot be
@@ -9663,6 +13861,133 @@ proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnost
       message: message, file: plan.file, line: plan.line,
       property: plan.property)
 
+# --------------------------------------------------------------------------- #
+#  A read of the browser preview that could not put the page back.
+#
+#  The preview bridge reads an element at rest by holding the page's state
+#  rules and transitions for one read and putting them back (`holdAtRest` in
+#  `component_edit`). When page code stops that, the bridge reports what it
+#  could not put back (`isonim-preview-capture-fault`) and refuses every later
+#  read of that document, since it no longer renders as the page does. The
+#  editor shows the report in the status bar, in plain words, with the
+#  action that puts the page back: reloading the preview. A scroll position
+#  it could not put back changes no value it read, so that read still
+#  selects, and the report only says so.
+# --------------------------------------------------------------------------- #
+
+func isEmpty*(fault: PreviewCaptureFault): bool =
+  ## No report.
+  fault == PreviewCaptureFault()
+
+func changesPage*(fault: PreviewCaptureFault): bool =
+  ## The preview is left rendering differently from the page (not only
+  ## scrolled), so only reloading it puts it back.
+  fault.refused or fault.rules.len > 0 or fault.others.len > 0
+
+func spokenList(items: seq[string]): string =
+  ## ``a``, ``a and b``, ``a, b and c``.
+  case items.len
+  of 0: ""
+  of 1: items[0]
+  else: items[0 ..< items.len - 1].join(", ") & " and " & items[^1]
+
+func previewCaptureFaultMessage*(fault: PreviewCaptureFault): string =
+  ## What the status bar says about ``fault``: what could not be put back,
+  ## named as the person sees it, what the editor therefore did not do, and
+  ## what to do next. "" for an empty report.
+  if fault.isEmpty: return ""
+  let element = if fault.element.len > 0: fault.element else: "the element"
+  var left: seq[string] = @[]
+  for rule in fault.rules: left.add "the rule " & rule
+  left.add fault.others
+  let notDone =
+    case fault.action
+    of pcaSelect: "Nothing was selected."
+    of pcaDrag: "Nothing was dragged."
+    of pcaCommand: "The command was not sent."
+    of pcaEdit: "Nothing was changed."
+  let again =
+    case fault.action
+    of pcaSelect: "select"
+    of pcaDrag: "drag"
+    of pcaCommand: "use a canvas command"
+    of pcaEdit: "edit"
+  let scrolled =
+    if fault.scrolls.len > 0:
+      "could not scroll " & fault.scrolls.spokenList & " back to where it was"
+    else: ""
+  if fault.refused:
+    let earlier = if fault.earlier.len > 0: fault.earlier else: "an element"
+    result = "The preview is still changed: reading " & earlier &
+      " could not put back " &
+      (if left.len > 0: left.spokenList else: "the page") & ". " & notDone &
+      " Reload the preview to " & again & " again."
+  elif left.len > 0:
+    result = "The preview could not be put back after reading " & element &
+      ": " & left.spokenList & (if left.len == 1: " is" else: " are") &
+      " left changed, so the preview no longer shows the page as it was" &
+      (if scrolled.len > 0: ", and it " & scrolled else: "") & ". " &
+      notDone & " Reload the preview to " & again & " again."
+  else:
+    result = "The preview " & scrolled & " after reading " & element &
+      ". The values it read are correct" &
+      (case fault.action
+       of pcaSelect: ", so the element is selected."
+       of pcaDrag: ", so the drag starts from them."
+       of pcaCommand: ", so the command uses them."
+       of pcaEdit: ".")
+
+proc reportPreviewCaptureFault*(editor: EditorVM; fault: PreviewCaptureFault) =
+  ## Shows ``fault`` in the status bar, replacing any earlier report.
+  editor.previewCaptureFault.val = fault
+
+proc dismissPreviewCaptureFault*(editor: EditorVM) =
+  ## Hides the report. The preview is still changed until it is replaced,
+  ## so reads stay refused (`previewRefusesReads`) and the next one reports
+  ## again.
+  var fault = editor.previewCaptureFault.val
+  if fault.isEmpty: return
+  fault.dismissed = true
+  editor.previewCaptureFault.val = fault
+
+proc withdrawPreviewCaptureFault*(editor: EditorVM) =
+  ## The preview's document was replaced (a reload, View mode, another
+  ## story): what its read could not put back is gone with it.
+  if not editor.previewCaptureFault.val.isEmpty:
+    editor.previewCaptureFault.val = PreviewCaptureFault()
+
+proc previewRefusesReads*(editor: EditorVM): bool =
+  ## The preview's document is left changed by a read that could not put it
+  ## back, so nothing may be read from it -- a selection from any surface
+  ## (canvas, Layers, breadcrumb, keyboard), a drag, a command, an inspector
+  ## edit -- until it is replaced.
+  let fault = editor.previewCaptureFault.val
+  not fault.isEmpty and fault.changesPage
+
+proc refusePreviewRead*(editor: EditorVM; action: PreviewCaptureAction;
+    element: string) =
+  ## Reports a read of ``element`` for ``action`` refused because the
+  ## preview is still changed (`previewRefusesReads`), with the reason the
+  ## earlier read gave, and shows the report again if it was dismissed.
+  let fault = editor.previewCaptureFault.val
+  editor.previewCaptureFault.val = PreviewCaptureFault(action: action,
+    element: element,
+    earlier: (if fault.refused: fault.earlier else: fault.element),
+    rules: fault.rules, others: fault.others, refused: true)
+
+proc layerLabel*(editor: EditorVM; id: string): string =
+  ## The element ``id`` as its Layers row names it, or "" when no row has it.
+  for row in editor.inspector.layers.val:
+    if row.id == id:
+      return (if row.label.len > 0: row.label else: row.tag)
+
+proc reloadPreviewAfterCaptureFault*(editor: EditorVM) =
+  ## Reloads the preview, which is what puts back a page a read could not:
+  ## its document is rebuilt (`livePreviewReloadGeneration`) with a fresh
+  ## bridge, and the selection is restored on it as after any reload.
+  editor.previewCaptureFault.val = PreviewCaptureFault()
+  editor.livePreviewReloadGeneration.val = editor.livePreviewReloadGeneration.val + 1
+
 proc saveIndicator*(editor: EditorVM): SaveIndicator =
   ## What the chrome bar's save control shows right now.
   ##
@@ -9721,11 +14046,66 @@ proc noteCommitForAutoSave*(editor: EditorVM) =
   ## not grow one, and a commit that wrote immediately would write once per
   ## keystroke in a numeric field.
   ##
-  ## Nothing gates this but "did anything stage". A commit that was REFUSED
-  ## stages nothing and so schedules nothing, which is the only condition
-  ## that ever mattered.
-  if editor.inspector.pendingSourceEdits.val.len > 0:
+  ## A commit that was REFUSED stages nothing and so schedules nothing.
+  ##
+  ## Nor does a commit in a composition that has no workspace edit adapter
+  ## to write with -- a catalog-only host that keeps preview-only edits
+  ## (editor spec "Native project source capabilities"). Its catalog makes
+  ## `sourceAdapterReady` true, so the edit is admitted, but every write
+  ## the debounce could start is refused by `requireWorkspaceAdapter`: the
+  ## stage would flip to `wesFailed` ~900ms after the edit and the status
+  ## bar would report "Not saved" for edits that never claimed
+  ## persistence -- a refusal the editor knew at the act, made by the
+  ## write afterwards (spec "Saving"). An explicit `Mod+S` still runs and
+  ## still reports.
+  if editor.inspector.pendingSourceEdits.val.len > 0 and
+      not editor.workspaceEditAdapter.isNil:
     editor.autoSaveGeneration.val = editor.autoSaveGeneration.val + 1
+
+proc notePreviewValueApplied*(editor: EditorVM; shown: bool) =
+  ## The preview view has applied `InspectorVM.previewValueRequest` -- the
+  ## value an undo or a redo restores, or the values Revert and Discard
+  ## leave -- and ``shown`` says whether the preview shows all of it now
+  ## (`property_commit.applyPreviewStyle`). Records that for the write the
+  ## command staged, and schedules the write, as a commit does.
+  ##
+  ## A value the preview could not show is shown by that write's reload
+  ## (`previewMissesPendingEdits`), which rebuilds the preview from the
+  ## written source: a declaration the preview cannot place soundly, or an
+  ## inline text edit's `text`, which is not a declaration at all. When the
+  ## command leaves nothing to write -- it withdrew the last pending edit, so
+  ## the file already holds the value it restores -- no write comes to reload
+  ## the preview, and the preview went on showing the withdrawn edit: an
+  ## inline text edit undone before its write kept the typed text on screen
+  ## while the file never changed. So the preview is reloaded now, as that
+  ## write would have reloaded it; a project that only stages edits has its
+  ## held values released instead, as its write would (`previewHoldRelease`).
+  ##
+  ## With nothing left to write, neither `previewShowsPendingEdits` nor
+  ## `previewMissesPendingEdits` has a write to describe, and both are
+  ## cleared, whether the value was shown or not. Left set by a value that
+  ## was shown, the first told the next write that sets neither -- a
+  ## foundation token edit's -- that the preview already showed its value,
+  ## and that write skipped the reload that shows it.
+  editor.noteCommitForAutoSave()
+  if editor.inspector.pendingSourceEdits.val.len > 0:
+    if shown: editor.previewShowsPendingEdits.val = true
+    else: editor.previewMissesPendingEdits.val = true
+    return
+  # Nothing is pending, so the file holds every edit committed so far, and
+  # the reloaded preview shows it. The values the preview keeps for a rebuilt
+  # frame are kept (no `previewSourceCaughtUp`), as by every reload that is
+  # not a write's (`reloadPreviewAfterCaptureFault`): they agree with the file.
+  editor.previewShowsPendingEdits.val = false
+  editor.previewMissesPendingEdits.val = false
+  if shown:
+    return
+  let adapter = editor.workspaceEditAdapter
+  if not adapter.isNil and adapter.stagingOnly:
+    editor.previewHoldRelease.val = editor.previewHoldRelease.val + 1
+  else:
+    editor.livePreviewReloadGeneration.val =
+      editor.livePreviewReloadGeneration.val + 1
 
 proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardable.} =
   ## Apply pending source plans through a project-owned adapter transaction.
@@ -9757,7 +14137,7 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
   # diagnostic.
   if not editor.workspacePermissions.val.writeSource:
     return editor.failWorkspaceEdit(@[workspaceDiagnostic(wedMissingOperation,
-      "This workspace is read-only for source changes.",
+      "This project is view-only, so changes cannot be saved.",
       file = "", schemaKey = "", property = "")])
 
   let ownershipDiagnostics = editor.inspector.sourceJournalOwnershipDiagnostics()
@@ -9886,8 +14266,12 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
   # commit time, in about 4ms -- long before this write. When it did, the
   # preview is current and reloading it is not merely redundant but harmful,
   # for the reason on `previewShowsPendingEdits`.
-  let previewIsUpToDate = editor.previewShowsPendingEdits.val
-  editor.previewShowsPendingEdits.val = false
+  # Read here, cleared only once the write has succeeded (below): a format,
+  # regenerate, compile or reload stage that fails leaves the edits pending,
+  # and an edit the preview could not show must still get the reload of the
+  # write that finally succeeds.
+  let previewIsUpToDate = editor.previewShowsPendingEdits.val and
+    not editor.previewMissesPendingEdits.val
 
   if adapter.formatFiles != nil:
     editor.workspaceEditStage.val = wesFormatting
@@ -9962,8 +14346,20 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
   # recompiles. Measured: it replaced a frame that had just been given the new
   # stylesheet with one carrying the old one, and the value the user had just
   # replaced flashed back for ~30ms before the swap was re-applied.
+  editor.previewShowsPendingEdits.val = false
+  editor.previewMissesPendingEdits.val = false
   if not adapter.stagingOnly and not previewIsUpToDate:
+    # The reload rebuilds the preview's document from the written source, so
+    # that document now carries every value the preview was keeping for a
+    # rebuilt frame (`previewSourceCaughtUp`): forget them first, or the
+    # reload puts an older edit back over this write. Only here: a write that
+    # requests no reload leaves `preview.current` holding the document from
+    # before it, and the records are what a later rebuild of the frame (View,
+    # then Edit) needs to show the write.
+    editor.previewSourceCaughtUp.val = editor.previewSourceCaughtUp.val + 1
     editor.livePreviewReloadGeneration.val = editor.livePreviewReloadGeneration.val + 1
+  else:
+    editor.previewHoldRelease.val = editor.previewHoldRelease.val + 1
   editor.recordEditorTiming(epbkSaveReload, 1,
     if fullReload: "preview-reload:full" else: "preview-reload:affected")
   WorkspaceEditResult(
@@ -10507,6 +14903,23 @@ proc addAgentResponse*(chat: AgentChatVM; text: string; recordActivity = true) =
     result = prev
     result.add ChatMessage(kind: cmkAgent, text: text, timestamp: 0.0)
 
+proc settleAgentReply*(chat: AgentChatVM;
+    terminal = aekCompleted) =
+  ## A synchronous adapter return or the transport's terminal frame ends
+  ## prose streaming. Reuse the shared reducer, and avoid a second terminal
+  ## entry when the provider already supplied the same completion.
+  var streaming = false
+  let timeline = chat.activity.val
+  for entry in timeline.entries:
+    if entry.turn == timeline.turn and entry.status == "streaming" and
+        (entry.role == arAssistant or entry.kind == aekThoughtChunk):
+      streaming = true
+      break
+  if streaming:
+    chat.activity.update proc(previous: ActivityTimeline): ActivityTimeline =
+      result = previous
+      discard result.reduce(AgentEvent(kind: terminal))
+
 proc recordEdit*(chat: AgentChatVM; edit: EditRecord) =
   chat.accumulatedEdits.update proc(prev: seq[EditRecord]): seq[EditRecord] =
     result = prev
@@ -10681,6 +15094,20 @@ proc addCommentToAnnotation*(review: ReviewResultsVM; id, text: string;
 
 proc addAgentEditProposal*(chat: AgentChatVM; proposal: AgentEditProposal): string =
   var next = proposal
+  # Staged now: the editor records what the source holds for each plan as
+  # the agent proposes it (`proposalStaging`), for the write to tell a
+  # change someone else made before the proposal was accepted.
+  # A plan that contradicts the source as it arrives was proposed against
+  # another source: the proposal needs a rebase, and says why.
+  if chat.proposalStaging != nil:
+    for plan in next.sourceEdits.mitems:
+      let contradiction = chat.proposalStaging(plan)
+      if contradiction.len > 0:
+        next.validity = aepvNeedsRebase
+        next.validityDiagnostics.add AgentDiagnosticSnapshot(
+          source: "proposal", severity: "warning",
+          category: "stale-priority", message: contradiction,
+          file: plan.file, line: plan.line, property: plan.property)
   if next.id.len == 0:
     next.id = agentProposalId(chat.proposedEdits.val.len)
   if next.status notin {aepsAccepted, aepsPartiallyAccepted, aepsRejected,
@@ -10759,8 +15186,333 @@ proc setAgentProposalStatus(chat: AgentChatVM; id: string;
         found = true
   found
 
+func ownProposalPatches(patches: seq[WorkspaceFilePatch]): seq[WorkspaceFilePatch] =
+  ## The patches of a write that a proposal's own plans made. The write also
+  ## carries whatever the inspector had pending (plans owned by a history
+  ## entry); those are undone through that history, not by the proposal's
+  ## Revert.
+  for patch in patches:
+    if patch.plan.historyId <= 0: result.add patch
+
+proc setAgentProposalRefusal(chat: AgentChatVM; id, refusal: string) =
+  chat.proposedEdits.update proc(prev: seq[AgentEditProposal]): seq[
+      AgentEditProposal] =
+    result = prev
+    for proposal in result.mitems:
+      if proposal.id == id:
+        proposal.refusal = refusal
+
+proc proposalRevertRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string =
+  ## Why reverting is refused at the act, or "": the workspace is writable,
+  ## and each restoration can still find the lines the acceptance wrote
+  ## (`restoreSourceWrite`, the check an undo of a written edit makes).
+  if not editor.workspacePermissions.val.writeSource:
+    return "This project is view-only, so changes cannot be saved."
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or adapter.readFile.isNil or editor.hasAsyncSourceProject:
+    return
+  for plan in plans:
+    if not plan.restoreWrite.recorded: continue
+    let read = adapter.readFile(plan.restoreWrite.file)
+    if not read.ok: continue
+    let restored = restoreSourceWrite(read.content, plan.restoreWrite, "Revert")
+    if not restored.ok: return restored.message
+
 proc rejectAgentProposedEdit*(editor: EditorVM; id: string): bool {.discardable.} =
   editor.chat.setAgentProposalStatus(id, aepsRejected)
+
+func sameCssPropertyName(a, b: string): bool =
+  ## Whether ``a`` and ``b`` name the same CSS property: ASCII
+  ## case-insensitively, except custom properties (`--name`), which are
+  ## case-sensitive (CSS Variables 1 §2).
+  if a.startsWith("--") or b.startsWith("--"): a == b
+  else: a.toLowerAscii() == b.toLowerAscii()
+
+proc proposalRowInfo(editor: EditorVM; plan: SourceEditPlan): PropertyInfo =
+  ## The property record a typed edit of what ``plan`` writes is judged
+  ## with: the inspector's own row when the selected element shows the
+  ## declaration the plan targets (same property, same schema key), so the
+  ## row's origin, token, sharing and direct-style statements apply exactly
+  ## as they do to a typed value. A proposal is accepted from the chat,
+  ## whatever the inspector selects, so there may be no such row; then the
+  ## record is built from what the plan itself states: its file and line,
+  ## its token, and whether the declaration it writes is shared
+  ## (`sharedCount`, which `display: contents` is refused for). That is a
+  ## fact of where the plan writes, not of the scope it names
+  ## (`planWritesShared`), so it is also added to a row that does not state
+  ## it: a row read off the preview counts no other users of its value.
+  ## What only a row knows -- that its value came from a theme token
+  ## (token drift), or from a `setStyle` call the source map does not open --
+  ## is then not stated; a plan into a source-map or token entry is a rule
+  ## or token declaration, never a `setStyle` call.
+  ##
+  ## The row's property name is matched as CSS matches property names:
+  ## ASCII case-insensitively (CSS 2.1 §4.1.3: all CSS syntax is
+  ## case-insensitive within the ASCII range, and property names are
+  ## identifiers), except a custom property (`--name`), whose name is
+  ## case-sensitive (CSS Variables 1 §2). The schema key must match
+  ## too: the same property of another owner is another declaration, with
+  ## other statements.
+  result = PropertyInfo(name: plan.property, directStyleAllowed: true,
+    sourceFile: plan.file, sourceLine: plan.line, schemaKey: plan.schemaKey,
+    tokenName: plan.tokenName)
+  for prop in editor.inspector.selectedElement.val.properties:
+    if prop.name.sameCssPropertyName(plan.property) and
+        plan.schemaKey.len > 0 and prop.schemaKey == plan.schemaKey:
+      result = prop
+      break
+  if result.sharedCount == 0 and editor.planWritesShared(plan):
+    result.sharedCount = 1
+
+const EmptyProposalValueReason = "A value cannot be empty: typed into its " &
+  "row, an empty value is a Reset, which removes the declaration, and a " &
+  "proposal states that as a removal."
+
+proc proposalValueRefusal(editor: EditorVM; plan: SourceEditPlan): string =
+  ## Why the value ``plan`` would write is refused, or "": the validation a
+  ## typed edit of the same declaration passes (editor spec "Planned
+  ## interaction parity": every exposed editable property uses the same
+  ## validation; invalid or non-finite values are rejected without changing
+  ## source).
+  ##
+  ## A plan the project writes into a CSS declaration -- a source-map entry
+  ## or a token's declaration -- is judged as its row judges a typed value
+  ## (`preparePropertyEdit`): the ViewModel-source boundary, token drift, the
+  ## property's grammar (`validateCssPropertyValue`) and, for a design token
+  ## spelling (`token(key)`, `$key`), whether the project defines the token
+  ## (`unknownDesignTokenDiagnostics`), with the row's own property record
+  ## where there is one (`proposalRowInfo`). A Foundations token edit is
+  ## judged as the Foundations page judges it, and only so
+  ## (`validateFoundationTokenEdit`): what the page accepts, the proposal
+  ## may write. The value is judged exactly as the proposal carries it,
+  ## since it is written as it is: a typed edit's arithmetic is evaluated
+  ## before it is planned, never after.
+  ##
+  ## An empty value is refused for a value write: typed into a row it is a
+  ## Reset, which plans a removal (`cspPropertyRemoval`) rather than a
+  ## declaration with nothing after its colon, and the Foundations page
+  ## refuses a blank token value.
+  ##
+  ## A removal writes no value; a plan the schema does not represent is
+  ## refused by admission (`sourcePlanAdmissionRefusal`); and a plan into
+  ## anything but a CSS declaration (a vector symbol, a story fixture, a
+  ## component property) has no CSS value to judge.
+  if plan.planKind == cspPropertyRemoval or plan.restoreWrite.recorded:
+    return
+  let resolved = editor.workspaceEditAdapter.resolveWorkspaceSchema(plan)
+  if not resolved.ok or resolved.entry.kind notin {wskSourceMap, wskToken}:
+    return
+  let value = plan.newValue
+  var named = plan.property
+  var reasons: seq[string] = @[]
+  var judged = false
+  if plan.planKind == cspTokenUpdate and plan.tokenName.len > 0:
+    for token in editor.foundations.tokens.val:
+      if token.key.sameTokenKey(plan.tokenName):
+        judged = true
+        named = "the " & token.key & " token"
+        for diagnostic in editor.validateFoundationTokenEdit(token, value):
+          reasons.add diagnostic.message
+        break
+  if not judged:
+    if value.strip().len == 0:
+      reasons.add EmptyProposalValueReason
+    else:
+      let prop = editor.proposalRowInfo(plan)
+      let request = PropertyEditRequest(property: plan.property,
+        newValue: value, kind: pekCss, scope: plan.scope, origin: peoAgent)
+      if plan.file.isViewModelSource:
+        reasons.add "CSS and layout edits cannot be applied from " &
+          "ViewModel-owned source."
+      if prop.isTokenDrift(value) and not
+          (prop.nativeSourceToken and plan.scope == pesShared):
+        reasons.add "Theme-token properties must stay on token values " &
+          "instead of literal colors."
+      let normalized = parseCssPropertyValue(prop.name, value)
+      for diagnostic in prop.validateCssPropertyValue(request, normalized):
+        reasons.add diagnostic.message
+      for diagnostic in unknownDesignTokenDiagnostics(
+          editor.inspector.designSystemSchema.val,
+          editor.inspector.availableVariables.val, prop, normalized):
+        reasons.add diagnostic.message
+  # Refused on any reason, even one that says nothing: the first is shown.
+  if reasons.len > 0:
+    result = "The proposed value of " & named & ", `" & value.strip() &
+      "`, is refused: " & reasons[0]
+
+proc proposalConflictReason(editor: EditorVM; adapter: WorkspaceEditAdapter;
+    drafts: seq[WorkspaceFileDraft]; plan: SourceEditPlan): string =
+  ## Why a proposal's ``plan`` cannot be written once its expected value is
+  ## gone from the file: the writer's own refusal, asked of the draft the
+  ## acceptance would write into, or -- from a writer that would not refuse
+  ## it -- what the editor found. Nothing is written.
+  let resolved = adapter.resolveWorkspaceSchema(plan)
+  if resolved.ok:
+    let file =
+      if resolved.entryOwnsFile or plan.file.len == 0: resolved.entry.file
+      else: plan.file
+    let at = drafts.draftIndex(file)
+    if at >= 0:
+      let asked = adapter.patchFile(plan, drafts[at].currentContent,
+        resolved.entry)
+      if not asked.ok and asked.diagnostics.len > 0 and
+          asked.diagnostics[0].message.len > 0:
+        return asked.diagnostics[0].message
+  plan.file & " no longer holds the " & plan.property & " value `" &
+    plan.expectedOldValue & "` this proposal was made against; re-run the " &
+    "proposal against the source as it is now."
+
+proc proposalWriteRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string =
+  ## Why the write an acceptance of ``plans`` makes would refuse one of
+  ## them, or "": the journal the acceptance leaves -- the pending edits,
+  ## then each plan journaled as the acceptance journals it
+  ## (`journalSourceEdit`: a plan replaces a pending one for the same slot)
+  ## -- drafted in memory, in order, with the write's own per-plan step
+  ## (`draftWorkspacePlan`), as a removal's commit drafts it
+  ## (`removalWriteRefusal`). Nothing is written.
+  ##
+  ## Then the project's review of the drafted patches
+  ## (`WorkspaceEditAdapter.review`), as the write asks it.
+  ##
+  ## The acceptance writes at once, so what the draft finds is already true
+  ## at the act: a declaration whose value or `!important` changed after the
+  ## proposal arrived (`SourceEditPlan.expectedPriority`), one the writer
+  ## can no longer find. Editor spec "Saving": a refusal the editor can know
+  ## at the act is made at the act, so the proposal's plans never reach the
+  ## journal, where a refused plan would stay pending and fail every later
+  ## write of the user's own edits. A pending edit that cannot be written is
+  ## not the proposal's: it is reported by the write, as before.
+  if plans.len == 0 or editor.hasAsyncSourceProject:
+    return
+  let adapter = editor.workspaceEditAdapter
+  if adapter.isNil or adapter.patchFile.isNil or adapter.readFile.isNil:
+    return
+  let pending = editor.inspector.pendingSourceEdits.val
+  var journal = pending
+  for plan in plans:
+    journal = journal.journaledPlans(plan, replaceExisting = true).plans
+  # The pending edits that stay come first, in order; the proposal's after.
+  var kept = 0
+  for existing in pending:
+    if not plans.anyIt(it.replacesJournaledPlan(existing)): inc kept
+  var drafts: seq[WorkspaceFileDraft] = @[]
+  var patches: seq[WorkspaceFilePatch] = @[]
+  for i, step in journal:
+    let drafted = adapter.draftWorkspacePlan(drafts,
+      editor.stampedForWrite(step))
+    if drafted.ok:
+      patches.add drafted.patch
+      continue
+    if i < kept: return
+    if drafted.diagnostics.len == 0:
+      return "The " & step.property & " edit cannot be written."
+    if drafted.diagnostics[0].message != StaleSourcePlanMessage:
+      return drafted.diagnostics[0].message
+    # The write's coarse check, which speaks of a pending edit and of
+    # reloading: nothing of the proposal is pending. The writer's own
+    # reason says what the file holds instead ("declares X, not Y"), as a
+    # priority refusal does.
+    return editor.proposalConflictReason(adapter, drafts,
+      editor.stampedForWrite(step))
+  # And the project's review, which the write runs over these same drafted
+  # patches before writing anything (`applyWorkspaceFileEdits`): a pure
+  # question of the patches, so known at the act. A review that rejects the
+  # pending edits without the proposal is not the proposal's to answer; the
+  # write reports it, as before.
+  if adapter.review == nil: return
+  let review = adapter.review(patches)
+  if review.ok: return
+  var alone: seq[WorkspaceFilePatch] = @[]
+  var pendingDrafts: seq[WorkspaceFileDraft] = @[]
+  for step in pending:
+    let drafted = adapter.draftWorkspacePlan(pendingDrafts,
+      editor.stampedForWrite(step))
+    if not drafted.ok: return
+    alone.add drafted.patch
+  if alone.len > 0 and not adapter.review(alone).ok: return
+  for diagnostic in review.diagnostics:
+    if diagnostic.message.len > 0: return diagnostic.message
+  "The project's review rejected this proposal's edit."
+
+proc proposalJournalRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string =
+  ## Why the write would refuse the journal an acceptance of ``plans``
+  ## leaves before drafting any of it, or "": the questions
+  ## `applyWorkspaceFileEdits` asks of the whole journal, for the plans the
+  ## acceptance adds. Each is a fact of a plan or of the composition, known
+  ## at the act (editor spec "Saving": a refusal the editor can know at the
+  ## act is made at the act, so a refused change never reaches the journal).
+  ## Asked only at the write, the plans were journaled first, the write
+  ## failed, and they stayed pending, failing every later write of the
+  ## user's own edits until Revert.
+  ##
+  ## * each plan has an explicit ownership scope and a stable owner key
+  ##   (`sourceJournalOwnershipDiagnostics`), in the journal's own words;
+  ## * there is an edit adapter that can read, patch and write
+  ##   (`requireWorkspaceAdapter`). A catalog-only composition keeps
+  ##   preview-only edits by design; a proposal is a write, which it cannot
+  ##   make. (Write permission is asked first by `proposalAcceptRefusal`.)
+  for plan in plans:
+    let ownership = sourceJournalOwnershipDiagnostics(@[plan])
+    if ownership.len > 0: return ownership[0].message
+  if not editor.hasAsyncSourceProject:
+    let adapter = editor.requireWorkspaceAdapter()
+    if not adapter.ok and adapter.diagnostics.len > 0:
+      return adapter.diagnostics[0].message
+
+proc proposalAcceptRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string =
+  ## Why accepting ``plans`` is refused at the act, or "" -- the questions an
+  ## inspector commit or Reset of the same edit asks before anything moves
+  ## (`sourcePlanCommitRefusal`), so an accepted proposal is a commit like
+  ## any other (editor spec "Saving": "a commit" means every path that stages
+  ## a source edit, and a refusal the editor can know at the act is made at
+  ## the act):
+  ##
+  ## * the workspace is writable;
+  ## * the journal it leaves has an owner for each plan and an adapter to
+  ##   write it (`proposalJournalRefusal`);
+  ## * each value passes the validation a typed edit of it passes
+  ##   (`proposalValueRefusal`). The selected edits are accepted together
+  ##   or not at all, as one commit is: an invalid value refuses the
+  ##   acceptance, naming the property, and nothing is written. Deselecting
+  ##   that edit accepts the others (`selectedEditIndexes`);
+  ## * the project schema represents the plan, a responsive override goes to
+  ##   a writer that writes one, and a removal goes to an entry that states
+  ##   its writer can remove the declaration (`sourcePlanAdmissionRefusal`);
+  ## * the writer's own statement against the edit (`writerEditRefusal`);
+  ## * a removal finds exactly the one declaration it removes
+  ##   (`removalWriteRefusal`);
+  ## * the write the acceptance makes at once would write every plan
+  ##   (`proposalWriteRefusal`): a value or `!important` that changed after
+  ##   the proposal arrived is refused here, and nothing is journaled.
+  ##
+  ## Not asked: whether another rule decides the property for the selected
+  ## element (`decidedElsewhereRefusal`). That question is about what one
+  ## element renders, and a proposal is an edit of the source with no
+  ## element: it is accepted from the chat, whatever the inspector selects.
+  if not editor.workspacePermissions.val.writeSource:
+    return "This project is view-only, so changes cannot be saved."
+  # A native-inspector composition writes only through its native worker,
+  # from the inspector's property fields (`stagedWriteRefusal`): a
+  # proposal's plans would be journaled and could never be written -- the
+  # write failed visibly and left them pending. Its other questions are the
+  # worker's, as for its inspector commits; this one is known at the act.
+  if editor.stagedWriteRefusal().len > 0:
+    return "This project's native source writer changes source only " &
+      "through the inspector's property fields; this proposal cannot be " &
+      "written."
+  # What the write refuses the whole journal for, known from the plans and
+  # the composition alone (`proposalJournalRefusal`).
+  result = editor.proposalJournalRefusal(plans)
+  if result.len > 0: return
+  for plan in plans:
+    # The value first, as a typed edit is validated before it is planned.
+    result = editor.proposalValueRefusal(plan)
+    if result.len == 0: result = editor.sourcePlanAdmissionRefusal(plan)
+    if result.len == 0: result = editor.writerEditRefusal(plan)
+    if result.len == 0: result = editor.removalWriteRefusal(plan)
+    if result.len > 0: return
+  # And what the write itself would find, drafted now (`proposalWriteRefusal`).
+  result = editor.proposalWriteRefusal(plans)
 
 proc acceptAgentProposedEdit*(editor: EditorVM; id: string;
     editIndexes: seq[int] = @[]): WorkspaceEditResult {.discardable.} =
@@ -10776,9 +15528,14 @@ proc acceptAgentProposedEdit*(editor: EditorVM; id: string;
       diagnostics: @[workspaceDiagnostic(wedMissingSchema,
         "Agent edit proposal was not found.")])
   if proposal.validity in {aepvNeedsRebase, aepvStale}:
+    # With the reason it needs one, when the editor found it (`proposalStaging`),
+    # also on the proposal's card.
+    var reason = "Agent edit proposal must be rebased or re-run before acceptance."
+    if proposal.validityDiagnostics.len > 0:
+      reason.add " " & proposal.validityDiagnostics[0].message
+      editor.chat.setAgentProposalRefusal(id, reason)
     return WorkspaceEditResult(ok: false, stage: wesFailed,
-      diagnostics: @[workspaceDiagnostic(wedSourceConflict,
-        "Agent edit proposal must be rebased or re-run before acceptance.")])
+      diagnostics: @[workspaceDiagnostic(wedSourceConflict, reason)])
 
   var selected: seq[int] =
     if editIndexes.len > 0: editIndexes else: proposal.selectedEditIndexes
@@ -10794,15 +15551,35 @@ proc acceptAgentProposedEdit*(editor: EditorVM; id: string;
       diagnostics: @[workspaceDiagnostic(wedMissingSchema,
         "Agent edit proposal does not contain selected source edits.")])
 
+  # Asked before anything is journaled: a refusal leaves the journal, the
+  # histories, the preview and the files as they were, and says why on the
+  # proposal (`AgentEditProposal.refusal`).
+  let refusal =
+    if proposal.status in {aepsAccepted, aepsPartiallyAccepted}:
+      "This proposal is already accepted."
+    else: editor.proposalAcceptRefusal(accepted)
+  editor.chat.setAgentProposalRefusal(id, refusal)
+  if refusal.len > 0:
+    return WorkspaceEditResult(ok: false, stage: editor.workspaceEditStage.val,
+      diagnostics: @[workspaceDiagnostic(wedPatchFailed,
+        refusal & " Nothing was changed.")])
   for plan in accepted:
     editor.inspector.journalSourceEdit(plan)
   editor.workspaceEditStage.val = wesDirty
+  # Nothing has shown a proposal's edits in the preview, so the write that
+  # carries them must rebuild the preview from the file -- even when the
+  # same write carries an inspector edit that showed its own value
+  # (`previewMissesPendingEdits`). Without it, a proposal accepted while such
+  # an edit was pending was written and never shown, also after View then
+  # Edit (the preview's document still predated both).
+  editor.previewMissesPendingEdits.val = true
   result = editor.applyWorkspaceFileEdits()
   if result.ok:
     let status =
       if accepted.len == proposal.sourceEdits.len: aepsAccepted
       else: aepsPartiallyAccepted
-    discard editor.chat.setAgentProposalStatus(id, status, result.patches)
+    discard editor.chat.setAgentProposalStatus(id, status,
+      result.patches.ownProposalPatches)
   else:
     discard editor.chat.setAgentProposalStatus(id, aepsFailed)
 
@@ -10819,13 +15596,27 @@ proc revertAgentProposedEdit*(editor: EditorVM; id: string): WorkspaceEditResult
     return WorkspaceEditResult(ok: false, stage: wesFailed,
       diagnostics: @[workspaceDiagnostic(wedMissingSchema,
         "Agent edit proposal was not found.")])
+  if proposal.status notin {aepsAccepted, aepsPartiallyAccepted}:
+    let reason = "Only an accepted proposal can be reverted."
+    editor.chat.setAgentProposalRefusal(id, reason)
+    return WorkspaceEditResult(ok: false, stage: editor.workspaceEditStage.val,
+      diagnostics: @[workspaceDiagnostic(wedPatchFailed,
+        reason & " Nothing was changed.")])
   var reversals: seq[SourceEditPlan] = @[]
-  for patch in proposal.appliedPatches:
+  for patch in proposal.appliedPatches.ownProposalPatches:
+    # Revert puts back exactly the lines the acceptance's write replaced,
+    # through that write's receipt, as an undo of a written edit does
+    # (`restorePlan`). Swapping the plan's values was not enough: a removal
+    # stayed a removal, so the writer was handed the removal of a
+    # declaration that was no longer there, refused it, and the reversal
+    # stayed journaled, failing every later write.
     var reverse = patch.plan
     swap(reverse.oldValue, reverse.newValue)
-    reverse.expectedOldValue = reverse.oldValue
+    reverse.expectedOldValue = ""
     reverse.previewBefore = patch.afterContent
     reverse.previewAfter = patch.beforeContent
+    reverse.restoreWrite = sourceWriteReceipt(patch.file, patch.beforeContent,
+      patch.afterContent)
     reversals.add reverse
   if reversals.len == 0:
     for plan in proposal.sourceEdits:
@@ -10840,12 +15631,23 @@ proc revertAgentProposedEdit*(editor: EditorVM; id: string): WorkspaceEditResult
     return WorkspaceEditResult(ok: false, stage: wesFailed,
       diagnostics: @[workspaceDiagnostic(wedPatchFailed,
         "Agent edit proposal has no reversible source edits.")])
+  # Asked at the act, before anything is journaled: a revert the write
+  # would refuse is refused here, with the reason on the proposal.
+  let refusal = editor.proposalRevertRefusal(reversals)
+  editor.chat.setAgentProposalRefusal(id, refusal)
+  if refusal.len > 0:
+    return WorkspaceEditResult(ok: false, stage: editor.workspaceEditStage.val,
+      diagnostics: @[workspaceDiagnostic(wedPatchFailed,
+        refusal & " Nothing was changed.")])
   for plan in reversals:
     editor.inspector.journalSourceEdit(plan)
   editor.workspaceEditStage.val = wesDirty
+  # As for the acceptance: nothing has shown the revert in the preview.
+  editor.previewMissesPendingEdits.val = true
   result = editor.applyWorkspaceFileEdits()
   if result.ok:
-    discard editor.chat.setAgentProposalStatus(id, aepsReverted, result.patches)
+    discard editor.chat.setAgentProposalStatus(id, aepsReverted,
+      result.patches.ownProposalPatches)
   else:
     discard editor.chat.setAgentProposalStatus(id, aepsFailed)
 
@@ -10864,15 +15666,37 @@ proc rebaseAgentProposedEdit*(editor: EditorVM; id: string): bool {.discardable.
       return editor.sendAgentPrompt()
   false
 
-proc acknowledgeAgentPrompt*(chat: AgentChatVM; generation: int;
-    submitted: seq[EditRecord]) =
-  ## Called only after this exact turn reaches the provider/durable input boundary.
-  if not chat.promptInFlight or chat.closingSession or
-      chat.promptGeneration != generation or chat.promptAdmitted: return
+proc admitAgentTurn*(chat: AgentChatVM; submitted: seq[EditRecord]) =
+  ## The current turn reached the provider/durable input boundary: the edits
+  ## it carried are consumed when they are still the queue's prefix.
+  if not chat.promptInFlight or chat.closingSession or chat.promptAdmitted: return
   chat.promptAdmitted = true
   let current = chat.accumulatedEdits.val
   if submitted.len <= current.len and current[0 ..< submitted.len] == submitted:
     chat.accumulatedEdits.val = current[submitted.len ..< current.len]
+
+proc acknowledgeAgentPrompt*(chat: AgentChatVM; generation: int;
+    submitted: seq[EditRecord]) =
+  ## `admitAgentTurn` for an adapter that tracks its own flight: the
+  ## admission counts only for the prompt numbered `generation`.
+  if chat.promptGeneration == generation: chat.admitAgentTurn(submitted)
+
+proc configureAgentTurnSource*(chat: AgentChatVM; source: AgentTurnSource) =
+  ## Turns asked with `askAgentTurn` are answered by `source`.
+  chat.turnCall.source = source
+
+proc askAgentTurn*(chat: AgentChatVM; prompt: string;
+    context: AgentPromptContext) =
+  ## Start a turn through the turn source; the one in flight is replaced.
+  let previous = untrack(proc(): Option[AgentTurn] = chat.turnQuestion.val)
+  let number = (if previous.isSome: previous.get.number else: 0) + 1
+  chat.turnQuestion.val = some(AgentTurn(number: number, prompt: prompt,
+    context: context))
+
+proc endAgentTurn*(chat: AgentChatVM) =
+  ## Stop waiting for the current turn: its stream is cancelled, and
+  ## nothing it delivers later reaches the chat.
+  chat.turnQuestion.val = none(AgentTurn)
 
 proc sendAgentPrompt*(editor: EditorVM): bool {.discardable.} =
   if editor.chat.inputText.val.strip.len > 0:
@@ -10904,6 +15728,7 @@ proc sendAgentPrompt*(editor: EditorVM): bool {.discardable.} =
   editor.chat.lastPromptContext.val = context
   if editor.chat.promptAdapter(prompt, context):
     if editor.chat.asyncAgentAdapter: return true
+    editor.chat.settleAgentReply()
     if editor.chat.sessionStatus.val == asLoading:
       editor.chat.sessionStatus.val = asReady
     if editor.chat.connectionState.val == "streaming":
@@ -11339,7 +16164,7 @@ proc inspectorBindingFor*(vm: EditorVM;
   ## the sections render exactly as before (the inert ``◇``).
   if propertyName.len == 0:
     return none(VariableBinding)
-  let elementId = vm.inspector.selectedElement.val.fallbackElementId()
+  let elementId = vm.inspector.selectedElement.inPlace.fallbackElementId()
   if elementId.len == 0:
     return none(VariableBinding)
   vm.propertyBindingFor(PropertyBindingKey(
@@ -11587,6 +16412,7 @@ proc createSidebarVM*(): SidebarVM =
   let searchQuery = createSignal("")
   let activeCategory = createSignal(none(StoryKind))
   let priorExpansion = createSignal(none(SidebarSectionExpansion))
+  let expandedFolders = createSignal(initTable[string, bool]())
 
   let filteredItems = createMemo[seq[StoryGroup]](proc(): seq[StoryGroup] =
     let query = searchQuery.val.toLowerAscii()
@@ -11601,8 +16427,15 @@ proc createSidebarVM*(): SidebarVM =
         description: g.description,
         expanded: g.expanded)
       for item in g.items:
-        if query in item.name.toLowerAscii() or
-            query in item.description.toLowerAscii():
+        var matched = query in item.name.toLowerAscii() or
+            query in item.description.toLowerAscii() or
+            query in g.name.toLowerAscii()
+        if not matched:
+          for fp in item.folderPaths:
+            if query in fp.toLowerAscii():
+              matched = true
+              break
+        if matched:
           filtered.items.add item
       if filtered.items.len > 0:
         result.add filtered
@@ -11614,6 +16447,7 @@ proc createSidebarVM*(): SidebarVM =
     searchQuery: searchQuery,
     activeCategory: activeCategory,
     priorExpansion: priorExpansion,
+    expandedFolders: expandedFolders,
     filteredItems: filteredItems)
 
 proc createStoryboardVM*(): StoryboardVM =
@@ -11624,6 +16458,7 @@ proc createStoryboardVM*(): StoryboardVM =
   let panY = createSignal(0.0)
   let selectedItem = createSignal(-1)
   let hoveredItem = createSignal(-1)
+  let command = createSignal(StoryboardCommand())
 
   StoryboardVM(
     canvasItems: canvasItems,
@@ -11632,7 +16467,12 @@ proc createStoryboardVM*(): StoryboardVM =
     panX: panX,
     panY: panY,
     selectedItem: selectedItem,
-    hoveredItem: hoveredItem)
+    hoveredItem: hoveredItem,
+    command: command)
+
+proc requestStoryboard*(storyboard: StoryboardVM; kind: StoryboardCommandKind) =
+  storyboard.command.val = StoryboardCommand(kind: kind,
+    serial: storyboard.command.val.serial + 1)
 
 proc createInspectorVM*(designSystemSchema: Signal[DesignSystemSchema] = nil;
     foundationTokens: Signal[seq[FoundationTokenEntry]] = nil): InspectorVM =
@@ -11686,54 +16526,92 @@ proc createInspectorVM*(designSystemSchema: Signal[DesignSystemSchema] = nil;
       ElementLayerRow] =
     let query = layerSearch.val.strip.toLowerAscii()
     let allRows = layers.val
+    if allRows.len == 0:
+      return @[]
+
+    var indexById = initTable[LayerIdKey, int](allRows.len)
+    for i in 0 ..< allRows.len:
+      let key = LayerIdKey(allRows[i].id)
+      if key notin indexById:
+        indexById[key] = i
+
+    if query.len == 0:
+      # Fast path: if every non-leaf row is expanded, all rows are visible.
+      var hasCollapsed = false
+      for i in 0 ..< allRows.len:
+        if not allRows[i].expanded and allRows[i].childCount > 0:
+          hasCollapsed = true
+          break
+      if not hasCollapsed:
+        # Still guard against synthetic test rows where a parent has childCount==0
+        var anyCollapsedParent = false
+        for i in 0 ..< allRows.len:
+          if allRows[i].parentId.len > 0:
+            let pIdx = indexById.getOrDefault(LayerIdKey(allRows[i].parentId), -1)
+            if pIdx >= 0 and not allRows[pIdx].expanded:
+              anyCollapsedParent = true
+              break
+        if not anyCollapsedParent:
+          return allRows
+
+      # Memoized O(N) ancestor expansion check (replaces O(N^2 * depth) linear scan).
+      var parentExpState = newSeq[int8](allRows.len) # 0=unknown, 1=expanded, -1=collapsed
+      result = newSeqOfCap[ElementLayerRow](allRows.len)
+      for i in 0 ..< allRows.len:
+        var cur = i
+        var path: seq[int] = @[]
+        var ok = true
+        while true:
+          if allRows[cur].parentId.len == 0:
+            break
+          let pIdx = indexById.getOrDefault(LayerIdKey(allRows[cur].parentId), -1)
+          if pIdx < 0:
+            break
+          if not allRows[pIdx].expanded:
+            ok = false
+            break
+          if parentExpState[pIdx] != 0:
+            ok = parentExpState[pIdx] == 1
+            break
+          if pIdx == cur or pIdx in path:
+            break
+          path.add cur
+          cur = pIdx
+        let mark: int8 = if ok: 1 else: -1
+        parentExpState[i] = mark
+        for p in path:
+          parentExpState[p] = mark
+        if ok:
+          result.add allRows[i]
+      return
 
     func matches(row: ElementLayerRow): bool =
-      if query.len == 0:
-        return true
       row.label.toLowerAscii().contains(query) or
         row.tag.toLowerAscii().contains(query) or
         row.sourceFile.toLowerAscii().contains(query) or
         row.schemaKey.toLowerAscii().contains(query)
 
-    func parentExpanded(row: ElementLayerRow): bool =
-      if query.len > 0:
-        return true
-      var parentId = row.parentId
-      while parentId.len > 0:
-        var found = false
-        for parent in allRows:
-          if parent.id == parentId:
-            if not parent.expanded:
-              return false
-            parentId = parent.parentId
-            found = true
-            break
-        if not found:
-          return true
-      true
-
-    var visibleIds: seq[string] = @[]
-    if query.len > 0:
-      for row in allRows:
-        if not row.matches(): continue
-        if row.id notin visibleIds: visibleIds.add row.id
-        var parentId = row.parentId
-        var visited: seq[string] = @[]
-        while parentId.len > 0 and parentId notin visited:
-          visited.add parentId
-          if parentId notin visibleIds: visibleIds.add parentId
-          let index = allRows.rowIndex(parentId)
-          if index < 0: break
-          parentId = allRows[index].parentId
+    var visibleIds = initHashSet[LayerIdKey]()
+    var expandedParents = initHashSet[LayerIdKey]()
     for row in allRows:
-      if (query.len > 0 and row.id in visibleIds) or
-          (query.len == 0 and row.parentExpanded()):
+      if not row.matches(): continue
+      visibleIds.incl LayerIdKey(row.id)
+      var parentId = row.parentId
+      var visited = initHashSet[LayerIdKey]()
+      while parentId.len > 0 and LayerIdKey(parentId) notin visited:
+        let pk = LayerIdKey(parentId)
+        visited.incl pk
+        visibleIds.incl pk
+        expandedParents.incl pk
+        let index = indexById.getOrDefault(pk, -1)
+        if index < 0: break
+        parentId = allRows[index].parentId
+    for row in allRows:
+      let rk = LayerIdKey(row.id)
+      if rk in visibleIds:
         var displayed = row
-        if query.len > 0:
-          for child in allRows:
-            if child.parentId == row.id and child.id in visibleIds:
-              displayed.expanded = true
-              break
+        if rk in expandedParents:
+          displayed.expanded = true
         result.add displayed
   )
 
@@ -11771,13 +16649,15 @@ proc createInspectorVM*(designSystemSchema: Signal[DesignSystemSchema] = nil;
   let propertyEditors = createMemo[seq[CSSPropertyEditorVM]](proc(): seq[
       CSSPropertyEditorVM] =
     result = @[]
-    for prop in selectedElement.val.properties:
+    # Every row belongs to this memo's one selection/schema snapshot. Reuse
+    # both it and its choices instead of copying/re-resolving them per row.
+    let element = selectedElement.val
+    let schema = schemaSignal.val
+    for prop in element.properties:
       let value = parseCssPropertyValue(prop.name, prop.value)
       let category = cssPropertyCategory(prop.name)
-      let choices = sourceScopeChoices(schemaSignal.val,
-        selectedElement.val, prop)
-      let impacts = sourceScopeImpacts(schemaSignal.val,
-        selectedElement.val, prop)
+      let choices = sourceScopeChoices(schema, element, prop)
+      let impacts = sourceScopeImpacts(choices)
       result.add CSSPropertyEditorVM(
         property: prop.name,
         category: category,
@@ -11860,16 +16740,25 @@ proc createInspectorVM*(designSystemSchema: Signal[DesignSystemSchema] = nil;
   InspectorVM(
     designSystemSchema: schemaSignal,
     selectedElement: selectedElement,
+    reread: newSelectionReread(),
     previewValueRequest: createSignal(PreviewValueRequest()),
+    historyNotice: createSignal(""),
     breadcrumbTrail: createSignal[seq[BreadcrumbEntry]](@[]),
     breadcrumbWalkId: createSignal(""),
     layers: layers,
     layerSearch: layerSearch,
     sectionSearch: sectionSearch,
+    propertyClipboard: createSignal(PropertyClipboardEntry()),
     expandedSections: expandedSections,
+    rawCssSections: createSignal[seq[InspectorSection]](@[]),
+    boxModelShown: createSignal(false),
+    layoutControlsShown: createSignal(false),
+    advancedControlsShown: createSignal[seq[string]](@[]),
+    boxCanvasDraft: createSignal(BoxCanvasDraft()),
     sectionsUserSet: createSignal[seq[InspectorSection]](@[]),
     revealSectionRequest: createSignal(0),
     focusedControlId: focusedControlId,
+    focusRestoreRequest: createSignal(0),
     commandPaletteHooksReady: commandPaletteHooksReady,
     expandedLayerIds: expandedLayerIds,
     hoveredElementId: hoveredElementId,
@@ -12308,13 +17197,104 @@ func escapeSvg(value: string): string =
   value.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").
     replace(">", "&gt;")
 
+type
+  VectorTrailingRotation = object
+    ## The last function of an SVG transform list when it is a
+    ## ``rotate(<a> [<cx> <cy>])`` (SVG 1.1 "The transform attribute":
+    ## https://www.w3.org/TR/SVG11/coords.html#TransformAttribute).
+    found: bool
+    prefix: string         ## the list before it, verbatim
+    angle: float
+    hasCenter: bool
+    cx, cy: float
+
+func vectorTrailingRotation(transform: string): VectorTrailingRotation =
+  let list = transform.strip
+  if not list.endsWith(")"):
+    return
+  let at = list.rfind("rotate(")
+  if at < 0 or (at > 0 and list[at - 1] notin {' ', '\t', '\n', '\r', ',', ')'}):
+    return
+  let inner = list[at + "rotate(".len ..< list.len - 1]
+  if '(' in inner or ')' in inner:
+    return
+  var numbers: seq[float] = @[]
+  for part in inner.split({' ', '\t', '\n', '\r', ','}):
+    if part.len == 0:
+      continue
+    try:
+      numbers.add part.parseFloat
+    except ValueError:
+      return
+  if numbers.len notin [1, 3]:
+    return
+  result.found = true
+  result.prefix = list[0 ..< at].strip(leading = false,
+    chars = {' ', '\t', '\n', '\r', ','})
+  result.angle = numbers[0]
+  if numbers.len == 3:
+    result.hasCenter = true
+    result.cx = numbers[1]
+    result.cy = numbers[2]
+
+func vectorKeptRotation(keptTransform: string): float =
+  ## The rotation ``keptTransform`` ends with: the part of an object's
+  ## ``rotation`` that the kept transform already applies.
+  let trailing = keptTransform.vectorTrailingRotation
+  if trailing.found: trailing.angle else: 0.0
+
+func vectorObjectCenter(obj: VectorObject): tuple[x, y: float] =
+  (obj.x + obj.width / 2, obj.y + obj.height / 2)
+
+func vectorTransformAttribute(obj: VectorObject): string =
+  ## The object's ``transform`` attribute: its kept transform, verbatim, and
+  ## inside it the rest of its rotation, about the object's centre.
+  let center = obj.vectorObjectCenter
+  var list = obj.keptTransform
+  let rotation = obj.rotation - list.vectorKeptRotation
+  if rotation != 0:
+    if list.len > 0:
+      list.add " "
+    list.add "rotate(" & $rotation & " " & $center.x & " " & $center.y & ")"
+  if list.len == 0:
+    return ""
+  " transform=\"" & list & "\""
+
+func vectorKeptAttribute(obj: VectorObject; name: string): string =
+  for attribute in obj.keptAttributes:
+    if attribute.name == name:
+      return attribute.value
+
+func vectorAttributeText(name, value: string): string =
+  ## `` name="value"``: ``value`` as read (``vectorTagAttributes``) escaped
+  ## so that reading the attribute again gives it back -- a tab or line
+  ## break it holds is written as a character reference, since a literal
+  ## one would be read as a space.
+  " " & name & "=\"" & value.escapeSvg.replace("\t", "&#9;").
+    replace("\n", "&#10;").replace("\r", "&#13;") & "\""
+
+func vectorKeptAttributes(obj: VectorObject): string =
+  ## The kept attributes but ``style`` (see ``vectorStyleAttribute``), in
+  ## order, with the values they were read with.
+  for attribute in obj.keptAttributes:
+    if attribute.name != "style":
+      result.add vectorAttributeText(attribute.name, attribute.value)
+
+func vectorStyleAttribute(obj: VectorObject): string =
+  ## The object's ``style``: the declarations kept from its content, then
+  ## its blend mode.
+  var style = obj.vectorKeptAttribute("style").strip(leading = false,
+    chars = {' ', ';'})
+  if obj.blendMode.len > 0:
+    if style.len > 0:
+      style.add ";"
+    style.add "mix-blend-mode:" & obj.blendMode
+  if style.len == 0:
+    return ""
+  vectorAttributeText("style", style)
+
 func renderVectorObject(obj: VectorObject): string =
-  let transform =
-    if obj.rotation != 0:
-      " transform=\"rotate(" & $obj.rotation & " " & $(obj.x + obj.width / 2) &
-        " " & $(obj.y + obj.height / 2) & ")\""
-    else:
-      ""
+  let transform = obj.vectorTransformAttribute
   let commonPaint = " fill=\"" & obj.fill.escapeSvg & "\" stroke=\"" &
     obj.stroke.escapeSvg & "\" stroke-width=\"" & $obj.strokeWidth &
     "\" stroke-linecap=\"" & obj.strokeCap.strokeCapName &
@@ -12324,47 +17304,159 @@ func renderVectorObject(obj: VectorObject): string =
     if obj.dashArray.len > 0: " stroke-dasharray=\"" &
         obj.dashArray.escapeSvg & "\""
     else: ""
-  let blend =
-    if obj.blendMode.len > 0: " style=\"mix-blend-mode:" &
-        obj.blendMode.escapeSvg & "\""
-    else: ""
+  let blend = obj.vectorStyleAttribute
+  let kept = obj.vectorKeptAttributes
   case obj.kind
   of vskRect:
     "<rect id=\"" & obj.id.escapeSvg & "\" x=\"" & $obj.x & "\" y=\"" & $obj.y &
       "\" width=\"" & $obj.width & "\" height=\"" & $obj.height &
-      "\"" & commonPaint & dash & transform & blend & " />"
+      "\"" & commonPaint & dash & transform & blend & kept & " />"
   of vskEllipse:
     "<ellipse id=\"" & obj.id.escapeSvg & "\" cx=\"" & $(obj.x + obj.width / 2) &
       "\" cy=\"" & $(obj.y + obj.height / 2) & "\" rx=\"" & $(obj.width / 2) &
       "\" ry=\"" & $(obj.height / 2) & "\"" & commonPaint & dash & transform &
-      blend & " />"
+      blend & kept & " />"
   of vskLine:
+    # A line encloses no area, so its fill draws nothing; its opacity does.
+    let opacity =
+      if obj.opacity != 1: " opacity=\"" & $obj.opacity & "\"" else: ""
     "<line id=\"" & obj.id.escapeSvg & "\" x1=\"" & $obj.x & "\" y1=\"" & $obj.y &
       "\" x2=\"" & $(obj.x + obj.width) & "\" y2=\"" & $(obj.y + obj.height) &
       "\" fill=\"none\" stroke=\"" & obj.stroke.escapeSvg &
       "\" stroke-width=\"" & $obj.strokeWidth & "\" stroke-linecap=\"" &
       obj.strokeCap.strokeCapName & "\" stroke-linejoin=\"" &
-      obj.strokeJoin.strokeJoinName & "\"" & dash & transform & blend & " />"
+      obj.strokeJoin.strokeJoinName & "\"" & opacity & dash & transform & blend &
+      kept & " />"
   of vskPolygon, vskStar:
     "<path id=\"" & obj.id.escapeSvg & "\" d=\"" & obj.pathDataForObject.escapeSvg &
-      "\"" & commonPaint & dash & transform & blend & " />"
+      "\"" & commonPaint & dash & transform & blend & kept & " />"
   of vskText:
     "<text id=\"" & obj.id.escapeSvg & "\" x=\"" & $obj.x & "\" y=\"" & $obj.y &
-      "\" fill=\"" & obj.fill.escapeSvg & "\"" & transform & ">" &
+      "\" fill=\"" & obj.fill.escapeSvg & "\"" & transform & kept & ">" &
       obj.text.escapeSvg & "</text>"
   of vskGroup:
-    "<g id=\"" & obj.id.escapeSvg & "\"" & transform & "></g>"
+    # The group draws nothing itself: its members stay objects of their
+    # layer, and the group names them so that loading the content gives
+    # the group back.
+    let members =
+      if obj.children.len > 0:
+        " data-children=\"" & obj.children.mapIt(it.escapeSvg).join(" ") & "\""
+      else: ""
+    "<g id=\"" & obj.id.escapeSvg & "\"" & members & transform & kept & "></g>"
   of vskSymbolUse:
-    "<use id=\"" & obj.id.escapeSvg & "\" href=\"#" & obj.symbolRef.escapeSvg &
-      "\" x=\"" & $obj.x & "\" y=\"" & $obj.y & "\"" & transform & " />"
+    # ``href`` (SVG 2), unless a kept ``xlink:href`` already names the
+    # same symbol.
+    let href =
+      if obj.vectorKeptAttribute("xlink:href") == "#" & obj.symbolRef: ""
+      else: " href=\"#" & obj.symbolRef.escapeSvg & "\""
+    let size =
+      if obj.width > 0 and obj.height > 0:
+        " width=\"" & $obj.width & "\" height=\"" & $obj.height & "\""
+      else: ""
+    "<use id=\"" & obj.id.escapeSvg & "\"" & href & " x=\"" & $obj.x &
+      "\" y=\"" & $obj.y & "\"" & size & transform & kept & " />"
   of vskPath:
     "<path id=\"" & obj.id.escapeSvg & "\" d=\"" & obj.pathDataForObject.escapeSvg &
-      "\"" & commonPaint & dash & transform & blend & " />"
+      "\"" & commonPaint & dash & transform & blend & kept & " />"
 
-func renderVectorDefs(doc: VectorDocument): string =
+func vectorElementStart(svg, name: string; start: int): int =
+  ## Where the next ``<name`` element tag begins at or after ``start``
+  ## (``<defs`` but not ``<defsx``), or -1.
+  var cursor = start
+  while true:
+    let at = svg.find("<" & name, cursor)
+    if at < 0:
+      return -1
+    let after = at + name.len + 1
+    if after >= svg.len or svg[after] in {' ', '\t', '\n', '\r', '>', '/'}:
+      return at
+    cursor = after
+
+func vectorElementEnd(svg, name: string; start: int): int =
+  ## The index of the ``>`` that ends the ``<name`` element whose tag begins
+  ## at ``start``: the end of its own tag when it closes itself, otherwise
+  ## of its matching ``</name>``, counting nested ``<name`` elements. -1
+  ## when the element is not closed.
+  let openEnd = svg.find(">", start)
+  if openEnd < 0:
+    return -1
+  if svg[openEnd - 1] == '/':
+    return openEnd
+  var depth = 1
+  var cursor = openEnd + 1
+  while true:
+    let close = svg.find("</" & name, cursor)
+    if close < 0:
+      return -1
+    let nested = svg.vectorElementStart(name, cursor)
+    if nested >= 0 and nested < close:
+      let nestedEnd = svg.find(">", nested)
+      if nestedEnd < 0:
+        return -1
+      if svg[nestedEnd - 1] != '/':
+        inc depth
+      cursor = nestedEnd + 1
+    else:
+      let closeEnd = svg.find(">", close)
+      if closeEnd < 0:
+        return -1
+      dec depth
+      if depth == 0:
+        return closeEnd
+      cursor = closeEnd + 1
+
+func vectorDefinitionSpans(svg: string): seq[tuple[start, stop: int]] =
+  ## The outermost ``<defs>`` and ``<symbol>`` elements of ``svg``, in
+  ## order. Their contents are definitions -- gradients, symbols and shapes
+  ## drawn only where something refers to them -- not shapes of the symbol
+  ## itself (SVG 2 "Structural elements":
+  ## https://www.w3.org/TR/SVG2/struct.html#Head). An element that is not
+  ## closed ends the list: what follows it is read as shapes, as before.
+  var cursor = 0
+  while cursor < svg.len:
+    var start = -1
+    var name = ""
+    for candidate in ["defs", "symbol"]:
+      let at = svg.vectorElementStart(candidate, cursor)
+      if at >= 0 and (start < 0 or at < start):
+        start = at
+        name = candidate
+    if start < 0:
+      break
+    let stop = svg.vectorElementEnd(name, start)
+    if stop < 0:
+      break
+    result.add (start: start, stop: stop)
+    cursor = stop + 1
+
+func vectorDefinitions(svg: string; written: seq[string] = @[]): string =
+  ## The definitions ``svg`` holds, verbatim and in order, except a
+  ## ``<symbol>`` whose (escaped) id is in ``written``: the export writes
+  ## that symbol from the document's own list, so keeping the copy the
+  ## previous export left in the content would give its id twice, one more
+  ## time with every edit, and would keep the old copy beside a changed one.
+  for span in svg.vectorDefinitionSpans:
+    let element = svg[span.start .. span.stop]
+    if written.len > 0 and element.startsWith("<symbol"):
+      let openEnd = element.find(">")
+      if openEnd >= 0 and element[0 .. openEnd].vectorAttr("id") in written:
+        continue
+    result.add element
+
+func renderVectorDefs(doc: VectorDocument; carried = "";
+    defined: seq[string] = @[]): string =
+  ## The gradients the objects paint with that the symbol's content does
+  ## not define already: neither one of ``defined`` (the ids of the
+  ## gradients the content defines, as read) nor an ``id="..."`` written
+  ## in ``carried`` (the definitions kept from the content). The content's
+  ## own definition is written back as it is, so writing one here too
+  ## would give its id twice, and a linear gradient written under a radial
+  ## gradient's id would change the paint.
   var defs = ""
   for obj in doc.objects:
-    if obj.gradient.len > 0 and defs.find("id=\"" & obj.gradient.escapeSvg & "\"") < 0:
+    let idAttr = "id=\"" & obj.gradient.escapeSvg & "\""
+    if obj.gradient.len > 0 and obj.gradient notin defined and
+        defs.find(idAttr) < 0 and carried.find(idAttr) < 0:
       defs.add "<linearGradient id=\"" & obj.gradient.escapeSvg &
         "\" x1=\"0%\" y1=\"0%\" x2=\"100%\" y2=\"100%\">" &
         "<stop offset=\"0%\" stop-color=\"#60A5FA\" />" &
@@ -12374,22 +17466,995 @@ func renderVectorDefs(doc: VectorDocument): string =
     return ""
   "<defs>" & defs & "</defs>"
 
+func optimizeVectorSvg*(svg: string): string =
+  ## ``svg`` with the whitespace that says nothing removed, so the content a
+  ## vector commit writes does not depend on how its source was laid out.
+  ##
+  ## Only whitespace XML itself ignores is rewritten: a text between two
+  ## pieces of markup that is nothing but whitespace is dropped, and inside
+  ## a tag each run of whitespace between its name and attributes becomes
+  ## one space. Inside an attribute value a tab or line break becomes a
+  ## space (a CR LF pair one space), which is how XML reads it
+  ## (https://www.w3.org/TR/xml/#AVNormalize and
+  ## https://www.w3.org/TR/xml/#sec-line-ends); the line break may be the
+  ## only separator between two numbers of path data, a point list or a
+  ## transform list, so it is never deleted. Runs of spaces inside a value
+  ## are kept. Every other text, comment, CDATA section and processing
+  ## instruction is written as it is. Normalising the result again leaves it
+  ## as it is.
+  const whitespace = {' ', '\t', '\n', '\r'}
+  var i = 0
+  while i < svg.len:
+    if svg[i] != '<':
+      # A text, up to the next markup: kept as written unless it is only
+      # whitespace, which lays out the elements around it.
+      var stop = svg.find('<', i)
+      if stop < 0:
+        stop = svg.len
+      for j in i ..< stop:
+        if svg[j] notin whitespace:
+          result.add svg[i ..< stop]
+          break
+      i = stop
+    elif svg.continuesWith("<!--", i) or svg.continuesWith("<![CDATA[", i) or
+        svg.continuesWith("<?", i):
+      # A comment, a CDATA section or a processing instruction, verbatim:
+      # what looks like markup or a quote inside it is neither, so an
+      # apostrophe in an instruction does not open a value that would run
+      # on into the content after it.
+      let (opener, terminator) =
+        if svg[i + 1] == '?': ("<?", "?>")
+        elif svg[i + 2] == '-': ("<!--", "-->")
+        else: ("<![CDATA[", "]]>")
+      let stop = svg.find(terminator, i + opener.len)
+      let next = if stop < 0: svg.len else: stop + terminator.len
+      result.add svg[i ..< next]
+      i = next
+    else:
+      # A tag, up to its ``>`` outside quoted attribute values.
+      var quote = '\0'
+      while i < svg.len:
+        let c = svg[i]
+        if quote != '\0':
+          if c == quote:
+            quote = '\0'
+            result.add c
+          elif c == '\r':
+            result.add ' '
+            if i + 1 < svg.len and svg[i + 1] == '\n':
+              inc i
+          elif c in {'\t', '\n'}:
+            result.add ' '
+          else:
+            result.add c
+          inc i
+        elif c in whitespace:
+          while i < svg.len and svg[i] in whitespace:
+            inc i
+          result.add ' '
+        else:
+          result.add c
+          inc i
+          if c in {'"', '\''}:
+            quote = c
+          elif c == '>':
+            break
+
+type
+  VectorSvgAttributes = seq[tuple[name, value: string]]
+
+  VectorReadFrameKind = enum
+    vrfLayer      ## a layer the editor wrote (``<g data-layer>``)
+    vrfWrapper    ## a ``<g>`` whose properties its members take over
+    vrfObject     ## an element read as an object; its children are not
+    vrfSkipped    ## definitions, or an element reported as not kept
+
+  VectorReadFrame = object
+    name: string
+    kind: VectorReadFrameKind
+    label: string                    ## the element, for a report
+    inherited: VectorSvgAttributes   ## inheritable properties in effect
+    pushed: VectorSvgAttributes      ## the part of them enclosing groups set
+    transform: string                ## enclosing groups' transforms
+
+  VectorSvgReading = object
+    ## What a symbol's content holds, as the vector document reads it
+    ## (``readVectorSvgContent``).
+    rootAttributes: VectorSvgAttributes
+    hasTitle, hasDesc: bool
+    title, desc: string
+    carried: seq[string]   ## comments and metadata, verbatim
+    layers: seq[VectorLayer]
+    objects: seq[VectorObject]
+    unkept: seq[string]    ## what neither an object nor a kept part holds
+    definitions: seq[string]
+      ## The gradients outside ``<defs>``, verbatim: definitions too, since
+      ## they are never drawn.
+    gradientIds: seq[string]
+      ## The ids of the ``linearGradient`` and ``radialGradient`` elements
+      ## the content defines, wherever they are.
+
+const
+  vectorPaintProperties = ["fill", "stroke", "stroke-width",
+    "stroke-linecap", "stroke-linejoin", "stroke-dasharray"]
+    ## The inheritable properties an object models.
+  vectorInheritableProperties = ["clip-rule", "color", "color-interpolation",
+    "color-interpolation-filters", "color-rendering", "cursor", "direction",
+    "fill", "fill-opacity", "fill-rule", "font", "font-family", "font-size",
+    "font-size-adjust", "font-stretch", "font-style", "font-variant",
+    "font-weight", "glyph-orientation-horizontal",
+    "glyph-orientation-vertical", "image-rendering", "letter-spacing",
+    "marker", "marker-end", "marker-mid", "marker-start", "paint-order",
+    "pointer-events", "shape-rendering", "stroke", "stroke-dasharray",
+    "stroke-dashoffset", "stroke-linecap", "stroke-linejoin",
+    "stroke-miterlimit", "stroke-opacity", "stroke-width", "text-anchor",
+    "text-rendering", "visibility", "word-spacing", "writing-mode"]
+    ## The properties an element passes to its children (SVG 1.1 "Property
+    ## Index", the "Inherited" column:
+    ## https://www.w3.org/TR/SVG11/propidx.html).
+  vectorRootAttributesWritten = ["xmlns", "viewBox", "width", "height",
+    "role", "aria-label"]
+    ## The root attributes the export writes from the document itself.
+
+func vectorAttributeValue(attributes: VectorSvgAttributes;
+    name: string): tuple[found: bool, value: string] =
+  for attribute in attributes:
+    if attribute.name == name:
+      return (true, attribute.value)
+
+func setVectorAttribute(attributes: var VectorSvgAttributes;
+    name, value: string) =
+  for attribute in attributes.mitems:
+    if attribute.name == name:
+      attribute.value = value
+      return
+  attributes.add (name: name, value: value)
+
+func vectorTagEnd(svg: string; start: int): int =
+  ## The ``>`` that ends the tag beginning at ``start``, outside quoted
+  ## attribute values, or -1.
+  var quote = '\0'
+  for i in start + 1 ..< svg.len:
+    let c = svg[i]
+    if quote != '\0':
+      if c == quote:
+        quote = '\0'
+    elif c in {'"', '\''}:
+      quote = c
+    elif c == '>':
+      return i
+  -1
+
+func vectorTagName(tag: string): string =
+  var i = 1
+  while i < tag.len and tag[i] notin {' ', '\t', '\n', '\r', '/', '>'}:
+    result.add tag[i]
+    inc i
+
+type
+  VectorReference = object
+    ## An XML reference in a text: ``&name;``, ``&#n;`` or ``&#xh;``.
+    defined: bool      ## XML defines it without a document type declaration
+    text: string       ## the reference as written
+    character: string  ## the character it stands for, in UTF-8
+    stop: int          ## the index after it
+
+const vectorReferenceMaxLength = 12
+  ## Longer than any reference XML defines (``&#x10FFFF;``, ``&#1114111;``),
+  ## so the scan for a reference's ``;`` stays bounded.
+
+func vectorReferenceAt(text: string; start: int): VectorReference =
+  ## The reference that begins with the ``&`` at ``text[start]``. Without a
+  ## document type declaration XML defines only its five predefined
+  ## entities and character references to the characters it allows (XML
+  ## 1.0 "Character and Entity References" and "Characters":
+  ## https://www.w3.org/TR/xml/#sec-references,
+  ## https://www.w3.org/TR/xml/#charsets).
+  let limit = min(text.len, start + vectorReferenceMaxLength)
+  var stop = -1
+  for i in start + 1 ..< limit:
+    if text[i] == ';':
+      stop = i
+      break
+  if stop < 0:
+    result.text = text[start ..< limit]
+    result.stop = start + 1
+    return
+  result.text = text[start .. stop]
+  result.stop = stop + 1
+  let name = text[start + 1 ..< stop]
+  case name
+  of "amp": result.character = "&"
+  of "lt": result.character = "<"
+  of "gt": result.character = ">"
+  of "quot": result.character = "\""
+  of "apos": result.character = "'"
+  else:
+    if name.len > 1 and name[0] == '#':
+      let hex = name[1] in {'x', 'X'}
+      let digits = name[(if hex: 2 else: 1) .. ^1]
+      if digits.len > 0 and
+          digits.allIt(it in (if hex: HexDigits else: Digits)):
+        var code = -1
+        try:
+          code = if hex: parseHexInt(digits) else: parseInt(digits)
+        except ValueError:
+          discard
+        if code in [0x9, 0xA, 0xD] or code in 0x20 .. 0xD7FF or
+            code in 0xE000 .. 0xFFFD or code in 0x10000 .. 0x10FFFF:
+          result.character = Rune(code).toUTF8
+  result.defined = result.character.len > 0
+
+func unescapeVectorText(text: string): string =
+  ## ``text`` with each reference replaced by the character it stands for.
+  ## A reference XML does not define is left as written.
+  var i = 0
+  while i < text.len:
+    if text[i] == '&':
+      let reference = text.vectorReferenceAt(i)
+      if reference.defined:
+        result.add reference.character
+        i = reference.stop
+        continue
+    result.add text[i]
+    inc i
+
+func vectorUndefinedReference(text: string): string =
+  ## The first reference in ``text`` that XML does not define, as written,
+  ## or "" when there is none. The content cannot be written back exactly
+  ## with one: the character it stands for is unknown.
+  var i = text.find('&')
+  while i >= 0:
+    let reference = text.vectorReferenceAt(i)
+    if not reference.defined:
+      return reference.text
+    i = text.find('&', reference.stop)
+
+func vectorTagAttributes(tag: string): VectorSvgAttributes =
+  ## The attributes of the start tag ``tag``, in order, with their values
+  ## as XML reads them: a literal tab or line break is a space and each
+  ## reference is the character it stands for (XML 1.0 "Attribute-Value
+  ## Normalization": https://www.w3.org/TR/xml/#AVNormalize). A reference
+  ## XML does not define is left as written; ``vectorUndefinedReference``
+  ## names it.
+  var i = 1 + tag.vectorTagName.len
+  while i < tag.len:
+    while i < tag.len and tag[i] in {' ', '\t', '\n', '\r'}:
+      inc i
+    if i >= tag.len or tag[i] in {'/', '>'}:
+      break
+    var name = ""
+    while i < tag.len and tag[i] notin {'=', ' ', '\t', '\n', '\r', '/', '>'}:
+      name.add tag[i]
+      inc i
+    while i < tag.len and tag[i] in {' ', '\t', '\n', '\r'}:
+      inc i
+    var value = ""
+    if i < tag.len and tag[i] == '=':
+      inc i
+      while i < tag.len and tag[i] in {' ', '\t', '\n', '\r'}:
+        inc i
+      if i < tag.len and tag[i] in {'"', '\''}:
+        let quote = tag[i]
+        inc i
+        while i < tag.len and tag[i] != quote:
+          value.add tag[i]
+          inc i
+        inc i
+      else:
+        while i < tag.len and tag[i] notin {' ', '\t', '\n', '\r', '>'}:
+          value.add tag[i]
+          inc i
+    if name.len > 0:
+      for c in value.mitems:
+        if c in {'\t', '\n', '\r'}:
+          c = ' '
+      result.add (name: name, value: value.unescapeVectorText)
+    else:
+      inc i
+
+func vectorStyleDeclarations(style: string): VectorSvgAttributes =
+  ## The declarations of a ``style`` attribute, names lower-cased.
+  for declaration in style.split(';'):
+    let colon = declaration.find(':')
+    if colon <= 0:
+      continue
+    result.add (name: declaration[0 ..< colon].strip.toLowerAscii,
+      value: declaration[colon + 1 .. ^1].strip)
+
+func vectorLength(value: string; number: var float): bool =
+  ## ``value`` as a number in user units (a bare number, or one in ``px``).
+  var text = value.strip
+  if text.endsWith("px"):
+    text = text[0 ..< text.len - 2]
+  if text.len == 0:
+    return false
+  try:
+    number = text.parseFloat
+    true
+  except ValueError:
+    false
+
+func vectorElementLabel(name: string; attributes: VectorSvgAttributes): string =
+  let id = attributes.vectorAttributeValue("id")
+  if id.found: "<" & name & " id=\"" & id.value & "\">" else: "<" & name & ">"
+
+func vectorOwnProperties(attributes: VectorSvgAttributes): VectorSvgAttributes =
+  ## The presentation properties an element sets itself: its attributes,
+  ## overridden by the declarations of its ``style``.
+  result = attributes.filterIt(it.name != "style")
+  let style = attributes.vectorAttributeValue("style")
+  if style.found:
+    for declaration in style.value.vectorStyleDeclarations:
+      result.setVectorAttribute(declaration.name, declaration.value)
+
+func vectorInheritedFrom(parent: VectorSvgAttributes;
+    own: VectorSvgAttributes): VectorSvgAttributes =
+  ## The inheritable properties in effect inside an element with ``own``
+  ## properties, whose parent has ``parent`` in effect.
+  result = parent
+  for property in own:
+    if property.name in vectorInheritableProperties and
+        property.value != "inherit":
+      result.setVectorAttribute(property.name, property.value)
+
+func vectorResolvedProperty(own, inherited: VectorSvgAttributes;
+    name, initial: string; inherits: bool): string =
+  ## A property's value: the element's own, else the inherited one when the
+  ## property inherits, else its initial value.
+  let mine = own.vectorAttributeValue(name)
+  if mine.found and mine.value != "inherit":
+    return mine.value
+  if inherits:
+    let fromParent = inherited.vectorAttributeValue(name)
+    if fromParent.found:
+      return fromParent.value
+  initial
+
+func vectorLengthAttribute(attributes: VectorSvgAttributes; name: string;
+    initial: float; label: string; unkept: var seq[string]): float =
+  ## A length attribute's value, ``initial`` when it is absent; a value
+  ## that is not a number in user units is named in ``unkept``.
+  let raw = attributes.vectorAttributeValue(name)
+  result = initial
+  if raw.found and not raw.value.vectorLength(result):
+    unkept.add "the " & name & " value '" & raw.value & "' of " & label
+    result = initial
+
+func vectorObjectFromElement(name: string; attributes: VectorSvgAttributes;
+    frame: VectorReadFrame; index: int;
+    unkept: var seq[string]): VectorObject =
+  ## The object an element is read as. Its paint is resolved -- its own,
+  ## else inherited, else SVG's initial value -- since the export writes it
+  ## explicitly; everything else of it is kept (``keptAttributes``,
+  ## ``keptTransform``). What it cannot hold exactly is named in ``unkept``.
+  let label = vectorElementLabel(name, attributes)
+  let id = attributes.vectorAttributeValue("id")
+  result = vectorObjectBase(if id.found: id.value else: "import-" & $index,
+    if id.found: id.value else: "import-" & $index, vskPath,
+    VectorSourceOrigin(), VectorAccessibilityMeta())
+  let own = attributes.vectorOwnProperties
+  template property(name, initial: string; inherits = true): string =
+    vectorResolvedProperty(own, frame.inherited, name, initial, inherits)
+  template length(attribute: string; initial: float): float =
+    vectorLengthAttribute(attributes, attribute, initial, label, unkept)
+
+  var modeled = @["id", "style", "transform"]
+  case name
+  of "rect":
+    result.kind = vskRect
+    result.x = length("x", 0)
+    result.y = length("y", 0)
+    result.width = length("width", 0)
+    result.height = length("height", 0)
+    modeled.add ["x", "y", "width", "height"]
+  of "circle":
+    let r = length("r", 0)
+    result.kind = vskEllipse
+    result.x = length("cx", 0) - r
+    result.y = length("cy", 0) - r
+    result.width = r * 2
+    result.height = r * 2
+    modeled.add ["cx", "cy", "r"]
+  of "ellipse":
+    let rx = length("rx", 0)
+    let ry = length("ry", 0)
+    result.kind = vskEllipse
+    result.x = length("cx", 0) - rx
+    result.y = length("cy", 0) - ry
+    result.width = rx * 2
+    result.height = ry * 2
+    modeled.add ["cx", "cy", "rx", "ry"]
+  of "line":
+    let x1 = length("x1", 0)
+    let y1 = length("y1", 0)
+    result.kind = vskLine
+    result.x = x1
+    result.y = y1
+    result.width = length("x2", 0) - x1
+    result.height = length("y2", 0) - y1
+    modeled.add ["x1", "y1", "x2", "y2"]
+  of "polygon", "polyline":
+    # The same outline as a path: a polygon closes it, a polyline does not,
+    # and both are filled as if closed (SVG 1.1 "Basic Shapes":
+    # https://www.w3.org/TR/SVG11/shapes.html#PolylineElement).
+    var numbers: seq[string] = @[]
+    for part in attributes.vectorAttributeValue("points").value.split(
+        {' ', '\t', '\n', '\r', ','}):
+      if part.len > 0:
+        numbers.add part
+    var data = ""
+    var pointsOk = numbers.len >= 2 and numbers.len mod 2 == 0
+    for i in countup(0, numbers.len - 2, 2):
+      var x, y: float
+      if not numbers[i].vectorLength(x) or not numbers[i + 1].vectorLength(y):
+        pointsOk = false
+        break
+      data.add (if i == 0: "M" else: "L") & numbers[i] & " " & numbers[i + 1]
+    if not pointsOk:
+      unkept.add "the points of " & label
+    if name == "polygon" and data.len > 0:
+      data.add "Z"
+    result.kind = vskPath
+    result.pathData = data
+    if data.len > 0:
+      result.pathNodes = data.pathNodesFromPathData
+    modeled.add "points"
+  of "use":
+    let href = attributes.vectorAttributeValue("href")
+    let xlink = attributes.vectorAttributeValue("xlink:href")
+    let reference = if href.found: href.value else: xlink.value
+    result.kind = vskSymbolUse
+    if reference.startsWith("#") and reference.len > 1:
+      result.symbolRef = reference[1 .. ^1]
+    else:
+      unkept.add "the reference '" & reference & "' of " & label
+    result.x = length("x", 0)
+    result.y = length("y", 0)
+    result.width = length("width", 0)
+    result.height = length("height", 0)
+    modeled.add ["href", "x", "y", "width", "height"]
+  of "g":
+    # An empty group: what the editor writes for a group object, whose
+    # members stay objects of their layer.
+    result.kind = vskGroup
+    for member in attributes.vectorAttributeValue("data-children").value.split(' '):
+      if member.len > 0:
+        result.children.add member
+    modeled.add "data-children"
+  else:
+    result.kind = vskPath
+    result.pathData = attributes.vectorAttributeValue("d").value
+    if result.pathData.len > 0:
+      result.pathNodes = result.pathData.pathNodesFromPathData
+    modeled.add "d"
+
+  if result.kind in {vskRect, vskEllipse, vskLine, vskPath}:
+    result.fill = property("fill", "black")
+    result.stroke = property("stroke", "none")
+    let strokeWidth = property("stroke-width", "1")
+    if not strokeWidth.vectorLength(result.strokeWidth):
+      unkept.add "the stroke-width value '" & strokeWidth & "' of " & label
+      result.strokeWidth = 1
+    let dash = property("stroke-dasharray", "none")
+    result.dashArray = if dash == "none": "" else: dash
+    let cap = property("stroke-linecap", "butt")
+    if cap.toLowerAscii notin ["butt", "round", "square"]:
+      unkept.add "the stroke-linecap value '" & cap & "' of " & label
+    result.strokeCap = cap.strokeCapFromString
+    let join = property("stroke-linejoin", "miter")
+    if join.toLowerAscii notin ["miter", "round", "bevel"]:
+      unkept.add "the stroke-linejoin value '" & join & "' of " & label
+    result.strokeJoin = join.strokeJoinFromString
+    let opacity = property("opacity", "1", inherits = false)
+    try:
+      result.opacity =
+        if opacity.endsWith("%"): opacity[0 ..< opacity.len - 1].parseFloat / 100
+        else: opacity.parseFloat
+    except ValueError:
+      unkept.add "the opacity value '" & opacity & "' of " & label
+      result.opacity = 1
+    result.blendMode = property("mix-blend-mode", "", inherits = false)
+    if result.blendMode == "normal" and
+        not own.vectorAttributeValue("mix-blend-mode").found:
+      result.blendMode = ""
+    modeled.add ["fill", "stroke", "stroke-width", "stroke-dasharray",
+      "stroke-linecap", "stroke-linejoin", "opacity", "mix-blend-mode"]
+
+  # The element's other attributes, and the declarations of its style the
+  # object does not model, are kept as they are.
+  for attribute in attributes:
+    if attribute.name notin modeled:
+      result.keptAttributes.add attribute
+  let style = attributes.vectorAttributeValue("style")
+  if style.found:
+    var keptStyle: seq[string] = @[]
+    for declaration in style.value.vectorStyleDeclarations:
+      if declaration.name notin modeled:
+        keptStyle.add declaration.name & ":" & declaration.value
+    if keptStyle.len > 0:
+      result.keptAttributes.add (name: "style", value: keptStyle.join(";"))
+  # An inheritable property an enclosing group set and the object does not
+  # model or set itself goes with it, since the group is not written.
+  for property in frame.pushed:
+    if (result.kind notin {vskRect, vskEllipse, vskLine, vskPath} or
+        property.name notin vectorPaintProperties) and
+        not own.vectorAttributeValue(property.name).found:
+      result.keptAttributes.add property
+
+  # The transform: a rotation about the object's centre (what the editor
+  # writes) is its rotation; anything else is kept verbatim, inside the
+  # enclosing groups' transforms.
+  let ownTransform = attributes.vectorAttributeValue("transform").value.strip
+  var kept = frame.transform
+  var rotation = 0.0
+  let trailing = ownTransform.vectorTrailingRotation
+  let center = result.vectorObjectCenter
+  let aboutCenter = trailing.found and
+    (if trailing.hasCenter:
+      abs(trailing.cx - center.x) < 1e-9 and abs(trailing.cy - center.y) < 1e-9
+    else:
+      abs(center.x) < 1e-9 and abs(center.y) < 1e-9)
+  let ownKept = if aboutCenter: trailing.prefix else: ownTransform
+  if ownKept.len > 0:
+    kept = if kept.len > 0: kept & " " & ownKept else: ownKept
+  rotation = kept.vectorKeptRotation
+  if aboutCenter:
+    rotation += trailing.angle
+  result.keptTransform = kept
+  result.rotation = rotation
+
+const vectorGradientElements = ["linearGradient", "radialGradient"]
+  ## The paint servers an object's gradient paint names (SVG 2 "Paint
+  ## Servers": https://www.w3.org/TR/SVG2/pservers.html).
+
+func vectorPaintReference(paint: string): string =
+  ## The id a paint refers to, or "" when it refers to none. A paint that
+  ## refers to a paint server is ``url(#id)``, the URL optionally quoted,
+  ## optionally followed by a fallback (SVG 2 "Specifying paint":
+  ## https://www.w3.org/TR/SVG2/painting.html#SpecifyingPaint; CSS "URLs":
+  ## https://www.w3.org/TR/css-values-4/#urls).
+  let text = paint.strip
+  if not text.toLowerAscii.startsWith("url("):
+    return ""
+  let close = text.find(')')
+  if close < 0:
+    return ""
+  var url = text[4 ..< close].strip
+  if url.len >= 2 and url[0] in {'"', '\''} and url[^1] == url[0]:
+    url = url[1 ..< url.len - 1]
+  if url.len > 1 and url[0] == '#':
+    url[1 .. ^1]
+  else:
+    ""
+
+func readVectorSvgContent(svg: string): VectorSvgReading =
+  ## Read a symbol's content -- one ``<svg>`` element -- as the vector
+  ## document holds it: its root attributes, its title and description, its
+  ## layers and their objects, in drawing order, and the comments and
+  ## metadata it carries. A ``<g>`` the editor wrote for a layer is that
+  ## layer; any other ``<g>`` with members passes its inheritable properties
+  ## and its transform to them and is not itself kept, so an attribute of it
+  ## that does not pass to its members is reported. Definitions (``<defs>``,
+  ## ``<symbol>``) are skipped; the export keeps them verbatim. Everything
+  ## that would not be written back is named in ``unkept``.
+  let rootStart = svg.vectorElementStart("svg", 0)
+  if rootStart < 0:
+    result.unkept.add "content outside an <svg> element"
+    return
+  # Before the root: the XML declaration and a document type declaration
+  # say nothing about the drawing unless they name an encoding other than
+  # UTF-8 or declare entities; comments are carried.
+  var cursor = 0
+  while cursor < rootStart:
+    if svg[cursor] in {' ', '\t', '\n', '\r'}:
+      inc cursor
+    elif svg.continuesWith("<!--", cursor):
+      let stop = svg.find("-->", cursor + 4)
+      if stop < 0 or stop > rootStart:
+        result.unkept.add "content before the <svg> element"
+        break
+      result.carried.add svg[cursor .. stop + 2]
+      cursor = stop + 3
+    elif svg.continuesWith("<?xml", cursor):
+      let stop = svg.find("?>", cursor)
+      if stop < 0 or stop > rootStart:
+        result.unkept.add "content before the <svg> element"
+        break
+      let encoding = svg[cursor .. stop + 1].vectorTagAttributes.
+        vectorAttributeValue("encoding")
+      if encoding.found and encoding.value.toLowerAscii notin ["utf-8", "utf8"]:
+        result.unkept.add "the XML declaration's encoding '" &
+          encoding.value & "'"
+      cursor = stop + 2
+    elif svg.continuesWith("<!DOCTYPE", cursor):
+      let stop = svg.vectorTagEnd(cursor)
+      if stop < 0 or stop > rootStart or '[' in svg[cursor .. stop]:
+        result.unkept.add "the document type declaration"
+        break
+      cursor = stop + 1
+    else:
+      result.unkept.add "content before the <svg> element"
+      break
+  let rootEnd = svg.vectorTagEnd(rootStart)
+  if rootEnd < 0:
+    result.unkept.add "an <svg> element that is not closed"
+    return
+  let rootTag = svg[rootStart .. rootEnd]
+  result.rootAttributes = rootTag.vectorTagAttributes
+  template reportUndefinedReference(raw, place: string) =
+    let undefinedReference = raw.vectorUndefinedReference
+    if undefinedReference.len > 0:
+      result.unkept.add "the reference '" & undefinedReference & "' in " & place
+  reportUndefinedReference(rootTag, "the <svg> element")
+  for name in ["width", "height"]:
+    let size = result.rootAttributes.vectorAttributeValue(name)
+    var number = 0.0
+    if size.found and not size.value.vectorLength(number):
+      result.unkept.add "the " & name & " value '" & size.value &
+        "' of the <svg> element"
+  let role = result.rootAttributes.vectorAttributeValue("role")
+  if role.found and role.value notin ["img", "presentation", "none"]:
+    result.unkept.add "the role '" & role.value & "' of the <svg> element"
+  let rootInherited = newSeq[tuple[name, value: string]]().vectorInheritedFrom(
+    result.rootAttributes.vectorOwnProperties)
+  var frames: seq[VectorReadFrame] = @[]
+  var index = 0
+  var ids = initTable[string, bool]()
+  var closed = rootTag.endsWith("/>")
+  cursor = rootEnd + 1
+
+  template current(): VectorReadFrame =
+    if frames.len > 0: frames[^1]
+    else: VectorReadFrame(name: "svg", kind: vrfWrapper,
+      inherited: rootInherited)
+
+  var layer = -1
+  while not closed and cursor < svg.len:
+    let lt = svg.find('<', cursor)
+    if lt < 0:
+      break
+    cursor = lt
+    if svg.continuesWith("<!--", cursor):
+      let stop = svg.find("-->", cursor + 4)
+      if stop < 0:
+        result.unkept.add "a comment that is not closed"
+        return
+      if frames.len == 0 or frames[^1].kind != vrfSkipped:
+        result.carried.add svg[cursor .. stop + 2]
+      cursor = stop + 3
+      continue
+    if svg.continuesWith("<![CDATA[", cursor):
+      let stop = svg.find("]]>", cursor)
+      if stop < 0:
+        result.unkept.add "a CDATA section that is not closed"
+        return
+      cursor = stop + 3
+      continue
+    if svg.continuesWith("<?", cursor) or svg.continuesWith("<!", cursor):
+      let stop = svg.vectorTagEnd(cursor)
+      if stop < 0:
+        result.unkept.add "markup that is not closed"
+        return
+      if frames.len == 0 or frames[^1].kind != vrfSkipped:
+        result.unkept.add "the markup '" & svg[cursor .. stop] & "'"
+      cursor = stop + 1
+      continue
+    let stop = svg.vectorTagEnd(cursor)
+    if stop < 0:
+      result.unkept.add "a tag that is not closed"
+      return
+    let tag = svg[cursor .. stop]
+    cursor = stop + 1
+    if tag.startsWith("</"):
+      let name = tag[2 ..< tag.len - 1].strip
+      if frames.len == 0:
+        if name == "svg":
+          closed = true
+        else:
+          result.unkept.add "a stray </" & name & ">"
+        continue
+      if frames[^1].name != name:
+        result.unkept.add "a </" & name & "> that closes <" &
+          frames[^1].name & ">"
+        return
+      if frames[^1].kind == vrfLayer and frames.len == 1:
+        layer = -1
+      discard frames.pop
+      continue
+    let name = tag.vectorTagName
+    let attributes = tag.vectorTagAttributes
+    let selfClosing = tag.endsWith("/>")
+    let parent = current()
+    let label = vectorElementLabel(name, attributes)
+    if name in vectorGradientElements:
+      # A gradient defines its id wherever it is: in ``<defs>``, in a
+      # ``<symbol>`` or outside them.
+      let gradientId = attributes.vectorAttributeValue("id")
+      if gradientId.found:
+        result.gradientIds.add gradientId.value
+    template enter(frameKind: VectorReadFrameKind) =
+      if not selfClosing:
+        frames.add VectorReadFrame(name: name, kind: frameKind, label: label,
+          inherited: parent.inherited, pushed: parent.pushed,
+          transform: parent.transform)
+    if parent.kind == vrfSkipped:
+      enter(vrfSkipped)
+      continue
+    if parent.kind == vrfObject:
+      result.unkept.add "the <" & name & "> inside " & parent.label
+      enter(vrfSkipped)
+      continue
+    # Definitions and metadata are written back as they are; anything else
+    # is written from what was read of it.
+    if name notin ["defs", "symbol", "metadata", "linearGradient",
+        "radialGradient"]:
+      reportUndefinedReference(tag, label)
+    case name
+    of "defs", "symbol":
+      enter(vrfSkipped)
+    of "linearGradient", "radialGradient":
+      # A gradient outside ``<defs>`` is a definition too: it is never
+      # drawn, so where it stands does not matter, and it is written back
+      # as it is. Inside a group that sets inheritable properties its stops
+      # could take them (a ``currentColor`` stop takes the group's
+      # ``color``), and the group is not written.
+      let ends = svg.vectorElementEnd(name, cursor - tag.len)
+      if parent.pushed.len > 0:
+        result.unkept.add "the " & label & " inside " & parent.label
+        enter(vrfSkipped)
+      elif ends < 0:
+        result.unkept.add "a " & label & " that is not closed"
+        return
+      else:
+        result.definitions.add svg[cursor - tag.len .. ends]
+        cursor = ends + 1
+    of "metadata":
+      let ends = svg.vectorElementEnd(name, cursor - tag.len)
+      if selfClosing:
+        result.carried.add tag
+      elif ends < 0:
+        result.unkept.add "a <metadata> that is not closed"
+        return
+      else:
+        result.carried.add svg[cursor - tag.len .. ends]
+        cursor = ends + 1
+    of "title", "desc":
+      let isTitle = name == "title"
+      let already = if isTitle: result.hasTitle else: result.hasDesc
+      let close = svg.find("</" & name, cursor)
+      if not selfClosing and close < 0:
+        result.unkept.add "a " & label & " that is not closed"
+        return
+      let text = if selfClosing: "" else: svg[cursor ..< close]
+      if frames.len > 0 or already or attributes.len > 0 or '<' in text:
+        result.unkept.add (if frames.len > 0: "the " & label & " inside " &
+          parent.label else: "the " & label & " of the <svg> element")
+        enter(vrfSkipped)
+        continue
+      reportUndefinedReference(text, label)
+      if isTitle:
+        result.hasTitle = true
+        result.title = text.unescapeVectorText
+      else:
+        result.hasDesc = true
+        result.desc = text.unescapeVectorText
+      if not selfClosing:
+        let closeEnd = svg.find('>', close)
+        cursor = if closeEnd < 0: svg.len else: closeEnd + 1
+    of "rect", "circle", "ellipse", "line", "path", "polygon", "polyline",
+        "use", "g":
+      var isEmptyGroup = name == "g" and selfClosing
+      if name == "g" and not selfClosing:
+        var next = cursor
+        while next < svg.len and svg[next] in {' ', '\t', '\n', '\r'}:
+          inc next
+        isEmptyGroup = svg.continuesWith("</g", next)
+      let dataLayer = attributes.vectorAttributeValue("data-layer")
+      let layerId = attributes.vectorAttributeValue("id").value
+      let display = attributes.vectorAttributeValue("display")
+      let hidden = display.found and display.value == "none"
+      if name == "g" and frames.len == 0 and dataLayer.found and
+          (hidden or not display.found) and
+          attributes.allIt(it.name in ["id", "data-layer", "display"]) and
+          (layerId notin result.layers.mapIt(it.id) or
+            (result.layers.len > 0 and result.layers[^1].id == layerId and
+              result.layers[^1].visible == not hidden)):
+        # A layer the editor wrote: its members are the layer's objects. A
+        # hidden one is written not displayed.
+        if layerId notin result.layers.mapIt(it.id):
+          result.layers.add VectorLayer(id: layerId,
+            name: dataLayer.value, visible: not hidden,
+            locked: false)
+        layer = result.layers.len - 1
+        enter(vrfLayer)
+        continue
+      if name == "g" and not isEmptyGroup:
+        # A group with members, not kept as an element: its inheritable
+        # properties and its transform go to its members.
+        let own = attributes.vectorOwnProperties
+        for property in own:
+          if property.name notin vectorInheritableProperties and
+              property.name != "transform":
+            result.unkept.add "the " & property.name & " of " & label
+        if not selfClosing:
+          var frame = VectorReadFrame(name: name, kind: vrfWrapper,
+            label: label, inherited: parent.inherited.vectorInheritedFrom(own),
+            pushed: parent.pushed.vectorInheritedFrom(own),
+            transform: parent.transform)
+          let groupTransform = attributes.vectorAttributeValue("transform")
+          if groupTransform.found and groupTransform.value.strip.len > 0:
+            frame.transform =
+              if frame.transform.len > 0:
+                frame.transform & " " & groupTransform.value.strip
+              else: groupTransform.value.strip
+          frames.add frame
+        continue
+      inc index
+      var obj = vectorObjectFromElement(name, attributes, parent, index,
+        result.unkept)
+      if ids.hasKeyOrPut(obj.id, true):
+        result.unkept.add "a second element with the id '" & obj.id & "'"
+      # An object directly in the root goes to the last layer, so the
+      # drawing order stays; to an unnamed one when there is none yet.
+      if layer < 0 and result.layers.len == 0:
+        result.layers.add VectorLayer(id: "base", name: "Base", visible: true,
+          locked: false)
+      let target = if layer >= 0: layer else: result.layers.len - 1
+      obj.layerId = result.layers[target].id
+      result.layers[target].objectIds.add obj.id
+      result.objects.add obj
+      if isEmptyGroup and not selfClosing:
+        let closeEnd = svg.find('>', svg.find("</g", cursor))
+        cursor = if closeEnd < 0: svg.len else: closeEnd + 1
+      else:
+        enter(vrfObject)
+    else:
+      result.unkept.add "the " & label & " element"
+      enter(vrfSkipped)
+  # An object whose fill, else whose stroke, refers to a gradient the
+  # content defines paints with that gradient -- what the gradient property
+  # sets. The definition may come after the object, so this is resolved
+  # once the content is read. A reference to an id the content does not
+  # define names no gradient: the fill is kept as written, and no gradient
+  # is made up for it.
+  for obj in result.objects.mitems:
+    for paint in [obj.fill, obj.stroke]:
+      let reference = paint.vectorPaintReference
+      if reference.len > 0 and reference in result.gradientIds:
+        obj.gradient = reference
+        break
+  if not closed:
+    result.unkept.add "an <svg> element that is not closed"
+    return
+  # After the root: only whitespace.
+  if svg[cursor .. ^1].strip.len > 0:
+    result.unkept.add "content after the <svg> element"
+
+func wrappedVectorContent(svg: string; width, height: float): string =
+  ## ``svg`` as one ``<svg>`` element: a symbol's content may be its shapes
+  ## alone.
+  if "<svg" in svg:
+    svg
+  else:
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " &
+      $width & " " & $height & "\">" & svg & "</svg>"
+
+func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument =
+  ## The vector document of ``symbol`` whose content is ``svg``: its view
+  ## box and size, its title, description and label, and one object for
+  ## each shape, group and symbol use, in drawing order, in its layers
+  ## (``readVectorSvgContent``). What the objects do not hold of the
+  ## content is kept in it (the definitions, the root's other attributes,
+  ## comments) or named by ``diagnoseUnkeptVectorSvgContent``.
+  let base = symbol.vectorDocumentFromSymbol
+  if '<' notin svg:
+    return base
+  let sourceSvg = svg.wrappedVectorContent(base.width, base.height)
+  var doc = base
+  doc.objects = @[]
+  doc.layers = @[]
+  let reading = sourceSvg.readVectorSvgContent
+  let root = reading.rootAttributes
+  let importedViewBox = root.vectorAttributeValue("viewBox")
+  if importedViewBox.found and importedViewBox.value.len > 0:
+    doc.viewBox = importedViewBox.value
+  var size = 0.0
+  if root.vectorAttributeValue("width").value.vectorLength(size):
+    doc.width = size
+  if root.vectorAttributeValue("height").value.vectorLength(size):
+    doc.height = size
+  if reading.hasTitle:
+    doc.a11y.title = reading.title
+  if reading.hasDesc:
+    doc.a11y.desc = reading.desc
+  let label = root.vectorAttributeValue("aria-label")
+  if label.found:
+    doc.a11y.ariaLabel = label.value
+  let role = root.vectorAttributeValue("role")
+  if role.found:
+    doc.a11y.role =
+      if role.value in ["presentation", "none"]: varDecorative else: varSemantic
+  doc.symbols = @[VectorSymbolDefinition(id: symbol.name.normalize,
+    name: symbol.name, svgContent: svg, source: doc.source, a11y: doc.a11y)]
+  for obj in reading.objects:
+    var item = obj
+    item.source = doc.source
+    item.a11y = doc.a11y
+    doc.objects.add item
+  doc.layers = reading.layers
+  if doc.objects.len == 0:
+    doc.objects = base.objects
+    doc.layers = base.layers
+  doc.selectedIds = if doc.objects.len > 0: @[doc.objects[0].id] else: @[]
+  doc
+
+func diagnoseUnkeptVectorSvgContent*(svg: string;
+    schemaKey = ""): seq[VectorDiagnostic] =
+  ## What of a symbol's content ``svg`` a structured vector operation could
+  ## not write back -- an element the document does not read, an attribute
+  ## of a group that does not pass to its members, a value it cannot hold
+  ## exactly -- one diagnostic each, naming it. An operation on such a
+  ## symbol is refused rather than dropping it.
+  if '<' notin svg:
+    return
+  for item in svg.wrappedVectorContent(24, 24).readVectorSvgContent.unkept:
+    result.add VectorDiagnostic(kind: vdkUnsupportedOperation,
+      message: "This change is not saved: it would drop " & item &
+        " from the symbol's SVG, which the vector editor cannot keep.",
+      schemaKey: schemaKey)
+
 func exportVectorDocumentSvg*(doc: VectorDocument): string =
+  ## The document as one SVG: what a structured operation writes as the
+  ## symbol's content (editor spec "Symbols"). ``symbols[0]`` is the
+  ## document's own symbol, whose content the objects were loaded from
+  ## (``importVectorDocumentSvg``, ``vectorDocumentFromSymbol``). Its shapes
+  ## are the objects, so of it only what the objects do not hold is written:
+  ## the root's attributes the document does not set, its comments and
+  ## metadata, and its definitions, before the objects. Embedding the whole
+  ## content beside them would give every shape twice when the export is
+  ## loaded again, and nest the previous content one level deeper with each
+  ## further edit. Any further symbol is embedded whole, as a definition.
+  let content =
+    if doc.symbols.len > 0: doc.symbols[0].svgContent else: ""
+  let reading =
+    if '<' in content:
+      content.wrappedVectorContent(doc.width, doc.height).readVectorSvgContent
+    else: VectorSvgReading()
+  var rootKept = ""
+  for attribute in reading.rootAttributes:
+    if attribute.name notin vectorRootAttributesWritten:
+      rootKept.add vectorAttributeText(attribute.name, attribute.value)
   var body = ""
   if doc.a11y.title.len > 0:
     body.add "<title>" & doc.a11y.title.escapeSvg & "</title>"
   if doc.a11y.desc.len > 0:
     body.add "<desc>" & doc.a11y.desc.escapeSvg & "</desc>"
-  body.add doc.renderVectorDefs
-  for symbol in doc.symbols:
-    if symbol.svgContent.len > 0:
+  for item in reading.carried:
+    body.add item
+  var further: seq[string] = @[]
+  for i, symbol in doc.symbols:
+    if i > 0 and symbol.svgContent.len > 0:
+      further.add symbol.id.escapeSvg
+  # The gradients written for the objects go in a ``<defs>`` before the
+  # gradients kept from outside ``<defs>``: loaded again, that ``<defs>``
+  # is one of the content's own, and the next export writes the
+  # definitions in the same order.
+  let kept = content.vectorDefinitions(further)
+  let loose = reading.definitions.join
+  body.add kept
+  body.add doc.renderVectorDefs(kept & loose, reading.gradientIds)
+  body.add loose
+  for i, symbol in doc.symbols:
+    if i > 0 and symbol.svgContent.len > 0:
       body.add "<symbol id=\"" & symbol.id.escapeSvg & "\">" &
         symbol.svgContent & "</symbol>"
   for layer in doc.layers:
-    if not layer.visible:
-      continue
+    # A hidden layer is written, not displayed: its objects are content of
+    # the symbol, and loading the content gives the layer back hidden.
     body.add "<g id=\"" & layer.id.escapeSvg & "\" data-layer=\"" &
-      layer.name.escapeSvg & "\">"
+      layer.name.escapeSvg & "\"" &
+      (if layer.visible: "" else: " display=\"none\"") & ">"
     for objectId in layer.objectIds:
       let idx = doc.objectIndex(objectId)
       if idx >= 0:
@@ -12398,110 +18463,8 @@ func exportVectorDocumentSvg*(doc: VectorDocument): string =
   "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"" & doc.viewBox.escapeSvg &
     "\" width=\"" & $doc.width & "\" height=\"" & $doc.height &
     "\" role=\"" & (if doc.a11y.role == varDecorative: "presentation" else: "img") &
-    "\" aria-label=\"" & doc.a11y.ariaLabel.escapeSvg & "\">" & body & "</svg>"
-
-func optimizeVectorSvg*(svg: string): string =
-  svg.replace("\n", "").replace("  ", " ").replace("> <", "><").strip()
-
-func importedObjectFromTag(tag: string; index: int; source: VectorSourceOrigin;
-    a11y: VectorAccessibilityMeta): VectorObject =
-  let id = if tag.vectorAttr("id").len > 0: tag.vectorAttr("id") else: "import-" & $index
-  var obj = vectorObjectBase(id, id, vskPath, source, a11y)
-  obj.fill = tag.vectorAttr("fill")
-  if obj.fill.len == 0:
-    obj.fill = "none"
-  obj.stroke = tag.vectorAttr("stroke")
-  if obj.stroke.len == 0:
-    obj.stroke = "currentColor"
-  obj.strokeWidth = tag.vectorFloatAttr("stroke-width", 1)
-  obj.opacity = tag.vectorFloatAttr("opacity", 1)
-  obj.dashArray = tag.vectorAttr("stroke-dasharray")
-  obj.strokeCap = tag.vectorAttr("stroke-linecap").strokeCapFromString
-  obj.strokeJoin = tag.vectorAttr("stroke-linejoin").strokeJoinFromString
-  obj.blendMode = tag.vectorAttr("mix-blend-mode")
-  obj.rotation = tag.vectorAttr("transform").rotationFromTransform
-  if tag.startsWith("<rect"):
-    obj.kind = vskRect
-    obj.x = tag.vectorFloatAttr("x", 0)
-    obj.y = tag.vectorFloatAttr("y", 0)
-    obj.width = tag.vectorFloatAttr("width", 0)
-    obj.height = tag.vectorFloatAttr("height", 0)
-  elif tag.startsWith("<circle"):
-    let r = tag.vectorFloatAttr("r", 0)
-    obj.kind = vskEllipse
-    obj.x = tag.vectorFloatAttr("cx", r) - r
-    obj.y = tag.vectorFloatAttr("cy", r) - r
-    obj.width = r * 2
-    obj.height = r * 2
-  elif tag.startsWith("<ellipse"):
-    let rx = tag.vectorFloatAttr("rx", 0)
-    let ry = tag.vectorFloatAttr("ry", 0)
-    obj.kind = vskEllipse
-    obj.x = tag.vectorFloatAttr("cx", rx) - rx
-    obj.y = tag.vectorFloatAttr("cy", ry) - ry
-    obj.width = rx * 2
-    obj.height = ry * 2
-  elif tag.startsWith("<line"):
-    let x1 = tag.vectorFloatAttr("x1", 0)
-    let y1 = tag.vectorFloatAttr("y1", 0)
-    obj.kind = vskLine
-    obj.x = x1
-    obj.y = y1
-    obj.width = tag.vectorFloatAttr("x2", x1) - x1
-    obj.height = tag.vectorFloatAttr("y2", y1) - y1
-  else:
-    obj.kind = vskPath
-    obj.pathData = tag.vectorAttr("d")
-    if obj.pathData.len > 0:
-      obj.pathNodes = obj.pathData.pathNodesFromPathData
-  obj
-
-func importVectorDocumentSvg*(symbol: VectorSymbol; svg: string): VectorDocument =
-  let base = symbol.vectorDocumentFromSymbol
-  if "<svg" notin svg and "<path" notin svg and "<rect" notin svg and
-      "<circle" notin svg and "<ellipse" notin svg and "<line" notin svg:
-    return base
-  let sourceSvg =
-    if "<svg" in svg:
-      svg
-    else:
-      "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " &
-        $base.width & " " & $base.height & "\">" & svg & "</svg>"
-  var doc = base
-  doc.objects = @[]
-  doc.layers = @[VectorLayer(id: "base", name: "Base", visible: true,
-    locked: false, objectIds: @[])]
-  doc.symbols = @[VectorSymbolDefinition(id: symbol.name.normalize,
-    name: symbol.name, svgContent: svg, source: doc.source, a11y: doc.a11y)]
-  let svgOpenEnd = sourceSvg.find(">")
-  if svgOpenEnd >= 0:
-    let openTag = sourceSvg[0 .. svgOpenEnd]
-    let importedViewBox = openTag.vectorAttr("viewBox")
-    if importedViewBox.len > 0:
-      doc.viewBox = importedViewBox
-    doc.width = openTag.vectorFloatAttr("width", doc.width)
-    doc.height = openTag.vectorFloatAttr("height", doc.height)
-  var index = 0
-  for tagName in ["rect", "circle", "ellipse", "line", "path"]:
-    var cursor = 0
-    while true:
-      let start = sourceSvg.find("<" & tagName, cursor)
-      if start < 0:
-        break
-      let stop = sourceSvg.find(">", start)
-      if stop < 0:
-        break
-      inc index
-      let tag = sourceSvg[start .. stop]
-      let obj = importedObjectFromTag(tag, index, doc.source, doc.a11y)
-      doc.objects.add obj
-      doc.layers[0].objectIds.add obj.id
-      cursor = stop + 1
-  if doc.objects.len == 0:
-    doc.objects = base.objects
-    doc.layers = base.layers
-  doc.selectedIds = if doc.objects.len > 0: @[doc.objects[0].id] else: @[]
-  doc
+    "\" aria-label=\"" & doc.a11y.ariaLabel.escapeSvg & "\"" & rootKept & ">" &
+    body & "</svg>"
 
 func sourceFor(doc: VectorDocument): VectorSourceOrigin =
   if doc.source.schemaKey.len > 0 or doc.source.file.len > 0:
@@ -12584,9 +18547,21 @@ func diagnoseUnsupportedVectorSvgFeatures*(svg: string;
       schemaKey: schemaKey)
 
 func sourceSvgForDiagnostics(doc: VectorDocument): string =
+  ## The content of ``doc``'s symbol: what its file holds while ``doc`` is
+  ## the symbol's document. Every commit sets it to what it writes, so it
+  ## is the content the document was loaded from or the last edit wrote.
   if doc.symbols.len > 0 and doc.symbols[0].svgContent.len > 0:
     return doc.symbols[0].svgContent
-  doc.exportVectorDocumentSvg
+  doc.exportVectorDocumentSvg.optimizeVectorSvg
+
+func withVectorSymbolContent(doc: VectorDocument;
+    content: string): VectorDocument =
+  ## ``doc`` with ``content`` as its own symbol's content.
+  result = doc
+  if result.symbols.len == 0:
+    result.symbols.add VectorSymbolDefinition(id: result.id,
+      name: result.name, source: result.source, a11y: result.a11y)
+  result.symbols[0].svgContent = content
 
 func diagnoseUnsupportedVectorPathEditing*(doc: VectorDocument): seq[VectorDiagnostic] =
   for obj in doc.objects:
@@ -12598,22 +18573,101 @@ func diagnoseUnsupportedVectorPathEditing*(doc: VectorDocument): seq[VectorDiagn
         objectId: obj.id,
         schemaKey: obj.source.schemaKey)
 
+func vectorReadOnlyRefusal(operation: VectorOperationKind): VectorOperationResult =
+  ## A vector edit in a workspace read-only for source changes: refused at the
+  ## act with the reason a row's commit gives, before the document, its
+  ## history or the journal move (editor spec "Saving").
+  VectorOperationResult(ok: false, operation: operation,
+    diagnostics: @[VectorDiagnostic(kind: vdkUnsupportedOperation,
+      message: ReadOnlySourceRefusal)])
+
+proc recordVectorSymbolContent(editor: EditorVM; doc: VectorDocument): int =
+  ## Keep the symbol list's content of ``doc``'s symbol equal to what its
+  ## file holds once ``doc`` is the symbol's document: after a commit of an
+  ## edit, or an undo, redo or discard of one. The canvas loads a symbol from
+  ## the list, and opening a symbol imports its document from it, so a list
+  ## left behind would show a symbol opened again as it was first loaded
+  ## (editor spec "Opening the vector editor"). The content is the one the
+  ## canvas is loaded with after an undo or redo (``openVectorSymbolSource``):
+  ## the document's symbol content. Returns the symbol's index, or -1 when no
+  ## listed symbol is ``doc``'s.
+  let name = doc.source.symbolKey
+  var symbols = editor.vectorEditor.symbols.val
+  for i, symbol in symbols:
+    if symbol.name == name:
+      let content = doc.sourceSvgForDiagnostics
+      if content.len > 0 and content != symbol.svgContent:
+        symbols[i].svgContent = content
+        editor.vectorEditor.symbols.val = symbols
+      return i
+  -1
+
+proc followVectorSymbolDocument(editor: EditorVM; doc: VectorDocument) =
+  ## ``doc`` is its symbol's document as an undo, redo or discard of one of
+  ## the symbol's edits left it. The symbol list takes its content; the
+  ## vector document becomes ``doc`` only when it is the open symbol's (or
+  ## no listed symbol is open or owns it, as with a document built without
+  ## a symbol list). An edit of another symbol changes that symbol's file
+  ## and content, and the open symbol's document stays as it is, so the
+  ## next canvas edit is still committed against the open symbol.
+  ##
+  ## The document is set before the list, so the vector view, which follows
+  ## the list, sees the open symbol's new content as the document's: content
+  ## the canvas follows by itself (`vectorSymbolContentIsDocument`).
+  let symbols = editor.vectorEditor.symbols.val
+  let selected = editor.vectorEditor.selectedSymbol.val
+  var owner = -1
+  for i, symbol in symbols:
+    if symbol.name == doc.source.symbolKey:
+      owner = i
+      break
+  if owner < 0 or owner == selected or selected < 0 or selected >= symbols.len:
+    editor.vectorEditor.document.val = doc
+  discard editor.recordVectorSymbolContent(doc)
+
 proc commitVectorDocument(editor: EditorVM; operation: VectorOperationKind;
-    beforeDoc, afterDoc: VectorDocument): VectorOperationResult =
+    beforeDoc, edited: VectorDocument): VectorOperationResult =
+  ## Commit a structured operation, which left ``beforeDoc``'s objects as
+  ## ``edited`` holds them. The symbol's file is written with the edited
+  ## document rendered (editor spec "Symbols"), and that text becomes the
+  ## content of the committed document's symbol, so the symbol list records
+  ## it (``recordVectorSymbolContent``), a symbol opened again is loaded
+  ## from it, and the next operation expects it in the file. The text
+  ## replaced is the content the file held: the one the document was
+  ## loaded from or the previous edit wrote, which an undo writes back.
+  if not editor.workspacePermissions.val.writeSource:
+    result = vectorReadOnlyRefusal(operation)
+    result.document = beforeDoc
+    editor.vectorEditor.diagnostics.val = result.diagnostics
+    return
+  let unwritable = editor.stagedWriteRefusal()
+  if unwritable.len > 0:
+    result = vectorReadOnlyRefusal(operation)
+    result.diagnostics[0].message = unwritable
+    result.document = beforeDoc
+    editor.vectorEditor.diagnostics.val = result.diagnostics
+    return
   let unsupportedSource =
-    beforeDoc.sourceSvgForDiagnostics & "\n" & afterDoc.sourceSvgForDiagnostics
+    beforeDoc.sourceSvgForDiagnostics & "\n" & edited.sourceSvgForDiagnostics
+  # The content is written as the edited document renders it, so what of
+  # the content the document does not hold refuses the edit rather than
+  # being dropped from the symbol's file.
   let unsupported = unsupportedSource.diagnoseUnsupportedVectorSvgFeatures(
-    afterDoc.source.schemaKey)
+    edited.source.schemaKey) &
+    beforeDoc.sourceSvgForDiagnostics.diagnoseUnkeptVectorSvgContent(
+      edited.source.schemaKey)
   if unsupported.len > 0:
     editor.vectorEditor.diagnostics.val = unsupported
     return VectorOperationResult(ok: false, operation: operation,
       document: beforeDoc, diagnostics: unsupported)
 
-  let beforeSvg = beforeDoc.exportVectorDocumentSvg.optimizeVectorSvg
-  let afterSvg = afterDoc.exportVectorDocumentSvg.optimizeVectorSvg
+  let beforeSvg = beforeDoc.sourceSvgForDiagnostics
+  let afterSvg = edited.exportVectorDocumentSvg.optimizeVectorSvg
+  let afterDoc = edited.withVectorSymbolContent(afterSvg)
   var plan = afterDoc.vectorSourcePlan(beforeSvg, afterSvg)
   editor.inspector.stampHistoryEntry(plan)
   editor.vectorEditor.document.val = afterDoc
+  discard editor.recordVectorSymbolContent(afterDoc)
   editor.vectorEditor.diagnostics.val = afterDoc.validateVectorAccessibility()
   editor.vectorEditor.undoStack.update proc(prev: seq[VectorEditTransaction]): seq[
       VectorEditTransaction] =
@@ -12634,6 +18688,18 @@ proc commitVectorSourceSnapshot*(editor: EditorVM; operation: VectorOperationKin
   ## Bridge a mature browser vector adapter export back into the headless
   ## source-edit journal. The browser owns interaction geometry; the ViewModel
   ## owns the persisted SVG snapshot and M27 save transaction.
+  if not editor.workspacePermissions.val.writeSource:
+    result = vectorReadOnlyRefusal(operation)
+    result.document = editor.vectorEditor.document.val
+    editor.vectorEditor.diagnostics.val = result.diagnostics
+    return
+  let unwritable = editor.stagedWriteRefusal()
+  if unwritable.len > 0:
+    result = vectorReadOnlyRefusal(operation)
+    result.diagnostics[0].message = unwritable
+    result.document = editor.vectorEditor.document.val
+    editor.vectorEditor.diagnostics.val = result.diagnostics
+    return
   let normalized = exportedSvg.optimizeVectorSvg
   if normalized.len == 0 or "<svg" notin normalized:
     return VectorOperationResult(ok: false, operation: operation,
@@ -12654,17 +18720,17 @@ proc commitVectorSourceSnapshot*(editor: EditorVM; operation: VectorOperationKin
     return VectorOperationResult(ok: false, operation: operation,
       document: beforeDoc, diagnostics: unsupported)
 
-  let beforeSvg = beforeDoc.exportVectorDocumentSvg.optimizeVectorSvg
-  var afterDoc = beforeDoc
-  if afterDoc.symbols.len == 0:
-    afterDoc.symbols.add VectorSymbolDefinition(id: afterDoc.id,
-      name: afterDoc.name, source: afterDoc.source, a11y: afterDoc.a11y)
-  afterDoc.symbols[0].svgContent = normalized
+  # The text replaced is the content the symbol's file holds, as for a
+  # structured operation (`commitVectorDocument`): an undo writes it back,
+  # and the symbol list records the same content for the undone document.
+  let beforeSvg = beforeDoc.sourceSvgForDiagnostics
+  let afterDoc = beforeDoc.withVectorSymbolContent(normalized)
   let expected = if requireExpectedOldValue: beforeSvg else: ""
   var plan = afterDoc.vectorSourcePlan(beforeSvg, normalized, expected)
   editor.inspector.stampHistoryEntry(plan)
 
   editor.vectorEditor.document.val = afterDoc
+  discard editor.recordVectorSymbolContent(afterDoc)
   editor.vectorEditor.diagnostics.val = afterDoc.validateVectorAccessibility()
   editor.vectorEditor.undoStack.update proc(prev: seq[VectorEditTransaction]): seq[
       VectorEditTransaction] =
@@ -12682,6 +18748,14 @@ proc commitVectorSourceSnapshot*(editor: EditorVM; operation: VectorOperationKin
 
 proc commitBrowserVectorSvg*(editor: EditorVM;
     exportedSvg: string): VectorOperationResult {.discardable.} =
+  ## Commit the vector canvas's SVG export of the open symbol.
+  ##
+  ## Every composition commits it as a vector source edit
+  ## (`commitVectorSourceSnapshot`), a native-inspector one included: the
+  ## edit is refused at the act when the writer cannot write it or the
+  ## symbol's file cannot keep its content, and otherwise is one entry on
+  ## the undo timeline (ending redo), journalled and written through the
+  ## project's writer (editor spec "Saving").
   editor.commitVectorSourceSnapshot(vokExportSvg, exportedSvg,
     requireExpectedOldValue = false)
 
@@ -13270,8 +19344,14 @@ proc undoVectorEdit*(editor: EditorVM): bool {.discardable.} =
       VectorEditTransaction] =
     result = prev
     result.add tx
-  editor.vectorEditor.document.val = tx.beforeDocument
+  # The step acts on the edited symbol's document: the open document follows
+  # it only when that symbol is the open one.
+  editor.followVectorSymbolDocument(tx.beforeDocument)
   editor.applySourceHistoryStep(step, tx.sourceEdit, replaceExisting = false)
+  editor.vectorEditor.unwrittenUndos.noteUnwrittenUndo(tx,
+    editor.inspector.pendingSourceEdits.val)
+  editor.vectorEditor.historyStepSymbol = tx.beforeDocument.source.symbolKey
+  editor.vectorEditor.historySteps.val = editor.vectorEditor.historySteps.val + 1
   true
 
 proc redoVectorEdit*(editor: EditorVM): bool {.discardable.} =
@@ -13286,9 +19366,46 @@ proc redoVectorEdit*(editor: EditorVM): bool {.discardable.} =
       VectorEditTransaction] =
     result = prev
     result.add tx
-  editor.vectorEditor.document.val = tx.afterDocument
+  # The step acts on the edited symbol's document: the open document follows
+  # it only when that symbol is the open one.
+  editor.followVectorSymbolDocument(tx.afterDocument)
   editor.applySourceHistoryStep(step, tx.sourceEdit, replaceExisting = false)
+  editor.vectorEditor.historyStepSymbol = tx.afterDocument.source.symbolKey
+  editor.vectorEditor.historySteps.val = editor.vectorEditor.historySteps.val + 1
   true
+
+proc vectorSymbolContentIsDocument*(editor: EditorVM; index: int): bool =
+  ## Whether the listed content of the symbol at ``index`` is the open
+  ## vector document's: the document is that symbol's and holds that
+  ## content. Every commit, undo and redo of the open symbol's edits sets
+  ## the document first and then the list to the same content, which the
+  ## canvas has already shown (it made the edit, or followed the step); a
+  ## list that differs from the document -- another symbol opened, or the
+  ## project's sources refreshed -- is content the canvas has not shown.
+  let symbols = editor.vectorEditor.symbols.val
+  if index < 0 or index >= symbols.len:
+    return false
+  let doc = editor.vectorEditor.document.val
+  doc.source.symbolKey == symbols[index].name and
+    doc.sourceSvgForDiagnostics == symbols[index].svgContent
+
+proc openVectorSymbolSource*(editor: EditorVM): tuple[owned: bool; svg: string] =
+  ## After an undo or redo: whether the step changed the open vector
+  ## symbol's file (`owned`: the step's edit was made on the open symbol),
+  ## and then the open symbol's content as the step left its file. The step
+  ## made the step's before or after document the open document, so this is
+  ## that document's symbol content. When the step's edit is another
+  ## symbol's (one opened earlier), `owned` is false: the open symbol's file
+  ## is not what the step changed.
+  let symbols = editor.vectorEditor.symbols.val
+  let selected = editor.vectorEditor.selectedSymbol.val
+  if selected < 0 or selected >= symbols.len or
+      editor.vectorEditor.historyStepSymbol != symbols[selected].name:
+    return
+  let doc = editor.vectorEditor.document.val
+  if doc.source.symbolKey != symbols[selected].name or doc.symbols.len == 0:
+    return
+  (true, doc.symbols[0].svgContent)
 
 proc createVectorEditorVM*(): VectorEditorVM =
   let activeTool = createSignal(vtSelect)
@@ -13298,6 +19415,7 @@ proc createVectorEditorVM*(): VectorEditorVM =
   let diagnostics = createSignal[seq[VectorDiagnostic]](@[])
   let undoStack = createSignal[seq[VectorEditTransaction]](@[])
   let redoStack = createSignal[seq[VectorEditTransaction]](@[])
+  let historySteps = createSignal(0)
   let searchFilter = createSignal("")
   let selectedSymbol = createSignal(-1)
   let zoom = createSignal(1.0)
@@ -13342,6 +19460,7 @@ proc createVectorEditorVM*(): VectorEditorVM =
     diagnostics: diagnostics,
     undoStack: undoStack,
     redoStack: redoStack,
+    historySteps: historySteps,
     searchFilter: searchFilter,
     filteredSymbols: filteredSymbols,
     selectedSymbol: selectedSymbol,
@@ -13476,9 +19595,18 @@ proc createAgentChatVM*(): AgentChatVM =
   let stopReason = createSignal("")
 
   let messageCount = createMemo[int](proc(): int = messages.val.len)
+  let turnQuestion = createSignal(none(AgentTurn))
+  let turnCall = AgentTurnCall()
+  let turn = createAsyncStream(proc(): Option[AgentTurn] = turnQuestion.val,
+    proc(question: Option[AgentTurn]): ServiceStream[string] =
+      if turnCall.source == nil: return nil
+      turnCall.source(question.get))
 
   AgentChatVM(
     promptInFlightState: createSignal(false),
+    turnQuestion: turnQuestion,
+    turnCall: turnCall,
+    turn: turn,
     closingSessionState: createSignal(false),
     cancelSupported: createSignal(false),
     activity: createSignal(ActivityTimeline()),
@@ -13584,6 +19712,21 @@ proc createEditorVM*(): EditorVM =
   # ``sPreview`` and ``sSpec``.
   let surfaceSig = createSignal(sPreview)
   let panels = createSignal(PanelVisibility(sidebar: true, inspector: true))
+  let editorTheme = createSignal("gold")
+  when defined(js):
+    try:
+      # Gold Dark arrived as the new default (2026-12-07): a choice saved
+      # before it existed is set aside once, so the editor opens in Gold
+      # Dark; a later choice in Editor Settings sticks.
+      if nondet.storageGet("isonim-editor-theme-gold-default").strip().len == 0:
+        nondet.storageSet("isonim-editor-theme-gold-default", "1")
+        nondet.storageSet("isonim-editor-theme", "gold")
+      let savedTheme = nondet.storageGet("isonim-editor-theme").strip()
+      if savedTheme.len > 0:
+        editorTheme.val = normalizeEditorTheme(savedTheme)
+    except: discard
+    let initTheme = cstring(editorTheme.val)
+    {.emit: ["if (typeof document !== 'undefined' && document.documentElement) { document.documentElement.setAttribute('data-theme', ", initTheme, "); }"].}
   # 2026-05-28: left sidebar starts at the historical 260 px (same
   # value the shell.nim DSL declared as the static ``width`` literal
   # before the resize affordance landed). Drag-resize updates this
@@ -13595,16 +19738,36 @@ proc createEditorVM*(): EditorVM =
   # the primary surface a user expects to land on), and the prior
   # 220 px width made chat bubbles cramped to the point of unusability.
   # Users can still narrow via the resize affordance back down to the
-  # 200 px floor or widen to the 420 px ceiling.
+  # 240 px floor or widen to the 420 px ceiling.
   let rightPanelWidth = createSignal(320)
+  # Editor spec "Resizable sidebars": widths persisted by an earlier session
+  # are restored, clamped, before the first render. Missing, corrupt or
+  # unavailable storage keeps the defaults.
+  when defined(js):
+    try:
+      let stored = parseJson(nondet.storageGet(sidebarWidthsStorageKey))
+      if stored.kind == JObject:
+        if stored{"left"}.kind == JInt:
+          leftSidebarWidth.val = clampLeftSidebarWidth(stored["left"].getInt)
+        if stored{"right"}.kind == JInt:
+          rightPanelWidth.val = clampRightPanelWidth(stored["right"].getInt)
+    except: discard # Optional preference: defaults stand.
   # Right-sidebar top-level tab — Manual (inspector) vs Assistant
   # (chat). Defaults to Manual; the user toggles between them at
   # the top of the sidebar. Both tabs are always available.
   let rightSidebarTab = createSignal(rstManual)
   let platform = createSignal(pbWeb)
   let viewport = createSignal(defaultViewport(pbWeb))
+  let previewZoom = createSignal(defaultPreviewZoom())
+  let previewArea = createSignal(PreviewArea())
+  let previewCellWidth = createSignal(tuiCellAdvanceEm * tuiCellFontSize)
+  let previewFullScreen = createSignal(false)
+  let previewControlsRevealed = createSignal(false)
   let responsiveBreakpoints = createSignal[seq[ResponsiveBreakpoint]](@[])
   let previewShowsPendingEdits = createSignal(false)
+  let previewMissesPendingEdits = createSignal(false)
+  let previewHoldRelease = createSignal(0)
+  let previewSourceCaughtUp = createSignal(0)
   let previewRenderedWidth = createSignal(0)
   # The width every breakpoint question is asked at: what the preview is
   # really laid out at when that is known, and the chip's nominal width until
@@ -13626,6 +19789,10 @@ proc createEditorVM*(): EditorVM =
       ResponsiveBreakpoint(label: "", condition: "", minWidth: -1,
                            maxWidth: -1))
   let workspacePermissions = createSignal(defaultWorkspacePermissions())
+  let workspaceSettingSpecs = createSignal[seq[WorkspaceSettingSpec]](@[])
+  let workspaceSettingValues = createSignal[Table[string, string]](initTable[string, string]())
+  let storySettingValues = createSignal[Table[string, Table[string, string]]](
+    initTable[string, Table[string, string]]())
   let sourceAdapterReady = createSignal(false)
   let workspaceEditStage = createSignal(wesClean)
   let workspaceEditDiagnostics = createSignal[seq[WorkspaceEditDiagnostic]](@[])
@@ -13637,6 +19804,7 @@ proc createEditorVM*(): EditorVM =
   let workspaceEditRequiredTestCommands = createSignal[seq[string]](@[])
   let workspaceEditReviewDiagnostics = createSignal[seq[WorkspaceEditDiagnostic]](@[])
   let livePreviewReloadGeneration = createSignal(0)
+  let previewCaptureFault = createSignal(PreviewCaptureFault())
   let commandStates = createSignal[seq[EditorCommandState]](@[])
   let commandPaletteOpen = createSignal(false)
   let performanceBudgets = createSignal(defaultEditorPerformanceBudgets())
@@ -13673,9 +19841,12 @@ proc createEditorVM*(): EditorVM =
   when defined(js):
     var storedOpen = 0
     var storedActive = cstring""
+    var storedDrawer = cstring""
+    try: storedDrawer = nondet.storageGet("isonim-editor-ai-drawer").cstring
+    except: discard # Native browser errors must retain the old optional fallback.
     {.emit: ["""
       try {
-        const raw = window.localStorage.getItem('isonim-editor-ai-drawer');
+        const raw = """, storedDrawer, """;
         if (raw) {
           const parsed = JSON.parse(raw);
           if (parsed && parsed.open) { """, storedOpen, """ = 1; }
@@ -13722,11 +19893,17 @@ proc createEditorVM*(): EditorVM =
     editMode: editMode,
     surfaceSig: surfaceSig,
     panels: panels,
+    editorTheme: editorTheme,
     leftSidebarWidth: leftSidebarWidth,
     rightPanelWidth: rightPanelWidth,
     rightSidebarTab: rightSidebarTab,
     platform: platform,
     viewport: viewport,
+    previewZoom: previewZoom,
+    previewArea: previewArea,
+    previewCellWidth: previewCellWidth,
+    previewFullScreen: previewFullScreen,
+    previewControlsRevealed: previewControlsRevealed,
     controlConnected: true,
     agentControlApproval: createSignal(false),
     controlActivity: createSignal(newSeq[JsonNode]()),
@@ -13735,9 +19912,17 @@ proc createEditorVM*(): EditorVM =
     controlOperations: initTable[string, JsonNode](),
     responsiveBreakpoints: responsiveBreakpoints,
     previewShowsPendingEdits: previewShowsPendingEdits,
+    previewMissesPendingEdits: previewMissesPendingEdits,
+    previewHoldRelease: previewHoldRelease,
+    previewSourceCaughtUp: previewSourceCaughtUp,
     previewRenderedWidth: previewRenderedWidth,
     activeBreakpoint: activeBreakpoint,
     workspacePermissions: workspacePermissions,
+    workspaceSettingSpecs: workspaceSettingSpecs,
+    workspaceSettingValues: workspaceSettingValues,
+    workspaceSettingChangedHook: nil,
+    storySettingValues: storySettingValues,
+    storySettingChangedHook: nil,
     sourceAdapterReady: sourceAdapterReady,
     workspaceEditStage: workspaceEditStage,
     locallyEditedTokens: createSignal[seq[string]](@[]),
@@ -13751,6 +19936,7 @@ proc createEditorVM*(): EditorVM =
     workspaceEditRequiredTestCommands: workspaceEditRequiredTestCommands,
     workspaceEditReviewDiagnostics: workspaceEditReviewDiagnostics,
     livePreviewReloadGeneration: livePreviewReloadGeneration,
+    previewCaptureFault: previewCaptureFault,
     commandStates: commandStates,
     commandPaletteOpen: commandPaletteOpen,
     performanceBudgets: performanceBudgets,
@@ -13771,6 +19957,7 @@ proc createEditorVM*(): EditorVM =
     flowPlayer: flowPlayer,
     streamingPreview: nil,
     hasSelection: hasSelection)
+  result.adoptChat(firstChat.vm)
 
   # Phase F: persist drawer open + active chat id back to localStorage
   # whenever either signal flips.  The shim quietly no-ops when the
@@ -13781,14 +19968,249 @@ proc createEditorVM*(): EditorVM =
     createRenderEffect proc() =
       let open = persistOpen.val
       let active = persistActive.val
-      let openFlag = if open: 1 else: 0
-      let activeC: cstring = active
-      {.emit: ["""
-        try {
-          window.localStorage.setItem(
-            'isonim-editor-ai-drawer',
-            JSON.stringify({ open: !!""", openFlag, """,
-                              activeChatId: """, activeC, """ })
-          );
-        } catch (e) { /* ignore */ }
-      """].}
+      try:
+        nondet.storageSet("isonim-editor-ai-drawer",
+          $(%*{"open": open, "activeChatId": active}))
+      except: discard # Preserve optional preferences even for native JS storage errors.
+
+proc workspaceSettingsStorageKey*(workspaceId: string): string =
+  "isonim-editor-workspace-settings:" & (if workspaceId.len > 0: workspaceId else: "default")
+
+proc workspaceSetting*(vm: EditorVM; key: string; fallback = ""): string =
+  ## Read the active value of workspace-wide setting `key` reactively.
+  let vals = vm.workspaceSettingValues.val
+  if vals.hasKey(key): vals[key] else: fallback
+
+proc persistWorkspaceSettings(vm: EditorVM; vals: Table[string, string]) =
+  when defined(js):
+    try:
+      var obj = newJObject()
+      for k, v in vals:
+        obj[k] = %v
+      nondet.storageSet(workspaceSettingsStorageKey(vm.workspaceId), $obj)
+    except: discard
+  else:
+    discard vm
+    discard vals
+
+proc initWorkspaceSettings*(vm: EditorVM;
+                            specs: seq[WorkspaceSettingSpec];
+                            onChanged: WorkspaceSettingChangedHook = nil;
+                            forceDefaults: seq[string] = @[]) =
+  ## Install project-defined workspace settings onto `vm`, restoring persisted
+  ## values from storage when they still match a declared option (unless listed
+  ## in `forceDefaults`, e.g., an explicit URL query override).
+  vm.workspaceSettingSpecs.val = specs
+  vm.workspaceSettingChangedHook = onChanged
+  var merged = initTable[string, string]()
+  let existing = vm.workspaceSettingValues.value
+  var stored = initTable[string, string]()
+  when defined(js):
+    try:
+      let raw = nondet.storageGet(workspaceSettingsStorageKey(vm.workspaceId))
+      if raw.len > 0:
+        let node = parseJson(raw)
+        if node.kind == JObject:
+          for k, v in node:
+            if v.kind == JString:
+              stored[k] = v.getStr
+    except: discard
+
+  for spec in specs:
+    var chosen = spec.defaultValue
+    if spec.key notin forceDefaults:
+      var candidate = ""
+      if existing.hasKey(spec.key):
+        candidate = existing[spec.key]
+      elif stored.hasKey(spec.key):
+        candidate = stored[spec.key]
+      if candidate.len > 0:
+        for opt in spec.options:
+          if opt.value == candidate:
+            chosen = candidate
+            break
+    if chosen.len == 0 and spec.options.len > 0:
+      chosen = spec.options[0].value
+    merged[spec.key] = chosen
+  vm.workspaceSettingValues.val = merged
+  if onChanged != nil:
+    for spec in specs:
+      onChanged(spec.key, merged.getOrDefault(spec.key, spec.defaultValue))
+
+proc setWorkspaceSetting*(vm: EditorVM; key, value: string) =
+  ## Update a workspace-wide setting, persist it, notify the project hook,
+  ## and reload previews when the setting declares `reloadsPreview`.
+  var specFound = false
+  var reloads = true
+  for spec in vm.workspaceSettingSpecs.value:
+    if spec.key == key:
+      specFound = true
+      reloads = spec.reloadsPreview
+      var valid = false
+      for opt in spec.options:
+        if opt.value == value:
+          valid = true
+          break
+      if not valid and spec.options.len > 0:
+        return
+      break
+  var next = vm.workspaceSettingValues.value
+  if next.getOrDefault(key, "") == value and specFound:
+    return
+  next[key] = value
+  vm.workspaceSettingValues.val = next
+  vm.persistWorkspaceSettings(next)
+  if vm.workspaceSettingChangedHook != nil:
+    vm.workspaceSettingChangedHook(key, value)
+  if reloads:
+    vm.preview.sourceGeneration.val = vm.preview.sourceGeneration.value + 1
+
+proc resetWorkspaceSettings*(vm: EditorVM; keys: seq[string] = @[]) =
+  ## Reset all workspace-wide settings (or only those listed in `keys`) back to
+  ## their declared `defaultValue`. Fires `workspaceSettingChangedHook` for
+  ## each changed key and bumps `sourceGeneration` once if any changed key
+  ## declares `reloadsPreview`.
+  var next = vm.workspaceSettingValues.value
+  var changedKeys: seq[tuple[k, v: string]] = @[]
+  var needsReload = false
+  for spec in vm.workspaceSettingSpecs.value:
+    if keys.len > 0 and spec.key notin keys:
+      continue
+    var defVal = spec.defaultValue
+    if defVal.len == 0 and spec.options.len > 0:
+      defVal = spec.options[0].value
+    if next.getOrDefault(spec.key, "") != defVal:
+      next[spec.key] = defVal
+      changedKeys.add((spec.key, defVal))
+      if spec.reloadsPreview:
+        needsReload = true
+  if changedKeys.len == 0:
+    return
+  vm.workspaceSettingValues.val = next
+  vm.persistWorkspaceSettings(next)
+  if vm.workspaceSettingChangedHook != nil:
+    for entry in changedKeys:
+      vm.workspaceSettingChangedHook(entry.k, entry.v)
+  if needsReload:
+    vm.preview.sourceGeneration.val = vm.preview.sourceGeneration.value + 1
+
+proc storySettingsKey*(story: StoryRef): string =
+  story.group & "/" & story.name
+
+proc storySettingSpecsFor*(vm: EditorVM; story: StoryRef): seq[WorkspaceSettingSpec] =
+  ## Look up the declared per-story settings for `story` from the sidebar groups.
+  for group in vm.sidebar.groups.val:
+    if group.name != story.group:
+      continue
+    for item in group.items:
+      if item.name == story.name:
+        return item.settings
+  @[]
+
+proc activeStorySettingSpecs*(vm: EditorVM): seq[WorkspaceSettingSpec] =
+  ## Declared per-story settings for the currently selected story (empty if none).
+  vm.storySettingSpecsFor(vm.selectedStory.val)
+
+proc initStorySettings*(vm: EditorVM; onChanged: StorySettingChangedHook = nil) =
+  ## Seed default per-story setting values for every story that declares
+  ## `StoryItem.settings`, preserving any existing session values for matching
+  ## valid options.
+  vm.storySettingChangedHook = onChanged
+  let existing = vm.storySettingValues.value
+  var merged = initTable[string, Table[string, string]]()
+  for group in vm.sidebar.groups.value:
+    for item in group.items:
+      if item.settings.len == 0:
+        continue
+      let skey = group.name & "/" & item.name
+      var storyVals = initTable[string, string]()
+      let prevStory = existing.getOrDefault(skey, initTable[string, string]())
+      for spec in item.settings:
+        var chosen = spec.defaultValue
+        if prevStory.hasKey(spec.key):
+          let cand = prevStory[spec.key]
+          if spec.options.len == 0:
+            chosen = cand
+          else:
+            for opt in spec.options:
+              if opt.value == cand:
+                chosen = cand
+                break
+        if chosen.len == 0 and spec.options.len > 0:
+          chosen = spec.options[0].value
+        storyVals[spec.key] = chosen
+      merged[skey] = storyVals
+  vm.storySettingValues.val = merged
+
+proc storySetting*(vm: EditorVM; story: StoryRef; key: string; fallback = ""): string =
+  ## Reactively read the active value of per-story setting `key` for `story`.
+  let allVals = vm.storySettingValues.val
+  let skey = storySettingsKey(story)
+  if allVals.hasKey(skey) and allVals[skey].hasKey(key):
+    return allVals[skey][key]
+  for spec in vm.storySettingSpecsFor(story):
+    if spec.key == key:
+      if spec.defaultValue.len > 0: return spec.defaultValue
+      if spec.options.len > 0: return spec.options[0].value
+  fallback
+
+proc setStorySetting*(vm: EditorVM; story: StoryRef; key, value: string) =
+  ## Update a story-scoped setting for `story`, notify `storySettingChangedHook`,
+  ## and bump `sourceGeneration` when the setting declares `reloadsPreview`.
+  let specs = vm.storySettingSpecsFor(story)
+  var specFound = false
+  var reloads = false
+  for spec in specs:
+    if spec.key == key:
+      specFound = true
+      reloads = spec.reloadsPreview
+      var valid = false
+      for opt in spec.options:
+        if opt.value == value:
+          valid = true
+          break
+      if not valid and spec.options.len > 0:
+        return
+      break
+  let skey = storySettingsKey(story)
+  var allVals = vm.storySettingValues.value
+  var storyVals = allVals.getOrDefault(skey, initTable[string, string]())
+  if storyVals.getOrDefault(key, "") == value and specFound:
+    return
+  storyVals[key] = value
+  allVals[skey] = storyVals
+  vm.storySettingValues.val = allVals
+  if vm.storySettingChangedHook != nil:
+    vm.storySettingChangedHook(story, key, value)
+  if reloads:
+    vm.preview.sourceGeneration.val = vm.preview.sourceGeneration.value + 1
+
+proc resetStorySettings*(vm: EditorVM; story: StoryRef; keys: seq[string] = @[]) =
+  ## Reset story-scoped settings for `story` back to their declared defaults.
+  let specs = vm.storySettingSpecsFor(story)
+  if specs.len == 0: return
+  let skey = storySettingsKey(story)
+  var allVals = vm.storySettingValues.value
+  var storyVals = allVals.getOrDefault(skey, initTable[string, string]())
+  var changedKeys: seq[tuple[k, v: string]] = @[]
+  var needsReload = false
+  for spec in specs:
+    if keys.len > 0 and spec.key notin keys:
+      continue
+    var defVal = spec.defaultValue
+    if defVal.len == 0 and spec.options.len > 0:
+      defVal = spec.options[0].value
+    if storyVals.getOrDefault(spec.key, "") != defVal:
+      storyVals[spec.key] = defVal
+      changedKeys.add((spec.key, defVal))
+      if spec.reloadsPreview:
+        needsReload = true
+  if changedKeys.len == 0:
+    return
+  allVals[skey] = storyVals
+  vm.storySettingValues.val = allVals
+  if vm.storySettingChangedHook != nil:
+    for entry in changedKeys:
+      vm.storySettingChangedHook(story, entry.k, entry.v)
+  if needsReload:
+    vm.preview.sourceGeneration.val = vm.preview.sourceGeneration.value + 1

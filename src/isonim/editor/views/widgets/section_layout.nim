@@ -4,10 +4,19 @@
 ##
 ##   * Layout mode — 4-button row (none / vertical / horizontal / grid),
 ##     mapping to CSS ``display: block | flex-column | flex-row | grid``.
+##     After it, `Enable flex wrap` and `Set grid template tracks`
+##     (``section_layout_controls``).
 ##   * W / H — numeric inputs (px unit).
-##   * Constraint icon — placeholder square.
+##   * Constraint — `Set left right top bottom constraints`, which names the
+##     selection's positioning and opens the constraint controls.
 ##   * Gap — numeric, visible only when flex or grid.
 ##   * Padding — four numeric inputs (top / right / bottom / left).
+##   * Visual box model — a disclosure under the padding rows
+##     (``section_box_model``): margin, border, padding and content as
+##     nested rings with a field per margin and padding side.
+##   * Auto layout, grid, constraints — a disclosure
+##     (``section_layout_controls``): the flex alignment rows, the grid
+##     track editor, the constraint rows and the responsive overrides.
 ##   * Overflow — segmented choice (visible / hidden / scroll / auto).
 
 import std/[options, strutils]
@@ -19,15 +28,20 @@ import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/views/choice_row
+import isonim/editor/views/inspector_text
 import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/property_row
+import isonim/editor/views/widgets/section_raw_css
+import isonim/editor/views/widgets/section_box_model
+import isonim/editor/views/widgets/section_layout_controls
 import isonim/editor/views/widgets/section_position
+import isonim/editor/views/ct_icons
 
 const
-  textMuted = "#6B6F80"
-  textPrimary = "#ECEDF3"
-  border = "#2A2C3A"
-  accent = "#7C7AED"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #775403)"
 
 const
   pxUnit = PropertyUnitOption(label: "px", code: "px")
@@ -63,7 +77,6 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
   let heightUnit = createSignal(pxUnit)
   let gap = createSignal(0.0)
   let gapUnit = createSignal(pxUnit)
-  let padding = createSignal("0")
   let padTop = createSignal(0.0)
   let padRight = createSignal(0.0)
   let padBottom = createSignal(0.0)
@@ -73,8 +86,6 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
   let padBottomUnit = createSignal(pxUnit)
   let padLeftUnit = createSignal(pxUnit)
   let overflow = createSignal("visible")
-  let flexWrap = createSignal("nowrap")
-  let aspectRatio = createSignal("auto")
   let modeMessage = createSignal("")
   var modeAlive = true
   var modePending = false
@@ -91,7 +102,6 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
     width.val = parseLeadingFloat(findPropertyValue(props, "width", "0"), 0.0)
     height.val = parseLeadingFloat(findPropertyValue(props, "height", "0"), 0.0)
     gap.val = parseLeadingFloat(findPropertyValue(props, "gap", "0"), 0.0)
-    padding.val = findPropertyValue(props, "padding", "0")
     padTop.val = parseLeadingFloat(findPropertyValue(props, "padding-top",
       findPropertyValue(props, "padding", "0")), 0.0)
     padRight.val = parseLeadingFloat(findPropertyValue(props, "padding-right",
@@ -101,16 +111,17 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
     padLeft.val = parseLeadingFloat(findPropertyValue(props, "padding-left",
       findPropertyValue(props, "padding", "0")), 0.0)
     overflow.val = findPropertyValue(props, "overflow", "visible")
-    flexWrap.val = findPropertyValue(props, "flex-wrap", "nowrap")
-    aspectRatio.val = findPropertyValue(props, "aspect-ratio", "auto")
 
   # ----- Layout mode button row ------------------------------------ #
   # Four icon buttons. The active one carries ``data-layout-mode-
   # active="true"`` so the per-section test can pin the choice.
   var modeButtons: array[4, E]
   let modes = ["none", "vertical", "horizontal", "grid"]
-  let modeGlyphs = ["\xE2\x9A\xAC", "\xE2\x86\x95",
-                    "\xE2\x86\x94", "\xE2\x96\xA6"]
+  # CodeTracer icons (name, svg); "none" is extended-icon-set/block.
+  let modeIcons = [("ctExtBlock", ctExtBlock),
+                   ("ctExtArrowsDown", ctExtArrowsDown),
+                   ("ctExtArrowsRight", ctExtArrowsRight),
+                   ("ctExtEditGrid", ctExtEditGrid)]
   # Phase H (2026-05-28): pack the 4 mode buttons inside a single
   # tinted trough so the cluster reads as a tightly-segmented
   # control rather than a row of 4 individually-bordered buttons.
@@ -118,10 +129,9 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
   # and the Figma reference.
   let modeRow = ui(r):
     tdiv(`data-layout-mode-row` = "true",
-         `data-inspector-search-label` = "Layout direction",
-         `data-inspector-search-property` = "display flex-direction",
          display = "flex", flex_direction = "row",
-         background_color = "#1A1B22",
+         flex = "1", min_width = "0",
+         background_color = "var(--isonim-bg-input, #FFFFFF)",
          border_radius = "4px",
          padding = "1px",
          margin = "2px 0"):
@@ -136,8 +146,23 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
               flex = "1", height = "24px",
               border_radius = "3px",
               color = textMuted, font_size = "12px", cursor = "pointer"):
-          text modeGlyphs[i]
-  r.appendChild(parent, modeRow)
+          if modeIcons[i][0].len > 0:
+            newCtIconHostNamed(r, modeIcons[i][0], modeIcons[i][1])
+          else:
+            text modeIcons[i][1]
+  # The mode row and, after it, the flex wrap and grid track entry points.
+  let modeLine = ui(r):
+    tdiv(`data-layout-mode-line` = "true", display = "flex",
+         flex_direction = "row", align_items = "center", gap = "4px",
+         min_width = "0")
+  r.appendChild(modeLine, modeRow)
+  r.appendChild(parent, modeLine)
+  # The Wrap row's wiring, shared with `Enable flex wrap` so both commit at
+  # the scope chosen on either; the controls' entry points open them here.
+  let wrapWiring = vm.inspectorRowWiring("flex-wrap")
+  let controlsFocus = newLayoutControlsFocus()
+  mountLayoutModeExtras[R, E](r, modeLine, vm, layoutMode, modeMessage,
+    wrapWiring, controlsFocus)
   var modeDiagnostic: E
   let diagnostic = ui(r):
     tdiv(ref = modeDiagnostic, `data-layout-mode-message` = "true", role = "status",
@@ -162,9 +187,12 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
   var scopeElement = ""
   var scopesMounted = false
   let mountOwner = getOwner()
-  onCleanup(proc() =
-    if disposeScopes != nil: disposeScopes())
-  proc mountScopeDetails(property: string; wiring: InspectorRowWiring) =
+  # The mode wirings are re-created per selection under a root of their own
+  # (a child of the section's owner, so it is disposed with the section);
+  # the section's raw CSS registry is looked up here, where the section
+  # provides it.
+  let sectionCss = useInspectorSectionCss()
+  proc mountScopeDetails(property: string; wiring: InspectorRowWiring; field: E) =
     proc details(): string =
       let selected = wiring.selectedSourceScope()
       if selected.isNone: return property & ": no mapped source scope."
@@ -191,6 +219,9 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
            margin = "2px 0 6px", overflow_wrap = "anywhere"):
         text details()
     r.appendChild(scopeHost, info)
+    # Shown when asked for: the field's tooltip. The note is hidden in the
+    # Inspector (browser.nim, "scope details").
+    r.setAttribute(field, "title", details())
 
   createRenderEffect proc() =
     let story = vm.selectedStory.val
@@ -206,13 +237,15 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
         disposeScopes = dispose
         displayWiring = vm.inspectorRowWiring("display")
         directionWiring = vm.inspectorRowWiring("flex-direction")
+        sectionCss.registerSectionCssRow(displayWiring)
+        sectionCss.registerSectionCssRow(directionWiring)
         for (property, wiring) in [("display", displayWiring), ("flex-direction", directionWiring)]:
-          let strip = renderCompactChoiceRow[R, E](r, property,
+          let strip = renderCompactChoiceRow[R, E](r, inspectorFieldName(property),
             "Choose layout source scope for " & property, wiring.scopeOptions,
             visibleLimit = 2)
           r.setAttribute(strip.root, "data-layout-source-scope-property", property)
           r.appendChild(scopeHost, strip.root)
-          mountScopeDetails(property, wiring)))
+          mountScopeDetails(property, wiring, strip.root)))
     inc generation
     scopeGeneration.val = generation
 
@@ -223,7 +256,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
     let activate = proc() =
       if not modeAlive or modePending: return
       if not vm.workspacePermissions.val.writeSource:
-        modeMessage.val = "This workspace is read-only for source changes."
+        modeMessage.val = "This project is view-only, so changes cannot be saved."
         return
       if not hasSourceWriter():
         layoutMode.val = slug # Explicit preview/library composition.
@@ -267,7 +300,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
       let changes = layoutModeChanges(findPropertyValue(props, "display", "block"),
         findPropertyValue(props, "flex-direction", "row"), slug)
       var reason = ""
-      if not vm.workspacePermissions.val.writeSource: reason = "This workspace is read-only for source changes."
+      if not vm.workspacePermissions.val.writeSource: reason = "This project is view-only, so changes cannot be saved."
       elif hasSourceWriter():
         if not vm.sourceAdapterReady.val: reason = "Loading editable properties."
         elif changes.len > 1: reason = "The editor cannot safely change both layout declarations together yet."
@@ -286,8 +319,8 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
     bindModeClick(modeButtons[i], slug)
   # Phase H: the active mode pill now reads as a quiet raised inset
   # (matching the Figma reference's near-white pill in light theme).
-  # In our dark theme we lift the active mode to ``#262838`` — a
-  # subtle elevation above the trough's ``#1A1B22`` — and pair it
+  # The active mode lifts to ``--isonim-bg-hover`` — a
+  # subtle elevation above the input trough — and pair it
   # with a faint hairline to mimic Figma's chip border. The previous
   # accent (#7C7AED) violet pill competed with the much more
   # consequential variable-binding accent elsewhere in the panel.
@@ -298,47 +331,36 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
       r.setAttribute(modeButtons[i], "data-layout-mode-active",
         if isActive: "true" else: "false")
       r.setStyle(modeButtons[i], "background-color",
-        if isActive: "#262838" else: "transparent")
+        if isActive: "var(--isonim-bg-elevated, #EAE6DD)" else: "transparent")
       r.setStyle(modeButtons[i], "color",
         if isActive: textPrimary else: textMuted)
       r.setStyle(modeButtons[i], "box-shadow",
-        if isActive: "0 0 0 1px #2A2C3A" else: "none")
+        if isActive: "0 0 0 1px var(--isonim-border-elevated, #E5E0D7)" else: "none")
 
-  # ----- W / H + constraint icon row ------------------------------- #
-  # Two numeric rows + a placeholder constraint glyph. The glyph is a
-  # data marker for the per-section test; Phase G+1 wires a real
-  # constraint editor.
-  # A width without its height is half a question.
-  discard r.mountPropertyRowPair(parent,
+  # ----- W / H + constraint ---------------------------------------- #
+  # W above H, 4px apart -- stacked full width, like X / Y in Position.
+  var whStack: E
+  let whStackRow = ui(r):
+    tdiv(ref = whStack, `data-layout-wh-stack` = "true",
+          display = "flex", flex_direction = "column",
+          gap = "4px", width = "100%")
+  r.appendChild(parent, whStackRow)
+  discard r.mountPropertyRow(whStack,
     propertyRowNumeric(
     name = "W", value = width, unit = widthUnit, units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("width"),
     onBindRequest = vm.inspectorBindRequestHandler("width"),
     onDetachRequest = vm.inspectorDetachRequestHandler("width"),
-    wiring = vm.inspectorRowWiring("width")),
+    wiring = vm.inspectorRowWiring("width")))
+  discard r.mountPropertyRow(whStack,
     propertyRowNumeric(
     name = "H", value = height, unit = heightUnit, units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("height"),
     onBindRequest = vm.inspectorBindRequestHandler("height"),
     onDetachRequest = vm.inspectorDetachRequestHandler("height"),
     wiring = vm.inspectorRowWiring("height")))
-  # Phase H (2026-05-28): the constraint indicator reads as a quiet
-  # icon-and-hint row. The Figma reference puts the constraint
-  # affordance as a small bracket glyph on the right edge next to W/H;
-  # we keep the row for the headless test contract but render it
-  # without the bordered chrome that competed with the alignment
-  # cluster pills above.
-  let constraintRow = ui(r):
-    tdiv(`data-layout-constraint` = "true",
-         display = "flex", align_items = "center", gap = "6px",
-         padding = "2px 0", font_size = "11px", color = textMuted):
-      tdiv(width = "18px", height = "18px",
-            display = "flex", align_items = "center",
-            justify_content = "center",
-            color = textMuted):
-        text "\xE2\x9F\x8B"
-      text "Constraints (auto)"
-  r.appendChild(parent, constraintRow)
+  # The constraint control (Section catalogue: "W/H + constraint").
+  mountLayoutConstraintButton[R, E](r, parent, vm, controlsFocus)
 
   # ----- Gap (visible only for flex / grid) ------------------------ #
   var gapHostEl: E
@@ -363,38 +385,52 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
   let padHost = ui(r):
     tdiv(ref = padHostEl,
          `data-layout-padding-host` = "true",
-         display = "flex", flex_direction = "column")
+         display = "flex", flex_direction = "column"):
+      # Its own label: without it the T / R / B / L rows read as part of
+      # the Constraints control just above them (Nikolay, 2026-12-05).
+      tdiv(`data-layout-padding-label` = "true",
+           padding = "8px 0 4px", font_size = "11px", color = textMuted):
+        text "Padding"
   r.appendChild(parent, padHost)
-  discard r.mountPropertyRow(padHostEl, propertyRowText(
-    name = "Padding", value = padding,
-    bindingReactive = vm.inspectorBindingThunk("padding"),
-    onBindRequest = vm.inspectorBindRequestHandler("padding"),
-    onDetachRequest = vm.inspectorDetachRequestHandler("padding"),
-    wiring = vm.inspectorRowWiring("padding")))
+  # One wiring per padding side, shared by its row and the box model's field
+  # for that side, so a scope chosen on either is the scope both commit at.
+  var padWirings: array[4, InspectorRowWiring]
+  for i, side in boxSides:
+    padWirings[i] = vm.inspectorRowWiring("padding-" & side)
   discard r.mountPropertyRow(padHostEl, propertyRowNumeric(
     name = "Pad top", value = padTop, unit = padTopUnit, units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("padding-top"),
     onBindRequest = vm.inspectorBindRequestHandler("padding-top"),
     onDetachRequest = vm.inspectorDetachRequestHandler("padding-top"),
-    wiring = vm.inspectorRowWiring("padding-top")))
+    wiring = padWirings[0]))
   discard r.mountPropertyRow(padHostEl, propertyRowNumeric(
     name = "Pad right", value = padRight, unit = padRightUnit, units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("padding-right"),
     onBindRequest = vm.inspectorBindRequestHandler("padding-right"),
     onDetachRequest = vm.inspectorDetachRequestHandler("padding-right"),
-    wiring = vm.inspectorRowWiring("padding-right")))
+    wiring = padWirings[1]))
   discard r.mountPropertyRow(padHostEl, propertyRowNumeric(
     name = "Pad bottom", value = padBottom, unit = padBottomUnit, units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("padding-bottom"),
     onBindRequest = vm.inspectorBindRequestHandler("padding-bottom"),
     onDetachRequest = vm.inspectorDetachRequestHandler("padding-bottom"),
-    wiring = vm.inspectorRowWiring("padding-bottom")))
+    wiring = padWirings[2]))
   discard r.mountPropertyRow(padHostEl, propertyRowNumeric(
     name = "Pad left", value = padLeft, unit = padLeftUnit, units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("padding-left"),
     onBindRequest = vm.inspectorBindRequestHandler("padding-left"),
     onDetachRequest = vm.inspectorDetachRequestHandler("padding-left"),
-    wiring = vm.inspectorRowWiring("padding-left")))
+    wiring = padWirings[3]))
+  # ----- Visual box model ------------------------------------------ #
+  # Editor spec "Specialized Editors": "Visual box model". A disclosure under
+  # the padding rows (`Show box model controls`); its padding sides commit
+  # through the rows' wirings above.
+  mountSectionBoxModel[R, E](r, padHostEl, vm, padWirings)
+  # ----- Auto layout, grid, constraints ---------------------------- #
+  # After padding, as the catalogue orders Layout: "gap, padding, alignment
+  # children, overflow".
+  mountLayoutControls[R, E](r, parent, vm, layoutMode, wrapWiring,
+    controlsFocus)
   # ----- Overflow choice ------------------------------------------- #
   discard r.mountPropertyRow(parent, propertyRowChoice(
     name = "Overflow", value = overflow,
@@ -407,12 +443,3 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
     onBindRequest = vm.inspectorBindRequestHandler("overflow"),
     onDetachRequest = vm.inspectorDetachRequestHandler("overflow"),
     wiring = vm.inspectorRowWiring("overflow")))
-
-  discard r.mountPropertyRow(parent, propertyRowChoice(
-    name = "Wrap", value = flexWrap,
-    options = @[(label: "No wrap", value: "nowrap"),
-      (label: "Wrap", value: "wrap"), (label: "Reverse", value: "wrap-reverse")],
-    wiring = vm.inspectorRowWiring("flex-wrap")))
-  discard r.mountPropertyRow(parent, propertyRowText(
-    name = "Aspect ratio", value = aspectRatio,
-    wiring = vm.inspectorRowWiring("aspect-ratio")))

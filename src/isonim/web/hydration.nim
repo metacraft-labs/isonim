@@ -16,6 +16,11 @@ when not defined(js):
   {.error: "isonim/web/hydration requires the JS backend".}
 
 import std/jsffi
+when defined(js) and defined(isonimInternalReplayReads):
+  import isonim/core/clock
+  import isonim/core/private/replay_reads
+else:
+  template refuseReadReplay(clock, operation: untyped) = discard
 import isonim/web/dom_api
 import isonim/web/client
 import isonim/rxcore
@@ -28,6 +33,7 @@ proc gatherHydratable*(element: Node, root: cstring = cstring"") =
   ## Scans element for descendants with `data-hk` attributes and populates
   ## `sharedConfig.registry`.  If `root` is non-empty only keys that start
   ## with `root` are collected.
+  refuseReadReplay(currentClock, "gatherHydratable")
   if sharedConfig.registry == nil:
     sharedConfig.registry = newHydrationRegistry()
 
@@ -58,6 +64,7 @@ proc getNextElement*(tmplFn: proc(): Node): Node =
   ## During hydration returns the existing DOM node from the registry
   ## (keyed by the current hydration key).  Outside hydration, or if
   ## no matching node is found, falls back to calling `tmplFn()`.
+  refuseReadReplay(currentClock, "getNextElement")
   if not isHydrating():
     return tmplFn()
 
@@ -81,6 +88,7 @@ proc getNextElement*(tmplFn: proc(): Node): Node =
 proc getNextMatch*(el: Node, nodeName: cstring): Node =
   ## Walks nextSibling from `el` looking for a node whose nodeName matches.
   ## Returns the matching node or nil.
+  refuseReadReplay(currentClock, "getNextMatch")
   var current = el.nextSibling
   while not current.isNodeNil:
     var curName: cstring
@@ -97,6 +105,7 @@ proc getNextMatch*(el: Node, nodeName: cstring): Node =
 proc getNextMarker*(start: Node): (Node, seq[Node]) =
   ## Walks from `start` collecting nodes until a comment node (nodeType 8)
   ## is found. Returns the comment node and the list of in-between nodes.
+  refuseReadReplay(currentClock, "getNextMarker")
   var nodes: seq[Node] = @[]
   var current = start
   while not current.isNodeNil:
@@ -153,6 +162,7 @@ proc claimElement*(tag: cstring): Node =
   ## key, when it is a `tag`; nil otherwise (the caller creates a new one,
   ## and the miss is counted in `hydrationMismatches`). Consumes the key
   ## either way, as `getNextElement` does.
+  refuseReadReplay(currentClock, "claimElement")
   let key = getHydrationKey()
   if sharedConfig.registry == nil:
     {.emit: "isonimHy.mismatches++;".}
@@ -173,15 +183,59 @@ proc hydrationAppend*(parent, child: Node): bool =
   ## During hydration, places `child` in `parent` when `parent` is an
   ## adopted server element (see the module doc). Returns false when it is
   ## not, and the caller appends as usual.
+  refuseReadReplay(currentClock, "hydrationAppend")
   var adopted: bool
   {.emit: [adopted, " = (", parent, " != null && ", parent, ".__isonimHy === true);"].}
   if adopted:
     {.emit: ["isonimHy.append(", parent, ", ", child, ");"].}
   adopted
 
+proc hydrationAppendRaw*(parent: Node; html: cstring): bool =
+  ## During hydration, places the nodes of a `raw` fragment in `parent`
+  ## when `parent` is an adopted server element: if the server's nodes at
+  ## the cursor are equal (`isEqualNode`) to what `html` parses to, they
+  ## are kept and the cursor moves past them; otherwise the mismatch is
+  ## counted and the parsed nodes go in at the cursor (the server's stale
+  ## ones are removed as unclaimed). Returns false when `parent` is not
+  ## adopted, and the caller appends as usual.
+  var adopted: bool
+  {.emit: [adopted, " = (", parent, " != null && ", parent, ".__isonimHy === true);"].}
+  if not adopted:
+    return false
+  {.emit: ["""
+    var tpl = document.createElement('template');
+    tpl.innerHTML = """, html, """;
+    var fresh = Array.prototype.slice.call(tpl.content.childNodes);
+    var cur = """, parent, """.__isonimHyCursor;
+    if (cur && cur.parentNode !== """, parent, """) cur = null;
+    var n = cur, same = true;
+    for (var i = 0; i < fresh.length; i++) {
+      if (!n || !n.isEqualNode(fresh[i])) { same = false; break; }
+      n = n.nextSibling;
+    }
+    if (same) {
+      """, parent, """.__isonimHyCursor = n;
+    } else {
+      isonimHy.mismatches++;
+      for (var j = 0; j < fresh.length; j++) """, parent, """.insertBefore(fresh[j], cur);
+    }
+  """].}
+  true
+
+proc hydrationKeepContent*(node: Node) =
+  ## During hydration, when `node` is an adopted server element: its
+  ## current children are now the client's, and are kept when hydration
+  ## ends. The web renderer calls this when it leaves an adopted element's
+  ## text as the server sent it instead of writing it again (the text node
+  ## is the one the client would have written, so nothing claims it
+  ## otherwise and it would be removed as unclaimed).
+  {.emit: ["if (", node, " != null && ", node, ".__isonimHy === true) ",
+           node, ".__isonimHyCursor = null;"].}
+
 proc hydrationMismatches*(): int =
   ## Elements the last `hydrate` could not adopt (no server element with
   ## their key, or one with another tag).
+  refuseReadReplay(currentClock, "hydrationMismatches")
   {.emit: [result, " = isonimHy.mismatches;"].}
 
 # ---------------------------------------------------------------------------
@@ -199,6 +253,7 @@ proc runHydrationEvents*() =
   ## e.g. un-toggle the checkbox the user just toggled. The original is
   ## available to handlers as `event.isonimReplayOf`. Default actions the
   ## browser already took (a navigation, a form submission) are not undone.
+  refuseReadReplay(currentClock, "runHydrationEvents")
   if sharedConfig.events.isNil:
     return
 
@@ -206,15 +261,24 @@ proc runHydrationEvents*() =
   {.emit: [length, " = ", sharedConfig.events, ".length;"].}
 
   for i in 0 ..< length:
-    var el, ev: JsObject
+    var el, ev, snapshot: JsObject
     {.emit: [el, " = ", sharedConfig.events, "[", i, "][0];"].}
     {.emit: [ev, " = ", sharedConfig.events, "[", i, "][1];"].}
+    {.emit: [snapshot, " = ", sharedConfig.events, "[", i, "][2] || {};"].}
     {.emit: ["""
       var target = (""", ev, """.target && """, ev, """.target.nodeType === 1) ? """, ev, """.target : """, el, """;
+      var saved = """, snapshot, """;
+      if ('value' in saved) target.value = saved.value;
+      if ('checked' in saved) target.checked = saved.checked;
+      if ('textContent' in saved) target.textContent = saved.textContent;
       var replay = """, ev, """;
       if (typeof Event === 'function' && """, ev, """ instanceof Event) {
         replay = new Event(""", ev, """.type, {bubbles: """, ev, """.bubbles,
           cancelable: """, ev, """.cancelable, composed: """, ev, """.composed});
+        for (var key of ['key','code','ctrlKey','shiftKey','altKey','metaKey','clientX','clientY','button']) {
+          if (key in saved) Object.defineProperty(replay, key, {value: saved[key]});
+        }
+        Object.defineProperty(replay, 'isonimSnapshot', {value: saved});
         Object.defineProperty(replay, 'isonimReplayOf', {value: """, ev, """});
       }
       target.dispatchEvent(replay);
@@ -242,6 +306,8 @@ proc hydrate*(code: proc(): Node, element: Element,
   ## Without a `_$HY` (no server-rendered page), or when it is already
   ## done, this is `render`.
 
+  refuseReadReplay(currentClock, "hydrate")
+
   # Check if _$HY exists and whether hydration was already completed
   var hyExists, hyDone: bool
   {.emit: [hyExists, " = (typeof globalThis._$HY !== 'undefined' && globalThis._$HY != null);"].}
@@ -253,7 +319,8 @@ proc hydrate*(code: proc(): Node, element: Element,
 
   if hyDone:
     # Hydration already done or no SSR context — fall back to normal render
-    discard render(code, element)
+    let dispose = render(code, element)
+    if getOwner() != nil: onCleanup(dispose)
     return
 
   # Wire up sharedConfig from globalThis._$HY
@@ -279,15 +346,20 @@ proc hydrate*(code: proc(): Node, element: Element,
   )
   {.emit: "isonimHy.mismatches = 0; isonimHy.adopted = [];".}
 
+  var disposeHydrated: proc()
   try:
     gatherHydratable(element.Node, renderId)
     createRoot proc(dispose: proc()) =
+      disposeHydrated = dispose
       let node = untrack(proc(): Node = code())
       if not node.isNodeNil and node.parentNode != element.Node:
         element.Node.appendChild(node)
   finally:
     {.emit: "isonimHy.finish();".}
     sharedConfig.context = nil
+
+  # A nested hydration root belongs to the enclosing application lifecycle.
+  if getOwner() != nil: onCleanup(disposeHydrated)
 
   # Take the queue (the bootstrap stops recording), then replay it.
   {.emit: "globalThis._$HY.events = null;".}
@@ -296,6 +368,13 @@ proc hydrate*(code: proc(): Node, element: Element,
 
   # Mark hydration as done
   sharedConfig.done = true
+  # The registry is hydration's bookkeeping, read only while hydrating
+  # (`getNextElement`, `claimElement`). The server nodes no client code
+  # claimed are still in it (an element with a hydration key inside markup
+  # the client inserts as is, such as rendered rich text); dropping it lets
+  # the application remove those nodes without the registry keeping them
+  # alive for the life of the page.
+  sharedConfig.registry = nil
   {.emit: ["if (globalThis._$HY) { globalThis._$HY.mismatches = isonimHy.mismatches; globalThis._$HY.done = true; }"].}
   if hydrationMismatches() > 0:
     {.emit: "console.warn('isonim hydrate: ' + isonimHy.mismatches + ' element(s) had no server-rendered match and were created anew');".}

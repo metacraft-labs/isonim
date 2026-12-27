@@ -158,7 +158,7 @@ else:
 # ---------------------------------------------------------------------------
 
 when defined(reprobuildHcr):
-  {.passL: "-lrepro_hcr_agent".}
+  {.passl: "-lrepro_hcr_agent".}
 
   proc rbHcrWantsReloadRaw(): bool
     {.importc: "rb_hcr_wants_reload", header: "repro_hcr_agent.h".}

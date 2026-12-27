@@ -45,7 +45,8 @@
 //   7. The chip's detach affordance hides by default and surfaces on
 //      hover.
 
-import { execSync, spawn } from "node:child_process";
+import { execSync } from "node:child_process";
+import { signalOwnChildGroup, spawnOwnGroup } from "../../tools/own_child_group.mjs";
 import { writeFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -113,10 +114,10 @@ function buildHarness() {
 }
 
 function startPageServer() {
-  pageServer = spawn(
+  pageServer = spawnOwnGroup(
     "python3",
     ["-m", "http.server", String(PAGE_PORT), "--bind", "127.0.0.1"],
-    { cwd: fixtureDir, stdio: "ignore", detached: true },
+    { cwd: fixtureDir, stdio: "ignore" },
   );
   for (let i = 0; i < 60; i++) {
     try {
@@ -182,7 +183,7 @@ test.after(async () => {
     if (browser) await browser.close();
   } catch {}
   try {
-    if (pageServer) process.kill(-pageServer.pid);
+    if (pageServer) signalOwnChildGroup(pageServer);
   } catch {}
 });
 

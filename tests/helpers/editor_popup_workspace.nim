@@ -6,9 +6,10 @@
 ## genuine guarded source writes and diagnoses unsupported declarations readonly.
 ## Production attachment defaults to native inspector editing. The controlled
 ## peer only permits daemon startup; actual suites assert zero agent requests.
-import std/[json, options]
+import std/[importutils, json, options]
+from std/tables import len
 import isonim/editor/[browser, source_browser, workspace, viewmodels, types]
-import isonim/core/signals
+import isonim/core/[clock, nondet, signals]
 import isonim/editor/views/widgets/property_commit
 var items: seq[StoryItem] = @[]
 for i in 0 ..< 100:
@@ -44,6 +45,10 @@ proc readOnly(value: bool) =
 proc tokens() =
   editor.foundations.tokens.val = fixtureTokens()
 proc select(id: cstring): bool = editor.selectInspectorElementById($id)
+proc hasLayer(id: cstring): bool =
+  ## Whether `select` can find `id` in the current Layers list.
+  for row in editor.inspector.layers.val:
+    if row.id == $id: return true
 proc openStory(group, name: cstring): bool =
   for entry in editor.sidebar.groups.val:
     for index, story in entry.items:
@@ -81,10 +86,28 @@ proc attemptCatalogOnlyProperty(property, value: cstring): cstring =
   ## Physical rows and compiled browser outcomes are exercised separately.
   let outcome = editor.commitInspectorValue($property, $value, sskLocalInstance)
   cstring($(%*{"ok": outcome.ok, "message": outcome.message}))
+proc propose(property, value: cstring): cstring =
+  ## Test-only: an agent proposal setting ``property`` of the selected
+  ## element to ``value``, as an agent's proposal carries it (a source plan,
+  ## owned by no history entry), for the native-followup GUI. Staged
+  ## nowhere; the chat's real Accept button accepts it.
+  var plan = SourceEditPlan(property: $property, newValue: $value,
+    scope: pesLocal)
+  for candidate in editor.inspector.selectedElement.val.properties:
+    if candidate.name == $property:
+      plan.file = candidate.sourceFile
+      plan.line = candidate.sourceLine
+      plan.oldValue = candidate.value
+      plan.expectedOldValue = candidate.value
+      plan.schemaKey = candidate.schemaKey
+  cstring(editor.chat.addAgentEditProposal(AgentEditProposal(
+    title: "Set " & $property, summary: "Set " & $property & " to " & $value,
+    sourceEdits: @[plan], selectedEditIndexes: @[0], validity: aepvCurrent)))
 proc snapshot(): cstring =
   var properties = newJArray()
   for property in editor.inspector.selectedElement.val.properties:
-    properties.add %*{"name": property.name, "value": property.value}
+    properties.add %*{"name": property.name, "value": property.value,
+      "owner": property.sourceOwner}
   var bindings = newJObject()
   for property in ["color", "background-color"]:
     let binding = editor.inspectorBindingFor(property)
@@ -101,4 +124,24 @@ proc snapshot(): cstring =
     "sourceInFlight": editor.sourceProjectBuildInFlight, "sourceOperationSerial": editor.sourceProjectOperationSerial,
     "sourceMappingObservers": (if editor.sourceProjectMappings != nil: editor.sourceProjectMappings.observers.len else: 0),
     "sourceGeneration": editor.preview.sourceGeneration.val, "properties": properties}))
-{.emit: ["window.__popupAcceptance = {attemptCatalogOnlyProperty:", attemptCatalogOnlyProperty, ",attemptSelectedNativeProperty:", attemptSelectedNativeProperty, ",catalogOnlyAttempt:", catalogOnlyAttempt, ", observerDetails:", observerDetails, ", openStory:", openStory, ", history:", history, ", clear:", clear, ", activeView:", activeView, ", unmount:", unmount, ", remount:", remount, ", sameClient:", sameClient, ", readOnly:", readOnly, ", tokens:", tokens, ", select:", select, ", snapshot:", snapshot, "};"].}
+{.emit: ["window.__popupAcceptance = {attemptCatalogOnlyProperty:", attemptCatalogOnlyProperty, ",attemptSelectedNativeProperty:", attemptSelectedNativeProperty, ",catalogOnlyAttempt:", catalogOnlyAttempt, ", observerDetails:", observerDetails, ", openStory:", openStory, ", history:", history, ", clear:", clear, ", activeView:", activeView, ", unmount:", unmount, ", remount:", remount, ", sameClient:", sameClient, ", readOnly:", readOnly, ", tokens:", tokens, ", select:", select, ", hasLayer:", hasLayer, ", propose:", propose, ", snapshot:", snapshot, "};"].}
+privateAccess(RealClock)
+proc clockWork(): cstring =
+  ## What the installed clock still has to run: its timers, and the animation
+  ## frames of the nondet seam. Read from the clock's own tables, which hold an
+  ## entry until the callback has run or was cancelled.
+  let clock = RealClock(currentClock)
+  cstring($(%*{"timers": clock.platformTimers.len, "frames": clock.frameCancels.len}))
+proc holdClockWork() =
+  ## Gives the mounted Layers list a long timer and a repeating frame of the
+  ## clock, released the way an editor view releases its own work: by the
+  ## cleanup that closing the UI runs.
+  let timer = nondet.scheduleAt(600_000, proc() = discard)
+  var frame = 0
+  proc tick() = frame = nondet.requestFrame(tick)
+  tick()
+  let release = proc() =
+    nondet.cancel(timer)
+    nondet.cancel(frame)
+  {.emit: ["globalThis.__isonimViewCleanup(document.querySelector('[data-scene-graph-rows]'), ", release, ");"].}
+{.emit: ["Object.assign(window.__popupAcceptance, {clockWork:", clockWork, ", holdClockWork:", holdClockWork, "});"].}

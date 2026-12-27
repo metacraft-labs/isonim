@@ -55,6 +55,19 @@ proc setAttribute*(e: Element, name, value: cstring) {.importcpp: "#.setAttribut
 proc removeAttribute*(e: Element, name: cstring) {.importcpp: "#.removeAttribute(#)".}
 proc getAttribute*(e: Element, name: cstring): cstring {.importcpp: "#.getAttribute(#)".}
 
+# The members of an event that handlers written against the renderer's event
+# type use on every renderer (`MockEvent`, `NativeEvent`, `TerminalEvent`), so
+# that `proc(ev: E) = ev.preventDefault()` or `if ev.key == "Enter": ...`
+# compiles on `WebRenderer` too.
+proc preventDefault*(ev: Event) {.importcpp: "#.preventDefault()".}
+  ## Cancels the browser's default action for `ev`.
+proc stopPropagation*(ev: Event) {.importcpp: "#.stopPropagation()".}
+  ## Stops `ev` from reaching the listeners of the target's ancestors.
+proc key*(ev: Event): cstring {.importcpp: "(#.key || '')".}
+  ## The key of a keyboard event, such as `"Enter"` or `"a"`. An event that is
+  ## not a keyboard event has no key: this is `""` for it, as on the other
+  ## renderers' events, so `$ev.key` never reads an undefined value.
+
 proc addEventListener*(e: Node, event: cstring, handler: EventHandler) {.importcpp: "#.addEventListener(#, #)".}
 proc removeEventListener*(e: Node, event: cstring, handler: EventHandler) {.importcpp: "#.removeEventListener(#, #)".}
 

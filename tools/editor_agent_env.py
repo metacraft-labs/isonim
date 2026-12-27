@@ -19,6 +19,9 @@ ALLOWED = {
     "ISONIM_EDITOR_EPOCH", "ISONIM_EDITOR_TOKEN", "ISONIM_EDITOR_CLI_DIR",
 }
 
+# Variables of the launching process that the provider never inherits.
+WITHHELD = ("ISONIM_EDITOR_BROWSER_BOOTSTRAP", "ISONIM_REVIEW_TOKEN_FILE")
+
 def endpoint_for_routes(endpoint, route_text, platform):
     """Pure route recognition; OS observation happens only at launch."""
     if platform != "linux":
@@ -191,7 +194,11 @@ def main():
     except (OSError, ValueError) as error:
         parser.error(str(error))
     env = dict(os.environ)
-    env.pop("ISONIM_EDITOR_BROWSER_BOOTSTRAP", None)
+    # Neither the browser registration authority nor the review daemon's
+    # launch token file is the provider's: it holds only its scoped control
+    # credential.
+    for name in WITHHELD:
+        env.pop(name, None)
     env.update(values)
     env["ISONIM_EDITOR_ENDPOINT"] = scoped_endpoint(values["ISONIM_EDITOR_ENDPOINT"])
     env["PATH"] = values["ISONIM_EDITOR_CLI_DIR"] + os.pathsep + env.get("PATH", "")

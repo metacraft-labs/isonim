@@ -29,7 +29,20 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The Linux arm64 leg runs on the runner this job chooses: GitHub's hosted
+  # ubuntu-24.04-arm for a public repository, our own arm64 runners otherwise.
+  choose-linux-arm64:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: ubuntu-24.04-arm
+      fallback: '["self-hosted","linux","arm64"]'
+
   reprobuild:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: choose-linux-arm64
     name: ${{ matrix.os }}-${{ matrix.arch }} — repro build/test
     strategy:
       fail-fast: false
@@ -40,7 +53,7 @@ jobs:
             runner: [self-hosted, linux, x64]
           - os: linux
             arch: arm64
-            runner: [self-hosted, linux, arm64]
+            # no `runner`: choose-linux-arm64 names it
           - os: macos
             arch: arm64
             runner: [self-hosted, macos, arm64]
@@ -50,23 +63,11 @@ jobs:
           - os: windows
             arch: arm64
             runner: [self-hosted, windows, arm64]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-
-      - name: Retain the original checkout Git before bootstrap setup
-        if: runner.os == 'Linux' || runner.os == 'macOS'
-        shell: bash
-        run: |
-          checkout_git="$(command -v git)" || exit $?
-          case "$checkout_git" in /*) ;; *) exit 1 ;; esac
-          case "$checkout_git" in *$'\r'*|*$'\n'*) exit 1 ;; esac
-          test "${#checkout_git}" -le 4096 || exit 1
-          test -z "${ISONIM_CHECKOUT_GIT_PATH+x}" || exit 1
-          test -f "$GITHUB_ENV" && test ! -L "$GITHUB_ENV" && test -O "$GITHUB_ENV" || exit 1
-          printf 'ISONIM_CHECKOUT_GIT_PATH=%s\n' "$checkout_git" >> "$GITHUB_ENV"
 
       # Mint a GitHub App installation token via the CI Token Provider
       # app so the reprobuild flake/sibling steps can clone private
@@ -75,8 +76,7 @@ jobs:
       # secrets with visibility ALL from being readable in private repos,
       # so we mint per-run tokens from the app secrets stored at repo
       # level (CI_TOKEN_PROVIDER_APP_ID + CI_TOKEN_PROVIDER_PRIVATE_KEY).
-      # Minted before the sibling clones so the workspace-lock manifest
-      # checkout (private metacraft-manifests) can authenticate.
+      # Minted before the sibling clones so that they can authenticate.
       - name: Mint installation token for cross-repo sibling clones
         id: ci_token
         uses: actions/create-github-app-token@v2
@@ -85,37 +85,18 @@ jobs:
           private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
           owner: metacraft-labs
 
-      # Bootstrap only the locked Python prerequisite; product roles stay below.
-      - name: Materialise Nix for the locked Python capture prerequisite
-        if: runner.os == 'Linux' || runner.os == 'macOS'
-        uses: metacraft-labs/metacraft-github-actions/setup-nix@dev
-        with:
-          gh-token: ${{ steps.ci_token.outputs.token }}
-          token-owner: metacraft-labs
-          substituters: ${{ vars.SUBSTITUTERS }}
-          trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
-
-      - name: Bind the checkout Git templates before entering the owning shell
-        if: runner.os == 'Linux' || runner.os == 'macOS'
-        run: |
-          checkout_git="${ISONIM_CHECKOUT_GIT_PATH:?Original checkout Git was not retained}"
-          case "$checkout_git" in /*) ;; *) exit 1 ;; esac
-          test "$(command -v git)" = "$checkout_git" || exit 1
-          nix shell --inputs-from . nixpkgs#python3 --command "$BASH" -c '
-            test "$(command -v git)" = "$1" || exit 1
-            exec python3 nix/checkout-git-templates.py capture
-          ' isonim-checkout-capture "$checkout_git"
-
       - name: Setup dev env (reprobuild flavor)
         # setup-dev-env clones the siblings listed in .github/sibling-repos at
-        # the workspace-lock-pinned revisions before materialising the env.
+        # the revisions `repro.lock` or the list records before materialising the env.
         # (That file used to be misdescribed here as naming
         # codetracer-trace-format / codetracer-trace-format-nim — neither is nor
-        # was in it; it names isonim's own eight Nim siblings.)
+        # was in it; it names isonim's own Nim siblings.)
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: reprobuild
           gh-token: ${{ steps.ci_token.outputs.token }}
+          substituters: ${{ vars.SUBSTITUTERS }}
+          trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
 
       - name: Admit pinned native Windows Just task runner
         if: runner.os == 'Windows'
@@ -130,24 +111,18 @@ jobs:
         run: dev-exec just check-siblings
 
       - name: repro build
-        # Builds the conventional `build` collection declared in
-        # `repro.nim`. Verifies the primary shipping artefact (the
-        # recorder binary or extension) materialises through the
-        # reprobuild engine identically to `just build`.
+        # Builds everything in `repro.nim` except the `test` collection's
+        # runs: the test binaries and JS bundles, the editor bundles and the
+        # tool binaries the tests spawn. `just build` is this same command.
         run: dev-exec repro build
 
       - name: repro test
-        # Materialises the `test` collection.
+        # Runs the `test` collection: every leg of the Justfile's `test-c`
+        # and `test-js` (repro.nim reads both recipes) plus the editor,
+        # design-review and browser suites. `just test` is this same command,
+        # so there is no separate `just build` / `just test` step: it would
+        # repeat this work.
         run: dev-exec repro test
-
-      - name: just build (cross-check)
-        # Re-runs the legacy `just build` path inside the same env so
-        # we catch silent divergences between `repro build` outputs
-        # and what the dev shell + Justfile produce today.
-        run: dev-exec just build
-
-      - name: just test (cross-check)
-        run: dev-exec just test
 
       # Diagnostics on failure. Three things below are load-bearing:
       #

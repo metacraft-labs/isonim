@@ -12,6 +12,7 @@ import isonim/core/signals
 import isonim/core/computation
 import isonim/dsl/ui
 import isonim/editor/viewmodels
+import isonim/editor/views/ct_icons
 
 type
   ExportFormat* = enum
@@ -30,12 +31,12 @@ type
     suffix*: string
 
 const
-  textMuted = "#6B6F80"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  border = "#2A2C3A"
-  accent = "#7C7AED"
-  bgInput = "#1A1B22"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  border = "var(--isonim-border, #E5E0D7)"
+  accent = "var(--isonim-accent, #775403)"
+  bgInput = "var(--isonim-bg-input, #FFFFFF)"
 
 func formatLabel*(f: ExportFormat): string =
   case f
@@ -100,7 +101,6 @@ proc mountSectionExport*[R, E](r: R; parent: E; vm: EditorVM) =
     var deleteBtnEl: E
     let row = ui(r):
       tdiv(`data-export-row` = $idx,
-            `data-inspector-search-label` = "Export size format suffix",
             display = "flex", flex_direction = "row",
             align_items = "center", gap = "6px",
             padding = "4px 6px",
@@ -152,9 +152,9 @@ proc mountSectionExport*[R, E](r: R; parent: E; vm: EditorVM) =
               line_height = "inherit", background_color = "transparent",
               display = "flex", align_items = "center",
               justify_content = "center",
-              color = textMuted, font_size = "11px",
+              color = textMuted,
               cursor = "pointer"):
-          text "\xC3\x97"
+          r.newCtIconHost(ctUiCloseSm)
     r.appendChild(listEl, row)
     rowControls.add (sizeButton: sizeBtnEl, formatButton: formatBtnEl,
       suffixInput: suffixInputEl, deleteButton: deleteBtnEl)

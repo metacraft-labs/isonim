@@ -14,29 +14,31 @@
 ## surrounding block, no string patching -- the node that showed the value is
 ## the node that updates.
 ##
-## **A separate module, and imported by nothing in the DSL.** The macro emits
-## `editableValue` as an unbound identifier, exactly as it already emits
-## `createRenderEffect`, so the symbol resolves where the block is written
-## rather than where the macro is defined. That keeps the reactive core out of
-## the DSL's dependencies: `dsl/scene_graph_hooks.nim` is documented as
-## staying close to dependency-free because every IsoNim project compiles it,
-## and importing signals there made a scene-graph fixture stop building.
-## `dsl/isomorphic.nim` re-exports this under the editor flag, so a project
-## using `uiIsomorphic` gets it without knowing it exists.
+## **A separate module, reached by the DSL only in an editor build.**
+## `dsl/scene_graph.nim` imports and re-exports it under the editor flag, and
+## the macro emits `editableValue` bound (`bindSym`) through that import, so
+## the symbol resolves where the macro is defined and a project needs no
+## import of its own. It is kept out of `editor/scene_graph_hooks.nim`, which
+## is documented as staying close to dependency-free because every IsoNim
+## project compiles it, and importing signals there made a scene-graph
+## fixture stop building. `dsl/isomorphic.nim` re-exports this under the
+## editor flag, so a project using `uiIsomorphic` gets it without knowing it
+## exists.
 
 import std/tables
 import ../core/[signals, computation]
 
-# Re-exported so the `ui` macro can `bindSym` `createRenderEffect` rather than
-# emitting it unbound.
+# Re-exported so the edit regime of the `ui` macro can `bindSym` what it
+# emits rather than leaving it unbound.
 #
 # An unbound identifier inside a GENERIC proc resolves at the instantiation
 # site, not where the block is written. `uiIsomorphic`'s mount proc is generic
-# over the renderer, so the effects the edit regime emits went looking for
-# `createRenderEffect` in whichever module happened to call the mount -- which
-# is not where the author imported anything. Binding it here resolves it once,
-# in the DSL, and no project has to know. `signals` travels with it for the
-# same reason: reading a cell is `val`, and that lookup has the same problem.
+# over the renderer, so an unbound name the edit regime emitted would be
+# looked up in whichever module happened to call the mount -- which is not
+# where the author imported anything. Binding it in the DSL resolves it once,
+# and no project has to know. Reading a cell is `val`, which is why `signals`
+# is here; `ui.nim` also imports `computation` itself, because every client
+# block, edited or not, emits `createRenderEffect`.
 export signals, computation
 
 var cells = initTable[string, Signal[string]]()

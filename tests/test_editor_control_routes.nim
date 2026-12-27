@@ -3,7 +3,7 @@
 ## state are exercised directly. Test-authored JSON acknowledgements isolate the
 ## transport registry; they do not prove browser application. The separately
 ## registered full GUI/CLI acceptance supplies that real application boundary.
-import std/[json, os, unittest]
+import std/[json, os, strutils, unittest]
 import isonim/editor/design_review/control_routes
 import isonim/core/[signals, owner]
 import isonim/editor/[control, viewmodels]
@@ -14,6 +14,13 @@ proc register(reg: EditorControlRegistry; workspace = "work"): JsonNode =
   rpc(reg, "editor.register", %* {"workspace": workspace, "state": {"revision": 0}}, "browser-bootstrap")["result"]
 proc target(registration: JsonNode): JsonNode =
   %* {"workspace": registration["workspace"], "instance": registration["instance"], "epoch": registration["epoch"]}
+proc scopeOf(registration: JsonNode): ControlScope =
+  ControlScope(workspace: registration["workspace"].getStr, instance: registration["instance"].getStr,
+    epoch: registration["epoch"].getStr)
+proc refusal(body: proc()): string =
+  ## The ControlError message ``body`` raises, or "" when it is admitted.
+  try: body()
+  except ControlError as error: return error.msg
 proc command(registration: JsonNode; id = "op1"): JsonNode =
   result = target(registration)
   result["command"] = %"viewport"
@@ -231,6 +238,113 @@ suite "Editor JSON-RPC scopes and acknowledgement":
     check rpc(reg, "editor.poll", target(browser), browser["browserToken"].getStr())["result"]["commands"].len == 0
     check rpc(reg, "editor.command", command(browser), browser["controlToken"].getStr())["result"]["status"].getStr == "queued"
 
+  test "the exact tab's session admission renews its expired lease":
+    # A stalled tab's first request after the stall may be a chat session
+    # rather than a poll. Its browser credential renews the lease just as a
+    # poll does, with the same identity and scoped agent authority.
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let browser = register(reg)
+    sleep(int(BrowserLeaseSeconds * 1000) + 100)
+    check rpc(reg, "editor.command", command(browser), browser["controlToken"].getStr())["error"]["message"].getStr == "disconnected_instance"
+    let scope = reg.validateBrowserScope(target(browser), browser["browserToken"].getStr(), renewLease = true)
+    check scope.instance == browser["instance"].getStr and scope.epoch == browser["epoch"].getStr
+    check reg.bindConversation(scope, "chat").token.len > 0
+    check rpc(reg, "editor.command", command(browser), browser["controlToken"].getStr())["result"]["status"].getStr == "queued"
+
+  test "another tab, an agent or a stale identity cannot renew or use an expired lease":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let first = register(reg)
+    let second = register(reg)
+    sleep(int(BrowserLeaseSeconds * 1000) + 100)
+    # The second tab is live again; its credential still has no authority over the first.
+    check rpc(reg, "editor.poll", target(second), second["browserToken"].getStr())["result"]["commands"].len == 0
+    check refusal(proc() = discard reg.validateBrowserScope(target(first), second["browserToken"].getStr(), renewLease = true)) == "browser_credential_required"
+    check refusal(proc() = discard reg.validateBrowserScope(target(first), first["controlToken"].getStr(), renewLease = true)) == "browser_credential_required"
+    check refusal(proc() = discard reg.validateBrowserScope(target(first), "", renewLease = true)) == "browser_credential_required"
+    check refusal(proc() = discard reg.validateBrowserScope(target(second), first["browserToken"].getStr(), renewLease = true)) == "browser_credential_required"
+    var crossed = target(first)
+    crossed["epoch"] = second["epoch"]
+    check refusal(proc() = discard reg.validateBrowserScope(crossed, first["browserToken"].getStr(), renewLease = true)) == "stale_connection_epoch"
+    crossed = target(first)
+    crossed["workspace"] = %"other"
+    check refusal(proc() = discard reg.validateBrowserScope(crossed, first["browserToken"].getStr(), renewLease = true)) == "wrong_workspace"
+    crossed = target(first)
+    crossed["instance"] = %"forged"
+    check refusal(proc() = discard reg.validateBrowserScope(crossed, first["browserToken"].getStr(), renewLease = true)) == "stale_instance"
+    # None of those attempts renewed the first tab's lease.
+    check rpc(reg, "editor.command", command(first), first["controlToken"].getStr())["error"]["message"].getStr == "disconnected_instance"
+    check refusal(proc() = discard reg.bindConversation(scopeOf(first), "chat")) == "disconnected_instance"
+
+  test "a gone tab stays refused: no renewal keeps it expired and disconnection is final":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let silent = register(reg)
+    let closed = register(reg)
+    check rpc(reg, "editor.disconnect", target(closed), closed["browserToken"].getStr())["result"]["disconnected"].getBool
+    sleep(int(BrowserLeaseSeconds * 1000) + 100)
+    # A tab that sends nothing renews nothing: agents and new chats are refused.
+    check rpc(reg, "editor.command", command(silent), silent["controlToken"].getStr())["error"]["message"].getStr == "disconnected_instance"
+    check refusal(proc() = discard reg.bindConversation(scopeOf(silent), "chat")) == "disconnected_instance"
+    # A disconnected tab cannot be revived by its own exact browser credential.
+    check refusal(proc() = discard reg.validateBrowserScope(target(closed), closed["browserToken"].getStr(), renewLease = true)) == "disconnected_instance"
+    check refusal(proc() = discard reg.bindConversation(scopeOf(closed), "chat")) == "disconnected_instance"
+
+  test "a non-renewing browser route still refuses an expired lease and does not renew it":
+    # Renewal is opt-in for session admission. Any other caller of
+    # validateBrowserScope keeps requiring a live lease.
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let browser = register(reg)
+    sleep(int(BrowserLeaseSeconds * 1000) + 100)
+    check refusal(proc() = discard reg.validateBrowserScope(target(browser), browser["browserToken"].getStr())) == "disconnected_instance"
+    check rpc(reg, "editor.command", command(browser), browser["controlToken"].getStr())["error"]["message"].getStr == "disconnected_instance"
+    check refusal(proc() = discard reg.bindConversation(scopeOf(browser), "chat")) == "disconnected_instance"
+
+  test "re-registration retires the identity it replaces even when the disconnect was lost":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let old = register(reg, "a")
+    let chat = reg.bindConversation(reg.validateBrowserScope(target(old), old["browserToken"].getStr()), "chat")
+    # The workspace switch's disconnect never arrives; the new registration names the old identity.
+    var replaces = target(old)
+    replaces["browserToken"] = old["browserToken"]
+    let fresh = rpc(reg, "editor.register", %* {"workspace": "b", "state": {"revision": 0}, "replaces": replaces},
+      "browser-bootstrap")["result"]
+    check fresh["instance"] != old["instance"]
+    check refusal(proc() = discard reg.validateBrowserScope(target(old), old["browserToken"].getStr(), renewLease = true)) == "disconnected_instance"
+    check rpc(reg, "editor.poll", target(old), old["browserToken"].getStr())["error"]["message"].getStr == "disconnected_instance"
+    check rpc(reg, "editor.command", command(old), chat.token)["error"]["message"].getStr == "disconnected_instance"
+    # Its scoped agent credentials are withdrawn, as by an explicit disconnect.
+    check refusal(proc() = discard reg.rebindConversation(chat, "resurrected")) == "revoked_control_scope"
+    check rpc(reg, "editor.poll", target(fresh), fresh["browserToken"].getStr())["result"]["commands"].len == 0
+
+  test "only the replaced identity's exact credential retires it; a bad claim never blocks registration":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let victim = register(reg)
+    let other = register(reg)
+    let exact = victim["browserToken"].getStr()
+    # Only an exact, whole credential retires: empty, missing, truncated, a
+    # prefix and a non-string are each a bad claim. An agent can hold the
+    # bootstrap and its tab's identity, so this comparison is what keeps it
+    # from retiring that tab.
+    for (field, value) in [("browserToken", other["browserToken"]), ("browserToken", victim["controlToken"]),
+        ("browserToken", %""), ("browserToken", %exact[0 ..< exact.len - 1]), ("browserToken", %exact[0 ..< 1]),
+        ("browserToken", %(exact & "0")), ("browserToken", %0), ("browserToken", newJNull()),
+        ("epoch", other["epoch"]), ("workspace", %"elsewhere")]:
+      var claim = target(victim)
+      claim["browserToken"] = victim["browserToken"]
+      claim[field] = value
+      let fresh = rpc(reg, "editor.register", %* {"workspace": "work", "state": {"revision": 0}, "replaces": claim},
+        "browser-bootstrap")
+      check fresh{"result"}{"instance"}.getStr.len > 0
+    block missingToken:
+      let claim = target(victim)
+      let fresh = rpc(reg, "editor.register", %* {"workspace": "work", "state": {"revision": 0}, "replaces": claim},
+        "browser-bootstrap")
+      check fresh{"result"}{"instance"}.getStr.len > 0
+    for claim in [%"not-an-object", %* {"instance": "unknown", "browserToken": "x"}]:
+      check rpc(reg, "editor.register", %* {"workspace": "work", "state": {"revision": 0}, "replaces": claim},
+        "browser-bootstrap"){"result"}{"instance"}.getStr.len > 0
+    check rpc(reg, "editor.poll", target(victim), victim["browserToken"].getStr())["result"]["commands"].len == 0
+    check rpc(reg, "editor.command", command(victim), victim["controlToken"].getStr())["result"]["status"].getStr == "queued"
+
   test "unknown request fields never enter stored operation activity":
     let reg = newEditorControlRegistry("browser-bootstrap")
     let browser = register(reg)
@@ -356,6 +470,97 @@ suite "browser-origin inspector source admission":
     viewport["request"]["viewportWidth"] = %0
     check rpc(registry,"editor.inspector-source",viewport,browser["browserToken"].getStr())["error"]["message"].getStr() == "invalid_inspector_viewport"
 
+  test "an undo's expected priority is admitted as important or normal only":
+    # A priority changed since staging is checked: an undo or redo of a
+    # native edit sends the priority its write reported; the worker refuses a
+    # change since. Anything else is refused at admission.
+    let registry = newEditorControlRegistry("browser-bootstrap")
+    let browser = register(registry)
+    let credential = browser["browserToken"].getStr()
+    for (id, priority) in [("priority-1", "important"), ("priority-2", "normal")]:
+      let admitted = inspectorSource(browser, id)
+      admitted["request"]["expectedPriority"] = %priority
+      let reply = rpc(registry,"editor.inspector-source",admitted,credential)
+      check reply{"error"} == nil
+      check reply{"result", "status"}.getStr() == "running"
+    for malformed in [%"IMPORTANT", %"", %1, newJNull(), %true]:
+      let refused = inspectorSource(browser, "priority-bad")
+      refused["request"]["expectedPriority"] = malformed
+      check rpc(registry,"editor.inspector-source",refused,credential)["error"]["message"].getStr() == "invalid_inspector_source_field_type"
+
+  test "a removal's undo receipt is admitted only in its exact shape":
+    # Reset / Fill Delete remove a declaration (empty value); undo hands the
+    # native writer the removal's line receipt (editor spec "Universal
+    # Patterns": undo puts back exactly the line it removed).
+    let registry = newEditorControlRegistry("browser-bootstrap")
+    let browser = register(registry)
+    let credential = browser["browserToken"].getStr()
+    let removal = inspectorSource(browser, "removal-1")
+    removal["request"]["value"] = %""
+    let removalReply = rpc(registry,"editor.inspector-source",removal,credential)
+    check removalReply{"error"} == nil
+    check removalReply{"result", "status"}.getStr() == "running"
+    proc receipt(): JsonNode =
+      %* {"file": "stories.nim", "offset": 12, "before": "#action { width:120px; }\n",
+        "after": "#action { }\n", "unique": true,
+        "afterHash": "0123456789012345678901234567890123456789"}
+    let restore = inspectorSource(browser, "restore-1")
+    restore["request"]["expectedValue"] = %""
+    restore["request"]["restoreWrite"] = receipt()
+    let restoreReply = rpc(registry,"editor.inspector-source",restore,credential)
+    check restoreReply{"error"} == nil
+    check restoreReply{"result", "status"}.getStr() == "running"
+    var malformed: seq[JsonNode] = @[%"stories.nim", newJNull(), newJArray()]
+    for (key, value) in [("file", %1), ("offset", %"12"), ("offset", %(-1)),
+        ("before", %1), ("after", newJNull()), ("unique", %"true"),
+        ("afterHash", %"short"), ("extra", %"field")]:
+      var shape = receipt()
+      shape[key] = value
+      malformed.add shape
+    var missing = receipt()
+    missing.delete("afterHash")
+    malformed.add missing
+    for index, shape in malformed:
+      let request = inspectorSource(browser, "restore-bad-" & $index)
+      request["request"]["restoreWrite"] = shape
+      check rpc(registry,"editor.inspector-source",request,credential)["error"]["message"].getStr() == "invalid_inspector_source_field_type"
+
+  test "the preview's condition answers are admitted only bounded and well formed":
+    # The edit target at a width honours the preview's conditions: an edit
+    # carries the preview's matchMedia / CSS.supports answers ({prelude:
+    # holds}); the native worker checks the same bounds again
+    # (`validEditConditions`).
+    let registry = newEditorControlRegistry("browser-bootstrap")
+    let browser = register(registry)
+    let credential = browser["browserToken"].getStr()
+    let good = inspectorSource(browser, "conditions-good")
+    good["request"]["conditions"] = %*{"@media (prefers-color-scheme: dark)": true,
+      "@SUPPORTS (display: grid)": false}
+    check rpc(registry,"editor.inspector-source",good,credential){"error"} == nil
+    var many = newJObject()
+    for index in 0 ..< maxEditConditionAnswers: many["@media (min-width: " & $index & "px)"] = %true
+    let atCap = inspectorSource(browser, "conditions-cap")
+    atCap["request"]["conditions"] = many
+    check rpc(registry,"editor.inspector-source",atCap,credential){"error"} == nil
+    var tooMany = many.copy()
+    tooMany["@media (min-width: 9999px)"] = %false
+    var bad: seq[JsonNode] = @[%"@media print", newJArray(), tooMany,
+      %*{"@layer base": true}, %*{"@container (min-width: 1px)": true},
+      %*{"@mediafoo (x)": true}, %*{"(max-width: 1px)": true},
+      %*{"@media print": "true"}, %*{"@media print": 1}]
+    var long = newJObject()
+    long["@media " & "(min-width: 1px) and ".repeat(30)] = %true
+    check long.len == 1
+    bad.add long
+    for index, conditions in bad:
+      let request = inspectorSource(browser, "conditions-bad-" & $index)
+      request["request"]["conditions"] = conditions
+      check rpc(registry,"editor.inspector-source",request,credential)["error"]["message"].getStr() ==
+        "invalid_inspector_source_conditions"
+    check validEditConditions(tooMany).contains("at most 64")
+    check validEditConditions(%*{"@layer base": true}).contains("@media or @supports")
+    check validEditConditions(long).contains("512 bytes")
+
   test "selection, story and revision changes prevent admission":
     let registry = newEditorControlRegistry("browser-bootstrap")
     let browser = register(registry)
@@ -462,3 +667,161 @@ suite "browser-origin binding metadata admission":
     poll["state"]["selection"] = %"another-element"
     discard rpc(registry,"editor.poll",poll,credential)
     check rpc(registry,"editor.source-authorize",authorization,credential)["error"]["message"].getStr() == "stale_inspector_source_target"
+
+# Reviewer-authored adversarial checks for session-admission renewal (UX-M3
+# lease review), adopted unchanged except that the session-admission calls
+# now opt into renewal explicitly.
+suite "reviewer: lease renewal at session admission":
+  test "a conversation-bound agent token cannot renew an expired lease":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let tab = register(reg)
+    let bound = reg.bindConversation(reg.validateBrowserScope(target(tab), tab["browserToken"].getStr(), renewLease = true), "chat")
+    sleep(int(BrowserLeaseSeconds * 1000) + 100)
+    check refusal(proc() = discard reg.validateBrowserScope(target(tab), bound.token, renewLease = true)) == "browser_credential_required"
+    check rpc(reg, "editor.command", command(tab), bound.token)["error"]["message"].getStr == "disconnected_instance"
+
+  test "bootstrap credential cannot renew an expired lease":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let tab = register(reg)
+    sleep(int(BrowserLeaseSeconds * 1000) + 100)
+    check refusal(proc() = discard reg.validateBrowserScope(target(tab), "browser-bootstrap", renewLease = true)) == "browser_credential_required"
+    check rpc(reg, "editor.command", command(tab), tab["controlToken"].getStr())["error"]["message"].getStr == "disconnected_instance"
+
+  test "workspace switch: old identity disconnected, new one live; old creds cannot revive old":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let old = register(reg, "a")
+    check rpc(reg, "editor.disconnect", target(old), old["browserToken"].getStr())["result"]["disconnected"].getBool
+    let fresh = register(reg, "b")
+    sleep(int(BrowserLeaseSeconds * 1000) + 100)
+    check refusal(proc() = discard reg.validateBrowserScope(target(old), old["browserToken"].getStr(), renewLease = true)) == "disconnected_instance"
+    # The old tab credential cannot reach the new identity either.
+    check refusal(proc() = discard reg.validateBrowserScope(target(fresh), old["browserToken"].getStr(), renewLease = true)) == "browser_credential_required"
+    var mixed = target(fresh)
+    mixed["workspace"] = %"a"
+    check refusal(proc() = discard reg.validateBrowserScope(mixed, fresh["browserToken"].getStr(), renewLease = true)) == "wrong_workspace"
+    # The new tab's own credential renews only its own identity.
+    discard reg.validateBrowserScope(target(fresh), fresh["browserToken"].getStr(), renewLease = true)
+    check rpc(reg, "editor.command", command(fresh), fresh["controlToken"].getStr())["result"]["status"].getStr == "queued"
+
+  test "disconnect landing between admission and binding refuses the binding":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let tab = register(reg)
+    sleep(int(BrowserLeaseSeconds * 1000) + 100)
+    let scope = reg.validateBrowserScope(target(tab), tab["browserToken"].getStr(), renewLease = true)
+    check rpc(reg, "editor.disconnect", target(tab), tab["browserToken"].getStr())["result"]["disconnected"].getBool
+    check refusal(proc() = discard reg.bindConversation(scope, "chat")) == "disconnected_instance"
+    check refusal(proc() = discard reg.validateBrowserScope(target(tab), tab["browserToken"].getStr(), renewLease = true)) == "disconnected_instance"
+
+  test "renewal does not extend other browser RPCs past expiry by itself (ack still needs live lease or renewal)":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let tab = register(reg)
+    sleep(int(BrowserLeaseSeconds * 1000) + 100)
+    check rpc(reg, "editor.preference", target(tab), tab["browserToken"].getStr()){"error"}{"message"}.getStr == "disconnected_instance"
+    discard reg.validateBrowserScope(target(tab), tab["browserToken"].getStr(), renewLease = true)
+    check rpc(reg, "editor.preference", target(tab), tab["browserToken"].getStr()){"error"}{"message"}.getStr != "disconnected_instance"
+
+# A tab whose poll loop stalled past the lease still owns its source writes:
+# the edit or undo it starts carries its exact browser credential, which
+# renews the lease the way its poll would. Real registry, real credentials and
+# a real lease expiry (waited out, not edited).
+proc sourceAuthorization(browser: JsonNode; id: string; admit: JsonNode = %false): JsonNode =
+  result = target(browser)
+  result["operationId"] = %id
+  if admit != nil: result["admit"] = admit
+proc undoOf(browser: JsonNode; id: string): JsonNode =
+  result = inspectorSource(browser, id)
+  result["request"]["value"] = %"120px"
+  result["request"]["expectedValue"] = %"150px"
+  result["request"]["restoreWrite"] = %* {"file": "stories.nim", "offset": 10, "before": "  width:120px;\n",
+    "after": "", "unique": true, "afterHash": "0123456789012345678901234567890123456789"}
+proc bindingsSave(browser: JsonNode; id: string): JsonNode =
+  result = inspectorSource(browser, id)
+  result["request"] = %* {"commandId": id, "command": "bindings-save",
+    "storyId": "Card / ready", "target": "action", "viewportWidth": 1440,
+    "expectedRevision": 4, "expectedBindingHash": "0123456789012345678901234567890123456789",
+    "bindingSidecar": "{\"version\":1,\"variableBindings\":[],\"variableBindingHistory\":[]}"}
+proc expire() = sleep(int(BrowserLeaseSeconds * 1000) + 100)
+
+suite "source writes after a stall past the browser lease":
+  test "a stalled tab's edit, then its undo, are admitted and renew the lease":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let browser = register(reg)
+    let credential = browser["browserToken"].getStr()
+    for (id, submission) in [("edit-1", inspectorSource(browser, "edit-1")), ("undo-1", undoOf(browser, "undo-1"))]:
+      expire()
+      check rpc(reg, "editor.command", command(browser, "agent-" & id), browser["controlToken"].getStr())["error"]["message"].getStr == "disconnected_instance"
+      # The edit's admission, then the launcher's authorization and, after the
+      # project lock, its admission, all as /api/editor/source/operation makes them.
+      check rpc(reg, "editor.inspector-source", submission, credential)["result"]["status"].getStr == "running"
+      check rpc(reg, "editor.source-authorize", sourceAuthorization(browser, id), credential)["result"] == submission["request"]
+      check rpc(reg, "editor.source-authorize", sourceAuthorization(browser, id, %true), credential)["result"] == submission["request"]
+      check rpc(reg, "editor.command", command(browser, "agent-" & id), browser["controlToken"].getStr())["result"]["status"].getStr == "queued"
+
+  test "a stalled tab's binding metadata save is admitted and renews the lease":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let browser = register(reg)
+    expire()
+    check rpc(reg, "editor.bindings-source", bindingsSave(browser, "bindings-1"), browser["browserToken"].getStr())["result"]["status"].getStr == "running"
+    check rpc(reg, "editor.command", command(browser), browser["controlToken"].getStr())["result"]["status"].getStr == "queued"
+
+  test "another tab, an agent, an empty token or a disconnected tab cannot renew through a source write":
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let tab = register(reg)
+    let other = register(reg)
+    let closed = register(reg)
+    let chat = reg.bindConversation(reg.validateBrowserScope(target(tab), tab["browserToken"].getStr()), "chat")
+    # An operation the tab registered while live, for the authorization probes.
+    check rpc(reg, "editor.inspector-source", inspectorSource(tab, "live-1"), tab["browserToken"].getStr())["result"]["status"].getStr == "running"
+    check rpc(reg, "editor.disconnect", target(closed), closed["browserToken"].getStr())["result"]["disconnected"].getBool
+    expire()
+    check rpc(reg, "editor.poll", target(other), other["browserToken"].getStr())["result"]["commands"].len == 0
+    for token in [other["browserToken"].getStr(), tab["controlToken"].getStr(), chat.token, "browser-bootstrap", ""]:
+      check rpc(reg, "editor.inspector-source", inspectorSource(tab, "foreign-1"), token)["error"]["message"].getStr == "browser_credential_required"
+      check rpc(reg, "editor.bindings-source", bindingsSave(tab, "foreign-2"), token)["error"]["message"].getStr == "browser_credential_required"
+      check rpc(reg, "editor.source-authorize", sourceAuthorization(tab, "live-1"), token)["error"]["message"].getStr == "browser_credential_required"
+    # None of them renewed the tab's lease.
+    check rpc(reg, "editor.command", command(tab), tab["controlToken"].getStr())["error"]["message"].getStr == "disconnected_instance"
+    check rpc(reg, "editor.ack", target(tab), tab["browserToken"].getStr())["error"]["message"].getStr == "disconnected_instance"
+    # A disconnected tab stays refused even with its own exact credential.
+    let closedToken = closed["browserToken"].getStr()
+    check rpc(reg, "editor.inspector-source", inspectorSource(closed, "closed-1"), closedToken)["error"]["message"].getStr == "disconnected_instance"
+    check rpc(reg, "editor.bindings-source", bindingsSave(closed, "closed-2"), closedToken)["error"]["message"].getStr == "disconnected_instance"
+    check rpc(reg, "editor.source-authorize", sourceAuthorization(closed, "closed-1"), closedToken)["error"]["message"].getStr == "disconnected_instance"
+    # A stale epoch or forged instance is refused before anything is renewed.
+    var crossed = inspectorSource(tab, "crossed-1")
+    crossed["epoch"] = other["epoch"]
+    check rpc(reg, "editor.inspector-source", crossed, tab["browserToken"].getStr())["error"]["message"].getStr == "stale_connection_epoch"
+    check rpc(reg, "editor.command", command(tab), tab["controlToken"].getStr())["error"]["message"].getStr == "disconnected_instance"
+
+  test "the admission after the project lock never renews an expired lease":
+    # The launcher's second authorization may follow a long wait for the
+    # project lock, which the tab may not have outlived; it needs a live lease.
+    let reg = newEditorControlRegistry("browser-bootstrap")
+    let browser = register(reg)
+    let credential = browser["browserToken"].getStr()
+    check rpc(reg, "editor.inspector-source", inspectorSource(browser, "edit-1"), credential)["result"]["status"].getStr == "running"
+    expire()
+    for admit in [%true, %"yes", %1]:
+      check rpc(reg, "editor.source-authorize", sourceAuthorization(browser, "edit-1", admit), credential)["error"]["message"].getStr == "disconnected_instance"
+    check rpc(reg, "editor.command", command(browser), browser["controlToken"].getStr())["error"]["message"].getStr == "disconnected_instance"
+
+  test "renewal is opt-in per browser method":
+    for name in ["editor.poll", "editor.inspector-source", "editor.bindings-source"]:
+      check renewsBrowserLease(name, newJObject())
+    check renewsBrowserLease("editor.source-authorize", %* {"admit": false})
+    check renewsBrowserLease("editor.source-authorize", newJObject())
+    for params in [%* {"admit": true}, %* {"admit": "false"}, %* {"admit": nil}]:
+      check not renewsBrowserLease("editor.source-authorize", params)
+    for name in ["editor.ack", "editor.disconnect", "editor.preference", "editor.approve", "editor.command",
+        "editor.state", "editor.wait", "editor.register", "editor.unknown"]:
+      check not renewsBrowserLease(name, newJObject())
+
+  test "a refused source write reads as an action, with the code kept":
+    check sourceRefusalText("disconnected_instance") ==
+      "This tab lost its connection to the editor service. Reload the page, then make the change again. (disconnected_instance)"
+    for code in ["stale_instance", "stale_connection_epoch", "wrong_workspace", "browser_credential_required",
+        "source_permission_denied", "stale_inspector_source_target"]:
+      let text = sourceRefusalText(code)
+      check text.endsWith(" (" & code & ")") and text.len > code.len + 20
+    for passthrough in ["Source changed before the pending edit could be applied.", "Project compiler exceeded 120 seconds", ""]:
+      check sourceRefusalText(passthrough) == passthrough

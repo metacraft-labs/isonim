@@ -1,5 +1,5 @@
 import unittest
-import isonim/core/[types, graph, signals, computation, owner]
+import isonim/core/[types, graph, signals, computation, owner, batch]
 
 suite "Signal Creation and Basic Operations":
   test "createSignal returns typed signal with initial value":
@@ -19,6 +19,22 @@ suite "Signal Creation and Basic Operations":
     let s = createSignal(10)
     s.update(proc(x: int): int = x * 2)
     check s.val == 20
+
+  test "update notifies the readers, and an equal result does not":
+    # `update` writes the result, so it is a write like `val=`: the readers
+    # run again, unless the result equals the current value.
+    let s = createSignal(1)
+    var seen: seq[int]
+    var dispose: proc()
+    createRoot proc(d: proc()) =
+      dispose = d
+      createEffect proc() = seen.add s.val
+    check seen == @[1]
+    s.update(proc(x: int): int = x + 1)
+    check seen == @[1, 2]
+    s.update(proc(x: int): int = x)
+    check seen == @[1, 2]
+    dispose()
 
   test "default equality skips notification for same value":
     let s = createSignal(7)
@@ -139,6 +155,35 @@ suite "Write Notification":
     check comp1.state == csStale
     check comp2.state == csStale
 
+suite "A value changed in place":
+  test "notifyChanged tells the readers, whatever the comparator":
+    # A comparator that calls every write equal, so only notifyChanged
+    # can reach the readers.
+    let s = createSignal(@[1], proc(a, b: seq[int]): bool = true)
+    var seen: seq[int]
+    var disposeRoot: proc()
+    createRoot proc(d: proc()) =
+      disposeRoot = d
+      createEffect proc() = seen.add s.val.len
+    s.val = @[1, 2]
+    check seen == @[1]
+    check s.value == @[1]
+    s.value.add 2
+    s.notifyChanged()
+    check seen == @[1, 2]
+    # Inside a batch, the readers run once, when it ends.
+    batch proc() =
+      s.value.add 3
+      s.notifyChanged()
+      s.value.add 4
+      s.notifyChanged()
+    check seen == @[1, 2, 4]
+    disposeRoot()
+    # With no reader it does nothing.
+    s.value.add 5
+    s.notifyChanged()
+    check seen == @[1, 2, 4]
+
 suite "Signal compiles on both targets":
   test "basic operations work":
     # This test existing and compiling on both JS and C verifies cross-target support
@@ -184,7 +229,7 @@ suite "Owner and computation cleanup boundaries":
   test "computation cleanup removes reciprocal source edges without executing it":
     let value = createSignal(0)
     let comp = ComputationBase(sources: @[], sourceSlots: @[], owned: @[],
-      cleanups: @[], resourceStates: @[])
+      cleanups: @[])
     Listener = comp
     discard value.val
     Listener = nil
@@ -256,6 +301,29 @@ suite "Owner exceptional cleanup drains every resource":
     disposeRoot()
     check childCalls == 1 and nestedCalls == 1
     check siblingCalls == 1 and parentCalls == 1
+
+  test "of two failing children, the error of the first one cleaned survives":
+    # Each child is cleaned, whichever fails; the first failure, in the order
+    # the children were cleaned, is the one disposal raises.
+    let errA = newException(ValueError, "child a")
+    let errB = newException(IOError, "child b")
+    var order: seq[string]
+    var disposeRoot: proc()
+    createRoot proc(dispose: proc()) =
+      disposeRoot = dispose
+      createEffect proc() =
+        onCleanup proc() =
+          order.add "a"
+          raise errA
+      createEffect proc() =
+        onCleanup proc() =
+          order.add "b"
+          raise errB
+    var caught: ref Exception
+    try: disposeRoot()
+    except Exception: caught = getCurrentException()
+    check order.len == 2
+    check caught == (if order[0] == "a": errA else: errB)
 
   test "defect cleanup also drains later callbacks before propagating":
     let failure = newException(AssertionDefect, "declared cleanup defect")

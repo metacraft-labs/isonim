@@ -47,6 +47,8 @@ type
       ## not opted in, and the editor then says nothing about breakpoints
       ## rather than inventing one.
     agentPromptAdapter*: AgentPromptAdapter
+      ## Explicit project-owned transport, including offline demonstrations.
+      ## When nil the browser installs its normal daemon-backed transport.
     agentCancelAdapter*: AgentCancelAdapter
     agentBackend*: AgentBackendSelection
     permissions*: EditorWorkspacePermissions
@@ -60,6 +62,18 @@ type
       ## listed backends appear in the left-edge strip and the VM's active
       ## platform is forced into the allowed set at workspace-apply time.
     panels*: PanelVisibility
+    workspaceSettings*: seq[WorkspaceSettingSpec]
+      ## Project-defined workspace-wide setting pickers shown in the central
+      ## top bar beside the screen-size selector and propagated to all stories.
+    workspaceSettingsForcedDefaults*: seq[string]
+      ## Setting keys whose declared `defaultValue` should win over persisted
+      ## storage on initial load (e.g., an explicit URL parameter override).
+    onWorkspaceSettingChanged*: WorkspaceSettingChangedHook
+      ## Optional callback fired whenever any workspace setting initializes or
+      ## changes.
+    onStorySettingChanged*: StorySettingChangedHook
+      ## Optional callback fired whenever a story-scoped setting (`StoryItem.settings`)
+      ## changes.
     variableBindings*: seq[PersistedPropertyBinding]
       ## VBIND-M5: persisted design-system variable bindings for this
       ## workspace, loaded from the JSON sidecar
@@ -143,6 +157,10 @@ proc newEditorWorkspace*(title: string;
                           platform = pbWeb;
                           allowedPlatforms: set[PreviewBackend] = {};
                           panels = defaultPanelVisibility();
+                          workspaceSettings: seq[WorkspaceSettingSpec] = @[];
+                          workspaceSettingsForcedDefaults: seq[string] = @[];
+                          onWorkspaceSettingChanged: WorkspaceSettingChangedHook = nil;
+                          onStorySettingChanged: StorySettingChangedHook = nil;
                           variableBindings: seq[PersistedPropertyBinding] = @[];
                           variableBindingHistory:
                             seq[PropertyBindingHistoryEntry] = @[]):
@@ -180,6 +198,10 @@ proc newEditorWorkspace*(title: string;
     platform: platform,
     allowedPlatforms: allowedPlatforms,
     panels: panels,
+    workspaceSettings: workspaceSettings,
+    workspaceSettingsForcedDefaults: workspaceSettingsForcedDefaults,
+    onWorkspaceSettingChanged: onWorkspaceSettingChanged,
+    onStorySettingChanged: onStorySettingChanged,
     variableBindings: variableBindings,
     variableBindingHistory: variableBindingHistory
   )
@@ -347,6 +369,11 @@ proc loadProjectData*(vm: EditorVM; workspace: EditorWorkspace) =
   vm.sourceAdapterReady.val = workspace.sourceAdapterReady or
     not workspace.editAdapter.isNil
   vm.allowedPlatforms = workspace.allowedPlatforms
+  vm.initWorkspaceSettings(
+    workspace.workspaceSettings,
+    workspace.onWorkspaceSettingChanged,
+    workspace.workspaceSettingsForcedDefaults)
+  vm.initStorySettings(workspace.onStorySettingChanged)
   # Last, and after `preview.hook`: every assignment above writes a SIGNAL, so
   # the reactive graph already knows about it. `preview.hook` is a plain field
   # holding a closure, so replacing it changes what the preview would render
@@ -373,6 +400,11 @@ proc refreshWorkspaceCatalog*(vm: EditorVM; workspace: EditorWorkspace) =
     for index, item in group.items:
       if item.group == selected.group and item.name == selected.name and item.kind == selected.kind:
         vm.selectedStory.val = StoryRef(group: item.group, name: item.name, kind: item.kind, index: index)
+  # A catalog compiled with nothing pending carries every edit committed so
+  # far, so the preview rebuilt from it must not have an older edit's value
+  # put back over it (`EditorVM.previewSourceCaughtUp`). Before the reload.
+  if not pending:
+    vm.previewSourceCaughtUp.val = vm.previewSourceCaughtUp.val + 1
   vm.livePreviewReloadGeneration.val = vm.livePreviewReloadGeneration.val + 1
 
 proc applyWorkspace*(vm: EditorVM; workspace: EditorWorkspace) =
@@ -386,8 +418,18 @@ proc applyWorkspace*(vm: EditorVM; workspace: EditorWorkspace) =
           "Close active agent conversations before switching projects.")
   vm.controlSourceFixtures = @[]
   vm.controlAsyncCommandAdapter = nil
+  # A source project's first catalog still on its way would install the
+  # fixtures and build adapter just cleared, for the workspace being left.
+  if vm.sourceCatalogReadWithdraw != nil: vm.sourceCatalogReadWithdraw()
   vm.workspaceId = workspace.id
   vm.loadProjectData(workspace)
+  vm.configureWorkspaceChat = nil
+  if workspace.agentPromptAdapter != nil:
+    let prompt = workspace.agentPromptAdapter
+    let cancel = workspace.agentCancelAdapter
+    let backend = workspace.agentBackend
+    vm.configureWorkspaceChat = proc(chat: AgentChatVM) =
+      chat.configureAgentAdapters(prompt, cancel, backend)
   vm.chat.configureAgentAdapters(workspace.agentPromptAdapter,
                                   workspace.agentCancelAdapter,
                                   workspace.agentBackend)
@@ -395,6 +437,7 @@ proc applyWorkspace*(vm: EditorVM; workspace: EditorWorkspace) =
   vm.vectorEditor.diagnostics.val = @[]
   vm.vectorEditor.undoStack.val = @[]
   vm.vectorEditor.redoStack.val = @[]
+  vm.vectorEditor.unwrittenUndos = @[]
   vm.vectorEditor.adapter.val = selectedVectorAdapter()
   vm.foundations.selectedCategory.val = ftkColorPalette
   vm.foundations.storyCategories.val = {}
@@ -406,6 +449,7 @@ proc applyWorkspace*(vm: EditorVM; workspace: EditorWorkspace) =
   vm.foundations.diagnostics.val = @[]
   vm.foundations.undoStack.val = @[]
   vm.foundations.redoStack.val = @[]
+  vm.foundations.unwrittenUndos = @[]
   vm.variants.selectedVariant.val = -1
   vm.variants.diagnostics.val = @[]
   vm.variants.stateDiagnostics.val = @[]
@@ -426,6 +470,7 @@ proc applyWorkspace*(vm: EditorVM; workspace: EditorWorkspace) =
   vm.inspector.conflicts.val = @[]
   vm.inspector.undoStack.val = @[]
   vm.inspector.redoStack.val = @[]
+  vm.inspector.unwrittenUndos = @[]
   vm.workspaceEditStage.val = wesClean
   vm.workspaceEditDiagnostics.val = @[]
   vm.workspaceEditPatches.val = @[]

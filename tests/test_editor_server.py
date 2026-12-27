@@ -6,11 +6,24 @@ editor daemon is used for configuration/workspace checks. This is launcher proof
 Harbor/provider scenario E2E coverage is separate. A controlled native frontend also writes real temporary files and exchanges
 upgrade bytes to verify preserved consumer routes. A tiny child process exercises
 supervisor ownership, including descendants, without invoking a GUI compiler.
-Copied real ps executables and actual missing/nonzero/hung replacements exercise
-preflight and cleanup failure at real process/filesystem boundaries. The delayed
-REST peer proves ownership and shutdown budgets, not provider behavior. A cache
-fixture uses real foreign process identities to represent stale numeric IDs
-without forcing kernel PID reuse; all ownership checks remain real.
+Strangers are real processes the test starts outside every owned scope; each
+records the signals it receives, so "never signalled" is observed. The delayed
+REST peer proves ownership and shutdown budgets, not provider behavior. The
+scope-bound and supervisor-margin tests lower the loaded module's
+DAEMON_SHUTDOWN_SECONDS (to 3 s and nominal + margin), because a real daemon
+that ignores SIGTERM or finishes late would otherwise hold each test for the
+full 75 s budget; the supervisor's stop budget is computed from that
+attribute, so the arithmetic under test is the same.
+
+Source catalog reads run the real `isonim-review source-project --snapshot`
+against a real built copy of examples/source_project. A busy project is real
+lock contention: the test holds the project directory's flock, as another
+editor instance or native client would. The one substitute is the read-timeout
+case: a wrapper around the real binary sleeps before running it, because a
+real metadata read cannot be made to outlive the server's limit on demand; it
+changes timing only, and the server's read limit is shortened through its own
+ISONIM_SOURCE_READ_TIMEOUT_SECONDS setting so the case takes seconds, not a
+minute.
 """
 import importlib.util
 import contextlib
@@ -21,6 +34,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import secrets
 import shutil
 import socket
 import subprocess
@@ -32,6 +46,29 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 LAUNCHER = ROOT / 'tools/editor_server.py'
+_OWNED_CHILD_SPEC = importlib.util.spec_from_file_location('owned_child', ROOT / 'tools/owned_child.py')
+OWNED_CHILD = importlib.util.module_from_spec(_OWNED_CHILD_SPEC); _OWNED_CHILD_SPEC.loader.exec_module(OWNED_CHILD)
+# Platforms where the supervisor ends what its child leaves behind: the
+# subreaper sweep on Linux, the member list on macOS.
+LEFTOVERS_ENDED = sys.platform.startswith('linux') or sys.platform == 'darwin'
+# macOS has no /proc: the supervisor's own pid + start time lookup answers
+# whether a pid is gone (a zombie counts as gone).
+DARWIN_IDENTITY = OWNED_CHILD.DarwinMembers(None) if sys.platform == 'darwin' else None
+
+
+def _policy_launcher():
+    spec = importlib.util.spec_from_file_location('editor_launcher_policy', LAUNCHER)
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    return module
+
+
+# A launcher that owns a process first waits for its owned-child supervisor to
+# report the child (at most owned_child.STARTUP_SECONDS). On top of it the
+# launcher gets one supervisor margin to start and answer.
+_POLICY_LAUNCHER = _policy_launcher()
+READY_STARTUP_SECONDS = _POLICY_LAUNCHER.owned_child.STARTUP_SECONDS
+READY_STARTUP_MARGIN_SECONDS = _POLICY_LAUNCHER.SHUTDOWN_POLICY['supervisor_margin_seconds']
+READY_SECONDS = READY_STARTUP_SECONDS + READY_STARTUP_MARGIN_SECONDS
 
 
 def free_port():
@@ -132,6 +169,13 @@ class LauncherTests(unittest.TestCase):
 
     def launch(self, extra=(), env=None):
         port = free_port()
+        if '--daemon-url' in extra and 'ISONIM_REVIEW_TOKEN_FILE' not in (env or {}):
+            # The stand-in daemon's launch token file, which the proxy reads.
+            token_dir = Path(tempfile.mkdtemp(prefix='isonim-review-token-'))
+            self.addCleanup(shutil.rmtree, token_dir, True)
+            (token_dir / 'token').write_text(secrets.token_hex(32) + '\n')
+            (token_dir / 'token').chmod(0o600)
+            env = dict(env or {}, ISONIM_REVIEW_TOKEN_FILE=str(token_dir / 'token'))
         output = tempfile.TemporaryFile(mode='w+')
         child = subprocess.Popen([sys.executable, str(LAUNCHER),
             '--directory', str(self.directory), '--project-root', str(self.directory),
@@ -141,15 +185,22 @@ class LauncherTests(unittest.TestCase):
         return child, port, output
 
     def wait_ready(self, child, port, output):
-        for _ in range(100):
+        deadline = time.monotonic() + READY_SECONDS
+        last = 'no response'
+        while time.monotonic() < deadline:
             if child.poll() is not None:
                 output.seek(0)
                 self.fail(output.read())
             try:
-                if request(port)[0] == 200: return
-            except OSError: pass
+                status = request(port)[0]
+                if status == 200: return
+                last = f'HTTP {status}'
+            except OSError as error:
+                last = repr(error)
             time.sleep(.05)
-        self.fail('editor did not become ready')
+        self.fail(f'editor launcher did not answer GET / with 200 on 127.0.0.1:{port} within '
+                  f'{READY_SECONDS} s (supervisor start {READY_STARTUP_SECONDS} s + startup margin '
+                  f'{READY_STARTUP_MARGIN_SECONDS} s); last result: {last}')
 
     def external(self, extra=()):
         child, port, output = self.launch(('--daemon-url', f'http://127.0.0.1:{self.peer.server_port}', *extra))
@@ -160,8 +211,8 @@ class LauncherTests(unittest.TestCase):
         child, port, output = self.external()
         status, html = request(port)
         self.assertEqual(status, 200)
-        self.assertIn(b'apiMeta.content=location.origin', html)
-        self.assertNotIn(b'127.0.0.1', html)
+        # The page names the proxy's own origin, never the daemon's.
+        self.assertIn(f'<meta name="isonim-review-api" content="http://127.0.0.1:{port}">'.encode(), html)
         self.assertNotIn(str(self.peer.server_port).encode(), html)
         connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
         connection.request('GET', '/api/stream')
@@ -255,8 +306,9 @@ class LauncherTests(unittest.TestCase):
         status, html = request(port)
         self.assertEqual(status, 200)
         self.assertIn(b'Native', html)
-        self.assertIn(b'apiMeta.content=location.origin', html)
-        self.assertNotIn(b'127.0.0.1', html)
+        self.assertIn(f'<meta name="isonim-review-api" content="http://127.0.0.1:{port}">'.encode(), html)
+        frontend_port = int((self.directory/'frontend-port').read_text())
+        self.assertNotIn(f':{frontend_port}'.encode(), html)
         value = {'token': 'edited'}
         status, saved = request(port, '/__isonim_save', 'POST', value)
         self.assertEqual(status, 201)
@@ -264,74 +316,149 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(json.loads((self.directory/'saved.json').read_text()), value)
         self.assertEqual(request(port, '/api/failure')[0], 409)
         with socket.create_connection(('127.0.0.1', port), timeout=2) as connection:
-            connection.sendall(b'GET /__isonim_reload HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+            # The proxy forwards an upgrade only from its own page's origin.
+            connection.sendall(f'GET /__isonim_reload HTTP/1.1\r\nHost: localhost:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                               f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
             head = b''
             while b'\r\n\r\n' not in head: head += connection.recv(4096)
             self.assertIn(b'101 Switching Protocols', head)
             connection.sendall(b'ping')
             self.assertEqual(connection.recv(4), b'ping')
-        frontend_port = int((self.directory/'frontend-port').read_text())
         child.terminate(); self.assertEqual(child.wait(10), 143)
         with self.assertRaises(OSError): request(frontend_port)
         with self.assertRaises(OSError): request(port)
 
     def test_consumer_bridges_keep_agent_streams_and_existing_routes(self):
+        self.consumer_bridge_keeps_agent_streams_and_existing_routes(
+            'isonim-examples', 'tools/editor-server.mjs')
+
+    def metacraft_web_consumer_bridge_keeps_agent_streams_and_existing_routes(self):
+        # The same contract against the private metacraft-web consumer. Not a
+        # ``test_`` method, so the default run (``repro test``) does not
+        # collect it: a public checkout has no ../metacraft-web. It runs only
+        # through tests/test_editor_server_metacraft_web.py, the explicit
+        # ``test-editor-server-metacraft-web`` acceptance edge, where an
+        # absent sibling fails the run instead of being skipped.
+        self.consumer_bridge_keeps_agent_streams_and_existing_routes(
+            'metacraft-web', 'tools/serve_editor_dev_bridge.mjs')
+
+    def consumer_bridge_keeps_agent_streams_and_existing_routes(self, consumer, script):
         node = shutil.which('node')
         self.assertIsNotNone(node, 'Node is required by the consumer bridge tests')
-        for consumer, script in (
-            ('isonim-examples', 'tools/editor-server.mjs'),
-            ('metacraft-web', 'tools/serve_editor_dev_bridge.mjs')):
-            with self.subTest(consumer=consumer):
-                extra = ['--command', node, str(ROOT.parent / consumer / script)]
-                if consumer == 'metacraft-web': extra += [str(self.directory), '0']
-                # The consumer bridge's CLI port must be the same public port.
-                if consumer == 'metacraft-web':
-                    child, port, output = self.launch(('--daemon-url',
-                        f'http://127.0.0.1:{self.peer.server_port}', *extra))
-                    # Node bridge supports PORT when supervised; standalone CLI
-                    # remains available for its existing tests and users.
-                    self.wait_ready(child, port, output)
-                else:
-                    child, port, output = self.external(extra)
-                status, html = request(port)
-                self.assertEqual(status, 200)
-                self.assertNotIn(str(self.peer.server_port).encode(), html)
-                self.assertIn(b'isonim-review-api', html)
-                self.assertEqual(request(port, '/api/failure'), (409, b'{"error":"conflict"}'))
-                connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
-                connection.request('GET', '/api/stream')
-                response = connection.getresponse()
-                self.assertEqual(response.readline(), b'data: first\n')
-                self.assertFalse(self.allow_end.is_set())
-                self.allow_end.set()
-                self.assertIn(b'data: second', response.read())
-                connection.close(); self.allow_end.clear()
-                if consumer == 'metacraft-web':
-                    status, health = request(port, '/__isonim-dev-bridge/health')
-                    self.assertEqual(status, 200)
-                    self.assertTrue(json.loads(health)['ok'])
-                    status, state = request(port, '/__isonim-dev-bridge/status', 'POST', {})
-                    self.assertEqual(status, 200)
-                    self.assertEqual(json.loads(state)['workspaceRoot'], str(self.directory))
-                else:
-                    # Real upgrade byte forwarding to the established GPUI
-                    # route, using a controlled TCP peer only for the bridge.
-                    with socket.socket() as listener:
-                        listener.bind(('127.0.0.1', 8103)); listener.listen()
-                        captured = []
-                        def upgrade_peer():
-                            stream, _ = listener.accept()
-                            with stream:
-                                captured.append(stream.recv(4096))
-                                stream.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
-                        thread = threading.Thread(target=upgrade_peer, daemon=True); thread.start()
-                        with socket.create_connection(('127.0.0.1', port), timeout=2) as client:
-                            client.sendall(b'GET /bridge/gpui HTTP/1.1\r\nHost: remote.test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
-                            self.assertIn(b'101 Switching Protocols', client.recv(4096))
-                        thread.join(2)
-                        self.assertIn(b'GET / HTTP/1.1', captured[0])
-                child.terminate(); self.assertEqual(child.wait(10), 143)
-                with self.assertRaises(OSError): request(port)
+        extra = ['--command', node, str(ROOT.parent / consumer / script)]
+        if consumer == 'metacraft-web': extra += [str(self.directory), '0']
+        # The consumer bridge's CLI port must be the same public port.
+        if consumer == 'metacraft-web':
+            child, port, output = self.launch(('--daemon-url',
+                f'http://127.0.0.1:{self.peer.server_port}', *extra))
+            # Node bridge supports PORT when supervised; standalone CLI
+            # remains available for its existing tests and users.
+            self.wait_ready(child, port, output)
+        else:
+            child, port, output = self.external(extra)
+        status, html = request(port)
+        self.assertEqual(status, 200)
+        self.assertNotIn(str(self.peer.server_port).encode(), html)
+        self.assertIn(b'isonim-review-api', html)
+        self.assertEqual(request(port, '/api/failure'), (409, b'{"error":"conflict"}'))
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=2)
+        connection.request('GET', '/api/stream')
+        response = connection.getresponse()
+        self.assertEqual(response.readline(), b'data: first\n')
+        self.assertFalse(self.allow_end.is_set())
+        self.allow_end.set()
+        self.assertIn(b'data: second', response.read())
+        connection.close(); self.allow_end.clear()
+        if consumer == 'metacraft-web':
+            status, health = request(port, '/__isonim-dev-bridge/health')
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(health)['ok'])
+            status, state = request(port, '/__isonim-dev-bridge/status', 'POST', {})
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(state)['workspaceRoot'], str(self.directory))
+        else:
+            # Real upgrade byte forwarding to the established GPUI
+            # route, using a controlled TCP peer only for the bridge.
+            # The consumer's bridge table fixes 8103; it reads no
+            # port override. SO_REUSEADDR: the GPUI upgrade test just
+            # before this one leaves its 8103 connections in TIME_WAIT.
+            with socket.socket() as listener:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    listener.bind(('127.0.0.1', 8103))
+                except OSError as error:
+                    self.fail(f'GPUI bridge port 8103 is held by another listener: {error}')
+                listener.listen()
+                captured = []
+                def upgrade_peer():
+                    stream, _ = listener.accept()
+                    with stream:
+                        captured.append(stream.recv(4096))
+                        stream.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+                thread = threading.Thread(target=upgrade_peer, daemon=True); thread.start()
+                with socket.create_connection(('127.0.0.1', port), timeout=2) as client:
+                    client.sendall(f'GET /bridge/gpui HTTP/1.1\r\nHost: localhost:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n'
+                                   f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
+                    self.assertIn(b'101 Switching Protocols', client.recv(4096))
+                thread.join(2)
+                self.assertIn(b'GET / HTTP/1.1', captured[0])
+        child.terminate(); self.assertEqual(child.wait(10), 143)
+        with self.assertRaises(OSError): request(port)
+
+    def test_bridge_gpui_upgrade_returns_101_and_pipes_frames(self):
+        # The GPUI bridge route (BRIDGE_PORTS, the same port
+        # bridgePortForBackend names). Without a frontend, the server answered
+        # the upgrade with a static 404, so the streamed canvas never opened.
+        # The controlled peer on 8103 stands in for the launcher, and only
+        # for the launcher: it checks the rewritten upgrade request, answers
+        # 101, sends one server frame and reads the browser's frame back.
+        _, port, _ = self.external()
+        with socket.socket() as listener:
+            # SO_REUSEADDR: an earlier run's connections to 8103 may still sit in TIME_WAIT.
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind(('127.0.0.1', 8103)); listener.listen(); listener.settimeout(10)
+            seen = {}
+            def launcher():
+                stream, _ = listener.accept()
+                with stream:
+                    stream.settimeout(10)
+                    head = b''
+                    while b'\r\n\r\n' not in head:
+                        head += stream.recv(4096)
+                    seen['head'] = head
+                    stream.sendall(b'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n')
+                    stream.sendall(b'\x82\x04gpui')  # one unmasked binary frame carrying "gpui"
+                    received = b''
+                    while len(received) < 4:
+                        received += stream.recv(4 - len(received))
+                    seen['frame'] = received
+            thread = threading.Thread(target=launcher, daemon=True); thread.start()
+            with socket.create_connection(('127.0.0.1', port), timeout=10) as client:
+                client.sendall(f'GET /bridge/gpui HTTP/1.1\r\nHost: localhost:{port}\r\nUpgrade: websocket\r\n'
+                               'Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
+                               'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+                               f'Origin: http://127.0.0.1:{port}\r\n\r\n'.encode())
+                reply = b''
+                while b'\r\n\r\n' not in reply:
+                    reply += client.recv(4096)
+                status_line, _, rest = reply.partition(b'\r\n\r\n')
+                self.assertTrue(status_line.startswith(b'HTTP/1.1 101 '), reply)
+                frame = rest
+                while len(frame) < 6:
+                    frame += client.recv(6 - len(frame))
+                self.assertEqual(frame, b'\x82\x04gpui')
+                client.sendall(b'ping')
+            thread.join(10)
+        self.assertTrue(seen['head'].startswith(b'GET / HTTP/1.1\r\n'), seen['head'])
+        self.assertIn(b'Host: 127.0.0.1:8103\r\n', seen['head'])
+        self.assertIn(b'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n', seen['head'])
+        self.assertEqual(seen['frame'], b'ping')
+        # A backend the table does not name is not bridged.
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+        connection.request('GET', '/bridge/nosuchbackend', headers={'Upgrade': 'websocket', 'Connection': 'Upgrade',
+                                                                     'Origin': f'http://127.0.0.1:{port}'})
+        self.assertEqual(connection.getresponse().status, 404)
+        connection.close()
 
     def test_real_daemon_uses_project_and_preserves_explicit_config(self):
         # External Harbor mode creates a local draft before contacting the peer.
@@ -365,7 +492,9 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(self.created_payload['workspace_path'], str(self.directory))
         ready = next(line for line in lines.splitlines() if line.startswith('READY '))
         daemon_port = int(ready.split()[1])
-        self.assertEqual(request(daemon_port, '/api/agent/sessions', 'OPTIONS')[0], 204)
+        # The daemon is alive behind the proxy (`/health` needs no launch token;
+        # without Postgres it answers 503).
+        self.assertIn(request(daemon_port, '/health')[0], (200, 503))
         child.terminate(); self.assertEqual(child.wait(10), 143)
         self.assertTrue(self.stopped.wait(2), 'active provider was not closed on launcher shutdown')
         response.close(); connection.close()
@@ -429,65 +558,269 @@ class LauncherTests(unittest.TestCase):
             for connection,response in connections:
                 response.close(); connection.close()
 
-    def test_cleanup_freezes_ps_and_signals_on_enumeration_failure(self):
+    def _group_descendant(self, name):
+        # A descendant that moves to its own process group of the session,
+        # records its PID, and records SIGTERM before exiting on it.
+        record = self.directory / name
+        terminated = self.directory / (name + '-term')
+        script = self.directory / (name + '.py')
+        script.write_text('import os,signal,sys,time\n'
+            'os.setpgid(0,0)\n'
+            'def term(*_):\n'
+            ' open(%r,"w").close(); sys.exit(0)\n'
+            'signal.signal(signal.SIGTERM,term)\n'
+            'open(%r,"w").write(str(os.getpid())); os.rename(%r,%r)\n'
+            'time.sleep(120)\n' % (str(terminated), str(record)+'.tmp', str(record)+'.tmp', str(record)))
+        return record, terminated, script
+
+    def _wait_gone(self, pid, seconds=5):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if DARWIN_IDENTITY is not None:
+                if DARWIN_IDENTITY.identity(pid) is None:
+                    return True
+                time.sleep(0.05)
+                continue
+            try:
+                os.kill(pid, 0)
+                with open(f'/proc/{pid}/stat') as stat:
+                    if stat.read().split()[2] == 'Z': return True
+            except (ProcessLookupError, FileNotFoundError):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def _launcher(self):
         spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
         launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        original = os.environ['PATH']
-        ps = shutil.which('ps')
-        python = sys.executable
+        return launcher
+
+    def _stranger(self, name, own_group=False):
+        """A process this test starts itself, outside every owned scope. It
+        records each signal it receives, so "never signalled" is observed."""
+        record = self.directory / name
+        script = self.directory / (name + '.py')
+        script.write_text('import os,signal,time\n'
+            + ('os.setpgid(0,0)\n' if own_group else '')
+            + 'def note(signum,frame):\n'
+              ' open(%r,"a").write(str(signum)+"\\n")\n' % (str(record) + '-signals')
+            + 'for s in (signal.SIGTERM,signal.SIGINT,signal.SIGHUP): signal.signal(s,note)\n'
+              'open(%r,"w").write(str(os.getpid())); os.rename(%r,%r)\n'
+              'time.sleep(120)\n' % (str(record)+'.tmp', str(record)+'.tmp', str(record)))
+        process = subprocess.Popen([sys.executable, str(script)])
+        self.addCleanup(lambda: (process.poll() is None and process.kill(), process.wait()))
+        deadline = time.monotonic() + 10
+        while not record.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(record.exists(), f'stranger {name} did not start')
+        return process, Path(str(record) + '-signals')
+
+    def test_stop_never_signals_a_stranger_in_the_session_or_group(self):
+        # The launcher stops only what its own supervisors started. Strangers
+        # here share the test's session and group, or lead a group of their
+        # own in that session, or are another editor's owned child; none is
+        # ours to stop.
+        launcher = self._launcher()
+        same_group, same_group_signals = self._stranger('same-group')
+        own_group, own_group_signals = self._stranger('own-group', own_group=True)
+        with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as other:
+            with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as child:
+                self.assertEqual(os.getsid(child.child_pid), child.child_pid)
+                self.assertNotEqual(child.child_pid, child.pid, 'the scope must hold a supervisor, not the child')
+            self.assertEqual(child.returncode, -signal.SIGTERM)
+            self.assertTrue(self._wait_gone(child.child_pid))
+            self.assertIsNone(other.poll(), "another editor's owned child was stopped")
+        for process, signals, name in ((same_group, same_group_signals, 'same-group'),
+                                       (own_group, own_group_signals, 'own-group')):
+            self.assertIsNone(process.poll(), f'stranger {name} was stopped')
+            self.assertFalse(signals.exists(), f'stranger {name} received a signal')
+
+    def test_worker_in_its_own_group_is_gone_after_a_stop(self):
+        # A child that, as repro does with its action workers, puts a worker
+        # in a process group of its own and ends it when asked to stop.
+        launcher = self._launcher()
+        record, terminated, script = self._group_descendant('worker')
+        child_code = ('import signal,subprocess,sys,time\n'
+            'w=subprocess.Popen([sys.executable,'+repr(str(script))+'])\n'
+            'def stop(*_):\n w.terminate(); w.wait(); sys.exit(0)\n'
+            'signal.signal(signal.SIGTERM,stop)\n'
+            'time.sleep(120)\n')
+        with launcher.owned_process([sys.executable, '-c', child_code]) as child:
+            deadline = time.monotonic() + 20
+            while not record.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(record.exists(), 'worker did not start')
+            worker = int(record.read_text())
+            self.assertNotEqual(os.getpgid(worker), child.child_pid)
+        self.assertEqual(child.returncode, 0)
+        self.assertTrue(terminated.exists(), 'worker was never sent SIGTERM')
+        self.assertTrue(self._wait_gone(worker), 'worker in its own group survived the stop')
+
+    @unittest.skipUnless(LEFTOVERS_ENDED, 'leftovers are ended only on Linux and macOS')
+    def test_descendant_in_another_group_is_ended_even_if_its_parent_does_not(self):
+        # A descendant that moved to its own process group (as Repro action
+        # workers do) under a parent that does not stop it. When its parent
+        # goes, the supervisor ends it: on Linux it becomes the supervisor's
+        # own child, on macOS it is on the supervisor's member list.
+        launcher = self._launcher()
+        record, terminated, script = self._group_descendant('descendant')
+        child_code = ('import subprocess,sys,time\n'
+            'subprocess.Popen([sys.executable,'+repr(str(script))+'])\n'
+            'time.sleep(120)\n')
+        with launcher.owned_process([sys.executable, '-c', child_code]) as child:
+            deadline = time.monotonic() + 20
+            while not record.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(record.exists(), 'descendant did not start')
+            descendant = int(record.read_text())
+            self.assertEqual(os.getsid(descendant), child.child_pid)
+            self.assertNotEqual(os.getpgid(descendant), child.child_pid)
+        self.assertTrue(self._wait_gone(descendant), 'descendant in another process group survived the stop')
+        self.assertTrue(terminated.exists(), 'descendant was never sent SIGTERM')
+
+    @unittest.skipUnless(LEFTOVERS_ENDED, 'leftovers are ended only on Linux and macOS')
+    def test_group_created_after_sigterm_is_ended_within_the_scope_bound(self):
+        # A leader that ignores SIGTERM and, on it, starts a descendant in its
+        # own process group (a provider spawned during shutdown). The leader
+        # is SIGKILLed after its budget; the descendant is then a leftover
+        # and gets SIGTERM at once, which it obeys: the scope takes no more
+        # than the budget and a second, never the sweep time.
+        launcher = self._launcher()
+        launcher.DAEMON_SHUTDOWN_SECONDS = 3
+        bound = launcher.DAEMON_SHUTDOWN_SECONDS + 1  # Leftovers that obey SIGTERM add no sweep time.
+        record, _, script = self._group_descendant('late')
+        ready = self.directory / 'late-ready'
+        leader = ('import signal,subprocess,sys,time\n'
+            'got=[]\n'
+            'signal.signal(signal.SIGTERM,lambda *_: got.append(1))\n'
+            'open('+repr(str(ready))+',"w").close()\n'
+            'while not got: time.sleep(0.05)\n'
+            'time.sleep(1)\n'
+            'subprocess.Popen([sys.executable,'+repr(str(script))+'])\n'
+            'while True: time.sleep(1)\n')
+        diagnostics = io.StringIO()
+        with contextlib.redirect_stderr(diagnostics):
+            with launcher.owned_process([sys.executable, '-c', leader]) as child:
+                deadline = time.monotonic() + 20
+                while not ready.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(ready.exists(), 'leader did not start')
+                started = time.monotonic()
+        elapsed = time.monotonic() - started
+        self.assertEqual(child.returncode, -signal.SIGKILL)
+        self.assertTrue(record.exists(), 'leader did not start its late descendant before the kill')
+        self.assertTrue(self._wait_gone(int(record.read_text()), 2), 'process group created after SIGTERM survived')
+        self.assertLess(elapsed, bound, f'scope took {elapsed:.1f} s')
+
+    def test_launcher_killed_by_sigkill_leaves_no_owned_child(self):
+        record = self.directory / 'orphan-pid'
+        owner = ('import importlib.util,sys,time\n'
+            'spec=importlib.util.spec_from_file_location("l",'+repr(str(LAUNCHER))+')\n'
+            'l=importlib.util.module_from_spec(spec); spec.loader.exec_module(l)\n'
+            'with l.owned_process([sys.executable,"-c","import os,time;open('+repr(str(record))+',\'w\').write(str(os.getpid()));time.sleep(120)"]):\n'
+            ' time.sleep(120)\n')
+        process = subprocess.Popen([sys.executable, '-c', owner])
         try:
-            # PATH disappearance after a real child starts cannot alter the
-            # executable used by cleanup. No mocked process API is involved.
-            with launcher.owned_process([python, '-c', 'import time;time.sleep(60)']) as child:
-                os.environ['PATH'] = str(self.directory)
-            self.assertIsNotNone(child.poll())
-            os.environ['PATH'] = original
-            # A real executable that breaks after successful preflight must
-            # diagnose enumeration failure and still terminate the known owner.
-            controlled_ps = self.directory / 'ps'
-            os.environ['PATH'] = str(self.directory)
-            for failure in ('missing', 'nonzero', 'hung'):
-                shutil.copyfile(ps, controlled_ps); controlled_ps.chmod(0o755)
-                diagnostics = io.StringIO()
-                with contextlib.redirect_stderr(diagnostics):
-                    with launcher.owned_process([python, '-c', 'import time;time.sleep(60)']) as child:
-                        controlled_ps.unlink()
-                        if failure != 'missing':
-                            controlled_ps.write_text('#!'+python+'\n'+
-                                ('import sys;sys.exit(19)\n' if failure == 'nonzero' else 'import time;time.sleep(60)\n'))
-                            controlled_ps.chmod(0o755)
-                self.assertIsNotNone(child.poll())
-                self.assertIn('enumeration failed', diagnostics.getvalue())
-                self.assertIn('signalling known groups', diagnostics.getvalue())
-                marker = self.directory / 'must-not-launch'
-                with self.assertRaisesRegex(RuntimeError, 'ps'):
-                    with launcher.owned_process([python, '-c',
-                            'from pathlib import Path;Path('+repr(str(marker))+').touch()']):
-                        self.fail('broken ps preflight launched a child')
-                self.assertFalse(marker.exists())
-                controlled_ps.unlink(missing_ok=True)
-            with self.assertRaisesRegex(RuntimeError, 'require.*ps'):
-                with launcher.owned_process([python, '-c', 'raise Exception("must not launch")']):
-                    self.fail('missing dependency launched a child')
+            deadline = time.monotonic() + 20
+            while not (record.exists() and record.read_text()) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertTrue(record.exists(), 'owned child did not start')
+            child = int(record.read_text())
+            process.kill()  # This test's own unreaped child.
+            process.wait()
+            self.assertTrue(self._wait_gone(child, 5), 'owned child outlived the SIGKILLed launcher')
+        finally:
+            if process.poll() is None:
+                process.kill(); process.wait()
+
+    def test_daemon_ignoring_sigterm_is_killed_within_its_scope_bound(self):
+        # SIGTERM reaches the daemon at once; it is SIGKILLed after the
+        # daemon budget (lowered on the loaded module so the test is short)
+        # and the scope returns within its bound, reporting the overrun.
+        launcher = self._launcher()
+        launcher.DAEMON_SHUTDOWN_SECONDS = 3
+        bound = launcher.DAEMON_SHUTDOWN_SECONDS + 1  # Leftovers that obey SIGTERM add no sweep time.
+        record = self.directory / 'term-received'
+        ready = self.directory / 'daemon-ready'
+        daemon = ('import signal,time\n'
+            'def term(*_):\n'
+            ' open('+repr(str(record))+',"w").write(repr(time.monotonic()))\n'
+            'signal.signal(signal.SIGTERM,term)\n'
+            'open('+repr(str(ready))+',"w").close()\n'
+            'while True: time.sleep(1)\n')
+        diagnostics = io.StringIO()
+        with contextlib.redirect_stderr(diagnostics):
+            with self.assertRaisesRegex(RuntimeError, 'did not exit cleanly: -9'):
+                with launcher.owned_process([sys.executable, '-c', daemon], require_clean_exit=True) as child:
+                    deadline = time.monotonic() + 20
+                    while not ready.exists() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(ready.exists(), 'daemon did not start')
+                    started = time.monotonic()
+        elapsed = time.monotonic() - started
+        self.assertIn('exceeded shutdown budget', diagnostics.getvalue())
+        self.assertTrue(record.exists(), 'daemon never received SIGTERM')
+        self.assertLess(float(record.read_text()) - started, 1, 'SIGTERM was delayed')
+        self.assertGreaterEqual(elapsed, launcher.DAEMON_SHUTDOWN_SECONDS)
+        self.assertLess(elapsed, bound, f'one scope took {elapsed:.1f} s to shut down')
+        self.assertTrue(self._wait_gone(child.child_pid))
+
+    def test_owned_process_needs_no_process_listing(self):
+        # Ownership comes from the child the launcher started, not from a
+        # process listing: with no `ps` on PATH it still starts and stops.
+        launcher = self._launcher()
+        empty = self.directory / 'no-ps'; empty.mkdir()
+        original = os.environ['PATH']
+        os.environ['PATH'] = str(empty)
+        try:
+            with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as child:
+                self.assertIsNone(child.poll())
         finally:
             os.environ['PATH'] = original
+        self.assertEqual(child.returncode, -signal.SIGTERM)
 
-    def test_cached_groups_revalidate_real_member_session_before_signalling(self):
-        # Adversarial cached identity state represents a recycled group ID.
-        # Both processes and all kernel identity calls are real; no PID reuse
-        # or process API is mocked. The foreign session must remain running.
+    def test_missing_program_is_refused_at_start(self):
+        launcher = self._launcher()
+        with self.assertRaises(OSError):
+            with launcher.owned_process([str(self.directory / 'no-such-program')]):
+                self.fail('a missing program started')
+
+    def test_daemon_finishing_inside_the_supervisor_margin_exits_cleanly(self):
+        # The daemon's own worst case is 2 * http_request_seconds +
+        # harbor_teardown_seconds; the supervisor margin on top of it is the
+        # daemon's slack too. A daemon that finishes 2 s past its nominal
+        # budget, inside the margin, must not be killed.
         spec = importlib.util.spec_from_file_location('editor_launcher', LAUNCHER)
         launcher = importlib.util.module_from_spec(spec); spec.loader.exec_module(launcher)
-        bad_ps = self.directory / 'broken-ps'
-        bad_ps.write_text('#!'+sys.executable+'\nimport sys;sys.exit(19)\n')
-        bad_ps.chmod(0o755)
-        with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as owner:
-            with launcher.owned_process([sys.executable, '-c', 'import time;time.sleep(60)']) as foreign:
-                cache = {owner.pid: {owner.pid}, foreign.pid: {foreign.pid}}
-                self.assertEqual(launcher.owned_session_groups(owner.pid, str(bad_ps), cache), {owner.pid})
-                launcher.signal_owned_session(owner.pid, signal.SIGTERM, str(bad_ps), cache)
-                owner.wait(2)
-                self.assertIsNone(foreign.poll(), 'stale cached group killed another session')
+        margin = launcher.SHUTDOWN_POLICY['supervisor_margin_seconds']
+        nominal, overshoot = 3, 2
+        self.assertLess(overshoot, margin)
+        launcher.DAEMON_SHUTDOWN_SECONDS = nominal + margin
+        ready = self.directory / 'daemon-ready'
+        daemon = ('import signal,sys,time\n'
+            'got=[]\n'
+            'signal.signal(signal.SIGTERM,lambda *_: got.append(time.monotonic()))\n'
+            'open('+repr(str(ready))+',"w").close()\n'
+            'while not got: time.sleep(0.01)\n'
+            'while time.monotonic() < got[0] + '+repr(nominal + overshoot)+': time.sleep(0.01)\n'
+            'sys.exit(0)\n')
+        diagnostics = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(diagnostics):
+                with launcher.owned_process([sys.executable, '-c', daemon], require_clean_exit=True) as child:
+                    deadline = time.monotonic() + 20
+                    while not ready.exists() and time.monotonic() < deadline:
+                        time.sleep(0.05)
+                    self.assertTrue(ready.exists(), 'daemon did not start')
+                    started = time.monotonic()
+        except RuntimeError as error:
+            self.fail(f'daemon inside the supervisor margin was killed: {error} | {diagnostics.getvalue()}')
+        elapsed = time.monotonic() - started
+        self.assertEqual(child.returncode, 0)
+        # A graceful exit costs the daemon's own time and nothing more: no
+        # sweep, no wait for a bound.
+        self.assertGreaterEqual(elapsed, nominal + overshoot)
+        self.assertLess(elapsed, nominal + overshoot + 1, f'graceful shutdown took {elapsed:.1f} s')
 
     def test_daemon_cli_rejects_invalid_ports(self):
         for port in ('-1', '65536', 'abc'):
@@ -495,6 +828,112 @@ class LauncherTests(unittest.TestCase):
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn('--port', result.stderr)
+
+
+
+class SourceCatalogReadTests(unittest.TestCase):
+    """Editor spec "Native project source capabilities": reads "wait for the
+    editor's active transaction or report that the project is busy". A busy
+    project and a read that outlived its limit are transient, with their own
+    codes; neither is reported as an invalid source contract."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        base = Path(cls.temp.name)
+        cls.project = base / 'project'
+        shutil.copytree(ROOT / 'examples/source_project', cls.project,
+                        ignore=shutil.ignore_patterns('catalog-producer', 'catalog.json'))
+        build = subprocess.run([sys.executable, str(ROOT / 'tools/build_source_catalog.py'), str(cls.project)],
+                               env=dict(os.environ, ISONIM_SOURCE_FRAMEWORK=str(ROOT)),
+                               capture_output=True, text=True, timeout=180)
+        assert build.returncode == 0, build.stdout + build.stderr
+        cls.static = base / 'static'
+        cls.static.mkdir()
+        (cls.static / 'index.html').write_text('<html><head></head><body>Editor</body></html>')
+        cls.config = base / 'agent.toml'
+        cls.config.write_text('[agent]\nbackend="custom"\ncommand="python3"\nargs=' +
+                              json.dumps([str(ROOT / 'tests/helpers/editor_control_peer.py')]) +
+                              '\nprimer_enabled=false\n')
+        # Changes timing only: sleeps, then runs the real binary with the same arguments.
+        cls.slow = base / 'slow-isonim-review'
+        cls.slow.write_text('#!/bin/sh\ncase "$*" in *source-project*--snapshot*) sleep 4;; esac\n'
+                            'exec ' + str(ROOT / 'build/bin/isonim-review') + ' "$@"\n')
+        cls.slow.chmod(0o755)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def setUp(self):
+        self.children = []
+
+    def tearDown(self):
+        for child, output in reversed(self.children):
+            if child.poll() is None:
+                child.terminate()
+                try: child.wait(10)
+                except subprocess.TimeoutExpired:
+                    child.kill(); child.wait()
+            output.close()
+
+    def serve(self, binary, env=None):
+        port = free_port()
+        output = tempfile.TemporaryFile(mode='w+')
+        child = subprocess.Popen([sys.executable, str(LAUNCHER), '--directory', str(self.static),
+            '--project-root', str(self.project), '--port', str(port), '--bind', '127.0.0.1',
+            '--config', str(self.config), '--daemon-binary', str(binary)],
+            stdout=output, stderr=output, env=dict(os.environ, ISONIM_SOURCE_FRAMEWORK=str(ROOT), **(env or {})))
+        self.children.append((child, output))
+        for _ in range(600):
+            if child.poll() is not None:
+                output.seek(0); self.fail(output.read())
+            try:
+                if request(port)[0] == 200: return port
+            except OSError: pass
+            time.sleep(.05)
+        output.seek(0); self.fail('editor did not become ready: ' + output.read())
+
+    def catalog(self, port):
+        connection = http.client.HTTPConnection('127.0.0.1', port, timeout=120)
+        connection.request('GET', '/api/editor/source/catalog')
+        response = connection.getresponse()
+        body = json.loads(response.read())
+        retry_after = response.getheader('Retry-After')
+        connection.close()
+        return response.status, body, retry_after
+
+    def test_read_on_a_busy_project_reports_busy_then_serves_the_catalog(self):
+        port = self.serve(ROOT / 'build/bin/isonim-review')
+        holder = os.open(self.project, os.O_RDONLY)
+        try:
+            import fcntl
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            status, body, retry_after = self.catalog(port)
+        finally:
+            os.close(holder)
+        self.assertEqual(status, 503, body)
+        self.assertEqual(body.get('code'), 'source-project-busy', body)
+        self.assertEqual(retry_after, '1')
+        self.assertNotIn('contract is invalid', body.get('diagnostic', ''))
+        # Transient: once the other owner is gone the same read succeeds.
+        status, body, _ = self.catalog(port)
+        self.assertEqual(status, 200, body)
+        self.assertIn('catalog', body)
+
+    def test_read_that_outlives_the_limit_reports_a_timeout_not_an_invalid_contract(self):
+        port = self.serve(self.slow, {'ISONIM_SOURCE_READ_TIMEOUT_SECONDS': '1'})
+        status, body, retry_after = self.catalog(port)
+        self.assertEqual(status, 503, body)
+        self.assertEqual(body.get('code'), 'source-read-timeout', body)
+        self.assertEqual(retry_after, '1')
+        self.assertNotIn('contract is invalid', body.get('diagnostic', ''))
+
+    def test_read_within_the_limit_serves_the_catalog(self):
+        port = self.serve(self.slow, {'ISONIM_SOURCE_READ_TIMEOUT_SECONDS': '30'})
+        status, body, _ = self.catalog(port)
+        self.assertEqual(status, 200, body)
+        self.assertIn('catalog', body)
 
 
 if __name__ == '__main__': unittest.main()

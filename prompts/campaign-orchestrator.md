@@ -931,3 +931,30 @@ rather than `inject` during a running campaign.
 Re-read these whenever you doubt your operating contract. The cost
 of reading is small; the cost of acting on a wrong assumption is
 large.
+
+---
+
+## N. Workspace-Wide & Story-Scoped Settings Guidelines
+
+Enforce strict scope and top-bar hygiene in reviews and fixes:
+
+- **Global vs story scope**: put ONLY truly universal settings (Theme, Language,
+  Density, global flags) in `EditorWorkspace.workspaceSettings`. Put feature- or
+  component-specific settings (highlight modes, border thicknesses, folding
+  toggles) on the **relevant stories** via `StoryItem.settings` +
+  `onStorySettingChanged`, which render in a dedicated story bar above the
+  preview frame only when that story is active.
+- **No fighting for top-bar space**: pin at most 1–2 universal quick-toggles
+  (`wspTopBar`, e.g. `lightDarkThemeSetting`) in the top bar. Organize all
+  secondary or complex global settings into the hierarchical **Workspace Settings
+  Menu** via `workspaceSettingsMenuGroup("Section", [...])` (nestable via
+  `"Parent / Child"` paths) or `placement = wspMenu`.
+- **Canonical controls & icons**:
+  - **2-mode Light / Dark theme**: `lightDarkThemeSetting(...)` (Moon & Sun icons).
+  - **Multi-theme (3+ themes)**: `multiThemeSetting(...)` (palette icon + searchable dropdown).
+  - **Language / Locale picker**: `languagePickerSetting(...)` (globe icon + searchable dropdown).
+  - **>2 choices**: `searchableDropdownSetting(...)` (or `wskAuto` with `options.len > 2`).
+  - **Binary visual toggle**: `segmentedToggleSetting(...)` with `visibleWhenKey` / `visibleWhenValue` for dependent sub-controls.
+  - **Custom pickers**: `customWorkspaceSetting(...)` (`wskCustom` + `customControlMount`).
+- **Propagation**: `reloadsPreview: true` for stylesheet/palette switches; live
+  iframe attribute/event sync + initial HTML stamping for live switches.

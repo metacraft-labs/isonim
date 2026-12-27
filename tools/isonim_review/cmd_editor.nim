@@ -1,12 +1,12 @@
 ## Thin native CLI for the daemon's JSON-RPC editor command surface. Credentials
 ## come from the launch environment and are never printed in help/state/errors.
-import std/[asyncdispatch, httpclient, json, os, strutils, times, monotimes]
+import std/[asyncdispatch, httpclient, json, os, strutils, times, monotimes, uri]
 
 const EditorUsage* = """
 isonim editor <operation> [options]
 Operations:
   instances | state | capabilities | stories | elements
-  open-story <story-id> | viewport <slug> | open-panel <name>
+  open-story <story-id> | viewport <slug> | open-panel <name> | close-panel <name>
   select <element-id> [--focus] [--highlight] | highlight <element-id> | focus <target>
   command <view|edit|comment|save|revert|undo|redo>
   create-story <component> --variant <key> --state <key>
@@ -23,9 +23,21 @@ Exit codes: 0 applied/observable operation, 2 usage, 3 transport/RPC,
 4 denied/unsupported, 5 timeout, 6 revision or command-ID conflict.
 """
 
+type
+  ControlTimeoutError = object of IOError
+    ## The wait deadline expired. Recognised by its type, never by its
+    ## message: an exception that crosses an ``{.async.}`` boundary has the
+    ## async traceback appended to ``msg`` in builds without ``-d:release``.
+
 proc exchange(url, token: string; body: JsonNode; timeout: int): Future[JsonNode] {.async.} =
+  # The daemon answers only a `Host` naming it (SEC-972). Under Harbor's
+  # sandbox `url` names the gateway that forwards to the daemon's loopback
+  # port, so the daemon's own name is written: `localhost:<port>`, which it
+  # answers on any loopback bind.
+  let port = parseUri(url).port
   let client = newAsyncHttpClient(headers = newHttpHeaders([
-    ("Content-Type", "application/json"), ("X-IsoNim-Control", token)]))
+    ("Content-Type", "application/json"), ("X-IsoNim-Control", token),
+    ("Host", "localhost:" & (if port.len > 0: port else: "80"))]))
   defer: client.close()
   proc deliver(): Future[string] {.async.} =
     let response = await client.request(url & "/api/editor/rpc", HttpPost, $body)
@@ -34,7 +46,7 @@ proc exchange(url, token: string; body: JsonNode; timeout: int): Future[JsonNode
   let delivery = deliver()
   if not await withTimeout(delivery, timeout):
     client.close()
-    raise newException(IOError, "control_timeout")
+    raise newException(ControlTimeoutError, "control_timeout")
   return parseJson(await delivery)
 
 proc cmdEditor*(args: seq[string]): int =
@@ -92,7 +104,7 @@ proc cmdEditor*(args: seq[string]): int =
       params["operationId"] = %operand
       methodName = "editor.wait"
       waitRequested = true
-    of "create-story", "build", "capture-preview", "open-story", "viewport", "open-panel", "select", "highlight", "focus", "command":
+    of "create-story", "build", "capture-preview", "open-story", "viewport", "open-panel", "close-panel", "select", "highlight", "focus", "command":
       if commandId.len == 0 or (operand.len == 0 and operation notin ["build", "capture-preview"]):
         raise newException(ValueError, "Mutation requires a target and --command-id.")
       methodName = "editor.command"
@@ -105,7 +117,7 @@ proc cmdEditor*(args: seq[string]): int =
         params["stateKey"] = %stateKey
       of "open-story": params["storyId"] = %operand
       of "viewport": params["viewport"] = %operand
-      of "open-panel", "select", "highlight", "focus": params["target"] = %operand
+      of "open-panel", "close-panel", "select", "highlight", "focus": params["target"] = %operand
       else: discard
       if highlight: params["highlight"] = %true
       if focus: params["focus"] = %true
@@ -113,7 +125,7 @@ proc cmdEditor*(args: seq[string]): int =
     let started = getMonoTime()
     proc call(name: string; data: JsonNode): JsonNode =
       let remaining = timeout - int((getMonoTime() - started).inMilliseconds)
-      if remaining <= 0: raise newException(IOError, "control_timeout")
+      if remaining <= 0: raise newException(ControlTimeoutError, "control_timeout")
       let reply = waitFor exchange(endpoint.strip(chars={'/'}), token,
         %* {"jsonrpc": "2.0", "id": "isonim-cli", "method": name, "params": data}, min(3000, remaining))
       if reply{"error"} != nil:
@@ -148,14 +160,14 @@ proc cmdEditor*(args: seq[string]): int =
   except ValueError as error:
     echo $(%* {"error": "usage", "message": error.msg})
     return 2
+  except ControlTimeoutError:
+    var failure = %* {"error": "control_timeout"}
+    if observedOperation != nil: failure["operation"] = observedOperation
+    echo $failure
+    return 5
   except CatchableError as error:
     # Exceptions never contain request headers or environment values.
     let message = error.msg
-    if message == "control_timeout":
-      var failure = %* {"error": message}
-      if observedOperation != nil: failure["operation"] = observedOperation
-      echo $failure
-      return 5
     echo $(%* {"error": message})
     if "revision_conflict" in message or "command_id_collision" in message: return 6
     return 3

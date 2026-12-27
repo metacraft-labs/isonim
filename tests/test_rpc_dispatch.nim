@@ -236,6 +236,45 @@ suite "dispatchRpc — client context (URL-Schema.md §5.4)":
       headers = @[(contextHeaderName, "garbage")])
     check malformed.response.status == 409
 
+  test "the context hints are read under their names, and widen nothing":
+    # `Isonim-Context` / `Isonim-After` are client hints (policy.nim,
+    # "UNTRUSTED"): forged to match the instance, or with any position,
+    # they never stand in for a session, a role or a CSRF token.
+    serverHooks.currentIncarnation = proc(): string = "inc-2"
+    # The `X-Isonim-*` spelling a platform edge strips is not read at all.
+    let old = run request(echoUrl, """{"a":1,"s":""}""",
+      headers = @[(contextHeaderName, ""), ("X-Isonim-Context", "inc-1:3")])
+    check old.response.status == 200
+    check not old.clientContext.present
+    let hints = @[(contextHeaderName, "inc-2:0"), (afterHeaderName, "cell-1:FFFFFFFF/FFFFFFFF")]
+    let anonymous = run request("/api/test_rpc_dispatch/whoAmI", "{}", cookies = "", headers = hints)
+    check anonymous.response.status == 401
+    check anonymous.clientAfter.valid and anonymous.clientAfter.lsn == "FFFFFFFF/FFFFFFFF"
+    check run(request("/api/test_rpc_dispatch/staffOnly", "{}", headers = hints)).response.status == 403
+    check run(request("/api/test_rpc_dispatch/adminOnly", "{}", cookies = "sid=sam",
+                      headers = hints)).response.status == 403
+    let noToken = run request("/api/test_rpc_dispatch/whoAmI", "{}", token = "", headers = hints)
+    check noToken.response.status == 403
+    check run(request("/api/test_rpc_dispatch/whoAmI", "{}", headers = hints)).response.status == 200
+    serverHooks.currentIncarnation = nil
+
+  test "Isonim-After: a malformed position is ignored, never an error":
+    for bad in ["", "garbage", "cell-1:", ":0/1", "cell-1:0/", "cell-1:/1", "cell-1:0/1G",
+                "cell-1:123456789/1", "a:b:0/1", "cell-1:0/1/2", repeat('x', 300) & ":0/1"]:
+      let c = run request(echoUrl, """{"a":1,"s":""}""", headers = @[(afterHeaderName, bad & " ")])
+      check c.response.status == 200
+      if bad.len > 0:
+        check c.clientAfter.present and not c.clientAfter.valid and c.clientAfter.lsn == ""
+    let ok = parseAfterHeader("6f1c-cell:16/B374D848")
+    check ok.valid and ok.cellId == "6f1c-cell" and ok.lsn == "16/B374D848"
+
+  test "a write's commit position is set only when well formed":
+    let c = newRequestContext(newSsrRequest("POST", "/x", "/x", "", @[], "127.0.0.1", ""))
+    c.setCommitPosition("cell-1", "not an lsn")
+    check c.response.header(commitHeaderName) == ""
+    c.setCommitPosition("cell-1", "0/16B3748")
+    check c.response.header(commitHeaderName) == "cell-1:0/16B3748"
+
 suite "dispatchRpc — redirect-after-POST":
   setup: installHooks()
 
@@ -290,3 +329,90 @@ suite "dispatchRpc — asynchronous handlers":
     check slowCtx.responseBody == "\"slow done\""
     check fastDoneAt < initDuration(milliseconds = 100)
     check slowDoneAt >= initDuration(milliseconds = 200)
+
+# ---------------------------------------------------------------------------
+# Edges of the pipeline: what the module docs promise beyond the main cases.
+# ---------------------------------------------------------------------------
+
+proc publicWithSessionCsrf(): Future[string] {.server(auth = aPublic).} =
+  ## `aPublic` does not resolve the session for authentication, but the
+  ## default `csrfSession` still needs the session's token.
+  return "ok"
+
+proc redirecting(ctx: RequestContext): Future[bool] {.server.} =
+  ctx.response.redirect("/elsewhere", 303)
+  return true
+
+proc optional(n: Option[int]; flag: bool): Future[string] {.server.} =
+  return (if n.isSome: $n.get else: "none") & ":" & $flag
+
+proc spaced(n: int): Future[int] {.server.} =
+  return n
+
+suite "dispatchRpc — edges of the pipeline":
+  setup: installHooks()
+
+  test "the endpoints are listed by name, and a second registration of a name is refused":
+    var names: seq[string]
+    for ep in rpcEndpoints(): names.add ep.name
+    check names.len >= 10
+    for i in 1 ..< names.len:
+      check names[i - 1] < names[i]
+    check "test_rpc_dispatch/echoArgs" in names
+    expect ValueError:
+      registerRpc(RpcEndpoint(name: "test_rpc_dispatch/echoArgs", auth: aOptional,
+                              csrf: csrfSession))
+    check lookupRpc("test_rpc_dispatch/echoArgs").params == @["a", "s"]
+
+  test "a path that only resembles the mount is 404":
+    check run(request("/v1x/test_rpc_dispatch/fast", "{}")).response.status == 404
+    check run(request("/api/test_rpc_dispatch/fast", "{}")).response.status == 200
+
+  test "a body that is not a JSON object is 400 even for a function without arguments":
+    for body in ["[1]", "3", "\"x\"", "null"]:
+      let c = run request("/api/test_rpc_dispatch/fast", body)
+      check c.response.status == 400
+      check c.errorOf == "bad_request"
+
+  test "an empty or blank body is no arguments, and no Content-Type is JSON":
+    check run(request("/api/test_rpc_dispatch/fast", "")).response.status == 200
+    check run(request("/api/test_rpc_dispatch/fast", " \n\t ")).response.status == 200
+    let noType = run request(echoUrl, """{"a": 2, "s": "t"}""", contentType = "")
+    check noType.response.status == 200
+    check parseJson(noType.responseBody).getStr == "2:t"
+    let withParams = run request(echoUrl, """{"a": 2, "s": "t"}""",
+      contentType = "Application/JSON; charset=utf-8")
+    check withParams.response.status == 200
+
+  test "form strings: an empty field is false, a padded number is a number":
+    let c = run request("/api/test_rpc_dispatch/optional", "flag=&_csrf=sess-tok",
+      token = "", contentType = "application/x-www-form-urlencoded")
+    check c.response.status == 200
+    check parseJson(c.responseBody).getStr == "none:false"
+    let s = run request("/api/test_rpc_dispatch/spaced", "n=+7+&_csrf=sess-tok",
+      token = "", contentType = "application/x-www-form-urlencoded")
+    check s.response.status == 200
+    check s.responseBody == "7"
+
+  test "an Option argument may be missing or null":
+    check parseJson(run(request("/api/test_rpc_dispatch/optional",
+      """{"n": null, "flag": true}""")).responseBody).getStr == "none:true"
+    check parseJson(run(request("/api/test_rpc_dispatch/optional",
+      """{"flag": false}""")).responseBody).getStr == "none:false"
+    check parseJson(run(request("/api/test_rpc_dispatch/optional",
+      """{"n": 4, "flag": "yes"}""")).responseBody).getStr == "4:true"
+
+  test "aPublic with csrfSession: the session's token is still checked":
+    let url = "/api/test_rpc_dispatch/publicWithSessionCsrf"
+    let c = run request(url, "{}")
+    check c.response.status == 200
+    check c.responseBody == "\"ok\""
+    check c.csrf == cvVerified
+    check run(request(url, "{}", token = "other")).response.status == 403
+
+  test "a handler's redirect is answered without the JSON body":
+    let c = run request("/api/test_rpc_dispatch/redirecting", "{}")
+    check c.response.status == 303
+    check c.response.location == "/elsewhere"
+    check c.responseBody == ""
+    check c.response.header("Cache-Control") == "private, no-cache, no-store, must-revalidate"

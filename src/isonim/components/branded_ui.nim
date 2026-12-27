@@ -1,6 +1,8 @@
 ## Branded task manager UI — renders identically on all platforms.
 ## Uses only generic RendererBackend procs (createElement, setStyle, etc.)
-## with theme tokens for colors and explicit pixel values for spacing.
+## with theme tokens for colors and explicit pixel values for spacing; the
+## one exception is reading and clearing the task input (`inputText` and
+## `clearInput` below).
 ##
 ## When a LayoutEngine is provided, each element is also registered in a
 ## parallel Yoga tree so that layout can be computed after rendering.
@@ -42,6 +44,24 @@ proc mkAppend[R, E](r: R; parent, child: E; engine: LayoutEngine) =
   if engine != nil:
     engine.addChild(cast[int64](cast[pointer](parent)),
                      cast[int64](cast[pointer](child)))
+
+proc inputText[R, E](r: R; input: E): string =
+  ## What was typed into `input`. A renderer with DOM semantics (the web
+  ## renderers, MockRenderer) holds it as the input's value, `inputValue`;
+  ## its text content is empty, as a DOM `<input>` never has children. The
+  ## native renderers (Cocoa, UIKit, Android) have no `inputValue`, and
+  ## their renderer-level `textContent` answers a text field's string.
+  when compiles(r.inputValue(input)):
+    r.inputValue(input)
+  else:
+    r.textContent(input)
+
+proc clearInput[R, E](r: R; input: E) =
+  ## Empties `input`, by the same split as `inputText`.
+  when compiles(r.setInputValue(input, "")):
+    r.setInputValue(input, "")
+  else:
+    r.setTextContent(input, "")
 
 # Extra style on an already-created element
 proc mkStyle[R, E](r: R; elem: E; engine: LayoutEngine;
@@ -209,10 +229,10 @@ proc renderTaskApp*[R, E](r: R; state: TaskAppState;
 
   # Wire add button: read input text, call onAdd, clear input
   r.addEventListener(addBtn, "click", proc() =
-    let text = r.textContent(input)
+    let text = inputText[R, E](r, input)
     if text.len > 0:
       onAdd(text)
-      r.setTextContent(input, "")
+      clearInput[R, E](r, input)
   )
 
   mkAppend[R, E](r, inputRow, input, engine)

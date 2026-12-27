@@ -5,12 +5,14 @@
 // data-design-review-conflict-dialog DIV.
 
 import { execSync, spawn } from "node:child_process";
+import { signalOwnChildGroup, spawnOwnGroup } from "../tools/own_child_group.mjs";
 import { mkdtempSync, writeFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { reviewTokenCurlArgs, sendReviewTokenToDaemon } from "./browser/lib/review_daemon_token.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(__dirname, "..");
@@ -100,6 +102,8 @@ function startDaemon() {
         ISONIM_REVIEW_PGHOST: "127.0.0.1",
         ISONIM_REVIEW_PGPORT: String(pgPort),
         ISONIM_REVIEW_PORT: String(httpPort),
+        // The page calls the daemon directly: its origin must be allowed.
+        ISONIM_REVIEW_ALLOWED_ORIGINS: `http://127.0.0.1:${PAGE_PORT}`,
       },
       stdio: "ignore",
     },
@@ -159,10 +163,10 @@ function startPageServer() {
   const html = pageHtml();
   const pageDir = mkdtempSync(join(tmpdir(), "isonim-revm8c-page-"));
   writeFileSync(join(pageDir, "index.html"), html);
-  pageServer = spawn(
+  pageServer = spawnOwnGroup(
     "python3",
     ["-m", "http.server", String(PAGE_PORT), "--bind", "127.0.0.1"],
-    { cwd: pageDir, stdio: "ignore", detached: true },
+    { cwd: pageDir, stdio: "ignore" },
   );
   execSync("sleep 1");
 }
@@ -198,7 +202,7 @@ test.after(async () => {
     if (daemonProc) daemonProc.kill("SIGTERM");
   } catch {}
   try {
-    if (pageServer) process.kill(-pageServer.pid);
+    if (pageServer) signalOwnChildGroup(pageServer);
   } catch {}
   try {
     exec(`pg_ctl -D ${pgDataDir} stop -m fast`);
@@ -217,7 +221,7 @@ test("e2e_layout_conflict_surfaced_in_ui", async () => {
   // dialog in the UI.
   // Step 1: seed v1.
   const seedR = execSync(
-    `curl -s -X POST http://127.0.0.1:${httpPort}/api/design-review/save-layout ` +
+    `curl -s -X POST ${reviewTokenCurlArgs(httpPort)} http://127.0.0.1:${httpPort}/api/design-review/save-layout ` +
       `-H 'Content-Type: application/json' ` +
       `-d '{"briefId":"render.conflict","scope":"user","ownerUserId":"alice","name":"shared","layout":{"v":1},"expectedVersion":null}'`,
     { stdio: "pipe" },
@@ -226,7 +230,7 @@ test("e2e_layout_conflict_surfaced_in_ui", async () => {
   const layoutId = seed.layout_id;
   // Step 2: bump to v2 (this is what tab-1 would have done).
   const v2R = execSync(
-    `curl -s -X POST http://127.0.0.1:${httpPort}/api/design-review/save-layout ` +
+    `curl -s -X POST ${reviewTokenCurlArgs(httpPort)} http://127.0.0.1:${httpPort}/api/design-review/save-layout ` +
       `-H 'Content-Type: application/json' ` +
       `-d '{"briefId":"render.conflict","scope":"user","ownerUserId":"alice","name":"shared","layout":{"v":2},"expectedVersion":1,"layoutId":"${layoutId}"}'`,
     { stdio: "pipe" },
@@ -235,6 +239,7 @@ test("e2e_layout_conflict_surfaced_in_ui", async () => {
   // Step 3: tab-2 still thinks it's on v1 → conflict on save.
   const b = await ensureBrowser();
   const ctx = await b.newContext();
+  await sendReviewTokenToDaemon(ctx, httpPort);
   const page = await ctx.newPage();
   await page.goto(`http://127.0.0.1:${PAGE_PORT}/?layoutId=${layoutId}&ver=1`);
   await page.evaluate(() => window.__saveStale());

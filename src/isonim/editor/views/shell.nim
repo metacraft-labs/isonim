@@ -3,16 +3,27 @@
 ## Fully dogfoods IsoNim: all elements via ui macro with if/for/case.
 ## Only uses manual setStyle for reactive effects (createRenderEffect).
 
+import isonim/core/nondet as nondet
+from nim_everywhere/platform import HttpRequest, HttpResponse, HttpMethod, hmPost
+when defined(js):
+  from std/jsffi import JsObject
 import isonim/editor/views/view_lifecycle
-import std/[json, options, sets, strutils, tables]
+import std/[json, math, options, sets, strutils, tables]
 
 import isonim/core/[signals, computation, owner]
+from isonim/core/batch import batch, untrack
 import isonim/dsl/ui
 import isonim/viewmodel  # AsyncState (asIdle/asLoading/asReady/asError)
 import isonim/editor/viewmodels
+import isonim/editor/control
 import isonim/editor/types
+import isonim/editor/selection_reread
+import isonim/editor/workspace_controls
+import isonim/editor/preview_zoom
+import isonim/editor/preview_identity
 import isonim/editor/element_semantics
 import isonim/editor/views/choice_row
+import isonim/editor/views/settings_controls
 import isonim/editor/views/storyboard
 import isonim/editor/views/component_detail
 import isonim/editor/views/component_edit
@@ -24,6 +35,14 @@ import isonim/editor/views/chat_panel
 import isonim/editor/views/icons
 import isonim/editor/views/design_review_mount as design_review_mount_view
 import isonim/editor/views/widgets as editor_widgets
+import isonim/editor/views/widgets/inspector_search
+import isonim/editor/views/widgets/exposed_css_rows
+from isonim/editor/views/widgets/property_commit import inspectorRowWiring
+import isonim/editor/views/widgets/gradient_editor
+import isonim/editor/views/widgets/shadow_editor
+import isonim/editor/views/widgets/timing_editor
+import isonim/editor/views/widgets/section_raw_css
+from isonim/core/context import provide
 import isonim/editor/design_review/brief_format
 import isonim/editor/design_review/brief_index
 import isonim/editor/design_review/brief_index_static
@@ -38,49 +57,26 @@ import isonim/editor/views/spec_comment_chat as spec_comment_chat_view
 const
   editorProductName = "IsoNim Editor"
   editorVersion = "0.1.0"
-  bgBase = "#0D0E14"
-  bgSurface = "#1A1B26"
-  bgSidebar = "#15161F"
-  bgToolbar = "#16171F"
-  bgEdgeStrip = "#0B0C12"
-  # v4: dedicated preview-pane background, ~+4L lighter than bgSidebar so the
-  # three panels (sidebar / preview / inspector) read as distinct surfaces
-  # rather than one continuous dark slab. The previous bgBase value sat darker
-  # than bgSidebar, which made the centre panel disappear into the sidebar.
-  bgPreview* = "#1F2030"
-    ## M-EVP-5: exported so the preview-canvas surface-contrast test can
-    ## compare the canvas background against the surrounding pane without
-    ## hardcoding the hex literal.
-  bgCanvas* = "#262838"
-    ## M-EVP-5: the preview canvas itself sits one luminance step
-    ## lighter than `bgPreview` so the canvas reads as the visible focal
-    ## area inside the preview pane rather than blending into the panel
-    ## surface (or into `bgBase`, the global shell void). Exported so
-    ## the surface-contrast test can refer to it without duplicating the
-    ## hex.
-  border* = "#2A2C3A"
-    ## M-EVP-5: exported so the preview-canvas hairline-border test can
-    ## refer to the canonical border token rather than hardcoding the
-    ## hex; matches the M-EVP-4 export pattern for `accent`.
-  borderStrong = "#363849"
-  borderFaint = "#1F212C"
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  textMuted = "#6B6F80"
-  # The left sidebar's type scale. TWO text sizes and one icon size, because
-  # it had eight: 9px quicknav captions, 10px section headers, 10px and 13px
-  # icons, 11px layer rows, 12px story rows, and 12px group rows with 0.1px
-  # of tracking that nothing else used. A list row and a list row two panels
-  # down were different sizes for no reason either could state.
-  sidebarCaptionFont = "10px"   ## section headers, quicknav captions
+  bgBase = "var(--isonim-bg-base, #F7F5F0)"
+  bgSurface* = "var(--isonim-bg-surface, #F2EFE9)"
+  bgSidebar = "var(--isonim-bg-sidebar, #FAF8F4)"
+  bgToolbar = "var(--isonim-bg-toolbar, #FCFBF8)"
+  bgEdgeStrip = "var(--isonim-bg-edge, #EFECE5)"
+  bgPreview* = "var(--isonim-bg-preview, #F2EFE9)"
+  bgCanvas* = "var(--isonim-bg-canvas, #E9E5DC)"
+  border* = "var(--isonim-border, #E5E0D7)"
+  borderStrong = "var(--isonim-border-strong, #D5CFC5)"
+  borderFaint* = "var(--isonim-border-faint, #ECE8E1)"
+  textPrimary* = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary* = "var(--isonim-text-secondary, #4A4742)"
+  textMuted* = "var(--isonim-text-muted, #6B675F)"
+  sidebarCaptionFont = "10px"   ## section headers, small captions
   sidebarBodyFont    = "12px"   ## every row, and the search inputs
   sidebarIconFont    = "12px"   ## every glyph that is not text
-  textDim = "#4A4D5C"
-  accent* = "#7C7AED"
-    ## M-EVP-4: exported so tests (and any sibling editor view) can refer
-    ## to the indigo selection-state token without hardcoding the hex.
-  accentSoft* = "#272752"
-  accentHot = "#A5A4F3"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  accent* = "var(--isonim-accent, #775403)"
+  accentSoft* = "var(--isonim-accent-soft, #FFF8D4)"
+  accentHot = "var(--isonim-accent-hot, #775403)"
 
 const inspectorSections = [
   isLayout, isSize, isSpacing, isPosition, isFill, isStroke, isTypography,
@@ -142,12 +138,13 @@ func inspectorSectionFromAttr*(slug: string): InspectorSection =
 const sidebarSections = [
   ssUserJourneys, ssPages, ssComponents, ssFoundations, ssGuidelines]
 
-# M-EVP-9: canonical quick-nav category order. One icon per StoryKind
+# M-EVP-9: quick-nav category order. One icon per StoryKind
 # *category type* (skPattern is folded into the Components section, so
-# it doesn't get its own icon). Five icons total, matching the five
-# top-level sidebar sections.
+# it doesn't get its own icon). Five icons total, in the SAME order as
+# the five sidebar sections below them (``sidebarSections``), so the
+# strip reads as an index of the list it jumps into.
 const quickNavCategories: array[5, StoryKind] = [
-  skFoundation, skComponent, skPage, skFlow, skGuideline]
+  skFlow, skPage, skComponent, skFoundation, skGuideline]
 
 func quickNavLabel(kind: StoryKind): string =
   case kind
@@ -159,30 +156,18 @@ func quickNavLabel(kind: StoryKind): string =
   of skGuideline: "Guidelines"
   of skVectorSymbol: "Foundations" # M-EVP-8: vector symbols fold into Foundations.
 
-func quickNavShortLabel(kind: StoryKind): string =
-  ## M-EVP-14 Wave B: tight caption shown directly under each quick-nav
-  ## glyph. The 260 px sidebar splits five icons across ~216 px usable
-  ## width, so the visible caption needs to fit ~40 px per cell without
-  ## ellipsis. The full label survives in the HTML `title` tooltip and
-  ## the `aria-label` for accessibility.
+func quickNavIcon(kind: StoryKind): tuple[name, svg: string] =
+  ## CodeTracer icon for a story kind (``name`` = the ``ct*`` constant,
+  ## written to ``data-icon``). Shared by the quick-nav strip, the section
+  ## headers and the group rows so one kind reads the same everywhere.
   case kind
-  of skFoundation: "Found"
-  of skComponent: "Comps"
-  of skPattern: "Comps"
-  of skPage: "Pages"
-  of skFlow: "Flows"
-  of skGuideline: "Guide"
-  of skVectorSymbol: "Found"
-
-func quickNavIcon(kind: StoryKind): string =
-  case kind
-  of skFoundation: "\xE2\x97\x87"
-  of skComponent: "\xE2\x97\xBB"
-  of skPattern: "\xE2\x97\xA8"
-  of skPage: "\xE2\x96\xA1"
-  of skFlow: "\xE2\x96\xB7"
-  of skGuideline: "\xE2\x97\x8B"
-  of skVectorSymbol: "\xE2\x97\x87" # M-EVP-8: shares the Foundations diamond.
+  of skFoundation: ("ctExtEditColorPalette", ctExtEditColorPalette)
+  of skComponent: ("ctExtDashboardLayoutSquare", ctExtDashboardLayoutSquare)
+  of skPattern: ("ctExtLayoutTwoColumns", ctExtLayoutTwoColumns)
+  of skPage: ("ctExtDashboardLayout", ctExtDashboardLayout)
+  of skFlow: ("ctExtHierarchy", ctExtHierarchy)
+  of skGuideline: ("ctExtContentBookOpen", ctExtContentBookOpen)
+  of skVectorSymbol: ("ctExtEditPencil", ctExtEditPencil) # M-EVP-8
 
 func quickNavSectionId(kind: StoryKind): string =
   ## Slug used in ``data-quicknav-section`` markers on the section
@@ -218,18 +203,8 @@ func sectionLabel(section: SidebarSection): string =
   of ssGuidelines:
     "Guidelines"
 
-func sectionIcon(section: SidebarSection): string =
-  case section
-  of ssUserJourneys:
-    "\xE2\x96\xB7"
-  of ssPages:
-    "\xE2\x96\xA1"
-  of ssComponents:
-    "\xE2\x97\xBB"
-  of ssFoundations:
-    "\xE2\x97\x87"
-  of ssGuidelines:
-    "\xE2\x97\x8B"
+func sectionIcon(section: SidebarSection): tuple[name, svg: string] =
+  quickNavIcon(sectionToQuickNavKind(section))
 
 func sectionView(section: SidebarSection): EditorView =
   case section
@@ -255,6 +230,35 @@ func groupInSection(group: StoryGroup; section: SidebarSection): bool =
       # M-EVP-8: vector-symbol groups appear in the Foundations section.
   of ssGuidelines:
     group.kind == skGuideline
+
+func sectionEmptyText(section: SidebarSection): string =
+  ## What an expanded section with no stories says in place of its tree:
+  ## what belongs in the section, and how a workspace puts it there (a
+  ## ``StoryGroup`` of the section's ``StoryKind`` in
+  ## ``EditorWorkspace.storyGroups``; ``groupInSection`` is the mapping).
+  ## Without it an empty section expands to nothing, which reads as a
+  ## failure to load rather than as a workspace that declares no such
+  ## stories.
+  case section
+  of ssUserJourneys:
+    "No user journeys. A journey is a sequence of pages joined by the " &
+      "user's actions. A workspace lists one by declaring a story group " &
+      "of kind skFlow."
+  of ssPages:
+    "No pages. A page is a whole screen with realistic data, shown in the " &
+      "page preview at a screen size. A workspace lists one by declaring " &
+      "a story group of kind skPage."
+  of ssComponents:
+    "No components. A component is one UI element in one state. A " &
+      "workspace lists one by declaring a story group of kind skComponent " &
+      "or skPattern."
+  of ssFoundations:
+    "No foundations. Foundations are the design tokens and the vector " &
+      "symbols. A workspace lists them by declaring a story group of kind " &
+      "skFoundation or skVectorSymbol."
+  of ssGuidelines:
+    "No guidelines. A guideline is a usage rule with examples. A " &
+      "workspace lists one by declaring a story group of kind skGuideline."
 
 func groupShowsStoriesInSidebar(group: StoryGroup): bool =
   ## User Journeys are opened as journey rows; their step/page cards live on
@@ -362,11 +366,16 @@ proc searchInputHandler[R, E](r: R; vm: EditorVM; input: E): proc() =
 
 proc dispatchSidebarSectionScroll(sectionId: string) =
   ## M-EVP-9: ask the host page to scroll the matching sidebar section
-  ## into view. Native renderers (and the headless mock) make this a
-  ## no-op; only the JS target wires this through to ``scrollIntoView``.
+  ## into view. Native renderers make this a no-op; only the JS target
+  ## wires this through to ``scrollIntoView``, and only where a host
+  ## document exists. A JS build with no document (Node, rendering
+  ## through the headless mock) has no section to scroll, so the click
+  ## still activates the category and the scroll is skipped.
   when defined(js):
     {.emit: ["""
       (function () {
+        if (typeof document === 'undefined' ||
+            typeof document.querySelector !== 'function') return;
         const toJsString = (raw) => Array.isArray(raw)
           ? String.fromCharCode.apply(null, raw)
           : String(raw || '');
@@ -394,33 +403,37 @@ proc quickNavHandler(vm: EditorVM; kind: StoryKind): proc() =
     dispatchSidebarSectionScroll(quickNavSectionId(captured))
 
 proc matchesSidebarSearch(query: string; group: StoryGroup): bool =
-  ## M-EVP-9: a group is visible if any of its stories matches (or if
-  ## the query is empty). We DON'T treat the group description as a
-  ## match — story names are the user-facing filter target per the
-  ## spec ("Search input filters story names in real time"). Group
-  ## name still matches because it functions as the component path.
-  if query.len == 0:
+  ## M-EVP-9: a group is visible if any of its stories or folder taxonomy paths
+  ## matches (or if the query is empty).
+  let q = query.strip().toLowerAscii()
+  if q.len == 0:
     return true
-  let q = query.toLowerAscii()
   if q in group.name.toLowerAscii():
     return true
   for item in group.items:
     if q in item.name.toLowerAscii():
       return true
+    for fp in item.folderPaths:
+      if q in fp.toLowerAscii():
+        return true
 
 proc matchesSidebarSearch(query: string; group: StoryGroup;
-    item: StoryItem): bool =
-  ## M-EVP-9: a story is visible if its name matches OR its
-  ## component-path (group name) matches OR the query is empty. The
-  ## group description is intentionally NOT consulted — otherwise a
-  ## stray word in the description ("colors, typography, spacing")
-  ## would surface every sibling item under the group as a "match".
-  if query.len == 0:
+    item: StoryItem; placementFolder: string = ""): bool =
+  ## M-EVP-9: a story placement is visible if its name, its group name, or its
+  ## folder taxonomy path matches (or if the query is empty).
+  let q = query.strip().toLowerAscii()
+  if q.len == 0:
     return true
-  let q = query.toLowerAscii()
   if q in group.name.toLowerAscii():
     return true
-  q in item.name.toLowerAscii()
+  if q in item.name.toLowerAscii():
+    return true
+  if placementFolder.len > 0 and q in placementFolder.toLowerAscii():
+    return true
+  for fp in item.folderPaths:
+    if q in fp.toLowerAscii():
+      return true
+  false
 
 proc isSelectedStory(vm: EditorVM; story: StoryRef): bool =
   let selected = vm.selectedStory.val
@@ -431,7 +444,7 @@ proc isActiveInspectorSection(vm: EditorVM; section: InspectorSection): bool =
   vm.inspector.activeSection.val == section
 
 proc bindSidebarStoryState[R, E](r: R; node: E; vm: EditorVM;
-    story: StoryRef) =
+    story: StoryRef; leftPadPx: int = 28) =
   ## M-EVP-4: sidebar row selection state. The selected row carries the
   ## indigo `accent` as a left border AND an accent-tinted background
   ## (`accentSoft`). Every row — selected or not — declares a
@@ -439,23 +452,23 @@ proc bindSidebarStoryState[R, E](r: R; node: E; vm: EditorVM;
   ## not shift horizontally when selection toggles. Unselected rows
   ## use ``transparent``, which renders nothing but reserves the same
   ## width.
-  ##
-  ## M-EVP-12 fix-cycle 1: bumped from 3 px to 4 px so the accent
-  ## reads as the dominant selection cue at full-window screenshot
-  ## scale; the previous 3 px stripe was easy to miss against the
-  ## `accentSoft` background tint at 1920×1080.
   let captured = story
+  let padCss = "7px 12px 7px " & $leftPadPx & "px"
+  var lastState: int8 = -1
   createRenderEffect proc() =
     let isSelected = vm.isSelectedStory(captured)
+    let nextState: int8 = if isSelected: 1 else: 0
+    if nextState == lastState:
+      return
+    let firstRun = lastState < 0
+    lastState = nextState
     r.setAttribute(node, "aria-current", if isSelected: "true" else: "false")
-    # Padding identical between states; the 4 px transparent / accent
-    # border-left handles the visual indent rhythm. Vertical padding
-    # mirrors the v4 polish (7 px) so the row reads at ~32 px tall.
-    r.setStyle(node, "padding", "7px 12px 7px 28px")
+    if firstRun:
+      r.setStyle(node, "padding", padCss)
+      r.setStyle(node, "border-left-width", "4px")
+      r.setStyle(node, "border-left-style", "solid")
     r.setStyle(node, "background-color",
         if isSelected: accentSoft else: "transparent")
-    r.setStyle(node, "border-left-width", "4px")
-    r.setStyle(node, "border-left-style", "solid")
     r.setStyle(node, "border-left-color",
         if isSelected: accent else: "transparent")
 
@@ -467,39 +480,65 @@ proc bindSidebarGroupFilter[R, E](r: R; node: E; vm: EditorVM;
       if matchesSidebarSearch(vm.sidebar.searchQuery.val, captured): "flex"
       else: "none")
 
-proc bindSidebarSectionState[R, E](r: R; header, disclosure, body: E;
-    vm: EditorVM; section: SidebarSection) =
+proc bindSidebarSectionState[R, E](r: R; header, disclosure, chevron, body,
+    emptyNote: E; vm: EditorVM; section: SidebarSection) =
   let captured = section
   createRenderEffect proc() =
     let expanded = vm.sidebar.sections.val.isExpanded(captured)
     let active = vm.activeView.val == sectionView(captured)
+    let q = vm.sidebar.searchQuery.val.strip()
+    var hasSearchMatch = false
+    if q.len > 0:
+      for g in vm.sidebar.groups.val:
+        if g.name != "Toggle Setting Flow" and groupInSection(g, captured) and
+            matchesSidebarSearch(q, g):
+          hasSearchMatch = true
+          break
+    let effectiveExpanded = expanded or hasSearchMatch
+    let empty = not vm.sidebar.categoryHasStories(
+      sectionToQuickNavKind(captured))
+    r.setAttribute(header, "data-section-empty",
+        if empty: "true" else: "false")
+    r.setStyle(emptyNote, "display", if empty: "block" else: "none")
     r.setAttribute(disclosure, "aria-expanded",
-        if expanded: "true" else: "false")
-    r.setTextContent(disclosure, if expanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8")
+        if effectiveExpanded: "true" else: "false")
+    if effectiveExpanded: r.paintCtIcon(chevron, ctUiChevronDown)
+    else: r.paintCtIcon(chevron, ctUiChevronRight)
     r.setStyle(header, "background-color",
-      if active: accentSoft elif expanded: bgSurface else: "transparent")
-    r.setStyle(body, "display", if expanded: "flex" else: "none")
+      if active: accentSoft elif effectiveExpanded: bgSurface else: "transparent")
+    r.setStyle(body, "display", if effectiveExpanded: "flex" else: "none")
 
 proc bindSidebarGroupState[R, E](r: R; header, body, chevron: E;
     vm: EditorVM; groupName: string) =
+  ## Auto-expands matching collapsed groups during sidebar search so filtered
+  ## stories are immediately visible on screen, restoring the user's manual
+  ## expansion state once the search box is cleared.
   let captured = groupName
   createRenderEffect proc() =
     var expanded = false
+    var searchAutoExpand = false
+    let q = vm.sidebar.searchQuery.val.strip()
     for group in vm.sidebar.groups.val:
       if group.name == captured:
         expanded = group.expanded
-    r.setAttribute(header, "aria-expanded", if expanded: "true" else: "false")
-    r.setTextContent(chevron, if expanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8")
-    r.setStyle(body, "display", if expanded: "flex" else: "none")
+        if q.len > 0 and matchesSidebarSearch(q, group):
+          searchAutoExpand = true
+    let effectiveExpanded = expanded or searchAutoExpand
+    r.setAttribute(header, "aria-expanded",
+        if effectiveExpanded: "true" else: "false")
+    if effectiveExpanded: r.paintCtIcon(chevron, ctUiChevronDown)
+    else: r.paintCtIcon(chevron, ctUiChevronRight)
+    r.setStyle(body, "display", if effectiveExpanded: "flex" else: "none")
 
 proc bindSidebarItemFilter[R, E](r: R; node: E; vm: EditorVM;
-    group: StoryGroup; item: StoryItem) =
+    group: StoryGroup; item: StoryItem; placementFolder: string = "") =
   let capturedGroup = group
   let capturedItem = item
+  let capturedFolder = placementFolder
   createRenderEffect proc() =
     r.setStyle(node, "display",
       if matchesSidebarSearch(vm.sidebar.searchQuery.val, capturedGroup,
-          capturedItem): "flex" else: "none")
+          capturedItem, capturedFolder): "flex" else: "none")
 
 proc bindQuickNavIcon[R, E](r: R; node: E; vm: EditorVM; kind: StoryKind) =
   ## M-EVP-9: keep each quick-nav icon's enabled/active state in sync
@@ -524,10 +563,12 @@ proc bindQuickNavIcon[R, E](r: R; node: E; vm: EditorVM; kind: StoryKind) =
   ## and add a 4 px accent dot below the icon (rendered via an inset
   ## ``box-shadow`` so we don't need to mutate child markup) as a
   ## redundant cue for unambiguous active read.
+  ##
+  ## Design call (2026-12): quiet active state. The active tile is shown by
+  ## its accent icon and caption alone: no fill, no ring, no dot. Hover dims
+  ## an inactive tile's icon to 70 % (``[data-quicknav-icon]`` in
+  ## index.html); the active tile never dims.
   let captured = kind
-  const accentActiveBg = "rgba(124,122,237,0.35)"
-    ## ``accent`` (#7C7AED) at 35 % alpha — the saturated tint that
-    ## reads as "selected" against ``#0F1018`` / ``bgBase``.
   createRenderEffect proc() =
     let hasStories = vm.sidebar.categoryHasStories(captured)
     let activeOpt = vm.sidebar.activeCategory.val
@@ -544,26 +585,14 @@ proc bindQuickNavIcon[R, E](r: R; node: E; vm: EditorVM; kind: StoryKind) =
       if active and hasStories: "true" else: "false")
     r.setStyle(node, "color",
       if not hasStories: textDim
-      elif active: accent
+      elif active: accentHot
       else: textMuted)
-    r.setStyle(node, "background-color",
-      if active and hasStories: accentActiveBg
-      elif hasStories: "transparent"
-      else: "transparent")
-    r.setStyle(node, "border",
-      if active and hasStories: "2px solid " & accent
-      else: "2px solid transparent")
-    # M-EVP-12 fix-cycle 2: redundant 4 px accent dot below the icon,
-    # rendered as an inset bottom shadow so it tracks the icon's
-    # border-radius without extra DOM. ``inset 0 -8px 0 -4px <accent>``
-    # paints a 4 px horizontal band 4 px below the visual baseline.
-    r.setStyle(node, "box-shadow",
-      if active and hasStories: "0 6px 0 -4px " & accent
-      else: "none")
+    r.setStyle(node, "background-color", "transparent")
+    r.setStyle(node, "box-shadow", "none")
     r.setStyle(node, "cursor",
       if hasStories: "pointer" else: "default")
     r.setStyle(node, "opacity",
-      if hasStories: "1" else: "0.4")
+      if hasStories: "1" else: "var(--isonim-disabled-opacity, 0.4)")
 
 proc bindInspectorTabState[R, E](r: R; node: E; vm: EditorVM;
     section: InspectorSection) =
@@ -585,17 +614,89 @@ proc bindStatusPanelButton[R, E](r: R; node: E; vm: EditorVM;
       of epSidebar: panels.sidebar
       of epInspector: panels.inspector
     r.setAttribute(node, "aria-pressed", if active: "true" else: "false")
-    r.setStyle(node, "background-color", if active: bgSurface else: "transparent")
-    r.setStyle(node, "color", if active: textSecondary else: textDim)
+    # Chrome-bar quiet active state: no fill, accent icon.
+    r.setStyle(node, "background-color", "transparent")
+    r.setStyle(node, "color", if active: accentHot else: textDim)
 
-proc bindRightPanelWidth[R, E](r: R; node: E; vm: EditorVM) =
+proc bindRightPanelWidth[R, E](r: R; node, handle: E; vm: EditorVM) =
+  ## Mirrors ``vm.rightPanelWidth`` onto the panel and onto its resize
+  ## handle's ``aria-valuenow`` in the one effect the width already had.
   createRenderEffect proc() =
-    let width = $vm.rightPanelWidth.val & "px"
+    let value = vm.rightPanelWidth.val
+    let width = $value & "px"
     r.setStyle(node, "width", width)
     r.setStyle(node, "flex-basis", width)
-    r.setStyle(node, "min-width", "240px")
-    r.setStyle(node, "max-width", "420px")
-    r.setAttribute(node, "data-right-panel-width", $vm.rightPanelWidth.val)
+    r.setStyle(node, "min-width", $rightPanelMinWidth & "px")
+    r.setStyle(node, "max-width", $rightPanelMaxWidth & "px")
+    r.setAttribute(node, "data-right-panel-width", $value)
+    r.setAttribute(handle, "aria-valuenow", $value)
+
+type SidebarResizeSide = enum
+  srsLeftSidebar, srsRightPanel
+
+proc installSidebarResizeKeyboard[R, E](r: R; handle: E; vm: EditorVM;
+    side: SidebarResizeSide) =
+  ## Editor spec "Resizable sidebars": each 4 px resize handle is also a
+  ## WAI-ARIA window splitter -- a focusable vertical ``separator`` whose
+  ## value is the panel width. ArrowLeft / ArrowRight move the handle
+  ## ``sidebarResizeKeyStep`` px in that direction, Home / End set the
+  ## minimum / maximum width, and every other key is left alone. The pointer
+  ## drag itself is the per-handle shim below each call site.
+  mixin preventDefault
+  let minWidth =
+    case side
+    of srsLeftSidebar: leftSidebarMinWidth
+    of srsRightPanel: rightPanelMinWidth
+  let maxWidth =
+    case side
+    of srsLeftSidebar: leftSidebarMaxWidth
+    of srsRightPanel: rightPanelMaxWidth
+  r.setAttribute(handle, "role", "separator")
+  r.setAttribute(handle, "aria-orientation", "vertical")
+  r.setAttribute(handle, "tabindex", "0")
+  r.setAttribute(handle, "aria-label",
+    if side == srsLeftSidebar: "Resize left sidebar" else: "Resize right sidebar")
+  r.setAttribute(handle, "aria-valuemin", $minWidth)
+  r.setAttribute(handle, "aria-valuemax", $maxWidth)
+  var alive = true
+  onCleanup proc() = alive = false
+  let capturedVm = vm
+  proc current(): int =
+    case side
+    of srsLeftSidebar: capturedVm.leftSidebarWidth.val
+    of srsRightPanel: capturedVm.rightPanelWidth.val
+  proc apply(width: int) =
+    case side
+    of srsLeftSidebar: capturedVm.setLeftSidebarWidth(width)
+    of srsRightPanel: capturedVm.setRightPanelWidth(width)
+  r.addEventListener(handle, "keydown", proc(ev: auto) =
+    if not alive:
+      return
+    let key = choiceKey(ev)
+    # Moving the handle left narrows the left sidebar and widens the right.
+    let towardsLeft =
+      if side == srsLeftSidebar: -sidebarResizeKeyStep
+      else: sidebarResizeKeyStep
+    let next =
+      case key
+      of "ArrowLeft": current() + towardsLeft
+      of "ArrowRight": current() - towardsLeft
+      of "Home": minWidth
+      of "End": maxWidth
+      else: -1
+    if next < 0:
+      return
+    when compiles(ev.preventDefault()):
+      ev.preventDefault()
+    elif defined(js):
+      proc prevent(event: typeof(ev)) {.importjs: "#.preventDefault()".}
+      prevent(ev)
+    apply(next))
+  # Keyboard focus is shown on the 4 px strip itself.
+  r.addEventListener(handle, "focus", proc() =
+    r.setStyle(handle, "background-color", accent))
+  r.addEventListener(handle, "blur", proc() =
+    r.setStyle(handle, "background-color", "transparent"))
 
 proc statusPanelButton[R, E](r: R; vm: EditorVM; panel: EditorPanel;
     label, glyph: string): E =
@@ -609,10 +710,15 @@ proc statusPanelButton[R, E](r: R; vm: EditorVM; panel: EditorPanel;
   ## an 18x18 host inside the button chrome to match the sidebar tab
   ## bar's icon size).
   var iconHost: E
+  # Only the colours fade (``bindStatusPanelButton``). The chrome bar's
+  # compaction rules narrow the button with the preview column, and a
+  # transition on the width would leave the row wider than its final
+  # layout while the column changes.
   result = ui(r):
     tdiv(width = "26px", height = "26px", border_radius = "4px",
           display = "flex", align_items = "center", justify_content = "center",
-          cursor = "pointer", transition = "all 0.12s",
+          cursor = "pointer",
+          transition = "background-color 0.12s, color 0.12s",
           flex_shrink = "0"):
       tdiv(ref = iconHost,
             `aria-hidden` = "true",
@@ -624,7 +730,9 @@ proc statusPanelButton[R, E](r: R; vm: EditorVM; panel: EditorPanel;
   r.setInnerHtml(iconHost, glyph)
   r.makeButton(result, label)
   r.addEventListener(result, "click", proc() = vm.togglePanel(panel))
-  r.addEventListener(result, "keydown", proc() = vm.togglePanel(panel))
+  # Enter and Space only (editor spec, "Preview-pane chrome layout"): Tab and
+  # the modifier keys reach the toggle too, and must not hide the sidebar.
+  r.bindChoiceKeyboard(result, true, proc() = vm.togglePanel(panel))
   r.bindStatusPanelButton(result, vm, panel)
 
 type
@@ -845,9 +953,9 @@ proc renderStatusBar[R, E](r: R; vm: EditorVM): E =
           max_width = "46vw",
           padding = "0 8px", height = "18px",
           border_radius = "4px",
-          background_color = "rgba(248, 113, 113, 0.12)",
-          border = "1px solid rgba(248, 113, 113, 0.34)",
-          color = "#F87171",
+          background_color = "color-mix(in srgb, var(--isonim-error, #BE302A) 12%, transparent)",
+          border = "1px solid color-mix(in srgb, var(--isonim-error, #BE302A) 34%, transparent)",
+          color = "var(--isonim-error, #BE302A)",
           font_size = "10px",
           white_space = "nowrap", overflow = "hidden",
           text_overflow = "ellipsis"):
@@ -859,6 +967,90 @@ proc renderStatusBar[R, E](r: R; vm: EditorVM): E =
   # The right slot is already a quiet corner and the message can grow into
   # it without displacing anything that was being looked at.
   r.insertBefore(rightControls, saveError, statusBadges)
+
+  # A read of the preview that could not put the page back
+  # (`previewCaptureFault`): not a save result, so not in `data-save-error`,
+  # but an alert like it -- the preview no longer shows the page, and the
+  # editor refuses to read it until it is reloaded. The message names what
+  # was left changed as the person sees it, and the Reload preview action is
+  # what puts it back; a report that only a scroll position was left
+  # elsewhere offers Dismiss alone.
+  var captureFaultEl, captureFaultText, captureFaultReload,
+    captureFaultDismiss: E
+  let captureFault = ui(r):
+    tdiv(ref = captureFaultEl,
+          `data-preview-capture-fault` = "true",
+          role = "alert",
+          `aria-live` = "assertive",
+          display = "none",
+          align_items = "center", gap = "6px",
+          max_width = "52vw",
+          padding = "0 4px 0 8px", height = "18px",
+          border_radius = "4px",
+          background_color = "color-mix(in srgb, var(--isonim-warn, #995C00) 12%, transparent)",
+          border = "1px solid color-mix(in srgb, var(--isonim-warn, #995C00) 38%, transparent)",
+          color = "var(--isonim-warn, #995C00)",
+          font_size = "10px"):
+      span(ref = captureFaultText,
+            `data-preview-capture-fault-message` = "true",
+            min_width = "0",
+            white_space = "nowrap", overflow = "hidden",
+            text_overflow = "ellipsis"):
+        text ""
+      button(ref = captureFaultReload, `type` = "button",
+              `data-preview-capture-fault-reload` = "true",
+              flex_shrink = "0", height = "14px", padding = "0 6px",
+              border = "1px solid color-mix(in srgb, var(--isonim-warn, #995C00) 50%, transparent)",
+              border_radius = "3px", background_color = "transparent",
+              color = "inherit", font_size = "10px", cursor = "pointer"):
+        text "Reload preview"
+      button(ref = captureFaultDismiss, `type` = "button",
+              `data-preview-capture-fault-dismiss` = "true",
+              `aria-label` = "Dismiss the preview notice",
+              flex_shrink = "0", height = "14px", padding = "0 4px",
+              border = "none", background_color = "transparent",
+              color = "inherit", font_size = "10px", cursor = "pointer"):
+        text "Dismiss"
+  r.insertBefore(rightControls, captureFault, statusBadges)
+  r.addEventListener(captureFaultReload, "click", proc() =
+    vm.reloadPreviewAfterCaptureFault())
+  r.addEventListener(captureFaultDismiss, "click", proc() =
+    vm.dismissPreviewCaptureFault())
+  createRenderEffect proc() =
+    let fault = vm.previewCaptureFault.val
+    # Dismissed: hidden, though reads stay refused until the preview is
+    # replaced (the next one shows it again).
+    let message = if fault.dismissed: "" else: previewCaptureFaultMessage(fault)
+    r.setTextContent(captureFaultText, message)
+    # The full text in `title` too: the bar truncates.
+    r.setAttribute(captureFaultEl, "title", message)
+    r.setStyle(captureFaultEl, "display", if message.len > 0: "flex" else: "none")
+    r.setStyle(captureFaultReload, "display",
+      if fault.changesPage: "inline-block" else: "none")
+
+  # Why the last undo or redo moved nothing visible (`historyNotice`): an
+  # undo of an edit an accepted agent proposal replaced before it was saved
+  # withdraws nothing, and without a word the keystroke reads as ignored.
+  # Not an alert and not a save result -- a quiet `role="status"` note,
+  # gone with the next undo, redo or edit.
+  var historyNoticeEl: E
+  let historyNotice = ui(r):
+    span(ref = historyNoticeEl,
+          `data-history-notice` = "true",
+          role = "status",
+          display = "none",
+          max_width = "46vw",
+          color = textDim,
+          font_size = "10px",
+          white_space = "nowrap", overflow = "hidden",
+          text_overflow = "ellipsis"):
+      text ""
+  r.insertBefore(rightControls, historyNotice, statusBadges)
+  createRenderEffect proc() =
+    let notice = vm.inspector.historyNotice.val
+    r.setTextContent(historyNoticeEl, notice)
+    r.setAttribute(historyNoticeEl, "title", notice)
+    r.setStyle(historyNoticeEl, "display", if notice.len > 0: "inline" else: "none")
 
   createRenderEffect proc() =
     let indicator = vm.saveIndicator()
@@ -1046,38 +1238,23 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
   ## sides of the boundary and a row click resolves to the element the bridge
   ## would have selected.
   let capturedVm = vm
-  var knownIds: seq[string] = @[]
+  var knownIds = initHashSet[LayerIdKey]()
     ## Ids this reader has already seen. The seeding rule below is "open a
     ## shallow node the first time it appears", and that word `first` is what
     ## needs remembering -- without it, every poll would re-open whatever the
     ## user had just collapsed.
-  let ingest = proc(rows: cstring) =
-    let parsed = previewDomLayerRows($rows,
-      capturedVm.inspector.selectedElement.val.id,
-      capturedVm.inspector.hoveredElementId.val,
-      capturedVm.inspector.expandedLayerIds.val)
-    # Seed the shallow levels open the FIRST time each node is seen.
-    #
-    # `expandedLayerIds` is a list of explicitly-expanded ids, so an untouched
-    # tree would render as a single root row -- technically a tree, useless as
-    # a panel. Seeding only ids we have not seen before is what preserves a
-    # collapse the user performed: a node they folded is already known, so it
-    # is not re-seeded on the next publish and stays folded.
-    #
-    # How deep to seed is a budget, not a constant. A fixed depth of 2 reads
-    # as "shallow" on exactly the trees where it matters: a page composed of
-    # `div.w > section > div > ...` wrappers spends its first three levels on
-    # containers and shows seven rows, while a flat one shows fifty. The rule
-    # is instead "open as many whole levels as fit in `seedBudget` visible
-    # rows", which gives a comparable amount of tree whatever the nesting
-    # style, and still stops well short of `everything` -- opening every node
-    # buries the page structure in leaf spans.
+  type ParsedRowsBox = ref object
+    rows: seq[ElementLayerRow]
+  proc ingestParsed(parsedIn: var seq[ElementLayerRow]) =
+    let box = ParsedRowsBox()
+    swap(box.rows, parsedIn)
     const seedBudget = 120
     var perDepth: seq[int] = @[]
-    for row in parsed:
-      while perDepth.len <= row.depth:
+    for i in 0 ..< box.rows.len:
+      let d = box.rows[i].depth
+      while perDepth.len <= d:
         perDepth.add 0
-      perDepth[row.depth] += 1
+      perDepth[d] += 1
     # Opening every node down to depth `k` makes every row of depth <= k+1
     # visible, so the affordable `k` is one less than the deepest level whose
     # running total still fits. Floor of 2 so a tree that is wide at the top
@@ -1089,28 +1266,123 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
       if visible > seedBudget:
         break
       seedDepth = max(seedDepth, d - 1)
+    if knownIds.len > 10_000:
+      knownIds.clear()
     var seeded = capturedVm.inspector.expandedLayerIds.val
+    var seededSet = initHashSet[LayerIdKey](seeded.len)
+    for sid in seeded:
+      seededSet.incl LayerIdKey(sid)
     var changed = false
-    for row in parsed:
-      if row.childCount > 0 and row.depth <= seedDepth and
-          row.id notin knownIds:
-        knownIds.add row.id
-        if row.id notin seeded:
-          seeded.add row.id
+    for i in 0 ..< box.rows.len:
+      let rk = LayerIdKey(box.rows[i].id)
+      if rk notin knownIds:
+        knownIds.incl rk
+        if box.rows[i].childCount > 0 and box.rows[i].depth <= seedDepth and
+            rk notin seededSet:
+          seeded.add box.rows[i].id
+          seededSet.incl rk
           changed = true
-      elif row.id notin knownIds:
-        knownIds.add row.id
-    if changed:
-      capturedVm.inspector.expandedLayerIds.val = seeded
 
-    # The reader decides when an empty tree is real (see `emptyPolls`), so an
-    # empty arriving here is deliberate and is published. The flicker guard
-    # lives at the producer, where the timing information is.
-    capturedVm.inspector.setSelectionTree(parsed)
+    # Batch both signal updates so downstream layer memos/views run once.
+    batch proc() =
+      if changed:
+        capturedVm.inspector.expandedLayerIds.val = seeded
+      # The reader decides when an empty tree is real (see `emptyPolls`), so an
+      # empty arriving here is deliberate and is published. The flicker guard
+      # lives at the producer, where the timing information is.
+      capturedVm.inspector.setSelectionTree(box.rows)
+  when isDomViewHost(E):
+    var knownJsIds: JsObject
+    {.emit: [knownJsIds, " = new Set();"].}
+    let ingest = proc(rows: JsObject) =
+      var seeded = capturedVm.inspector.expandedLayerIds.val
+      var seededJs: JsObject
+      {.emit: [seededJs, " = new Set();"].}
+      for i in 0 ..< seeded.len:
+        let cs = seeded[i].cstring
+        {.emit: [seededJs, ".add(", cs, ");"].}
+      var newlyAdded: JsObject
+      {.emit: ["""
+        (function (rawRows, known, seededSet) {
+          var added = [];
+          if (!Array.isArray(rawRows) || rawRows.length === 0) {
+            """, newlyAdded, """ = added;
+            return;
+          }
+          var perDepth = [];
+          for (var i = 0; i < rawRows.length; i++) {
+            var d = rawRows[i].depth | 0;
+            while (perDepth.length <= d) perDepth.push(0);
+            perDepth[d]++;
+          }
+          var seedDepth = 2, visible = 0;
+          for (var d = 0; d < perDepth.length; d++) {
+            visible += perDepth[d];
+            if (visible > 120) break;
+            if (d - 1 > seedDepth) seedDepth = d - 1;
+          }
+          if (known.size > 10000) known.clear();
+          for (var i = 0; i < rawRows.length; i++) {
+            var r = rawRows[i];
+            var id = r.id;
+            if (!id) continue;
+            if (!known.has(id)) {
+              known.add(id);
+              if ((r.childCount | 0) > 0 && (r.depth | 0) <= seedDepth && !seededSet.has(id)) {
+                seededSet.add(id);
+                added.push(id);
+              }
+            }
+          }
+          """, newlyAdded, """ = added;
+        })(""", rows, ", ", knownJsIds, ", ", seededJs, ");"].}
+      var addedLen = 0
+      {.emit: [addedLen, " = ", newlyAdded, ".length;"].}
+      let changed = addedLen > 0
+      if changed:
+        for i in 0 ..< addedLen:
+          var cs: cstring
+          {.emit: [cs, " = ", newlyAdded, "[", i, "];"].}
+          seeded.add $cs
+      let box = ParsedRowsBox()
+      var parsed = previewDomLayerRowsJs(rows,
+        capturedVm.inspector.selectedElement.val.id,
+        capturedVm.inspector.hoveredElementId.val,
+        seeded)
+      swap(box.rows, parsed)
+      batch proc() =
+        if changed:
+          capturedVm.inspector.expandedLayerIds.val = seeded
+        capturedVm.inspector.setSelectionTree(box.rows, alreadyStyled = true)
+      let rev = capturedVm.inspector.layersRevision
+      {.emit: ["""
+        (function (model, rev, rawRows) {
+          var list = Array.isArray(rawRows) ? new Array(rawRows.length) : [];
+          for (var i = 0; i < list.length; i++) {
+            var r = rawRows[i];
+            list[i] = {
+              id: r.id || '',
+              parentId: r.parentId || '',
+              label: r.label || r.tag || 'element',
+              tag: r.tag || 'element',
+              sourceFile: r.sourceFile || '',
+              sourceLine: r.sourceLine || 0
+            };
+          }
+          (window.__isonimControlElementsByVm ||= new WeakMap()).set(model, {rev: rev, elements: list});
+        })(""", capturedVm, ", ", rev, ", ", rows, ");"].}
+  else:
+    let ingest = proc(rows: cstring) =
+      var parsed = previewDomLayerRows($rows,
+        capturedVm.inspector.selectedElement.val.id,
+        capturedVm.inspector.hoveredElementId.val,
+        capturedVm.inspector.expandedLayerIds.val)
+      ingestParsed(parsed)
   let walkSource: cstring = cstring(sceneGraphWalkJs)
+  let frameSelector: cstring = cstring(selectedStoryPreviewFrameSelector)
   when isDomViewHost(E):
     {.emit: ["""
-      (function(ingest, host, walkSource, model) {
+      (function(ingest, host, walkSource, frameSelector, model) {
         if (!host || typeof host.closest !== 'function') return;
         // One parent producer per model; UI mounts own their registrations.
         // A replacement mount joins before old cleanup without losing its
@@ -1118,8 +1390,12 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
         const runtime = window.__isonimSceneGraphReaderRuntime ||= {records: new Map()};
         const existing = runtime.records.get(model);
         if (existing && !existing.closed) { existing.register(host); return; }
+        // `polls` counts the reader's timed polls (not the notification
+        // walks). It is read-only state for tests and tooling that need to
+        // know the reader has looked at the current frames, rather than
+        // waiting a guessed interval.
         const record = {owners: new Set(), preferred: host, closed: false,
-          frame: null, doc: null, docObserver: null, roots: new Map()};
+          frame: null, doc: null, docObserver: null, roots: new Map(), polls: 0, dirty: true};
         runtime.records.set(model, record);
         window.__isonimSceneGraphReaderInstalled = true;
         // The walk is a Nim const shared with the injected preview bridge.
@@ -1136,12 +1412,26 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
         }
         var lastSignature = '';
         function previewDoc() {
-          // Several iframes exist at once (the canvas preview, the detail
-          // view, and hidden ones kept mounted). Pick by VISIBILITY first and
-          // element count only as a tie-break: choosing the frame with the
-          // most elements alone kept returning a still-mounted previous
-          // story, so switching stories left the tree showing the old page --
-          // measured, not hypothetical.
+          // The tree describes the SELECTED story, so only the views' frames
+          // that preview the selected story are candidates
+          // (`selectedStoryPreviewFrameSelector`, preview_identity.nim, the
+          // same list the control host's capture reads). It is a list of the
+          // frames that qualify, not every iframe minus the ones known not
+          // to: any other frame on screen pictures some other screen, and
+          // picking among all of them let a storyboard flow card's rendered
+          // page stand in for the selected story because it was larger.
+          //
+          // Several of these frames exist at once (the detail view, the edit
+          // view, and hidden ones kept mounted). Only a VISIBLE one is the
+          // preview the user is looking at: a hidden one is a still-mounted
+          // previous story, and returning it left the tree showing the old
+          // page when stories switched -- measured, not hypothetical. With no
+          // visible candidate there is no selected story's document on
+          // screen, and the reader publishes the empty state.
+          //
+          // Among visible candidates, a frame under the most recently
+          // registered or loaded editor root wins, and element count is only
+          // the tie-break after that.
           var frames = [];
           const preferredRoot = record.preferred && record.preferred.isConnected &&
             record.preferred.closest('[data-isonim-editor="true"]');
@@ -1149,7 +1439,7 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
             if (!owner.isConnected || owner.__isonimViewDisposed) continue;
             const root = owner.closest('[data-isonim-editor="true"]');
             if (!root) continue;
-            for (const frame of root.querySelectorAll('iframe')) {
+            for (const frame of root.querySelectorAll(frameSelector)) {
               if (!frames.includes(frame)) frames.push(frame);
             }
           }
@@ -1157,17 +1447,17 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
           for (var i = 0; i < frames.length; i++) {
             try {
               var f = frames[i];
-              var d = f.contentDocument;
-              if (!d || !d.body) continue;
-              var n = d.body.querySelectorAll('*').length;
-              if (n === 0) continue;
               var rect = f.getBoundingClientRect();
               var visible = rect.width > 1 && rect.height > 1 &&
                 f.offsetParent !== null;
-              // Visibility dominates: a visible frame always outranks a
-              // hidden one however many elements the hidden one carries.
-              var score = (visible ? 1000000 : 0) + n;
-              if (visible && preferredRoot && preferredRoot.contains(f)) score += 10000000;
+              if (!visible) continue;
+              var d = f.contentDocument;
+              if (!d || !d.body || !d.body.firstElementChild) continue;
+              var score = 1;
+              if (preferredRoot && preferredRoot.contains(f)) score += 10000000;
+              if (best !== null) {
+                score = d.body.querySelectorAll('*').length + (preferredRoot && preferredRoot.contains(f) ? 10000000 : 0);
+              }
               if (score > bestScore) { bestScore = score; best = d; }
             } catch (e) {}
           }
@@ -1186,21 +1476,43 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
         // is the threshold -- a reload is far quicker than that, and a story
         // that genuinely renders nothing never stops being empty.
         var emptyPolls = 0;
+        function rowsSignature(rows) {
+          var parts = new Array(rows.length);
+          for (var i = 0; i < rows.length; i++) {
+            var r = rows[i];
+            parts[i] = r.id + '\x1f' + r.parentId + '\x1f' + r.label + '\x1f' +
+              r.sourceKey + '\x1f' + r.schemaKey + '\x1f' + r.sourceFile + '\x1f' +
+              r.sourceLine + '\x1f' + r.depth + '\x1f' + r.childCount;
+          }
+          return parts.join('\x1e');
+        }
         function tick(notificationOnly) {
           if (record.closed) return;
+          if (notificationOnly !== true) record.polls++;
           updateRoots();
           try {
             var doc = previewDoc();
+            var docChanged = record.doc !== doc;
             observeDocument(doc);
             if (!doc) {
               // Notifications do not shorten the two real-poll empty guard.
               if (notificationOnly !== true) emptyPolls++;
               if (emptyPolls === 2 && lastSignature !== 'EMPTY') {
                 lastSignature = 'EMPTY';
-                ingest('[]');
+                record.dirty = false;
+                ingest([]);
               }
               return;
             }
+            if (notificationOnly !== true && record.frame !== null) {
+              // A mutation already scheduled a post-paint walk; don't preempt
+              // the active frame paint from the 700ms background interval.
+              return;
+            }
+            if (!docChanged && !record.dirty && lastSignature && lastSignature !== 'EMPTY') {
+              return;
+            }
+            record.dirty = false;
             var rows = build(doc);
             // An empty loaded document can contain injected editor chrome.
             // Its DOM count is nonzero while the shared walk has no layers;
@@ -1208,7 +1520,7 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
             if (!rows.length) {
               if (notificationOnly !== true) emptyPolls++;
               if (emptyPolls === 2 && lastSignature !== 'EMPTY') {
-                lastSignature = 'EMPTY'; ingest('[]');
+                lastSignature = 'EMPTY'; ingest([]);
               }
               return;
             }
@@ -1219,20 +1531,27 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
             // Interior identities, labels and source metadata can change
             // while count/first/middle/last remain the same. Hover/selection
             // belong to the VM and must not create a publication feedback loop.
-            var sig = JSON.stringify(rows.map(function (row) {
-              const value = Object.assign({}, row);
-              delete value.hovered; delete value.selected;
-              return value;
-            }));
+            var sig = rowsSignature(rows);
             if (sig === lastSignature) return;
             lastSignature = sig;
-            ingest(JSON.stringify(rows));
+            ingest(rows);
           } catch (e) {}
         }
         function schedule() {
+          record.dirty = true;
           if (record.closed || record.frame !== null) return;
+          // Run after the newly mounted preview has painted two frames so
+          // multi-thousand-element layouts never stall interactive switching
+          // on the Layers sidebar walk.
           record.frame = requestAnimationFrame(function () {
-            record.frame = null; tick(true);
+            if (record.closed) { record.frame = null; return; }
+            record.frame = requestAnimationFrame(function () {
+              if (record.closed) { record.frame = null; return; }
+              record.frame = setTimeout(function () {
+                record.frame = null;
+                tick(true);
+              }, 80);
+            });
           });
         }
         function relevantMutation(mutation, walker) {
@@ -1272,18 +1591,34 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
           for (const root of roots) {
             if (record.roots.has(root)) continue;
             const observer = new MutationObserver(function (mutations) {
-              if (record.closed) return;
+              if (record.closed || record.frame !== null) return;
               // Layers rebuilding and overlay chrome are outside the frame
               // visibility ancestry, so they cannot schedule another walk.
-              const frames = Array.from(root.querySelectorAll('iframe'));
-              const changed = mutations.some(function (mutation) {
+              const frames = root.querySelectorAll('iframe');
+              if (!frames.length) return;
+              var changed = false;
+              for (var mi = 0; mi < mutations.length && !changed; mi++) {
+                var mutation = mutations[mi];
                 if (mutation.type === 'attributes') {
-                  return frames.some(frame => mutation.target === frame || mutation.target.contains(frame));
+                  for (var fi = 0; fi < frames.length; fi++) {
+                    if (mutation.target === frames[fi] || mutation.target.contains(frames[fi])) {
+                      changed = true;
+                      break;
+                    }
+                  }
+                } else {
+                  var added = mutation.addedNodes;
+                  for (var ai = 0; ai < added.length && !changed; ai++) {
+                    var n = added[ai];
+                    if (n.nodeType === 1 && (n.tagName === 'IFRAME' || n.querySelector('iframe'))) changed = true;
+                  }
+                  var removed = mutation.removedNodes;
+                  for (var ri = 0; ri < removed.length && !changed; ri++) {
+                    var rn = removed[ri];
+                    if (rn.nodeType === 1 && (rn.tagName === 'IFRAME' || rn.querySelector('iframe'))) changed = true;
+                  }
                 }
-                return [...mutation.addedNodes, ...mutation.removedNodes].some(function (node) {
-                  return node.nodeType === 1 && (node.tagName === 'IFRAME' || node.querySelector('iframe'));
-                });
-              });
+              }
               if (changed) schedule();
             });
             observer.observe(root, {subtree: true, childList: true, attributes: true,
@@ -1311,7 +1646,7 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
           if (record.owners.size) { updateRoots(); observeDocument(previewDoc()); schedule(); return; }
           record.closed = true;
           clearInterval(interval); clearTimeout(timer);
-          if (record.frame !== null) cancelAnimationFrame(record.frame);
+          if (record.frame !== null) clearTimeout(record.frame);
           record.frame = null;
           if (record.docObserver) record.docObserver.disconnect();
           record.docObserver = null; record.doc = null;
@@ -1329,7 +1664,7 @@ proc installSceneGraphReader[R, E](vm: EditorVM; r: R; host: E) =
           schedule();
         };
         record.register(host);
-      })(""", ingest, """, """, host, """, """, walkSource, """, """, capturedVm, """);
+      })(""", ingest, """, """, host, """, """, walkSource, """, """, frameSelector, """, """, capturedVm, """);
     """].}
     onCleanup proc() =
       {.emit: ["if (", host, ".__isonimSceneGraphCleanup) ", host, ".__isonimSceneGraphCleanup();"].}
@@ -1364,9 +1699,9 @@ proc renderSidebarSearchBox[R, E](r: R; dataAttr, ariaLabel,
           border = "1px solid " & border,
           border_radius = "5px", padding = "0 8px", height = "28px",
           flex = "1", min_width = "0"):
-      span(font_size = sidebarBodyFont, opacity = "0.5",
-            margin_right = "6px"):
-        text "\xF0\x9F\x94\x8D"
+      span(opacity = "0.5", margin_right = "6px", display = "inline-flex",
+            flex_shrink = "0"):
+        r.newCtIconHost(ctUiSearch, "14px")
       input(class = "editor-input",
             ref = inputEl,
             background_color = "transparent", border = "none",
@@ -1409,7 +1744,7 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
           # plus `max-height: 45%` kept it from collapsing when the tree was
           # long; now that the tree scrolls itself the panel can simply take
           # its share of the column.
-          flex = "1 1 45%", min_height = "0",
+          flex = "0 1 26%", min_height = "0",
           overflow = "hidden"):
       tdiv(`data-scene-graph-header` = "true",
             display = "flex", align_items = "center", gap = "6px",
@@ -1555,28 +1890,46 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
     # subtree searchable and keeps the selection valid while hidden.
     let expanded = capturedVm.inspector.expandedLayerIds.val
     let searching = capturedVm.inspector.layerSearch.val.strip.len > 0
-    var collapsedIds: seq[string] = @[]
+    var expandedSet = initHashSet[LayerIdKey](expanded.len)
+    for eid in expanded:
+      expandedSet.incl LayerIdKey(eid)
     var rows: seq[ElementLayerRow] = @[]
-    for i in 0 ..< allRows.len:
-      let row = allRows[i]
-      var hiddenByAncestor = false
-      # Walk up to find a collapsed ancestor.
-      var cursor = row.parentId
-      while not searching and cursor.len > 0:
-        if cursor in collapsedIds:
-          hiddenByAncestor = true
-          break
-        var found = false
-        for j in 0 ..< allRows.len:
-          if allRows[j].id == cursor:
-            cursor = allRows[j].parentId
-            found = true
+    if searching:
+      rows = allRows
+    elif allRows.len > 0:
+      # O(N) visibility filtering using fast 32-bit hash index + memoized state.
+      var indexById = initTable[LayerIdKey, int](allRows.len)
+      for i in 0 ..< allRows.len:
+        let key = LayerIdKey(allRows[i].id)
+        if key notin indexById:
+          indexById[key] = i
+      var visState = newSeq[int8](allRows.len) # 0=unknown, 1=visible, -1=hidden
+      for i in 0 ..< allRows.len:
+        var cur = i
+        var path: seq[int] = @[]
+        var visible = true
+        while true:
+          if allRows[cur].parentId.len == 0:
             break
-        if not found: break
-      if hiddenByAncestor: continue
-      if not searching and row.childCount > 0 and row.id notin expanded:
-        collapsedIds.add row.id
-      rows.add row
+          let pIdx = indexById.getOrDefault(LayerIdKey(allRows[cur].parentId), -1)
+          if pIdx < 0:
+            break
+          if allRows[pIdx].childCount > 0 and LayerIdKey(allRows[pIdx].id) notin expandedSet:
+            visible = false
+            break
+          if visState[pIdx] != 0:
+            visible = visState[pIdx] == 1
+            break
+          if pIdx == cur or pIdx in path:
+            break
+          path.add cur
+          cur = pIdx
+        let mark: int8 = if visible: 1 else: -1
+        visState[i] = mark
+        for p in path:
+          visState[p] = mark
+        if visible:
+          rows.add allRows[i]
     r.setTextContent(countEl,
       if allRows.len == 0: "" else: $allRows.len)
     while true:
@@ -1607,11 +1960,11 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
       let rowChildCount = rows[i].childCount
       let rowSelected = rows[i].selected
       let rowHovered = rows[i].hovered
-      let rowExpanded = rowChildCount == 0 or rowId in expanded or
+      let rowExpanded = rowChildCount == 0 or LayerIdKey(rowId) in expandedSet or
         (searching and rows[i].expanded)
       let indent = 8 + rowDepth * 12
-      let bg = if rowSelected: "rgba(124,122,237,0.35)"
-               elif rowHovered: "rgba(255,255,255,0.04)"
+      let bg = if rowSelected: accentSoft
+               elif rowHovered: "var(--isonim-bg-hover, #EAE6DD)"
                else: "transparent"
       let fg = if rowSelected: textPrimary else: textSecondary
       let label = if rows[i].label.len > 0: rows[i].label else: rows[i].tag
@@ -1649,11 +2002,14 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
                 `data-scene-graph-twisty` = (if rowChildCount > 0: rowId else: ""),
                 `aria-hidden` = "true",
                 color = textDim, font_size = sidebarCaptionFont, flex_shrink = "0",
-                width = "9px", text_align = "center",
+                width = "14px", height = "14px",
+                display = "inline-flex", align_items = "center",
+                justify_content = "center",
                 cursor = (if rowChildCount > 0: "pointer" else: "default")):
-            text (if rowChildCount == 0: "\xC2\xB7"
-                  elif rowExpanded: "\xE2\x96\xBE"
-                  else: "\xE2\x96\xB8")
+            # A leaf's dot is typography, not an icon; a parent's twisty is
+            # the CodeTracer chevron, painted below.
+            if rowChildCount == 0:
+              text "\xC2\xB7"
           span(flex = "1", min_width = "0", overflow = "hidden",
                 text_overflow = "ellipsis", title = label):
             text label
@@ -1668,6 +2024,8 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
       # downstream -- including to the Inspector, which is the point.
       if rowChildCount > 0:
         r.setAttribute(rowEl, "aria-expanded", if rowExpanded: "true" else: "false")
+        if rowExpanded: r.paintCtIcon(twisty, ctUiChevronDown)
+        else: r.paintCtIcon(twisty, ctUiChevronRight)
       capturedVm.bindSceneGraphRow(r, rowEl, rowId)
       if rowChildCount > 0:
         capturedVm.bindSceneGraphTwisty(r, twisty, rowId)
@@ -1706,6 +2064,300 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
             }
           });
         })(""", host, ", ", wanted, ");"].}
+
+proc folderToggleHandler(vm: EditorVM; folderKey: string): proc() =
+  let captured = folderKey
+  result = proc() = vm.sidebar.toggleFolder(captured)
+
+proc renderSidebarStoryRow[R, E](r: R; vm: EditorVM; group: StoryGroup;
+    item: StoryItem; itemIdx: int; leftPadPx: int = 28;
+    placementFolder: string = ""): E =
+  let iName = $item.name
+  let iGroup = $item.group
+  let iKind = item.kind
+  let story = StoryRef(group: iGroup, name: iName, kind: iKind, index: itemIdx)
+  let selectStory = storySelectHandler(vm, story)
+  let selected = untrack(proc(): bool = vm.isSelectedStory(story))
+  let storyBackground = if selected: accentSoft else: "transparent"
+  let storyBorderColor = if selected: accent else: "transparent"
+  let storyWeight = if selected: "500" else: "400"
+  var storyNode: E
+  var storyEditBtn: E
+  let isVector = iKind == skVectorSymbol
+  let padCss = "7px 12px 7px " & $leftPadPx & "px"
+
+  result = ui(r):
+    tdiv(display = "flex", flex_direction = "row",
+          align_items = "center",
+          ref = storyNode,
+          `role` = "button", tabindex = "0",
+          `aria-label` = "Select story " & iGroup & " / " & iName,
+          `data-story-row` = iGroup & "/" & iName,
+          `aria-current` = (if selected: "true" else: "false"),
+          onclick = selectStory,
+          onkeydown = selectStory,
+          padding = padCss,
+          border_radius = "4px", cursor = "pointer",
+          transition = "background-color 0.1s, border-left-color 0.1s",
+          background_color = storyBackground,
+          border_left_width = "4px",
+          border_left_style = "solid",
+          border_left_color = storyBorderColor):
+      span(font_size = sidebarBodyFont, line_height = "1.4",
+            flex = "1", min_width = "0",
+            overflow = "hidden",
+            text_overflow = "ellipsis",
+            white_space = "nowrap",
+            color = (if selected: textPrimary else: textSecondary),
+            font_weight = storyWeight):
+        text iName
+      if isVector:
+        tdiv(ref = storyEditBtn,
+              `data-vector-edit` = "true",
+              `data-vector-edit-target` = iGroup & "/" & iName,
+              `role` = "button", tabindex = "0",
+              `aria-label` = "Edit vector symbol " & iName,
+              margin_left = "8px",
+              flex_shrink = "0",
+              padding = "2px 6px",
+              border_radius = "3px",
+              font_size = sidebarCaptionFont,
+              color = textSecondary,
+              background_color = bgSurface,
+              border = "1px solid " & border,
+              cursor = "pointer"):
+          text "Edit"
+  if placementFolder.len > 0:
+    r.setAttribute(storyNode, "data-story-folder", placementFolder)
+  r.bindSidebarStoryState(storyNode, vm, story, leftPadPx = leftPadPx)
+  r.bindSidebarItemFilter(storyNode, vm, group, item, placementFolder = placementFolder)
+  if isVector:
+    let openVec = openVectorEditorHandler(vm, story)
+    r.addEventListener(storyEditBtn, "click", openVec)
+    r.addEventListener(storyEditBtn, "keydown", openVec)
+    when isDomViewHost(E):
+      let listenOn = previewListenOn
+      {.emit: ["""(function (button, listenOn) {
+        listenOn(button, 'click', function (e) {
+          e.stopPropagation();
+        });
+        listenOn(button, 'keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+        });
+      })(""", storyEditBtn, ", ", listenOn, ");"].}
+
+proc renderSidebarFolderNode[R, E](r: R; vm: EditorVM; group: StoryGroup;
+    folder: StoryFolderNode; baseIndentPx: int = 24): E =
+  let folderKey = group.name & "/" & folder.path
+  let hdrPadLeft = baseIndentPx + folder.depth * 12
+  let childStoryPadLeft = hdrPadLeft + 16
+  let countLabel = $folderStoryCount(folder)
+  let toggleFolder = folderToggleHandler(vm, folderKey)
+
+  var folderWrap: E
+  var folderHeader: E
+  var folderChevron: E
+  var folderBody: E
+
+  result = ui(r):
+    tdiv(ref = folderWrap,
+         `data-sidebar-folder` = folderKey,
+         display = "flex", flex_direction = "column", gap = "1px"):
+      tdiv(ref = folderHeader,
+           `role` = "button", tabindex = "0",
+           `aria-label` = "Toggle folder " & folder.path,
+           `aria-expanded` = "false",
+           onclick = toggleFolder,
+           onkeydown = toggleFolder,
+           display = "flex", align_items = "center", gap = "6px",
+           padding = "6px 8px 6px " & $hdrPadLeft & "px",
+           border_radius = "4px", cursor = "pointer",
+           user_select = "none"):
+        span(ref = folderChevron,
+             `aria-hidden` = "true",
+             color = textMuted,
+             display = "inline-flex", align_items = "center",
+             width = "14px", height = "14px", flex_shrink = "0")
+        span(font_size = sidebarBodyFont, font_weight = "500",
+             color = textSecondary,
+             white_space = "nowrap", overflow = "hidden",
+             text_overflow = "ellipsis", flex = "1", min_width = "0"):
+          text folder.name
+        span(font_size = "10px", color = textDim,
+             background_color = bgSurface,
+             padding = "1px 5px", border_radius = "999px",
+             flex_shrink = "0"):
+          text countLabel
+      tdiv(ref = folderBody,
+           display = "none", flex_direction = "column", gap = "1px")
+
+  for child in folder.children:
+    r.appendChild(folderBody,
+      renderSidebarFolderNode[R, E](r, vm, group, child, baseIndentPx = baseIndentPx))
+  for entry in folder.items:
+    r.appendChild(folderBody,
+      renderSidebarStoryRow[R, E](r, vm, group, entry.item, entry.itemIndex,
+        leftPadPx = childStoryPadLeft, placementFolder = folder.path))
+
+  let capWrap = folderWrap
+  let capHdr = folderHeader
+  let capBody = folderBody
+  let capChev = folderChevron
+  let capKey = folderKey
+  let capFolder = folder
+  let capGroupName = group.name
+  createRenderEffect proc() =
+    let q = vm.sidebar.searchQuery.val.strip()
+    let matches = folderMatchesSearch(capFolder, capGroupName, q)
+    r.setStyle(capWrap, "display", if matches: "flex" else: "none")
+    let manualExpanded = vm.sidebar.isFolderExpanded(capKey)
+    let effectiveExpanded = manualExpanded or (q.len > 0 and matches)
+    r.setAttribute(capHdr, "aria-expanded",
+      if effectiveExpanded: "true" else: "false")
+    if effectiveExpanded: r.paintCtIcon(capChev, ctUiChevronDown)
+    else: r.paintCtIcon(capChev, ctUiChevronRight)
+    r.setStyle(capBody, "display", if effectiveExpanded: "flex" else: "none")
+
+proc bindSidebarSectionGroups[R, E](r: R; host: E; vm: EditorVM;
+    section: SidebarSection) =
+  ## Reactively mount the story groups belonging to ``section`` inside ``host``.
+  ## Extracted into its own proc so JS closures capture a per-section frame
+  ## rather than sharing a single loop-scoped variable across all five sections.
+  let capturedVm = vm
+  let captHost = host
+  let captSection = section
+  var groupsDispose: proc() = nil
+  var lastStructureKey = ""
+  var mountedOnce = false
+  onCleanup proc() =
+    if groupsDispose != nil:
+      groupsDispose()
+      groupsDispose = nil
+  createRenderEffect proc() =
+    let currentGroups = capturedVm.sidebar.groups.val
+    var structureKey = ""
+    for group in currentGroups:
+      if group.name == "Toggle Setting Flow":
+        continue
+      if groupInSection(group, captSection):
+        structureKey.add(group.name)
+        structureKey.add('\x1e')
+        structureKey.add($ord(group.kind))
+        structureKey.add('\x1e')
+        for item in group.items:
+          structureKey.add(item.group)
+          structureKey.add('/')
+          structureKey.add(item.name)
+          for fp in item.folderPaths:
+            structureKey.add('|')
+            structureKey.add(fp)
+          structureKey.add('\x1f')
+        structureKey.add('\x1d')
+    if mountedOnce and structureKey == lastStructureKey:
+      return
+    mountedOnce = true
+    lastStructureKey = structureKey
+    if groupsDispose != nil:
+      groupsDispose()
+      groupsDispose = nil
+    r.clearChildren(captHost)
+    # A section whose only group carries the section's own name
+    # (FOUNDATIONS > Foundations, GUIDELINES > Guidelines) lists that
+    # group's stories straight under the section header: the group row
+    # would repeat the header and add a click before the stories.
+    var sectionGroupCount = 0
+    var onlyGroupName = ""
+    for group in currentGroups:
+      if group.name != "Toggle Setting Flow" and
+          groupInSection(group, captSection):
+        sectionGroupCount += 1
+        onlyGroupName = $group.name
+    let flattenSection = sectionGroupCount == 1 and
+      onlyGroupName.toLowerAscii == sectionLabel(captSection).toLowerAscii
+    untrack proc() =
+      createDetachedRoot proc(dispose: proc()) =
+        groupsDispose = dispose
+        for group in currentGroups:
+          if group.name == "Toggle Setting Flow":
+            continue
+          if groupInSection(group, captSection):
+            let gName = $group.name
+            let gItems = group.items
+            let gShowsStories = groupShowsStoriesInSidebar(group)
+            let gFlat = flattenSection and gShowsStories
+            # skVectorSymbol -> edit-pencil (M-EVP-8 affordance hint).
+            let gIcon = quickNavIcon(group.kind)
+            let gExpanded = group.expanded
+            var groupNode: E
+            var groupHeader: E
+            var groupBody: E
+            var groupChevron: E
+
+            let renderedGroup = ui(r):
+              tdiv(display = "flex", flex_direction = "column",
+                    ref = groupNode, margin_bottom = "2px"):
+                let toggleGroup = groupToggleHandler(capturedVm, gName)
+                let openJourney = journeyOpenHandler(capturedVm)
+                # Flattened section: no group row, the section header
+                # already names the group.
+                if not gFlat:
+                  tdiv(display = "flex", align_items = "center",
+                        ref = groupHeader,
+                        `role` = "button", tabindex = "0",
+                        `aria-label` = (
+                            if gShowsStories: "Toggle " & gName & " stories"
+                            else: "Open " & gName & " journey"),
+                        `aria-expanded` = (
+                            if gShowsStories:
+                              if gExpanded: "true" else: "false"
+                            else: "false"),
+                        onclick = (
+                            if gShowsStories: toggleGroup else: openJourney),
+                        onkeydown = (
+                            if gShowsStories: toggleGroup else: openJourney),
+                        gap = "6px", padding = "8px 8px 8px 18px",
+                        border_radius = "4px", cursor = "pointer"):
+                    span(color = textMuted, display = "inline-flex",
+                          flex_shrink = "0"):
+                      newCtIconHostNamed(r, gIcon.name, gIcon.svg, "14px")
+                    span(font_size = sidebarBodyFont, font_weight = "500",
+                          color = textPrimary,
+                          white_space = "nowrap",
+                          overflow = "hidden",
+                          text_overflow = "ellipsis",
+                          flex = "1", min_width = "0"):
+                      text gName
+                    span(ref = groupChevron,
+                          `aria-hidden` = "true",
+                          color = textMuted,
+                          margin_left = "auto",
+                          display = (if gShowsStories: "inline-flex"
+                                     else: "none"),
+                          width = "16px", height = "16px",
+                          flex_shrink = "0")
+
+                if gShowsStories:
+                  tdiv(ref = groupBody,
+                        display = (
+                            if gExpanded or gFlat: "flex" else: "none"),
+                        flex_direction = "column", gap = "1px")
+                else:
+                  tdiv(ref = groupBody, display = "none")
+            if gShowsStories:
+              let tree = buildStoryFolderTree(group)
+              for entry in tree.rootItems:
+                r.appendChild(groupBody,
+                  renderSidebarStoryRow[R, E](r, capturedVm, group,
+                    entry.item, entry.itemIndex, leftPadPx = 28))
+              for folder in tree.folders:
+                r.appendChild(groupBody,
+                  renderSidebarFolderNode[R, E](r, capturedVm, group,
+                    folder, baseIndentPx = (if gFlat: 16 else: 24)))
+            r.appendChild(captHost, renderedGroup)
+            r.bindSidebarGroupFilter(groupNode, capturedVm, group)
+            if gShowsStories and not gFlat:
+              r.bindSidebarGroupState(groupHeader, groupBody,
+                groupChevron, capturedVm, gName)
 
 proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
   ## Left panel: storyboard navigation tree.
@@ -1835,18 +2487,12 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
             var iconNode: E
             let cKind = k
             let cLabel = quickNavLabel(k)
-            let cShort = quickNavShortLabel(k)
             let cIcon = quickNavIcon(k)
             let cSectionId = quickNavSectionId(k)
             let onPick = quickNavHandler(vm, cKind)
-            # M-EVP-14 Wave B: the previous icon-only strip relied on
-            # hover tooltips (HTML `title`) for legibility, which static
-            # screenshot reviewers can't see. Add a tiny visible caption
-            # under each glyph so the meaning of the diamond / square /
-            # triangle / circle is unambiguous from a still capture.
-            # `quickNavShortLabel` keeps each caption inside the ~40 px
-            # cell budget; the full label still surfaces via `title` +
-            # `aria-label` for hover and screen-reader use.
+            # Icon only (design call 2026-12-07): the section's full name
+            # is the hover tooltip (`title`, shown by the editor's own
+            # tooltip) and the `aria-label`; no caption under the glyph.
             tdiv(ref = iconNode,
                   `data-category-kind` = $cKind,
                   `data-quicknav-icon` = cSectionId,
@@ -1857,27 +2503,19 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
                   display = "flex", flex_direction = "column",
                   align_items = "center", justify_content = "center",
                   flex = "1", min_width = "0",
-                  padding = "4px 2px",
+                  padding = "6px 2px",
                   border_radius = "5px",
                   color = textMuted,
                   transition = "background-color 0.12s, color 0.12s"):
-              span(font_size = sidebarIconFont, line_height = "1"):
-                text cIcon
-              span(font_size = sidebarCaptionFont, line_height = "1.1",
-                    margin_top = "3px",
-                    white_space = "nowrap", overflow = "hidden",
-                    text_overflow = "ellipsis",
-                    max_width = "100%",
-                    `data-quicknav-caption` = "true"):
-                text cShort
+              newCtIconHostNamed(r, cIcon.name, cIcon.svg)
             block:
-              # Keep the native HTML `title` tooltip too — useful in
-              # interactive sessions and for any future narrower variant
-              # where the caption text gets ellipsised.
+              # The full name, shown as the hover tooltip.
               r.setAttribute(iconNode, "title", cLabel)
               r.bindQuickNavIcon(iconNode, vm, cKind)
 
-      # Story sections
+      # Story sections (section shells + empty notes stay stable across
+      # catalog refreshes; each section's group list reactively follows
+      # ``vm.sidebar.groups``).
       tdiv(`data-sidebar-story-tree` = "true", role = "region",
             tabindex = "0", `aria-label` = "Stories",
             display = "flex", flex_direction = "column",
@@ -1887,20 +2525,23 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
             # off the bottom instead.
             # Allocate from the shared viewport, not the long tree's intrinsic
             # height; otherwise this sibling squeezes Layers down to one row.
-            flex = "1 1 55%", min_height = "0",
+            flex = "1 1 74%", min_height = "0",
             overflow_y = "auto", overflow_x = "hidden"):
         for section in sidebarSections:
           let sLabel = sectionLabel(section)
           let sIcon = sectionIcon(section)
           let sExpanded = vm.sidebar.sections.val.isExpanded(section)
-          let sChevron = if sExpanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8"
           let openSection = sectionOpenHandler(vm, section)
           let toggleSection = sectionToggleHandler(vm, section)
           var sectionHeader: E
           var sectionDisclosure: E
+          var sectionChevron: E
           var sectionBody: E
-
+          var sectionGroupsHost: E
+          var sectionEmptyNote: E
+          let sEmptyText = sectionEmptyText(section)
           let qnSectionId = quickNavSectionId(sectionToQuickNavKind(section))
+
           tdiv(display = "flex", flex_direction = "column", gap = "2px",
                 margin_bottom = "6px",
                 `data-quicknav-section` = qnSectionId):
@@ -1916,9 +2557,9 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
                     border_radius = "5px", cursor = "pointer",
                     background_color = (
                         if sExpanded: bgSurface else: "transparent")):
-                span(font_size = sidebarIconFont, color = textMuted,
-                      opacity = "0.85"):
-                  text sIcon
+                span(color = textMuted, opacity = "0.85",
+                      display = "inline-flex", flex_shrink = "0"):
+                  newCtIconHostNamed(r, sIcon.name, sIcon.svg, "14px")
                 span(font_size = sidebarCaptionFont, font_weight = "600",
                       color = textMuted, text_transform = "uppercase",
                       letter_spacing = "0.9px"):
@@ -1933,190 +2574,31 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
                     `aria-expanded` = (if sExpanded: "true" else: "false"),
                     onclick = toggleSection,
                     onkeydown = toggleSection,
-                    font_size = sidebarIconFont, color = textMuted, cursor = "pointer"):
-                text sChevron
+                    color = textMuted, cursor = "pointer"):
+                span(ref = sectionChevron, `aria-hidden` = "true",
+                      display = "inline-flex", width = "16px", height = "16px",
+                      flex_shrink = "0")
 
             tdiv(ref = sectionBody,
                   display = (if sExpanded: "flex" else: "none"),
                   flex_direction = "column", gap = "2px"):
-              for group in vm.sidebar.groups.val:
-                # M-EVP-14 Wave Chrome CR-5: suppress the
-                # "Toggle Setting Flow" pseudo-story from the sidebar
-                # tree. The Settings-app demo references its three flow
-                # steps from the settings storyboard but the flow itself
-                # is not a navigable demo from the sidebar — leaving it
-                # in the User Journeys section ghosts a non-functional
-                # entry. The flow's `StoryItem` records (used by the
-                # storyboard + launcher tests) are unaffected.
-                if group.name == "Toggle Setting Flow":
-                  continue
-                if groupInSection(group, section):
-                  let gName = $group.name
-                  let gItems = group.items
-                  let gShowsStories = groupShowsStoriesInSidebar(group)
-                  let gIcon = case group.kind
-                    of skFoundation: "\xE2\x97\x87"
-                    of skComponent: "\xE2\x97\xBB"
-                    of skPattern: "\xE2\x97\xA8"
-                    of skPage: "\xE2\x96\xA1"
-                    of skFlow: "\xE2\x96\xB7"
-                    of skGuideline: "\xE2\x97\x8B"
-                    of skVectorSymbol: "\xE2\x9C\x8F" # pencil — M-EVP-8 affordance hint
-                  let gExpanded = group.expanded
-                  let gChevron = if gExpanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8"
-                  var groupNode: E
-                  var groupHeader: E
-                  var groupBody: E
-                  var groupChevron: E
-
-                  tdiv(display = "flex", flex_direction = "column",
-                        ref = groupNode, margin_bottom = "2px"):
-                    let toggleGroup = groupToggleHandler(vm, gName)
-                    let openJourney = journeyOpenHandler(vm)
-                    tdiv(display = "flex", align_items = "center",
-                          ref = groupHeader,
-                          `role` = "button", tabindex = "0",
-                          `aria-label` = (
-                              if gShowsStories: "Toggle " & gName & " stories"
-                              else: "Open " & gName & " journey"),
-                          `aria-expanded` = (
-                              if gShowsStories:
-                                if gExpanded: "true" else: "false"
-                              else: "false"),
-                          onclick = (
-                              if gShowsStories: toggleGroup else: openJourney),
-                          onkeydown = (
-                              if gShowsStories: toggleGroup else: openJourney),
-                          gap = "6px", padding = "8px 8px 8px 18px",
-                          border_radius = "4px", cursor = "pointer"):
-                      span(font_size = sidebarIconFont, color = textMuted,
-                            flex_shrink = "0"):
-                        text gIcon
-                      # v4: group names are typically "App / Story" — they
-                      # wrap awkwardly to two lines at laptop width. Lock
-                      # the row to a single line with ellipsis so the
-                      # sidebar reads as a clean list rather than a
-                      # rag-right scroll.
-                      span(font_size = sidebarBodyFont, font_weight = "500",
-                            color = textPrimary,
-
-                            white_space = "nowrap",
-                            overflow = "hidden",
-                            text_overflow = "ellipsis",
-                            flex = "1", min_width = "0"):
-                        text gName
-                      span(ref = groupChevron,
-                            font_size = sidebarIconFont, color = textMuted,
-                            margin_left = "auto",
-                            flex_shrink = "0"):
-                        if gShowsStories:
-                          text gChevron
-
-                    if gShowsStories:
-                      tdiv(ref = groupBody,
-                            display = (if gExpanded: "flex" else: "none"),
-                            flex_direction = "column", gap = "1px"):
-                        var itemIdx = 0
-                        for item in gItems:
-                          let iName = $item.name
-                          let iGroup = $item.group
-                          let iKind = item.kind
-                          let story = StoryRef(group: iGroup, name: iName,
-                                                kind: iKind, index: itemIdx)
-                          let selectStory = storySelectHandler(vm, story)
-                          let selected = vm.isSelectedStory(story)
-                          # M-EVP-4: every story row declares the SAME left
-                          # padding and the SAME 3 px left border (accent
-                          # for selected, transparent for unselected), so
-                          # the rhythm doesn't shift when selection toggles.
-                          let storyBackground =
-                            if selected: accentSoft else: "transparent"
-                          let storyBorderColor =
-                            if selected: accent else: "transparent"
-                          let storyWeight =
-                            if selected: "500" else: "400"
-                          var storyNode: E
-                          var storyEditBtn: E
-                          let isVector = iKind == skVectorSymbol
-
-                          tdiv(display = "flex", flex_direction = "row",
-                                align_items = "center",
-                                ref = storyNode,
-                                `role` = "button", tabindex = "0",
-                                `aria-label` = "Select story " & iGroup &
-                                  " / " & iName,
-                                `data-story-row` = iGroup & "/" & iName,
-                                `aria-current` = (
-                                    if selected: "true" else: "false"),
-                                onclick = selectStory,
-                                onkeydown = selectStory,
-                                # M-EVP-14 Wave Chrome CR-1: bumped vertical
-                                # padding from 7px → 10px each side so story
-                                # rows have visible breathing room (~40 px
-                                # row height vs the previous ~28 px). The
-                                # horizontal padding (28 px left, 12 px
-                                # right) is unchanged so the indent rhythm
-                                # against the section / group headers is
-                                # preserved.
-                                padding = "10px 12px 10px 28px",
-                                border_radius = "4px", cursor = "pointer",
-                                transition = "background-color 0.1s, border-left-color 0.1s",
-                                background_color = storyBackground,
-                                border_left_width = "3px",
-                                border_left_style = "solid",
-                                border_left_color = storyBorderColor):
-                            span(font_size = sidebarBodyFont, line_height = "1.4",
-                                  flex = "1", min_width = "0",
-                                  overflow = "hidden",
-                                  text_overflow = "ellipsis",
-                                  white_space = "nowrap",
-                                  color = (
-                                      if selected: textPrimary
-                                      else: textSecondary),
-                                  font_weight = storyWeight):
-                              text iName
-                            # M-EVP-8: vector-symbol rows expose an inline
-                            # "Edit" affordance that opens the vector editor
-                            # for the symbol. The button stops click
-                            # propagation so the surrounding row's click
-                            # handler (which would route to the default
-                            # ``viewForStory`` view) does not also fire.
-                            if isVector:
-                              tdiv(ref = storyEditBtn,
-                                    `data-vector-edit` = "true",
-                                    `data-vector-edit-target` =
-                                      iGroup & "/" & iName,
-                                    `role` = "button", tabindex = "0",
-                                    `aria-label` =
-                                      "Edit vector symbol " & iName,
-                                    margin_left = "8px",
-                                    flex_shrink = "0",
-                                    padding = "2px 6px",
-                                    border_radius = "3px",
-                                    font_size = sidebarCaptionFont,
-                                    color = textSecondary,
-                                    background_color = bgSurface,
-                                    border = "1px solid " & border,
-                                    cursor = "pointer"):
-                                text "Edit"
-                          block:
-                            r.bindSidebarStoryState(storyNode, vm, story)
-                            r.bindSidebarItemFilter(storyNode, vm, group, item)
-                            if isVector:
-                              let openVec = openVectorEditorHandler(vm, story)
-                              r.addEventListener(storyEditBtn, "click", openVec)
-                              r.addEventListener(storyEditBtn, "keydown", openVec)
-                          inc itemIdx
-                    else:
-                      tdiv(ref = groupBody, display = "none")
-                  block:
-                    r.bindSidebarGroupFilter(groupNode, vm, group)
-                    if gShowsStories:
-                      r.bindSidebarGroupState(groupHeader, groupBody,
-                        groupChevron, vm, gName)
+              tdiv(ref = sectionGroupsHost,
+                    display = "flex", flex_direction = "column", gap = "2px")
+              # Shown, by ``bindSidebarSectionState``, only while the
+              # section has no stories: it says what belongs here and how
+              # a workspace declares it, so an expanded empty section is
+              # never a blank gap under its header.
+              tdiv(ref = sectionEmptyNote,
+                    `data-sidebar-section-empty` = qnSectionId,
+                    display = "none",
+                    padding = "4px 8px 8px 18px",
+                    font_size = sidebarBodyFont, line_height = "1.45",
+                    color = textSecondary, white_space = "normal"):
+                text sEmptyText
           block:
             r.bindSidebarSectionState(sectionHeader, sectionDisclosure,
-              sectionBody, vm, section)
+              sectionChevron, sectionBody, sectionEmptyNote, vm, section)
+            r.bindSidebarSectionGroups(sectionGroupsHost, vm, section)
 
   # 2026-05-28: drag-resize handle. A 4 px-wide strip pinned to the
   # right edge of the sidebar; cursor: col-resize. The JS-side
@@ -2126,11 +2608,13 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
   # signal directly via ``setLeftSidebarWidth``.
   let resizeHandle = ui(r):
     tdiv(`data-resize-handle` = "left-sidebar",
-         `aria-hidden` = "true",
          position = "absolute",
          right = "0", top = "0",
          width = "4px", height = "100%",
          cursor = "col-resize",
+         # A touch or pen drag is not handed to the browser's panning.
+         touch_action = "none",
+         outline = "none",
          background_color = "transparent",
          z_index = "30")
   r.appendChild(sidebar, resizeHandle)
@@ -2141,12 +2625,15 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
   # panel via ``bindRightPanelWidth``.
   block:
     let captSidebar = sidebar
+    let captHandle = resizeHandle
     createRenderEffect proc() =
       let w = capturedVm.leftSidebarWidth.val
       let wpx = $w & "px"
       r.setStyle(captSidebar, "width", wpx)
       r.setStyle(captSidebar, "flex-basis", wpx)
       r.setAttribute(captSidebar, "data-left-sidebar-width", $w)
+      r.setAttribute(captHandle, "aria-valuenow", $w)
+  r.installSidebarResizeKeyboard(resizeHandle, vm, srsLeftSidebar)
 
   when isDomViewHost(E):
     # Mousedown on the handle records the starting cursor X + sidebar
@@ -2158,47 +2645,86 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
     # select text.
     let handleEl = resizeHandle
     let sidebarEl = sidebar
+    let persistVm = vm
+    proc persistWidths() = persistVm.persistSidebarWidths()
+    let persistJs = persistWidths
     {.emit: ["""
-      (function (handle, sidebar) {
+      (function (handle, sidebar, persist) {
         if (!handle || typeof document === 'undefined' || !document.addEventListener || !handle.addEventListener) return;
         var startX = 0;
         var startW = 0;
         var dragging = false;
+        var moved = false;
+        // Pointer events with the pointer captured for the whole gesture, so
+        // mouse, touch and pen drags all work. Without the capture the moves
+        // and the release of a drag that crosses into an iframe (the preview
+        // sits right next to both sidebars) are dispatched to the iframe's
+        // document, so the width never changes and the drag never ends.
+        // With it they target the handle and bubble to this document's
+        // listeners. If the handle is detached mid-drag (a mode switch swaps
+        // the right sidebar without disposing it) the capture is lost:
+        // Chromium fires lostpointercapture at the document, and a later
+        // release over the iframe would never reach us, so losing the
+        // capture ends the drag, as does any move with no button held.
+        // https://w3c.github.io/pointerevents/#pointer-capture
+        var pointerId = null;
+        function onEnd(e) {
+          if (e && e.pointerId !== undefined && pointerId !== null &&
+              e.pointerId !== pointerId) return;
+          endDrag();
+        }
         function endDrag() {
           if (!dragging) return;
           dragging = false;
+          pointerId = null;
           document.body.style.cursor = '';
           document.body.style.userSelect = '';
+          if (moved) { moved = false; persist(); }
         }
         function startDrag(e) {
+          if (e.button !== 0 || e.isPrimary === false) return;
           dragging = true;
+          pointerId = e.pointerId;
+          if (handle.setPointerCapture) {
+            try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+          }
           startX = e.clientX;
-          startW = sidebar.getBoundingClientRect().width;
+          // Start from the width the VM holds (mirrored on aria-valuenow),
+          // not the box, which includes the 1 px border: starting from the
+          // box made every drag, however small, add 1 px.
+          var held = parseInt(handle.getAttribute('aria-valuenow'), 10);
+          startW = isFinite(held) ? held : sidebar.getBoundingClientRect().width;
+          moved = false;
           document.body.style.cursor = 'col-resize';
           document.body.style.userSelect = 'none';
           if (e.preventDefault) e.preventDefault();
         }
         function moveDrag(e) {
-          if (!dragging) return;
+          if (!dragging || e.pointerId !== pointerId) return;
+          if (e.buttons === 0) { endDrag(); return; }
           var delta = e.clientX - startX;
           var w = Math.max(180, Math.min(420, Math.round(startW + delta)));
+          moved = true;
+          // Storage is written once, on release (``persist``), not per move.
           if (window.__isonimEditor &&
               window.__isonimEditor.setLeftSidebarWidth) {
-            window.__isonimEditor.setLeftSidebarWidth(w);
+            window.__isonimEditor.setLeftSidebarWidth(w, { persist: false });
           }
         }
-        handle.addEventListener('mousedown', startDrag);
-        document.addEventListener('mousemove', moveDrag);
-        document.addEventListener('mouseup', endDrag);
-        document.addEventListener('mouseleave', endDrag);
+        handle.addEventListener('pointerdown', startDrag);
+        document.addEventListener('pointermove', moveDrag);
+        document.addEventListener('pointerup', onEnd);
+        document.addEventListener('pointercancel', onEnd);
+        document.addEventListener('lostpointercapture', onEnd);
         handle.__isonimResizeCleanup = function () {
           endDrag();
-          handle.removeEventListener('mousedown', startDrag);
-          document.removeEventListener('mousemove', moveDrag);
-          document.removeEventListener('mouseup', endDrag);
-          document.removeEventListener('mouseleave', endDrag);
+          handle.removeEventListener('pointerdown', startDrag);
+          document.removeEventListener('pointermove', moveDrag);
+          document.removeEventListener('pointerup', onEnd);
+          document.removeEventListener('pointercancel', onEnd);
+          document.removeEventListener('lostpointercapture', onEnd);
         };
-      })(""", handleEl, """, """, sidebarEl, """);
+      })(""", handleEl, """, """, sidebarEl, """, """, persistJs, """);
     """].}
 
     onCleanup proc() =
@@ -2237,30 +2763,30 @@ proc bindBackendChip[R, E](r: R; chip: E; vm: EditorVM;
         true
     r.setAttribute(chip, "aria-pressed", if selected: "true" else: "false")
     # M-EVP-14: pill chip styling.
-    #  * Active   — solid #7C7AED fill, white text, font-weight 600,
+    #  * Active   — solid accent fill, accent-on text, font-weight 600,
     #              no border (Wave Chrome CR-2: dropped the 1px
     #              transparent border so the active chip reads as a
     #              clean fill, not a bordered shape — the previous
     #              "1px solid transparent" still reserved a 1px gap
     #              that made the active state read as a border swap
     #              rather than a fill state at thumbnail scale).
-    #  * Inactive — transparent fill, muted #A0A2B0 label, 1px
-    #              rgba(255,255,255,0.08) border.
+    #  * Inactive — transparent fill, text-secondary label, 1px
+    #              `border` token.
     #  * Unavailable — same shape as inactive but with opacity 0.35 and
     #              `cursor: not-allowed`.
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF"
-      elif available: "#A0A2B0"
+      if selected: "var(--isonim-accent-on, #FFFFFF)"
+      elif available: textSecondary
       else: textDim)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & border)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
-    r.setStyle(chip, "opacity", if available: "1" else: "0.35")
+    r.setStyle(chip, "opacity", if available: "1" else: "var(--isonim-disabled-opacity, 0.35)")
     r.setStyle(chip, "cursor",
       if available: "pointer" else: "not-allowed")
     r.setStyle(chip, "box-shadow", "none")
@@ -2302,10 +2828,10 @@ proc bindViewportChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF" else: "#A0A2B0")
+      if selected: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & border)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
@@ -2350,16 +2876,16 @@ proc bindModeChip[R, E](r: R; chip: E; vm: EditorVM;
     r.setStyle(chip, "background-color",
       if selected: accent else: "transparent")
     r.setStyle(chip, "color",
-      if selected: "#FFFFFF"
-      elif enabled: "#A0A2B0"
+      if selected: "var(--isonim-accent-on, #FFFFFF)"
+      elif enabled: textSecondary
       else: textDim)
     r.setStyle(chip, "border",
       if selected: "none"
-      else: "1px solid rgba(255,255,255,0.08)")
+      else: "1px solid " & border)
     r.setStyle(chip, "border-radius", "6px")
     r.setStyle(chip, "padding", "4px 12px")
     r.setStyle(chip, "font-weight", if selected: "600" else: "500")
-    r.setStyle(chip, "opacity", if enabled: "1" else: "0.35")
+    r.setStyle(chip, "opacity", if enabled: "1" else: "var(--isonim-disabled-opacity, 0.35)")
     r.setStyle(chip, "cursor",
       if enabled: "pointer" else: "not-allowed")
     r.setStyle(chip, "box-shadow", "none")
@@ -2727,6 +3253,13 @@ proc renderPreviewPane*[R, E](r: R; vm: EditorVM): E =
   # ``pane.children.len``) remain stable.
   pane
 
+const inspectorRawCssSections* = ["position", "layout", "appearance",
+    "fill", "stroke", "effects", "typography"]
+  ## The sections whose rows edit CSS declarations, and so carry a raw CSS
+  ## field and Raw CSS toggle. Selection colours, Source, Component
+  ## properties, State and Export edit no section-owned declarations as CSS
+  ## text (State and Component properties edit signals and schema values).
+
 const inspectorPlaceholderSections* = [
   ("position",             "Position"),
   ("layout",               "Layout"),
@@ -2746,7 +3279,7 @@ const inspectorPlaceholderSections* = [
   ## Assistant tab pair lists these twelve sections in
   ## user-decided order. Each entry is ``(slug, displayName)``.
   ## Phase C wires real expansion state + conditional visibility
-  ## (Typography only when text element, Component properties only
+  ## (Typography when the element can hold text, Component properties only
   ## for instances). Phase G moved per-section content into
   ## per-section widget files; the retired single-body manual
   ## inspector they were extracted from has been removed.
@@ -2835,9 +3368,9 @@ proc renderSelectionHeader[R, E](r: R; vm: EditorVM): E =
              `data-inspector-selection-chevron` = "true",
              `aria-hidden` = "true",
              color = textMuted,
-             font_size = sidebarCaptionFont,
-             line_height = "1"):
-          text "\xE2\x96\xBE" # ▾
+             display = "inline-flex",
+             width = "14px", height = "14px",
+             flex_shrink = "0")
       # Right: 4 quick-action icon buttons. They share a uniform
       # 24×24 footprint so the right-edge alignment matches the
       # Figma reference; the inner 16×16 host carries the SVG glyph
@@ -2920,6 +3453,7 @@ proc renderSelectionHeader[R, E](r: R; vm: EditorVM): E =
   # Paint glyphs via setInnerHtml — established affordance for inline
   # SVG payloads (mirrors ``renderQuickNavIcon`` and the chrome bar).
   r.setInnerHtml(codeIcon, selectionCodeSvg)
+  r.paintCtIcon(chevronEl, ctUiChevronDown)
   r.setInnerHtml(visIcon, selectionVisibilitySvg)
   r.setInnerHtml(dupIcon, selectionDuplicateSvg)
   r.setInnerHtml(moreIcon, selectionMoreSvg)
@@ -3017,8 +3551,7 @@ proc renderSectionFrame[R, E](r: R; vm: EditorVM;
   var addBtn: E
   let row = ui(r):
     tdiv(`data-inspector-section-row` = slug,
-         display = "flex", flex_direction = "column",
-         border_bottom = "1px solid " & borderFaint):
+         display = "flex", flex_direction = "column"):
       tdiv(ref = headerEl,
            `data-inspector-section-header` = slug,
            `data-expanded` = "true",
@@ -3070,12 +3603,9 @@ proc renderSectionFrame[R, E](r: R; vm: EditorVM;
              `aria-hidden` = "true",
              display = "flex", align_items = "center",
              justify_content = "center",
-             width = "12px", height = "12px",
+             width = "14px", height = "14px",
              flex_shrink = "0",
-             color = textMuted,
-             font_size = sidebarCaptionFont,
-             line_height = "1"):
-          text "\xE2\x96\xBE" # ▾
+             color = textMuted)
       tdiv(ref = bodyEl,
            `data-inspector-section-body` = slug,
            display = "flex", flex_direction = "column",
@@ -3105,8 +3635,8 @@ proc renderSectionFrame[R, E](r: R; vm: EditorVM;
       if expanded: "true" else: "false")
     r.setStyle(bodyEl, "display",
       if expanded: "flex" else: "none")
-    r.setTextContent(chevronEl,
-      if expanded: "\xE2\x96\xBE" else: "\xE2\x96\xB8") # ▾ vs ▸
+    if expanded: r.paintCtIcon(chevronEl, ctUiChevronDown)
+    else: r.paintCtIcon(chevronEl, ctUiChevronRight)
 
   # Click + keyboard activation flip the owning section in
   # ``expandedSections``. The no-arg handler mirrors the selection-
@@ -3180,14 +3710,37 @@ proc mountInspectorSectionBody[R, E](r: R; vm: EditorVM;
     mountSectionPosition[R, E](r, body, vm)
   of "layout":
     mountSectionLayout[R, E](r, body, vm)
+    # flex-wrap is the Layout section's own Wrap row and `Enable flex wrap`
+    # (`section_layout_controls`).
+    # The shorthand row keeps a multi-value padding (`8px 16px`) editable as
+    # written; the per-side rows above edit one side at a time.
+    mountExposedCssRows[R, E](r, body, vm, ["padding", "aspect-ratio"])
   of "appearance":
     mountSectionAppearance[R, E](r, body, vm)
   of "fill":
     mountSectionFill[R, E](r, body, vm)
+    # The gradient editor edits the Background image row's property through
+    # that row's wiring (`gradient_editor`).
+    let imageWiring = vm.inspectorRowWiring(gradientProperty)
+    mountExposedCssRow[R, E](r, body, vm, gradientProperty, imageWiring)
+    mountGradientEditor[R, E](r, body, vm, imageWiring)
+    mountExposedCssRows[R, E](r, body, vm, ["background-size"])
   of "stroke":
     mountSectionStroke[R, E](r, body, vm)
+    mountExposedCssRows[R, E](r, body, vm, ["outline-offset"])
   of "effects":
     mountSectionEffects[R, E](r, body, vm)
+    # The shadow and timing curve editors edit their rows' properties through
+    # those rows' wirings (`shadow_editor`, `timing_editor`).
+    let shadowWiring = vm.inspectorRowWiring(shadowProperty)
+    mountExposedCssRow[R, E](r, body, vm, shadowProperty, shadowWiring)
+    mountShadowEditor[R, E](r, body, vm, shadowWiring)
+    mountExposedCssRows[R, E](r, body, vm, ["filter", "backdrop-filter",
+      "transform", "transition-property", "transition-duration",
+      "transition-delay"])
+    let timingWiring = vm.inspectorRowWiring(timingProperty)
+    mountExposedCssRow[R, E](r, body, vm, timingProperty, timingWiring)
+    mountTimingEditor[R, E](r, body, vm, timingWiring)
   of "typography":
     mountSectionTypography[R, E](r, body, vm)
   of "selection-colors":
@@ -3201,6 +3754,126 @@ proc mountInspectorSectionBody[R, E](r: R; vm: EditorVM;
   of "export":
     mountSectionExport[R, E](r, body, vm)
   else: discard
+
+when defined(js):
+  # Inspector focus across browser-history traversal. The inspector names
+  # the control that last held focus with a KEY rather than a node, because
+  # the key must survive in ``history.state`` and match a re-rendered row:
+  #
+  # - a control carrying ``data-isonim-focus-id`` is keyed by that id (the
+  #   section search field, the same id ``eckFocusInspector`` records);
+  # - a control inside a property row is keyed by the row's stable
+  #   ``data-property-row`` slug plus the control's accessible name, as
+  #   JSON (``["property-row", slug, name]``), since one row can hold
+  #   several controls (value, unit, binding chip);
+  # - a section header by its ``data-inspector-section-header`` slug.
+  #
+  # Anything else in the inspector has no key and is not remembered.
+  from std/dom import Element, Event
+
+  proc inspectorControlKey*(node: Element): string =
+    ## The focus key of ``node``, or "" when it is not a keyed inspector
+    ## control.
+    var key: cstring
+    {.emit: ["""
+      """, key, """ = (function (node) {
+        if (!node || !node.getAttribute || !node.closest) return '';
+        var tagged = node.getAttribute('data-isonim-focus-id');
+        if (tagged) return tagged;
+        var row = node.closest('[data-property-row]');
+        if (row) {
+          return JSON.stringify(['property-row',
+            row.getAttribute('data-property-row') || '',
+            node.getAttribute('aria-label') || node.tagName.toLowerCase()]);
+        }
+        var header = node.closest('[data-inspector-section-header]');
+        if (header) {
+          return JSON.stringify(['inspector-section',
+            header.getAttribute('data-inspector-section-header') || '']);
+        }
+        return '';
+      })(""", node, """);
+    """].}
+    $key
+
+  proc focusedInspectorControlKey*(): string =
+    ## The focus key of the control focused right now, when it is inside
+    ## the mounted inspector; "" otherwise.
+    var active: Element
+    {.emit: ["""
+      """, active, """ = (typeof document !== 'undefined' && document.activeElement &&
+        document.activeElement.closest &&
+        document.activeElement.closest('[data-sidebar-content="inspector"]'))
+        ? document.activeElement : null;
+    """].}
+    if active.isNil: "" else: inspectorControlKey(active)
+
+  proc focusInspectorControl[E](root: E; key: string) =
+    ## Gives focus to the control under ``root`` whose key is ``key``.
+    ##
+    ## The first attempt runs on the next frame and takes focus from
+    ## wherever it is (the control that navigated away keeps it until
+    ## then). A traversal can also make the inspector re-render the very
+    ## rows it is restoring -- the preview re-reports the selection and the
+    ## row's input is replaced, which drops focus to ``body``. So the
+    ## request stays armed: whenever the inspector's DOM changes while
+    ## focus has fallen to nothing, the control is focused again. The first
+    ## pointer or key input of the user disarms it, as does the next
+    ## request and the inspector's disposal; it never takes focus from a
+    ## control the user chose.
+    let wanted = key.cstring
+    let keyOf = proc(node: Element): cstring = inspectorControlKey(node).cstring
+    {.emit: ["""
+      (function (root, wanted, keyOf) {
+        if (!root || typeof document === 'undefined') return;
+        if (root.__isonimFocusRestoreDisarm) root.__isonimFocusRestoreDisarm();
+        if (!wanted) return;
+        var armed = true;
+        var observer = null;
+        function find() {
+          var candidates = root.querySelectorAll(
+            '[data-isonim-focus-id], [data-property-row] input, ' +
+            '[data-property-row] button, [data-property-row] select, ' +
+            '[data-property-row] textarea, [data-property-row] [tabindex], ' +
+            '[data-inspector-section-header]');
+          for (var i = 0; i < candidates.length; i++) {
+            var node = candidates[i];
+            if (keyOf(node) !== wanted) continue;
+            if (!node.isConnected || node.disabled || !node.getClientRects().length) continue;
+            return node;
+          }
+          return null;
+        }
+        function focusLost() {
+          var active = document.activeElement;
+          return !active || active === document.body || !active.isConnected;
+        }
+        function attempt(takeFocus) {
+          if (!armed) return;
+          var node = find();
+          if (!node || document.activeElement === node) return;
+          if (takeFocus || focusLost()) node.focus({ preventScroll: true });
+        }
+        function disarm() {
+          if (!armed) return;
+          armed = false;
+          if (observer) observer.disconnect();
+          document.removeEventListener('pointerdown', disarm, true);
+          document.removeEventListener('keydown', disarm, true);
+          if (root.__isonimFocusRestoreDisarm === disarm) {
+            root.__isonimFocusRestoreDisarm = null;
+          }
+        }
+        root.__isonimFocusRestoreDisarm = disarm;
+        document.addEventListener('pointerdown', disarm, true);
+        document.addEventListener('keydown', disarm, true);
+        if (typeof MutationObserver === 'function') {
+          observer = new MutationObserver(function () { attempt(false); });
+          observer.observe(root, { childList: true, subtree: true });
+        }
+        globalThis.__isonimFrameView(root, function () { attempt(true); });
+      })(""", root, """, """, wanted, """, """, keyOf, """);
+    """].}
 
 proc renderInspectorPanel*[R, E](r: R; vm: EditorVM): E =
   ## Right sidebar — a selection header above a single-column scroll
@@ -3234,11 +3907,12 @@ proc renderInspectorPanel*[R, E](r: R; vm: EditorVM): E =
   ##   * Mount no single-body manual inspector; section content comes
   ##     from the per-section widget files.
   ##
-  ## All section bodies render as visible (empty) for Phase B. Every
-  ## frame ships with ``data-expanded="true"`` so Phase C can flip
-  ## individual sections without re-mounting. Conditional visibility
-  ## (Typography only when text element, Component properties only
-  ## for instances, etc.) lands in Phase C as well.
+  ## Every section frame is mounted once and shown or hidden in place,
+  ## so presence can change without re-mounting. The catalogue's
+  ## conditional presence applies to Typography (when the element can
+  ## hold text), Selection colours (only with a colour), Component
+  ## properties (only for a component instance) and State (only with
+  ## reactive state).
 
   # Selection header. Sits above the section list and stays pinned —
   # ``flex-shrink: 0`` inside the header proc.
@@ -3285,18 +3959,204 @@ proc renderInspectorPanel*[R, E](r: R; vm: EditorVM): E =
         });
       """].}
 
-  for (slug, displayName) in inspectorPlaceholderSections:
+  # Section search (editor spec "Section catalogue": "A search field at the
+  # top of the inspector (⌘F focus) filters sections by name and properties
+  # by label — sections without matches collapse; sections with matches open
+  # and highlight the matched rows"). The field existed only as a VM signal
+  # serving the retired tabbed body; nothing mounted rendered it.
+  var searchInput: E
+  let searchBar = ui(r):
+    tdiv(`data-inspector-search` = "true",
+         display = "flex", align_items = "center",
+         padding = "6px 12px",
+         border_bottom = "1px solid " & borderFaint,
+         flex_shrink = "0"):
+      input(ref = searchInput,
+            `type` = "text",
+            `aria-label` = "Search inspector sections",
+            placeholder = "Search properties",
+            `data-isonim-focus-id` = "section-search",
+            `data-inspector-search-input` = "true",
+            width = "100%", min_width = "0",
+            height = "24px", padding = "0 8px",
+            background_color = bgSurface,
+            border = "1px solid " & border,
+            border_radius = "4px",
+            color = textPrimary,
+            font_size = sidebarBodyFont,
+            font_family = "inherit")
+  r.addEventListener(searchInput, "input", proc() =
+    vm.inspector.setSectionSearch(r.inputValue(searchInput)))
+  # Escape clears an active query (and so restores the sections); with an
+  # empty field it is left to whatever else handles Escape.
+  r.addEventListener(searchInput, "keydown", proc(ev: auto) =
+    mixin preventDefault
+    if inspectorSearchKey(ev) != "Escape" or
+        vm.inspector.sectionSearch.val.len == 0: return
+    when compiles(ev.preventDefault()):
+      ev.preventDefault()
+    elif defined(js):
+      proc prevent(event: typeof(ev)) {.importjs: "#.preventDefault()".}
+      prevent(ev)
+    r.setInputValue(searchInput, "")
+    vm.inspector.setSectionSearch(""))
+  createRenderEffect proc() =
+    let query = vm.inspector.sectionSearch.val
+    if r.inputValue(searchInput) != query:
+      r.setInputValue(searchInput, query)
+
+  # Values the preview's read left out (`PropertyInfo.unmeasured`) that it
+  # will not read again by itself: the reason, and Read again (editor spec
+  # "Visual box model"). The rows keep the reason too. The status element is
+  # always rendered, empty while there is nothing to say, so that a screen
+  # reader announces what it comes to say.
+  var rereadHost, rereadReason, rereadButton: E
+  let rereadNote = ui(r):
+    tdiv(ref = rereadHost,
+         `data-inspector-reread` = "true",
+         display = "flex", align_items = "center", gap = "8px",
+         overflow = "hidden", flex_shrink = "0"):
+      span(ref = rereadReason,
+           `data-inspector-reread-reason` = "true",
+           role = "status",
+           flex = "1", min_width = "0",
+           color = textMuted, font_size = "11px",
+           overflow_wrap = "anywhere"):
+        text ""
+      button(ref = rereadButton, `type` = "button",
+             `data-inspector-reread-action` = "true",
+             `aria-label` = "Read again the values not measured",
+             flex_shrink = "0", height = "22px", padding = "0 8px",
+             border = "1px solid " & border, border_radius = "4px",
+             background_color = "transparent", color = textPrimary,
+             font_family = "inherit", font_size = "11px",
+             cursor = "pointer"):
+        text "Read again"
+  r.addEventListener(rereadButton, "click", proc() =
+    vm.inspector.reread.readAgain())
+  when isDomViewHost(E):
+    r.setAttribute(sectionListEl, "tabindex", "-1")
+    # Inside its edge, which the panel would clip.
+    r.setStyle(sectionListEl, "outline-offset", "-2px")
+  let notMeasured = createMemo(proc(): string =
+    for prop in vm.inspector.selectedElement.val.properties:
+      if prop.unmeasured.len > 0: return prop.unmeasured)
+  # Whatever put the element there: a read, a step of the history, an edit.
+  createRenderEffect proc() =
+    discard vm.inspector.selectedElement.val.id
+    let missing = notMeasured.val.len > 0
+    untrack(proc() = vm.inspector.reread.shows(missing))
+  onCleanup(proc() =
+    vm.inspector.reread.shows(false)
+    vm.inspector.reread.stop())
+  # A read an edit on its way to the source held back.
+  createRenderEffect proc() =
+    if vm.inspector.reread.deferred.val and not vm.previewReadAwaitsCommit():
+      untrack(proc() = vm.inspector.reread.recheck())
+  createRenderEffect proc() =
+    let reason = if vm.inspector.reread.offered.val: notMeasured.val else: ""
+    let answer = vm.inspector.reread.answer.val
+    let said =
+      if answer == raPending: "Reading again..."
+      elif answer == raWhole and notMeasured.val.len == 0:
+        "Read again: every value is measured."
+      elif reason.len == 0: ""
+      elif answer == raInPart: "Read again. " & reason
+      else: reason
+    r.setTextContent(rereadReason, said)
+    # The button goes with the reason: focus that was on it stays in the
+    # inspector.
+    when isDomViewHost(E):
+      if reason.len == 0 and r.activeElement() == rereadButton:
+        r.focus(sectionListEl)
+    r.setStyle(rereadButton, "display", if reason.len > 0: "block" else: "none")
+    # That every value is measured now is seen in the rows; it is only said.
+    let shown = reason.len > 0
+    r.setStyle(rereadHost, "height", if shown: "auto" else: "0")
+    r.setStyle(rereadHost, "padding", if shown: "6px 12px" else: "0")
+    r.setStyle(rereadHost, "border-bottom",
+      if shown: "1px solid " & borderFaint else: "none")
+
+  let panelOwner = getOwner()
+  proc mountSection(slug, displayName: string) =
+    ## Each section mounts under its own child root, which provides the
+    ## section's search registry to every row mounted below it (see
+    ## `inspector_search`). The root is disposed with the panel.
     let frame = renderSectionFrame[R, E](r, vm, slug, displayName)
     r.appendChild(sectionList, frame.row)
-    mountInspectorSectionBody[R, E](r, vm, slug, frame.body)
-    if slug == "component-properties":
-      let componentFrame = frame.row
-      createRenderEffect proc() =
-        r.setStyle(componentFrame, "display",
-          if isComponentInstance(vm.inspector.selectedElement.val): "flex" else: "none")
+    let section = inspectorSectionFromAttr(slug)
+    let search = createInspectorSectionSearch(proc(): string =
+      normalizedSearchQuery(vm.inspector.sectionSearch.val))
+    # A section that edits CSS ends with its raw CSS field and Raw CSS
+    # toggle (editor spec "Universal Patterns": "Raw CSS toggle — switch to
+    # raw CSS text editing for any section"). Its rows mount into a host of
+    # their own, which the toggle hides while the section shows raw CSS, and
+    # register their wirings with the section's registry so the raw CSS
+    # commits through them.
+    let editsCss = slug in inspectorRawCssSections
+    let cssRows = createInspectorSectionCss()
+    var rowsHost = frame.body
+    if editsCss:
+      rowsHost = ui(r):
+        tdiv(`data-inspector-section-rows` = slug,
+             display = "flex", flex_direction = "column", min_width = "0")
+      r.appendChild(frame.body, rowsHost)
+    createRoot proc(dispose: proc()) =
+      provide(inspectorSectionSearchContext, search)
+      provide(inspectorSectionCssContext, cssRows)
+      mountInspectorSectionBody[R, E](r, vm, slug, rowsHost)
+      if editsCss:
+        mountSectionRawCss[R, E](r, frame.body, rowsHost, vm, cssRows,
+          section, slug, displayName)
+    let row = frame.row
+    var lastQuery = ""
+    var lastRowsMatched = false
+    createRenderEffect proc() =
+      let query = search.query()
+      let rowsMatched = search.sectionRowsMatch(query)
+      let nameMatched = searchTextMatches(displayName, query) or
+        searchTextMatches(slug, query)
+      let matched = query.len == 0 or nameMatched or rowsMatched
+      # Editor spec "Section catalogue" (Visibility column and the reading
+      # of its conditional entries below it): Typography when the element
+      # can hold text (with no selection the "when element" conditions are not
+      # applied), Selection colours when the selection has a colour,
+      # Component properties only for a component instance, State only
+      # when the selection has reactive state. An absent section is not
+      # brought back by a search.
+      let applicable =
+        case slug
+        of "typography":
+          not vm.inspector.hasElement.val or
+            canHoldText(vm.inspector.selectedElement.val.tag)
+        of "selection-colors":
+          collectSelectionColors(vm.inspector.properties.val).len > 0
+        of "component-properties":
+          isComponentInstance(vm.inspector.selectedElement.val)
+        of "state":
+          collectReactiveProperties(vm.inspector.properties.val).len > 0
+        else: true
+      r.setStyle(row, "display",
+        if matched and applicable: "flex" else: "none")
+      r.setAttribute(row, "data-inspector-search-hidden",
+        if matched: "false" else: "true")
+      # A section whose ROWS match opens, once per query (and when its rows
+      # start matching), through the neutral setter: the user can still
+      # collapse it, and clearing the query restores the pre-search state.
+      # A section matched by name alone keeps its own open/closed state.
+      # An absent section is left as it is: a search that matches its rows
+      # does not change whether it is open (editor spec "Section catalogue").
+      if applicable and rowsMatched and
+          (query != lastQuery or not lastRowsMatched):
+        untrack(proc() = vm.inspector.setSectionExpanded(section, true))
+      lastQuery = query
+      lastRowsMatched = rowsMatched and applicable
+
+  for (slug, displayName) in inspectorPlaceholderSections:
+    mountSection(slug, displayName)
 
   result = ui(r):
-    tdiv(class = "editor-inspector editor-manual-inspector",
+    tdiv(class = "editor-inspector",
           `data-test-id` = "property-panel",
           `data-sidebar-content` = "inspector",
           display = "flex", flex_direction = "column",
@@ -3304,7 +4164,7 @@ proc renderInspectorPanel*[R, E](r: R; vm: EditorVM): E =
           # viewmodels.nim); ``bindRightPanelWidth`` overwrites this
           # static value reactively on first paint. Floor stays at
           # 200 px so the AI inspector rail can still narrow.
-          width = "320px", min_width = "200px", max_width = "420px",
+          width = "320px", min_width = "240px", max_width = "420px",
           height = "100%",
           position = "relative",
           flex_shrink = "0",
@@ -3313,6 +4173,42 @@ proc renderInspectorPanel*[R, E](r: R; vm: EditorVM): E =
           overflow_x = "hidden")
 
   let sidebarRoot = result
+
+  # Remember the inspector control that takes focus, and give it focus back
+  # when a browser-history traversal asks for it (``browser.nim`` stamps the
+  # key into the entry the editor leaves, and requests the restore on
+  # ``popstate``). Focus that leaves the inspector does not clear the key:
+  # leaving is exactly what the history entry has to outlive.
+  when isDomViewHost(E):
+    let focusVm = vm
+    # Through the renderer's listener seam: the listener lives on the
+    # sidebar root and goes with it, and the flag keeps a retained callback
+    # inert after the inspector is disposed.
+    var focusMemoryAlive = true
+    r.addEventListener(sidebarRoot, "focusin", proc(ev: Event) =
+      if not focusMemoryAlive: return
+      let key = inspectorControlKey(cast[Element](ev.target))
+      if key.len > 0:
+        focusVm.inspector.rememberInspectorFocus(key))
+    onCleanup proc() =
+      focusMemoryAlive = false
+      {.emit: ["if (", sidebarRoot, ".__isonimFocusRestoreDisarm) ",
+        sidebarRoot, ".__isonimFocusRestoreDisarm();"].}
+    # focusInspectorControl schedules its first attempt with
+    # __isonimFrameView(sidebarRoot, ...), whose cancellation is registered on
+    # this node; owning it cancels an animation frame still pending when the
+    # inspector is disposed.
+    ownViewResources(sidebarRoot)
+
+    var lastFocusRestore = untrack(proc(): int =
+      focusVm.inspector.focusRestoreRequest.val)
+    createRenderEffect proc() =
+      let generation = focusVm.inspector.focusRestoreRequest.val
+      if generation == lastFocusRestore: return
+      lastFocusRestore = generation
+      let key = untrack(proc(): string = focusVm.inspector.focusedControlId.val)
+      focusInspectorControl(sidebarRoot, key)
+
   createRenderEffect proc() =
     let story = vm.selectedStory.val
     r.setAttribute(sidebarRoot, "data-inspector-selection-context",
@@ -3329,162 +4225,110 @@ proc renderInspectorPanel*[R, E](r: R; vm: EditorVM): E =
   # of section-list growth.
   let rightResizeHandle = ui(r):
     tdiv(`data-resize-handle` = "right-panel",
-         `aria-hidden` = "true",
          position = "absolute",
          left = "0", top = "0",
          width = "4px", height = "100%",
          cursor = "col-resize",
+         # A touch or pen drag is not handed to the browser's panning.
+         touch_action = "none",
+         outline = "none",
          background_color = "transparent",
          z_index = "30")
   r.appendChild(sidebarRoot, rightResizeHandle)
+  r.installSidebarResizeKeyboard(rightResizeHandle, vm, srsRightPanel)
   # Phase B (2026-05-28): selection header sits above the scrollable
   # section list. Append BEFORE the list so the DOM order matches the
   # visual order (header first, then list).
   r.appendChild(sidebarRoot, selectionHeaderEl)
-  when isDomViewHost(E):
-    # Row discovery and search focus require a real DOM host. Other renderers
-    # keep their section controls and do not advertise an inert search field.
-    let sectionSearch = renderSidebarSearchBox[R, E](r,
-      "data-inspector-search", "Search inspector sections", "Search sections or properties")
-    r.setAttribute(sectionSearch.input, "data-isonim-focus-id", "section-search")
-    let searchHost = ui(r):
-      tdiv(display = "flex", padding = "8px 12px", flex_shrink = "0")
-    r.appendChild(searchHost, sectionSearch.root)
-    r.appendChild(sidebarRoot, searchHost)
-
-    let searchInput = sectionSearch.input
-    let searchVm = vm
-    let publishSearch = proc(query: cstring) =
-      searchVm.inspector.setSectionSearch($query)
-    let expandSearchSection = proc(slug: cstring; expanded: bool) =
-      searchVm.inspector.setSectionExpanded(inspectorSectionFromAttr($slug), expanded)
-    {.emit: ["""
-      (function (panel, list, input, publish, setExpanded) {
-        var query = '', original = null, opened = new Set();
-        var style = document.createElement('style');
-        style.textContent = '.editor-inspector [data-inspector-search-visible="false"]{display:none!important}' +
-          '.editor-inspector [data-inspector-search-match="true"]{outline:1px solid currentColor;outline-offset:-1px}';
-        panel.appendChild(style);
-        function frames() { return Array.from(list.children).filter(function (x) {
-          return x.hasAttribute('data-inspector-section-row');
-        }); }
-        function header(frame) { return frame.querySelector('[data-inspector-section-header]'); }
-        function expanded(frame) { return header(frame).getAttribute('aria-expanded') === 'true'; }
-        function apply() {
-          frames().forEach(function (frame) {
-            var slug = frame.getAttribute('data-inspector-section-row');
-            var title = frame.querySelector('[data-inspector-section-title]');
-            var nameMatch = query && title.textContent.toLowerCase().includes(query);
-            var matches = false;
-            frame.querySelectorAll('[data-property-row-name], [data-inspector-search-label]').forEach(function (row) {
-              var label = row.getAttribute('data-property-row-name') || row.getAttribute('data-inspector-search-label') || '';
-              var property = row.getAttribute('data-property-row-css-property') || row.getAttribute('data-inspector-search-property') || '';
-              var match = !!query && (label.toLowerCase().includes(query) || property.toLowerCase().includes(query));
-              row.setAttribute('data-inspector-search-match', String(match));
-              matches = matches || match;
-            });
-            frame.setAttribute('data-inspector-search-visible', String(!query || nameMatch || matches));
-            if (matches && !opened.has(slug)) {
-              opened.add(slug);
-              setExpanded(slug, true);
-            }
-          });
-        }
-        function changed() {
-          var next = input.value.trim().toLowerCase();
-          if (next !== query) {
-            if (!query && next) {
-              original = new Map(frames().map(function (frame) {
-                return [frame.getAttribute('data-inspector-section-row'), expanded(frame)];
-              }));
-            }
-            query = next;
-            opened.clear();
-            if (!query && original) {
-              original.forEach(function (value, slug) { setExpanded(slug, value); });
-              original = null;
-            }
-          }
-          publish(input.value);
-          apply();
-        }
-        function key(event) {
-          if (event.key === 'Escape') {
-            event.preventDefault(); event.stopPropagation(); input.value = ''; changed();
-          }
-        }
-        function find(event) {
-          if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== 'f') return;
-          if (!panel.getClientRects().length || getComputedStyle(panel).visibility === 'hidden') return;
-          if (document.body && document.body.getAttribute('data-isonim-canvas-focused') === 'true') return;
-          var target = event.target;
-          if (target && (target.isContentEditable || (target.closest && target.closest('input,textarea,canvas,[role="textbox"],.monaco-editor,.cm-editor')))) return;
-          event.preventDefault(); input.focus(); input.select();
-        }
-        input.addEventListener('input', changed);
-        input.addEventListener('keydown', key);
-        // Bubble after local editor handlers; respect their preventDefault.
-        window.addEventListener('keydown', find);
-        var observer = new MutationObserver(apply);
-        observer.observe(list, {subtree:true, childList:true, attributes:true,
-          attributeFilter:['data-property-row-name','data-property-row-css-property','data-inspector-search-label','data-inspector-search-property']});
-        input.__isonimSearchCleanup = function () {
-          observer.disconnect(); input.removeEventListener('input', changed);
-          input.removeEventListener('keydown', key); window.removeEventListener('keydown', find); style.remove();
-        };
-      })(""", sidebarRoot, ",", sectionListEl, ",", searchInput, ",", publishSearch, ",", expandSearchSection, """);
-    """].}
-    onCleanup proc() =
-      {.emit: ["if (", searchInput, ".__isonimSearchCleanup) ", searchInput, ".__isonimSearchCleanup();"].}
-
+  r.appendChild(sidebarRoot, searchBar)
+  r.appendChild(sidebarRoot, rereadNote)
   r.appendChild(sidebarRoot, sectionListEl)
 
   when isDomViewHost(E):
     let handleEl = rightResizeHandle
     let panelEl = sidebarRoot
+    let persistVm = vm
+    proc persistWidths() = persistVm.persistSidebarWidths()
+    let persistJs = persistWidths
     {.emit: ["""
-      (function (handle, panel) {
+      (function (handle, panel, persist) {
         if (!handle || typeof document === 'undefined' || !document.addEventListener || !handle.addEventListener) return;
         var startX = 0;
         var startW = 0;
         var dragging = false;
+        var moved = false;
+        // Pointer events with the pointer captured for the whole gesture, so
+        // mouse, touch and pen drags all work. Without the capture the moves
+        // and the release of a drag that crosses into an iframe (the preview
+        // sits right next to both sidebars) are dispatched to the iframe's
+        // document, so the width never changes and the drag never ends.
+        // With it they target the handle and bubble to this document's
+        // listeners. If the handle is detached mid-drag (a mode switch swaps
+        // the right sidebar without disposing it) the capture is lost:
+        // Chromium fires lostpointercapture at the document, and a later
+        // release over the iframe would never reach us, so losing the
+        // capture ends the drag, as does any move with no button held.
+        // https://w3c.github.io/pointerevents/#pointer-capture
+        var pointerId = null;
+        function onEnd(e) {
+          if (e && e.pointerId !== undefined && pointerId !== null &&
+              e.pointerId !== pointerId) return;
+          endDrag();
+        }
         function endDrag() {
           if (!dragging) return;
           dragging = false;
+          pointerId = null;
           document.body.style.cursor = '';
           document.body.style.userSelect = '';
+          if (moved) { moved = false; persist(); }
         }
         function startDrag(e) {
+          if (e.button !== 0 || e.isPrimary === false) return;
           dragging = true;
+          pointerId = e.pointerId;
+          if (handle.setPointerCapture) {
+            try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+          }
           startX = e.clientX;
-          startW = panel.getBoundingClientRect().width;
+          // Start from the width the VM holds (mirrored on aria-valuenow),
+          // not the box, which includes the 1 px border: starting from the
+          // box made every drag, however small, add 1 px.
+          var held = parseInt(handle.getAttribute('aria-valuenow'), 10);
+          startW = isFinite(held) ? held : panel.getBoundingClientRect().width;
+          moved = false;
           document.body.style.cursor = 'col-resize';
           document.body.style.userSelect = 'none';
           if (e.preventDefault) e.preventDefault();
         }
         function moveDrag(e) {
-          if (!dragging) return;
+          if (!dragging || e.pointerId !== pointerId) return;
+          if (e.buttons === 0) { endDrag(); return; }
           // Right panel grows when the cursor moves LEFT (delta < 0
           // means user wants a wider panel). Hence subtract.
           var delta = startX - e.clientX;
-          var w = Math.max(200, Math.min(420, Math.round(startW + delta)));
+          var w = Math.max(240, Math.min(420, Math.round(startW + delta)));
+          moved = true;
+          // Storage is written once, on release (``persist``), not per move.
           if (window.__isonimEditor &&
               window.__isonimEditor.setRightPanelWidth) {
-            window.__isonimEditor.setRightPanelWidth(w);
+            window.__isonimEditor.setRightPanelWidth(w, { persist: false });
           }
         }
-        handle.addEventListener('mousedown', startDrag);
-        document.addEventListener('mousemove', moveDrag);
-        document.addEventListener('mouseup', endDrag);
-        document.addEventListener('mouseleave', endDrag);
+        handle.addEventListener('pointerdown', startDrag);
+        document.addEventListener('pointermove', moveDrag);
+        document.addEventListener('pointerup', onEnd);
+        document.addEventListener('pointercancel', onEnd);
+        document.addEventListener('lostpointercapture', onEnd);
         handle.__isonimResizeCleanup = function () {
           endDrag();
-          handle.removeEventListener('mousedown', startDrag);
-          document.removeEventListener('mousemove', moveDrag);
-          document.removeEventListener('mouseup', endDrag);
-          document.removeEventListener('mouseleave', endDrag);
+          handle.removeEventListener('pointerdown', startDrag);
+          document.removeEventListener('pointermove', moveDrag);
+          document.removeEventListener('pointerup', onEnd);
+          document.removeEventListener('pointercancel', onEnd);
+          document.removeEventListener('lostpointercapture', onEnd);
         };
-      })(""", handleEl, """, """, panelEl, """);
+      })(""", handleEl, """, """, panelEl, """, """, persistJs, """);
     """].}
 
     onCleanup proc() =
@@ -3506,18 +4350,11 @@ proc renderInspectorPanel*[R, E](r: R; vm: EditorVM): E =
   # signal-write side but skips the storage emit.
   when isDomViewHost(E):
     createRenderEffect proc() =
-      let payload = serializeExpandedSections(
-        vm.inspector.expandedSections.val).cstring
-      {.emit: ["""
-        try {
-          if (window.localStorage) {
-            window.localStorage.setItem(
-              'isonim:inspector:expanded', """, payload, """);
-          }
-        } catch (e) {}
-      """].}
+      let payload = serializeExpandedSections(vm.inspector.expandedSections.val)
+      try: nondet.storageSet("isonim:inspector:expanded", payload)
+      except: discard # Preserve optional preferences even for native JS storage errors.
 
-  r.bindRightPanelWidth(result, vm)
+  r.bindRightPanelWidth(result, rightResizeHandle, vm)
 
 proc renderCommandPalette[R, E](r: R; vm: EditorVM): E =
   var listNode: E
@@ -3532,7 +4369,7 @@ proc renderCommandPalette[R, E](r: R; vm: EditorVM): E =
           display = "none", align_items = "flex-start",
           justify_content = "center",
           padding_top = "80px",
-          background_color = "rgba(2, 6, 23, 0.66)"):
+          background_color = "rgba(0, 0, 0, 0.5)"):
       tdiv(width = "520px", max_width = "calc(100vw - 32px)",
             border = "1px solid " & borderStrong,
             border_radius = "8px",
@@ -3749,7 +4586,7 @@ proc renderCommandPalette[R, E](r: R; vm: EditorVM): E =
               padding = "8px 10px",
               border_radius = "6px",
               cursor = (if disabled: "not-allowed" else: "pointer"),
-              opacity = (if disabled: "0.56" else: "1"),
+              opacity = (if disabled: "var(--isonim-disabled-opacity, 0.56)" else: "1"),
               color = textPrimary,
               outline = "none"):
           tdiv(display = "flex", flex_direction = "column",
@@ -3800,7 +4637,7 @@ proc renderTelemetryOverlay[R, E](r: R; vm: EditorVM): E =
           padding = "10px",
           border = "1px solid " & borderStrong,
           border_radius = "8px",
-          background_color = "rgba(15, 23, 42, 0.96)",
+          background_color = bgToolbar,
           color = textSecondary,
           font_size = sidebarCaptionFont,
           box_shadow = "0 16px 48px rgba(0, 0, 0, 0.32)"):
@@ -3855,7 +4692,7 @@ proc renderTelemetryOverlay[R, E](r: R; vm: EditorVM): E =
               display = "grid",
               `grid-template-columns` = "minmax(0, 1fr) auto",
               gap = "8px",
-              color = (if eventWithinBudget: textMuted else: "#FCA5A5")):
+              color = (if eventWithinBudget: textMuted else: "var(--isonim-error, #BE302A)")):
           span(overflow = "hidden", text_overflow = "ellipsis",
                 white_space = "nowrap"):
             text eventName
@@ -3878,8 +4715,7 @@ proc renderEditorTitleBar[R, E](r: R; vm: EditorVM): E =
       tdiv(display = "flex", align_items = "center", gap = "8px"):
         tdiv(width = "20px", height = "20px",
               border_radius = "6px",
-              background_image = "linear-gradient(135deg, #7C7AED, #A5A4F3)",
-              box_shadow = "0 1px 4px rgba(124,122,237,0.4)")
+              background_color = "var(--isonim-accent-button, #ECC930)")
         span(font_size = "13px", font_weight = "600",
               color = textPrimary, letter_spacing = "-0.005em"):
           text editorProductName
@@ -3889,66 +4725,290 @@ proc renderEditorTitleBar[R, E](r: R; vm: EditorVM): E =
       span(font_size = "11px", color = textDim, font_family = "monospace"):
         text "v" & editorVersion
 
-proc renderFlowPlaybackControls[R, E](r: R; vm: EditorVM): E =
-  ## Playback belongs to the canonical chrome so selecting a flow step
-  ## does not unmount its controls when the editor opens the target page.
-  const previousIcon = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6v12M17 6l-8 6 8 6Z"/></svg>"""
-  const nextIcon = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M19 6v12M7 6l8 6-8 6Z"/></svg>"""
-  const playIcon = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m8 5 11 7-11 7Z"/></svg>"""
-  const pauseIcon = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M7 5h3v14H7zM14 5h3v14h-3z"/></svg>"""
-  const stopIcon = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="5" width="14" height="14" rx="1"/></svg>"""
-  var previous, toggle, stopButton, next, toggleIcon: E
-  proc playbackButton(label, glyph: string; icon: var E): E =
-    result = ui(r):
-      button(`type` = "button", `aria-label` = label, title = label,
-            width = "24px", min_width = "24px", height = "24px",
-            padding = "0", border = "none", border_radius = "4px",
-            box_sizing = "border-box", background = "transparent",
-            color = textMuted, cursor = "pointer", flex_shrink = "0",
-            display = "inline-flex", align_items = "center",
-            justify_content = "center"):
-        span(ref = icon, `aria-hidden` = "true", width = "18px",
-             height = "18px", display = "inline-flex")
-    r.setInnerHtml(icon, glyph)
-  var previousIconHost, stopIconHost, nextIconHost: E
-  previous = playbackButton("Previous flow step", previousIcon, previousIconHost)
-  toggle = playbackButton("Play flow", playIcon, toggleIcon)
-  stopButton = playbackButton("Stop flow", stopIcon, stopIconHost)
-  next = playbackButton("Next flow step", nextIcon, nextIconHost)
-  result = ui(r):
-    tdiv(`data-toolbar-cluster` = "flow-playback", role = "group",
-          `aria-label` = "Flow playback", display = "inline-flex",
-          align_items = "center", gap = "2px", flex_shrink = "0")
-  for node in [previous, toggle, stopButton, next]:
-    r.appendChild(result, node)
-  let controls = [previous, toggle, stopButton, next]
-  createRenderEffect proc() =
-    let available = vm.flowPlayer.totalSteps.val > 0
-    for node in controls:
-      r.setAttribute(node, "aria-disabled", if available: "false" else: "true")
-      r.setAttribute(node, "tabindex", if available: "0" else: "-1")
-    let playing = vm.flowPlayer.playState.val == psPlaying
-    r.setAttribute(toggle, "aria-label", if playing: "Pause flow" else: "Play flow")
-    r.setAttribute(toggle, "aria-pressed", if playing: "true" else: "false")
-    r.setAttribute(toggle, "title", if playing: "Pause flow" else: "Play flow")
-    r.setInnerHtml(toggleIcon, if playing: pauseIcon else: playIcon)
-  r.addEventListener(previous, "click", proc() =
-    if vm.flowPlayer.totalSteps.val > 0:
-      discard vm.prevFlowStep())
-  r.addEventListener(next, "click", proc() =
-    if vm.flowPlayer.totalSteps.val > 0:
-      discard vm.nextFlowStep())
-  r.addEventListener(stopButton, "click", proc() =
-    if vm.flowPlayer.totalSteps.val > 0:
-      discard vm.stopFlow())
-  r.addEventListener(toggle, "click", proc() =
-    if vm.flowPlayer.totalSteps.val > 0:
-      if vm.flowPlayer.playState.val == psPlaying:
-        vm.flowPlayer.pause()
-      else:
-        vm.flowPlayer.play())
+proc requestBrowserFullScreen*() =
+  ## PSZ-M2 (open decision D2): ask the browser for its own full screen on the
+  ## document. This is the one place that touches the browser's full-screen API.
+  ## It is not in the story URL, and the browser's own Escape leaves it. Without
+  ## a DOM (native tests) it does nothing.
+  when defined(js):
+    {.emit: ["""
+      (function () {
+        const root = document.documentElement;
+        if (!root || !root.requestFullscreen || document.fullscreenElement) return;
+        const pending = root.requestFullscreen();
+        if (pending && pending.catch) pending.catch(function () {});
+      })();
+    """].}
 
-proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
+proc focusPreviewNode*[E](node: E) =
+  ## PSZ-M2: move keyboard focus to ``node`` after the current effect has applied
+  ## its display change. The focus is deferred, because a node that was hidden a
+  ## moment ago takes focus only once it is displayed.
+  when isDomViewHost(E):
+    # The deferred focus is a scheduled callback; page_preview owns the nondet
+    # timer seam it goes through.
+    previewFocusLater(node)
+  else:
+    discard
+
+proc chromeGlyphButton[R, E](r: R; label, glyph: string;
+    action: proc() {.closure.}): E =
+  ## A glyph control of the chrome bar. The flow controls and the PSZ-M1 preview
+  ## zoom cluster share it, so their hit area, type and icon style agree.
+  result = ui(r):
+    button(`type` = "button", tabindex = "0", `aria-label` = label,
+         title = label, min_width = "24px", min_height = "24px",
+         display = "inline-flex", align_items = "center",
+         justify_content = "center", color = textPrimary,
+         border = "0", background_color = "transparent",
+         padding = "2px", border_radius = "4px", cursor = "pointer"):
+      text glyph
+  r.makeButton(result, label)
+  r.addEventListener(result, "click", action)
+
+proc chromeIconButtonParts[R, E](r: R; label, iconName, svg: string;
+    action: proc() {.closure.}): tuple[button, icon: E] =
+  ## ``chromeGlyphButton`` with a CodeTracer icon on its face: same hit area
+  ## and colour, the icon in a 16 px host (``icon``) so a toggle can repaint
+  ## it.
+  var host: E
+  let button = ui(r):
+    button(`type` = "button", tabindex = "0", `aria-label` = label,
+         title = label, min_width = "24px", min_height = "24px",
+         display = "inline-flex", align_items = "center",
+         justify_content = "center", color = textPrimary,
+         border = "0", background_color = "transparent",
+         padding = "2px", border_radius = "4px", cursor = "pointer"):
+      span(ref = host, `aria-hidden` = "true",
+           display = "inline-flex", width = "16px", height = "16px",
+           flex_shrink = "0")
+  r.paintCtIconNamed(host, iconName, svg)
+  r.makeButton(button, label)
+  r.addEventListener(button, "click", action)
+  (button, host)
+
+proc chromeIconButton[R, E](r: R; label, iconName, svg: string;
+    action: proc() {.closure.}): E =
+  chromeIconButtonParts[R, E](r, label, iconName, svg, action).button
+
+proc renderFlowControls[R, E](r: R; vm: EditorVM): E =
+  ## Playback and navigation have one owner in the shared chrome bar.
+  ## They operate on the same selection/zoom reducers as canvas gestures.
+  let group = ui(r):
+    tdiv(`data-flow-controls` = "true", display = "inline-flex",
+         align_items = "center", gap = "4px", flex_shrink = "0")
+  proc control(label, glyph: string; action: proc() {.closure.}): E =
+    chromeGlyphButton[R, E](r, label, glyph, action)
+  # Play enters step-through playback at the current step (its story is
+  # selected); pressed while playing it pauses there.
+  # The playback buttons are hidden when the workspace provides no flow
+  # steps; zoom and Fit stay.
+  let playback = ui(r):
+    span(`data-flow-playback` = "true", display = "inline-flex",
+         align_items = "center", gap = "4px")
+  r.appendChild(group, playback)
+  let (playButton, playIcon) = chromeIconButtonParts[R, E](r, "Play flow",
+    "ctUiPlay", ctUiPlay, proc() = vm.toggleFlowPlayback())
+  r.appendChild(playback, playButton)
+  r.appendChild(playback, chromeIconButton[R, E](r, "Stop flow", "ctUiStop", ctUiStop,
+    proc() = discard vm.stopFlow()))
+  r.appendChild(playback, chromeIconButton[R, E](r, "Previous flow step",
+    "ctUiChevronLeft", ctUiChevronLeft, proc() = discard vm.prevFlowStep()))
+  r.appendChild(playback, chromeIconButton[R, E](r, "Next flow step",
+    "ctUiChevronRight", ctUiChevronRight, proc() = discard vm.nextFlowStep()))
+  # Zoom and Fit are carried out by the mounted storyboard canvas, which
+  # knows its laid-out size (zoom is about its centre) and its content
+  # (Fit fits the flow headers and cards).
+  let zoomOut = chromeIconButton[R, E](r, "Zoom storyboard out", "ctUiMinusSm", ctUiMinusSm,
+    proc() = vm.storyboard.requestStoryboard(sckZoomOut))
+  r.appendChild(group, zoomOut)
+  let zoomLevel = ui(r):
+    span(`data-storyboard-zoom-level` = "true", min_width = "34px",
+         text_align = "center", font_size = "11px", color = textSecondary):
+      text "100%"
+  r.appendChild(group, zoomLevel)
+  let zoomIn = chromeIconButton[R, E](r, "Zoom storyboard in", "ctUiPlusSm", ctUiPlusSm,
+    proc() = vm.storyboard.requestStoryboard(sckZoomIn))
+  r.appendChild(group, zoomIn)
+  r.appendChild(group, control("Fit storyboard", "Fit", proc() =
+    vm.storyboard.requestStoryboard(sckFit)))
+  createRenderEffect proc() =
+    let playing = vm.flowPlayer.playState.val == psPlaying
+    r.setAttribute(playButton, "aria-label", if playing: "Pause flow" else: "Play flow")
+    r.setAttribute(playButton, "aria-pressed", if playing: "true" else: "false")
+    if playing: r.paintCtIcon(playIcon, ctUiPause)
+    else: r.paintCtIcon(playIcon, ctUiPlay)
+    r.setStyle(playback, "display",
+      if vm.flowPlayer.totalSteps.val > 0: "inline-flex" else: "none")
+    let shown = vm.activeView.val == evStoryboard and
+      vm.surfaceSig.val == sPreview
+    r.setStyle(group, "display", if shown: "inline-flex" else: "none")
+    # Lets the chrome row compact sooner while this group takes its room
+    # (browser.nim's ``data-flow-controls-shown`` container rules).
+    r.setAttribute(group, "data-flow-controls-shown",
+      if shown: "true" else: "false")
+  createRenderEffect proc() =
+    let zoom = vm.storyboard.zoom.val
+    r.setTextContent(zoomLevel, percentLabel(zoom))
+    r.setAttribute(zoomOut, "aria-disabled",
+      if zoom <= storyboardMinZoom: "true" else: "false")
+    r.setAttribute(zoomIn, "aria-disabled",
+      if zoom >= storyboardMaxZoom: "true" else: "false")
+  group
+
+proc renderPreviewZoomCluster[R, E](r: R; vm: EditorVM): E =
+  ## PSZ-M1: the preview zoom cluster, beside the viewport strip. ``Fit`` and
+  ## ``100%`` pick the mode; ``−`` / readout / ``+`` step through the fixed
+  ## levels in ``previewZoomSteps``. The cluster shows only where the zoom
+  ## applies: the page preview on every backend (PSZ-M3). The storyboard keeps
+  ## its own cluster in the flow controls, and the component and foundations
+  ## views have no zoom yet (spec open decision D4).
+  # The trough and the pill metrics match the viewport strip beside it (the
+  # ChoiceGroup trough ``cgGroupBg`` #22232e, 22 px pills, 4 px radius, 500
+  # weight, 600 when pressed), so the cluster reads as part of the same row.
+  let group = ui(r):
+    tdiv(`data-preview-zoom-cluster` = "true",
+         `data-toolbar-cluster` = "zoom",
+         `data-preview-edge-group` = "zoom",
+         display = "none", align_items = "center",
+         gap = "4px", flex_shrink = "0",
+         transition = "opacity 0.15s",
+         # The cluster is an ordinary item of the chrome bar's row: it is not
+         # pinned over the row (PSZ-M3 had it sticky at the trailing edge), so
+         # it never covers the viewport strip or any other control. When the
+         # row does not fit, the row scrolls, as for every other control.
+         # Design call (2026-12): two troughs, "Fit" on its own and
+         # "− 100% +" together; the middle readout is the 100% button.
+         background_color = "transparent", padding = "0")
+  proc trough(kind: string): E =
+    result = ui(r):
+      tdiv(`data-preview-zoom-trough` = kind,
+           display = "inline-flex", align_items = "center", gap = "4px",
+           background_color = bgSurface, border = "1px solid " & border,
+           border_radius = "6px", padding = "2px")
+  let fitTrough = trough("fit")
+  let stepTrough = trough("step")
+  r.appendChild(group, fitTrough)
+  r.appendChild(group, stepTrough)
+  proc textControl(label, glyph: string; action: proc() {.closure.}): E =
+    result = ui(r):
+      button(`type` = "button", tabindex = "0", `aria-label` = label,
+           title = label, min_height = "22px", min_width = "30px",
+           display = "inline-flex", align_items = "center",
+           justify_content = "center", padding = "2px 10px",
+           font_size = "11px", font_weight = "500", line_height = "1",
+           font_family = "inherit", color = textSecondary,
+           background_color = "transparent",
+           border = "1px solid transparent", border_radius = "4px",
+           cursor = "pointer", user_select = "none"):
+        text glyph
+    r.makeButton(result, label)
+    r.addEventListener(result, "click", action)
+  let fitButton = textControl("Fit preview to the area", "Fit",
+    proc() = vm.setPreviewZoomFit())
+  r.appendChild(fitTrough, fitButton)
+  let zoomOutButton = chromeIconButton[R, E](r, "Zoom preview out",
+    "ctUiMinusSm", ctUiMinusSm, proc() = vm.stepPreviewZoomBy(-1))
+  r.appendChild(stepTrough, zoomOutButton)
+  # The readout and the "100%" button are one element: it shows the current
+  # scale and a press sets the preview to 100 % (filled while it is).
+  let readout = textControl("Show preview at 100%", "100%",
+    proc() = vm.setPreviewZoomLevel(1.0))
+  let actualButton = readout
+  r.setAttribute(readout, "data-preview-zoom-actual", "true")
+  r.setAttribute(readout, "data-preview-zoom-level", "true")
+  r.setStyle(readout, "min-width", "48px")
+  r.setStyle(readout, "padding", "2px 6px")
+  r.setStyle(readout, "font-variant-numeric", "tabular-nums")
+  r.appendChild(stepTrough, readout)
+  let zoomInButton = chromeIconButton[R, E](r, "Zoom preview in",
+    "ctUiPlusSm", ctUiPlusSm, proc() = vm.stepPreviewZoomBy(1))
+  r.appendChild(stepTrough, zoomInButton)
+  # PSZ-M2: the two controls only full screen adds. Hidden in the chrome bar;
+  # shown when the cluster floats (the effect below). The browser request is
+  # open decision D2: a press asks the browser for its own full screen.
+  let browserFullScreenButton = chromeIconButton[R, E](r,
+    "Request browser full screen", "ctExtArrowsExpand", ctExtArrowsExpand,
+    proc() = requestBrowserFullScreen())
+  let leaveFullScreenButton = chromeIconButton[R, E](r,
+    "Leave full screen", "ctUiCloseSm", ctUiCloseSm, proc() = vm.setPreviewFullScreen(false))
+  r.appendChild(stepTrough, browserFullScreenButton)
+  r.appendChild(stepTrough, leaveFullScreenButton)
+  r.setStyle(browserFullScreenButton, "display", "none")
+  r.setStyle(leaveFullScreenButton, "display", "none")
+  # The glyph buttons keep the shared chrome-glyph width but take the 22 px
+  # pill height of their neighbours. Without an explicit height their 14 px
+  # glyph line box made them 25 px tall and the trough 29 px, against the
+  # viewport strip's 26 px.
+  # ``min-height`` too: chromeGlyphButton declares a 24 px floor that would
+  # otherwise win over ``height``.
+  for glyph in [zoomOutButton, zoomInButton, browserFullScreenButton,
+      leaveFullScreenButton]:
+    r.setStyle(glyph, "min-height", "22px")
+    r.setStyle(glyph, "height", "22px")
+
+  createRenderEffect proc() =
+    let viewport = vm.viewport.val
+    let zoom = vm.previewZoom.val
+    let area = vm.previewArea.val
+    # PSZ-M3: the readout is the scale of the frame, which for a cell viewport
+    # is its grid in pixels, not the cell count.
+    let (frameW, frameH) = previewFrameSize(viewport, vm.previewCellWidth.val)
+    let scale = previewScale(zoom, frameW, frameH, area)
+    let fixedFullSize = zoom.mode == pzmFixed and zoom.level == 1.0
+    r.setTextContent(readout, percentLabel(scale))
+    # Design call (2026-12): like every chrome-bar active state, the pressed
+    # mode has no fill; only its label takes the accent. One weight, so the
+    # label does not shift when it is pressed.
+    let fitPressed = zoom.mode == pzmFit
+    r.setAttribute(fitButton, "aria-pressed",
+      if fitPressed: "true" else: "false")
+    r.setStyle(fitButton, "background-color", "transparent")
+    r.setStyle(fitButton, "color",
+      if fitPressed: accentHot else: textSecondary)
+    r.setStyle(fitButton, "font-weight", "500")
+    r.setAttribute(fitButton, "data-preview-zoom-mode",
+      if fitPressed: "fit" else: "fixed")
+    r.setAttribute(actualButton, "aria-pressed",
+      if fixedFullSize: "true" else: "false")
+    r.setStyle(actualButton, "background-color", "transparent")
+    r.setStyle(actualButton, "color",
+      if fixedFullSize: accentHot else: textSecondary)
+    r.setStyle(actualButton, "font-weight", "500")
+    r.setAttribute(zoomOutButton, "aria-disabled",
+      if scale <= previewZoomSteps[0] + 1e-9: "true" else: "false")
+    r.setAttribute(zoomInButton, "aria-disabled",
+      if scale >= previewZoomSteps[^1] - 1e-9: "true" else: "false")
+    # PSZ-M3: the page preview on every backend (web and streamed).
+    let shown = vm.activeView.val == evPagePreview and
+      vm.surfaceSig.val == sPreview
+    r.setStyle(group, "display", if shown: "inline-flex" else: "none")
+    # Lets the chrome row compact sooner while the cluster (and the Full
+    # screen button shown with it) takes its room: browser.nim's
+    # ``data-preview-zoom-shown`` container rules.
+    r.setAttribute(group, "data-preview-zoom-shown",
+      if shown: "true" else: "false")
+    # PSZ-M2: in full screen the cluster floats in the corner and is see-through
+    # until the pointer is in the reveal zone or focus is inside it. Keyboard
+    # focus still reaches it while it is transparent (pointer-events do not
+    # affect focus), and focusing it reveals it (the shell's focusin listener).
+    let fullScreen = vm.previewFullScreenActive()
+    let revealed = vm.previewControlsRevealed.val
+    r.setStyle(browserFullScreenButton, "display",
+      if fullScreen: "inline-flex" else: "none")
+    r.setStyle(leaveFullScreenButton, "display",
+      if fullScreen: "inline-flex" else: "none")
+    for t in [fitTrough, stepTrough]:
+      r.setStyle(t, "box-shadow",
+        if fullScreen: "0 8px 24px rgba(0,0,0,0.45)" else: "none")
+    r.setStyle(group, "opacity",
+      if fullScreen and not revealed: "0" else: "1")
+    r.setStyle(group, "pointer-events",
+      if fullScreen and not revealed: "none" else: "auto")
+  group
+
+proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM;
+    floatingHost: E = default(E)): E =
   ## Shared preview-pane top toolbar that sits above every view in the
   ## center column. Carries the three reactive chip groups
   ## (Backend / Viewport / Mode). Mounted once per shell and shared
@@ -4013,6 +5073,44 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
   # noise to a chrome bar that was already crowded; the cluster pills
   # themselves carry enough segmentation. The proc and ``appendChild``
   # calls were dropped together so no dead code remains.
+
+  # Where the column is too narrow for the row, the row scrolls (browser.nim's
+  # ``chromeOverflowCss``). A control that takes focus from the keyboard (Tab)
+  # or from script ends up wholly in view and clear of the edge shadows.
+  # Chromium itself scrolls a focused control into view when any part of it
+  # is hidden (centring it, as far as the row scrolls), but leaves one that is
+  # wholly in view where it is, even under an edge shadow; this brings that
+  # one 12 px in from the edge (the row's scroll-padding).
+  # Not when a pointer press focuses the control, which is then under the
+  # pointer: scrolling the row would move it away before the press completes,
+  # and the click would land on whatever is there instead. A touch tap
+  # focuses its control after its ``pointerup`` (the compatibility mouse
+  # events follow the touch), so a press lasts until its ``click``, or its
+  # ``pointerup`` for a mouse, whose presses with other buttons end in no
+  # click.
+  # The popups the row anchors (dialogs, the size list) are placed on the
+  # page, not in the row, and are left alone.
+  when isDomViewHost(E):
+    var pressed = false
+    var focusRevealAlive = true
+    r.addEventListener(toolbar, "pointerdown", proc() = pressed = true)
+    r.addEventListener(toolbar, "pointerup", proc(ev: Event) =
+      var mouse = false
+      {.emit: [mouse, " = ", ev, ".pointerType === 'mouse';"].}
+      if mouse: pressed = false)
+    r.addEventListener(toolbar, "click", proc() = pressed = false)
+    r.addEventListener(toolbar, "pointercancel", proc() = pressed = false)
+    r.addEventListener(toolbar, "focusin", proc(ev: Event) =
+      if not focusRevealAlive: return
+      if pressed:
+        pressed = false
+        return
+      let target = cast[Element](ev.target)
+      {.emit: ["if (", target, " && !", target,
+        ".closest('[role=\"dialog\"], [role=\"listbox\"]')) ", target,
+        ".scrollIntoView({block: 'nearest', inline: 'nearest'});"].})
+    onCleanup proc() =
+      focusRevealAlive = false
 
   let capturedVm = vm
 
@@ -4096,8 +5194,10 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
         selectBackend(capturedVm.streamingPreview, target)
       capturedVm.changePlatform(target),
     variant = cgvTransparent,
-    onPillMounted = proc(node: E; index: int) =
-      r.setAttribute(node, "data-preview-backend", backendId(backendOrder[index])))
+    quietActive = true,
+    onPillMounted = proc(pill: E; i: int) =
+      r.setAttribute(pill, "data-preview-backend", backendId(backendOrder[i]))
+      r.setAttribute(pill, "aria-label", "Preview backend " & backendLabel(backendOrder[i])))
 
   # Mirror external writes to ``vm.platform`` onto the segmented
   # control. Same ``.value``-not-``.val`` precaution as the Surface
@@ -4162,6 +5262,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
   # status bar, where a message can sit without a toolbar slot standing
   # reserved for the case that almost never happens.
   r.appendChild(toolbar, backendWrapper)
+  r.appendChild(toolbar, renderFlowControls[R, E](r, vm))
   design_review_mount_view.mountHistoryButtonForEditor[R, E](r, toolbar, vm)
 
   # A chooser with one option is not a chooser. A project that declares a
@@ -4247,6 +5348,9 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
   # Outer wrapper — the cluster surface the test harness resolves via
   # ``data-toolbar-cluster="viewport"``. Position: relative so the
   # popup can anchor against it.
+  # The cluster does not shrink below its content: a shrunk cluster let its
+  # pills overflow its box and run under the zoom cluster beside it, which
+  # then took their clicks. When the row does not fit, the row scrolls.
   let viewportClusterWrapper = ui(r):
     tdiv(`data-edge-strip` = "viewport",
          `data-toolbar-cluster` = "viewport",
@@ -4287,13 +5391,14 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
          `aria-label` = "More viewport sizes",
          title = "More viewport sizes",
          `data-preview-viewport-overflow` = "true",
+         `data-compact-choice-overflow` = "true",
          display = "inline-flex",
          align_items = "center",
          justify_content = "center",
          min_width = "24px", min_height = "22px",
          padding = "2px 6px",
          font_size = "10px", line_height = "1",
-         color = "#A0A2B0",
+         color = textSecondary,
          background_color = "transparent",
          border = "1px solid transparent",
          border_radius = "4px",
@@ -4303,10 +5408,12 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
             `data-preview-viewport-current` = "true",
             display = "none", white_space = "nowrap"):
         text capturedVm.viewport.value.label
-      text "\xE2\x96\xBE"  # ▾
+      r.newCtIconHost(ctUiChevronDown, "14px")
   createRenderEffect proc() =
     let currentLabel = capturedVm.viewport.val.label
     r.setTextContent(viewportCurrentLabel, currentLabel)
+    # The narrow chrome hides the size chips and may truncate this label;
+    # the overflow trigger still names the current size.
     r.setAttribute(viewportChevronBtn, "title",
       "Current viewport: " & currentLabel & "; choose another size")
     r.setAttribute(viewportChevronBtn, "aria-description",
@@ -4339,9 +5446,9 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
          min_height = "22px", padding = "2px 7px",
          font_size = "10px", line_height = "1",
          border_radius = "4px",
-         border = "1px solid rgba(99,102,241,0.55)",
-         background_color = "rgba(99,102,241,0.16)",
-         color = "#C7C9FF",
+         border = "1px solid var(--isonim-accent-border, rgba(155, 115, 0, 0.5))",
+         background_color = "var(--isonim-accent-pill-bg, #FCEEB0)",
+         color = "var(--isonim-accent-pill-ink, #563900)",
          white_space = "nowrap",
          cursor = "default",
          user_select = "none"):
@@ -4395,10 +5502,10 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
          margin_top = "4px",
          min_width = "160px",
          padding = "4px",
-         background_color = "#151D2E",
-         border = "1px solid #334155",
+         background_color = "var(--isonim-bg-popup, #FCFBF8)",
+         border = "1px solid var(--isonim-border-popup, #E5E0D7)",
          border_radius = "6px",
-         box_shadow = "0 8px 24px rgba(0,0,0,0.28)",
+         box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
          z_index = "40",
          display = "none")
   r.appendChild(viewportClusterWrapper, viewportDropdownNode)
@@ -4439,6 +5546,10 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
   var viewportStripVm = createSegmentedChoiceVM(
     pinnedViewportLabels(initialBackend),
     initialIndex = max(0, initialPinnedIndex))
+  # A viewport that is not pinned (Wide on web) must press no pill. The VM
+  # cannot start unselected on its own: its initial index is clamped to 0.
+  if initialPinnedIndex < 0:
+    viewportStripVm.clearActive()
   var viewportPinned = initialPinned
   var viewportPopup = initialPopup
   r.mountSegmentedChoice(viewportStripHost, viewportStripVm,
@@ -4446,9 +5557,10 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
       if i >= 0 and i < viewportPinned.len:
         capturedVm.changeViewport(viewportPinned[i]),
     variant = cgvTransparent,
-    onPillMounted = proc(node: E; index: int) =
-      r.setAttribute(node, "data-preview-viewport", viewportPinned[index].slug)
-      r.setAttribute(node, "data-preview-viewport-pinned", "true"))
+    quietActive = true,
+    onPillMounted = proc(pill: E; i: int) =
+      r.setAttribute(pill, "data-preview-viewport", viewportPinned[i].slug)
+      r.setAttribute(pill, "aria-label", "Preview viewport " & viewportPinned[i].label))
 
   proc rebuildViewportDropdown(host: E; popup: seq[PreviewViewport]) =
     r.clearChildren(host)
@@ -4472,7 +5584,7 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
                padding = "6px 10px",
                font_size = "11px", font_weight = "500",
                font_family = "inherit", line_height = "1.4",
-               color = "#F1F5F9",
+               color = textPrimary,
                background_color = "transparent",
                border_radius = "4px",
                cursor = "pointer", white_space = "nowrap"):
@@ -4594,23 +5706,28 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
         disposeViewportStrip = nil
       r.clearChildren(viewportStripHost)
       viewportPinned = newPinned
-      var pinnedIdx = 0
+      var pinnedIdx = -1
       for i, vp in newPinned:
         if viewportsEqual(active, vp):
           pinnedIdx = i
           break
       viewportStripVm = createSegmentedChoiceVM(
-        newPinnedLabels, initialIndex = pinnedIdx)
-      createRoot(proc(dispose: proc()) =
+        newPinnedLabels, initialIndex = max(0, pinnedIdx))
+      if pinnedIdx < 0:
+        viewportStripVm.clearActive()
+      # Detached: the rebuild effect re-runs without a rebuild too, and the
+      # strip must survive that; it is disposed by hand on the next rebuild.
+      createDetachedRoot(proc(dispose: proc()) =
         disposeViewportStrip = dispose
         r.mountSegmentedChoice(viewportStripHost, viewportStripVm,
           proc(i: int) {.closure.} =
             if i >= 0 and i < viewportPinned.len:
               capturedVm.changeViewport(viewportPinned[i]),
           variant = cgvTransparent,
-          onPillMounted = proc(node: E; index: int) =
-            r.setAttribute(node, "data-preview-viewport", viewportPinned[index].slug)
-            r.setAttribute(node, "data-preview-viewport-pinned", "true")))
+          quietActive = true,
+          onPillMounted = proc(pill: E; i: int) =
+            r.setAttribute(pill, "data-preview-viewport", viewportPinned[i].slug)
+            r.setAttribute(pill, "aria-label", "Preview viewport " & viewportPinned[i].label)))
     else:
       viewportPinned = newPinned
     if needsRebuild or viewportSlugSeq(newPopup) != viewportSlugSeq(viewportPopup):
@@ -4629,11 +5746,18 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
   # afterwards.
   createRenderEffect proc() =
     let active = capturedVm.viewport.val
+    var pinnedIdx = -1
     for i, vp in viewportPinned:
       if viewportsEqual(active, vp):
-        if viewportStripVm.activeIndex.value != i:
-          viewportStripVm.activate(i)
+        pinnedIdx = i
         break
+    # A viewport outside the strip (Wide, in the overflow menu) must clear the
+    # pressed pill rather than leave the last pinned one pressed.
+    if pinnedIdx < 0:
+      if viewportStripVm.activeIndex.value != -1:
+        viewportStripVm.clearActive()
+    elif viewportStripVm.activeIndex.value != pinnedIdx:
+      viewportStripVm.activate(pinnedIdx)
 
   # Backend and viewport both answer "what am I looking at", so they sit
   # together in the left group rather than one being bookended and the other
@@ -4641,6 +5765,23 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
   # document", so they are the centred pair.
   r.appendChild(toolbar, leadingSpacer)
   r.appendChild(toolbar, viewportClusterWrapper)
+  # PSZ-M1: the zoom cluster sits right beside the viewport strip it shares a
+  # meaning with (the frame's size and how it is shown).
+  # PSZ-M2: the full-screen button sits beside the zoom cluster, in the same
+  # glyph style. It is shown wherever the cluster is shown.
+  let fullScreenButton = chromeIconButton[R, E](r, "Full screen preview",
+    "ctExtArrowsExpand", ctExtArrowsExpand, proc() = vm.setPreviewFullScreen(true))
+  r.setAttribute(fullScreenButton, "data-preview-fullscreen-toggle", "true")
+  r.appendChild(toolbar, fullScreenButton)
+  # PSZ-M3: the zoom cluster is the last control before the trailing spacer.
+  # It is not pinned over the row (see renderPreviewZoomCluster).
+  let zoomCluster = renderPreviewZoomCluster[R, E](r, vm)
+  r.appendChild(toolbar, zoomCluster)
+  let workspaceSettingsCluster = renderWorkspaceSettingsCluster[R, E](r, vm)
+  r.appendChild(toolbar, workspaceSettingsCluster)
+  createRenderEffect proc() =
+    r.setStyle(fullScreenButton, "display",
+      if vm.previewFullScreenShown(): "inline-flex" else: "none")
 
   # Spacer #2 — trailing flex-grow:1 wedge. Symmetric with the
   # leading spacer above; together they centre the Viewport cluster
@@ -4650,6 +5791,24 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
          flex = "1",
          min_width = "8px")
   r.appendChild(toolbar, trailingSpacer)
+
+  # PSZ-M2: the zoom cluster moves into the floating host while full screen is
+  # on, and back into the chrome bar when it ends. A single element moves, so
+  # the cluster is never in the tree twice (its readout is found by one
+  # selector). Focus is handled by the full-screen effect in renderEditorShell,
+  # which puts it on the preview on both entry and exit.
+  if floatingHost != nil:
+    let capturedVm = vm
+    var inFloatingHost = false
+    createRenderEffect proc() =
+      let fullScreen = capturedVm.previewFullScreenActive()
+      if fullScreen == inFloatingHost:
+        return
+      inFloatingHost = fullScreen
+      if fullScreen:
+        r.appendChild(floatingHost, zoomCluster)
+      else:
+        r.insertBefore(toolbar, zoomCluster, workspaceSettingsCluster)
 
   # Phase I (2026-05-28): the Surface (Preview / Spec) cluster is
   # gone; the Mode cluster now carries four options — Spec / View /
@@ -4733,11 +5892,14 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
     else:
       discard capturedVm.runEditorCommand(commandForMode(mode)),
     variant = cgvTransparent,
-    onPillMounted = proc(node: E; index: int) =
-      let capturedIndex = index
-      r.setAttribute(node, "data-preview-mode", modeLabels[index].toLowerAscii())
+    quietActive = true,
+    onPillMounted = proc(pill: E; i: int) =
+      let slug = modeLabels[i].toLowerAscii
+      r.setAttribute(pill, "data-preview-mode", slug)
+      r.setAttribute(pill, "aria-label", "Switch to " & slug & " mode")
+      let capturedIndex = i
       createRenderEffect proc() =
-        r.setAttribute(node, "data-preview-mode-disabled",
+        r.setAttribute(pill, "data-preview-mode-disabled",
           if modeVm.isDisabled(capturedIndex): "true" else: "false"))
 
   block:
@@ -4755,7 +5917,341 @@ proc renderPreviewChromeBar*[R, E](r: R; vm: EditorVM): E =
       syncVm.setDisabledIndices(computeModeDisabled())
 
   r.appendChild(toolbar, modeWrapper)
-  r.appendChild(toolbar, renderFlowPlaybackControls[R, E](r, vm))
+
+  # Refined Publish action — triggers standalone live site materialization and
+  # shows a compact anchored confirmation popover with an "Open live site" link.
+  block publishAction:
+    let publishOpen = createSignal(false)
+    let publishBusy = createSignal(false)
+    let defaultDomain =
+      if capturedVm.workspaceId.toLowerAscii().startsWith("sunroom"):
+        "sunroom.isonim.app"
+      elif capturedVm.workspaceId.len > 0:
+        capturedVm.workspaceId.toLowerAscii() & ".isonim.app"
+      else:
+        "app.isonim.app"
+    let publishDomain = createSignal(defaultDomain)
+    let publishUrl = createSignal("/live/")
+    let publishPosRev = createSignal(0)
+    var publishBtn: E
+    var publishPopover: E
+    var publishTitleEl: E
+    var publishLinkEl: E
+    let publishWrap = ui(r):
+      tdiv(display = "inline-flex", align_items = "center", flex_shrink = "0",
+           position = "relative"):
+        button(ref = publishBtn,
+               `type` = "button",
+               `aria-label` = "Publish live site",
+               # Names the button while a narrow chrome bar folds it to its
+               # status dot (browser.nim's ``data-preview-publish-label``).
+               title = "Publish live site",
+               `aria-expanded` = "false",
+               `aria-haspopup` = "dialog",
+               `data-preview-publish-button` = "true",
+               display = "inline-flex", align_items = "center",
+               justify_content = "center", gap = "5px",
+               height = "26px", padding = "0 10px",
+               border_radius = "6px",
+               background_color = bgSurface,
+               border = "1px solid " & borderStrong,
+               color = textPrimary,
+               font_size = "11px", font_weight = "500",
+               font_family = "inherit", line_height = "1",
+               white_space = "nowrap", cursor = "pointer"):
+          span(width = "6px", height = "6px", border_radius = "999px",
+               background_color = "var(--isonim-ok, #1F7738)", flex_shrink = "0")
+          span(`data-preview-publish-label` = "true"):
+            text "Publish"
+        tdiv(ref = publishPopover,
+             `role` = "dialog",
+             `aria-label` = "Published site status",
+             `data-preview-publish-popover` = "true",
+             position = "fixed", left = "0", top = "48px",
+             width = "268px", padding = "14px",
+             background_color = bgToolbar,
+             border = "1px solid " & border,
+             border_radius = "10px",
+             box_shadow = "var(--isonim-shadow-popover, 0 16px 40px rgba(29,28,26,0.14))",
+             z_index = "45",
+             display = "none", flex_direction = "column", gap = "10px"):
+          tdiv(display = "flex", align_items = "center",
+               justify_content = "space-between", gap = "8px"):
+            tdiv(display = "flex", align_items = "center", gap = "7px"):
+              span(width = "7px", height = "7px", border_radius = "999px",
+                   background_color = "var(--isonim-ok, #1F7738)", flex_shrink = "0")
+              span(font_size = "11px", font_weight = "600",
+                   color = "var(--isonim-ok, #1F7738)", letter_spacing = "0.02em"):
+                text "Live"
+            span(font_size = "10px", color = textMuted):
+              text "IsoNim Hosting"
+          span(ref = publishTitleEl,
+               `data-preview-publish-domain` = "true",
+               font_size = "12px", font_weight = "500",
+               color = textPrimary, line_height = "1.45"):
+            text "Published — " & defaultDomain
+          a(ref = publishLinkEl,
+            `data-preview-publish-live-link` = "true",
+            href = "/live/", target = "_blank", rel = "noopener",
+            display = "inline-flex", align_items = "center",
+            justify_content = "center", gap = "6px",
+            height = "32px", padding = "0 12px",
+            border_radius = "6px",
+            background_color = accent,
+            color = "var(--isonim-accent-on, #FFFFFF)",
+            font_size = "12px", font_weight = "500",
+            text_decoration = "none"):
+            text "Open live site \xE2\x86\x97"
+    r.appendChild(toolbar, publishWrap)
+
+    proc triggerPublish() =
+      if publishOpen.val:
+        publishOpen.val = false
+        return
+      publishBusy.val = true
+      publishOpen.val = true
+      publishPosRev.val = publishPosRev.val + 1
+      when isDomViewHost(E):
+        let onDone = proc(domain, url: cstring) =
+          let d = $domain
+          let u = $url
+          if d.len > 0: publishDomain.val = d
+          if u.len > 0: publishUrl.val = u
+          publishBusy.val = false
+          publishPosRev.val = publishPosRev.val + 1
+        # The editor host's publish endpoint, through the nondet fetch seam.
+        # A failed request or a reply that is not `ok` falls back to the
+        # default domain and the live site's path.
+        let fallbackDomain = defaultDomain
+        nondet.fetch(HttpRequest(httpMethod: hmPost,
+            url: "/api/editor/publish")).onComplete(
+          proc(response: HttpResponse) =
+            var domain = fallbackDomain
+            var url = "/live/"
+            if response.status >= 200 and response.status < 300:
+              try:
+                let data = parseJson(response.body)
+                if data.kind == JObject and data{"ok"}.getBool(false):
+                  if data{"domain"}.getStr().len > 0: domain = data{"domain"}.getStr()
+                  if data{"url"}.getStr().len > 0: url = data{"url"}.getStr()
+              except CatchableError: discard
+            onDone(domain.cstring, url.cstring),
+          proc(message: string) =
+            onDone(fallbackDomain.cstring, "/live/".cstring))
+      else:
+        publishBusy.val = false
+
+    r.addEventListener(publishBtn, "click", triggerPublish)
+    r.addEventListener(publishBtn, "isonim-close-publish", proc() =
+      publishOpen.val = false)
+
+    when isDomViewHost(E):
+      let pBtn = publishBtn
+      let pPop = publishPopover
+      # The outside-click and Escape listeners register through the nondet
+      # listen seam (`previewListenOn`); the cleanup calls their disposers.
+      let listenOn = previewListenOn
+      {.emit: ["""
+        (function (bar, trigger, popover, listenOn) {
+          if (!trigger || !popover) return;
+          function close() {
+            trigger.dispatchEvent(new Event('isonim-close-publish'));
+          }
+          function onOutside(event) {
+            if (!trigger.contains(event.target) && !popover.contains(event.target)) {
+              close();
+            }
+          }
+          function onKey(event) {
+            if (event.key === 'Escape' && trigger.getAttribute('aria-expanded') === 'true') {
+              event.preventDefault();
+              close();
+              trigger.focus();
+            }
+          }
+          var disposers = [listenOn(document, 'mousedown', onOutside),
+                           listenOn(document, 'keydown', onKey)];
+          bar.__isonimPublishCleanup = function () {
+            disposers.forEach(function (dispose) { dispose(); });
+          };
+        })(""", toolbar, ", ", pBtn, ", ", pPop, ", ", listenOn, ");"].}
+      onCleanup proc() =
+        {.emit: ["if (", toolbar, ".__isonimPublishCleanup) ", toolbar, ".__isonimPublishCleanup();"].}
+
+    let pBtnRef = publishBtn
+    let pPopRef = publishPopover
+    let pTitleRef = publishTitleEl
+    let pLinkRef = publishLinkEl
+    createRenderEffect proc() =
+      let open = publishOpen.val
+      let domain = publishDomain.val
+      let url = publishUrl.val
+      discard publishBusy.val
+      discard publishPosRev.val
+      r.setTextContent(pTitleRef, "Published \xE2\x80\x94 " & domain)
+      r.setAttribute(pLinkRef, "href", url)
+      r.setAttribute(pBtnRef, "aria-expanded", if open: "true" else: "false")
+      when isDomViewHost(E):
+        if open:
+          # The button's box through the nondet measure seam.
+          let b = previewBoxOf(cast[JsObject](pBtnRef))
+          var innerWidth = 0.0
+          {.emit: [innerWidth, " = window.innerWidth;"].}
+          let popLeft = max(12.0, min(b.x + b.width - 268.0, innerWidth - 280.0))
+          let popTop = b.y + b.height + 6.0
+          r.setStyle(pPopRef, "left", $popLeft & "px")
+          r.setStyle(pPopRef, "top", $popTop & "px")
+      r.setStyle(pPopRef, "display", if open: "flex" else: "none")
+
+  # Settings button + Theme Selector popover (Gold Dark / Warm Light Editorial).
+  # Studio Dark is hidden (2026-12-08); its CSS block stays in browser.nim.
+  block:
+    let capturedVm = vm
+    let settingsOpen = createSignal(false)
+    let settingsPosRev = createSignal(0)
+    var settingsBtn: E
+    var settingsPopover: E
+    var goldBtn: E
+    var lightBtn: E
+    var settingsIconHost: E
+    let settingsWrap = ui(r):
+      tdiv(display = "inline-flex", align_items = "center", flex_shrink = "0",
+           position = "relative"):
+        button(ref = settingsBtn,
+               `type` = "button",
+               `aria-label` = "Editor settings",
+               `aria-expanded` = "false",
+               `aria-haspopup` = "dialog",
+               `data-editor-settings-button` = "true",
+               title = "Editor settings & theme",
+               display = "inline-flex", align_items = "center",
+               justify_content = "center",
+               width = "26px", height = "26px",
+               border_radius = "6px",
+               background_color = bgSurface,
+               border = "1px solid " & borderStrong,
+               color = textSecondary,
+               cursor = "pointer", padding = "0"):
+          span(ref = settingsIconHost, `aria-hidden` = "true",
+               display = "inline-flex", align_items = "center",
+               justify_content = "center", width = "14px", height = "14px")
+        tdiv(ref = settingsPopover,
+             `role` = "dialog",
+             `aria-label` = "Editor settings",
+             `data-editor-settings-popover` = "true",
+             position = "fixed", left = "0", top = "48px",
+             width = "288px", padding = "14px",
+             background_color = "var(--isonim-bg-popup, #FCFBF8)",
+             border = "1px solid var(--isonim-border-popup, #E5E0D7)",
+             border_radius = "10px",
+             box_shadow = "var(--isonim-shadow-popover, 0 12px 32px rgba(29,28,26,0.14))",
+             z_index = "46",
+             display = "none", flex_direction = "column", gap = "10px"):
+          tdiv(display = "flex", align_items = "center",
+               justify_content = "space-between", gap = "8px"):
+            span(font_size = "12px", font_weight = "600", color = textPrimary):
+              text "Editor Settings"
+            span(font_size = "10px", color = textMuted):
+              text "Appearance"
+          tdiv(display = "grid", grid_template_columns = "1fr 1fr", gap = "6px",
+               padding = "3px", border_radius = "8px",
+               background_color = bgSurface, border = "1px solid " & border):
+            button(ref = goldBtn, `type` = "button",
+                   `data-theme-option` = "gold",
+                   `aria-pressed` = "true",
+                   display = "inline-flex", align_items = "center",
+                   justify_content = "center", gap = "6px",
+                   height = "30px", padding = "0 4px",
+                   border_radius = "6px", border = "0",
+                   font_size = "11px", font_weight = "600",
+                   white_space = "nowrap",
+                   font_family = "inherit", cursor = "pointer"):
+              text "Gold Dark"
+            button(ref = lightBtn, `type` = "button",
+                   `data-theme-option` = "light",
+                   `aria-pressed` = "true",
+                   display = "inline-flex", align_items = "center",
+                   justify_content = "center", gap = "6px",
+                   height = "30px", padding = "0 4px",
+                   border_radius = "6px", border = "0",
+                   font_size = "11px", font_weight = "600",
+                   white_space = "nowrap",
+                   font_family = "inherit", cursor = "pointer"):
+              text "Warm Light"
+          span(font_size = "11px", color = textMuted, line_height = "1.45"):
+            text "Gold Dark is IsoNim's default. Warm Light matches the isonim.com paper palette."
+    when defined(js):
+      r.setInnerHtml(settingsIconHost,
+        "<svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z\"/></svg>")
+    else:
+      r.setTextContent(settingsIconHost, "S")
+    r.appendChild(toolbar, settingsWrap)
+
+    r.addEventListener(settingsBtn, "click", proc() =
+      settingsOpen.val = not settingsOpen.val
+      settingsPosRev.val = settingsPosRev.val + 1)
+    r.addEventListener(settingsBtn, "isonim-close-settings", proc() =
+      settingsOpen.val = false)
+    r.addEventListener(goldBtn, "click", proc() =
+      capturedVm.setEditorTheme("gold"))
+    r.addEventListener(lightBtn, "click", proc() =
+      capturedVm.setEditorTheme("light"))
+
+    when isDomViewHost(E):
+      let sBtn = settingsBtn
+      let sPop = settingsPopover
+      # The outside-click and Escape listeners register through the nondet
+      # listen seam (`previewListenOn`); the cleanup calls their disposers.
+      let listenOn = previewListenOn
+      {.emit: ["""
+        (function (bar, trigger, popover, listenOn) {
+          if (!trigger || !popover) return;
+          function close() {
+            trigger.dispatchEvent(new Event('isonim-close-settings'));
+          }
+          function onOutside(event) {
+            if (!trigger.contains(event.target) && !popover.contains(event.target)) close();
+          }
+          function onKey(event) {
+            if (event.key === 'Escape' && trigger.getAttribute('aria-expanded') === 'true') {
+              event.preventDefault();
+              close();
+              trigger.focus();
+            }
+          }
+          var disposers = [listenOn(document, 'mousedown', onOutside),
+                           listenOn(document, 'keydown', onKey)];
+          bar.__isonimSettingsCleanup = function () {
+            disposers.forEach(function (dispose) { dispose(); });
+          };
+        })(""", toolbar, ", ", sBtn, ", ", sPop, ", ", listenOn, ");"].}
+      onCleanup proc() =
+        {.emit: ["if (", toolbar, ".__isonimSettingsCleanup) ", toolbar, ".__isonimSettingsCleanup();"].}
+
+    let sBtnRef = settingsBtn
+    let sPopRef = settingsPopover
+    let sGoldRef = goldBtn
+    let sLightRef = lightBtn
+    createRenderEffect proc() =
+      let open = settingsOpen.val
+      let theme = capturedVm.editorTheme.val
+      discard settingsPosRev.val
+      r.setAttribute(sBtnRef, "aria-expanded", if open: "true" else: "false")
+      for (btn, on) in [(sGoldRef, theme == "gold"), (sLightRef, theme == "light")]:
+        r.setAttribute(btn, "aria-pressed", if on: "true" else: "false")
+        r.setStyle(btn, "background-color", if on: accent else: "transparent")
+        r.setStyle(btn, "color", if on: "var(--isonim-accent-on, #FFFFFF)" else: textSecondary)
+      when isDomViewHost(E):
+        if open:
+          # The button's box through the nondet measure seam.
+          let b = previewBoxOf(cast[JsObject](sBtnRef))
+          var innerWidth = 0.0
+          {.emit: [innerWidth, " = window.innerWidth;"].}
+          let popLeft = max(12.0, min(b.x + b.width - 288.0, innerWidth - 300.0))
+          let popTop = b.y + b.height + 6.0
+          r.setStyle(sPopRef, "left", $popLeft & "px")
+          r.setStyle(sPopRef, "top", $popTop & "px")
+      r.setStyle(sPopRef, "display", if open: "flex" else: "none")
 
   # Phase Q (2026-05-29): right-sidebar toggle button — the trailing
   # bookend symmetrical to the leading left-sidebar toggle. Promoted
@@ -4822,7 +6318,7 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
          `data-test-id` = "property-panel",
          `data-sidebar-content` = "ai-assistant",
          display = "flex", flex_direction = "column",
-         width = "320px", min_width = "200px", max_width = "420px",
+         width = "320px", min_width = "240px", max_width = "420px",
          height = "100%",
          position = "relative",
          flex_shrink = "0",
@@ -4870,84 +6366,121 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
 
   # Each active conversation owns a disposable view scope. Switching tabs
   # rebinds every composer/activity effect to that conversation, while its VM
-  # retains the draft, transcript, backend identity and scroll position.
-  var disposeChatView: proc()
-  onCleanup proc() =
-    if disposeChatView != nil: disposeChatView()
+  # retains the draft, transcript, backend identity and scroll position. The
+  # scope is a root owned by this effect, so a re-run (and the panel's
+  # disposal) disposes the previous one.
   createRenderEffect proc() =
     discard vm.activeChatId.val
-    if disposeChatView != nil: disposeChatView()
     r.clearChildren(chatContentHost)
     createRoot proc(dispose: proc()) =
-      disposeChatView = dispose
       let chatPanel = renderChatPanel[R, E](r, vm)
       r.appendChild(chatContentHost, chatPanel)
-
-  # Width binding — mirror the inspector's bindRightPanelWidth so
-  # both right-sidebar surfaces occupy the same horizontal slot.
-  r.bindRightPanelWidth(panelRoot, vm)
 
   # Left-edge drag-resize handle. Symmetrical with the inspector's
   # handle (same data-resize-handle="right-panel" id so the same JS
   # mousemove shim wires both surfaces).
   let aiResizeHandle = ui(r):
     tdiv(`data-resize-handle` = "right-panel",
-         `aria-hidden` = "true",
          position = "absolute",
          left = "0", top = "0",
          width = "4px", height = "100%",
          cursor = "col-resize",
+         # A touch or pen drag is not handed to the browser's panning.
+         touch_action = "none",
+         outline = "none",
          background_color = "transparent",
          z_index = "30")
   r.appendChild(panelRoot, aiResizeHandle)
+  r.installSidebarResizeKeyboard(aiResizeHandle, vm, srsRightPanel)
+  # Width binding — mirror the inspector's bindRightPanelWidth so
+  # both right-sidebar surfaces occupy the same horizontal slot.
+  r.bindRightPanelWidth(panelRoot, aiResizeHandle, vm)
   when isDomViewHost(E):
     let handleEl = aiResizeHandle
     let panelEl = panelRoot
+    let persistVm = vm
+    proc persistWidths() = persistVm.persistSidebarWidths()
+    let persistJs = persistWidths
     {.emit: ["""
-      (function (handle, panel, live) {
+      (function (handle, panel, live, persist) {
         if (!handle || typeof document === 'undefined' || !document.addEventListener || !handle.addEventListener) return;
         var startX = 0;
         var startW = 0;
         var dragging = false;
+        var moved = false;
+        // Pointer events with the pointer captured for the whole gesture, so
+        // mouse, touch and pen drags all work. Without the capture the moves
+        // and the release of a drag that crosses into an iframe (the preview
+        // sits right next to both sidebars) are dispatched to the iframe's
+        // document, so the width never changes and the drag never ends.
+        // With it they target the handle and bubble to this document's
+        // listeners. If the handle is detached mid-drag (a mode switch swaps
+        // the right sidebar without disposing it) the capture is lost:
+        // Chromium fires lostpointercapture at the document, and a later
+        // release over the iframe would never reach us, so losing the
+        // capture ends the drag, as does any move with no button held.
+        // https://w3c.github.io/pointerevents/#pointer-capture
+        var pointerId = null;
+        function onEnd(e) {
+          if (e && e.pointerId !== undefined && pointerId !== null &&
+              e.pointerId !== pointerId) return;
+          endDrag();
+        }
         function releaseDrag() {
           if (!dragging) return;
           dragging = false;
+          pointerId = null;
           document.body.style.cursor = '';
           document.body.style.userSelect = '';
+          if (moved) { moved = false; persist(); }
         }
         function endDrag() {
           if (live()) releaseDrag();
         }
         function startDrag(e) {
-          if (!live()) return;
+          if (!live() || e.button !== 0 || e.isPrimary === false) return;
           dragging = true;
+          pointerId = e.pointerId;
+          if (handle.setPointerCapture) {
+            try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+          }
           startX = e.clientX;
-          startW = panel.getBoundingClientRect().width;
+          // Start from the width the VM holds (mirrored on aria-valuenow),
+          // not the box, which includes the 1 px border: starting from the
+          // box made every drag, however small, add 1 px.
+          var held = parseInt(handle.getAttribute('aria-valuenow'), 10);
+          startW = isFinite(held) ? held : panel.getBoundingClientRect().width;
+          moved = false;
           document.body.style.cursor = 'col-resize';
           document.body.style.userSelect = 'none';
           if (e.preventDefault) e.preventDefault();
         }
         function moveDrag(e) {
-          if (!live() || !dragging) return;
+          if (!live() || !dragging || e.pointerId !== pointerId) return;
+          if (e.buttons === 0) { endDrag(); return; }
           var delta = startX - e.clientX;
-          var w = Math.max(200, Math.min(420, Math.round(startW + delta)));
+          var w = Math.max(240, Math.min(420, Math.round(startW + delta)));
+          moved = true;
+          // Storage is written once, on release (``persist``), not per move.
           if (window.__isonimEditor &&
               window.__isonimEditor.setRightPanelWidth) {
-            window.__isonimEditor.setRightPanelWidth(w);
+            window.__isonimEditor.setRightPanelWidth(w, { persist: false });
           }
         }
-        handle.addEventListener('mousedown', startDrag);
-        document.addEventListener('mousemove', moveDrag);
-        document.addEventListener('mouseup', endDrag);
-        document.addEventListener('mouseleave', endDrag);
+        handle.addEventListener('pointerdown', startDrag);
+        document.addEventListener('pointermove', moveDrag);
+        document.addEventListener('pointerup', onEnd);
+        document.addEventListener('pointercancel', onEnd);
+        document.addEventListener('lostpointercapture', onEnd);
         handle.__isonimResizeCleanup = function () {
           releaseDrag();
-          handle.removeEventListener('mousedown', startDrag);
-          document.removeEventListener('mousemove', moveDrag);
-          document.removeEventListener('mouseup', endDrag);
-          document.removeEventListener('mouseleave', endDrag);
+          handle.removeEventListener('pointerdown', startDrag);
+          document.removeEventListener('pointermove', moveDrag);
+          document.removeEventListener('pointerup', onEnd);
+          document.removeEventListener('pointercancel', onEnd);
+          document.removeEventListener('lostpointercapture', onEnd);
         };
-      })(""", handleEl, """, """, panelEl, """, """, panelCurrent, """);
+      })(""", handleEl, """, """, panelEl, """, """, panelCurrent, """, """, persistJs, """);
     """].}
 
     onCleanup proc() =
@@ -4976,7 +6509,7 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
          cursor = "pointer", flex_shrink = "0",
          font_size = "12px", line_height = "1",
          background_color = "transparent"):
-      text "\xE2\x96\xBE"  # ▾
+      r.newCtIconHost(ctUiChevronDown)
   r.appendChild(tabStripEl, overflowEl)
 
   # Trailing "+" button.
@@ -5110,7 +6643,7 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
                  width = "6px", height = "6px",
                  border_radius = "3px",
                  flex_shrink = "0",
-                 background_color = "#A0A2B0")
+                 background_color = "var(--isonim-text-muted, #646058)")
             span(ref = labelHost,
                  `data-ai-assistant-tab-label` = "true",
                  overflow = "hidden",
@@ -5119,6 +6652,30 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
               text title
         r.appendChild(tabList, tabEl)
         discard labelHost
+        # The active tab carries the conversation's close ×: always
+        # visible, a bare icon (no fill), dims on hover like every
+        # icon button. It closes the conversation on THIS tab, by id;
+        # ``listen`` retires it when the strip is rebuilt. A real
+        # <button>, so Enter / Space press it natively.
+        if isActive:
+          let closeEl = ui(r):
+            button(`type` = "button",
+                 `data-agent-close` = "true",
+                 `data-ai-assistant-tab-close` = sessionId,
+                 title = "Close conversation",
+                 `aria-label` = "Close conversation",
+                 display = "inline-flex", align_items = "center",
+                 justify_content = "center",
+                 width = "16px", height = "16px", min_width = "16px",
+                 padding = "0", margin_left = "2px",
+                 border = "none", border_radius = "3px",
+                 background_color = "transparent",
+                 color = textSecondary,
+                 cursor = "pointer", flex_shrink = "0"):
+              r.newCtIconHost(ctUiCloseSm, "14px")
+          r.appendChild(tabEl, closeEl)
+          let closeVm = cvm
+          listen(closeEl, "click", proc() = discard closeVm.closeChat(sessionId))
 
         let click = tabClickHandler(cvm, sessionId)
         listen(tabEl, "click", click)
@@ -5129,10 +6686,10 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
           createRenderEffect proc() =
             let state = chatVm.sessionStatus.val
             let color = case state
-              of asIdle: "#A0A2B0"
-              of asLoading: "#F59E0B"
-              of asReady: "#22C55E"
-              of asError: "#EF4444"
+              of asIdle: "var(--isonim-text-muted, #646058)"
+              of asLoading: "var(--isonim-warn, #995C00)"
+              of asReady: "var(--isonim-ok, #1F7738)"
+              of asError: "var(--isonim-error, #BE302A)"
             r.setStyle(dot, "background-color", color)
             r.setAttribute(dot, "data-ai-assistant-tab-status",
               case state
@@ -5164,7 +6721,7 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
                  width = "6px", height = "6px",
                  border_radius = "3px",
                  flex_shrink = "0",
-                 background_color = "#A0A2B0")
+                 background_color = "var(--isonim-text-muted, #646058)")
             span(overflow = "hidden",
                  text_overflow = "ellipsis",
                  white_space = "nowrap"):
@@ -5179,10 +6736,10 @@ proc renderAiAssistantPanel*[R, E](r: R; vm: EditorVM): E =
           createRenderEffect proc() =
             let state = chatVm.sessionStatus.val
             let color = case state
-              of asIdle: "#A0A2B0"
-              of asLoading: "#F59E0B"
-              of asReady: "#22C55E"
-              of asError: "#EF4444"
+              of asIdle: "var(--isonim-text-muted, #646058)"
+              of asLoading: "var(--isonim-warn, #995C00)"
+              of asReady: "var(--isonim-ok, #1F7738)"
+              of asError: "var(--isonim-error, #BE302A)"
             r.setStyle(dot, "background-color", color)
 
       for session in sessions:
@@ -5270,11 +6827,16 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
   ## (`renderPreviewChromeBar`). The shell row sits edge-to-edge at the
   ## top of the viewport.
   let shellRoot = ui(r):
-    tdiv(`data-isonim-editor` = "true", display = "flex", flex_direction = "column",
+    tdiv(`data-isonim-editor` = "true", `data-theme` = vm.editorTheme.val,
+          display = "flex", flex_direction = "column",
           width = "100%", height = "100%",
-          font_family = "-apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif",
+          font_family = "var(--isonim-font-sans, -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', system-ui, sans-serif)",
           font_size = "14px", background_color = bgBase,
           color = textPrimary, overflow = "hidden")
+  block:
+    let capturedVm = vm
+    createRenderEffect proc() =
+      r.setAttribute(shellRoot, "data-theme", capturedVm.editorTheme.val)
   let shell = ui(r):
     tdiv(`data-shell-row` = "true",
           display = "flex", flex = "1", min_height = "0",
@@ -5308,7 +6870,15 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
   # Center column wraps the shared preview chrome bar + the view stack
   # so the toolbar sits above every view. Replaces the previous
   # per-view top toolbars + the legacy global title bar.
-  let chromeBarEl = renderPreviewChromeBar[R, E](r, vm)
+  # PSZ-M2: the floating host of full screen. It sits in the centre column's
+  # top-right corner and is shown only in full screen; the zoom cluster moves
+  # into it (renderPreviewChromeBar). It is appended below, once the column exists.
+  let fullScreenControlsEl = ui(r):
+    tdiv(`data-preview-fullscreen-controls` = "true",
+         position = "absolute", top = "12px", right = "12px",
+         display = "none", align_items = "center",
+         z_index = "30")
+  let chromeBarEl = renderPreviewChromeBar[R, E](r, vm, fullScreenControlsEl)
   let centerColumn = ui(r):
     tdiv(display = "flex", flex_direction = "column",
           flex = "1", min_width = "0", min_height = "0",
@@ -5394,17 +6964,15 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
     let capturedVm = vm
     var lastBody = ""
     var lastBriefId = ""
-    # This Spec mount owns its snapshot; no mutable index is shared with
-    # gallery state or standalone callers of builtInBriefIndex().
-    let briefIndex = builtInBriefIndex()
     createRenderEffect proc() =
       let story = capturedVm.selectedStory.val
       let backend = capturedVm.platform.val
-      let bid = design_review_mount_view.resolveBriefId(story, backend, briefIndex)
+      let bid = design_review_mount_view.resolveBriefId(story, backend, designReviewState.index)
       var body = ""
       if bid.len > 0:
-        if briefIndex != nil and bid in briefIndex.byBriefId:
-          let b = briefIndex.byBriefId[bid]
+        let idx = designReviewState.index
+        if idx != nil and bid in idx.byBriefId:
+          let b = idx.byBriefId[bid]
           if b.title.len > 0:
             body.add "# "
             body.add b.title
@@ -5480,12 +7048,14 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
         evFoundationsPage: "flex" else: "none")
     r.setStyle(vectorEditorEl, "display", if preview and view ==
         evVectorEditor: "flex" else: "none")
+    # PSZ-M2: full screen hides the sidebar and the chrome bar as well.
+    let fullScreen = vm.previewFullScreenActive()
     r.setStyle(sidebarEl, "display", if panels.sidebar and view !=
-        evVectorEditor: "flex" else: "none")
+        evVectorEditor and not fullScreen: "flex" else: "none")
     # Vector editor takes over the whole center column; hide the
     # shared chrome bar so the vector-editor toolbar isn't doubled up.
     r.setStyle(chromeBarEl, "display",
-      if view == evVectorEditor: "none" else: "flex")
+      if view == evVectorEditor or fullScreen: "none" else: "flex")
     # TBAR-M3: spec-pane swaps in when surface is sSpec.
     r.setStyle(specPaneEl, "display",
       if not preview: "flex" else: "none")
@@ -5549,14 +7119,14 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
   # AIVS-NSO — "Select an item to edit its properties" overlay.
   #
   # Several centre-column surfaces are meaningless without a selected
-  # story: the component detail, component edit and page preview
-  # views depend on ``vm.selectedStory`` to know what to render,
-  # and the Spec pane (View / Comment / Edit) needs a
+  # story: the component detail / component edit / page preview
+  # views depend on ``vm.selectedStory`` to know what
+  # to render, and the Spec pane (View / Comment / Edit) needs a
   # brief to display.  Storyboard is the exception — it shows the
   # whole flow graph regardless of selection — and so is the vector
   # editor, which only opens via an explicit ``openVectorEditor``
-  # affordance. Foundations also exposes the workspace token catalog
-  # without a selected story; only its optional project preview needs one.
+  # affordance. The Foundations catalog also works without a story:
+  # it presents the workspace's tokens directly.
   #
   # The overlay sits absolute-positioned over the centre column, gated
   # by a single ``createRenderEffect`` that observes ``selectedStory``,
@@ -5564,7 +7134,7 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
   # adapts to the current mode per the user's spec:
   #   * Spec View / Comment / Edit, no story: "Select an item to view
   #     its specification."
-  #   * Preview View / Comment / Edit (Component/Page
+  #   * Preview View / Comment / Edit (Component/Page/Foundation
   #     views) without a story: "Select an item to edit its
   #     properties."
   let overlayEl = ui(r):
@@ -5577,7 +7147,7 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
          flex_direction = "column",
          gap = "8px", padding = "32px",
          text_align = "center",
-         background_color = "rgba(11, 18, 32, 0.72)",
+         background_color = "var(--isonim-scrim, rgba(247, 245, 240, 0.86))",
          z_index = "20",
          pointer_events = "auto")
   var overlayHeadingEl: E
@@ -5585,13 +7155,13 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
   let overlayHeading = ui(r):
     span(ref = overlayHeadingEl,
          font_size = "16px", font_weight = "600",
-         color = "#E5E7EB",
+         color = textPrimary,
          `data-no-story-overlay-heading` = "true"):
       text "Select an item to edit its properties"
   let overlaySubtitle = ui(r):
     span(ref = overlaySubtitleEl,
          font_size = "13px", font_weight = "400",
-         color = "#A0A2B0",
+         color = textSecondary,
          line_height = "1.5",
          max_width = "480px",
          `data-no-story-overlay-subtitle` = "true"):
@@ -5599,6 +7169,93 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
   r.appendChild(overlayEl, overlayHeading)
   r.appendChild(overlayEl, overlaySubtitle)
   r.appendChild(centerColumn, overlayEl)
+
+  # PSZ-M2: the floating controls are revealed by the pointer (any move inside
+  # the centre column, tested against the reveal zone in Nim) and by focus
+  # inside them. Both closures act only in full screen (revealPreviewControlsAt
+  # and setPreviewControlsRevealed check it), so the listeners are inert
+  # otherwise.
+  r.appendChild(centerColumn, fullScreenControlsEl)
+  when isDomViewHost(E):
+    block:
+      let capturedVm = vm
+      let pointerAt = proc(x, y, areaWidth: int) {.closure.} =
+        capturedVm.revealPreviewControlsAt(x, y, areaWidth)
+      let setRevealed = proc(revealed: bool) {.closure.} =
+        if capturedVm.previewFullScreenActive():
+          capturedVm.setPreviewControlsRevealed(revealed)
+      # Listeners register through the nondet listen seam, which returns an
+      # idempotent disposer; the box reads go through the measure seam (both
+      # wrapped in page_preview.nim). The pointer arithmetic stays in the script.
+      # The pointer coordinates are the event payload the listener records; the
+      # frame's untransformed size is its client box. Neither is a layout read.
+      let listenOn = previewListenOn
+      let boxOf = previewBoxOf
+      let clientXOf = previewClientX
+      let clientYOf = previewClientY
+      let frameSizeOf = previewFrameClientSize
+      {.emit: ["""
+        (function (center, host, pointerAt, setRevealed, listenOn, boxOf, clientXOf, clientYOf, frameSizeOf) {
+          if (!center || !host || center.__isonimFsBound) return;
+          center.__isonimFsBound = true;
+          const disposers = [];
+          const onMove = function (event) {
+            const rect = boxOf(center);
+            pointerAt(Math.round(clientXOf(event) - rect.x),
+                      Math.round(clientYOf(event) - rect.y),
+                      Math.round(rect.width));
+          };
+          const onLeave = function () { setRevealed(false); };
+          const onFocusIn = function () { setRevealed(true); };
+          const onFocusOut = function (event) {
+            if (!host.contains(event.relatedTarget)) setRevealed(false);
+          };
+          disposers.push(listenOn(center, 'pointermove', onMove));
+          disposers.push(listenOn(center, 'pointerleave', onLeave));
+          disposers.push(listenOn(host, 'focusin', onFocusIn));
+          disposers.push(listenOn(host, 'focusout', onFocusOut));
+          // The device frame is an iframe. Pointer events over it never reach
+          // this document, so the frame's own document is listened to as well.
+          // It is same-origin (srcdoc), and its positions are mapped into the
+          // window through the frame's on-screen scale. A reload of the frame
+          // replaces its document, so the listener is bound again on ``load``.
+          const frame = center.querySelector('[data-page-project-frame="true"]');
+          const onFrameMove = function (event) {
+            const rect = boxOf(frame);
+            const frameWidth = frameSizeOf(frame).width;
+            const scale = frameWidth ? rect.width / frameWidth : 1;
+            const box = boxOf(center);
+            pointerAt(Math.round(rect.x + clientXOf(event) * scale - box.x),
+                      Math.round(rect.y + clientYOf(event) * scale - box.y),
+                      Math.round(box.width));
+          };
+          // Only the current frame document's listener is kept: a reload
+          // replaces the document, and the replaced one is released with it.
+          let disposeFrameDoc = null;
+          const bindFrame = function () {
+            let doc = null;
+            try { doc = frame.contentDocument; } catch (e) { doc = null; }
+            if (!doc || doc.__isonimFsBound) return;
+            doc.__isonimFsBound = true;
+            if (disposeFrameDoc) disposeFrameDoc();
+            disposeFrameDoc = listenOn(doc, 'pointermove', onFrameMove);
+          };
+          if (frame) {
+            disposers.push(listenOn(frame, 'load', bindFrame));
+            bindFrame();
+          }
+          globalThis.__isonimViewCleanup(center, function () {
+            disposers.forEach(function (dispose) { dispose(); });
+            if (disposeFrameDoc) disposeFrameDoc();
+            disposeFrameDoc = null;
+          });
+        })(""", centerColumn, ", ", fullScreenControlsEl, ", ", pointerAt, ", ",
+        setRevealed, ", ", listenOn, ", ", boxOf, ", ", clientXOf, ", ", clientYOf, ", ", frameSizeOf, ");"].}
+      # previewListenOn registers with no owner, so the disposers above run only
+      # from the cleanup registered on centerColumn, and that cleanup runs only
+      # when the owning view disposes the node. Without this, whole-UI disposal
+      # left every full-screen listener registered.
+      ownViewResources(centerColumn)
 
   block:
     let capturedVm = vm
@@ -5621,9 +7278,9 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
       # ``vector editor`` is never reached without an explicit
       # ``openVectorEditor`` affordance so it always has a target;
       # ``storyboard`` renders the whole flow graph and is the
-      # default landing surface — both are exempt from the no-story
-      # overlay. Foundations token browsing is workspace-wide too;
-      # its optional story preview handles absence independently.
+      # default landing surface. Foundations browse workspace tokens
+      # independently of story selection. These surfaces are exempt
+      # from the preview no-story overlay; Spec always needs a story.
       let surfaceNeedsStory =
         surface == sSpec or
         view in {evComponentDetail, evComponentEdit, evPagePreview}
@@ -5708,6 +7365,13 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
       # handoff still pulls the sidebar back into view.
       discard capturedChatFlag.val
       if not panels.inspector:
+        return ""
+      # PSZ-M2: full screen shows no right-hand panel.
+      if capturedVm.previewFullScreenActive():
+        return ""
+      # Vector editor has its own Properties + Usage Context panels; hide the
+      # shell right rail so the artboard gets spacious studio canvas width.
+      if capturedVm.activeView.val == evVectorEditor:
         return ""
       if capturedVm.editMode.val == emEdit:
         "inspector"
@@ -5836,7 +7500,31 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
   # mode-driven sidebar swap above instead of as a fixed overlay.
   r.appendChild(shellRoot, renderCommandPalette[R, E](r, vm))
   r.appendChild(shellRoot, renderTelemetryOverlay[R, E](r, vm))
-  r.appendChild(shellRoot, renderStatusBar[R, E](r, vm))
+  let statusBarEl = renderStatusBar[R, E](r, vm)
+  r.appendChild(shellRoot, statusBarEl)
+
+  # PSZ-M2: the full-screen layout's remaining pieces. The status bar hides and
+  # the floating host shows. The page preview takes focus on entry, so F and
+  # Escape work at once. A flag left over from the page preview ends when that
+  # view stops being shown, so it cannot hide another view's chrome.
+  block:
+    let capturedVm = vm
+    var wasFullScreen = false
+    createRenderEffect proc() =
+      if capturedVm.previewFullScreen.val and
+          not capturedVm.previewFullScreenShown():
+        capturedVm.setPreviewFullScreen(false)
+        return
+      let fullScreen = capturedVm.previewFullScreenActive()
+      r.setStyle(statusBarEl, "display", if fullScreen: "none" else: "flex")
+      r.setStyle(fullScreenControlsEl, "display",
+        if fullScreen: "flex" else: "none")
+      # Focus moves to the preview on entry and on exit. On exit the control that
+      # had focus (the floating ones) is moved back into the chrome bar or left,
+      # so focus would otherwise be lost, and F would stop working.
+      if fullScreen != wasFullScreen:
+        focusPreviewNode(pagePreviewEl)
+      wasFullScreen = fullScreen
 
   # M-EVP-8: ESC closes the vector editor and routes back to the prior
   # view. We add a single keyboard-event entry-point inside the shell
@@ -5872,5 +7560,31 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
 
     onCleanup proc() =
       {.emit: ["if (", escKeyNode, ".__isonimEscapeCleanup) ", escKeyNode, ".__isonimEscapeCleanup();"].}
+
+    let handleScreenNav = proc(route, storyId, device: cstring) =
+      discard vm.openScreenLink($route, $storyId, $device)
+    # Registered through the nondet listen seam (`previewListenOn`); the
+    # cleanup calls its disposer.
+    let screenNavListenOn = previewListenOn
+    {.emit: ["""
+      (function () {
+        const node = """, escKeyNode, """;
+        const navigate = """, handleScreenNav, """;
+        const listenOn = """, screenNavListenOn, """;
+        if (!node || node.__isonimScreenNavBound) return;
+        node.__isonimScreenNavBound = true;
+        function onMessage(event) {
+          const data = event && event.data;
+          if (!data || data.type !== 'isonim-open-screen') return;
+          if (event.origin && event.origin !== 'null' && event.origin !== window.location.origin) return;
+          navigate(String(data.route || ''), String(data.story || ''), String(data.device || ''));
+        }
+        const dispose = listenOn(window, 'message', onMessage);
+        node.__isonimScreenNavCleanup = dispose;
+      })();
+    """].}
+
+    onCleanup proc() =
+      {.emit: ["if (", escKeyNode, ".__isonimScreenNavCleanup) ", escKeyNode, ".__isonimScreenNavCleanup();"].}
 
   shellRoot

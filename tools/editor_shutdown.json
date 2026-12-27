@@ -1,6 +1,14 @@
 {
   "http_request_seconds": 30,
-  "harbor_teardown_seconds": 10,
+  "harbor_teardown_seconds": 17,
   "supervisor_margin_seconds": 5,
-  "enumeration_seconds": 1
+  "nesting_margin_seconds": 2,
+  "supervisors": {
+    "harbor": {"stop_seconds": 5, "sweep_seconds": 5},
+    "preparation": {"stop_seconds": 5, "sweep_seconds": 12},
+    "launcher": {"stop_seconds": 82, "sweep_seconds": 19},
+    "app_backend": {"stop_seconds": 3, "sweep_seconds": 2},
+    "source_job": {"stop_seconds": 0, "sweep_seconds": 2}
+  },
+  "nesting": [["launcher", "preparation"], ["launcher", "harbor"], ["preparation", "harbor"]]
 }

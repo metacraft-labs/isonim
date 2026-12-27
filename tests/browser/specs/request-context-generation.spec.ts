@@ -44,12 +44,40 @@
 // real module's fixture) proxies it, and the client is the real one.
 // Nothing else is mocked.
 
-import {
-  createServer,
-  type IncomingMessage,
-  type ServerResponse,
-} from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { test, expect, type Page } from "@playwright/test";
+
+test("SSR traceparent metadata forwards context and isolates concurrent requests", async ({ page, request, baseURL }) => {
+  const incoming = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+  await page.setExtraHTTPHeaders({ TraceParent: incoming });
+  await page.goto("/");
+  await expect(page.locator('meta[name="traceparent"]')).toHaveAttribute("content", incoming);
+  await page.waitForFunction(() => window.fxReady === true);
+  expect(await page.evaluate(() => window.fx.environmentTraceparent())).toBe(incoming);
+  await expect(page.locator('meta[name="isonim-instance"]')).toHaveAttribute("content", "fixture-instance");
+  await expect(page.locator('meta[name="isonim-incarnation"]')).toHaveAttribute("content", "inc-1");
+  await expect(page.locator('meta[name="csrf-token"]')).toHaveAttribute("content", /.+/);
+  const readMeta = async (headers: Record<string, string> = {}) => {
+    const response = await request.get(baseURL! + "/", { headers });
+    expect(response.status()).toBe(200);
+    const html = await response.text();
+    const matches = [...html.matchAll(/<meta name="traceparent" content="([^"]*)">/g)];
+    expect(matches).toHaveLength(1);
+    return matches[0][1];
+  };
+  const values = await Promise.all(Array.from({ length: 16 }, () => readMeta()));
+  expect(new Set(values).size).toBe(values.length);
+  for (const value of values) {
+    expect(value).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-00$/);
+    expect(value.slice(3, 35)).not.toBe("0".repeat(32));
+    expect(value.slice(36, 52)).not.toBe("0".repeat(16));
+  }
+  expect(await readMeta({ traceparent: incoming })).toBe(incoming);
+  expect(await readMeta({ traceparent: "01" + incoming.slice(2) + "-opaque" })).toBe(incoming);
+  const invalid = await readMeta({ traceparent: '<unsafe-attribute>"&' });
+  expect(invalid).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-00$/);
+  expect(invalid).not.toBe(incoming);
+});
 
 declare global {
   interface Window {
@@ -79,12 +107,30 @@ async function state(page: Page): Promise<State> {
 
 async function expectUnchanged(page: Page, before: State) {
   const after = await state(page);
-  expect(after.value).toBe(before.value);
+  expect(after.value, "stale response must not change the applied value").toBe(before.value);
   expect(after.effectRuns).toBe(before.effectRuns);
   expect(after.cacheSize).toBe(before.cacheSize);
   expect(after.storage).toBe(before.storage);
   expect(await page.locator("#value").textContent()).toBe(before.value);
   return after;
+}
+
+// A correctly dropped call deliberately never settles. Observe its real drop
+// hook OR an actual forbidden application/error, so deleting the generation
+// guard reaches the unchanged-state assertions instead of timing out on a
+// drop that the mutant suppressed. No synthetic completion or timeout tuning.
+async function waitForDropOrApplication(page: Page, before: State) {
+  await page.waitForFunction((before) => {
+    const current = window.fx.state();
+    return current.dropped !== before.dropped ||
+      current.value !== before.value ||
+      current.effectRuns !== before.effectRuns ||
+      current.cacheSize !== before.cacheSize ||
+      window.localStorage.getItem("fx.value") !== before.storage ||
+      document.querySelector("#value")?.textContent !== before.value ||
+      window.__fxErrors.length > 0;
+  }, before);
+  expect(await page.evaluate(() => window.__fxErrors)).toEqual([]);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -96,35 +142,30 @@ const delayed = (path: string) => (r: { url(): string }) =>
   new URL(r.url()).pathname === path;
 
 for (const c of [
-  {
-    name: "account switch",
-    change: () => window.fx.switchAccount(),
-    reason: "account",
-  },
+  { name: "account switch", change: () => window.fx.switchAccount(), reason: "account" },
   {
     name: "incarnation change",
     change: () => window.fx.changeIncarnation("inc-2"),
     reason: "incarnation",
   },
 ]) {
-  test(`${c.name}: the delayed response reaches the client and is dropped`, async ({
-    page,
-  }) => {
+  test(`${c.name}: the delayed response reaches the client and is dropped`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await page.evaluate(() => { window.__fxErrors = []; });
     const before = await state(page);
     const sent = page.waitForRequest(delayed("/api/v1/delayed"));
     const arrived = page.waitForResponse(delayed("/api/v1/delayed"));
     await page.evaluate(() => {
-      window.fx.load(800, "stale", "account");
+      window.fx.load(800, "stale", "account").catch((e: unknown) => window.__fxErrors.push(String(e)));
     });
-    expect((await sent).headers()["x-isonim-context"]).toBe("inc-1:0");
+    expect((await sent).headers()["isonim-context"]).toBe("inc-1:0");
     await page.evaluate(c.change);
     const resp = await arrived;
     expect(resp.status()).toBe(200);
     expect(await resp.json()).toEqual({ value: "stale" });
-    await page.waitForFunction(
-      (n) => window.fx.state().dropped > n,
-      before.dropped,
-    );
+    await waitForDropOrApplication(page, before);
+    expect(errors).toEqual([]);
     const after = await expectUnchanged(page, before);
     expect(after.dropped).toBe(before.dropped + 1);
     expect(after.dropReason).toBe(c.reason);
@@ -132,33 +173,23 @@ for (const c of [
   });
 }
 
-test("navigation: the navigation-scoped request is aborted and dropped", async ({
-  page,
-}) => {
+test("navigation: the navigation-scoped request is aborted and dropped", async ({ page }) => {
   const before = await state(page);
   const sent = page.waitForRequest(delayed("/api/v1/delayed-nav"));
-  const failed = page.waitForEvent(
-    "requestfailed",
-    delayed("/api/v1/delayed-nav"),
-  );
+  const failed = page.waitForEvent("requestfailed", delayed("/api/v1/delayed-nav"));
   await page.evaluate(() => {
     window.fx.load(800, "stale-nav", "navigation");
   });
   await sent;
   await page.evaluate(() => window.fx.navigate("/other"));
   expect((await failed).failure()?.errorText).toContain("ERR_ABORTED");
-  await page.waitForFunction(
-    (n) => window.fx.state().dropped > n,
-    before.dropped,
-  );
+  await page.waitForFunction((n) => window.fx.state().dropped > n, before.dropped);
   const after = await expectUnchanged(page, before);
   expect(after.dropReason).toBe("navigation");
   expect(after.dropStatus).toBe(-1);
 });
 
-test("negative control: without a context change the response is applied", async ({
-  page,
-}) => {
+test("negative control: without a context change the response is applied", async ({ page }) => {
   const before = await state(page);
   const arrived = page.waitForResponse(delayed("/api/v1/delayed"));
   await page.evaluate(() => {
@@ -174,9 +205,7 @@ test("negative control: without a context change the response is applied", async
   await expect(page.locator("#value")).toHaveText("fresh");
 });
 
-test("negative control: an account-scoped response survives a navigation", async ({
-  page,
-}) => {
+test("negative control: an account-scoped response survives a navigation", async ({ page }) => {
   const before = await state(page);
   const sent = page.waitForRequest(delayed("/api/v1/delayed"));
   await page.evaluate(() => {
@@ -190,9 +219,7 @@ test("negative control: an account-scoped response survives a navigation", async
   expect(after.storage).toBe("kept");
 });
 
-test("navigation after the body is read: only the generation check drops it", async ({
-  page,
-}) => {
+test("navigation after the body is read: only the generation check drops it", async ({ page }) => {
   // The harness navigates the moment the body of /api/v1/delayed-nav has
   // been read: the request completed, so its abort is a no-op, and the
   // response reaches the client (HTTP 200, the value) under a new
@@ -212,10 +239,11 @@ test("navigation after the body is read: only the generation check drops it", as
   });
   await page.goto("/");
   await page.waitForFunction(() => window.fxReady === true);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.evaluate(() => { window.__fxErrors = []; });
   const before = await state(page);
-  const navBefore = await page.evaluate(
-    () => window.fx.state().navigationGeneration,
-  );
+  const navBefore = await page.evaluate(() => window.fx.state().navigationGeneration);
   const arrived = page.waitForResponse(delayed("/api/v1/delayed-nav"));
   let failed = false;
   page.on("requestfailed", (r) => {
@@ -223,21 +251,17 @@ test("navigation after the body is read: only the generation check drops it", as
   });
   await page.evaluate(() => {
     window.__navigateAfterBody = "/api/v1/delayed-nav";
-    window.fx.load(100, "late-nav", "navigation");
+    window.fx.load(100, "late-nav", "navigation").catch((e: unknown) => window.__fxErrors.push(String(e)));
   });
   const resp = await arrived;
   expect(resp.status()).toBe(200);
   expect(await resp.json()).toEqual({ value: "late-nav" });
   expect(await resp.finished()).toBeNull(); // completed, not aborted
-  await page.waitForFunction(
-    (n) => window.fx.state().dropped > n,
-    before.dropped,
-  );
+  await waitForDropOrApplication(page, before);
+  expect(errors).toEqual([]);
   expect(failed).toBe(false);
   expect(await page.evaluate(() => window.__navigateAfterBody)).toBeNull(); // it ran
-  expect(
-    await page.evaluate(() => window.fx.state().navigationGeneration),
-  ).toBe(navBefore + 1);
+  expect(await page.evaluate(() => window.fx.state().navigationGeneration)).toBe(navBefore + 1);
   const after = await expectUnchanged(page, before);
   expect(after.dropped).toBe(before.dropped + 1);
   expect(after.dropReason).toBe("navigation");
@@ -267,9 +291,7 @@ test.describe("slow body", () => {
       pending.push(res);
       onHeaders();
     });
-    await new Promise<void>((resolve) =>
-      server.listen(port, "127.0.0.1", resolve),
-    );
+    await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
   });
 
   test.beforeEach(() => {
@@ -293,18 +315,14 @@ test.describe("slow body", () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  test("navigation while the body is read: dropped, no exception", async ({
-    page,
-  }) => {
+  test("navigation while the body is read: dropped, no exception", async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     const before = await state(page);
     const headers = page.waitForResponse(delayed("/api/v1/slow-body"));
     await page.evaluate(() => {
       window.__fxErrors = [];
-      window.fx
-        .loadSlowBody("slow-body")
-        .catch((e: unknown) => window.__fxErrors.push(String(e)));
+      window.fx.loadSlowBody("slow-body").catch((e: unknown) => window.__fxErrors.push(String(e)));
     });
     await headersSent;
     const resp = await headers; // the browser has the headers; the body is held back
@@ -325,15 +343,11 @@ test.describe("slow body", () => {
     expect(after.dropStatus).toBe(-1);
   });
 
-  test("negative control: without a navigation the slow body is applied", async ({
-    page,
-  }) => {
+  test("negative control: without a navigation the slow body is applied", async ({ page }) => {
     const before = await state(page);
     await page.evaluate(() => {
       window.__fxErrors = [];
-      window.fx
-        .loadSlowBody("slow-body")
-        .catch((e: unknown) => window.__fxErrors.push(String(e)));
+      window.fx.loadSlowBody("slow-body").catch((e: unknown) => window.__fxErrors.push(String(e)));
     });
     await headersSent;
     release();

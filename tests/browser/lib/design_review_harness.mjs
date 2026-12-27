@@ -17,6 +17,7 @@
 // pure DB test that doesn't need the editor server).
 
 import { execSync, spawn } from "node:child_process";
+import { signalOwnChildGroup, spawnOwnGroup } from "../../../tools/own_child_group.mjs";
 import {
   mkdtempSync,
   mkdirSync,
@@ -30,6 +31,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
+import { REVIEW_TOKEN_HEADER, sendReviewTokenToDaemon } from "./review_daemon_token.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // tests/browser/lib/design_review_harness.mjs → projectRoot = isonim/
@@ -187,9 +189,13 @@ export async function applyMig(pgUrl, opts = {}) {
  * @param {string} [args.cliPath] override the ``isonim-review`` binary
  * @param {string} [args.migDir]  override the migrations directory
  * @param {number} [args.basePort=18635] starting port for port probing
- * @returns {Promise<{httpPort: number, storeDir: string, daemonProc: import("node:child_process").ChildProcess, configPath: string, teardown: () => void}>}
+ * @returns {Promise<{httpPort: number, storeDir: string, daemonProc: import("node:child_process").ChildProcess, configPath: string, tokenFile: string, daemonHeaders: object, teardown: () => void}>}
  *   ``teardown`` SIGTERMs the daemon and rm -rf's the store dir
- *   (which it allocated unless the caller passed one in).
+ *   (which it allocated unless the caller passed one in) and the
+ *   private directory of the daemon's launch token file.
+ *   ``daemonHeaders`` carries the launch token, which every daemon
+ *   request but ``/health`` needs: a page that calls the daemon gets it on
+ *   its requests to the daemon only (``sendDaemonToken``).
  */
 export async function startDaemon(args) {
   const {
@@ -198,6 +204,7 @@ export async function startDaemon(args) {
     cliPath = DEFAULT_CLI_PATH,
     migDir = DEFAULT_MIG_DIR,
     basePort = 18635,
+    allowedOrigins = [],
   } = args;
   const [host, port] = pgUrl.split(":");
   const httpPort = pickPort(basePort);
@@ -209,15 +216,22 @@ export async function startDaemon(args) {
     `isonim-revm8e-config-${Date.now()}-${httpPort}.toml`,
   );
   writeFileSync(configPath, `[store]\npath = "${storeDir}"\n`);
+  // A private (0700) directory of its own for the launch token file.
+  const tokenDir = mkdtempSync(join(tmpdir(), "isonim-revm8e-token-"));
+  const tokenFile = join(tokenDir, "token");
   const daemonProc = spawn(
     cliPath,
-    ["serve", "--migrations", migDir, "--config", configPath],
+    ["serve", "--migrations", migDir, "--config", configPath,
+     "--token-file", tokenFile],
     {
       env: {
         ...process.env,
         ISONIM_REVIEW_PGHOST: host,
         ISONIM_REVIEW_PGPORT: String(port),
         ISONIM_REVIEW_PORT: String(httpPort),
+        // The page origins that call the daemon directly (cross-origin);
+        // any other `Origin` is refused.
+        ISONIM_REVIEW_ALLOWED_ORIGINS: allowedOrigins.join(" "),
       },
       stdio: "ignore",
     },
@@ -241,9 +255,15 @@ export async function startDaemon(args) {
     } catch {}
     throw new Error("daemon failed");
   }
+  const daemonHeaders = {
+    [REVIEW_TOKEN_HEADER]: readFileSync(tokenFile, "ascii").trim(),
+  };
   const teardown = _registerTeardown(() => {
     try {
       daemonProc.kill("SIGTERM");
+    } catch {}
+    try {
+      rmSync(tokenDir, { recursive: true, force: true });
     } catch {}
     if (ownsStoreDir) {
       try {
@@ -254,7 +274,15 @@ export async function startDaemon(args) {
       rmSync(configPath, { force: true });
     } catch {}
   });
-  return { httpPort, storeDir, daemonProc, configPath, teardown };
+  return {
+    httpPort,
+    storeDir,
+    daemonProc,
+    configPath,
+    tokenFile,
+    daemonHeaders,
+    teardown,
+  };
 }
 
 /**
@@ -323,15 +351,15 @@ export async function prepareEditorServingDir(args) {
  */
 export async function startEditorServer(args) {
   const { servingDir, port } = args;
-  const pageServer = spawn(
+  const pageServer = spawnOwnGroup(
     "python3",
     ["-m", "http.server", String(port), "--bind", "127.0.0.1"],
-    { cwd: servingDir, stdio: "ignore", detached: true },
+    { cwd: servingDir, stdio: "ignore" },
   );
   execSync("sleep 1");
   const teardown = _registerTeardown(() => {
     try {
-      process.kill(-pageServer.pid);
+      signalOwnChildGroup(pageServer);
     } catch {}
   });
   const editorUrl = `http://127.0.0.1:${port}/`;
@@ -445,12 +473,19 @@ export async function bootFullHarness(opts = {}) {
   let daemon, serving, server;
   try {
     await applyMig(pg.pgUrl, { cliPath, migDir });
-    daemon = await startDaemon({ pgUrl: pg.pgUrl, cliPath, migDir });
+    // The page server's port is chosen first: its origin is the one the
+    // daemon admits.
+    const port = editorPort || pickPort(18495);
+    daemon = await startDaemon({
+      pgUrl: pg.pgUrl,
+      cliPath,
+      migDir,
+      allowedOrigins: [`http://127.0.0.1:${port}`],
+    });
     serving = await prepareEditorServingDir({
       daemonHttpPort: daemon.httpPort,
       editorBuild,
     });
-    const port = editorPort || pickPort(18495);
     server = await startEditorServer({
       servingDir: serving.servingDir,
       port,
@@ -497,6 +532,11 @@ export async function bootFullHarness(opts = {}) {
     pgPort: pg.pgPort,
     storeDir: daemon.storeDir,
     daemonHttpPort: daemon.httpPort,
+    daemonHeaders: daemon.daemonHeaders,
+    // Gives a browser context the launch token on its requests to this
+    // daemon, and on no other request.
+    sendDaemonToken: (context) => sendReviewTokenToDaemon(
+      context, daemon.httpPort, daemon.daemonHeaders[REVIEW_TOKEN_HEADER]),
     editorUrl: server.editorUrl,
     teardownAll,
     seedCaptures,

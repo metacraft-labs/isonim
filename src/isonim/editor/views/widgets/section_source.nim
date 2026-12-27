@@ -16,12 +16,16 @@ import isonim/editor/types
 import isonim/editor/viewmodels
 
 const
-  textPrimary = "#ECEDF3"
-  textSecondary = "#9CA0B0"
-  textMuted = "#6B6F80"
-  textDim = "#4A4D5C"
-  warn = "#F59E0B"
-  border = "#2A2C3A"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  textSecondary = "var(--isonim-text-secondary, #4A4742)"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim = "var(--isonim-text-dim, #8D887E)"
+  # Ownership conflicts: the theme's warning colour.
+  warn = "var(--isonim-warn, #995C00)"
+  border = "var(--isonim-border, #E5E0D7)"
+  # The Ownership row's ground: the theme's surface colour, under the row's
+  # theme-coloured text and border.
+  ownershipBg* = "var(--isonim-bg-surface, #F2EFE9)"
 
 proc propertyScopeLabel(schema: DesignSystemSchema; element: ElementRef;
     prop: PropertyInfo): string =
@@ -105,7 +109,6 @@ proc mountSectionSource*[R, E](r: R; parent: E; vm: EditorVM) =
          gap = "8px", padding = "4px 0"):
       # File path + line row.
       tdiv(`data-source-row` = "file",
-            `data-inspector-search-label` = "Source file",
             display = "flex", flex_direction = "row",
             align_items = "center", gap = "6px",
             font_size = "11px"):
@@ -121,7 +124,6 @@ proc mountSectionSource*[R, E](r: R; parent: E; vm: EditorVM) =
           text "—"
       # Scope row.
       tdiv(`data-source-row` = "scope",
-            `data-inspector-search-label` = "Source scope",
             display = "flex", flex_direction = "row",
             align_items = "center", gap = "6px",
             font_size = "11px"):
@@ -132,7 +134,6 @@ proc mountSectionSource*[R, E](r: R; parent: E; vm: EditorVM) =
           text "Local"
       # Staged commits row.
       tdiv(`data-source-row` = "staged",
-            `data-inspector-search-label` = "Staged changes",
             display = "flex", flex_direction = "row",
             align_items = "center", gap = "6px",
             font_size = "11px"):
@@ -144,19 +145,55 @@ proc mountSectionSource*[R, E](r: R; parent: E; vm: EditorVM) =
       # Ownership warnings row — kept always-present so the data
       # attribute is queryable by tests even when empty.
       tdiv(`data-source-row` = "ownership",
-            `data-inspector-search-label` = "Ownership",
             display = "flex", flex_direction = "column", gap = "4px",
             border = "1px solid " & border, border_radius = "4px",
-            padding = "6px 8px", background_color = "#0F172A",
+            padding = "6px 8px", background_color = ownershipBg,
             font_size = "11px"):
-        span(color = textDim, font_size = "10px",
-              text_transform = "uppercase", letter_spacing = "0.4px"):
+        span(`data-inspector-text` = "name",
+              color = "var(--isonim-text-muted, #6B675F)", font_size = "11px"):
           text "Ownership"
         span(ref = ownershipEl,
               `data-source-ownership` = "true",
               color = textSecondary):
           text "No conflicts"
   r.appendChild(parent, body)
+
+  # Shared edits need their ownership and affected uses visible before a
+  # commit. Keep this source-aware summary beside the source scope rather
+  # than resurrecting the removed tabbed inspector.
+  let impact = ui(r):
+    tdiv(`data-design-system-impact` = "true",
+         `aria-label` = "Shared design-system editors",
+         display = "flex", flex_direction = "column", gap = "6px",
+         padding = "6px 0", font_size = "11px", color = textSecondary,
+         overflow_wrap = "anywhere")
+  r.appendChild(parent, impact)
+  createRenderEffect proc() =
+    # Unmapped hypothetical scopes remain on their rows. Ask for actual
+    # owners before building their source plans and impact previews.
+    let editors = vm.sharedDesignPropertyEditors(mappedOnly = true)
+    let previews = vm.sharedDesignCommitPreviews()
+    r.setAttribute(impact, "data-shared-design-editor-count", $editors.len)
+    r.setAttribute(impact, "data-shared-design-commit-preview-count", $previews.len)
+    r.clearChildren(impact)
+    for editor in editors:
+      let description = editor.property & " | " & sharedDesignCategoryLabel(editor.category) &
+        " | " & editor.sourceScope.label & " | " & editor.sourceScope.schemaKey &
+        " | " & $editor.sourceScope.usageCount & " mapped uses"
+      let row = ui(r):
+        tdiv(): text description
+      r.appendChild(impact, row)
+    for preview in previews:
+      let property = preview.property
+      let detail = preview.property & " | " & sourceScopeChoiceLabel(preview.sourceScope) &
+        "\n" & preview.sourceDiff & "\nAffected components: " &
+        preview.affectedComponents.join(", ") & "\n" & preview.previewStateLabel &
+        "\nRegeneration: " & (if preview.regenerationRequired: "required" else: "not required")
+      let row = ui(r):
+        tdiv(`data-shared-design-commit-preview` = property,
+             white_space = "pre-wrap", overflow_wrap = "anywhere"):
+          text detail
+      r.appendChild(impact, row)
 
   createRenderEffect proc() =
     let el = vm.inspector.selectedElement.val

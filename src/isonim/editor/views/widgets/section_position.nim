@@ -35,16 +35,17 @@ import isonim/editor/viewmodels
 import isonim/editor/source_style_values
 import isonim/editor/views/widgets/property_commit
 import isonim/editor/views/widgets/property_row
+import isonim/editor/views/ct_icons
 
 # --------------------------------------------------------------------------- #
 #  Local theme tokens — mirrored from ``shell.nim``. Kept inline so the
 #  widget compiles without a circular dependency on the shell.
 # --------------------------------------------------------------------------- #
 const
-  textMuted = "#6B6F80"
-  textDim   = "#4A4D5C"
-  textPrimary = "#ECEDF3"
-  border    = "#2A2C3A"
+  textMuted = "var(--isonim-text-muted, #6B675F)"
+  textDim   = "var(--isonim-text-dim, #8D887E)"
+  textPrimary = "var(--isonim-text-primary, #1D1C1A)"
+  border    = "var(--isonim-border, #E5E0D7)"
 
 # --------------------------------------------------------------------------- #
 #  Property lookup helpers — small enough to inline per section so each
@@ -147,12 +148,11 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
   # Mirrors Figma's tightly-packed alignment-button row.
   let alignmentRow = ui(r):
     tdiv(`data-position-alignment-row` = "true",
-         `data-inspector-search-label` = "Alignment",
          display = "flex", flex_direction = "row", align_items = "center",
          gap = "4px", padding = "2px 0"):
       tdiv(`data-position-alignment-cluster` = "horizontal",
             display = "flex",
-            background_color = "#1A1B22",
+            background_color = "var(--isonim-bg-input, #FFFFFF)",
             border_radius = "4px",
             padding = "1px"):
         for slug in ["left", "center", "right"]:
@@ -165,14 +165,13 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
                 width = "26px", height = "22px",
                 border_radius = "3px",
                 color = textMuted,
-                font_size = "12px",
                 cursor = "pointer"):
-            text (if slug == "left": "\xE2\x86\xA4"
-                  elif slug == "center": "\xE2\x86\x94"
-                  else: "\xE2\x86\xA6")
+            if slug == "left": r.newCtIconHost(ctExtAlignHorizontalLeft)
+            elif slug == "center": r.newCtIconHost(ctExtAlignHorizontalCenter)
+            else: r.newCtIconHost(ctExtAlignHorizontalRight)
       tdiv(`data-position-alignment-cluster` = "vertical",
             display = "flex",
-            background_color = "#1A1B22",
+            background_color = "var(--isonim-bg-input, #FFFFFF)",
             border_radius = "4px",
             padding = "1px"):
         for slug in ["top", "middle", "bottom"]:
@@ -185,14 +184,13 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
                 width = "26px", height = "22px",
                 border_radius = "3px",
                 color = textMuted,
-                font_size = "12px",
                 cursor = "pointer"):
-            text (if slug == "top": "\xE2\x86\xA5"
-                  elif slug == "middle": "\xE2\x86\x95"
-                  else: "\xE2\x86\xA7")
+            if slug == "top": r.newCtIconHost(ctExtAlignVerticalTop)
+            elif slug == "middle": r.newCtIconHost(ctExtAlignVerticalCenter)
+            else: r.newCtIconHost(ctExtAlignVerticalBottom)
       tdiv(`data-position-alignment-cluster` = "distribute",
             display = "flex",
-            background_color = "#1A1B22",
+            background_color = "var(--isonim-bg-input, #FFFFFF)",
             border_radius = "4px",
             padding = "1px",
             margin_left = "auto"):
@@ -205,21 +203,27 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
               width = "26px", height = "22px",
               border_radius = "3px",
               color = textMuted,
-              font_size = "12px",
               cursor = "pointer"):
-          text "\xE2\x87\x84"
+          r.newCtIconHost(ctExtArrowsHorizontal)
   r.appendChild(parent, alignmentRow)
 
   # ----- X / Y / rotation property rows ---------------------------- #
-  # X and Y read together -- a position is a pair.
-  discard r.mountPropertyRowPair(parent,
+  # X above Y, 4px apart -- stacked full width rather than side by side.
+  var xyStack: typeof(parent)
+  let xyStackRow = ui(r):
+    tdiv(ref = xyStack, `data-position-xy-stack` = "true",
+          display = "flex", flex_direction = "column",
+          gap = "4px", width = "100%")
+  r.appendChild(parent, xyStackRow)
+  discard r.mountPropertyRow(xyStack,
     propertyRowNumeric(
     name = "X", value = xValue, unit = xUnit,
     units = @[pxUnit],
     bindingReactive = vm.inspectorBindingThunk("left"),
     onBindRequest = vm.inspectorBindRequestHandler("left"),
     onDetachRequest = vm.inspectorDetachRequestHandler("left"),
-    wiring = vm.inspectorRowWiring("left")),
+    wiring = vm.inspectorRowWiring("left")))
+  discard r.mountPropertyRow(xyStack,
     propertyRowNumeric(
     name = "Y", value = yValue, unit = yUnit,
     units = @[pxUnit],
@@ -263,17 +267,6 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
     onDetachRequest = vm.inspectorDetachRequestHandler("transform"),
     wiring = rotationWiring))
 
-  # A literal CSS transform may include translation, scale and rotation. Keep
-  # the full validated source expression available alongside the constrained
-  # angle control; this never routes an unsupported matrix through angle math.
-  let transformValue = createSignal("none")
-  createRenderEffect proc() =
-    transformValue.val = findPropertyValue(vm.inspector.properties.val, "transform", "none")
-  discard r.mountPropertyRow(parent, propertyRowText(
-    name = "Transform", value = transformValue,
-    wiring = vm.inspectorRowWiring("transform")))
-
-
   # ----- Flip buttons ---------------------------------------------- #
   # Phase H (2026-05-28): flip controls render as compact icon
   # buttons inside a quiet pill row matching the Figma reference's
@@ -282,13 +275,11 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
   # consistent across all section button rows.
   let flipRow = ui(r):
     tdiv(`data-position-flip-row` = "true",
-         `data-inspector-search-label` = "Flip",
-         `data-inspector-search-property` = "transform",
          display = "flex", flex_direction = "row",
          align_items = "center", gap = "4px",
          padding = "2px 0"):
       tdiv(display = "flex",
-            background_color = "#1A1B22",
+            background_color = "var(--isonim-bg-input, #FFFFFF)",
             border_radius = "4px",
             padding = "1px",
             margin_left = "auto"):
@@ -300,9 +291,9 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
               justify_content = "center",
               width = "26px", height = "22px",
               border_radius = "3px",
-              color = textMuted, font_size = "13px",
+              color = textMuted,
               cursor = "pointer"):
-          text "\xE2\x96\xB7\xE2\x97\x81"  # ▷◁
+          r.newCtIconHost(ctExtEditFlipHorizontal)
         tdiv(role = "button", tabindex = "0", `aria-disabled` = "true",
               `data-position-flip` = "vertical",
               `aria-label` = "Flip vertically",
@@ -311,9 +302,9 @@ proc mountSectionPosition*[R, E](r: R; parent: E; vm: EditorVM) =
               justify_content = "center",
               width = "26px", height = "22px",
               border_radius = "3px",
-              color = textMuted, font_size = "13px",
+              color = textMuted,
               cursor = "pointer"):
-          text "\xE2\x96\xBD\xE2\x96\xB3"  # ▽△
+          r.newCtIconHost(ctExtEditFlipVertical)
   r.appendChild(parent, flipRow)
 
   # ----- Empty-state shadow ---------------------------------------- #
