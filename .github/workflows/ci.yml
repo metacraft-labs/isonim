@@ -44,6 +44,18 @@ permissions:
   contents: read
 
 jobs:
+  # macOS arm64: temporary exception, runs on GitHub's hosted runner.
+  # Owner: promotions. Follow-up: the leg returns to our own runners when
+  # their capacity is back.
+  choose-macos:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: macos-26
+      fallback: '["self-hosted","macos","arm64"]'
+
   # The Linux arm64 leg runs on the runner this job chooses: GitHub's hosted
   # ubuntu-24.04-arm for a public repository, our own arm64 runners otherwise.
   choose-linux-arm64:
@@ -65,7 +77,7 @@ jobs:
   # recipes' `{{rq}}` prefix where the runner has RunQuota.
   test:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    needs: choose-linux-arm64
+    needs: [choose-linux-arm64, choose-macos]
     name: Test (${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }})
     strategy:
       fail-fast: false
@@ -81,7 +93,7 @@ jobs:
             arch: arm64
             # no `runner`: choose-linux-arm64 names it
           - runner: [self-hosted, macos, arm64]
-    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
+    runs-on: ${{ contains(matrix.runner, 'macos') && fromJSON(needs.choose-macos.outputs.runs_on) || matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     steps:
       # `submodules: recursive` is load-bearing: `src/isonim/layout/yoga`
       # (facebook/yoga) is a submodule that `yoga_bindings.nim` compiles from
