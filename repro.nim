@@ -1010,6 +1010,11 @@ proc legKey(kind: JustLegKind; source, mm: string;
 const justTestLegs = parseJustLegs(staticRead("Justfile"), "test-c") &
   parseJustLegs(staticRead("Justfile"), "test-js")
 
+# Reprobuild refuses a build step the network, the host's unix sockets
+# included, unless the step declares why it needs it.
+const nixDevelopNetworkEscapeHatch = "the step hands the build to the " &
+  "Nix daemon over its unix socket; the daemon fetches and substitutes"
+
 package isonim:
   config:
     contentTools: variant bool = false
@@ -1088,6 +1093,10 @@ package isonim:
     "ps"
     "pgrep"
     "curl"
+    # `nix`: the content-tools edges (`contentTools` variant) run
+    # `nix develop .#content-tools`. Windows has no flake dev env.
+    when not defined(windows):
+      "nix"
 
     # The five landed sibling Nim-library producers (SC-11 develop-mode
     # from-source consumption). ``src/isonim/editor/*`` import each of these;
@@ -2118,17 +2127,21 @@ package isonim:
             "tests/helpers/content_tool_fixture.nim", "tests/fixtures/images"])
         let execute = sh.shell(
           command = "nix develop .#content-tools --command " & binary,
+          networkEscapeHatch = nixDevelopNetworkEscapeHatch,
           cacheable = false, actionId = "isonim.content_tools_execute." & stem,
           after = @[edge.action], extraInputs = @[binary, "flake.nix", "flake.lock"])
+        appendRegisteredActionToolIdentityRefs(execute.id, ["nix"])
         contentToolActions.add(execute)
         testBuildActions.add(edge.action)
         testExecuteActions.add(execute)
       let toolsMutation = sh.shell(
         command = "nix develop .#content-tools --command python3 tests/test_content_tools_mutation.py",
+        networkEscapeHatch = nixDevelopNetworkEscapeHatch,
         cacheable = false, actionId = "isonim.content_tools_mutation",
         extraInputs = @["tests/test_content_tools_mutation.py", "tests/test_content_math.nim",
           "tests/test_content_diagrams.nim", "tests/helpers/content_tool_fixture.nim",
           "src/isonim/content", "src/isonim/static", "src/isonim/ssr/escape.nim", "flake.nix", "flake.lock"])
+      appendRegisteredActionToolIdentityRefs(toolsMutation.id, ["nix"])
       testExecuteActions.add(toolsMutation)
       discard collect("test-content-tools", contentToolActions)
       discard collect("test-content-tools-mutation", @[toolsMutation])
