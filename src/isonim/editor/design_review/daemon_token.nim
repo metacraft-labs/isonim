@@ -42,6 +42,20 @@ proc childEnvironment*(): StringTableRef =
   for key, value in envPairs(): result[key] = value
   for key in WithheldFromChildren: result.del(key)
 
+var chosenReviewTokenFile: string
+  ## The token file a command-line client was pointed at, kept in the process
+  ## instead of its environment.
+
+proc keepReviewTokenFile*(explicit: string): string =
+  ## `explicit`, else `$ISONIM_REVIEW_TOKEN_FILE`; the variable is then removed
+  ## from this process's environment, so that nothing this process starts
+  ## inherits it. Returns the path ("" when neither names one), which
+  ## `reviewTokenFileFor` uses from then on. Call it once, at startup, before
+  ## any thread or child process is started.
+  result = if explicit.len > 0: explicit else: getEnv(ReviewTokenFileEnv)
+  delEnv(ReviewTokenFileEnv)
+  chosenReviewTokenFile = result
+
 type
   ReviewTokenError* = object of CatchableError
     ## The token file cannot be written or read. The message names the path
@@ -84,9 +98,13 @@ proc defaultReviewTokenFile*(port: int): string =
   reviewRuntimeDir() / ("token-" & $port)
 
 proc reviewTokenFileFor*(explicit: string; port: int): string =
-  ## `explicit`, else `$ISONIM_REVIEW_TOKEN_FILE`, else the default for
-  ## `port`.
+  ## `explicit`, else the path `keepReviewTokenFile` kept, else
+  ## `$ISONIM_REVIEW_TOKEN_FILE`, else the default for `port`.
+  var kept: string
+  {.cast(gcsafe).}:
+    kept = chosenReviewTokenFile
   if explicit.len > 0: explicit
+  elif kept.len > 0: kept
   elif getEnv(ReviewTokenFileEnv).len > 0: getEnv(ReviewTokenFileEnv)
   else: defaultReviewTokenFile(port)
 

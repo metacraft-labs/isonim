@@ -1370,9 +1370,15 @@ def serve(directory: Path, project_root: Path, port: int, bind: str = DEFAULT_BI
                 serve_frontend(directory, project_root, port, bind, ready_url, command, daemon, frontend_command, browser_bootstrap, daemon_binary,
                                tui_term_token_file, review_token_file)
         else:
-            serve_frontend(directory, project_root, port, bind, daemon_url, command, frontend_command=frontend_command, browser_bootstrap=os.environ.get("ISONIM_EDITOR_BROWSER_BOOTSTRAP", ""), source_binary=daemon_binary,
+            # The bootstrap credential and the token file's path stay in this
+            # process: the app backend, the publish command, source jobs and
+            # the frontends it starts do not inherit them.
+            browser_bootstrap = os.environ.pop("ISONIM_EDITOR_BROWSER_BOOTSTRAP", "")
+            review_token_file = review_token_file_for(daemon_url, daemon_token_file)
+            os.environ.pop("ISONIM_REVIEW_TOKEN_FILE", None)
+            serve_frontend(directory, project_root, port, bind, daemon_url, command, frontend_command=frontend_command, browser_bootstrap=browser_bootstrap, source_binary=daemon_binary,
                            tui_term_token_file=tui_term_token_file,
-                           review_token_file=review_token_file_for(daemon_url, daemon_token_file))
+                           review_token_file=review_token_file)
 
 
 def serve_frontend(directory, project_root, port, bind, daemon_url, command, daemon=None, frontend_command=None, browser_bootstrap="", source_binary=None,

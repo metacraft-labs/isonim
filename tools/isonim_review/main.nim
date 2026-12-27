@@ -516,8 +516,10 @@ proc useTokenFileFlag(rest: seq[string]) =
   ## `--token-file <path>` of a daemon client: the daemon's launch token
   ## file, else `$ISONIM_REVIEW_TOKEN_FILE`, else the default for the daemon
   ## URL's port (`daemon_token.nim`).
+  ## The path is kept in the process, not its environment: what the client
+  ## starts (git, `repro`, `$EDITOR`) does not inherit it.
   let path = parseSubArgs(rest, "token-file")
-  if path.len > 0: putEnv(ReviewTokenFileEnv, absolutePath(path))
+  discard keepReviewTokenFile(if path.len > 0: absolutePath(path) else: "")
 
 proc dispatchChat(rest: seq[string]): int =
   ## Phase B — ``isonim-review chat``.

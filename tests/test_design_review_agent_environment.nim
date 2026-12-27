@@ -16,6 +16,11 @@
 ##      sees the ordinary variable. The backend is a Python script that
 ##      records what it sees and listens on `127.0.0.1:<--port>` until it is
 ##      shut down.
+##   4. `keepReviewTokenFile` (what the daemon and the command-line clients
+##      call) keeps the token file's path in the process and removes the
+##      variable from its environment: a process started with the inherited
+##      environment does not see it, and `reviewTokenFileFor` still answers
+##      the kept path (an explicit one before the variable's).
 ##
 ## The Harbor runtime child's environment is covered by
 ## `tests/test_design_review_harbor_preparation.py` (its producer records
@@ -23,7 +28,7 @@
 ##
 ## Real processes, no mocks: the agent is a shell script on `PATH`.
 
-import std/[json, os, strtabs, strutils, tempfiles, unittest]
+import std/[json, os, osproc, strtabs, strutils, tempfiles, unittest]
 
 import isonim/editor/design_review/daemon_token
 import isonim/editor/design_review/agent_dispatch
@@ -99,3 +104,35 @@ suite "isonim-review: what a started process inherits":
         binaryPath: backendBin), timeoutMs = 20_000)
       launched.shutdown()
       check readFile(seen) == "unset|unset|kept"
+
+  test "test_a_kept_token_file_reaches_no_started_process":
+    ## The daemon and the command-line clients keep the token file's path
+    ## with `keepReviewTokenFile`: the variable leaves this process's
+    ## environment, so a process started with the inherited environment (as
+    ## the ACP agent, `git`, `repro` and `$EDITOR` are) does not see it, and
+    ## the daemon URL's token is still read from the kept path.
+    when defined(windows):
+      skip()
+    else:
+      let probe = "printf '%s|%s' \"${ISONIM_REVIEW_TOKEN_FILE-unset}\" " &
+                  "\"${" & Marker & "-unset}\""
+      putEnv(Marker, "kept")
+      putEnv(ReviewTokenFileEnv, "/nonexistent/from-the-environment.token")
+      check keepReviewTokenFile("") == "/nonexistent/from-the-environment.token"
+      check not existsEnv(ReviewTokenFileEnv)
+      check execProcess("/bin/sh", args = ["-c", probe],
+                        options = {poUsePath}).strip == "unset|kept"
+      check reviewTokenFileFor("", 47123) ==
+        "/nonexistent/from-the-environment.token"
+      # An explicit path wins over the variable, and is kept the same way.
+      putEnv(ReviewTokenFileEnv, "/nonexistent/from-the-environment.token")
+      check keepReviewTokenFile("/nonexistent/explicit.token") ==
+        "/nonexistent/explicit.token"
+      check not existsEnv(ReviewTokenFileEnv)
+      check reviewTokenFileFor("", 47123) == "/nonexistent/explicit.token"
+      check execProcess("/bin/sh", args = ["-c", probe],
+                        options = {poUsePath}).strip == "unset|kept"
+      # With neither, the default for the port.
+      check keepReviewTokenFile("") == ""
+      check reviewTokenFileFor("", 47123) == defaultReviewTokenFile(47123)
+      delEnv(Marker)
