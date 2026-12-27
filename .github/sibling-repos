@@ -26,7 +26,7 @@
 # to one of these: `name=<sha>` overrides the lock, and nothing moves it when
 # the lock moves.
 #
-# Three siblings carry a SHA because `repro.lock` does not name them; a bare
+# Four siblings carry a SHA because `repro.lock` does not name them; a bare
 # name there would fail before anything is cloned. Drop the SHA when the lock
 # names the sibling.
 # ---------------------------------------------------------------------------
@@ -79,3 +79,12 @@ nim-stew=83eb1157963b7f49351dbdd858355fa990bbe23c
 # tests/routing/t_manifest_streaming.nim fails. The module is compiled against
 # the nim-everywhere in the lock, which must know `-d:asyncBackend=nginx`.
 ngx-isonim=8e30046dc9ab68ba4f30e502ed705eeb6815cf06
+
+# reprobuild: `just test-c` (and `repro test`, which runs the same lines)
+# runs tests/test_hx_s0_isonim_link_line_names_something_that_exists.sh, which
+# builds and links ../reprobuild/libs/repro_hcr_agent. Without this entry the
+# script's first call to that directory's build_lib.sh exits 127.
+#
+# `repro.lock` does not name reprobuild, so the SHA is the revision flake.lock
+# records for it (reached through nix-nim-development); move the two together.
+reprobuild=3fbceecee94378c3234270e4d5baeb6e754b94f8
