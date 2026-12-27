@@ -273,6 +273,17 @@ def daemon_review_token(daemon_url: str, path: str) -> str | None:
     return read_review_token(path)
 
 
+def daemon_connection(daemon_url: str, timeout: float):
+    """A connection (not yet open) to the daemon at ``daemon_url``, and the
+    URL's path without a trailing ``/``, for a call that carries the launch
+    token. The connection makes the one request it is given, to the daemon's
+    address, and nothing else: whatever the daemon answers is the caller's
+    result, and no setting in the environment sends it anywhere else. Call
+    it only after ``daemon_review_token`` gave a token for the URL."""
+    parts = urllib.parse.urlsplit(daemon_url)
+    return http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=timeout), parts.path.rstrip("/")
+
+
 def read_review_token(path: str) -> str | None:
     """The launch token in the review daemon's token file, or None.
 
@@ -302,11 +313,14 @@ def await_daemon(process, lines, timeout, token_file=""):
             token = read_review_token(token_file)
             if token is None:
                 raise RuntimeError("Editor daemon wrote no readable token file")
-            req = urllib.request.Request(endpoint + "/api/agent/sessions", method="OPTIONS",
-                                         headers={REVIEW_TOKEN_HEADER: token})
-            with urllib.request.urlopen(req, timeout=5) as response:
-                if response.status != 204:
-                    raise RuntimeError("Editor daemon readiness check failed")
+            connection, _ = daemon_connection(endpoint, 5)
+            try:
+                connection.request("OPTIONS", "/api/agent/sessions", headers={REVIEW_TOKEN_HEADER: token})
+                status = connection.getresponse().status
+            finally:
+                connection.close()
+            if status != 204:
+                raise RuntimeError("Editor daemon readiness check failed")
             return endpoint
     raise TimeoutError("Editor daemon did not become ready; see startup output")
 
@@ -1167,11 +1181,16 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                     raise DaemonTokenUnavailable()
                 headers = {"Content-Type": "application/json", "X-IsoNim-Control": self.headers.get("X-IsoNim-Control", ""),
                            REVIEW_TOKEN_HEADER: token}
-                request = urllib.request.Request(self.daemon_url + "/api/editor/rpc",
-                    data=json.dumps({"jsonrpc": "2.0", "id": "source", "method": "editor.source-authorize", "params": admission}).encode(),
-                    headers=headers)
-                with urllib.request.urlopen(request, timeout=3) as response:
+                body = json.dumps({"jsonrpc": "2.0", "id": "source", "method": "editor.source-authorize", "params": admission}).encode()
+                connection, base = daemon_connection(self.daemon_url, 3)
+                try:
+                    connection.request("POST", base + "/api/editor/rpc", body, headers)
+                    response = connection.getresponse()
+                    if response.status != 200:
+                        raise ValueError(f"Editor daemon answered {response.status} to the source authorization")
                     authorization = json.load(response)
+                finally:
+                    connection.close()
                 if "error" in authorization: raise ValueError(authorization["error"]["message"])
                 return authorization["result"]
             authorize()
@@ -1232,7 +1251,7 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
                 self.log_message("inspector-source-timing %s", json.dumps({**timings, "bytes": len(data)}))
         except DaemonTokenUnavailable:
             return self.send_error(502, "Editor daemon token unavailable")
-        except (KeyError, ValueError, OSError, urllib.error.URLError, subprocess.SubprocessError) as error:
+        except (KeyError, ValueError, OSError, http.client.HTTPException, urllib.error.URLError, subprocess.SubprocessError) as error:
             data = json.dumps({"ok": False, "diagnostic": str(error)}).encode()
             self.send_response(400)
             self.send_header("Content-Type", "application/json")

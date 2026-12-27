@@ -33,6 +33,14 @@ The claims, against the real launcher command line:
    and `::1` (with a zone on the IPv6 address only) are loopback; a zone on
    an IPv4 address, a number that only resolves to 127.0.0.1, and other
    hosts are not.
+8. The proxy's own calls to the daemon (the source route's authorization,
+   and the readiness check of a daemon it started) go to the daemon and
+   nowhere else: a daemon that answers by pointing to another listener gets
+   the call, with the token, and the other listener gets nothing.
+9. Those calls go to the daemon's address whatever the environment says
+   about reaching other hosts: with `http_proxy` and `HTTP_PROXY` naming
+   another listener (and no `no_proxy`), the daemon gets the call, with the
+   token, and the other listener gets nothing.
 
 The daemon of claims 1-4 and 6 is a capture server on an ephemeral 127.0.0.1 port
 given with `--daemon-url`. Every listener is on 127.0.0.1.
@@ -62,11 +70,21 @@ class CaptureDaemon(http.server.ThreadingHTTPServer):
 
     def __init__(self):
         self.tokens = []
+        self.controls = []
+        # When set, every answer is a 302 to `location` plus the path.
+        self.location = None
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def answer(self):
                 outer.tokens.append(self.headers.get_all(HEADER) or [])
+                outer.controls.append(self.headers.get_all('X-IsoNim-Control') or [])
+                if outer.location is not None:
+                    self.send_response(302)
+                    self.send_header('Location', outer.location + self.path)
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
                 body = b'{"ok":true}'
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
@@ -266,6 +284,74 @@ class ReviewTokenInjection(unittest.TestCase):
                     'http://localhost.example.invalid:1/', 'http://:1/', 'not a url'):
             with self.subTest(url=url):
                 self.assertFalse(editor_server.is_loopback_url(url))
+
+    def other_listener(self):
+        other = CaptureDaemon()
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        return other, f'http://127.0.0.1:{other.server_port}'
+
+    def readiness_check(self, token_file):
+        """`await_daemon` on a daemon that printed `READY <capture port>`."""
+        sys.path.insert(0, str(ROOT / 'tools'))
+        try:
+            import editor_server
+        finally:
+            sys.path.pop(0)
+
+        class Running:
+            returncode = None
+
+            def poll(self):
+                return None
+        lines = __import__('queue').Queue()
+        lines.put(f'READY {self.daemon.server_port}')
+        try:
+            editor_server.await_daemon(Running(), lines, 10, str(token_file))
+        except (RuntimeError, OSError):
+            pass  # The capture server is not the daemon: no 204.
+
+    def test_the_proxy_s_own_calls_follow_the_daemon_nowhere(self):
+        token_file = self.directory / 'review.token'
+        token = self.remember(write_token(token_file))
+        control = {'X-IsoNim-Control': 'control-credential-' + secrets.token_hex(8)}
+        other, elsewhere = self.other_listener()
+        self.daemon.location = elsewhere
+        port = self.start(('--daemon-token-file', str(token_file),
+                           '--daemon-binary', str(self.directory / 'no-such-binary')))
+        status, reply = ask(port, 'POST', '/api/editor/source/operation', control)
+        type(self).texts.append(reply)
+        self.assertNotEqual(status, 200, reply)
+        self.readiness_check(token_file)
+        self.assertEqual(self.daemon.tokens, [[token], [token]])
+        self.assertEqual(self.daemon.controls[0], [control['X-IsoNim-Control']])
+        self.assertEqual(other.tokens, [])
+        self.assertEqual(other.controls, [])
+
+    def test_the_proxy_s_own_calls_reach_the_daemon_whatever_the_environment(self):
+        token_file = self.directory / 'review.token'
+        token = self.remember(write_token(token_file))
+        control = {'X-IsoNim-Control': 'control-credential-' + secrets.token_hex(8)}
+        other, elsewhere = self.other_listener()
+        routes = {'http_proxy': elsewhere, 'HTTP_PROXY': elsewhere, 'no_proxy': '', 'NO_PROXY': ''}
+        port = self.start(('--daemon-token-file', str(token_file),
+                           '--daemon-binary', str(self.directory / 'no-such-binary')), env=routes)
+        status, reply = ask(port, 'POST', '/api/editor/source/operation', control)
+        type(self).texts.append(reply)
+        saved = {name: os.environ.get(name) for name in routes}
+        os.environ.update(routes)
+        try:
+            self.readiness_check(token_file)
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        self.assertEqual(self.daemon.tokens, [[token], [token]])
+        self.assertEqual(self.daemon.controls[0], [control['X-IsoNim-Control']])
+        self.assertEqual(other.tokens, [])
+        self.assertEqual(other.controls, [])
 
     def test_with_the_real_daemon_the_proxy_s_requests_are_admitted(self):
         binary = ROOT / 'build/bin/isonim-review'
