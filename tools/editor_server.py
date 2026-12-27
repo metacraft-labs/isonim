@@ -240,22 +240,39 @@ def review_token_file_for(daemon_url: str, explicit: str = "") -> str:
     return os.path.join(runtime, "isonim-review", f"token-{port}")
 
 
-def is_loopback_url(url: str) -> bool:
-    """Whether ``url``'s host is ``localhost`` or a loopback IP address, as
-    written (a name or number that only resolves to one is not). A zone
-    after ``%`` is accepted on the IPv6 address only."""
+def daemon_endpoint(url: str) -> tuple[str, int, str] | None:
+    """The host, port and path (without a trailing ``/``) a call to the
+    daemon at ``url`` uses, from one parse of it, or None when ``url`` is not
+    an ``http`` URL whose host is ``localhost`` or a loopback IP address as
+    written: 127.0.0.0/8 or ``::1``, with no zone after ``%`` (a zone is not
+    part of the address, and the name in it may be looked up), and a name or
+    number that only resolves to one does not count. A call connects to the
+    host returned here, never to another spelling of it."""
     try:
-        host = urllib.parse.urlsplit(url).hostname or ""
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+        port = parts.port or 80
     except ValueError:
-        return False
+        return None
+    if parts.scheme != "http":
+        return None
+    path = parts.path.rstrip("/")
     if host == "localhost":
-        return True
-    address, zone, _ = host.partition("%")
+        return host, port, path
+    if "%" in host:
+        return None
     try:
-        ip = ipaddress.ip_address(address)
+        ip = ipaddress.ip_address(host)
     except ValueError:
-        return False
-    return ip.is_loopback and (not zone or ip.version == 6)
+        return None
+    if not (ip.version == 4 and ip.is_loopback or ip == ipaddress.IPv6Address("::1")):
+        return None
+    return str(ip), port, path
+
+
+def is_loopback_url(url: str) -> bool:
+    """Whether ``daemon_endpoint`` accepts ``url``."""
+    return daemon_endpoint(url) is not None
 
 
 class DaemonTokenUnavailable(Exception):
@@ -278,10 +295,14 @@ def daemon_connection(daemon_url: str, timeout: float):
     URL's path without a trailing ``/``, for a call that carries the launch
     token. The connection makes the one request it is given, to the daemon's
     address, and nothing else: whatever the daemon answers is the caller's
-    result, and no setting in the environment sends it anywhere else. Call
-    it only after ``daemon_review_token`` gave a token for the URL."""
-    parts = urllib.parse.urlsplit(daemon_url)
-    return http.client.HTTPConnection(parts.hostname, parts.port or 80, timeout=timeout), parts.path.rstrip("/")
+    result, and no setting in the environment sends it anywhere else. It
+    connects to the host ``daemon_endpoint`` checked; for a URL it refuses,
+    ``DaemonTokenUnavailable``."""
+    endpoint = daemon_endpoint(daemon_url)
+    if endpoint is None:
+        raise DaemonTokenUnavailable()
+    host, port, path = endpoint
+    return http.client.HTTPConnection(host, port, timeout=timeout), path
 
 
 def read_review_token(path: str) -> str | None:
@@ -645,8 +666,6 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
     source_results: dict = {}
 
     def api_request(self, target_url=None, inject_meta=False) -> None:
-        endpoint = urllib.parse.urlsplit(target_url or self.daemon_url)
-        conn = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=1800)
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         headers = {"Content-Type": self.headers.get("Content-Type", "application/json")}
         # Forward only the editor control credential, never backend credentials.
@@ -654,11 +673,16 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             headers["X-IsoNim-Control"] = self.headers["X-IsoNim-Control"]
         # The daemon's launch token, read now from its token file; a client's
         # is never forwarded (the headers are built here, not copied).
+        # The connection goes to the host the loopback check accepted.
         if target_url is None or target_url == self.daemon_url:
             token = daemon_review_token(self.daemon_url, self.review_token_file)
             if token is None:
                 return self.send_error(502, "Editor daemon token unavailable")
             headers[REVIEW_TOKEN_HEADER] = token
+            conn, _ = daemon_connection(self.daemon_url, 1800)
+        else:
+            endpoint = urllib.parse.urlsplit(target_url)
+            conn = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=1800)
         # The page's `Origin` goes to a kept frontend, so it can check it
         # too, only when it is exactly this proxy's own. `refused` lets a
         # GET or HEAD outside `/api/` through with any `Origin` (a page may

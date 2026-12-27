@@ -214,23 +214,17 @@ proc daemonUrlPort*(daemonUrl: string): int =
   else: 80
 
 proc isLoopbackAddress*(address: string): bool =
-  ## An IP address in `127.0.0.0/8` or `::1`, written as one. A zone after
-  ## `%` is accepted on the IPv6 address only.
-  let parts = address.split('%', maxsplit = 1)
+  ## An IP address in `127.0.0.0/8` or `::1`, written as one, with no zone
+  ## (`%`): a zone is not part of the address, and the name in it may be
+  ## looked up.
+  if '%' in address: return false
   try:
-    let ip = parseIpAddress(parts[0])
+    let ip = parseIpAddress(address)
     case ip.family
-    of IpAddressFamily.IPv4: parts.len == 1 and ip.address_v4[0] == 127
+    of IpAddressFamily.IPv4: ip.address_v4[0] == 127
     of IpAddressFamily.IPv6: ip == parseIpAddress("::1")
   except ValueError:
     false
-
-proc isLoopbackDaemonUrl*(daemonUrl: string): bool =
-  ## Whether `daemonUrl`'s host is `localhost` or a loopback IP address. The
-  ## daemon listens on loopback only, and its launch token is sent to no
-  ## other host.
-  let host = parseUri(daemonUrl).hostname
-  host.toLowerAscii == "localhost" or isLoopbackAddress(host)
 
 proc displayDaemonUrl*(daemonUrl: string): string =
   ## `daemonUrl` for a message: without any user name or password.
@@ -240,16 +234,65 @@ proc displayDaemonUrl*(daemonUrl: string): string =
   parsed.password = ""
   $parsed
 
+type
+  ReviewDaemonEndpoint* = object
+    ## Where a client connects for a daemon URL (`reviewDaemonEndpoint`).
+    host*: string  ## The host as checked: `localhost`, or a loopback IP
+                   ## address in its usual form.
+    port*: int
+    path*: string  ## The URL's path without a trailing `/`, and its query.
+
+proc hostPort*(endpoint: ReviewDaemonEndpoint): string =
+  ## The endpoint's host (an IPv6 address in brackets) and port, as `Host`
+  ## and a URL write them.
+  (if ':' in endpoint.host: "[" & endpoint.host & "]" else: endpoint.host) &
+    ":" & $endpoint.port
+
+proc url*(endpoint: ReviewDaemonEndpoint): string =
+  ## The URL a client sends its request to: the endpoint's own.
+  "http://" & endpoint.hostPort & endpoint.path
+
+proc reviewDaemonEndpoint*(daemonUrl: string): ReviewDaemonEndpoint =
+  ## The address, port and path a client uses for the daemon at `daemonUrl`,
+  ## from one parse of it: a client connects to the host checked here and to
+  ## no other spelling of it. Raises `ReviewTokenError`, naming the URL
+  ## without its user name or password, unless `daemonUrl` is an `http` URL
+  ## whose host is `localhost` or a loopback IP address as written
+  ## (`isLoopbackAddress`): the daemon listens on loopback only, and its
+  ## launch token is sent to no other host.
+  let parsed = parseUri(daemonUrl)
+  let host = parsed.hostname
+  let local = host.toLowerAscii == "localhost"
+  var port = -1
+  if parsed.port.len == 0: port = 80
+  else:
+    try: port = parseInt(parsed.port)
+    except ValueError: discard
+  if parsed.scheme.toLowerAscii != "http" or port notin 1..65535 or
+     not (local or isLoopbackAddress(host)):
+    raise newException(ReviewTokenError, "daemon URL " &
+      displayDaemonUrl(daemonUrl) &
+      " is not loopback; the review daemon's launch token is sent only to a loopback daemon")
+  result.host = if local: "localhost" else: $parseIpAddress(host)
+  result.port = port
+  result.path =
+    if parsed.path.endsWith("/"): parsed.path[0 .. ^2] else: parsed.path
+  if parsed.query.len > 0: result.path.add "?" & parsed.query
+
+proc isLoopbackDaemonUrl*(daemonUrl: string): bool =
+  ## Whether `reviewDaemonEndpoint` accepts `daemonUrl`.
+  try:
+    discard reviewDaemonEndpoint(daemonUrl)
+    true
+  except ReviewTokenError:
+    false
+
 proc reviewTokenForUrl*(daemonUrl: string): string =
   ## The launch token of the daemon at `daemonUrl`, from
   ## `$ISONIM_REVIEW_TOKEN_FILE`, else the default file for its port.
   ## Raises `ReviewTokenError`, without reading any file, when `daemonUrl`
-  ## is not a loopback URL (`isLoopbackDaemonUrl`).
-  if not isLoopbackDaemonUrl(daemonUrl):
-    raise newException(ReviewTokenError, "daemon URL " &
-      displayDaemonUrl(daemonUrl) &
-      " is not loopback; the review daemon's launch token is sent only to a loopback daemon")
-  readReviewToken(reviewTokenFileFor("", daemonUrlPort(daemonUrl)))
+  ## is not a loopback URL (`reviewDaemonEndpoint`).
+  readReviewToken(reviewTokenFileFor("", reviewDaemonEndpoint(daemonUrl).port))
 
 type
   DaemonConnection* = object
@@ -262,24 +305,18 @@ type
 proc connectReviewDaemon*(daemonUrl: string;
                           timeoutMs = 5_000): DaemonConnection =
   ## Open a connection to the daemon at `daemonUrl` for a request written by
-  ## hand (the event-stream clients). The token is read first, so a URL that
-  ## is not loopback raises `ReviewTokenError` before any connection; the
-  ## connection then goes to the host `isLoopbackDaemonUrl` checked (one
-  ## parse of the URL, `parseUri`). Raises `OSError` when the connection
+  ## hand (the event-stream clients). The URL is checked and the token read
+  ## first, so a URL that is not loopback raises `ReviewTokenError` before
+  ## any connection; the connection then goes to the host
+  ## `reviewDaemonEndpoint` checked. Raises `OSError` when the connection
   ## fails.
-  result.token = reviewTokenForUrl(daemonUrl)
-  let parsed = parseUri(daemonUrl)
-  let host = parsed.hostname
-  let port = daemonUrlPort(daemonUrl)
-  let v6 = ':' in host
-  result.hostHeader = (if v6: "[" & host & "]" else: host) & ":" & $port
-  result.basePath =
-    if parsed.path.len == 0 or parsed.path == "/": ""
-    elif parsed.path.endsWith("/"): parsed.path[0 .. ^2]
-    else: parsed.path
-  let socket = newSocket(if v6: Domain.AF_INET6 else: Domain.AF_INET)
+  let endpoint = reviewDaemonEndpoint(daemonUrl)
+  result.token = readReviewToken(reviewTokenFileFor("", endpoint.port))
+  result.hostHeader = endpoint.hostPort
+  result.basePath = endpoint.path.split('?', maxsplit = 1)[0]
+  let socket = newSocket(if ':' in endpoint.host: Domain.AF_INET6 else: Domain.AF_INET)
   try:
-    socket.connect(host, Port(port), timeoutMs)
+    socket.connect(endpoint.host, Port(endpoint.port), timeoutMs)
   except CatchableError as e:
     socket.close()
     raise e
@@ -300,18 +337,21 @@ type
 proc reviewDaemonFetch*(url: string; httpMethod: HttpMethod; body = "";
                         headers: openArray[(string, string)] = [];
                         timeoutMs = 10_000): ReviewDaemonAnswer =
-  ## Send one request, with the launch token (`withReviewToken`), to the
-  ## daemon at `url` (its base URL and the path), and return the daemon's
-  ## answer as it came. No other request follows, whatever the answer: one
+  ## Send one request, with the launch token, to the daemon at `url` (its
+  ## base URL and the path), at the address `reviewDaemonEndpoint` checked,
+  ## and return the daemon's answer as it came. No other request follows, whatever the answer: one
   ## that points to another URL is returned as it is, so the token goes to
   ## `url`'s daemon and nowhere else. Every command-line and library client
   ## that sends the token sends it through here (`connectReviewDaemon` for
-  ## the event streams). Raises `ReviewTokenError` as `withReviewToken` does,
-  ## before any connection, and what the HTTP client raises.
-  let all = withReviewToken(url, headers)
+  ## the event streams). Raises `ReviewTokenError` as `reviewTokenForUrl`
+  ## does, before any connection, and what the HTTP client raises.
+  let endpoint = reviewDaemonEndpoint(url)
+  var all = @headers
+  all.add (ReviewTokenHeader, readReviewToken(reviewTokenFileFor("", endpoint.port)))
   let client = newHttpClient(maxRedirects = 0, timeout = timeoutMs)
   defer: client.close()
-  let resp = client.request(url, httpMethod = httpMethod, body = body, headers = all)
+  let resp = client.request(endpoint.url, httpMethod = httpMethod, body = body,
+                            headers = newHttpHeaders(all))
   let code = try: parseInt(resp.status.split(' ')[0]) except ValueError: 0
   (code: code, body: resp.body)
 

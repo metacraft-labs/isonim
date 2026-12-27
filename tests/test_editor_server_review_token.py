@@ -29,10 +29,11 @@ The claims, against the real launcher command line:
    is a 502 and nothing reaches the daemon, the control credential included;
    with the loopback URL and the token file, the request arrives with the
    token (the positive control).
-7. The loopback check reads the URL as written: `localhost`, 127.0.0.0/8
-   and `::1` (with a zone on the IPv6 address only) are loopback; a zone on
-   an IPv4 address, a number that only resolves to 127.0.0.1, and other
-   hosts are not.
+7. The loopback check reads the URL as written, once: an `http` URL whose
+   host is `localhost`, in 127.0.0.0/8 or `::1` is loopback; a zone after
+   `%` on any address, a number that only resolves to 127.0.0.1, another
+   scheme and other hosts are not. The source route connects to the host
+   the check accepted: with a zone it is a 502 and nothing is sent.
 8. The proxy's own calls to the daemon (the source route's authorization,
    and the readiness check of a daemon it started) go to the daemon and
    nowhere else: a daemon that answers by pointing to another listener gets
@@ -254,7 +255,8 @@ class ReviewTokenInjection(unittest.TestCase):
         # The source route is served only with a daemon binary; the daemon
         # is asked to authorize before the binary is used.
         source = ('--daemon-binary', str(self.directory / 'no-such-binary'))
-        cases = [(host, ('--daemon-token-file', str(token_file))) for host in ('2130706433', '127.1')]
+        cases = [(host, ('--daemon-token-file', str(token_file)))
+                 for host in ('2130706433', '127.1', '[::1%2eexample.invalid]', '[::1%25lo]')]
         cases.append(('127.0.0.1', ('--daemon-token-file', str(self.directory / 'missing.token'))))
         for host, args in cases:
             with self.subTest(host=host, args=args):
@@ -275,15 +277,20 @@ class ReviewTokenInjection(unittest.TestCase):
             import editor_server
         finally:
             sys.path.pop(0)
-        for url in ('http://localhost:1/', 'http://127.0.0.1:1/', 'http://127.0.0.2:1/',
-                    'http://[::1]:1/', 'http://[::1%25lo]:1/'):
+        for url in ('http://localhost:1/', 'http://LOCALHOST:1/', 'http://127.0.0.1:1/',
+                    'http://127.0.0.2:1/', 'http://[::1]:1/'):
             with self.subTest(url=url):
                 self.assertTrue(editor_server.is_loopback_url(url))
         for url in ('http://127.0.0.1%25lo:1/', 'http://2130706433:1/', 'http://127.1:1/',
                     'http://192.0.2.1:1/', 'http://[2001:db8::1]:1/', 'http://[2001:db8::1%25lo]:1/',
+                    'http://[::1%25lo]:1/', 'http://[::1%2eexample.invalid]:1/',
+                    'http://[::ffff:127.0.0.1]:1/', 'https://127.0.0.1:1/', '//127.0.0.1:1/',
                     'http://localhost.example.invalid:1/', 'http://:1/', 'not a url'):
             with self.subTest(url=url):
                 self.assertFalse(editor_server.is_loopback_url(url))
+        # The host a call connects to is the one checked, in its usual form.
+        self.assertEqual(editor_server.daemon_endpoint('http://[::1]:5/base/'), ('::1', 5, '/base'))
+        self.assertEqual(editor_server.daemon_endpoint('http://127.0.0.2:5'), ('127.0.0.2', 5, ''))
 
     def other_listener(self):
         other = CaptureDaemon()

@@ -27,8 +27,9 @@
 ##      `withReviewToken`); for any other host it raises before reading the
 ##      file, and the CLI (`campaign list --daemon`) exits 2 with the reason
 ##      (no trace), without sending a request and without the token in its
-##      output. A zone after `%` counts on the IPv6 loopback address only.
-##      The reason names the daemon URL without its user name or password.
+##      output. The URL must be `http`, and its host the address as written,
+##      with no zone after `%`. The reason names the daemon URL without its
+##      user name or password.
 ##   6. The event-stream clients (`chat`'s prompt stream, `campaign start`)
 ##      connect through `connectReviewDaemon`, which refuses a URL that is
 ##      not loopback as written before connecting, and then connects to the
@@ -243,7 +244,7 @@ suite "isonim-review daemon: the launch token file (SEC-972)":
       if saved.len > 0: putEnv(ReviewTokenFileEnv, saved) else: delEnv(ReviewTokenFileEnv)
     # Positive control: every loopback form gets the token.
     for url in ["http://127.0.0.1:8113", "http://localhost:8113", "http://LOCALHOST:8113",
-                "http://127.0.0.2:8113", "http://[::1]:8113", "http://[::1%25lo]:8113",
+                "http://127.0.0.2:8113", "http://[::1]:8113", "HTTP://127.0.0.1:8113",
                 "http://127.0.0.1:8113/base"]:
       checkpoint(url)
       check isLoopbackDaemonUrl(url)
@@ -255,7 +256,10 @@ suite "isonim-review daemon: the launch token file (SEC-972)":
                 "http://example.invalid:8113", "http://[2001:db8::1]:8113",
                 "http://2130706433:8113", "http://127.0.0.1.example.invalid:8113",
                 "http://localhost.example.invalid:8113", "http://:8113", "not a url",
-                "http://127.0.0.1%25lo:8113", "http://[2001:db8::1%25lo]:8113"]:
+                "http://127.0.0.1%25lo:8113", "http://[2001:db8::1%25lo]:8113",
+                "http://[::1%25lo]:8113", "http://[::1%2eexample.invalid]:8113",
+                "https://127.0.0.1:8113", "ftp://127.0.0.1:8113", "//127.0.0.1:8113",
+                "http://127.0.0.1:99999"]:
       checkpoint(url)
       check not isLoopbackDaemonUrl(url)
       expect ReviewTokenError:
@@ -311,7 +315,8 @@ suite "isonim-review daemon: the launch token file (SEC-972)":
     let ignoreText = proc(chunk: string) {.closure.} = discard
     let ignoreUpdate = proc(event: SseEvent) {.closure.} = discard
     let ignoreEnd = proc(stopReason: string) {.closure.} = discard
-    for host in ["127.1", "2130706433", "127.0.0.1%25lo"]:
+    for host in ["127.1", "2130706433", "127.0.0.1%25lo", "[::1%2eexample.invalid]",
+                 "[::1%25lo]"]:
       let url = "http://" & host & ":" & $port
       checkpoint(url)
       expect ReviewTokenError:
