@@ -13,9 +13,10 @@
 # green -- every ci.yml run since 2026-08-17 has failed. The diagnosis was still
 # opaque: one line naming a Nim module, nothing naming this file.
 #
-# `just check-siblings` now guards both halves -- that every name here is on
-# disk, and that every `../../` path in `tests/config.nims` is named here. The
-# second is the drift this file actually suffered: 8 paths, 4 declarations.
+# `just check-siblings` guards this: every name here is on disk, every
+# `../../` path in `tests/config.nims` is named here, and so is every sibling
+# that a test of `test-c` or `test-js` names. The second is the drift this file
+# first suffered: 8 paths, 4 declarations.
 #
 # ---------------------------------------------------------------------------
 # WHERE THE REVISIONS COME FROM
@@ -26,7 +27,7 @@
 # to one of these: `name=<sha>` overrides the lock, and nothing moves it when
 # the lock moves.
 #
-# Four siblings carry a SHA because `repro.lock` does not name them; a bare
+# Five siblings carry a SHA because `repro.lock` does not name them; a bare
 # name there would fail before anything is cloned. Drop the SHA when the lock
 # names the sibling.
 # ---------------------------------------------------------------------------
@@ -92,3 +93,9 @@ ngx-isonim=8e30046dc9ab68ba4f30e502ed705eeb6815cf06
 # `repro.lock` does not name reprobuild, so the SHA is the revision flake.lock
 # records for it (reached through nix-nim-development); move the two together.
 reprobuild=3fbceecee94378c3234270e4d5baeb6e754b94f8
+
+# codetracer-design-system: `just test-c` and `repro test` run
+# tests/test_theming_dtcg.nim, which resolves a token through the real
+# brand/brand.json, alias/alias.json and mapped/mapped.json and fails without
+# them. It is data, not a Nim library, so `repro.lock` does not name it.
+codetracer-design-system=0c5fd6f8e5ddac7aca28775ad5ae8ce74b20eaa2

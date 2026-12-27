@@ -63,8 +63,9 @@ check-submodules:
     echo "[check-submodules] all $(git submodule status --recursive | wc -l | tr -d ' ') submodule(s) initialised"
 
 # Fail loudly when a declared cross-repo sibling is not provisioned, and when
-# `tests/config.nims` reaches a sibling `.github/sibling-repos` does not
-# declare. Same purpose as `check-submodules`, one layer out.
+# `tests/config.nims`, or a test that `test-c` or `test-js` runs, reaches a
+# sibling `.github/sibling-repos` does not declare. Same purpose as
+# `check-submodules`, one layer out.
 #
 # Both halves were broken at once. ci.yml carried no `setup-dev-env`, so NO
 # sibling was on disk; and `.github/sibling-repos` named 4 of the 8 that
@@ -187,6 +188,35 @@ check-siblings:
       exit 1
     fi
     echo "[check-siblings] $(printf '%s\n' "$reached" | wc -l | tr -d ' ') sibling(s) reached from $cfg_count config.nims file(s), all declared"
+
+    # PART 3 — a sibling whose files a test reads at run time, which no
+    # config.nims names. Read from the test files the `test-c` and `test-js`
+    # recipes run: a quoted path that starts with `../<name>`, where <name> has a
+    # hyphen, as every sibling read this way does and page links in tests do not.
+    # Whole-line comments do not count, nor does a path a helper builds up.
+    test_files="$(
+      awk '/^test-(c|js):/ {p = 1; next} /^[^[:space:]#]/ {p = 0} p' Justfile \
+        | grep -o -E 'tests/[A-Za-z0-9_./-]+\.(nim|py|sh|mjs)\b' | sort -u || true
+    )"
+    [ -n "$test_files" ] || { echo "ERROR: no test files found in the test-c and test-js recipes" >&2; exit 1; }
+    undeclared=""
+    while IFS=: read -r file repo; do
+      [ -n "$repo" ] || continue
+      printf '%s\n' "$declared" | grep -q -x -F "$repo" || undeclared="$undeclared $repo($file)"
+    done < <(
+      for file in $test_files; do
+        { grep -v -E '^[[:space:]]*#' "$file" || true; } \
+          | { grep -o -E "[\"']\.\./[A-Za-z0-9]+(-[A-Za-z0-9]+)+[/\"']" || true; } \
+          | sed -e 's#^.\.\./##' -e "s#[/\"']\$##" -e "s#^#$file:#" | sort -u
+      done
+    )
+    if [ -n "$undeclared" ]; then
+      echo "ERROR: a test reads sibling(s) that $decl_file does not declare:" >&2
+      for entry in $undeclared; do echo "  - $entry" >&2; done
+      echo "Add each name to $decl_file (one per line)." >&2
+      exit 1
+    fi
+    echo "[check-siblings] no test that test-c or test-js runs names an undeclared sibling"
 
     echo "[check-siblings] all $(printf '%s\n' "$declared" | wc -l | tr -d ' ') declared sibling(s) present"
 
