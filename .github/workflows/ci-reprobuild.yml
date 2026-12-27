@@ -28,6 +28,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   # The Linux arm64 leg runs on the runner this job chooses: GitHub's hosted
   # ubuntu-24.04-arm for a public repository, our own arm64 runners otherwise.
@@ -69,22 +72,6 @@ jobs:
         with:
           submodules: recursive
 
-      # Mint a GitHub App installation token via the CI Token Provider
-      # app so the reprobuild flake/sibling steps can clone private
-      # metacraft-labs repos (codetracer-native-recorder, runquota,
-      # repo-workspaces, etc.).  GitHub free plan restricts org-level
-      # secrets with visibility ALL from being readable in private repos,
-      # so we mint per-run tokens from the app secrets stored at repo
-      # level (CI_TOKEN_PROVIDER_APP_ID + CI_TOKEN_PROVIDER_PRIVATE_KEY).
-      # Minted before the sibling clones so that they can authenticate.
-      - name: Mint installation token for cross-repo sibling clones
-        id: ci_token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
       - name: Setup dev env (reprobuild flavor)
         # setup-dev-env clones the siblings listed in .github/sibling-repos at
         # the revisions `repro.lock` or the list records before materialising the env.
@@ -94,7 +81,7 @@ jobs:
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: reprobuild
-          gh-token: ${{ steps.ci_token.outputs.token }}
+          gh-token: ${{ github.token }}
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
 

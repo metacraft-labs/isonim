@@ -40,6 +40,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   # The Linux arm64 leg runs on the runner this job chooses: GitHub's hosted
   # ubuntu-24.04-arm for a public repository, our own arm64 runners otherwise.
@@ -80,24 +83,6 @@ jobs:
           - runner: [self-hosted, macos, arm64]
     runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     steps:
-      # `secrets.GITHUB_TOKEN` cannot read other private repos. The sibling
-      # clones and Nix's private inputs use an installation token from the
-      # org's CI Token Provider app instead.
-      #
-      # Spelled `secrets.` to match ci-reprobuild.yml, which is the only wiring
-      # in this repo observed to work: on run 33226741514 it minted a token that
-      # could read a private repo. isonim carries the
-      # app id BOTH as a repo secret and as the org variable
-      # `vars.CI_TOKEN_PROVIDER_APP_ID`; sibling repos that carry only the org
-      # variable (isonim-tui) must use `vars.` there.
-      - name: Generate CI token
-        id: app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
       # `submodules: recursive` is load-bearing: `src/isonim/layout/yoga`
       # (facebook/yoga) is a submodule that `yoga_bindings.nim` compiles from
       # source. A bare checkout leaves it empty. CI stayed green only because
@@ -116,7 +101,7 @@ jobs:
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: nix
-          gh-token: ${{ steps.app-token.outputs.token }}
+          gh-token: ${{ github.token }}
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
 

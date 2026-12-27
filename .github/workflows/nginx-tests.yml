@@ -37,6 +37,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   test-nginx:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -46,14 +49,6 @@ jobs:
     # builds, three client mutants and their Playwright runs). Wide margin for a cold Nix store.
     timeout-minutes: 60
     steps:
-      - name: Generate CI token
-        id: app-token
-        uses: actions/create-github-app-token@v2
-        with:
-          app-id: ${{ secrets.CI_TOKEN_PROVIDER_APP_ID }}
-          private-key: ${{ secrets.CI_TOKEN_PROVIDER_PRIVATE_KEY }}
-          owner: metacraft-labs
-
       # `submodules: recursive`: without the yoga submodule `repro exec`, and
       # with it node, is unavailable (see browser-tests.yml).
       - uses: actions/checkout@v4
@@ -64,7 +59,7 @@ jobs:
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: nix
-          gh-token: ${{ steps.app-token.outputs.token }}
+          gh-token: ${{ github.token }}
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
 
@@ -101,8 +96,8 @@ jobs:
           MCL_S3_ARTIFACTS_ENDPOINT: ${{ vars.MCL_S3_ARTIFACTS_ENDPOINT }}
           MCL_S3_ARTIFACTS_BUCKET: ${{ vars.MCL_S3_ARTIFACTS_BUCKET }}
           MCL_S3_ARTIFACTS_REGION: ${{ vars.MCL_S3_ARTIFACTS_REGION }}
-          AWS_ACCESS_KEY_ID: ${{ secrets.MCL_S3_ARTIFACTS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.MCL_S3_ARTIFACTS_SECRET_ACCESS_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ github.event_name != 'pull_request' && secrets.MCL_S3_ARTIFACTS_ACCESS_KEY_ID || '' }}
+          AWS_SECRET_ACCESS_KEY: ${{ github.event_name != 'pull_request' && secrets.MCL_S3_ARTIFACTS_SECRET_ACCESS_KEY || '' }}
           AWS_EC2_METADATA_DISABLED: "true"
           S3_OBJECT_PREFIX: test-logs/${{ github.run_id }}
         run: |
