@@ -32,6 +32,15 @@ block reportMissingSiblings:
         " is missing (listed in .github/sibling-repos); a test importing it" &
         " cannot compile. Clone it beside this checkout; the nimble store is" &
         " not consulted."
+# AddressSanitizer runtime for the `test-c` ASan lines, which pass
+# `-d:isonimAsanStaticRuntime`. The runtime is linked statically so it comes
+# first even when the shell preloads a library. Apple's clang refuses
+# `-static-libasan` ("static AddressSanitizer runtime is not supported on
+# darwin"), so on macOS the dynamic runtime that `-fsanitize=address` links
+# by itself is used instead.
+when defined(isonimAsanStaticRuntime) and not defined(macosx):
+  switch("passL", "-static-libasan")
+
 switch("path", "$projectDir/../../nim-faststreams")
 switch("path", "$projectDir/../../nim-stew")
 switch("path", "$projectDir/../../nim-everywhere/src")
