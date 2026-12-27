@@ -41,6 +41,17 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The Linux arm64 leg runs on the runner this job chooses: GitHub's hosted
+  # ubuntu-24.04-arm for a public repository, our own arm64 runners otherwise.
+  choose-linux-arm64:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    uses: metacraft-labs/devops-modules/.github/workflows/reusable-choose-runner.yml@146ea35853f859bcf78cc5da7fa53705a825da30
+    with:
+      preferred: ubuntu-24.04-arm
+      fallback: '["self-hosted","linux","arm64"]'
+
   # `just test` is `repro test`, which the `CI (reprobuild)` workflow runs; it
   # covers every leg of `test-c` and `test-js` (repro.nim reads both recipes).
   # This job runs the two recipes directly in the dev shell through `just
@@ -51,7 +62,8 @@ jobs:
   # recipes' `{{rq}}` prefix where the runner has RunQuota.
   test:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    name: Test (${{ join(matrix.runner, '-') }})
+    needs: choose-linux-arm64
+    name: Test (${{ join(matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on), '-') }})
     strategy:
       fail-fast: false
       matrix:
@@ -60,13 +72,13 @@ jobs:
         # single Nim. The former `nim-version` matrix (stable/2.0.0 via
         # jiro4989/setup-nim-action) does not apply here — Nim is fixed
         # by the flake, so we matrix only over the runner classes.
-        runner:
-          [
-            [self-hosted, linux, x64],
-            [self-hosted, linux, arm64],
-            [self-hosted, macos, arm64],
-          ]
-    runs-on: ${{ matrix.runner }}
+        include:
+          - runner: [self-hosted, linux, x64]
+          - os: linux
+            arch: arm64
+            # no `runner`: choose-linux-arm64 names it
+          - runner: [self-hosted, macos, arm64]
+    runs-on: ${{ matrix.runner || fromJSON(needs.choose-linux-arm64.outputs.runs_on) }}
     steps:
       # `secrets.GITHUB_TOKEN` cannot read other private repos. The sibling
       # clones and Nix's private inputs use an installation token from the
