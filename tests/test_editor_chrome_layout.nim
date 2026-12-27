@@ -2447,8 +2447,8 @@ proc sectionHeaderFor(sidebar: MockNode; label: string): MockNode =
 suite "Sidebar empty section":
   # An expanded section with no stories used to show nothing at all under
   # its header (the CodeTracer instance's Pages section). It now says what
-  # belongs there and how a workspace declares it, by the same rule that
-  # disables the section's quick-nav icon (M-EVP-9).
+  # belongs there, in words for the people who use the editor, by the same
+  # rule that disables the section's quick-nav icon (M-EVP-9).
 
   test "an expanded section with no stories says what belongs there":
     createRoot do (dispose: proc()):
@@ -2462,9 +2462,7 @@ suite "Sidebar empty section":
       require pagesNote != nil
       check pagesNote.styles.getOrDefault("display") == "block"
       let text = pagesNote.textContent
-      check "No pages" in text
-      check "page preview" in text
-      check "skPage" in text
+      check text == "No pages yet. The full screens of your app appear here."
       check sectionHeaderFor(sidebar, "Pages").attributes.getOrDefault(
         "data-section-empty") == "true"
       # The note is in the section's body, so collapsing the section hides
@@ -2474,11 +2472,18 @@ suite "Sidebar empty section":
       vm.sidebar.toggleSection(ssPages)
       check pagesNote.parent.styles.getOrDefault("display") == "none"
 
-      # Every empty section names its own kinds; the populated one shows
-      # its stories and no note.
-      check "skFlow" in sectionEmptyNote(sidebar, "user-journeys").textContent
-      check "skFoundation" in sectionEmptyNote(sidebar, "foundations").textContent
-      check "skGuideline" in sectionEmptyNote(sidebar, "guidelines").textContent
+      # Every section says what appears in it, in these words.
+      for (slug, words) in {
+          "user-journeys": "No user journeys yet. The steps people take through your app appear here.",
+          "pages": "No pages yet. The full screens of your app appear here.",
+          "components": "No components yet. Buttons, menus and other building blocks appear here.",
+          "foundations": "No foundations yet. Colors, fonts, spacing and icons appear here.",
+          "guidelines": "No guidelines yet. Advice on using the design, with examples, appears here."}:
+        let note = sectionEmptyNote(sidebar, slug)
+        require note != nil
+        checkpoint slug
+        check note.textContent == words
+      # The populated section shows its stories and no note.
       let componentsNote = sectionEmptyNote(sidebar, "components")
       require componentsNote != nil
       check componentsNote.styles.getOrDefault("display") == "none"

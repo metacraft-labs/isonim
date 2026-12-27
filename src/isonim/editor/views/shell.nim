@@ -233,32 +233,23 @@ func groupInSection(group: StoryGroup; section: SidebarSection): bool =
 
 func sectionEmptyText(section: SidebarSection): string =
   ## What an expanded section with no stories says in place of its tree:
-  ## what belongs in the section, and how a workspace puts it there (a
-  ## ``StoryGroup`` of the section's ``StoryKind`` in
-  ## ``EditorWorkspace.storyGroups``; ``groupInSection`` is the mapping).
-  ## Without it an empty section expands to nothing, which reads as a
-  ## failure to load rather than as a workspace that declares no such
-  ## stories.
+  ## that it is empty, and what appears there. Without it an empty section
+  ## expands to nothing, which reads as a failure to load.
+  ##
+  ## The people who use the editor read this, so it names no part of the
+  ## code. How a project fills a section is in the user documentation,
+  ## "What the sidebar sections show" (editor/workspace).
   case section
   of ssUserJourneys:
-    "No user journeys. A journey is a sequence of pages joined by the " &
-      "user's actions. A workspace lists one by declaring a story group " &
-      "of kind skFlow."
+    "No user journeys yet. The steps people take through your app appear here."
   of ssPages:
-    "No pages. A page is a whole screen with realistic data, shown in the " &
-      "page preview at a screen size. A workspace lists one by declaring " &
-      "a story group of kind skPage."
+    "No pages yet. The full screens of your app appear here."
   of ssComponents:
-    "No components. A component is one UI element in one state. A " &
-      "workspace lists one by declaring a story group of kind skComponent " &
-      "or skPattern."
+    "No components yet. Buttons, menus and other building blocks appear here."
   of ssFoundations:
-    "No foundations. Foundations are the design tokens and the vector " &
-      "symbols. A workspace lists them by declaring a story group of kind " &
-      "skFoundation or skVectorSymbol."
+    "No foundations yet. Colors, fonts, spacing and icons appear here."
   of ssGuidelines:
-    "No guidelines. A guideline is a usage rule with examples. A " &
-      "workspace lists one by declaring a story group of kind skGuideline."
+    "No guidelines yet. Advice on using the design, with examples, appears here."
 
 func groupShowsStoriesInSidebar(group: StoryGroup): bool =
   ## User Journeys are opened as journey rows; their step/page cards live on
@@ -1740,11 +1731,13 @@ proc renderSceneGraphPanel*[R, E](r: R; vm: EditorVM): E =
           role = "region", `aria-label` = "Layers",
           display = "flex", flex_direction = "column",
           border_top = "1px solid " & borderFaint,
-          # A sibling of the story tree, not a child of it. `flex-shrink: 0`
-          # plus `max-height: 45%` kept it from collapsing when the tree was
-          # long; now that the tree scrolls itself the panel can simply take
-          # its share of the column.
-          flex = "0 1 26%", min_height = "0",
+          # A sibling of the story tree, not a child of it. The tree scrolls
+          # itself, so the panel takes its share of the column. In a low
+          # window that share is less than four rows, so it has a floor:
+          # the 1px top border, the 40px header, the list's 8px of padding,
+          # four 22px rows and 1px to spare (138px). In a very low column
+          # the floor is 35% of the height, which leaves the tree the rest.
+          flex = "0 1 26%", min_height = "min(138px, 35%)",
           overflow = "hidden"):
       tdiv(`data-scene-graph-header` = "true",
             display = "flex", align_items = "center", gap = "6px",
@@ -2585,9 +2578,9 @@ proc renderSidebar*[R, E](r: R; vm: EditorVM): E =
               tdiv(ref = sectionGroupsHost,
                     display = "flex", flex_direction = "column", gap = "2px")
               # Shown, by ``bindSidebarSectionState``, only while the
-              # section has no stories: it says what belongs here and how
-              # a workspace declares it, so an expanded empty section is
-              # never a blank gap under its header.
+              # section has no stories: it says that the section is empty
+              # and what appears here, so an expanded empty section is never
+              # a blank gap under its header.
               tdiv(ref = sectionEmptyNote,
                     `data-sidebar-section-empty` = qnSectionId,
                     display = "none",

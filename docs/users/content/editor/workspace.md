@@ -57,6 +57,32 @@ let mine = newEditorWorkspace(
 `newEditorWorkspace` takes every field as a named default parameter, so
 a project only ever states the fields it actually owns.
 
+## What the sidebar sections show
+
+The sidebar always shows five sections. A section lists the story groups
+whose `kind` belongs to it:
+
+| Section | `StoryKind` | What to declare |
+|---------|-------------|-----------------|
+| User Journeys | `skFlow` | A sequence of pages joined by the user's actions |
+| Pages | `skPage` | A whole screen with realistic data |
+| Components | `skComponent`, `skPattern` | One UI element in one state, or a common composition such as a form |
+| Foundations | `skFoundation`, `skVectorSymbol` | Design tokens, and vector symbols such as icons |
+| Guidelines | `skGuideline` | A usage rule with examples |
+
+Until one of its groups has a story, a section says that it is empty and what
+appears there. Give the group and each of its items the same kind:
+
+```nim
+StoryGroup(
+  name: "Checkout", kind: skPage,
+  items: @[
+    StoryItem(name: "Empty cart", kind: skPage, group: "Checkout")])
+```
+
+The page preview asks the workspace's `previewHook` for a page's document. A
+hook that answers only `skComponent` stories leaves every page unsupported.
+
 ## Updating a live workspace
 
 `applyWorkspace(vm, workspace)` pushes a new `EditorWorkspace` snapshot
