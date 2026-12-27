@@ -46,10 +46,11 @@ type
 
   StreamBoundary = object
     ## A boundary whose fallback went into the shell and whose content is
-    ## sent in a later chunk: an entry of `StreamContext.boundaries`.
-    id*: string
+    ## sent in a later chunk: an entry of the context's `boundaries`. An
+    ## internal of this module, as is the `boundaries` table that holds it.
+    id: string
       ## The boundary's id in the page (`S:` and a number).
-    placeholder*: string
+    placeholder: string
       ## The fallback markup sent with the shell.
 
   StreamContext* = ref object
@@ -58,9 +59,11 @@ type
       ## Where the shell and the chunks are written.
     shell*: string
       ## The shell's markup, as rendered.
-    boundaries*: Table[string, StreamBoundary]
+    boundaries: Table[string, StreamBoundary]
       ## The streamed boundaries whose fallback is in the shell, by id.
-    resolvedBoundaries*: Table[string, string]
+      ## Internal, like `resolvedBoundaries`: a caller follows the stream
+      ## through `chunks` and `onCompleteAll`.
+    resolvedBoundaries: Table[string, string]
       ## The markup each of those boundaries sent, by id.
     shellEmitted*: bool
       ## True once the shell has been written.
