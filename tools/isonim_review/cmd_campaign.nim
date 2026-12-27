@@ -380,23 +380,12 @@ proc cmdCampaignStart*(cfg: ReviewConfig; opts: CampaignStartOptions): int =
 
 proc httpGet(daemonUrl, path: string; timeoutMs = 10_000):
     tuple[code: int; body: string] =
-  let client = newHttpClient(timeout = timeoutMs)
-  defer: client.close()
-  let resp = client.request(daemonUrl & path, httpMethod = HttpGet,
-                            headers = withReviewToken(daemonUrl, []))
-  let status = parseInt(resp.status.split(' ')[0])
-  return (code: status, body: resp.body)
+  reviewDaemonFetch(daemonUrl & path, HttpGet, timeoutMs = timeoutMs)
 
 proc httpPostJson(daemonUrl, path, body: string; timeoutMs = 10_000):
     tuple[code: int; body: string] =
-  let client = newHttpClient(timeout = timeoutMs)
-  defer: client.close()
-  let headers = withReviewToken(daemonUrl, [("Content-Type", "application/json")])
-  let resp = client.request(daemonUrl & path,
-                            httpMethod = HttpPost,
-                            body = body, headers = headers)
-  let status = parseInt(resp.status.split(' ')[0])
-  return (code: status, body: resp.body)
+  reviewDaemonFetch(daemonUrl & path, HttpPost, body,
+    [("Content-Type", "application/json")], timeoutMs)
 
 proc cmdCampaignList*(cfg: ReviewConfig; opts: CampaignListOptions): int =
   let baseUrl =

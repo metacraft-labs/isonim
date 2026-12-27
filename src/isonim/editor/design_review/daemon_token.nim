@@ -23,7 +23,7 @@
 ## if it is a regular file of the reader's user with mode 0600 holding
 ## exactly the 64 digits and an optional newline.
 
-import std/[httpcore, net, os, oserrors, posix, strtabs, strutils, sysrand, uri]
+import std/[httpclient, httpcore, net, os, oserrors, posix, strtabs, strutils, sysrand, uri]
 import ../../server/constant_time
 
 const
@@ -291,6 +291,29 @@ proc withReviewToken*(daemonUrl: string;
   var all = @headers
   all.add (ReviewTokenHeader, reviewTokenForUrl(daemonUrl))
   newHttpHeaders(all)
+
+type
+  ReviewDaemonAnswer* = tuple[code: int, body: string]
+    ## The daemon's answer to `reviewDaemonFetch`: its status code (0 when
+    ## the status line has none) and its body.
+
+proc reviewDaemonFetch*(url: string; httpMethod: HttpMethod; body = "";
+                        headers: openArray[(string, string)] = [];
+                        timeoutMs = 10_000): ReviewDaemonAnswer =
+  ## Send one request, with the launch token (`withReviewToken`), to the
+  ## daemon at `url` (its base URL and the path), and return the daemon's
+  ## answer as it came. No other request follows, whatever the answer: one
+  ## that points to another URL is returned as it is, so the token goes to
+  ## `url`'s daemon and nowhere else. Every command-line and library client
+  ## that sends the token sends it through here (`connectReviewDaemon` for
+  ## the event streams). Raises `ReviewTokenError` as `withReviewToken` does,
+  ## before any connection, and what the HTTP client raises.
+  let all = withReviewToken(url, headers)
+  let client = newHttpClient(maxRedirects = 0, timeout = timeoutMs)
+  defer: client.close()
+  let resp = client.request(url, httpMethod = httpMethod, body = body, headers = all)
+  let code = try: parseInt(resp.status.split(' ')[0]) except ValueError: 0
+  (code: code, body: resp.body)
 
 proc reviewTokenMatches*(presented: openArray[string]; token: string): bool =
   ## Whether `presented` (the request's values of `X-IsoNim-Review-Token`)

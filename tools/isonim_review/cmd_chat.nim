@@ -109,14 +109,8 @@ proc readSseEvent*(sock: Socket): tuple[event: SseEvent; eof: bool] =
 
 proc createSession*(daemonUrl: string): string =
   ## POST /api/agent/sessions and return the session id.
-  let client = newHttpClient(timeout = 30_000)
-  defer: client.close()
-  let headers = withReviewToken(daemonUrl, [("Content-Type", "application/json")])
-  let resp = client.request(daemonUrl & "/api/agent/sessions",
-                            httpMethod = HttpPost,
-                            body = "{}", headers = headers)
-  let body = resp.body
-  let status = parseInt(resp.status.split(' ')[0])
+  let (status, body) = reviewDaemonFetch(daemonUrl & "/api/agent/sessions",
+    HttpPost, "{}", [("Content-Type", "application/json")], 30_000)
   if status != 200:
     error "agent session creation rejected", status = status, body = body
     raise newException(IOError,
@@ -132,12 +126,9 @@ proc cancelSession*(daemonUrl, sessionId: string) =
   ## Fire-and-forget cancel.  Swallows errors — the daemon side may
   ## already have cleaned up.
   try:
-    let client = newHttpClient(timeout = 5_000)
-    defer: client.close()
-    let headers = withReviewToken(daemonUrl, [("Content-Type", "application/json")])
     let body = $(%* {"sessionId": sessionId})
-    discard client.request(daemonUrl & "/api/agent/cancel",
-                           httpMethod = HttpPost, body = body, headers = headers)
+    discard reviewDaemonFetch(daemonUrl & "/api/agent/cancel", HttpPost, body,
+      [("Content-Type", "application/json")], 5_000)
   except CatchableError as e:
     debug "cancel-session HTTP call failed", reason = e.msg
 
