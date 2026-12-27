@@ -242,17 +242,25 @@ def review_token_file_for(daemon_url: str, explicit: str = "") -> str:
 
 def is_loopback_url(url: str) -> bool:
     """Whether ``url``'s host is ``localhost`` or a loopback IP address, as
-    written (a name or number that only resolves to one is not)."""
+    written (a name or number that only resolves to one is not). A zone
+    after ``%`` is accepted on the IPv6 address only."""
     try:
         host = urllib.parse.urlsplit(url).hostname or ""
     except ValueError:
         return False
     if host == "localhost":
         return True
+    address, zone, _ = host.partition("%")
     try:
-        return ipaddress.ip_address(host.split("%")[0]).is_loopback
+        ip = ipaddress.ip_address(address)
     except ValueError:
         return False
+    return ip.is_loopback and (not zone or ip.version == 6)
+
+
+class DaemonTokenUnavailable(Exception):
+    """There is no launch token to send to the daemon: its URL is not loopback,
+    or its token file is missing or unsafe. Nothing is sent to it."""
 
 
 def daemon_review_token(daemon_url: str, path: str) -> str | None:
@@ -1151,10 +1159,14 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             def authorize(admit=False):
                 admission = dict(params)
                 admission["admit"] = admit
-                headers = {"Content-Type": "application/json", "X-IsoNim-Control": self.headers.get("X-IsoNim-Control", "")}
+                # Without the daemon's token nothing goes to it, the control
+                # credential included (the URL is not loopback, or the file
+                # is missing or unsafe): `DaemonTokenUnavailable` is a 502.
                 token = daemon_review_token(self.daemon_url, self.review_token_file)
-                if token is not None:
-                    headers[REVIEW_TOKEN_HEADER] = token
+                if token is None:
+                    raise DaemonTokenUnavailable()
+                headers = {"Content-Type": "application/json", "X-IsoNim-Control": self.headers.get("X-IsoNim-Control", ""),
+                           REVIEW_TOKEN_HEADER: token}
                 request = urllib.request.Request(self.daemon_url + "/api/editor/rpc",
                     data=json.dumps({"jsonrpc": "2.0", "id": "source", "method": "editor.source-authorize", "params": admission}).encode(),
                     headers=headers)
@@ -1218,6 +1230,8 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             if os.environ.get("ISONIM_SOURCE_DIAGNOSTICS") == "timing":
                 # Private developer diagnostics: no credentials/source payload.
                 self.log_message("inspector-source-timing %s", json.dumps({**timings, "bytes": len(data)}))
+        except DaemonTokenUnavailable:
+            return self.send_error(502, "Editor daemon token unavailable")
         except (KeyError, ValueError, OSError, urllib.error.URLError, subprocess.SubprocessError) as error:
             data = json.dumps({"ok": False, "diagnostic": str(error)}).encode()
             self.send_response(400)

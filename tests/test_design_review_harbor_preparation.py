@@ -29,6 +29,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import secrets
 import signal
 import socket
 import subprocess
@@ -36,6 +37,7 @@ import tempfile
 import threading
 import time
 import unittest
+import unittest.mock
 
 from helpers.editor_process_observer import process_observer
 from helpers.repro_workspace_fixture import create_workspace, install_cli
@@ -171,7 +173,7 @@ root=pathlib.Path.cwd()
 socket_=socket.socket();socket_.bind(('127.0.0.1',0));socket_.listen()
 (root/'producer-port').write_text(str(socket_.getsockname()[1]))
 with (root/'starts').open('a') as f:f.write(str(os.getpid())+'\\n')
-(root/'authority.json').write_text(json.dumps({k:k in os.environ for k in ['ISONIM_EDITOR_BROWSER_BOOTSTRAP','ISONIM_INTERNAL_HARBOR_EPOCH']}))
+(root/'authority.json').write_text(json.dumps({k:k in os.environ for k in ['ISONIM_EDITOR_BROWSER_BOOTSTRAP','ISONIM_INTERNAL_HARBOR_EPOCH','ISONIM_REVIEW_TOKEN_FILE']}))
 while not (root/'release').exists():time.sleep(.02)
 if (root/'fail').exists():raise SystemExit(19)
 (root/'build/bin').mkdir(parents=True,exist_ok=True)
@@ -213,6 +215,13 @@ server.serve_forever()
             self.assertEqual(alias.resolve(), self.repo)
             self.environ['ISONIM_AGENT_HARBOR_SIBLING'] = str(alias)
         self.environ['ISONIM_EDITOR_BROWSER_BOOTSTRAP'] = 'test-browser-authority'
+        # Each daemon writes its launch token to the file
+        # `ISONIM_REVIEW_TOKEN_FILE` names (`start`), which the Harbor runtime
+        # and its producer must not inherit. The test reads the token through
+        # its own copy of the variable, restored after the test.
+        environ_patch = unittest.mock.patch.dict(os.environ)
+        environ_patch.start()
+        self.addCleanup(environ_patch.stop)
         self.environ['ISONIM_REVIEW_PORT'] = '0'
         self.config = self.root / 'review.toml'
         self.config.write_text('[store]\npath = ' + json.dumps(str(self.root / 'store')) + '\n')
@@ -246,8 +255,13 @@ server.serve_forever()
                 (self.repo/path).unlink(missing_ok=True)
 
     def start(self, environ=None):
+        # One token file per daemon (they run one at a time), named in its
+        # environment and in this process's, where `review_headers` reads it.
+        environ = dict(environ or self.environ)
+        token_file = str(self.root / f'review-{secrets.token_hex(4)}.token')
+        environ['ISONIM_REVIEW_TOKEN_FILE'] = os.environ['ISONIM_REVIEW_TOKEN_FILE'] = token_file
         process = subprocess.Popen([str(self.cli), 'serve', '--agent-routes-only', '--config', str(self.config)],
-                                   env=environ or self.environ, stdout=subprocess.DEVNULL,
+                                   env=environ, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.PIPE, text=True)
         self.daemons.append(process)
         lines = queue.Queue()
@@ -392,7 +406,8 @@ server.serve_forever()
                 self.assert_responsive(port, scope)
             self.assertEqual(len((self.repo / 'starts').read_text().splitlines()), 1)
             self.assertEqual(json.loads((self.repo / 'authority.json').read_text()),
-                             {'ISONIM_EDITOR_BROWSER_BOOTSTRAP':False,'ISONIM_INTERNAL_HARBOR_EPOCH':False})
+                             {'ISONIM_EDITOR_BROWSER_BOOTSTRAP':False,'ISONIM_INTERNAL_HARBOR_EPOCH':False,
+                              'ISONIM_REVIEW_TOKEN_FILE':False})
             aborted = socket.create_connection(('127.0.0.1',port),timeout=1)
             aborted.sendall(f'POST /api/agent/sessions HTTP/1.1\r\nHost: localhost:{port}\r\n'
                             f'X-IsoNim-Review-Token: {review_headers(port)["X-IsoNim-Review-Token"]}\r\n'

@@ -80,7 +80,10 @@ proc legacyClaudeCodeSubprocessBackend*(): AgentBackend
       args.add "--image"
       args.add p
     args.add prompt
-    let p = startProcess(bin, args = args, options = {poUsePath})
+    # The agent gets neither the daemon's token file nor the browser's
+    # bootstrap credential.
+    let p = startProcess(bin, args = args, env = childEnvironment(),
+                         options = {poUsePath})
     defer: p.close()
     let stdoutRead = p.outputStream.readAll()
     let exitCode = p.waitForExit()

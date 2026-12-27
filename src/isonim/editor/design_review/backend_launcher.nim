@@ -45,6 +45,7 @@ import std/[net, os, osproc, times]
 
 import isonim/editor/types
 import ./brief_format
+import ./daemon_token
 
 type
   LauncherSpawnError* = object of CatchableError
@@ -240,7 +241,9 @@ proc launchBackend*(spec: LauncherSpec;
 
   let process =
     try:
-      startProcess(spec.binaryPath, args = args,
+      # A render backend needs neither the daemon's token file nor the
+      # browser's bootstrap credential.
+      startProcess(spec.binaryPath, args = args, env = childEnvironment(),
                    options = {poStdErrToStdOut, poUsePath})
     except OSError as e:
       raise newException(LauncherSpawnError,

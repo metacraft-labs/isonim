@@ -27,11 +27,19 @@
 ##      `withReviewToken`); for any other host it raises before reading the
 ##      file, and the CLI (`campaign list --daemon`) exits 2 with the reason
 ##      (no trace), without sending a request and without the token in its
-##      output.
+##      output. A zone after `%` counts on the IPv6 loopback address only.
+##      The reason names the daemon URL without its user name or password.
+##   6. The event-stream clients (`chat`'s prompt stream, `campaign start`)
+##      connect through `connectReviewDaemon`, which refuses a URL that is
+##      not loopback as written before connecting, and then connects to the
+##      host it checked: URLs that resolve to a 127.0.0.1 listener but are
+##      not loopback as written raise `ReviewTokenError` and leave no
+##      connection waiting; the loopback URL connects (the positive control).
 
-import std/[httpcore, os, osproc, posix, strtabs, strutils, tempfiles, times, unittest]
+import std/[httpcore, net, os, osproc, posix, strtabs, strutils, tempfiles, times, unittest]
 
 import isonim/editor/design_review/daemon_token
+import ../tools/isonim_review/cmd_chat
 
 const
   RepoRoot = currentSourcePath().parentDir.parentDir
@@ -235,7 +243,8 @@ suite "isonim-review daemon: the launch token file (SEC-972)":
       if saved.len > 0: putEnv(ReviewTokenFileEnv, saved) else: delEnv(ReviewTokenFileEnv)
     # Positive control: every loopback form gets the token.
     for url in ["http://127.0.0.1:8113", "http://localhost:8113", "http://LOCALHOST:8113",
-                "http://127.0.0.2:8113", "http://[::1]:8113", "http://127.0.0.1:8113/base"]:
+                "http://127.0.0.2:8113", "http://[::1]:8113", "http://[::1%25lo]:8113",
+                "http://127.0.0.1:8113/base"]:
       checkpoint(url)
       check isLoopbackDaemonUrl(url)
       check reviewTokenForUrl(url) == token
@@ -245,7 +254,8 @@ suite "isonim-review daemon: the launch token file (SEC-972)":
     for url in ["http://192.0.2.1:8113", "http://10.0.2.2:8113", "http://0.0.0.0:8113",
                 "http://example.invalid:8113", "http://[2001:db8::1]:8113",
                 "http://2130706433:8113", "http://127.0.0.1.example.invalid:8113",
-                "http://localhost.example.invalid:8113", "http://:8113", "not a url"]:
+                "http://localhost.example.invalid:8113", "http://:8113", "not a url",
+                "http://127.0.0.1%25lo:8113", "http://[2001:db8::1%25lo]:8113"]:
       checkpoint(url)
       check not isLoopbackDaemonUrl(url)
       expect ReviewTokenError:
@@ -262,4 +272,62 @@ suite "isonim-review daemon: the launch token file (SEC-972)":
     check "Traceback" notin o and "unhandled exception" notin o
     check token notin o
     check epochTime() - started < 5
+    # The reason names the URL without its user name or password.
+    const Secret = "pass-word-marker"
+    let withUser = "http://someone:" & Secret & "@192.0.2.1:8113"
+    try:
+      discard reviewTokenForUrl(withUser)
+      check false
+    except ReviewTokenError as e:
+      check Secret notin e.msg
+      check "someone" notin e.msg
+      check "192.0.2.1:8113" in e.msg
+    let (o2, code2) = execCmdEx(quoteShellCommand([CliPath, "campaign", "list",
+      "--daemon", withUser]) & " 2>&1")
+    check code2 == 2
+    check "not loopback" in o2
+    check Secret notin o2
+
+  test "test_the_event_stream_clients_check_before_connecting":
+    let dir = privateDir()
+    defer: removeDir(dir)
+    let file = dir / "token"
+    let token = mintReviewToken()
+    publishReviewToken(file, token)
+    let saved = getEnv(ReviewTokenFileEnv)
+    putEnv(ReviewTokenFileEnv, file)
+    defer:
+      if saved.len > 0: putEnv(ReviewTokenFileEnv, saved) else: delEnv(ReviewTokenFileEnv)
+    let listener = newSocket()
+    defer: listener.close()
+    listener.setSockOpt(OptReuseAddr, true)
+    listener.bindAddr(Port(0), "127.0.0.1")
+    listener.listen()
+    let port = int(listener.getLocalAddr()[1])
+    proc waiting(): bool =
+      ## Whether a connection is waiting to be accepted (300 ms).
+      var fds = [TPollfd(fd: cint(listener.getFd()), events: POLLIN)]
+      posix.poll(addr fds[0], 1, 300) > 0
+    let ignoreText = proc(chunk: string) {.closure.} = discard
+    let ignoreUpdate = proc(event: SseEvent) {.closure.} = discard
+    let ignoreEnd = proc(stopReason: string) {.closure.} = discard
+    for host in ["127.1", "2130706433", "127.0.0.1%25lo"]:
+      let url = "http://" & host & ":" & $port
+      checkpoint(url)
+      expect ReviewTokenError:
+        discard connectReviewDaemon(url)
+      expect ReviewTokenError:
+        submitPromptStream(url, "session", "prompt", ignoreText,
+                           ignoreUpdate, ignoreEnd)
+      check not waiting()
+    # Positive control: the loopback URL connects, to the host it names.
+    let conn = connectReviewDaemon("http://127.0.0.1:" & $port & "/base/")
+    check conn.token == token
+    check conn.hostHeader == "127.0.0.1:" & $port
+    check conn.basePath == "/base"
+    check waiting()
+    var accepted: Socket
+    listener.accept(accepted)
+    accepted.close()
+    conn.socket.close()
 

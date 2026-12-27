@@ -23,8 +23,18 @@ The claims, against the real launcher command line:
    the proxy is admitted by the daemon, the same request straight to the
    daemon without the token is refused (401), and the directory is gone
    once the proxy has stopped.
+6. The proxy's source-operation route asks the daemon to authorize the
+   operation with the editor control credential. With no token to send (a
+   daemon URL that is not loopback as written, or a missing token file) it
+   is a 502 and nothing reaches the daemon, the control credential included;
+   with the loopback URL and the token file, the request arrives with the
+   token (the positive control).
+7. The loopback check reads the URL as written: `localhost`, 127.0.0.0/8
+   and `::1` (with a zone on the IPv6 address only) are loopback; a zone on
+   an IPv4 address, a number that only resolves to 127.0.0.1, and other
+   hosts are not.
 
-The daemon of claims 1-4 is a capture server on an ephemeral 127.0.0.1 port
+The daemon of claims 1-4 and 6 is a capture server on an ephemeral 127.0.0.1 port
 given with `--daemon-url`. Every listener is on 127.0.0.1.
 """
 import http.client
@@ -218,6 +228,44 @@ class ReviewTokenInjection(unittest.TestCase):
         port = self.start(('--daemon-token-file', str(token_file)))
         self.assertEqual(ask(port)[0], 200)
         self.assertEqual(self.daemon.tokens, [[token]])
+
+    def test_the_source_route_sends_nothing_without_the_daemon_s_token(self):
+        token_file = self.directory / 'review.token'
+        token = self.remember(write_token(token_file))
+        control = {'X-IsoNim-Control': 'control-credential-' + secrets.token_hex(8)}
+        # The source route is served only with a daemon binary; the daemon
+        # is asked to authorize before the binary is used.
+        source = ('--daemon-binary', str(self.directory / 'no-such-binary'))
+        cases = [(host, ('--daemon-token-file', str(token_file))) for host in ('2130706433', '127.1')]
+        cases.append(('127.0.0.1', ('--daemon-token-file', str(self.directory / 'missing.token'))))
+        for host, args in cases:
+            with self.subTest(host=host, args=args):
+                port = self.start((*args, *source), daemon_host=host)
+                status, reply = ask(port, 'POST', '/api/editor/source/operation', control)
+                type(self).texts.append(reply)
+                self.assertEqual(status, 502, (host, reply))
+                self.assertEqual(self.daemon.tokens, [])
+        # Positive control: the loopback URL with the token file reaches the
+        # daemon, with the token.
+        port = self.start(('--daemon-token-file', str(token_file), *source))
+        ask(port, 'POST', '/api/editor/source/operation', control)
+        self.assertEqual(self.daemon.tokens, [[token]])
+
+    def test_the_loopback_check_reads_the_url_as_written(self):
+        sys.path.insert(0, str(ROOT / 'tools'))
+        try:
+            import editor_server
+        finally:
+            sys.path.pop(0)
+        for url in ('http://localhost:1/', 'http://127.0.0.1:1/', 'http://127.0.0.2:1/',
+                    'http://[::1]:1/', 'http://[::1%25lo]:1/'):
+            with self.subTest(url=url):
+                self.assertTrue(editor_server.is_loopback_url(url))
+        for url in ('http://127.0.0.1%25lo:1/', 'http://2130706433:1/', 'http://127.1:1/',
+                    'http://192.0.2.1:1/', 'http://[2001:db8::1]:1/', 'http://[2001:db8::1%25lo]:1/',
+                    'http://localhost.example.invalid:1/', 'http://:1/', 'not a url'):
+            with self.subTest(url=url):
+                self.assertFalse(editor_server.is_loopback_url(url))
 
     def test_with_the_real_daemon_the_proxy_s_requests_are_admitted(self):
         binary = ROOT / 'build/bin/isonim-review'

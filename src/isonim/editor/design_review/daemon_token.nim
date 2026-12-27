@@ -23,13 +23,24 @@
 ## if it is a regular file of the reader's user with mode 0600 holding
 ## exactly the 64 digits and an optional newline.
 
-import std/[httpcore, net, os, oserrors, posix, strutils, sysrand, uri]
+import std/[httpcore, net, os, oserrors, posix, strtabs, strutils, sysrand, uri]
 import ../../server/constant_time
 
 const
   ReviewTokenHeader* = "X-IsoNim-Review-Token"
   ReviewTokenFileEnv* = "ISONIM_REVIEW_TOKEN_FILE"
   ReviewTokenHexLen* = 64
+  WithheldFromChildren* = [ReviewTokenFileEnv, "ISONIM_EDITOR_BROWSER_BOOTSTRAP"]
+    ## What no process the daemon or a command-line client starts (an agent,
+    ## the Harbor runtime and what it runs) may inherit: the variable that
+    ## names the daemon's token file, and the browser's bootstrap credential.
+
+proc childEnvironment*(): StringTableRef =
+  ## This process's environment without `WithheldFromChildren`, for a child
+  ## process.
+  result = newStringTable(modeCaseSensitive)
+  for key, value in envPairs(): result[key] = value
+  for key in WithheldFromChildren: result.del(key)
 
 type
   ReviewTokenError* = object of CatchableError
@@ -185,12 +196,13 @@ proc daemonUrlPort*(daemonUrl: string): int =
   else: 80
 
 proc isLoopbackAddress*(address: string): bool =
-  ## An IP address in `127.0.0.0/8` or `::1`, written as one (a zone after
-  ## `%` aside).
+  ## An IP address in `127.0.0.0/8` or `::1`, written as one. A zone after
+  ## `%` is accepted on the IPv6 address only.
+  let parts = address.split('%', maxsplit = 1)
   try:
-    let ip = parseIpAddress(address.split('%')[0])
+    let ip = parseIpAddress(parts[0])
     case ip.family
-    of IpAddressFamily.IPv4: ip.address_v4[0] == 127
+    of IpAddressFamily.IPv4: parts.len == 1 and ip.address_v4[0] == 127
     of IpAddressFamily.IPv6: ip == parseIpAddress("::1")
   except ValueError:
     false
@@ -202,15 +214,58 @@ proc isLoopbackDaemonUrl*(daemonUrl: string): bool =
   let host = parseUri(daemonUrl).hostname
   host.toLowerAscii == "localhost" or isLoopbackAddress(host)
 
+proc displayDaemonUrl*(daemonUrl: string): string =
+  ## `daemonUrl` for a message: without any user name or password.
+  var parsed = parseUri(daemonUrl)
+  if parsed.username.len == 0 and parsed.password.len == 0: return daemonUrl
+  parsed.username = ""
+  parsed.password = ""
+  $parsed
+
 proc reviewTokenForUrl*(daemonUrl: string): string =
   ## The launch token of the daemon at `daemonUrl`, from
   ## `$ISONIM_REVIEW_TOKEN_FILE`, else the default file for its port.
   ## Raises `ReviewTokenError`, without reading any file, when `daemonUrl`
   ## is not a loopback URL (`isLoopbackDaemonUrl`).
   if not isLoopbackDaemonUrl(daemonUrl):
-    raise newException(ReviewTokenError, "daemon URL " & daemonUrl &
+    raise newException(ReviewTokenError, "daemon URL " &
+      displayDaemonUrl(daemonUrl) &
       " is not loopback; the review daemon's launch token is sent only to a loopback daemon")
   readReviewToken(reviewTokenFileFor("", daemonUrlPort(daemonUrl)))
+
+type
+  DaemonConnection* = object
+    ## A connection `connectReviewDaemon` opened.
+    socket*: Socket
+    hostHeader*: string  ## The `Host` value: host (IPv6 in brackets) and port.
+    basePath*: string    ## The URL's path without a trailing `/`; "" for none.
+    token*: string       ## The daemon's launch token.
+
+proc connectReviewDaemon*(daemonUrl: string;
+                          timeoutMs = 5_000): DaemonConnection =
+  ## Open a connection to the daemon at `daemonUrl` for a request written by
+  ## hand (the event-stream clients). The token is read first, so a URL that
+  ## is not loopback raises `ReviewTokenError` before any connection; the
+  ## connection then goes to the host `isLoopbackDaemonUrl` checked (one
+  ## parse of the URL, `parseUri`). Raises `OSError` when the connection
+  ## fails.
+  result.token = reviewTokenForUrl(daemonUrl)
+  let parsed = parseUri(daemonUrl)
+  let host = parsed.hostname
+  let port = daemonUrlPort(daemonUrl)
+  let v6 = ':' in host
+  result.hostHeader = (if v6: "[" & host & "]" else: host) & ":" & $port
+  result.basePath =
+    if parsed.path.len == 0 or parsed.path == "/": ""
+    elif parsed.path.endsWith("/"): parsed.path[0 .. ^2]
+    else: parsed.path
+  let socket = newSocket(if v6: Domain.AF_INET6 else: Domain.AF_INET)
+  try:
+    socket.connect(host, Port(port), timeoutMs)
+  except CatchableError as e:
+    socket.close()
+    raise e
+  result.socket = socket
 
 proc withReviewToken*(daemonUrl: string;
                       headers: openArray[(string, string)]): HttpHeaders =
