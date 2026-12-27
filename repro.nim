@@ -53,7 +53,7 @@
 ## canonical Nim-consumer recipes ``nim-agents/repro.nim`` (four-sibling
 ## consumer) and ``nim-agent-harbor/repro.nim`` (single-sibling consumer):
 ##
-## * Declares the toolchain floor via ``uses:`` (``nim`` + ``gcc``) plus the
+## * Declares the toolchain floor via ``uses:`` (``nim`` + ``gcc``, or ``clang`` on macOS) plus the
 ##   six sibling ``uses:`` edges. Mirrors the nimble file's
 ##   ``requires "nim >= 2.0.0"``.
 ## * Declares ``library isonim`` — the importable umbrella
@@ -371,7 +371,7 @@
 ## ``isonim-render-serve``.
 ##
 ## **Tool provisioning.** ``defaultToolProvisioning "path"`` matches the
-## canonical recipes: the nix dev shell puts ``nim`` + ``gcc`` on ``PATH``,
+## canonical recipes: the nix dev shell puts ``nim`` + ``gcc`` (``clang`` on macOS) on ``PATH``,
 ## so the weak-local PATH resolver is the right default. It is also required
 ## for the ``uses:`` declarations to resolve at all ("typed tool provisioning
 ## is required for uses declarations").
@@ -1053,10 +1053,14 @@ package isonim:
     # Toolchain floor — the PATH-resolvable binaries the build needs.
     # ``nim`` compiles every test binary (the ``buildNimUnittest.build``
     # edges below, matching the nimble file's ``requires "nim >= 2.0.0"``);
-    # ``gcc`` is the C back-end ``nim c`` shells out to. Sufficient for the
-    # path-mode resolver under ``nix develop``.
+    # the C back-end ``nim c`` shells out to is ``clang`` on macOS and
+    # ``gcc`` elsewhere.
+    # Sufficient for the path-mode resolver under ``nix develop``.
     "nim >=2.0"
-    "gcc >=12"
+    when defined(macosx):
+      "clang >=14"
+    else:
+      "gcc >=12"
 
     # FUP-E2 JS-backend suite: ``node`` runs the ``nim js`` output (the
     # ``build/js-test/<stem>.js`` files) and drives the Tailwind extract
