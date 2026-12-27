@@ -15,8 +15,13 @@
 ##   2. No module but `daemon_token.nim` builds a request with the token
 ##      itself: every client sends it through `reviewDaemonFetch` (or, for
 ##      the event streams, `connectReviewDaemon`), so claim 1 covers them all.
+##   3. For a daemon URL naming `localhost` a client connects to 127.0.0.1,
+##      where the daemon listens, and names it in `Host`: with the daemon on
+##      127.0.0.1 and another listener on `::1` at the same port, the daemon
+##      gets every request, with the token, and the other gets nothing.
+##      (Skipped, saying so, where `::1` cannot be listened on.)
 
-import std/[json, os, osproc, sequtils, streams, strutils, tempfiles, unittest]
+import std/[json, net, os, osproc, sequtils, streams, strutils, tempfiles, unittest]
 
 import isonim/editor/design_review/daemon_token
 import isonim/editor/design_review/agent_dispatch
@@ -149,6 +154,38 @@ suite "the review daemon's clients":
         for r in other.requests:
           checkpoint($r)
           check token notin r.tokens
+
+  test "test_localhost_is_the_address_the_daemon_listens_on":
+    withTokenFile:
+      let daemon = startCapture(dir, "daemon-v4", "ok")
+      defer: stop(daemon)
+      var other: Capture
+      var listening = true
+      try: other = startCapture(dir, "other-v6", "ok", "::1", daemon.port)
+      except CatchableError: listening = false
+      if not listening:
+        checkpoint("no listener on [::1]:" & $daemon.port & " here")
+        skip()
+      else:
+        defer: stop(other)
+        let base = "http://localhost:" & $daemon.port
+        check createSession(base) == "captured-session"
+        var code = 0
+        newEditorHttpClient(base).httpGet("/api/design-review/runs/r1",
+          proc(r: HttpCallbackResult) = code = r.statusCode)
+        check code == 200
+        let conn = connectReviewDaemon(base)
+        check conn.hostHeader == "127.0.0.1:" & $daemon.port
+        conn.socket.send("GET /api/agent/health-of-the-stream HTTP/1.1\c\LHost: " &
+                         conn.hostHeader & "\c\L" & ReviewTokenHeader & ": " &
+                         conn.token & "\c\LConnection: close\c\L\c\L")
+        discard conn.socket.recv(1, 5_000)
+        conn.socket.close()
+        let paths = daemon.requests.mapIt(it["path"].getStr)
+        check paths == @["/api/agent/sessions", "/api/design-review/runs/r1",
+                         "/api/agent/health-of-the-stream"]
+        for r in daemon.requests: check r.tokens == @[token]
+        check other.requests.len == 0
 
   test "test_only_daemon_token_builds_a_request_with_the_token":
     var builders: seq[string]

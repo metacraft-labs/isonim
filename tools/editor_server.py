@@ -247,7 +247,10 @@ def daemon_endpoint(url: str) -> tuple[str, int, str] | None:
     written: 127.0.0.0/8 or ``::1``, with no zone after ``%`` (a zone is not
     part of the address, and the name in it may be looked up), and a name or
     number that only resolves to one does not count. A call connects to the
-    host returned here, never to another spelling of it."""
+    host returned here, never to another spelling of it. ``localhost`` is
+    ``127.0.0.1``, the address the daemon's own ``--bind localhost`` listens
+    on: the name is not looked up, so a listener on another address it may
+    name gets nothing."""
     try:
         parts = urllib.parse.urlsplit(url)
         host = parts.hostname or ""
@@ -258,7 +261,7 @@ def daemon_endpoint(url: str) -> tuple[str, int, str] | None:
         return None
     path = parts.path.rstrip("/")
     if host == "localhost":
-        return host, port, path
+        return "127.0.0.1", port, path
     if "%" in host:
         return None
     try:

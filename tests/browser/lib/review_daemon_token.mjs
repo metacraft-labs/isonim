@@ -33,9 +33,10 @@ export function reviewTokenCurlArgs(port, env = process.env) {
   return `-H '${REVIEW_TOKEN_HEADER}: ${reviewToken(port, env)}'`;
 }
 
-// The loopback origins of the daemon on `port`.
+// The daemon's origin for the token: `http://127.0.0.1:<port>`, the address
+// the daemon listens on. A name is not one: what it reaches is not checked.
 export function reviewDaemonOrigins(port) {
-  return [`http://127.0.0.1:${port}`, `http://localhost:${port}`];
+  return [`http://127.0.0.1:${port}`];
 }
 
 // Adds the launch token to the requests `context` (a Playwright browser

@@ -237,8 +237,8 @@ proc displayDaemonUrl*(daemonUrl: string): string =
 type
   ReviewDaemonEndpoint* = object
     ## Where a client connects for a daemon URL (`reviewDaemonEndpoint`).
-    host*: string  ## The host as checked: `localhost`, or a loopback IP
-                   ## address in its usual form.
+    host*: string  ## The loopback IP address as checked, in its usual
+                   ## form; `127.0.0.1` for `localhost`.
     port*: int
     path*: string  ## The URL's path without a trailing `/`, and its query.
 
@@ -259,7 +259,9 @@ proc reviewDaemonEndpoint*(daemonUrl: string): ReviewDaemonEndpoint =
   ## without its user name or password, unless `daemonUrl` is an `http` URL
   ## whose host is `localhost` or a loopback IP address as written
   ## (`isLoopbackAddress`): the daemon listens on loopback only, and its
-  ## launch token is sent to no other host.
+  ## launch token is sent to no other host. `localhost` is `127.0.0.1`, the
+  ## address the daemon's own `--bind localhost` listens on: the name is not
+  ## looked up, so a listener on another address it may name gets nothing.
   let parsed = parseUri(daemonUrl)
   let host = parsed.hostname
   let local = host.toLowerAscii == "localhost"
@@ -273,7 +275,7 @@ proc reviewDaemonEndpoint*(daemonUrl: string): ReviewDaemonEndpoint =
     raise newException(ReviewTokenError, "daemon URL " &
       displayDaemonUrl(daemonUrl) &
       " is not loopback; the review daemon's launch token is sent only to a loopback daemon")
-  result.host = if local: "localhost" else: $parseIpAddress(host)
+  result.host = if local: "127.0.0.1" else: $parseIpAddress(host)
   result.port = port
   result.path =
     if parsed.path.endsWith("/"): parsed.path[0 .. ^2] else: parsed.path

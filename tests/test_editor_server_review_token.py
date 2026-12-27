@@ -42,6 +42,11 @@ The claims, against the real launcher command line:
    about reaching other hosts: with `http_proxy` and `HTTP_PROXY` naming
    another listener (and no `no_proxy`), the daemon gets the call, with the
    token, and the other listener gets nothing.
+10. A daemon URL naming `localhost` is 127.0.0.1, where the daemon listens:
+   with the daemon on 127.0.0.1 and another listener on `::1` at the same
+   port, the proxy's forwarded request and its own call reach the daemon,
+   with the token, and the other listener gets nothing. (Skipped, saying
+   so, where `::1` cannot be listened on.)
 
 The daemon of claims 1-4 and 6 is a capture server on an ephemeral 127.0.0.1 port
 given with `--daemon-url`. Every listener is on 127.0.0.1.
@@ -69,7 +74,8 @@ HEADER = 'X-IsoNim-Review-Token'
 class CaptureDaemon(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self):
+    def __init__(self, address=('127.0.0.1', 0)):
+        self.address_family = socket.AF_INET6 if ':' in address[0] else socket.AF_INET
         self.tokens = []
         self.controls = []
         # When set, every answer is a 302 to `location` plus the path.
@@ -103,7 +109,7 @@ class CaptureDaemon(http.server.ThreadingHTTPServer):
             def log_message(self, *args):
                 pass
 
-        super().__init__(('127.0.0.1', 0), Handler)
+        super().__init__(address, Handler)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
 
@@ -359,6 +365,30 @@ class ReviewTokenInjection(unittest.TestCase):
         self.assertEqual(self.daemon.controls[0], [control['X-IsoNim-Control']])
         self.assertEqual(other.tokens, [])
         self.assertEqual(other.controls, [])
+
+    def test_localhost_is_the_address_the_daemon_listens_on(self):
+        sys.path.insert(0, str(ROOT / 'tools'))
+        try:
+            import editor_server
+        finally:
+            sys.path.pop(0)
+        self.assertEqual(editor_server.daemon_endpoint('http://localhost:5/'), ('127.0.0.1', 5, ''))
+        token_file = self.directory / 'review.token'
+        token = self.remember(write_token(token_file))
+        control = {'X-IsoNim-Control': 'control-credential-' + secrets.token_hex(8)}
+        try:
+            other = CaptureDaemon(('::1', self.daemon.server_port))
+        except OSError as error:
+            self.skipTest(f'no listener on [::1]:{self.daemon.server_port} here: {error}')
+        self.addCleanup(other.server_close)
+        self.addCleanup(other.shutdown)
+        port = self.start(('--daemon-token-file', str(token_file),
+                           '--daemon-binary', str(self.directory / 'no-such-binary')), daemon_host='localhost')
+        self.assertEqual(ask(port)[0], 200)
+        status, reply = ask(port, 'POST', '/api/editor/source/operation', control)
+        type(self).texts.append(reply)
+        self.assertEqual(self.daemon.tokens, [[token], [token]])
+        self.assertEqual(other.tokens, [])
 
     def test_with_the_real_daemon_the_proxy_s_requests_are_admitted(self):
         binary = ROOT / 'build/bin/isonim-review'

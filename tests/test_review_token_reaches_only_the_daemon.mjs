@@ -19,15 +19,17 @@ import { REVIEW_TOKEN_HEADER, sendReviewTokenToDaemon } from "./browser/lib/revi
 
 const HEADER = REVIEW_TOKEN_HEADER.toLowerCase();
 
-function capture(answer) {
+function capture(answer, host = "127.0.0.1", port = 0) {
   const seen = [];
   const server = createServer((req, res) => {
     seen.push({ path: req.url, token: req.headers[HEADER] });
     req.resume();
     answer(req, res);
   });
-  return new Promise((resolve) => server.listen(0, "127.0.0.1", () =>
-    resolve({ server, seen, port: server.address().port })));
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => resolve({ server, seen, port: server.address().port }));
+  });
 }
 
 test("test_the_launch_token_goes_to_the_daemon_and_no_other_origin", async () => {
@@ -146,4 +148,58 @@ test("test_a_redirect_from_the_daemon_carries_no_token_to_another_origin", async
   }
   for (const r of daemon.seen) assert.equal(r.token, token, r.path);
   for (const r of elsewhere.seen) assert.equal(r.token === undefined, true, `${r.path} carried the header`);
+});
+
+// The token goes to the daemon's own address, `http://127.0.0.1:<port>`,
+// and not to a name for it: with the daemon on 127.0.0.1 and another
+// listener on `::1` at the same port, a page's `fetch` to
+// `http://localhost:<port>` carries no token to whichever of them it
+// reaches, while its `fetch` to `http://127.0.0.1:<port>` carries it to the
+// daemon. (Skipped, saying so, where `::1` cannot be listened on.)
+test("test_a_name_for_the_daemon_gets_no_token", async (t) => {
+  const { chromium } = await import("playwright");
+  const token = randomBytes(32).toString("hex");
+  const answer = (req, res) => {
+    res.writeHead(200, { "access-control-allow-origin": "*", "content-type": "text/plain" });
+    res.end("ok");
+  };
+  const daemon = await capture(answer);
+  let other;
+  try {
+    other = await capture(answer, "::1", daemon.port);
+  } catch (error) {
+    daemon.server.close();
+    t.skip(`no listener on [::1]:${daemon.port} here: ${error.code}`);
+    return;
+  }
+  const page = await capture((req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(`<!doctype html><html><body><script>
+      Promise.all([fetch("http://localhost:${daemon.port}/api/by-name"),
+                   fetch("http://127.0.0.1:${daemon.port}/api/by-address")])
+        .then(() => { document.title = "fetched"; });</script></body></html>`);
+  });
+  const browser = await chromium.launch({
+    headless: true,
+    ...(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE
+      ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE } : {}),
+  });
+  try {
+    const context = await browser.newContext();
+    await sendReviewTokenToDaemon(context, daemon.port, token);
+    const tab = await context.newPage();
+    await tab.goto(`http://127.0.0.1:${page.port}/`);
+    await tab.waitForFunction(() => document.title === "fetched");
+  } finally {
+    await browser.close();
+    for (const s of [daemon, other, page]) s.server.close();
+  }
+  const all = [...daemon.seen, ...other.seen];
+  assert.ok(all.some((r) => r.path === "/api/by-name"), JSON.stringify(all));
+  for (const r of all.filter((r) => r.path === "/api/by-name")) {
+    assert.equal(r.token, undefined, `${r.path} carried the header`);
+  }
+  const byAddress = daemon.seen.filter((r) => r.path === "/api/by-address");
+  assert.equal(byAddress.length, 1, JSON.stringify(daemon.seen));
+  assert.equal(byAddress[0].token, token);
 });
