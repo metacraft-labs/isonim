@@ -43,13 +43,10 @@ export function reviewDaemonOrigins(port) {
 // own origin, a CDN or any other host never sees it. Call before the
 // context's first page navigates.
 //
-// A header given to `route.continue` can stay on the request when the daemon
-// redirects it, to whatever origin. So a request is fetched here, with the
-// token and without following redirects, and its response handed to the
-// browser: a redirect reaches the browser as a response, and the browser's
-// request to the new location is routed again, getting the token only if it
-// goes to the daemon. An event stream, which never ends and so cannot be
-// fetched whole, goes on with the token (the daemon's streams do not redirect).
+// A request to the daemon is sent from here, with the token, and the
+// daemon's answer is handed to the page as it came; the token is on that
+// request alone. An event stream, which never ends and so cannot be answered
+// whole, goes on with the token.
 export async function sendReviewTokenToDaemon(context, port, token = reviewToken(port)) {
   const origins = new Set(reviewDaemonOrigins(port));
   await context.route(
