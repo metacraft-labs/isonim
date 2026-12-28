@@ -157,6 +157,40 @@ suite "verdict fixtures":
     let vs = verdicts(t)
     check vs.len == 1 and vs[0].subject == "a -> b -> c1"
 
+  test "WATERFALL: requests asked together after one answer are one step":
+    # One wait for the user: the answer, then everything asked at once.
+    let t = timeline()
+    let a = t.addRequest("a", 0, 60)
+    discard t.addRequest("b1", 60, 180, byRequest(a))
+    discard t.addRequest("b2", 60, 200, byRequest(a))
+    discard t.addRequest("b3", 60, 150, byRequest(a))
+    discard t.addRequest("b4", 60, 70, byRequest(a))   # quick, still asked
+    let vs = verdicts(t)
+    check vs.len == 1
+    check vs[0].subject == "a -> b2" and vs[0].durationMs == 200
+    check "asked for 4 together" in vs[0].message
+
+  test "WATERFALL: requests asked one after another are not merged":
+    let t = timeline()
+    let a = t.addRequest("a", 0, 60)
+    discard t.addRequest("b1", 60, 180, byRequest(a))
+    discard t.addRequest("b2", 300, 400, byRequest(a))
+    let vs = verdicts(t)
+    check vs.len == 2
+    check vs[0].subject == "a -> b1" and vs[1].subject == "a -> b2"
+    check "asked for" notin vs[0].message and "asked for" notin vs[1].message
+
+  test "WATERFALL: forks that go on in different chains are each reported":
+    let t = timeline()
+    let a = t.addRequest("a", 0, 60)
+    let b = t.addRequest("b", 60, 120, byRequest(a))
+    discard t.addRequest("c", 120, 200, byRequest(b))
+    let d = t.addRequest("d", 60, 130, byRequest(a))
+    discard t.addRequest("e", 130, 220, byRequest(d))
+    let vs = verdicts(t)
+    check vs.len == 2
+    check vs[0].subject == "a -> b -> c" and vs[1].subject == "a -> d -> e"
+
   test "WATERFALL: a request cancelled before it delivered ends its wait":
     let t = timeline(5_000)
     let a = t.addRequest("a", 0, 80)

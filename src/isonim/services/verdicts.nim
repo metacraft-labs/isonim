@@ -233,6 +233,12 @@ proc waterfalls(t: PerfTimeline; limits: VerdictLimits; endT: int64;
   ## Maximal chains of requests, each caused by the delivery of the one
   ## before it, every link at least the limit. A link is from a request's
   ## start to the next one's start; the last link is to its first delivery.
+  ## Chains that differ only in their last request, started at the same
+  ## clock reading, were asked for together after the same answer: one step
+  ## of waiting, so one verdict, for the one that ended last. (Requests
+  ## record which request caused them, not which delivery, so the clock
+  ## reading is what tells "together" from "later", exact on fake time, as
+  ## for rule 3 of the causes.)
   var byId = initTable[int, int]()
   for i, r in t.requests: byId[r.id] = i
   var children = newSeq[seq[int]](t.requests.len)
@@ -247,7 +253,7 @@ proc waterfalls(t: PerfTimeline; limits: VerdictLimits; endT: int64;
   let link = limits.waterfallLinkMs
   # The nested procedures collect into a local: a `var` parameter cannot be
   # captured by a closure.
-  var found: seq[Verdict]
+  var chains: seq[seq[int]]
   proc lastLink(i: int): int64 =
     # To the first delivery; a request cancelled before one stopped being
     # waited for at its cancel.
@@ -258,18 +264,22 @@ proc waterfalls(t: PerfTimeline; limits: VerdictLimits; endT: int64;
     stop - r.startMs
   proc edge(p, c: int): bool =
     t.requests[c].startMs - t.requests[p].startMs >= link
-  proc report(path: seq[int]) =
+  proc endOf(i: int): int64 = t.requests[i].startMs + lastLink(i)
+  proc verdictOf(path: seq[int]; together: int): Verdict =
     var ops: seq[string]
     for i in path: ops.add t.requests[i].op
     let first = t.requests[path[0]]
-    let last = path[^1]
-    let endAt = t.requests[last].startMs + lastLink(last)
-    found.add Verdict(code: vcWaterfall, level: vlWarning,
+    let endAt = endOf(path[^1])
+    let asked = (if together > 1: "; the last step asked for " & $together &
+                   " together" else: "")
+    Verdict(code: vcWaterfall, level: vlWarning,
       atMs: first.startMs, durationMs: endAt - first.startMs, limitMs: link,
       subject: ops.join(" -> "),
       message: "requests ran one after another, each waiting for the " &
-        "previous answer (" & $path.len & " in a chain); ask for the data " &
-        "together, or start the later call from what is already known")
+        "previous answer (" & $path.len & " in a chain" & asked & "); ask " &
+        "for the data together, or start the later call from what is " &
+        "already known")
+  proc report(path: seq[int]) = chains.add path
   proc walk(path: var seq[int]): bool =
     # Reports each maximal chain through `path` once, and whether it
     # reported one. A chain ends at a request whose own wait was long
@@ -291,7 +301,28 @@ proc waterfalls(t: PerfTimeline; limits: VerdictLimits; endT: int64;
     if parent[i] >= 0 and edge(parent[i], i): continue
     var path = @[i]
     discard walk(path)
-  into.add found
+  # One verdict per group of chains that share everything but their last
+  # request, which started at the same reading: the one that ended last, in
+  # the order the first of them was found. Causes form a tree, so the
+  # second-last request identifies the rest of the chain.
+  var groupOf = initTable[(int, int64), int]()
+  var chosen: seq[int]                       # per group, its chain
+  for k, path in chains:
+    let key = (path[^2], t.requests[path[^1]].startMs)
+    let g = groupOf.getOrDefault(key, -1)
+    if g < 0:
+      groupOf[key] = chosen.len
+      chosen.add k
+    elif endOf(path[^1]) > endOf(chains[chosen[g]][^1]):
+      chosen[g] = k
+  for k in chosen:
+    let path = chains[k]
+    # Every request asked at that reading after the same answer, the quick
+    # ones too.
+    var together = 0
+    for c in children[path[^2]]:
+      if t.requests[c].startMs == t.requests[path[^1]].startMs: inc together
+    into.add verdictOf(path, together)
 
 proc silentWaits(t: PerfTimeline; limits: VerdictLimits; endT: int64;
                  into: var seq[Verdict]) =
