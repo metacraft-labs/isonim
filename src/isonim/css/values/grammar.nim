@@ -64,6 +64,8 @@ type
 
   CssMatch* = object
     ok*: bool
+    broken*: CssRule
+      ## Of a value that fits the definition: the rule in prose it breaks.
     farthest*: int
       ## The first significant token no reading of the value got past. The
       ## number of tokens when the value ends too early.
@@ -308,9 +310,14 @@ func miss(m: var Matcher; node: Node; at: int) =
     m.missed.setLen 0
   m.missed.add node
 
+func written(bound: float): string =
+  if bound == Inf: "∞" elif bound == NegInf: "-∞" else: $bound.int
+
 func written(node: Node): string =
   case node.kind
-  of nkBasic: "<" & node.name & ">"
+  of nkBasic:
+    "<" & node.name & (if node.range == anyRange: ""
+      else: " [" & node.range.lo.written & "," & node.range.hi.written & "]") & ">"
   of nkCall: node.name & "()"
   else: node.name
 
@@ -514,6 +521,17 @@ proc keepsSizeKeywords(m: Matcher; property: string): bool =
       if not matchCssProperty(property, word, cssTokens(word)).ok: return false
   true
 
+proc cssTypeStarts*(kind: string): seq[string] =
+  ## What a value of a defined type can start with, written as in
+  ## `CssMatch.expected`.
+  let definition = root("<" & kind & ">")
+  doAssert not definition.isNil, kind & " has no definition"
+  inc runs
+  var m = Matcher(run: runs)
+  discard m.endsOf(definition, 0)
+  for node in m.missed: result.add node.written
+  result = result.deduplicate()
+
 proc matchCssProperty*(property, text: string; tokens: seq[CssToken]): CssMatch =
   ## Whether ``text`` matches the definition of ``property``, which must have
   ## one. ``tokens`` are its tokens without whitespace and comments and must
@@ -531,8 +549,11 @@ proc matchCssProperty*(property, text: string; tokens: seq[CssToken]): CssMatch 
   for place in m.endsOf(definition, 0):
     farthest = max(farthest, place)
     if place == tokens.len: whole = true
-  m.match.ok = tokens.len > 0 and whole and
-    obeysProse(property, text, tokens, m.known) and m.keepsSizeKeywords(property)
+  if tokens.len > 0 and whole:
+    m.match.broken = brokenRule(property, text, tokens, m.known)
+    if m.match.broken == crlNone and not m.keepsSizeKeywords(property):
+      m.match.broken = crlSizeKeyword
+    m.match.ok = m.match.broken == crlNone
   if farthest > m.match.farthest:
     # A whole value ends before the text does, and nothing may follow it.
     m.match.farthest = farthest

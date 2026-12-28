@@ -16,8 +16,12 @@ import isonim/editor/preview_zoom
 import isonim/editor/preview_fullscreen
 import isonim/editor/html_classes
 import isonim/editor/css_patch
-import isonim/editor/css_color_literal
-import isonim/editor/css_value_grammar
+import isonim/css/values/math as css_math
+import isonim/css/values/tokenizer
+import isonim/css/values/types as css_types
+import isonim/css/values/validation
+import isonim/editor/css_refusal_words
+import isonim/editor/css_value_text
 import isonim/editor/numeric_expression
 import isonim/editor/numeric_precision
 import isonim/editor/design_review/context_policy
@@ -1930,10 +1934,9 @@ proc parseCssPropertyValue*(property, raw: string;
     return
   if prop == "font-family":
     result.kind = cvkFontStack
-    # A family list the editor already took (any holding a lower-case
-    # `var(`, which `validFontFamilyList` admits) keeps its written form; a
-    # `var()` spelled otherwise (`VAR(--f),serif`) is accepted only as valid
-    # at parse time and is written exactly as typed (editor spec "Planned
+    # A family list holding a lower-case `var(` keeps the form it was always
+    # written in; one spelled otherwise (`VAR(--f),serif`) is written exactly
+    # as typed (editor spec "Planned
     # interaction parity": a value is written as it is or refused).
     # Only the separating commas are spaced; a quoted name, an escaped
     # comma and a comment are written as typed (spec "Planned interaction
@@ -2027,90 +2030,6 @@ proc parseCssPropertyValue*(property, raw: string;
     return
   result.kind = cvkKeyword
 
-func validTransformValue(raw: string): bool =
-  ## `transform: none | <transform-list>`: transform functions with their
-  ## argument counts and types (CSS Transforms 1 §6, §11).
-  let text = raw.strip().toLowerAscii()
-  if text in cssWideKeywords or text == "none" or "var(" in text:
-    return true
-  isCompleteFunction(text) and validTransformList(text)
-
-const ownGrammarProperties = ["rotate", "translate", "scale",
-  "transform-origin", "font", "transition", "perspective", "text-indent",
-  "flex"]
-  ## Properties judged as a whole by their own grammar, not by the value
-  ## kinds and units of the single-value rules.
-
-func ownGrammarProblem(propName, raw: string): string =
-  ## Why ``raw`` is not a value of ``propName`` (one of
-  ## `ownGrammarProperties`), or "" when it is one.
-  let text = raw.strip().toLowerAscii()
-  if text in cssWideKeywords or "var(" in text: return ""
-  case propName
-  of "rotate":
-    if validRotateProperty(text): ""
-    else: "rotate takes none, an angle, or an axis (x, y, z or three numbers) and an angle."
-  of "translate":
-    if validTranslateProperty(text): ""
-    else: "translate takes none, or one or two lengths or percentages and an optional z length."
-  of "scale":
-    if validScaleProperty(text): ""
-    else: "scale takes none, or one to three numbers or percentages."
-  of "transform-origin":
-    if validTransformOrigin(text): ""
-    else: "transform-origin takes position keywords or lengths and percentages for x and y, and an optional z length."
-  of "font":
-    if validFontShorthandValue(text): ""
-    else: "font takes a system font, or optional style, variant, weight and width, then a size, an optional / line-height, and a family list."
-  of "perspective":
-    if validPerspectiveProperty(text): ""
-    else: "perspective takes none or a non-negative length."
-  of "text-indent":
-    if validTextIndent(text): ""
-    else: "text-indent takes a length or percentage, with optional hanging and each-line."
-  of "flex":
-    if validFlexShorthand(text): ""
-    else: "flex takes none, or a grow factor, an optional shrink factor and a basis (non-negative factors; basis auto, content or a non-negative length or percentage)."
-  of "transition":
-    if validTransitionShorthand(text): ""
-    else: "transition takes comma-separated transitions, each a property, a non-negative duration, an easing function and a delay, each at most once."
-  else: ""
-
-func cssValueKindWords(kind: CSSValueKind): string =
-  ## A value kind as a refusal names it to the user (never the enum name).
-  case kind
-  of cvkKeyword: "this keyword"
-  of cvkLength: "a length"
-  of cvkPercentage: "a percentage"
-  of cvkLengthPercentage: "a length or percentage"
-  of cvkColor: "a colour"
-  of cvkGradient: "a gradient"
-  of cvkShadow: "a shadow"
-  of cvkFontStack: "a font family list"
-  of cvkZIndex: "a number"
-  of cvkOpacity: "an opacity"
-  of cvkTimingFunction: "a timing function"
-  of cvkTokenReference: "a design token"
-  of cvkTransform: "a transform"
-  of cvkTransition: "a transition"
-  of cvkFilter: "a filter"
-  of cvkOverflow: "an overflow value"
-  of cvkAccessibility: "an accessibility value"
-
-const nonNegativeLengthProperties = ["width", "height", "min-width",
-  "min-height", "max-width", "max-height", "block-size", "inline-size",
-  "min-block-size", "min-inline-size", "max-block-size", "max-inline-size",
-  "font-size", "line-height", "gap", "row-gap", "column-gap", "border-width",
-  "border-top-width", "border-right-width", "border-bottom-width",
-  "border-left-width", "column-width", "column-rule-width", "flex-basis"]
-  ## Properties whose lengths and percentages have no negative values: CSS
-  ## Sizing 3 §3.1-3.3 and CSS Logical 1 §4 (sizes), CSS Fonts 4 §2.5
-  ## (font-size), CSS Inline 3 §4.2 (line-height), CSS Box Alignment 3 §8.1
-  ## (gaps), CSS Backgrounds 3 §4.3 (`<line-width>`), CSS Multi-column 1
-  ## §2.1 and §4.2, and CSS Flexbox 1 §7.3.3 (flex-basis takes `<'width'>`).
-  ## perspective has its own grammar. Padding, radii and outline widths
-  ## keep their own messages below.
-
 func cssDiagnostic(kind: PropertyEditDiagnosticKind; prop: PropertyInfo;
     message: string): PropertyEditDiagnostic =
   PropertyEditDiagnostic(
@@ -2119,378 +2038,6 @@ func cssDiagnostic(kind: PropertyEditDiagnosticKind; prop: PropertyInfo;
     file: prop.sourceFile,
     line: prop.sourceLine,
     property: prop.name)
-
-proc cssComponentAccepted(property, value: string): bool
-
-func cssLengthTakingProperty(propName: string): bool =
-  ## Whether ``propName`` takes a length in CSS where the editor's value
-  ## categories do not list one (or not every form of one), so that a
-  ## length it refuses there is one it cannot check, not one the property
-  ## refuses: `border-spacing` (CSS Tables 3 §6.2), `border-image-width` and
-  ## `border-image-outset` (Backgrounds 3 §6.5-6.6), a side's border
-  ## shorthand (§4.4, its width), `background` (§3.10, its position and
-  ## size), `column-width` and `column-rule-width` (Multi-column 1 §2.1,
-  ## §4.2), `stroke-width` (SVG 2), `tab-size` (Text 3 §4.2),
-  ## `text-decoration-thickness` and `text-underline-offset` (Text
-  ## Decoration 4 §2.4, §2.7), `scroll-margin*` and `scroll-padding*`
-  ## (Scroll Snap 1 §4.1-4.2), `word-spacing` and `outline-width`.
-  propName in ["word-spacing", "outline-width", "border-spacing",
-    "border-image-width", "border-image-outset", "border-top", "border-right",
-    "border-bottom", "border-left", "background", "column-width",
-    "column-rule-width", "stroke-width", "tab-size",
-    "text-decoration-thickness", "text-underline-offset"] or
-    propName.startsWith("scroll-margin") or propName.startsWith("scroll-padding")
-
-func cssNumberTakingProperty(propName: string): bool =
-  ## Of `cssLengthTakingProperty`'s properties, those that also take a plain
-  ## number: `tab-size` (Text 3 §4.2), `border-image-width` and
-  ## `border-image-outset` (Backgrounds 3 §6.5-6.6), `stroke-width` (SVG 2).
-  propName in ["tab-size", "border-image-width", "border-image-outset",
-    "stroke-width"]
-
-func cssPercentTakingProperty(propName: string): bool =
-  ## Of `cssLengthTakingProperty`'s properties, those that also take a
-  ## percentage.
-  propName in ["border-image-width", "background", "stroke-width",
-    "text-decoration-thickness", "text-underline-offset"] or
-    propName.startsWith("scroll-padding")
-
-func borderPropertyTakesColour(propName: string): bool =
-  ## Of the border category and the `border-*` properties, those whose own
-  ## grammar takes a colour: the colour longhands, `border`, a side's or a
-  ## logical side's shorthand (CSS Backgrounds 3 §4.1, §4.4; CSS Logical 1)
-  ## and `outline` (CSS UI 4).
-  propName.endsWith("-color") or propName in ["border", "border-top",
-    "border-right", "border-bottom", "border-left", "border-block",
-    "border-inline", "border-block-start", "border-block-end",
-    "border-inline-start", "border-inline-end", "outline"]
-
-const MathReasonTail = "() must hold a complete expression whose " &
-  "operands have the types this property takes."
-  ## What is wrong with a math function, after its name.
-
-proc cssValueShapeDiagnostics(prop: PropertyInfo;
-    normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
-  ## The single-value rules: the value's kind, unit, range and keyword.
-  let category = cssPropertyCategory(prop.name)
-  let allowed = allowedValueKinds(category)
-  let propName = prop.name.normalizedCssName()
-  let raw = normalized.raw.strip()
-  if propName in ownGrammarProperties and normalized.kind != cvkTokenReference:
-    let problem = ownGrammarProblem(propName, raw)
-    if problem.len > 0:
-      result.add cssDiagnostic(pedInvalidCssValue, prop, problem)
-    return
-  let isRadius = propName == "border-radius" or
-    (propName.startsWith("border-") and propName.endsWith("-radius"))
-  # Two properties the category table leaves without lengths take them:
-  # `word-spacing` a length or percentage like `letter-spacing` (CSS Text 4
-  # §8.1), `outline-width` a `<line-width>` length (CSS UI 4 §4.2).
-  let spacingLength = (propName == "word-spacing" and
-      normalized.kind in {cvkLength, cvkPercentage, cvkLengthPercentage}) or
-    (propName == "outline-width" and
-      normalized.kind in {cvkLength, cvkLengthPercentage})
-  # A border width is a `<line-width>` (CSS Backgrounds 3 §4.3): the border
-  # category's colours are the colour longhands' and the shorthand's, not
-  # the widths'. `border-image-width` is not one (§6.5: lengths, percentages,
-  # numbers or auto); it refuses a colour too, in the general words.
-  let isBorderWidth = propName == "border-width" or
-    (propName.startsWith("border-") and propName.endsWith("-width"))
-  let isLineWidth = isBorderWidth and propName != "border-image-width"
-  # The border category lists colours for its colour longhands and its
-  # shorthands; a border property whose own grammar takes none refuses one:
-  # a style is keywords (CSS Backgrounds 3 §4.2), border-spacing lengths and
-  # border-collapse a keyword (CSS Tables 3), border-image* an image,
-  # numbers or keywords (Backgrounds 3 §6), outline-offset a length (CSS UI 4).
-  let colourNotTaken = normalized.kind == cvkColor and
-    (propName.startsWith("border") or category == cpcBorder) and
-    not borderPropertyTakesColour(propName)
-  # Text that first reads as a length but is no list of lengths (`2 px`,
-  # `opacity 1s`) in a property that takes lengths: a kind sentence would
-  # call it a length the property refuses; the reason that says what is
-  # wrong with it comes later and is the one shown.
-  var unchecked = false
-  let misreadLength = cssLengthTakingProperty(propName) and
-    normalized.kind == cvkLength and not raw.splitWhitespace().allIt(
-      splitCssDimension(it).number.len > 0 and
-      splitCssDimension(it).unit.toLowerAscii() in cssLengthUnits)
-  if not spacingLength and ((isRadius and normalized.kind notin {cvkKeyword, cvkLength,
-      cvkPercentage, cvkLengthPercentage, cvkTokenReference}) or
-      (isBorderWidth and normalized.kind == cvkColor) or colourNotTaken or
-      (not isRadius and normalized.kind notin allowed and not (
-      propName == "opacity" and normalized.kind == cvkOpacity))):
-    # A math function reads as a length-or-percentage before its operands
-    # are typed. In a property that takes lengths or percentages that kind
-    # is no reason: the math function's own check below says what is wrong
-    # (`calc(2)` in font-size is a number, `calc(1px + )` is incomplete), so
-    # the kind sentence, which would say the property takes no lengths, is
-    # left out when that check refuses, and is put in words that hold when
-    # it does not (the value is still refused, as before).
-    # Some properties take lengths in CSS although their category here does
-    # not list them, or not every form of one (`cssLengthTakingProperty`).
-    let lengthInCss = cssLengthTakingProperty(propName)
-    let takesLengths = isRadius or isBorderWidth or lengthInCss or
-      allowed.anyIt(it in {cvkLength, cvkPercentage, cvkLengthPercentage})
-    # Such a length the editor's category refuses is one it cannot check,
-    # not one the property refuses.
-    # (Lengths only: `opacity 1s` or `2 px` is no list of lengths, whatever
-    # kind it first reads as.)
-    let lengthList = raw.splitWhitespace().allIt(
-      splitCssDimension(it).number.len > 0 and
-      splitCssDimension(it).unit.toLowerAscii() in cssLengthUnits)
-    # A math value is unchecked only when it is well formed as a length (or
-    # a length-percentage, where the property takes percentages): malformed
-    # math (`calc(1px + )`, `calc(10px + 1s)`) is refused for that, with the
-    # calc() reason below, whatever the property's lengths.
-    # (A number too, where the property takes one: `tab-size: calc(2)`.)
-    var mathTypes = if cssPercentTakingProperty(propName): cssLengthPercentTypes
-                    else: cssLengthTypes
-    if cssNumberTakingProperty(propName): mathTypes.incl cmtNumber
-    let wellFormedMath = normalized.kind == cvkLengthPercentage and
-      (not startsWithMathFunction(raw) or
-       cssMathFunctionCall(raw, mathTypes))
-    let uncheckedLength = lengthInCss and
-      ((normalized.kind == cvkLength and lengthList) or
-       wellFormedMath or
-       (normalized.kind == cvkPercentage and cssPercentTakingProperty(propName)))
-    # For these the calc() check below does not know their lengths either,
-    # so its sentence would call a well-formed calc() malformed: the
-    # unchecked-length reason comes first instead.
-    let mathValue = normalized.kind == cvkLengthPercentage and takesLengths and
-      not uncheckedLength
-    let mathRefused = mathValue and startsWithMathFunction(raw) and
-      not cssMathFunctionCall(raw, cssMathTypesFor(propName, cssComponentAccepted))
-    unchecked = uncheckedLength and not (isLineWidth and normalized.kind == cvkColor)
-    if not mathRefused:
-      result.add cssDiagnostic(pedInvalidCssValue, prop,
-        if isLineWidth and normalized.kind == cvkColor:
-          "`" & propName & "` takes a width (a length, thin, medium or thick), not a colour."
-        elif uncheckedLength:
-          "The editor cannot check " & raw & " for `" & propName &
-            "` yet, so it is not written."
-        else:
-          "`" & propName & "` does not take " & cssValueKindWords(normalized.kind) &
-            " (" & raw & ").")
-
-  if hasUnsupportedNumericUnit(raw):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Unsupported CSS unit in '" & raw & "'.")
-  if normalized.kind == cvkLength and
-      normalized.unit.toLowerAscii() notin cssLengthUnits and
-      normalized.unit notin ["ms", "s"]:
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Unsupported CSS length unit '" & normalized.unit & "'.")
-  if normalized.kind == cvkLength:
-    var parsed = 0.0
-    let amount = raw[0 ..< raw.len - normalized.unit.len]
-    # The amount is one CSS number token (CSS Syntax 3 §4.3.12): `1.px` is
-    # a number, a `.` and an identifier, not a dimension.
-    if not tryParseFloatValue(amount, parsed) or
-        splitCssDimension(amount).number != amount:
-      result.add cssDiagnostic(pedInvalidCssValue, prop,
-        "CSS length values must use a numeric amount.")
-    if normalized.unit in ["ms","s"] and propName notin
-        ["transition-duration","transition-delay","animation-duration","animation-delay"]:
-      result.add cssDiagnostic(pedInvalidCssValue,prop,"This property requires a spatial CSS length unit.")
-  if normalized.kind == cvkPercentage:
-    var parsed = 0.0
-    if raw.len <= 1 or not tryParseFloatValue(raw[0 ..< raw.len - 1], parsed) or
-        splitCssDimension(raw[0 ..< raw.len - 1]).number != raw[0 ..< raw.len - 1]:
-      result.add cssDiagnostic(pedInvalidCssValue, prop,
-        "CSS percentage values must use a numeric amount.")
-  if normalized.kind in {cvkLength, cvkPercentage} and
-      propName notin ["z-index", "rotate"] and
-      normalized.numeric < 0 and (propName.startsWith("padding") or
-        (propName.startsWith("border-") and propName.endsWith("radius"))):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Padding and corner radius values cannot be negative.")
-  if propName in nonNegativeLengthProperties and
-      normalized.kind in {cvkLength, cvkPercentage} and normalized.numeric < 0:
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      propName & " cannot be negative.")
-  if propName == "outline-width" and normalized.kind == cvkLength and
-      normalized.numeric < 0:
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Outline widths cannot be negative.")
-  if propName in ["transition-duration", "transition-delay", "animation-duration",
-      "animation-delay"] and normalized.kind == cvkLength and
-      normalized.numeric < 0:
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Motion timing values cannot be negative.")
-  if normalized.kind == cvkOpacity and (normalized.numeric < 0 or
-      normalized.numeric > 1):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Opacity must be between 0 and 1.")
-  if normalized.kind == cvkOpacity:
-    var parsed = 0.0
-    let opacityText = if raw.endsWith("%"): raw[0 ..< raw.len - 1] else: raw
-    if not tryParseFloatValue(opacityText, parsed):
-      result.add cssDiagnostic(pedInvalidCssValue, prop,
-        "Opacity must be numeric.")
-  if normalized.kind == cvkZIndex:
-    # `auto | <integer>` (CSS 2.1 §9.9.1): a sign and digits only, so a
-    # fraction or an exponent (`1.0`, `1e2`, `1e-2`) is refused, as `order`
-    # refuses it (``cssIntegerText``, CSS Values 4 §5.2).
-    # `auto` is z-index's keyword (CSS 2.1 §9.9.1, CSS Positioned Layout 3
-    # §4.1), in any case.
-    var parsed = 0.0
-    if normalized.canonical.strip().toLowerAscii() != "auto" and
-        (not cssIntegerText(normalized.canonical) or
-        not tryParseFloatValue(normalized.canonical, parsed)):
-      result.add cssDiagnostic(pedInvalidCssValue, prop,
-        "z-index must be an integer.")
-  if normalized.kind == cvkColor and not validCssColorLiteral(raw):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Color literals must contain complete finite color channels.")
-  if normalized.kind == cvkColor and raw.startsWith("#"):
-    let hex = raw[1 .. ^1]
-    if hex.len notin [3, 4, 6, 8] or
-        not hex.allIt(it.isDigit or it.toLowerAscii() in {'a'..'f'}):
-      result.add cssDiagnostic(pedInvalidCssValue, prop,
-        "Hex colors must use 3, 4, 6, or 8 hexadecimal digits.")
-  if normalized.kind == cvkGradient and not raw.endsWith(")"):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Gradient values must be complete function calls.")
-  if normalized.kind == cvkTimingFunction and isCompleteFunction(raw) and
-      not validTimingFunctionList(raw.toLowerAscii()):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Timing functions must use a known keyword or function.")
-  if normalized.kind == cvkTimingFunction and not isCompleteFunction(raw):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Timing function calls must be complete.")
-  if normalized.kind == cvkLengthPercentage and
-      startsWithMathFunction(raw) and
-      not cssMathFunctionCall(raw, cssMathTypesFor(propName, cssComponentAccepted)):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      cssFunctionName(raw) & MathReasonTail)
-  elif normalized.kind != cvkLengthPercentage:
-    let misplaced = misplacedMathFunction(propName, raw)
-    if misplaced.len > 0:
-      result.add cssDiagnostic(pedInvalidCssValue, prop,
-        misplaced & MathReasonTail)
-  if normalized.kind == cvkOverflow and not validKeywordForProperty(propName, raw):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Unsupported keyword '" & raw & "' for " & propName & ".")
-  if propName in ["filter", "backdrop-filter"] and not validFilterList(raw.toLowerAscii()):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Filter values must use supported CSS filter functions.")
-  if propName == "transform" and not validTransformValue(raw):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Transform values must use supported CSS transform functions.")
-  if propName in ["transition-property", "transition-duration",
-      "transition-delay"] and not validTransitionValue(propName, raw):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      if propName == "transition-property":
-        "Transition property must be all, none, or CSS property names."
-      else:
-        "Transition times must be comma-separated durations in s or ms.")
-  if propName in ["box-shadow", "text-shadow"] and not validShadowValue(raw):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Shadow values must be none or complete shadow layers.")
-  if propName == "aspect-ratio" and not validAspectRatio(raw):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Aspect ratio must be auto or a positive width / height pair.")
-  if (normalized.kind == cvkKeyword or (propName in keywordOnlyProperties and
-      normalized.kind in {cvkLength, cvkPercentage})) and
-      not validKeywordForProperty(propName, raw):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Unsupported keyword '" & raw & "' for " & propName & ".")
-  if propName == "font-family" and not validFontFamilyList(raw):
-    result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "Font families must be a comma-separated list of names or quoted strings.")
-  # A property with a grammar of its own (a shadow, a transform, a filter, a
-  # transition time list, an aspect ratio, a family list) says what is wrong
-  # in its own words. Its reason is the true one for any value it refuses, a
-  # lone math function included (`box-shadow: calc(10px + 5px)` is a length,
-  # not a shadow layer, but box-shadow does take lengths, inside one), so it
-  # comes first -- the reason a row shows -- and the generic kind and calc()
-  # sentences, which would say the property takes no lengths or that a
-  # well-formed calc() is malformed, are left out (the value is refused all
-  # the same).
-  const grammarReasons = [
-    "Filter values must use supported CSS filter functions.",
-    "Transform values must use supported CSS transform functions.",
-    "Transition property must be all, none, or CSS property names.",
-    "Transition times must be comma-separated durations in s or ms.",
-    "Shadow values must be none or complete shadow layers.",
-    "Aspect ratio must be auto or a positive width / height pair.",
-    "Font families must be a comma-separated list of names or quoted strings."]
-  # An unchecked length is refused for that alone: the calc() and amount
-  # checks below read the property with the same incomplete grammar, so
-  # their sentences would call a well-formed value malformed.
-  if unchecked:
-    result = result.filterIt(not it.message.endsWith(MathReasonTail) and
-      it.message != "CSS length values must use a numeric amount.")
-    # A reason the property's own range gives (`column-width` cannot be
-    # negative) says more than that the editor cannot check it: it leads.
-    if result.len > 1 and result[0].message.startsWith("The editor cannot check "):
-      result.add result[0]
-      result.delete(0)
-  if misreadLength and result.len > 1 and
-      result[0].message.startsWith("`" & propName & "` does not take "):
-    result.delete(0)
-  var own = -1
-  for i, d in result:
-    if d.message in grammarReasons:
-      own = i
-      break
-  if own >= 0:
-    let kindPrefix = "`" & propName & "` does not take "
-    var ordered = @[result[own]]
-    for i, d in result:
-      if i == own or d.message.startsWith(kindPrefix) or
-          d.message.endsWith(MathReasonTail):
-        continue
-      ordered.add d
-    result = ordered
-
-proc cssValueDiagnostics(prop: PropertyInfo;
-    normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
-  ## A value a whole-value grammar shows valid (a CSS-wide keyword, a list,
-  ## a multi-component value, checked function arguments) is accepted;
-  ## anything else is judged by the single-value rules.
-  let propName = prop.name.normalizedCssName()
-  if (propName in gridLineProperties or propName in counterProperties) and
-      normalized.kind != cvkTokenReference:
-    # A whole-value grammar decides these on its own (CSS Grid 2 §8.3-8.4,
-    # CSS Lists 3 §4), whatever single value the text first parses as:
-    # `grid-row: 1 / -1 / 2` or `( 1 ) / ( 3 )` is not a placement however
-    # its parts read.
-    if validGridLineOrCounterValue(propName, normalized.raw):
-      return @[]
-    return @[cssDiagnostic(pedInvalidCssValue, prop,
-      if propName in counterProperties:
-        propName & " must be none or counter names, each optionally " &
-          "followed by an integer."
-      else:
-        propName & " must be " & (case propName
-          of "grid-row", "grid-column": "one or two grid lines separated by /"
-          of "grid-area": "one to four grid lines separated by /"
-          else: "one grid line") &
-          ": auto, a line name, a non-zero integer with an optional name, " &
-          "or span with a positive integer, a name, or both.")]
-  if cssValueAcceptedByGrammar(propName, normalized.raw.strip(),
-      cssComponentAccepted):
-    return @[]
-  result = cssValueShapeDiagnostics(prop, normalized)
-  if result.len > 0 and multiComponentLimit(propName) > 0:
-    # A list of the property's own values: name the first part it refuses.
-    let parts = cssSpaceItems(normalized.raw.strip())
-    if parts.len > 1:
-      for part in parts:
-        if part == "/": continue
-        let partProblems = cssValueShapeDiagnostics(prop,
-          parseCssPropertyValue(prop.name, part, normalized.variant))
-        if partProblems.len > 0 and not cssValueAcceptedByGrammar(propName,
-            part, cssComponentAccepted):
-          # First, so the row shows the part it refuses.
-          result.insert(cssDiagnostic(pedInvalidCssValue, prop,
-            "In '" & part & "': " & partProblems[0].message), 0)
-          break
-
-proc cssComponentAccepted(property, value: string): bool =
-  cssValueDiagnostics(PropertyInfo(name: property, directStyleAllowed: true),
-    parseCssPropertyValue(property, value)).len == 0
 
 func designTokenSpelling(raw: string): bool =
   ## Whether ``raw`` is in one of the design-schema token spellings
@@ -2503,7 +2050,7 @@ func designTokenSpelling(raw: string): bool =
   tokenNameFromRaw(raw).len > 0 and not raw.strip().startsWith("var(--")
 
 proc validateCssValue(prop: PropertyInfo; request: PropertyEditRequest;
-    normalized: CSSPropertyValue; varRelaxed: bool): seq[PropertyEditDiagnostic]
+    normalized: CSSPropertyValue): seq[PropertyEditDiagnostic]
 
 proc arithmeticReading(property, raw: string): tuple[count: int, value: string]
 
@@ -2531,38 +2078,47 @@ func setsDisplayContents(property: string; value: CSSPropertyValue): bool =
   property.normalizedCssName() == "display" and
     keywordText(value.canonical.withoutCssComments()) == "contents"
 
+func withDesignTokensAsReferences(raw: string): string =
+  ## ``raw`` with each `token(key)` among its parts written as a `var()`,
+  ## which is what it stands for. `$key` is a token only as the whole value.
+  let tokens = cssTokens(raw)
+  var at = 0
+  while at < tokens.len:
+    var after = at + 1
+    if tokens[at].kind == ctkFunction and tokens[at].value == "token":
+      after = afterBlock(tokens, at)
+    else:
+      result.add tokens[at].source(raw)
+      inc at
+      continue
+    if after < 0: return raw
+    result.add "var(--token)"
+    at = after
+
 proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
     normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
-  result = validateCssValue(prop, request, normalized,
-    not designTokenSpelling(normalized.raw))
+  result = validateCssValue(prop, request, normalized)
   # A number and its unit separated by a space (`2 px`) are two values to
   # CSS (Syntax 3 §4.3.3: a dimension is a number immediately followed by
   # its unit). That is what is wrong with it, so it is the reason shown,
   # ahead of what the property's grammar makes of the two parts.
   # The joined text is offered only when the property takes it; otherwise
-  # the property's own reason leads and the space is noted after it.
+  # the reason the joined text meets leads (`font-size: -1.5 em` cannot be
+  # negative) and the space is noted after it.
   if result.len > 0:
     let spaced = spacedUnitText(normalized.raw)
     if spaced.len > 0:
-      result = result.filterIt(it.message notin [
-        "CSS length values must use a numeric amount.",
-        "CSS percentage values must use a numeric amount."])
       var joined = request
       joined.newValue = spaced
       let joinedReasons = validateCssValue(prop, joined,
-        parseCssPropertyValue(prop.name, spaced, normalized.variant),
-        not designTokenSpelling(spaced))
+        parseCssPropertyValue(prop.name, spaced, normalized.variant))
       if joinedReasons.len == 0:
         result.insert(cssDiagnostic(pedInvalidCssValue, prop, "`" &
           normalized.raw.strip() & "`: a unit must touch its number (write `" &
           spaced & "`)."), 0)
       else:
-        # Nothing but the space was said about it: the property's reason is
-        # the one the joined text meets (`font-size: -1.5 em` -> font-size
-        # cannot be negative).
-        if result.len == 0: result.add joinedReasons[0]
-        result.add cssDiagnostic(pedInvalidCssValue, prop, "`" &
-          normalized.raw.strip() & "`: a unit must touch its number.")
+        result = @[joinedReasons[0], cssDiagnostic(pedInvalidCssValue, prop, "`" &
+          normalized.raw.strip() & "`: a unit must touch its number.")]
   # Text typed as arithmetic that CSS reads as several values (`100 -50px`),
   # refused although its arithmetic result would be accepted, is refused
   # with that reading named, not only the property's grammar.
@@ -2572,8 +2128,7 @@ proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
       var evaluated = request
       evaluated.newValue = reading.value
       if validateCssValue(prop, evaluated,
-          parseCssPropertyValue(prop.name, reading.value, normalized.variant),
-          true).len == 0:
+          parseCssPropertyValue(prop.name, reading.value, normalized.variant)).len == 0:
         result[0].message = "`" & normalized.raw.strip() & "` was read as " &
           $reading.count & " values, not as one expression: a sign " &
           "attached to a number after a space starts a new value. For " &
@@ -2581,56 +2136,30 @@ proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
           "(`100 - 50px`). " & result[0].message
 
 proc validateCssValue(prop: PropertyInfo; request: PropertyEditRequest;
-    normalized: CSSPropertyValue; varRelaxed: bool): seq[PropertyEditDiagnostic] =
+    normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
+  ## Whether CSS takes the value for the property at parse time
+  ## (`css/values/validation.nim`), and what the editor adds to that.
   if request.newValue.strip.len == 0:
     return @[]
-  # One declaration value, with every var() well formed (CSS Variables 1 §3;
-  # editor spec "Raw CSS toggle"). An open comment is reported by the
-  # comment handling below.
-  let structure = declarationValueProblem(normalized.raw)
-  if structure.len > 0 and structure != "A comment in the value is not closed.":
-    return @[cssDiagnostic(pedInvalidCssValue, prop, structure)]
-  if "/*" in normalized.raw:
-    # A comment is not part of the value (CSS Syntax 3 §4.3.2): the value
-    # around it is what is checked. One left open swallows what follows.
-    let (closed, stripped) = stripCssComments(normalized.raw)
-    if not closed:
-      return @[cssDiagnostic(pedInvalidCssValue, prop,
-        "A comment in the value is not closed.")]
-    if stripped.strip.len == 0:
-      return @[cssDiagnostic(pedInvalidCssValue, prop,
-        "A value cannot be only a comment.")]
-    if stripped != normalized.raw:
-      var bare = request
-      bare.newValue = stripped
-      return validateCssValue(prop, bare,
-        parseCssPropertyValue(prop.name, stripped, normalized.variant),
-        varRelaxed)
-  # Checked once comments are gone: a comment ends the name before it.
-  if hasVarReference(normalized.raw):
-    let reference = varReferenceProblem(normalized.raw)
-    if reference.len > 0:
-      return @[cssDiagnostic(pedInvalidCssValue, prop, reference)]
-  # A value holding a well-formed var() is valid at parse time (CSS
-  # Variables 1 §3.1): whatever the text beside the reference, it is not
-  # judged by the property's grammar, even beside a CSS-wide keyword. The
-  # reference is matched as CSS reads it (CSS Syntax 3): the function name
-  # in any case, with whitespace or comments inside the parentheses, which
-  # `hasVarReference` and `varReferenceProblem` above already allow. A value
-  # in a design-schema token spelling (`designTokenSpelling`), which would
-  # be written changed, is judged as before, by the property's grammar,
-  # except beside a CSS-wide keyword. This is the one place that
-  # relaxation lives.
-  let hasVar = hasVarReference(normalized.raw)
-  let wideAmongParts = cssWideKeywordAmongParts(normalized.raw)
-  if wideAmongParts and not hasVar:
-    return @[cssDiagnostic(pedInvalidCssValue, prop,
-      "A CSS-wide keyword (inherit, initial, unset, revert, revert-layer) must be the whole value.")]
-  let parseTimeValid = hasVar and (varRelaxed or wideAmongParts)
-  result = if parseTimeValid: @[] else: cssValueDiagnostics(prop, normalized)
-  if normalized.kind == cvkTokenReference and normalized.tokenName.len == 0:
-    result.add cssDiagnostic(pedInvalidTokenReference, prop,
-      "Token references must name a token.")
+  let raw = normalized.raw.strip()
+  if designTokenSpelling(raw):
+    # Written in the `token(key)` form, so nothing may stand beside the key.
+    # Whether the project defines it is asked where its tokens are known
+    # (`unknownDesignTokenDiagnostics`).
+    if normalized.tokenName.contains({'(', ')'}):
+      result.add cssDiagnostic(pedInvalidCssValue, prop,
+        "A design token holds only its name, as in token(space.card).")
+  else:
+    let property = prop.name.normalizedCssName()
+    let verdict = validateCssValue(property, withDesignTokensAsReferences(raw))
+    case verdict.kind
+    of cvkValid: discard
+    of cvkEmpty:
+      result.add cssDiagnostic(pedInvalidCssValue, prop,
+        "A value cannot be only a comment.")
+    else:
+      result.add cssDiagnostic(pedInvalidCssValue, prop,
+        cssRefusalWords(property, raw, verdict))
   if prop.sharedCount > 0 and prop.name.setsDisplayContents(normalized):
     result.add cssDiagnostic(pedInvalidPropertyCombination, prop,
       SharedDisplayContentsMessage)
@@ -11195,20 +10724,17 @@ func isTokenAliasValue(value: string): bool =
   value.startsWith("token(") or value.startsWith("$")
 
 func validCssLength(value: string): bool =
-  ## Whether ``value`` is a length a Foundations length token may hold. The
-  ## amount must be a finite number, as the inspector's length check
-  ## requires (`tryParseFloatValue`): `1e999px` overflows to infinity, and
-  ## `infpx` or `nanpx` name no number at all, so each is refused rather
-  ## than written into the token.
-  let normalized = value.strip().toLowerAscii()
-  if normalized == "0":
-    return true
-  for suffix in ["px", "rem", "em", "%", "vh", "vw"]:
-    if normalized.endsWith(suffix):
-      var amount = 0.0
-      return tryParseFloatValue(normalized[0 ..< normalized.len - suffix.len],
-        amount)
-  false
+  ## Whether ``value`` is one length or percentage of CSS, or zero. A number
+  ## of any size is one, as in the inspector's rows.
+  let tokens = cssTokens(value.strip())
+  if tokens.len != 1: return false
+  case tokens[0].kind
+  of ctkPercentage: true
+  of ctkDimension:
+    let unit = cssUnitType(tokens[0].unit)
+    unit.known and unit.base == cbtLength
+  of ctkNumber: tokens[0].number.allCharsInSet({'0', '.', '+', '-'})
+  else: false
 
 func tokenMatchesSearch(token: FoundationTokenEntry; query: string): bool =
   if query.len == 0:

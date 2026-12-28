@@ -1,13 +1,12 @@
-## The CSS value library over recorded values and values made from the
-## definitions, beside the validator the editor uses today.
+## The CSS value library and the editor's validator over recorded values and
+## values made from the definitions: both must give each value its verdict.
 ##
 ## `fixtures/css_values/value_verdicts.tsv` holds the verdict each value must
 ## get and what decides it: `chromium` where `CSS.supports` of Chromium 146
 ## agrees, `drafts` where the CSS drafts define what that browser does not
 ## know yet, `definition` where it takes more than the definition does,
 ## `editor` for text that would swallow what follows it in a stylesheet, and
-## a section number for a rule of that section. The last column marks where
-## the editor judges otherwise; it goes when the editor asks the library.
+## a section number for a rule of that section.
 ##
 ## No mocks: both validators are the real ones.
 ##
@@ -19,7 +18,6 @@ import std/[sets, strutils, unittest]
 import isonim/css/values/definitions
 import isonim/css/values/grammar
 import isonim/css/values/validation
-import isonim/editor/css_value_grammar
 import isonim/editor/style_provenance_decode
 import isonim/editor/viewmodels
 
@@ -33,17 +31,16 @@ proc editorTakes(property, value: string): bool =
     parseCssPropertyValue(property, value)).len == 0
 
 suite "CSS value verdicts":
-  test "every property the editor offers or names has a definition":
+  test "every property the editor offers has a definition":
     var missing: seq[string]
-    for property in @inspectorEditableCssProperties & @keywordOnlyProperties &
-        @gridLineProperties & @counterProperties:
+    for property in inspectorEditableCssProperties:
       if not hasCssDefinition(property): missing.add property
     check missing.len == 0
     check not hasCssDefinition("no-such-property")
 
-  test "every value gets its verdict, and the editor differs only where recorded":
-    var wrong, unrecorded: seq[string]
-    var valid, invalid, differing: int
+  test "the library and the editor give every value its verdict":
+    var wrong, editorWrong: seq[string]
+    var valid, invalid: int
     var properties: HashSet[string]
     for line in corpus.splitLines:
       if line.len == 0 or line.startsWith("# "): continue
@@ -55,19 +52,16 @@ suite "CSS value verdicts":
       if expected: properties.incl property
       if (validateCssValue(property, value).kind == cvkValid) != expected:
         wrong.add property & ": " & value
-      let differs = row.len > 4
-      if differs: inc differing
-      if (editorTakes(property, value) != expected) != differs:
-        unrecorded.add property & ": " & value
+      if editorTakes(property, value) != expected:
+        editorWrong.add property & ": " & value
     checkpoint $wrong.len & " wrong: " & wrong[0 ..< min(10, wrong.len)].join(" | ")
     check wrong.len == 0
-    checkpoint $unrecorded.len & " unrecorded: " &
-      unrecorded[0 ..< min(10, unrecorded.len)].join(" | ")
-    check unrecorded.len == 0
-    checkpoint $valid & " valid, " & $invalid & " invalid, " & $differing & " differing"
+    checkpoint $editorWrong.len & " wrong in the editor: " &
+      editorWrong[0 ..< min(10, editorWrong.len)].join(" | ")
+    check editorWrong.len == 0
+    checkpoint $valid & " valid, " & $invalid & " invalid"
     check valid > 3_000
     check invalid > 2_000
-    check differing > 500
     for (property, _) in cssPropertyDefinitions:
       checkpoint property & " has a valid value"
       check property in properties

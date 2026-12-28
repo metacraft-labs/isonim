@@ -267,7 +267,7 @@ suite "committing raw CSS through the section's rows":
       # changes.
       r.typeInto(field, "transform: translate(-3 -3)")
       field.press("Enter")
-      check "Transform values must use supported CSS transform functions" in
+      check "`transform` cannot take '-3' after 'translate('" in
         textContent(message)
       check vm.value("transform") == "none"
       check vm.stacks == (0, 0)
@@ -383,7 +383,7 @@ suite "committing raw CSS through the section's rows":
           # A value its row would refuse refuses the whole commit, including
           # the valid declaration before it.
           ("transform: scale(2); filter: glow(4px)",
-            "Filter values must use supported CSS filter functions"),
+            "It takes a filter function, a url() or none."),
           # A property another section edits.
           ("padding: 4px", "padding is not edited in the Effects section."),
           ("--card-glow: 4px", "--card-glow is not edited in the Effects section.")]:

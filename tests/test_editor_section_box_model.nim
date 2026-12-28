@@ -1303,7 +1303,7 @@ suite "box model fields follow the property row's numeric rules":
       # A space between the number and its unit is two values, refused as
       # on a row and the text path; so is a unit margin does not take.
       for (typed, reason) in [("2 px", "a unit must touch its number (write `2px`)"),
-          ("1+1deg", "Unsupported CSS unit")]:
+          ("1+1deg", "`margin-left` cannot take '1'. A length needs a unit")]:
         r.commitField(panel, "Margin left", typed)
         check display(panel.boxMessage) == "block"
         check reason in textOf(panel.boxMessage)
@@ -2041,8 +2041,8 @@ suite "refusals":
       need(left)
       let generation = vm.autoSaveGeneration.val
       for (text, reason) in [
-          ("-4", "Padding and corner radius values cannot be negative."),
-          ("4s", "This property requires a spatial CSS length unit.")]:
+          ("-4", "`padding-left` cannot take '-4px'. It cannot be negative."),
+          ("4s", "`padding-left` cannot take '4s'. It takes a length or percentage")]:
         r.typeInto(left, text)
         left.press("Enter")
         check reason in textOf(panel.boxMessage)
@@ -2383,7 +2383,7 @@ suite "scope, raw CSS, search and native projects":
       r.typeInto(left, "-3")
       left.press("Enter")
       check sent == 0
-      check "Padding and corner radius values cannot be negative." in
+      check "`padding-left` cannot take '-3px'. It cannot be negative." in
         textOf(panel.boxMessage)
       check r.inputOf(left) == "18"
       dispose()

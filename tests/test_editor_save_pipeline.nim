@@ -2356,7 +2356,7 @@ suite "An accepted proposal asks the questions its commit would":
       let vm = wanderlustVm(foundation)
       let valid = scratchPlan("padding", "20px", sskSharedClass)
       for (value, what) in [("sideways", "invalid"),
-          ("1e999px", "non-finite"), ("token(nowhere)", "undefined token"),
+          ("infpx", "no number"), ("token(nowhere)", "undefined token"),
           ("$nowhere", "undefined token, $ spelling"),
           ("20px; color: red", "a second declaration")]:
         checkpoint what
@@ -2507,14 +2507,24 @@ suite "An accepted proposal asks the questions its commit would":
             typed.diagnostics[0].message
         dispose()
 
-  test "a non-finite Foundations length is refused by the page and by a proposal, nothing written":
+  test "a number of any size is a Foundations length, as on a row":
+    # Editor spec "Value validation": a number is not refused for its size.
+    # Every length unit is one, as in the inspector's padding row.
+    for value in ["1e999px", "1e999rem", "1E999%", "2cqw", "1pt", "0"]:
+      checkpoint value
+      createRoot proc(dispose: proc()) =
+        let foundation = new(string)
+        foundation[] = DemoFoundationInitialSource
+        let vm = wanderlustVm(foundation)
+        check vm.typedReason("padding", value) == ""
+        check vm.editFoundationToken("space.card", value).status == pesAccepted
+        dispose()
+
+  test "a Foundations length that is no CSS length is refused by the page and by a proposal, nothing written":
     # Editor spec "Planned interaction parity": every exposed editable
-    # property uses the same validation, and invalid or non-finite values
-    # are rejected without changing source. `1e999` overflows to infinity;
-    # the inspector's padding row refuses it, and so must a spacing token,
-    # whether typed on the Foundations page or proposed by an agent.
-    for value in ["1e999px", "-1e999px", "1e999rem", "1E999%", "infpx",
-        "nanpx"]:
+    # property uses the same validation, typed on the Foundations page or
+    # proposed by an agent.
+    for value in ["infpx", "nanpx", "4", "4s", "4 px", "px"]:
       checkpoint value
       createRoot proc(dispose: proc()) =
         let foundation = new(string)

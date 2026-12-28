@@ -5,6 +5,7 @@
 ## and where; the words for people are the caller's.
 
 import isonim/css/values/grammar
+import isonim/css/values/prose
 import isonim/css/values/substitution
 import isonim/css/values/tokenizer
 import isonim/css/values/types
@@ -24,16 +25,20 @@ type
                         ## ``name``.
     cvkNoDefinition     ## Nothing is known of the property.
     cvkMismatch         ## The value does not fit the property.
+    cvkBrokenRule       ## It fits, and breaks a rule of the property that its
+                        ## definition does not hold (`prose.nim`).
 
   CssVerdict* = object
     kind*: CssVerdictKind
+    rule*: CssRule
+      ## Of a broken rule.
     name*: string
     first*, after*: int
       ## Of a mismatch: the part of the text no reading got past. Both are the
       ## length of the text when the value ends too early.
     expected*: seq[string]
       ## Of a mismatch: what could have stood there, as CSS definitions write
-      ## it.
+      ## it. Empty when the value could have ended there.
     steps*: int
       ## The work the match took.
 
@@ -92,6 +97,8 @@ proc validateCssValue*(property, text: string): CssVerdict =
   if not hasCssDefinition(property): return CssVerdict(kind: cvkNoDefinition)
   let match = matchCssProperty(property, text, tokens)
   if match.ok: return CssVerdict(kind: cvkValid, steps: match.steps)
+  if match.broken != crlNone:
+    return CssVerdict(kind: cvkBrokenRule, rule: match.broken, steps: match.steps)
   result = CssVerdict(kind: cvkMismatch, expected: match.expected,
     first: text.len, after: text.len, steps: match.steps)
   if match.farthest < tokens.len:

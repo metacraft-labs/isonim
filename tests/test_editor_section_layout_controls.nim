@@ -794,11 +794,12 @@ suite "responsive overrides":
       check not unscoped.ok
       check unscoped.message == unmapped
       check vm.selectInspectorElement(layoutCard())
-      # An invalid value is the row's refusal; for a list value its first
-      # reason names the part it refuses.
+      # An invalid value is the row's refusal, which names the part that does
+      # not fit.
       let invalid = commitResponsiveOverrideValue(vm, "gap", "12 apples", "mobile")
       check not invalid.ok
-      check invalid.message == "In '12': Unsupported keyword '12' for gap."
+      check invalid.message.startsWith(
+        "`gap` cannot take '12'. A length needs a unit, such as 12px.")
       check vm.stacks == (0, 0)
       check vm.inspector.pendingSourceEdits.val.len == 0
       check foundation[] == DemoFoundationInitialSource

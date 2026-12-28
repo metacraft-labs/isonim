@@ -280,8 +280,8 @@ suite "property copy / paste / reset":
       check commits.len == 0
       check refused == @["#F8FAFC"]
       check cfg.numericValue.val == 1.0
-      check cfg.commitMessage.val ==
-        "`border-width` takes a width (a length, thin, medium or thick), not a colour."
+      check cfg.commitMessage.val.startsWith(
+        "`border-width` cannot take '#F8FAFC'. It takes a length of 0 or more")
       check r.inputValue(findByAttr(row, "data-property-row-input", "true")) == "1"
       # A compatible value pastes through the same numeric commit.
       clipboard.val = PropertyClipboardEntry(property: "gap", value: "12px")

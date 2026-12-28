@@ -22,7 +22,7 @@ template takes(property: string; values: varargs[string]) =
 template refuses(property: string; values: varargs[string]) =
   for value in values:
     checkpoint property & " refuses: " & value
-    check validateCssValue(property, value).kind == cvkMismatch
+    check validateCssValue(property, value).kind in {cvkMismatch, cvkBrokenRule}
 
 suite "CSS value definitions":
   test "every definition can be read and names only what is defined":

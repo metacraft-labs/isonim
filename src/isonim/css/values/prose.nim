@@ -6,6 +6,16 @@ import isonim/css/values/math
 import isonim/css/values/tokenizer
 import isonim/css/values/types
 
+type
+  CssRule* = enum
+    ## A rule of a specification that no definition can express.
+    crlNone
+    crlFlexBasis      ## A third part of `flex` that is a zero without a unit.
+    crlGridAreas      ## Rows of unequal length, or a name that is no rectangle.
+    crlSubgridFill    ## More than one `auto-fill` in the names of a subgrid.
+    crlImageSet       ## An `image-set()` inside of another.
+    crlSizeKeyword    ## `calc-size()` from a keyword the property has not.
+
 func isFactor(text: string; tokens: openArray[CssToken]; at: int;
     known: openArray[CssKnownPart]): bool =
   tokens[at].kind in {ctkNumber, ctkFunction} and
@@ -97,14 +107,13 @@ func isImageSetOnce(tokens: openArray[CssToken]): bool =
     else: inc at
   true
 
-func obeysProse*(property, text: string; tokens: openArray[CssToken];
-    known: openArray[CssKnownPart]): bool =
-  ## Whether a value that matches the definition of ``property`` keeps the
-  ## rules its specification adds.
-  if not isImageSetOnce(tokens): return false
-  case property
-  of "flex": isFlex(text, tokens, known)
-  of "grid-template-areas": isGridAreas(tokens)
-  of "grid", "grid-template": isGridAreas(tokens) and isSubgrid(tokens)
-  of "grid-template-columns", "grid-template-rows": isSubgrid(tokens)
-  else: true
+func brokenRule*(property, text: string; tokens: openArray[CssToken];
+    known: openArray[CssKnownPart]): CssRule =
+  ## The rule of its specification that a value breaks although it matches the
+  ## definition of ``property``.
+  if not isImageSetOnce(tokens): return crlImageSet
+  if property == "flex" and not isFlex(text, tokens, known): return crlFlexBasis
+  if property in ["grid", "grid-template", "grid-template-areas"] and
+      not isGridAreas(tokens): return crlGridAreas
+  if property in ["grid", "grid-template", "grid-template-columns",
+      "grid-template-rows"] and not isSubgrid(tokens): return crlSubgridFill
