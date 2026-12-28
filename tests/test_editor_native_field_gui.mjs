@@ -19,7 +19,7 @@
  * written file renders the same. A drag that ends on the value in place
  * writes nothing and leaves no preview hold.
  * N2: a second release while the first native write is in flight is refused
- * ("Wait for the current source write to complete."), and its reason stays
+ * ("Wait until the last change is saved, then try again."), and its reason stays
  * beside the selection after the first write's rebuild, so two drags and one
  * history entry are explained.
  *
@@ -171,7 +171,7 @@ try {
   const written=(ruleOf('secondary-action').match(/width:([^;]+);/)||[])[1];
   assert.notEqual(written,width0,'the first release is written');
   assert.equal((await sides('secondary-action')).width,written,'the preview shows the written width');
-  assert.equal(firstMessage,'Wait for the current source write to complete.','the second release is refused with the reason');
+  assert.equal(firstMessage,'Wait until the last change is saved, then try again.','the second release is refused with the reason');
   assert.equal((await message()).trim(),firstMessage,'the reason is still beside the selection after the first write\'s rebuild');
   // Until the next drag: a press clears it.
   const at=await press('Resize selected element');await page.mouse.up();

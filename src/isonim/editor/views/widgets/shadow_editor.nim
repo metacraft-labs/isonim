@@ -112,6 +112,7 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
     commitThrough(vm, shadowProperty, wiring, status, label,
       serializeCssShadowList(next), after)
   proc reject(reason: string) =
+    wiring.logReadOnlyRefusal(reason)
     status.failed.val = true
     status.message.val = reason
   proc withLayer(layer: CssShadowLayer): seq[CssShadowLayer] =

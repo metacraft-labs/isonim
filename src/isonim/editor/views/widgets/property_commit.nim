@@ -28,6 +28,7 @@
 import std/[options, strutils, times, monotimes]
 
 import isonim/core/signals
+from isonim/core/batch import untrack
 import isonim/core/nondet
 import isonim/editor/types
 import isonim/editor/property_labels
@@ -621,6 +622,11 @@ type
     numericFormat*: proc(value: float): string {.closure.}
       ## Optional numeric display-to-CSS adapter; nil preserves ordinary rows.
     readOnlyReason*: proc(): string {.closure.}
+      ## Why the row cannot be edited now, or "". Reactive; asked while drawing.
+    logReadOnly*: proc(shown: string) {.closure.}
+      ## Logs the technical side of `readOnlyReason` when a change was just
+      ## refused with it (``shown``); nothing when another reason was shown.
+      ## Call it through `logReadOnlyRefusal`, never while drawing.
     unmeasured*: proc(): string {.closure.}
       ## Why the preview's capture did not read the row's value at rest
       ## (``PropertyInfo.unmeasured``), where the source states no
@@ -638,6 +644,10 @@ type
     resetAdmission*: proc(): string {.closure.}
       ## `resetReason` without the question that reads source files, for a
       ## control that shows Reset's availability reactively.
+
+proc logReadOnlyRefusal*(wiring: InspectorRowWiring; shown: string) =
+  ## The user tried a change and was told ``shown``.
+  if wiring.logReadOnly != nil: wiring.logReadOnly(shown)
 
 proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
   ## Wire one row to ``property``.
@@ -781,9 +791,9 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
       commit(value)
       done(rejected.val == before)
 
-  proc readOnlyReason(): string =
+  proc readOnlyRefusal(): Refusal =
     if not vm.workspacePermissions.val.writeSource:
-      return "This project is view-only, so changes cannot be saved."
+      return refused("This project is view-only, so changes cannot be saved.")
     # A value the preview's capture did not read at rest (`unmeasured`):
     # an edit would start from a value no one has seen, unless the source
     # states the declaration (`authoredValue`), which is the value at rest.
@@ -791,26 +801,26 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
       let unmeasured = vm.inspectorProperty(capturedProperty)
       if unmeasured.isSome and unmeasured.get.unmeasured.len > 0 and
           unmeasured.get.authoredValue.len == 0:
-        return unmeasured.get.unmeasured
+        return refused(unmeasured.get.unmeasured)
     let ready = vm.sourceAdapterReady.val
     if not vm.hasAsyncSourceProject:
       discard vm.viewport.val
       discard vm.previewRenderedWidth.val
       discard vm.preview.sourceGeneration.val
       if effectiveScope() == sskLocalInstance:
-        return selectedPreviewRefusal(capturedProperty)
-      return ""
-    if not ready: return vm.sourceNotReadyText()
+        return refused(selectedPreviewRefusal(capturedProperty))
+      return
+    if not ready: return refused(vm.sourceNotReadyText())
     let property = vm.inspectorProperty(capturedProperty)
     if property.isSome and property.get.origin == poSetStyle:
-      return "Read-only: native source editing does not own this inline declaration."
+      return refused(cannotChangeText(capturedProperty), InlineDeclarationDetail)
     if property.isSome and property.get.nativeEditRefusal.len > 0:
-      return "Read-only: " & property.get.nativeEditRefusal
+      return refused("Read-only: " & property.get.nativeEditRefusal)
     # An explicit binding that offers the property owns it even with no
     # declaration (after Reset): the worker inserts a typed value into the
     # binding's rule.
     if property.isSome and (property.get.authoredValue.len > 0 or
-        property.get.nativeSourceOffered): return ""
+        property.get.nativeSourceOffered): return
     # The project offers no declaration of it for this element. Where the
     # preview's cascade says which declaration decides it, say so, as what the
     # preview measures rather than as the reason: usually that rule (one the
@@ -818,14 +828,12 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
     # also sets it is not offered, but a producer that cannot rank a page rule
     # withholds the shared rule even where that rule itself decides.
     let decider = if property.isSome: property.get.cascadeDecider else: ""
+    result = refused(cannotChangeText(capturedProperty),
+      noDeclarationDetail(capturedProperty))
     if decider.len > 0:
-      return "Read-only: no editable source declaration in this project owns " &
-        capturedProperty & " for this element (the preview measures " &
-        (if decider == "style": "its inline style"
-         else: cascadeDeciderPhrase(decider)) &
-        " as deciding it)."
-    "Read-only: no editable source declaration in this project owns " &
-      capturedProperty & "."
+      result.text.add " It is set by " & cascadeDeciderPhrase(decider) & "."
+
+  proc readOnlyReason(): string = readOnlyRefusal().text
 
   InspectorRowWiring(
     cssProperty: capturedProperty,
@@ -865,6 +873,10 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
       if text.len > 0 and parseNumericDimension(text).value.isNone: text
       else: "",
     readOnlyReason: readOnlyReason,
+    logReadOnly: proc(shown: string) =
+      let refusal = untrack(readOnlyRefusal)
+      if shown.len > 0 and refusal.text == shown:
+        logRefusal(refusal.text, refusal.detail, property = capturedProperty),
     unmeasured: proc(): string =
       let property = vm.inspectorProperty(capturedProperty)
       if property.isNone or property.get.authoredValue.len > 0: return ""

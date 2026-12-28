@@ -102,7 +102,7 @@ try {
  assert(source().includes('#action { width:130px; padding:8px;'));
  await page.waitForFunction(()=>document.querySelector('[data-property-row-css-property="height"][data-property-row-kind="numeric"]')?.getAttribute('data-property-row-readonly')==='true',{},{timeout:10000}).catch(()=>{});
  assert.equal(await row.getAttribute('data-property-row-readonly'),'true','A property the project no longer offers is read-only again');
- assert.equal(await row.getAttribute('data-property-row-readonly-reason'),'Read-only: no editable source declaration in this project owns height.');
+ assert.equal(await row.getAttribute('data-property-row-readonly-reason'),"Can't change the height on this element.");
  record('the offer follows the refreshed project metadata: an unoffered absent property is read-only with the accurate reason');
  writeFileSync(root+'/proof.json',JSON.stringify(proof,null,2));console.log('Native Reset GUI passed:',root,proof.cases.length);
 } finally {

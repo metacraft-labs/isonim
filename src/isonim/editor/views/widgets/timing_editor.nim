@@ -196,6 +196,7 @@ proc mountTimingContents*[R, E](r: R; panel: E; vm: EditorVM;
     commitThrough(vm, timingProperty, wiring, status, label,
       serializeTimingFunction(clampedCurve(next)))
   proc reject(reason: string) =
+    wiring.logReadOnlyRefusal(reason)
     status.failed.val = true
     status.message.val = reason
 

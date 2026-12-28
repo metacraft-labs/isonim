@@ -278,6 +278,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
       let wiring = layoutWiring(change.property)
       let reason = wiring.readOnlyReason()
       if reason.len > 0:
+        wiring.logReadOnlyRefusal(reason)
         modeMessage.val = reason
         return
       # One existing guarded source operation. Compound changes never issue two

@@ -19,6 +19,12 @@ func refused*(text: string; detail = ""): Refusal =
 func len*(refusal: Refusal): int = refusal.text.len
   ## 0 when nothing is refused.
 
+const InlineDeclarationDetail* =
+  "The native source writer cannot edit this inline declaration."
+
+func noDeclarationDetail*(property: string): string =
+  "No editable source declaration in this project owns " & property & "."
+
 proc refusalLogLine*(message, detail: string; file = ""; line = 0;
     property = ""; schemaKey = ""): string =
   ## One console line, or "" when there is no detail to add.

@@ -961,7 +961,7 @@ suite "quoted family names and multi-part values are written as typed":
     # z-index, width) is committed at the local instance, which the same
     # writer writes.
     result = vm.commitInspectorValue(property, value, sskSharedClass)
-    if not result.ok and "read-only until source-write tests exist" in result.message:
+    if not result.ok and "in a shared style yet" in result.message:
       result = vm.commitInspectorValue(property, value, sskLocalInstance)
 
   test "each value is written exactly as typed, and undo restores the file":

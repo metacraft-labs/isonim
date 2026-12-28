@@ -9295,7 +9295,13 @@ proc sharedDesignEditorFor(editor: EditorVM; prop: PropertyInfo;
   var readOnlyReason = ""
   if category == sdecUnsupported:
     status = sdesUnsupported
-    readOnlyReason = "This shared token/property family is read-only until source-write tests exist."
+    readOnlyReason =
+      case choice.kind
+      of sskLocalInstance: cannotChangeText(prop.name)
+      of sskSharedClass: cannotChangeSharedText(prop.name, token = false)
+      of sskComponentToken, sskSemanticToken, sskGlobalPrimitiveToken:
+        cannotChangeSharedText(prop.name, token = true)
+      of sskStoryFixture, sskComponentSchemaApi: cannotChangeHereText(prop.name)
   elif not choice.editable:
     status = sdesReadOnly
     readOnlyReason =
@@ -9305,7 +9311,9 @@ proc sharedDesignEditorFor(editor: EditorVM; prop: PropertyInfo;
     diagnostics.add PropertyEditDiagnostic(kind: pedSchemaViolation,
       message: readOnlyReason,
       detail:
-        if category == sdecUnsupported: ""
+        if category == sdecUnsupported:
+          "The editor has no tested source write for this property at the scope " &
+            choice.kind.sourceScopeChoiceLabel() & "."
         elif choice.detail.len > 0 or choice.reason.len > 0: choice.detail
         else: NoScopeWriterDetail,
       file: if choice.sourceFile.len > 0: choice.sourceFile else: prop.sourceFile,

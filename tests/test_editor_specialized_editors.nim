@@ -713,6 +713,33 @@ suite "the gradient editor":
       check vm.stacks == (0, 0)
       dispose()
 
+  test "each editor reports a refused press once to its row, and none while drawn":
+    createRoot proc(dispose: proc()) =
+      let r = MockRenderer()
+      let foundation = new(string)
+      foundation[] = DemoFoundationInitialSource
+      let vm = editorVm(foundation, writable = false)
+      var told: seq[string]
+      proc rowWiring(property: string): InspectorRowWiring =
+        result = vm.inspectorRowWiring(property)
+        result.logReadOnly = proc(shown: string) =
+          told.add property & ": " & shown
+      let panel = r.createElement("div")
+      mountGradientEditor[MockRenderer, MockNode](r, panel, vm, rowWiring(gradientProperty))
+      mountShadowEditor[MockRenderer, MockNode](r, panel, vm, rowWiring(shadowProperty))
+      mountTimingEditor[MockRenderer, MockNode](r, panel, vm, rowWiring(timingProperty))
+      for (property, button) in [(gradientProperty, gradientTypeLabel(cgkRadial)),
+          (shadowProperty, shadowPresetLabel("soft")),
+          (timingProperty, timingPresetLabel("linear"))]:
+        let editor = panel.open(property)
+        need(editor)
+        check told.len == 0
+        editor.labelled(button).fireEvent("click")
+        check told == @[property &
+          ": This project is view-only, so changes cannot be saved."]
+        told.setLen(0)
+      dispose()
+
   test "the gradient editor commits at the scope chosen on its row":
     createRoot proc(dispose: proc()) =
       let r = MockRenderer()

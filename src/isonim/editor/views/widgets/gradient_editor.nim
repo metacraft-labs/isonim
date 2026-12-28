@@ -156,6 +156,7 @@ proc mountGradientContents*[R, E](r: R; panel: E; vm: EditorVM;
       serializeCssGradient(next), after)
 
   proc reject(reason: string) =
+    wiring.logReadOnlyRefusal(reason)
     status.failed.val = true
     status.message.val = reason
 

@@ -280,7 +280,8 @@ suite "Phase G section_layout":
       check vm.inspector.pendingSourceEdits.val.len == 0
       check vm.inspector.undoStack.val.len == beforeUndo
       check actualRead(source) == original
-      check "read-only" in textContent(findByAttr(root, "data-layout-mode-message", "true"))
+      check textContent(findByAttr(root, "data-layout-mode-message", "true")) ==
+        "Can't change the layout in a shared style yet."
       let displayScopes = findByAttr(root, "data-layout-source-scope-property", "display")
       let local = findByAttr(displayScopes, "data-source-scope-kind", "sskLocalInstance")
       require local != nil
@@ -316,7 +317,8 @@ suite "Phase G section_layout":
       fireEvent(grid, "click")
       check vm.inspector.pendingSourceEdits.val.len == 0
       check actualRead(source) == saved
-      check "read-only" in textContent(findByAttr(root, "data-layout-mode-message", "true"))
+      check textContent(findByAttr(root, "data-layout-mode-message", "true")) ==
+        "Can't change the layout in a shared style yet."
       let freshLocal = findByAttr(findByAttr(root, "data-layout-source-scope-property", "display"),
         "data-source-scope-kind", "sskLocalInstance")
       check freshLocal != retiredLocal
@@ -325,7 +327,8 @@ suite "Phase G section_layout":
       fireEvent(grid, "click")
       check vm.inspector.pendingSourceEdits.val.len == 0
       check actualRead(source) == saved
-      check "read-only" in textContent(findByAttr(root, "data-layout-mode-message", "true"))
+      check textContent(findByAttr(root, "data-layout-mode-message", "true")) ==
+        "Can't change the layout in a shared style yet."
       vm.workspacePermissions.val = EditorWorkspacePermissions(readSource: true)
       check grid.attributes.getOrDefault("aria-disabled") == "true"
       fireEvent(grid, "click")

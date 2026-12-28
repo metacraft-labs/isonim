@@ -185,7 +185,7 @@ proc mountSectionSelectionColors*[R, E](r: R; parent: E; vm: EditorVM) =
           for choice in vm.sourceScopeChoices(owners[0]):
             if choice.editable: editable = true
           if not editable:
-            reason = "Read-only: this color has no editable source owner."
+            reason = "Can't change this color here."
       let binding = if property.len > 0: vm.inspectorBindingFor(property)
                     else: none(VariableBinding)
       rows.add (value, property, reason, binding)

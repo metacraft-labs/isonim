@@ -348,6 +348,7 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
           return
         let sourceReason = fillWiringNow().readOnlyReason()
         if sourceReason.len > 0:
+          fillWiringNow().logReadOnlyRefusal(sourceReason)
           fillWiringNow().commitMessage.val = sourceReason
           done(false)
           return
@@ -543,6 +544,7 @@ proc mountSectionFill*[R, E](r: R; parent: E; vm: EditorVM) =
     if not sectionActive: return
     let reason = fillWiringNow().readOnlyReason()
     if reason.len > 0:
+      fillWiringNow().logReadOnlyRefusal(reason)
       fillWiringNow().commitMessage.val = reason
       return
     var next = entries.val

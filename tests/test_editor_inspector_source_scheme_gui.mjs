@@ -130,7 +130,7 @@ try {
     await ctx.page.waitForFunction(() => document.querySelector('[data-property-row-css-property="width"][data-property-row="w"]')?.getAttribute('data-property-row-readonly') === 'true');
     const reason = await ctx.row.getAttribute('data-property-row-readonly-reason');
     assert(reason.includes('@container (min-width: 1px)'), 'the reason names the block: ' + reason);
-    assert(!reason.includes('No editable source declaration'), 'not a false reason: ' + reason);
+    assert(!reason.startsWith("Can't change"), 'not the general refusal, which would name no reason: ' + reason);
     ctx.record('a rule under a condition no preview answer covers makes the row read-only, naming it: ' + reason);
   });
   // Round 3 (N2): seven px breakpoints are decided by the preview's width,

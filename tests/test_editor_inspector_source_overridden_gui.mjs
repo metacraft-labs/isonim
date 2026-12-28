@@ -76,7 +76,7 @@ try {
  assert.equal(await frameWidth('reused-card'),'90px','the page\'s own rule decides the width');
  await page.waitForFunction(()=>document.querySelector('[data-property-row-css-property="width"][data-property-row="w"][data-property-row-kind="numeric"]')?.getAttribute('data-property-row-readonly')==='true',{},{timeout:20000}).catch(()=>{});
  assert.equal(await row.getAttribute('data-property-row-readonly'),'true','the opted-in rule is not offered for this element');
- assert.equal(await row.getAttribute('data-property-row-readonly-reason'),'Read-only: no editable source declaration in this project owns width for this element (the preview measures `main #reused-card` as deciding it).');
+ assert.equal(await row.getAttribute('data-property-row-readonly-reason'),"Can't change the width on this element. It is set by `main #reused-card`.");
  const input=row.locator('[data-property-row-input]');
  await input.fill('150',{timeout:3000}).catch(()=>{});await input.press('Enter',{timeout:3000}).catch(()=>{});
  await page.waitForTimeout(1500);

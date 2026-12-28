@@ -176,6 +176,9 @@ type
     numericCssValue*: proc(value: string): string {.closure.}
     numericFormat*: proc(value: float): string {.closure.}
     readOnlyReason*: proc(): string {.closure.}
+    logReadOnly*: proc(shown: string) {.closure.}
+      ## Told the reason a change was just refused with
+      ## (``InspectorRowWiring.logReadOnly``).
     unmeasured*: proc(): string {.closure.}
       ## Why the row's value was not read (``InspectorRowWiring.unmeasured``):
       ## a numeric row then shows nothing rather than a number no one saw.
@@ -431,6 +434,7 @@ proc propertyRowNumeric*(name: string;
     onVariableNameClick: onVariableNameClick,
     numericCssValue: wiring.numericCssValue, numericFormat: wiring.numericFormat,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    logReadOnly: wiring.logReadOnly,
     unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
@@ -460,6 +464,7 @@ proc propertyRowColor*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    logReadOnly: wiring.logReadOnly,
     unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
@@ -489,6 +494,7 @@ proc propertyRowChoice*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    logReadOnly: wiring.logReadOnly,
     unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
@@ -517,6 +523,7 @@ proc propertyRowText*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    logReadOnly: wiring.logReadOnly,
     unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
@@ -545,6 +552,7 @@ proc propertyRowBoolean*(name: string;
     onDetachRequest: onDetachRequest,
     onVariableNameClick: onVariableNameClick,
     cssProperty: wiring.cssProperty, authoredValue: wiring.authoredValue, readOnlyReason: wiring.readOnlyReason,
+    logReadOnly: wiring.logReadOnly,
     unmeasured: wiring.unmeasured,
     scopeOptions: wiring.scopeOptions, sourceScopeChoices: wiring.sourceScopeChoices,
     selectedSourceScope: wiring.selectedSourceScope,
@@ -1195,7 +1203,9 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
     ## `42` in Font size while the element stayed at `34`, with a one-line
     ## message the eye slides past as the only correction.
     if not rowAlive: return
-    if cfg.readOnlyReason != nil and cfg.readOnlyReason().len > 0:
+    let readOnly = if cfg.readOnlyReason != nil: cfg.readOnlyReason() else: ""
+    if readOnly.len > 0:
+      if cfg.logReadOnly != nil: cfg.logReadOnly(readOnly)
       if restore != nil: restore()
       return
     if cfg.onAsyncCommitValue != nil:
@@ -1818,6 +1828,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
             if not rowAlive: return false
             let reason = if cfg.readOnlyReason != nil: cfg.readOnlyReason() else: ""
             if reason.len > 0:
+              if cfg.logReadOnly != nil: cfg.logReadOnly(reason)
               colorState.diagnostic.val = "The color edit was refused. " & reason
               return false
             if cfg.onAsyncCommitValue != nil:

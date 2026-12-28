@@ -272,7 +272,7 @@ proc stepRefusedWhileABuildRuns(s: Scenario) {.async.} =
   vm.controlAsyncCommandAdapter(%* {"command": "build"},
     proc(ok: bool; data: JsonNode) = discard)
   s.expect(held.requests.len == 1, "the build is sent")
-  s.refusedUndo(vm, held, "Wait for the current source build to complete.")
+  s.refusedUndo(vm, held, "Wait until the project has finished building, then try again.")
   held.replies[0](%* {"ok": false, "diagnostic": "Build failed."})
   await settle()
   s.undoIsSent(vm, held)
@@ -288,12 +288,12 @@ proc stepRefusedWhileAnInspectorWriteRuns(s: Scenario) {.async.} =
     (vm, held) = attached()
   vm.undoable()
   s.undoIsSent(vm, held)
-  s.refusedUndo(vm, held, "Wait for the current source write to complete.")
+  s.refusedUndo(vm, held, "Wait until the last change is saved, then try again.")
   # Answered in this turn: the write still holds the lane until it settles.
   held.replies[0](%* {"ok": false, "diagnostic": "Authored property changed before this edit."})
   s.expect(vm.shown == @["Authored property changed before this edit."],
     "the worker's refusal is shown once: " & $vm.shown)
-  s.refusedUndo(vm, held, "Wait for the current source write to complete.")
+  s.refusedUndo(vm, held, "Wait until the last change is saved, then try again.")
   await settle()
   s.undoIsSent(vm, held)
   vm.sourceProjectMappingDispose()
@@ -314,7 +314,7 @@ proc stepRefusedWhileAMetadataSaveSettles(s: Scenario) {.async.} =
   # the lane until it settles.
   held.replies[0](%* {"ok": true, "bindingHash": repeat('c', 40)})
   s.expect(not vm.sourceBindingMetadataDirty.val, "the metadata is saved")
-  s.refusedUndo(vm, held, "Wait for the binding metadata save to complete.")
+  s.refusedUndo(vm, held, "Wait until your variable changes are saved, then try again.")
   await settle()
   s.undoIsSent(vm, held)
   vm.sourceProjectMappingDispose()

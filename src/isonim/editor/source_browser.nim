@@ -9,7 +9,8 @@ from std/jsffi import JsObject, to
 import isonim/core/[signals, computation, owner, batch]
 import isonim/services/[async_value, actions, deferred]
 import isonim/core/nondet as nondet
-import isonim/editor/[viewmodels, workspace, source_catalog, control]
+import isonim/editor/[viewmodels, workspace, source_catalog, control,
+  property_labels, refusal_log]
 
 type SourceCatalogService* = proc(): PlatformFuture[cstring] {.closure.}
   ## Reads the project's compiled catalog: the reply's JSON text; nil when
@@ -40,12 +41,20 @@ type
 
 proc laneBusyRefusal(running: LaneRun): string =
   ## Why an inspector write asked while ``running`` holds the lane is
-  ## refused. A run this attach did not start is named as a write: an
-  ## earlier attach's run may be any of them.
+  ## refused. A run this attach did not start is not named: an earlier
+  ## attach's run may be any of them.
   case running
-  of lrBuild: "Wait for the current source build to complete."
-  of lrMetadataSave: "Wait for the binding metadata save to complete."
-  of lrInspectorWrite, lrNone: "Wait for the current source write to complete."
+  of lrBuild: "Wait until the project has finished building, then try again."
+  of lrMetadataSave: "Wait until your variable changes are saved, then try again."
+  of lrInspectorWrite: "Wait until the last change is saved, then try again."
+  of lrNone: "Wait a moment, then try again."
+
+const AmbiguousOwnerDetail = "Ambiguous editable source ownership."
+
+proc refusedAtAct(refusal: Refusal; property: string): string =
+  ## The text of a refusal of what the user just did, its detail logged.
+  logRefusal(refusal.text, refusal.detail, property = property)
+  refusal.text
 
 proc fetchSourceCatalog*(): PlatformFuture[cstring] =
   ## The browser's catalog service: the editor server's catalog endpoint
@@ -455,15 +464,19 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
         if changed: vm.inspector.selectedElement.val = selected
 
   proc transactNow(element: ElementRef; property, value, storyId, schemaKey: string;
-      done: proc(ok: bool; diagnostic, sourceBefore, sourceAfter: string; unchanged: bool;
+      done: proc(ok: bool; refusal: Refusal; sourceBefore, sourceAfter: string; unchanged: bool;
         edit: JsonNode) {.closure.}; restoreLiteral: string; restoreWrite: JsonNode;
       expectedPriority: DeclarationPriority; expectedWritten: Option[string]) =
     if not vm.workspacePermissions.val.writeSource:
-      done(false, "This project is view-only, so changes cannot be saved.", "", "", false, nil)
+      done(false, refused("This project is view-only, so changes cannot be saved."), "", "", false, nil)
       return
     if vm.controlSourceTransport == nil:
-      done(false, "The editor is not connected right now. Try again in a moment; if it fails again, reload the page.", "", "", false, nil)
+      done(false, refused("The editor is not connected right now. Try again in a moment; if it fails again, reload the page."), "", "", false, nil)
       return
+    # An undo may be of an element that is not the selected one.
+    let cannotChange =
+      if element.id == vm.inspector.selectedElement.val.id: cannotChangeText(property)
+      else: cannotChangeHereText(property)
     var mappingKey, sourceHash: string
     var expected: JsonNode
     var answers = newJObject()
@@ -475,7 +488,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
         if entry{"file"}.getStr() == restoreWrite{"file"}.getStr():
           sourceHash = entry{"sourceHash"}.getStr()
       if schemaKey.len == 0 or sourceHash.len == 0:
-        done(false, "Undo refused: the removed declaration's source is no longer offered for editing. No source was changed.", "", "", false, nil)
+        done(false, refused("Undo refused: the removed declaration's source is no longer offered for editing. No source was changed."), "", "", false, nil)
         return
       mappingKey = schemaKey
       expected = %""
@@ -485,11 +498,13 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
         if entry{"elementId"}.getStr() == element.id and entry{"storyId"}.getStr() == storyId and
             (schemaKey.len == 0 or entry{"key"}.getStr() == schemaKey) and entry{"values", property} != nil:
           if mapping != nil:
-            done(false, "Ambiguous editable source ownership.", "", "", false, nil)
+            done(false, refused(cannotChange,
+              AmbiguousOwnerDetail), "", "", false, nil)
             return
           mapping = entry
       if mapping == nil or mapping{"values", property} == nil:
-        done(false, "No editable source declaration in this project owns " & property & ".", "", "", false, nil)
+        done(false, refused(cannotChange,
+          noDeclarationDetail(property)), "", "", false, nil)
         return
       mappingKey = mapping{"key"}.getStr()
       sourceHash = mapping{"sourceHash"}.getStr()
@@ -533,32 +548,32 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
           if not unchanged: applyCatalog(reply)
           vm.workspaceEditStage.val = wesClean
           vm.workspaceEditDiagnostics.val = @[]
-          done(true, "", reply{"sourceEdit", "before"}.getStr(), reply{"sourceEdit", "after"}.getStr(), unchanged,
+          done(true, Refusal(), reply{"sourceEdit", "before"}.getStr(), reply{"sourceEdit", "after"}.getStr(), unchanged,
             reply{"sourceEdit"})
         except CatchableError as error:
           vm.workspaceEditStage.val = wesFailed
-          done(false, "Source catalog could not be applied: " & error.msg, "", "", false, nil)
+          done(false, refused("Source catalog could not be applied: " & error.msg), "", "", false, nil)
       else:
         let diagnostic = reply{"diagnostic"}.getStr("Source edit failed.")
         vm.workspaceEditStage.val = wesFailed
         vm.workspaceEditDiagnostics.val = @[WorkspaceEditDiagnostic(kind: wedCompileFailed, message: diagnostic)]
-        done(false, diagnostic, "", "", false, nil))
+        done(false, refused(diagnostic), "", "", false, nil))
 
   proc transact(element: ElementRef; property, value, storyId, schemaKey: string;
-      done: proc(ok: bool; diagnostic, sourceBefore, sourceAfter: string; unchanged: bool;
+      done: proc(ok: bool; refusal: Refusal; sourceBefore, sourceAfter: string; unchanged: bool;
         edit: JsonNode) {.closure.}; restoreLiteral = ""; restoreWrite: JsonNode = nil;
       expectedPriority = dpUnknown; expectedWritten = none(string)) =
     if metadataDirty():
-      done(false, "Save the pending binding metadata before editing source.", "", "", false, nil)
+      done(false, refused("Save your variable changes first, then try again."), "", "", false, nil)
       return
     runWrite(lrInspectorWrite, proc(settled: proc()) =
       transactNow(element, property, value, storyId, schemaKey,
-        proc(ok: bool; diagnostic, sourceBefore, sourceAfter: string; unchanged: bool; edit: JsonNode) =
+        proc(ok: bool; refusal: Refusal; sourceBefore, sourceAfter: string; unchanged: bool; edit: JsonNode) =
           settled()
-          done(ok, diagnostic, sourceBefore, sourceAfter, unchanged, edit),
+          done(ok, refusal, sourceBefore, sourceAfter, unchanged, edit),
         restoreLiteral, restoreWrite, expectedPriority, expectedWritten),
       # Read when refused: the reason names the run that holds the lane.
-      proc() = done(false, laneBusyRefusal(laneRun), "", "", false, nil))
+      proc() = done(false, refused(laneBusyRefusal(laneRun)), "", "", false, nil))
 
   proc reportedPriority(edit: JsonNode): DeclarationPriority =
     ## The priority of the declaration the worker's write matched
@@ -582,33 +597,43 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
     %* {"file": receipt.file, "offset": receipt.offset, "before": receipt.before,
       "after": receipt.after, "unique": receipt.uniqueWhenWritten, "afterHash": receipt.afterHash}
 
-  proc ownMapping(element: ElementRef; property, storyId: string): tuple[entry: JsonNode, refusal: string] =
+  proc ownMapping(element: ElementRef; property, storyId: string): tuple[entry: JsonNode, refusal: Refusal] =
     ## The one editable declaration that owns `property` on `element`.
     for entry in editableStyles.val:
       if entry{"elementId"}.getStr() == element.id and entry{"storyId"}.getStr() == storyId and
           entry{"values", property} != nil:
-        if result.entry != nil: return (nil, "Ambiguous editable source ownership.")
+        if result.entry != nil: return (nil,
+          refused(cannotChangeText(property), AmbiguousOwnerDetail))
         result.entry = entry
-    if result.entry == nil: result.refusal = "No editable source declaration in this project owns " & property & "."
+    if result.entry == nil:
+      result.refusal = refused(cannotChangeText(property), noDeclarationDetail(property))
 
   if inspectorEditing:
-    proc ownershipRefusal(element: ElementRef; property: string; scope: SourceScopeChoiceKind): string =
+    proc ownershipRefusal(element: ElementRef; property: string; scope: SourceScopeChoiceKind): Refusal =
       for currentProperty in vm.inspector.selectedElement.val.properties:
         if currentProperty.name == property and currentProperty.origin == poSetStyle:
-          return "The native source writer cannot edit this inline declaration."
+          return refused(cannotChangeText(property),
+            InlineDeclarationDetail)
       var shared = false
       var token = false
       for candidate in element.properties:
         if candidate.name == property:
           shared = candidate.nativeSourceShared
           token = candidate.nativeSourceToken
-      if element.id != vm.inspector.selectedElement.val.id or
-          (shared and scope != (if token: sskSemanticToken else: sskSharedClass)) or (not shared and scope != sskLocalInstance):
-        return "The source target or ownership scope changed."
-      ""
+      if element.id != vm.inspector.selectedElement.val.id:
+        return refused("The selection has changed. Select the element again, then try again.")
+      let own = if not shared: sskLocalInstance
+                elif token: sskSemanticToken
+                else: sskSharedClass
+      if scope != own:
+        return refused(
+          (if scope == sskLocalInstance: sharedValueText(token)
+           else: cannotChangeHereText(property)),
+          "The change was asked for the scope " & scope.sourceScopeChoiceLabel() &
+            "; the declaration's scope is " & own.sourceScopeChoiceLabel() & ".")
 
-    vm.inspectorSourceRemovalRefusal = proc(element: ElementRef; property: string;
-        scope: SourceScopeChoiceKind): string =
+    proc removalRefusal(element: ElementRef; property: string;
+        scope: SourceScopeChoiceKind): Refusal =
       ## The worker's statement for the one declaration that owns `property`
       ## (editor spec "Universal Patterns"), from the editable-style metadata
       ## it refreshes after every write. Reads no file.
@@ -618,19 +643,25 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
       # this reactively follows the selection, which hydration refreshes
       # whenever the mappings change.
       let storyId = controlStoryId(vm.selectedStory.val)
-      let owned = untrack(proc(): tuple[entry: JsonNode, refusal: string] =
+      let owned = untrack(proc(): tuple[entry: JsonNode, refusal: Refusal] =
         ownMapping(element, property, storyId))
       if owned.entry == nil: return owned.refusal
       for candidate in vm.inspector.selectedElement.val.properties:
         if candidate.name == property and candidate.nativeRemovalStated:
-          return candidate.nativeRemovalRefusal
-      result = "This source entry does not state whether its writer can remove " & property & "."
+          return refused(candidate.nativeRemovalRefusal)
+      result = refused(cannotRemoveHereText(property),
+        "This source entry does not state whether its writer can remove " & property & ".")
+
+    vm.inspectorSourceRemovalRefusal = proc(element: ElementRef; property: string;
+        scope: SourceScopeChoiceKind): string =
+      ## What Reset shows and asks before it acts. Logs nothing.
+      removalRefusal(element, property, scope).text
 
     vm.inspectorSourceCommit = proc(element: ElementRef; property, value: string;
         scope: SourceScopeChoiceKind; done: proc(ok: bool; diagnostic: string) {.closure.}) =
       let ownership = ownershipRefusal(element, property, scope)
       if ownership.len > 0:
-        done(false, ownership)
+        done(false, refusedAtAct(ownership, property))
         return
       # A declaration the worker states it cannot change for this element
       # alone is refused here, at the act and before any request.
@@ -653,9 +684,9 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
           return
       var removalKey = ""
       if removal:
-        let refusal = vm.inspectorSourceRemovalRefusal(element, property, scope)
+        let refusal = removalRefusal(element, property, scope)
         if refusal.len > 0:
-          done(false, refusal)
+          done(false, refusedAtAct(refusal, property))
           return
         removalKey = ownMapping(element, property, controlStoryId(vm.selectedStory.val)).entry{"key"}.getStr()
       var shared = false
@@ -664,7 +695,11 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
       let prepared = vm.inspector.preparePropertyEdit(PropertyEditRequest(
         property: property, newValue: value, scope: if shared: pesShared else: pesLocal, origin: peoInspector, kind: pekCss))
       if prepared.outcome.status != pesAccepted:
-        done(false, if prepared.outcome.diagnostics.len > 0: prepared.outcome.diagnostics[0].message else: "Property edit rejected.")
+        let why =
+          if prepared.outcome.diagnostics.len > 0: prepared.outcome.diagnostics[0]
+          else: PropertyEditDiagnostic(message: cannotChangeText(property),
+            detail: "Property edit rejected.")
+        done(false, refusedAtAct(refused(why.message, why.detail), property))
         return
       let storyId = controlStoryId(vm.selectedStory.val)
       var authoredBefore = prepared.outcome.sourceEdit.oldValue
@@ -674,7 +709,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
             previewAnswers(element.id, mapping{"conditions", property}),
             vm.viewport.val.width).value.getStr()
       transact(element, property, prepared.outcome.sourceEdit.newValue, storyId, removalKey,
-        proc(ok: bool; diagnostic, sourceBefore, sourceAfter: string; unchanged: bool; edit: JsonNode) =
+        proc(ok: bool; refusal: Refusal; sourceBefore, sourceAfter: string; unchanged: bool; edit: JsonNode) =
           if ok and not unchanged:
             var confirmed = prepared
             confirmed.transaction.sourceEdit.originDetail = storyId
@@ -693,7 +728,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
             vm.chat.accumulatedEdits.update proc(previous: seq[EditRecord]): seq[EditRecord] =
               result = previous
               result.add confirmed.outcome.record
-          done(ok, diagnostic))
+          done(ok, refusedAtAct(refusal, property)))
 
     vm.inspectorSourceDetach = proc(key: PropertyBindingKey; value: string) =
       let element = vm.inspector.selectedElement.val
@@ -704,7 +739,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
         bindingFailure("The linked value is unavailable or the selected target changed; binding retained.")
         return
       if vm.sourceBindingMetadataDirty.val or vm.sourceBindingMetadataSaving:
-        bindingFailure("Save the pending binding metadata before unlinking.")
+        bindingFailure("Save your variable changes first, then try again.")
         return
       let token = binding.get.variableKey
       vm.inspectorSourceCommit(element, key.propertyName, value, sskLocalInstance,
@@ -742,7 +777,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
       # is the same single-match removal again, with a fresh receipt.
       transact(element, transaction.sourceEdit.property, value, storyId,
         (if removal: transaction.sourceEdit.nativeSchemaKey else: ""),
-        proc(ok: bool; diagnostic, sourceBefore, sourceAfter: string; unchanged: bool; edit: JsonNode) =
+        proc(ok: bool; refusal: Refusal; sourceBefore, sourceAfter: string; unchanged: bool; edit: JsonNode) =
           if not ok:
             # The step did not happen, so the history stays where it is,
             # and the editor says why, as for the refusals above: a step
@@ -751,9 +786,10 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
             # otherwise. A refusal the worker answered is already recorded
             # by `transactNow`, and is not recorded twice.
             let shown = vm.workspaceEditDiagnostics.val
-            if shown.len == 0 or shown[^1].message != diagnostic:
+            discard refusedAtAct(refusal, transaction.sourceEdit.property)
+            if shown.len == 0 or shown[^1].message != refusal.text:
               vm.workspaceEditDiagnostics.val = @[WorkspaceEditDiagnostic(kind: wedSourceConflict,
-                message: diagnostic)]
+                message: refusal.text, detail: refusal.detail)]
             return
           var moved = transaction
           if removal and redo: moved.lastWrite = nativeReceipt(edit)

@@ -211,6 +211,7 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
     if not alive or pending: return
     let reason = untrack(proc(): string = wrapReason())
     if reason.len > 0:
+      wrapWiring.logReadOnlyRefusal(reason)
       message.val = reason
       return
     let next = flexWrapNext(untrack(proc(): string = wrapValue()))

@@ -26,6 +26,10 @@ suite "property labels":
 
   test "a refusal that means no element names CSS properties only":
     check cannotChangeText("gap") == "Can't change the gap on this element."
+    check cannotChangeSharedText("z-index", token = false) ==
+      "Can't change the stacking order in a shared style yet."
+    check cannotChangeSharedText("z-index", token = true) ==
+      "Can't change the stacking order in a token yet."
     check cannotChangeHereText("gap") == "Can't change the gap here."
     check cannotChangeHereText("--Brand-Gap") ==
       "Can't change the --Brand-Gap variable here."

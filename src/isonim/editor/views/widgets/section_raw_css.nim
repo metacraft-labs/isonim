@@ -346,6 +346,7 @@ proc commitSectionRawCss*(vm: EditorVM; registry: InspectorSectionCss;
       continue
     let readOnly = wiring.readOnlyReason()
     if readOnly.len > 0:
+      wiring.logReadOnlyRefusal(readOnly)
       return finish(rawCssRefusal(declaration.property & ": " & readOnly))
     let selected = wiring.selectedSourceScope()
     let scope = if selected.isSome: selected.get.kind else: sskLocalInstance

@@ -170,13 +170,17 @@ proc commitCompoundValue*(vm: EditorVM; property: string;
     return finish(CompoundCommitOutcome(ok: true))
   let refusal = untrack(proc(): string = vm.compoundRefusal(property, wiring))
   if refusal.len > 0:
+    wiring.logReadOnlyRefusal(refusal)
     return finish(CompoundCommitOutcome(ok: false, message: refusal))
   let current = untrack(proc(): Option[string] = vm.compoundValue(property))
   if current.isSome and current.get == text:
     return finish(CompoundCommitOutcome(ok: true))
   if wiring.commitAsync == nil:
+    logRefusal(cannotChangeText(property),
+      "The property's row has no commit wired (commitAsync).",
+      property = property)
     return finish(CompoundCommitOutcome(ok: false,
-      message: property & " has no source pipeline in this inspector."))
+      message: cannotChangeText(property)))
   let selected = if wiring.selectedSourceScope != nil:
       untrack(proc(): Option[SourceScopeChoice] = wiring.selectedSourceScope())
     else: none(SourceScopeChoice)

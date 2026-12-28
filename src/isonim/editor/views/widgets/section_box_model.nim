@@ -313,13 +313,17 @@ proc commitBoxModelField*(vm: EditorVM; property: string;
     return finish(BoxModelCommitOutcome(ok: true))
   let refusal = untrack(proc(): string = vm.boxModelFieldRefusal(property, wiring))
   if refusal.len > 0:
+    wiring.logReadOnlyRefusal(refusal)
     return finish(BoxModelCommitOutcome(ok: false, message: refusal))
   if value == current or text.strip() == boxModelDisplayValue(current) or
       (gesture and sameBoxNumber(value, current)):
     return finish(BoxModelCommitOutcome(ok: true))
   if wiring.commitAsync == nil:
+    logRefusal(cannotChangeText(property),
+      "The property's row has no commit wired (commitAsync).",
+      property = property)
     return finish(BoxModelCommitOutcome(ok: false,
-      message: property & " has no source pipeline in this inspector."))
+      message: cannotChangeText(property)))
   # The act-time questions the commit will ask, asked first (editor spec
   # "Saving": a refusal the editor can know at the act is made at the act).
   # A native source project's bridge is called directly by the wiring, so
@@ -984,6 +988,7 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
           pressed = false
           let reason = untrack(proc(): string =
             vm.boxModelFieldRefusal(property, wiring))
+          wiring.logReadOnlyRefusal(reason)
           refusal.val = boxModelFieldLabel(property) & ": " &
             (if reason.len > 0: reason
              elif startText.len == 0:

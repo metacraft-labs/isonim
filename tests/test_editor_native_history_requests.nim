@@ -36,13 +36,14 @@
 when not defined(js):
   {.error: "Compile with `nim js -d:nodejs`".}
 
-import std/[json, options, unittest]
+import std/[json, options, strutils, unittest]
 
 import nim_everywhere/async_compat
 import isonim/core/[owner, signals]
 import isonim/editor
 import isonim/editor/source_browser
 import isonim/editor/control
+import isonim/editor/views/widgets/[advanced_controls, property_commit]
 
 const Story = StoryRef(group: "Card", name: "default ready",
   kind: skComponent, index: 0)
@@ -152,6 +153,174 @@ suite "A native undo or redo asks the worker about the value its edit wrote":
         "Authored property changed before this edit."
       dispose()
 
+proc startWarnings() {.importjs: """(globalThis.__warned = [],
+  globalThis.__warn = console.warn,
+  console.warn = (...parts) => globalThis.__warned.push(parts.join(" ")))""".}
+proc stopWarnings() {.importjs: "(console.warn = globalThis.__warn)".}
+proc warnings(): cstring {.importjs: "globalThis.__warned.join('\\n')".}
+
+template recordingWarnings(body: untyped) =
+  ## Keeps what ``body`` writes to the console for `warnings`.
+  startWarnings()
+  try: body
+  finally: stopWarnings()
+
+suite "A native project says in plain words what it cannot change":
+  # Every text is shown on the row; what a programmer needs goes to the
+  # console when a change is tried, and never because a row is drawn.
+  proc offerOnlyHeight(vm: EditorVM) =
+    ## The project's entry for the element, without its width.
+    let rows = vm.sourceProjectMappings.val.copy()
+    for field in ["values", "removals", "edits"]:
+      rows[0][field] = %*{"height": ""}
+    vm.sourceProjectMappings.val = rows
+    vm.inspector.selectedElement.val = actionElement("120px")
+
+  # A template: `check` in a proc outside the test would print a failure and
+  # leave the test passed.
+  template refusedBoth(prepare: proc(vm: EditorVM); text, detail: string) =
+    createRoot proc(dispose: proc()) =
+      let recorder = Recorder(reply: unchangedReply("120px", "240px", "normal"))
+      let vm = nativeVm(recorder, "120px")
+      vm.sourceAdapterReady.val = true
+      prepare(vm)
+      let row = vm.inspectorRowWiring("width")
+      var told, shown, drawn, tried, throughRow, atRow = ""
+      recordingWarnings:
+        shown = row.readOnlyReason()
+        drawn = $warnings()
+        vm.inspectorSourceCommit(vm.inspector.selectedElement.val, "width",
+          "240px", sskLocalInstance, proc(ok: bool; diagnostic: string) =
+            told = (if ok: "accepted" else: diagnostic))
+        tried = $warnings()
+      # As the user does it: the row refuses before the project is asked.
+      recordingWarnings:
+        atRow = commitCompoundValue(vm, "width", row, "240px").message
+        throughRow = $warnings()
+      check drawn == ""
+      check atRow == text
+      check throughRow.count("IsoNim editor:") == 1
+      check detail in throughRow
+      check shown == text
+      checkpoint "told: " & told
+      check told.len > 0 and text.startsWith(told)
+      check tried.count("IsoNim editor:") == 1
+      check detail in tried
+      check detail notin shown & told
+      check recorder.requests.len == 0
+      dispose()
+
+  test "a value no declaration of the project owns":
+    proc prepare(vm: EditorVM) = vm.offerOnlyHeight()
+    refusedBoth(prepare,
+      "Can't change the width on this element.",
+      "No editable source declaration in this project owns width.")
+
+  test "the same, where the preview says what sets it":
+    proc prepare(vm: EditorVM) =
+      vm.offerOnlyHeight()
+      vm.inspector.selectedElement.update proc(e: ElementRef): ElementRef =
+        result = e
+        result.properties[0].cascadeDecider = "main #action"
+    refusedBoth(prepare,
+      "Can't change the width on this element. It is set by `main #action`.",
+      "No editable source declaration in this project owns width.")
+
+  test "a value written on the element itself":
+    proc prepare(vm: EditorVM) =
+      vm.inspector.selectedElement.update proc(e: ElementRef): ElementRef =
+        result = e
+        result.properties[0].origin = poSetStyle
+    refusedBoth(prepare,
+      "Can't change the width on this element.",
+      "The native source writer cannot edit this inline declaration.")
+
+  test "a value that can be changed is not refused":
+    createRoot proc(dispose: proc()) =
+      let vm = nativeVm(Recorder(reply: unchangedReply("120px", "240px",
+        "normal")), "120px")
+      vm.sourceAdapterReady.val = true
+      check vm.inspectorRowWiring("width").readOnlyReason() == ""
+      dispose()
+
+  test "a removal the project says nothing about":
+    createRoot proc(dispose: proc()) =
+      let recorder = Recorder(reply: unchangedReply("120px", "", "normal"))
+      let vm = nativeVm(recorder, "120px")
+      vm.sourceProjectMappings.update proc(rows: JsonNode): JsonNode =
+        result = rows.copy()
+        result[0].delete "removals"
+      var told, shown, drawn, tried = ""
+      recordingWarnings:
+        shown = vm.inspectorSourceRemovalRefusal(
+          vm.inspector.selectedElement.val, "width", sskLocalInstance)
+        drawn = $warnings()
+        vm.inspectorSourceCommit(vm.inspector.selectedElement.val, "width", "",
+          sskLocalInstance, proc(ok: bool; diagnostic: string) =
+            told = (if ok: "accepted" else: diagnostic))
+        tried = $warnings()
+      check tried.count("IsoNim editor:") == 1
+      check drawn == ""
+      check shown == "Can't remove the width here."
+      check told == shown
+      check "does not state whether its writer can remove width" in tried
+      check recorder.requests.len == 0
+      dispose()
+
+  test "a value of a shared style or token, asked for one element alone":
+    for (token, words) in [(false, "a shared style"), (true, "a shared token")]:
+      createRoot proc(dispose: proc()) =
+        let recorder = Recorder(reply: unchangedReply("120px", "240px", "normal"))
+        let vm = nativeVm(recorder, "120px")
+        var element = vm.inspector.selectedElement.val
+        element.properties[0].nativeSourceShared = true
+        element.properties[0].nativeSourceToken = token
+        var told, tried = ""
+        recordingWarnings:
+          vm.inspectorSourceCommit(element, "width", "240px", sskLocalInstance,
+            proc(ok: bool; diagnostic: string) =
+              told = (if ok: "accepted" else: diagnostic))
+          tried = $warnings()
+        check told == "This value comes from " & words &
+          ", so it can't be changed for this element alone."
+        check "asked for the scope Local instance" in tried
+        check recorder.requests.len == 0
+        dispose()
+
+  test "an element that is no longer selected":
+    createRoot proc(dispose: proc()) =
+      let recorder = Recorder(reply: unchangedReply("120px", "240px", "normal"))
+      let vm = nativeVm(recorder, "120px")
+      var element = vm.inspector.selectedElement.val
+      element.id = "another"
+      var told = ""
+      vm.inspectorSourceCommit(element, "width", "240px", sskLocalInstance,
+        proc(ok: bool; diagnostic: string) =
+          told = (if ok: "accepted" else: diagnostic))
+      check told == "The selection has changed. Select the element again, then try again."
+      check recorder.requests.len == 0
+      dispose()
+
+  test "a refused undo keeps its detail for the assistant and logs it once":
+    createRoot proc(dispose: proc()) =
+      let recorder = Recorder(reply: unchangedReply("240px", "120px", "normal"))
+      let vm = nativeVm(recorder, "240px")
+      vm.offerOnlyHeight()
+      vm.inspector.undoStack.val = @[vm.written("120px", "240px", dpNormal)]
+      var tried = ""
+      recordingWarnings:
+        check vm.inspectorSourceHistory(false)
+        tried = $warnings()
+      let shown = vm.workspaceEditDiagnostics.val
+      check shown.len == 1
+      check shown[^1].message.startsWith("Can't change the width")
+      check shown[^1].detail ==
+        "No editable source declaration in this project owns width."
+      check tried.count("IsoNim editor:") == 1
+      check vm.inspector.undoStack.val.len == 1
+      check recorder.requests.len == 0
+      dispose()
+
 suite "A native commit records the priority the worker reports":
   test "a commit sends no expected priority and records the reported one for its undo":
     for (said, recorded) in [("important", dpImportant), ("normal", dpNormal),
@@ -207,7 +376,7 @@ proc settle() {.async.} =
     drainCallbacks()
     await microtaskTurn()
 
-const WriteRunning = "Wait for the current source write to complete."
+const WriteRunning = "Wait until the last change is saved, then try again."
   ## What a step asked while an inspector write holds the lane is told.
 
 proc shorthandSideVm(recorder: Recorder): EditorVM =

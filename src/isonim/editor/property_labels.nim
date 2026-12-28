@@ -89,6 +89,17 @@ proc cannotChangeHereText*(property: string): string =
   ## component's variant, a pending edit.
   "Can't change " & valueLabel(property) & " here."
 
+proc cannotChangeSharedText*(property: string; token: bool): string =
+  ## A property the editor can change on one element, not yet for everything
+  ## that shares its style (or, with ``token``, its token).
+  "Can't change " & valueLabel(property) &
+    (if token: " in a token yet." else: " in a shared style yet.")
+
+proc sharedValueText*(token: bool): string =
+  ## A change asked for one element of a value that others share.
+  "This value comes from a shared " & (if token: "token" else: "style") &
+    ", so it can't be changed for this element alone."
+
 proc cannotRemoveHereText*(property: string; token = false): string =
   ## The refusal of a removal (Reset, or a deleted line of CSS). ``token``
   ## names a design token, whose definition would be removed.

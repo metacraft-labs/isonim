@@ -6717,11 +6717,15 @@ suite "Editor ViewModels (M27 workspace file writes)":
         sskSharedClass)
       check unsupported.status == pesRejected
       check unsupported.editor.category == sdecUnsupported
-      check unsupported.diagnostics.anyIt(it.message.contains("read-only"))
+      check unsupported.diagnostics.anyIt(it.message.contains(
+        "in a shared style yet") and "clip-path" notin it.message and
+        "Shared class" in it.detail)
       let refused = vm.editSharedDesignProperty("clip-path", "circle(50%)",
         sskSharedClass)
       check refused.status == pesRejected
-      check refused.diagnostics.anyIt(it.message.contains("read-only"))
+      check refused.diagnostics.anyIt(it.message.contains(
+        "in a shared style yet") and "clip-path" notin it.message and
+        "Shared class" in it.detail)
       check vm.inspector.pendingSourceEdits.val.len == 0
       check vm.inspector.undoStack.val.len == 0
       check readFile(classFile) == originalClass

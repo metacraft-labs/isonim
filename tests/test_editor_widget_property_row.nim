@@ -807,6 +807,8 @@ suite "readonly color inspection":
         var calls = 0
         var cfg = propertyRowColor(name = "Fill", value = value, alpha = alpha)
         cfg.readOnlyReason = proc(): string = "Read-only: this source value cannot be edited."
+        var logged: seq[string]
+        cfg.logReadOnly = proc(shown: string) = logged.add shown
         cfg.onCommitValue = proc(next: string) = inc calls
         if asynchronous:
           cfg.onAsyncCommitValue = proc(next: string; completed: proc(ok: bool)) =
@@ -823,7 +825,9 @@ suite "readonly color inspection":
         fireEvent(draft, "input")
         fireEvent(draft, "change")
         let apply = findByAttr(root, "data-color-popover-apply", "true")
+        check logged.len == 0 # drawing the row and opening its picker
         fireEvent(apply, "click")
+        check logged == @[cfg.readOnlyReason()]
         check calls == 0
         check value.val == "#123456"
         check r.inputValue(draft) == "#AABBCC"
@@ -831,6 +835,7 @@ suite "readonly color inspection":
         check textContent(findByAttr(root, "data-color-popover-error", "true")) == "The color edit was refused. " & cfg.readOnlyReason()
         dispose()
         fireEvent(apply, "click")
+        check logged.len == 1
         check calls == 0)
 
   test "disposed color row ignores its pending acknowledgement without calling onChange":
