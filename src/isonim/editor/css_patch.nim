@@ -26,6 +26,7 @@
 ## Editing `margin` here must leave that comment attached and the other three
 ## declarations byte-identical.
 
+import isonim/core/large_text
 import std/strutils
 import isonim/editor/types
 
@@ -233,13 +234,13 @@ func withoutCssComments*(text: string): string =
   ## one space, as CSS reads it, and no run of spaces is left behind.
   var at = 0
   for span in text.commentSpans():
-    result.add text[at ..< span.first]
+    result.addLarge text[at ..< span.first]
     var next = span.last + 1
     let before = result.len > 0 and result[^1] notin Whitespace
     while next < text.len and text[next] in Whitespace: inc next
     if before and next < text.len: result.add ' '
     at = next
-  result.add text[at .. ^1]
+  result.addLarge text[at .. ^1]
   result = result.strip()
 
 func cssDeclarationValue*(existing: string): string =
@@ -320,7 +321,7 @@ func cssValueEdit*(existing, newValue: string):
   let stated = given.cssValueParts()
   var body = given
   if not stated.important and parts.important:
-    body.add parts.gap & parts.priority
+    body.addLarge parts.gap & parts.priority
   result.text = parts.lead & body & parts.trail
   result.unchanged = result.text == existing.strip() or
     result.text.withoutCssComments() == existing.strip().withoutCssComments()
@@ -496,14 +497,14 @@ func cssCollapsedValue*(text: string; keepComments = false): string =
         if text[j] in {'\n', '\r', '\f'}: break
         inc j
       if not closed:
-        result.add text[i .. ^1]
+        result.addLarge text[i .. ^1]
         return
-      result.add text[i ..< min(j, text.len)]
+      result.addLarge text[i ..< min(j, text.len)]
       i = j
       continue
     let past = text.skipCssOpaque(i)
     if past > i:
-      result.add text[i ..< past]
+      result.addLarge text[i ..< past]
       i = past
     else:
       result.add c
@@ -692,7 +693,7 @@ func withoutComments(text: string): string =
     let past = text.skipCssOpaque(i)
     if past > i:
       if not (text[i] == '/' and i + 1 < text.len and text[i + 1] == '*'):
-        result.add text[i ..< past]
+        result.addLarge text[i ..< past]
       i = past
     else:
       result.add text[i]

@@ -2,6 +2,7 @@
 ## Uses the standard library single-codepoint entity table; the supplementary
 ## WHATWG names below cover its missing values and ten differing mappings.
 ## They are data, not a second renderer or browser dependency.
+import ../core/large_text
 import std/[htmlparser, strutils, tables, sequtils]
 from std/unicode import Rune, toUTF8
 
@@ -361,10 +362,10 @@ proc sourceElementMarkup*(html, identityPrefix: string): tuple[html: string,
     if existing.len > 0: continue
     var insertion = token.finish - 1
     if insertion > token.start and html[insertion - 1] == '/': dec insertion
-    result.html.add html[cursor ..< insertion]
+    result.html.addLarge html[cursor ..< insertion]
     result.html.add " data-isonim-element-id=\"" & id & "\""
     cursor = insertion
-  result.html.add html[cursor ..< html.len]
+  result.html.addLarge html[cursor ..< html.len]
 
 proc htmlStyleTexts*(html: string): seq[string] =
   ## The text of every `<style>` element the page applies, in document order,

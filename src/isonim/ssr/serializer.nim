@@ -8,12 +8,13 @@
 
 import std/[json, strutils]
 
+import ../core/large_text
 import ./escape
 
 proc scriptJson(value: JsonNode): string =
   # HTML parses script terminators even inside JavaScript string literals.
   # Escape payload characters, never the surrounding script element itself.
-  ($value).replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+  ($value).replaceLarge("<", "\\u003c").replaceLarge("\u2028", "\\u2028").replaceLarge("\u2029", "\\u2029")
 
 proc scriptStringLiteral*(text: string): string =
   ## `text` as a JavaScript string literal that is safe inside a `<script>`
@@ -51,5 +52,5 @@ proc serializeResources*(resources: openArray[(string, JsonNode)];
   if resources.len == 0: return ""
   result = scriptOpenTag(nonce)
   for (id, data) in resources:
-    result.add resourceAssignment(id, data)
+    result.addLarge resourceAssignment(id, data)
   result.add "</script>"

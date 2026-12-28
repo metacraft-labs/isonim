@@ -74,6 +74,7 @@
 ## WebSocket client, and assert the `hello` M packet announces the
 ## backend identifier the launcher requested.
 
+import isonim/core/large_text
 import std/[json, options, strutils, tables]
 when not defined(js):
   import std/[net, os, osproc, times]
@@ -949,11 +950,11 @@ proc encodeApplyMutationBody*(target, key, valueLiteral: string;
   result = newStringOfCap(96 + target.len + key.len + valueLiteral.len)
   result.add "{\"type\":\"apply-mutation\""
   result.add ",\"target\":"
-  result.add jsonEscapeString(target)
+  result.addLarge jsonEscapeString(target)
   result.add ",\"key\":"
   result.add jsonEscapeString(key)
   result.add ",\"value\":"
-  result.add valueLiteral
+  result.addLarge valueLiteral
   result.add ",\"scope\":"
   result.add jsonEscapeString(mutationScopeWire(scope))
   result.add "}"
@@ -996,7 +997,7 @@ proc encodeKeyboardBody*(action, key, code, text: string;
   result.add ",\"code\":"
   result.add jsonEscapeString(code)
   result.add ",\"text\":"
-  result.add jsonEscapeString(text)
+  result.addLarge jsonEscapeString(text)
   result.add ",\"modifiers\":{\"ctrl\":"
   result.add (if ctrl: "true" else: "false")
   result.add ",\"shift\":"

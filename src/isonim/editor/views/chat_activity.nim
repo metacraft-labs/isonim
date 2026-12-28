@@ -1,6 +1,7 @@
 ## Thin conversation view over the opt-in renderer-free nim-agents reducer.
 ## Markdown is a safe block subset: headings, lists, fenced code and paragraphs.
 ## Content is always DOM text, never evaluated HTML or navigation markup.
+import isonim/core/large_text
 import std/[strutils, tables]
 import nim_agents
 import nim_agents/activity
@@ -34,7 +35,7 @@ proc renderInlineMarkdownHtml*(raw: string): string =
       let closePos = raw.find('`', i + 1)
       if closePos > i + 1:
         result.add "<code style=\"font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;padding:1px 5px;border-radius:4px;background:var(--isonim-accent-pill-bg, #FCEEB0);color:var(--isonim-accent-pill-ink, #775403);white-space:nowrap\">"
-        result.add escapeInlineHtml(raw[i + 1 ..< closePos])
+        result.addLarge escapeInlineHtml(raw[i + 1 ..< closePos])
         result.add "</code>"
         i = closePos + 1
         continue
@@ -42,7 +43,7 @@ proc renderInlineMarkdownHtml*(raw: string): string =
       let closePos = raw.find("**", i + 2)
       if closePos > i + 2:
         result.add "<strong style=\"font-weight:600;color:var(--isonim-text-primary, #1D1C1A)\">"
-        result.add escapeInlineHtml(raw[i + 2 ..< closePos])
+        result.addLarge escapeInlineHtml(raw[i + 2 ..< closePos])
         result.add "</strong>"
         i = closePos + 2
         continue
@@ -191,7 +192,7 @@ proc chatMarkdownBlocks*(text: string): seq[ChatMarkdownBlock] =
           if parsed.ok:
             result.add ChatMarkdownBlock(kind: "video", text: parsed.src, language: parsed.caption)
           else:
-            result.add ChatMarkdownBlock(kind: "code", text: codeLines.join("\n"), language: language)
+            result.add ChatMarkdownBlock(kind: "code", text: codeLines.joinLarge("\n"), language: language)
         elif language.toLowerAscii() == "screen":
           let parsed = parseScreenBlock(codeLines)
           if parsed.ok:
@@ -199,9 +200,9 @@ proc chatMarkdownBlocks*(text: string): seq[ChatMarkdownBlock] =
               kind: "screen", text: parsed.title, language: parsed.device,
               route: parsed.route, story: parsed.story, device: parsed.device, subtitle: parsed.subtitle)
           else:
-            result.add ChatMarkdownBlock(kind: "code", text: codeLines.join("\n"), language: language)
+            result.add ChatMarkdownBlock(kind: "code", text: codeLines.joinLarge("\n"), language: language)
         else:
-          result.add ChatMarkdownBlock(kind: "code", text: codeLines.join("\n"), language: language)
+          result.add ChatMarkdownBlock(kind: "code", text: codeLines.joinLarge("\n"), language: language)
         codeLines.setLen(0)
       else: language = line[3 .. ^1].strip()
       fenced = not fenced
@@ -224,7 +225,7 @@ proc chatMarkdownBlocks*(text: string): seq[ChatMarkdownBlock] =
       elif line.startsWith("- ") or line.startsWith("* "):
         kind = "list"; value = "• " & line[2 .. ^1]
       result.add ChatMarkdownBlock(kind: kind, text: value)
-  if fenced: result.add ChatMarkdownBlock(kind: "code", text: codeLines.join("\n"), language: language)
+  if fenced: result.add ChatMarkdownBlock(kind: "code", text: codeLines.joinLarge("\n"), language: language)
 
 proc activityTitle*(entry: ActivityEntry): string =
   if entry.role == arUser: return "You"

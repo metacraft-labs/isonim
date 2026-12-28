@@ -62,6 +62,7 @@
 ## Responses the pipeline produces itself carry `Cache-Control: private,
 ## no-store`, so no cache keeps a refusal.
 
+import ../core/large_text
 import std/[asyncdispatch, json, options, strutils]
 import ../server/[context, rpc]
 # Only the writer: under -d:useFaststreams response_body also exports
@@ -450,7 +451,7 @@ proc write*(page: PageStream; html: string) =
   ## Queues `html`; it is sent at the next `flush` (or when the handler
   ## returns).  A JSON variant's stream discards it.
   if not page.discarding:
-    page.pending.add html
+    page.pending.addLarge html
 
 proc emit(page: PageStream; flush: bool) =
   ## Hands what is queued to the server: its body writer (flushed when
@@ -461,7 +462,7 @@ proc emit(page: PageStream; flush: bool) =
     let data = move page.pending
     page.pending = ""
     if w.isNil:
-      ctx.responseBody.add data
+      ctx.responseBody.addLarge data
     else:
       if data.len > 0:
         w.write(data)
@@ -522,9 +523,9 @@ proc finishStream[T](page: PageStream; data: T) =
   let ctx = page.ctx
   if not page.committed:
     page.commitHeaders()
-  page.pending.add pageDataScript($(%data))
+  page.pending.addLarge pageDataScript($(%data))
   if ctx.hydration:
-    page.pending.add generateHydrationScript(nonce = ctx.response.cspNonce)
+    page.pending.addLarge generateHydrationScript(nonce = ctx.response.cspNonce)
   page.pending.add page.tail
   page.emit(flush = false)
 
@@ -588,7 +589,7 @@ proc committed*(stream: DataStream): bool =
 proc write*(stream: DataStream; data: string) =
   ## Queues `data`; it is sent at the next `flush` (or when the handler
   ## returns).
-  stream.pending.add data
+  stream.pending.addLarge data
 
 proc unsentBytes*(stream: DataStream): int =
   ## The bytes written that the client has not read yet: those queued here
@@ -606,7 +607,7 @@ proc emit(stream: DataStream; flush: bool) =
     let data = move stream.pending
     stream.pending = ""
     if w.isNil:
-      ctx.responseBody.add data
+      ctx.responseBody.addLarge data
     else:
       if data.len > 0:
         w.write(data)

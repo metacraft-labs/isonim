@@ -460,6 +460,7 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   # --- DSL / SSR / streaming / round-trip ---
   spec("test_dsl"),
   spec("test_dsl_ssr"),
+  spec("test_ssr_large_parts"),
   spec("test_dsl_helper_calls"),
   spec("test_ssr"),
   spec("test_ssr_routing"),
@@ -544,6 +545,7 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_editor_variable_binding_vm"),
   spec("test_editor_variable_chip"),
   spec("test_editor_variable_picker_vm"),
+  spec("test_editor_large_text"),
   spec("test_editor_spec_comment_vm"),
   spec("test_editor_spec_pane_vm"),
   spec("test_editor_spec_pane_edit_vm"),
@@ -669,7 +671,7 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_async_answered_now", "test_answer_recorder", "test_answer_handoff",
   "test_stream_loading",
   # DSL / SSR-hydration / web-component / router / server-fn.
-  "test_dsl", "test_web", "test_demo_vm", "test_benchmark", "test_viewmodel",
+  "test_dsl", "test_ssr_large_parts", "test_web", "test_demo_vm", "test_benchmark", "test_viewmodel",
   "test_terminal", "test_hydration", "test_ssr_hydration_e2e",
   "test_web_components_advanced", "test_third_party", "poc_monaco_host",
   "test_accessibility", "test_router", "test_server_functions",

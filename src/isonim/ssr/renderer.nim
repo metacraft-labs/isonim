@@ -6,6 +6,7 @@
 ## Port of dom-expressions server rendering.
 
 import isonim/core/owner
+import isonim/core/large_text
 import isonim/ssr/escape
 import isonim/ssr/markers
 
@@ -57,7 +58,7 @@ proc ssrElement*(tag: string; attrs: openArray[(string, string)] = [];
   if needsId:
     result.add ssrHydrationKey(force = true)
   for (key, val) in attrs:
-    result.add " " & escapeHtml(key) & "=\"" & escapeAttr(val) & "\""
+    result.addLarge " " & escapeHtml(key) & "=\"" & escapeAttr(val) & "\""
   if tag in voidElements:
     result.add " />"
   else:
@@ -75,7 +76,7 @@ proc ssrStyle*(styles: openArray[(string, string)]): string =
   ## Renders inline styles as a semicolon-separated string.
   for i, (key, val) in styles:
     if i > 0: result.add ";"
-    result.add key & ":" & escapeAttr(val)
+    result.addLarge key & ":" & escapeAttr(val)
 
 proc ssrClassList*(classes: openArray[(string, bool)]): string =
   ## Renders a class list from name/active pairs.
@@ -83,13 +84,13 @@ proc ssrClassList*(classes: openArray[(string, bool)]): string =
   for (name, active) in classes:
     if active:
       if not first: result.add " "
-      result.add escapeHtml(name)
+      result.addLarge escapeHtml(name)
       first = false
 
 proc ssrFor*[T](items: seq[T]; body: proc(item: T, index: int): string): string =
   ## SSR For: renders each item to string, concatenates.
   for i, item in items:
-    result.add body(item, i)
+    result.addLarge body(item, i)
 
 proc ssrShow*(condition: bool; body: proc(): string;
               fallback: proc(): string = nil): string =

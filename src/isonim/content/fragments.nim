@@ -2,6 +2,7 @@
 ## the trust boundary: source text and arbitrary callback strings cannot bypass
 ## it. Pure stdlib code, shared by native and JS renderers.
 ## MathML vocabulary: https://www.w3.org/TR/mathml-core/ (sections 2 and 3).
+import ../core/large_text
 import std/[strutils, strtabs, xmltree, xmlparser, algorithm]
 import ../ssr/escape
 
@@ -40,9 +41,9 @@ proc compactXml*(node: XmlNode): string =
     if node.attrs != nil:
       for key in node.attrs.keys: keys.add key
     keys.sort()
-    for key in keys: result.add " " & key & "=\"" & escapeAttr(node.attr(key)) & "\""
+    for key in keys: result.addLarge " " & key & "=\"" & escapeAttr(node.attr(key)) & "\""
     result.add ">"
-    for child in node: result.add compactXml(child)
+    for child in node: result.addLarge compactXml(child)
     result.add "</" & node.tag & ">"
   of xnText, xnCData: result = escapeHtml(node.text)
   of xnComment: discard
@@ -154,13 +155,13 @@ proc rewriteLocalUrls*(value: string; resolve: proc(id: string): string {.closur
   while i < value.len:
     let start = lower.find("url(", i)
     if start < 0:
-      result.add value[i .. ^1]
+      result.addLarge value[i .. ^1]
       break
-    result.add value[i ..< start]
+    result.addLarge value[i ..< start]
     let stop = value.find(')', start + 4)
     let url = value[start + 4 ..< stop].strip().strip(chars = {'\'', '"'})
     if url.startsWith("#"): result.add "url(#" & resolve(url[1 .. ^1]) & ")"
-    else: result.add value[start .. stop]
+    else: result.addLarge value[start .. stop]
     i = stop + 1
 
 proc normalizedPaint*(value: string): bool =

@@ -1,6 +1,7 @@
 ## Preserve HTML bytes while replacing canonical links. This scanner only
 ## recognises tag boundaries and attributes; raw-text bodies stay opaque.
 ## Script escaped states follow https://html.spec.whatwg.org/multipage/parsing.html#script-data-double-escaped-state.
+import ../core/large_text
 import std/[strutils, tables]
 from std/unicode import Rune, toUTF8
 import ./escape
@@ -121,7 +122,7 @@ proc correctedCanonical(html: string; start: int; tag: HtmlTag; url: string): st
       result.add $quote & escaped & $quote
     else:
       result.add "=\"" & escapeAttr(url) & "\""
-    result.add html[span.finish ..< tag.finish]
+    result.addLarge html[span.finish ..< tag.finish]
   else:
     var insertAt = tag.finish - 1
     if html[insertAt-1] == '/': dec insertAt
@@ -160,7 +161,7 @@ proc withCanonicalUrl*(html, url: string): string =
         inc closes
         inHead = false
         if not keptCanonical:
-          result.add html[copied ..< i]
+          result.addLarge html[copied ..< i]
           result.add "<link rel=\"canonical\" href=\"" & escapeAttr(url) & "\">"
           copied = i
       else:
@@ -168,7 +169,7 @@ proc withCanonicalUrl*(html, url: string): string =
         inHead = true
     if tag.name == "link" and not tag.closing:
       if "canonical" in tag.attrs.getOrDefault("rel").toLowerAscii.splitWhitespace:
-        result.add html[copied ..< i]
+        result.addLarge html[copied ..< i]
         if inHead and not keptCanonical:
           result.add correctedCanonical(html, i, tag, url)
           keptCanonical = true
@@ -219,4 +220,4 @@ proc withCanonicalUrl*(html, url: string): string =
       if not found: raise newException(ValueError, "unterminated raw HTML element: " & tag.name)
   if heads != 1 or closes != 1:
     raise newException(ValueError, "static export requires exactly one HTML head")
-  result.add html[copied ..< html.len]
+  result.addLarge html[copied ..< html.len]

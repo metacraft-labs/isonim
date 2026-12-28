@@ -9,6 +9,8 @@
 ##
 ## The API is the same for all backends: `write`, `flush`, `getOutput`.
 
+import isonim/core/large_text
+
 when defined(useFaststreams):
   import faststreams/outputs as fsOutputs
 
@@ -61,10 +63,10 @@ proc write*(s: OutputStream, data: string) =
   ## Writes data to the stream.
   case s.kind
   of skString:
-    s.buffer.add data
+    s.buffer.addLarge data
   of skCallback:
     s.writeProc(data)
-    s.cbBuffer.add data
+    s.cbBuffer.addLarge data
   of skFast:
     when defined(useFaststreams):
       fsOutputs.write(s.fastStream, data)

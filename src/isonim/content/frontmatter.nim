@@ -52,6 +52,7 @@
 ##   `Note: read this first` instead of the error YAML would report.
 ##   Front matter is written by hand, and this is the mistake people make.
 
+import ../core/large_text
 import std/[strutils, unicode]
 
 type
@@ -114,7 +115,7 @@ proc splitFrontMatter*(raw: string): tuple[frontRaw: string, bodyRaw: string, bo
     if closeIdx >= 0:
       let frontLines = lines[1 ..< closeIdx]
       let bodyLines = if closeIdx + 1 < lines.len: lines[closeIdx + 1 .. ^1] else: @[]
-      return (frontLines.join("\n"), bodyLines.join("\n"), closeIdx + 2)
+      return (frontLines.joinLarge("\n"), bodyLines.joinLarge("\n"), closeIdx + 2)
   (frontRaw: "", bodyRaw: raw, bodyLine: 1)
 
 # --- Scalars ----------------------------------------------------------------

@@ -30,6 +30,7 @@
 ## The block ends with a trailing newline so it composes cleanly with
 ## any free-form text the chat input might already carry.
 
+import isonim/core/large_text
 import std/strutils
 
 import isonim/core/signals
@@ -54,7 +55,7 @@ proc indentBlock(s: string): string =
   var parts: seq[string] = @[]
   for line in lines:
     parts.add "  " & line
-  parts.join("\n")
+  parts.joinLarge("\n")
 
 proc buildSpecCommentPrompt*(briefId: string; draft: CommentDraft): string =
   ## Compose the structured prompt body the AI Assistant chat will
@@ -69,7 +70,7 @@ proc buildSpecCommentPrompt*(briefId: string; draft: CommentDraft): string =
   lines.add indentBlock(draft.selectedText)
   lines.add "userComment: |"
   lines.add indentBlock(draft.userComment)
-  lines.join("\n") & "\n"
+  lines.joinLarge("\n") & "\n"
 
 proc submitSpecComment*(editor: EditorVM; briefId: string;
                         draft: CommentDraft;

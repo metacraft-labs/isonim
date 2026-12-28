@@ -1,5 +1,6 @@
 ## Editor-owned mapping from IsoNim context into ACP prompt content blocks.
 
+import isonim/core/large_text
 import std/strutils
 import nim_acp
 import isonim/editor/types
@@ -30,7 +31,7 @@ proc editJournalToAcpContentBlocks*(edits: seq[EditRecord]): seq[ContentBlock] =
   for edit in edits:
     lines.add "- " & edit.file & ":" & $edit.line & " " & edit.property &
       " " & edit.oldValue & " -> " & edit.newValue
-  @[textBlock(lines.join("\n"))]
+  @[textBlock(lines.joinLarge("\n"))]
 
 func sourceScopeImpactLine(prefix: string; impact: SourceScopeImpact): string =
   prefix & "impact schema=" & impact.schemaKey & " owner=" &
@@ -65,7 +66,7 @@ proc sourceMapToAcpContentBlocks*(entries: seq[AgentSourceMapEntry]): seq[
       entry.file & ":" & $entry.line & " origin=" & entry.originDetail &
       " schema=" & entry.schemaKey
     lines.addSourceScopeChoiceLines(entry.sourceScopeChoices)
-  @[textBlock(lines.join("\n"))]
+  @[textBlock(lines.joinLarge("\n"))]
 
 proc designSystemSchemaToAcpContentBlocks*(entries: seq[
     AgentDesignSystemSchemaEntry]; label = "designSystemSchema"): seq[ContentBlock] =
@@ -75,7 +76,7 @@ proc designSystemSchemaToAcpContentBlocks*(entries: seq[
   for entry in entries:
     lines.add "- " & entry.key & " kind=" & entry.kind & " file=" &
       entry.file & " path=" & entry.path & " property=" & entry.property
-  @[textBlock(lines.join("\n"))]
+  @[textBlock(lines.joinLarge("\n"))]
 
 proc diagnosticsToAcpContentBlocks*(
     diagnostics: seq[AgentDiagnosticSnapshot]): seq[ContentBlock] =
@@ -86,7 +87,7 @@ proc diagnosticsToAcpContentBlocks*(
     lines.add "- " & diagnostic.source & " " & diagnostic.severity & " " &
       diagnostic.category & " " & diagnostic.file & ":" & $diagnostic.line &
       " " & diagnostic.property & " " & diagnostic.message
-  @[textBlock(lines.join("\n"))]
+  @[textBlock(lines.joinLarge("\n"))]
 
 proc fileDiffsToAcpContentBlocks*(diffs: seq[AgentFileDiff]): seq[ContentBlock] =
   if diffs.len == 0:
@@ -94,7 +95,7 @@ proc fileDiffsToAcpContentBlocks*(diffs: seq[AgentFileDiff]): seq[ContentBlock] 
   var lines: seq[string] = @["currentFileDiffs:"]
   for diff in diffs:
     lines.add "- " & diff.file & " " & diff.summary
-  result.add textBlock(lines.join("\n"))
+  result.add textBlock(lines.joinLarge("\n"))
   for diff in diffs:
     if diff.file.len > 0:
       result.add resourceBlock("file://" & diff.file & "#pending-diff",
@@ -112,7 +113,7 @@ proc pendingSourceEditsToAcpContentBlocks*(
       edit.schemaKey & " token=" & edit.tokenName & " variant=" &
       edit.variantKey
     lines.addSourceScopeChoiceLines(edit.sourceScopeChoices)
-  @[textBlock(lines.join("\n"))]
+  @[textBlock(lines.joinLarge("\n"))]
 
 proc reviewAnnotationsToAcpContentBlocks*(
     annotations: seq[ReviewAnnotation]): seq[ContentBlock] =
@@ -125,7 +126,7 @@ proc reviewAnnotationsToAcpContentBlocks*(
       annotation.elementId & " schema=" & annotation.ownership.schemaKey &
       " viewport=" & $annotation.viewport.viewport & " " & annotation.text
     lines.addSourceScopeChoiceLines(annotation.sourceScopeChoices)
-  @[textBlock(lines.join("\n"))]
+  @[textBlock(lines.joinLarge("\n"))]
 
 proc stringListToAcpContentBlock(label: string; values: seq[string]): seq[
     ContentBlock] =
@@ -134,7 +135,7 @@ proc stringListToAcpContentBlock(label: string; values: seq[string]): seq[
   var lines = @[label & ":"]
   for value in values:
     lines.add "- " & value
-  @[textBlock(lines.join("\n"))]
+  @[textBlock(lines.joinLarge("\n"))]
 
 proc editorPromptContextToAcpContentBlocks*(context: AgentPromptContext;
     userPrompt: string): seq[ContentBlock] =

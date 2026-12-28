@@ -1,6 +1,7 @@
 ## Semantic HTML for the shared Markdown prose dialect. No theme, filesystem,
 ## scripts or inline styles. Consumers keep their existing block presentation
 ## by supplying callbacks to the extension renderer (quotes/figures/endnotes).
+import ../core/large_text
 import std/[sets, strutils]
 from std/unicode import nil
 import ./markdown
@@ -186,7 +187,7 @@ proc captionId(scope: ProsePageScope): string =
 proc plainText(spans: seq[InlineSpan]): string =
   ## Visible text with runs of whitespace collapsed: the accessible name a
   ## browser computes from the same content, near enough to compare.
-  headingLabel(spans).splitWhitespace().join(" ")
+  headingLabel(spans).splitWhitespace().joinLarge(" ")
 
 proc titleAttribute*(title: string): string =
   if title.len > 0: " title=\"" & escapeAttr(title) & "\"" else: ""
@@ -254,25 +255,25 @@ proc spansHtml(spans: seq[InlineSpan]; anchorPrefix: string; inLink = false): st
   ## `inLink`: the spans are a link's text.
   for span in spans:
     if not span.generated.isEmpty:
-      result.add generatedHtml(span.generated, inLink)
+      result.addLarge generatedHtml(span.generated, inLink)
       continue
     case span.kind
-    of ikText: result.add escapeHtml(span.text)
-    of ikCode: result.add "<code>" & escapeHtml(span.text) & "</code>"
+    of ikText: result.addLarge escapeHtml(span.text)
+    of ikCode: result.addLarge "<code>" & escapeHtml(span.text) & "</code>"
     of ikLink:
-      result.add "<a href=\"" & escapeAttr(span.href) & "\"" & titleAttribute(span.title) & ">" & (if span.children.len > 0: spansHtml(span.children, anchorPrefix, inLink = true) else: escapeHtml(span.text)) & "</a>"
+      result.addLarge "<a href=\"" & escapeAttr(span.href) & "\"" & titleAttribute(span.title) & ">" & (if span.children.len > 0: spansHtml(span.children, anchorPrefix, inLink = true) else: escapeHtml(span.text)) & "</a>"
     of ikImage:
-      result.add "<img src=\"" & escapeAttr(span.href) & "\" alt=\"" & escapeAttr(imageAlt(span)) & "\"" & titleAttribute(span.title) & ">"
+      result.addLarge "<img src=\"" & escapeAttr(span.href) & "\" alt=\"" & escapeAttr(imageAlt(span)) & "\"" & titleAttribute(span.title) & ">"
     of ikSymRef:
-      if span.href.len > 0: result.add "<a href=\"" & escapeAttr(span.href) & "\">"
-      result.add "<code>" & escapeHtml(span.text) & "</code>"
+      if span.href.len > 0: result.addLarge "<a href=\"" & escapeAttr(span.href) & "\">"
+      result.addLarge "<code>" & escapeHtml(span.text) & "</code>"
       if span.href.len > 0: result.add "</a>"
-    of ikStrike: result.add "<del>" & spansHtml(span.children, anchorPrefix, inLink) & "</del>"
+    of ikStrike: result.addLarge "<del>" & spansHtml(span.children, anchorPrefix, inLink) & "</del>"
     of ikFootnoteRef:
       if span.footnoteNumber == 0:
-        result.add escapeHtml("[^" & span.text & "]")
+        result.addLarge escapeHtml("[^" & span.text & "]")
       else:
-        result.add "<sup id=\"" & escapeAttr(anchorPrefix & span.referenceId) & "\"><a href=\"" &
+        result.addLarge "<sup id=\"" & escapeAttr(anchorPrefix & span.referenceId) & "\"><a href=\"" &
           escapeAttr(anchorHref(span.href, anchorPrefix)) & "\" role=\"doc-noteref\">" & $span.footnoteNumber & "</a></sup>"
 
 proc proseSpansHtml*(spans: seq[InlineSpan]): string =
@@ -293,10 +294,10 @@ proc extensionHtml(blk: Block;
     result = "<section class=\"footnotes\" role=\"doc-endnotes\"><ol>"
     for index, note in blk.footnotes:
       let value = if note.number == index + 1: "" else: " value=\"" & $note.number & "\""
-      result.add "<li id=\"" & escapeAttr(anchorPrefix & note.id) & "\"" & value & ">" & renderBlocks(note.blocks)
+      result.addLarge "<li id=\"" & escapeAttr(anchorPrefix & note.id) & "\"" & value & ">" & renderBlocks(note.blocks)
       for n, reference in note.referenceIds:
         if n > 0: result.add " "
-        result.add "<a href=\"#" & escapeAttr(anchorPrefix & reference) & "\" role=\"doc-backlink\" aria-label=\"" &
+        result.addLarge "<a href=\"#" & escapeAttr(anchorPrefix & reference) & "\" role=\"doc-backlink\" aria-label=\"" &
           escapeAttr(footnoteBackLabel(note, n)) & "\">↩</a>"
       result.add "</li>"
     result.add "</ol></section>"
@@ -335,13 +336,13 @@ proc renderBlocks(blocks: seq[Block]; scope: ProsePageScope): string =
     case blk.kind
     of bkHeading:
       let tag = "h" & $blk.level
-      result.add "<" & tag & " id=\"" & escapeAttr(scope.anchorPrefix & blk.headingId) & "\">" &
+      result.addLarge "<" & tag & " id=\"" & escapeAttr(scope.anchorPrefix & blk.headingId) & "\">" &
         (if blk.headingSpans.len > 0: spansHtml(blk.headingSpans, scope.anchorPrefix)
          else: escapeHtml(blk.headingText)) & "</" & tag & ">"
       scope.heading =
         if blk.headingSpans.len > 0: plainText(blk.headingSpans)
-        else: headingLabel(blk.headingText).splitWhitespace().join(" ")
-    of bkParagraph: result.add "<p>" & spansHtml(blk.spans, scope.anchorPrefix) & "</p>"
+        else: headingLabel(blk.headingText).splitWhitespace().joinLarge(" ")
+    of bkParagraph: result.addLarge "<p>" & spansHtml(blk.spans, scope.anchorPrefix) & "</p>"
     of bkList:
       let tag = if blk.listKind == lkOrdered: "ol" else: "ul"
       result.add "<" & tag & ">"
@@ -355,36 +356,36 @@ proc renderBlocks(blocks: seq[Block]; scope: ProsePageScope): string =
           # Adjacent text alone does not name a control, disabled or not.
           result.add "<label><input type=\"checkbox\" disabled"
           if blk.tasks[n] == tsChecked: result.add " checked"
-          result.add "> " & spansHtml(item, scope.anchorPrefix) & "</label></li>"
+          result.addLarge "> " & spansHtml(item, scope.anchorPrefix) & "</label></li>"
         else:
-          result.add spansHtml(item, scope.anchorPrefix) & "</li>"
+          result.addLarge spansHtml(item, scope.anchorPrefix) & "</li>"
       result.add "</" & tag & ">"
     of bkCodeFence:
       if not blk.generated.isEmpty:
-        result.add generatedHtml(blk.generated, inLink = false)
+        result.addLarge generatedHtml(blk.generated, inLink = false)
         continue
       let language = if blk.lang.len > 0: " class=\"language-" & escapeAttr(blk.lang) & "\"" else: ""
-      result.add codeBlockOpen & "<code" & language & ">" & escapeHtml(blk.code) & "</code></pre>"
+      result.addLarge codeBlockOpen & "<code" & language & ">" & escapeHtml(blk.code) & "</code></pre>"
     of bkTable:
       let (open, caption) = tableOpen(blk, scope)
-      result.add open & "<table>" & caption & "<thead><tr>"
+      result.addLarge open & "<table>" & caption & "<thead><tr>"
       for n, header in blk.headers:
-        result.add "<th>" & (if n < blk.headerSpans.len: spansHtml(blk.headerSpans[n], scope.anchorPrefix) else: escapeHtml(header)) & "</th>"
+        result.addLarge "<th>" & (if n < blk.headerSpans.len: spansHtml(blk.headerSpans[n], scope.anchorPrefix) else: escapeHtml(header)) & "</th>"
       result.add "</tr></thead><tbody>"
       for n, row in blk.rows:
         result.add "<tr>"
         for c, cell in row:
-          result.add "<td>" & (if n < blk.cellSpans.len and c < blk.cellSpans[n].len: spansHtml(blk.cellSpans[n][c], scope.anchorPrefix) else: escapeHtml(cell)) & "</td>"
+          result.addLarge "<td>" & (if n < blk.cellSpans.len and c < blk.cellSpans[n].len: spansHtml(blk.cellSpans[n][c], scope.anchorPrefix) else: escapeHtml(cell)) & "</td>"
         result.add "</tr>"
       result.add "</tbody></table></div>"
     of bkAdmonition:
       result.add "<aside>"
-      for para in blk.bodyParagraphs: result.add "<p>" & spansHtml(para, scope.anchorPrefix) & "</p>"
+      for para in blk.bodyParagraphs: result.addLarge "<p>" & spansHtml(para, scope.anchorPrefix) & "</p>"
       result.add "</aside>"
     of bkBlockquote, bkFigure, bkFootnotes, bkExcerptBreak:
       let nested = proc(children: seq[Block]): string = renderBlocks(children, scope)
       let spans = proc(list: seq[InlineSpan]): string = spansHtml(list, scope.anchorPrefix)
-      result.add extensionHtml(blk, nested, spans, scope.anchorPrefix)
+      result.addLarge extensionHtml(blk, nested, spans, scope.anchorPrefix)
     else: raise newException(ValueError, "A consumer renderer is required for " & $blk.kind)
 
 proc renderProseHtml*(blocks: seq[Block]; scope: ProsePageScope;
@@ -415,7 +416,7 @@ proc renderProseHtml*(blocks: seq[Block]; scope: ProsePageScope;
     scope.reserveIds(blocks)
     # A table is named after a heading of its own document, or of the page
     # just before it, never after one of an earlier document.
-    scope.heading = heading.splitWhitespace().join(" ")
+    scope.heading = heading.splitWhitespace().joinLarge(" ")
     result = renderBlocks(blocks, scope)
   finally: scope.anchorPrefix = ""
 
@@ -450,7 +451,7 @@ proc renderTocHtml*(headings: seq[HeadingNode]): string =
   if headings.len == 0: return ""
   result = "<ul>"
   for heading in headings:
-    result.add "<li><a href=\"#" & escapeAttr(heading.id) & "\">" &
+    result.addLarge "<li><a href=\"#" & escapeAttr(heading.id) & "\">" &
       escapeHtml(heading.text) & "</a>" & renderTocHtml(heading.children) & "</li>"
   result.add "</ul>"
 

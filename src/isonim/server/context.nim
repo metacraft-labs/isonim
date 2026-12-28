@@ -37,6 +37,7 @@
 ## function keeps one signature on both targets: the browser stub ignores
 ## the context argument (pass `nil`), the server fills it.
 
+import ../core/large_text
 import policy
 export policy
 # CSRF tokens are compared with this helper; re-exported for existing callers.
@@ -605,7 +606,7 @@ else:
   # ------------------------------------------------------------------------
 
   proc write*(ctx: RequestContext; data: string) =
-    ctx.responseBody.add data
+    ctx.responseBody.addLarge data
 
   proc respondJson*(ctx: RequestContext; status: int; body: string) =
     ## Sets the status and `application/json`, replaces the body.

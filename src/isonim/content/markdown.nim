@@ -23,6 +23,7 @@
 ## re-exports this module); the AST types are the same types, so every
 ## consumer of either path sees one `Block` and one `InlineSpan`.
 
+import ../core/large_text
 import std/[strutils, algorithm]
 import ./anchors
 import ./fragments
@@ -559,7 +560,7 @@ proc spansText*(spans: seq[InlineSpan]): string =
   ## Flattens a run of inline spans back to plain text (link/image spans
   ## contribute their visible text, not their target) -- a convenience
   ## for consumers/tests that don't need per-span structure.
-  for s in spans: result.add s.text
+  for s in spans: result.addLarge s.text
 
 proc tickRun(text: string; start: int): int =
   var stop = start
@@ -579,7 +580,7 @@ proc codeSpanEnd(text: string; start, width: int): int =
   -1
 
 proc codeSpanText(text: string): string =
-  result = text.replace("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
+  result = text.replaceLarge("\r\n", " ").replace('\r', ' ').replace('\n', ' ')
   if result.len >= 2 and result[0] == ' ' and result[^1] == ' ' and
       result.strip(chars = {' '}).len > 0:
     result = result[1 ..< result.len - 1]
@@ -1014,7 +1015,7 @@ proc splitTableRow(line: string; math = false): seq[string] =
       let width = if i + 1 < s.len and s[i + 1] == '$': 2 else: 1
       let close = mathEnd(s, i, width)
       if close >= 0:
-        cell.add s[i ..< close + width]
+        cell.addLarge s[i ..< close + width]
         i = close + width
         continue
     if s[i] == '|':
@@ -1167,13 +1168,13 @@ proc parseBodyParagraphs(bodyLines: seq[string]; sourceRelPath: string;
     let s = raw.strip()
     if s.len == 0:
       if currentLines.len > 0:
-        result.add parseInlineSpans(currentLines.join(if renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, renderers, paragraphLine)
+        result.add parseInlineSpans(currentLines.joinLarge(if renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, renderers, paragraphLine)
         currentLines = @[]
     else:
       if currentLines.len == 0: paragraphLine = firstLine + index
       currentLines.add s
   if currentLines.len > 0:
-    result.add parseInlineSpans(currentLines.join(if renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, renderers, paragraphLine)
+    result.add parseInlineSpans(currentLines.joinLarge(if renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, renderers, paragraphLine)
 
 proc normalizeVariant(v: string): string =
   ## Buttons are either "secondary" (white) or "primary" (black, the
@@ -1288,7 +1289,7 @@ proc parseButtonSpecs(bodyLines: seq[string]): seq[ButtonSpec] =
   var labelLines: seq[string] = @[]
   template flush() =
     if have:
-      cur.label = labelLines.join(" ").strip()
+      cur.label = labelLines.joinLarge(" ").strip()
       result.add cur
   for raw in bodyLines:
     let s = raw.strip()
@@ -1433,8 +1434,8 @@ proc headingLabel*(spans: seq[InlineSpan]): string =
   ## particular snake_case must keep its established snake-case anchor.
   ## Footnote references are annotations, not part of a heading's stable name.
   for span in spans:
-    if span.children.len > 0: result.add headingLabel(span.children)
-    elif span.kind != ikFootnoteRef: result.add span.text
+    if span.children.len > 0: result.addLarge headingLabel(span.children)
+    elif span.kind != ikFootnoteRef: result.addLarge span.text
 
 proc headingLabel*(text: string): string = headingLabel(parseInlineSpans(text))
 
@@ -1471,7 +1472,7 @@ proc captionParagraph(lines: seq[string]; start: int): tuple[text: string, next:
   while result.next < lines.len:
     let stripped = lines[result.next].strip()
     if stripped.len == 0 or startsAnotherBlock(stripped): break
-    result.text.add "\n" & stripped
+    result.text.addLarge "\n" & stripped
     inc result.next
 
 proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
@@ -1520,7 +1521,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
           if line.len > 0 and line[0] in {'+', '-'}:
             attrs.diffLines.add DiffLine(line: index + 1,
               kind: (if line[0] == '+': dlAdded else: dlRemoved))
-      let code = codeLines.join("\n")
+      let code = codeLines.joinLarge("\n")
       let location = SourceLocation(path: sourceRelPath, line: blockLine)
       var generated: ContentFragment
       if lang == "math" and ctx.renderers.math != nil:
@@ -1533,7 +1534,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
     if ctx.renderers.math != nil and stripped.startsWith("$$"):
       # Only a whole display block claims the block boundary. Inline display
       # math with surrounding text stays in the normal paragraph scanner.
-      let remaining = lines[i .. ^1].join("\n").strip(leading = true, trailing = false)
+      let remaining = lines[i .. ^1].joinLarge("\n").strip(leading = true, trailing = false)
       let close = mathEnd(remaining, 0, 2)
       if close >= 0:
         let tail = remaining[close + 2 .. ^1]
@@ -1585,7 +1586,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
       for note in ctx.definitions:
         if note.label == definition.label: duplicate = true
       if not duplicate:
-        let noteBlocks = parseBlocks(bodyLines.join("\n"), ctx, sourceRelPath,
+        let noteBlocks = parseBlocks(bodyLines.joinLarge("\n"), ctx, sourceRelPath,
           resolveContentPath, resolveSymbol, isComponentKnown, knownDirective, renderDirective, blockLine)
         ctx.definitions.add Footnote(label: definition.label, blocks: noteBlocks)
       continue
@@ -1597,7 +1598,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
         if line.len > 0 and line[0] == ' ': line = line[1 .. ^1]
         quoteLines.add line
         inc i
-      result.add Block(kind: bkBlockquote, quoteBlocks: parseBlocks(quoteLines.join("\n"), ctx,
+      result.add Block(kind: bkBlockquote, quoteBlocks: parseBlocks(quoteLines.joinLarge("\n"), ctx,
         sourceRelPath, resolveContentPath, resolveSymbol, isComponentKnown, knownDirective, renderDirective, blockLine))
       continue
 
@@ -1613,7 +1614,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
       if i < lines.len: inc i
       let image = if figureLines.len > 0: parseInlineSpans(figureLines[0], sourceRelPath, resolveContentPath, resolveSymbol, firstLine = figureLineNumbers[0]) else: @[]
       if image.len == 1 and image[0].kind == ikImage:
-        var caption = figureLines[1 .. ^1].join(" ")
+        var caption = figureLines[1 .. ^1].joinLarge(" ")
         if ctx.renderers.math != nil and figureLines.len > 1:
           caption = figureLines[1]
           for n in 2 ..< figureLines.len:
@@ -1623,7 +1624,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
           caption: parseInlineSpans(caption, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, (if figureLineNumbers.len > 1: figureLineNumbers[1] else: blockLine + 1)))
       else:
         # Malformed author input remains visible, never an empty figure.
-        result.add Block(kind: bkParagraph, spans: parseInlineSpans(figureLines.join("\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine + 1))
+        result.add Block(kind: bkParagraph, spans: parseInlineSpans(figureLines.joinLarge("\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine + 1))
       continue
 
     if stripped.startsWith("!["):
@@ -1647,7 +1648,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
       template flushTab() =
         if haveTab:
           tabs.add TabPanel(title: title,
-            blocks: parseBlocks(panelLines.join("\n"), ctx, sourceRelPath, resolveContentPath, resolveSymbol, isComponentKnown, knownDirective, renderDirective, panelLine))
+            blocks: parseBlocks(panelLines.joinLarge("\n"), ctx, sourceRelPath, resolveContentPath, resolveSymbol, isComponentKnown, knownDirective, renderDirective, panelLine))
       while i < lines.len and lines[i].strip() != ":::":
         let rawLine = lines[i]
         let lineStripped = rawLine.strip()
@@ -1710,7 +1711,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
       result.add Block(kind: bkButton, button: ButtonSpec(
         href: btnProps.getStr("href"),
         variant: normalizeVariant(btnProps.getStr("variant")),
-        label: labelLines.join(" ").strip()))
+        label: labelLines.joinLarge(" ").strip()))
       continue
 
     if stripped.startsWith(":::") and directiveName(stripped) == "faq":
@@ -1790,7 +1791,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
                 break
               collected.add lines[i]
               inc i
-          children = collected.join("\n").strip()
+          children = collected.joinLarge("\n").strip()
         inc i
         let known = isComponentKnown == nil or isComponentKnown(name)
         result.add Block(kind: bkComponent, componentName: name, props: props,
@@ -1817,7 +1818,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
           dBody.add lines[i]
           inc i
         if i < lines.len: inc i
-        result.add renderDirective(dName, dArgs, dBody.join("\n"))
+        result.add renderDirective(dName, dArgs, dBody.joinLarge("\n"))
         continue
 
     if stripped.startsWith(":::"):
@@ -1838,14 +1839,14 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
         let bodyLine = lines[i].strip()
         if bodyLine.len == 0:
           if currentLines.len > 0:
-            paragraphs.add parseInlineSpans(currentLines.join(if ctx.renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, paragraphLine)
+            paragraphs.add parseInlineSpans(currentLines.joinLarge(if ctx.renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, paragraphLine)
             currentLines = @[]
         else:
           if currentLines.len == 0: paragraphLine = firstLine + i
           currentLines.add bodyLine
         inc i
       if currentLines.len > 0:
-        paragraphs.add parseInlineSpans(currentLines.join(if ctx.renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, paragraphLine)
+        paragraphs.add parseInlineSpans(currentLines.joinLarge(if ctx.renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, paragraphLine)
       if i < lines.len: inc i
       result.add Block(kind: bkAdmonition, admonitionKind: admonitionKind, bodyParagraphs: paragraphs)
       continue
@@ -1946,7 +1947,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
           (not isTableRow(nextStripped) or startsTable(lines, i, ctx.renderers.math != nil)): break
       paraLines.add lines[i]
       inc i
-    result.add Block(kind: bkParagraph, spans: parseInlineSpans(paraLines.join("\n").strip(), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine))
+    result.add Block(kind: bkParagraph, spans: parseInlineSpans(paraLines.joinLarge("\n").strip(), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine))
 
 proc hasGeneratedContent*(spans: seq[InlineSpan]): bool =
   ## Consumers with legacy literal headings can opt into resolved rendering

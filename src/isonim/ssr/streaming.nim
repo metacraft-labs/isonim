@@ -24,7 +24,7 @@
 
 import std/tables
 import nim_everywhere/time
-import isonim/core/[graph, owner, loading]
+import isonim/core/[graph, large_text, owner, loading]
 import isonim/ssr/stream
 import isonim/ssr/markers
 import isonim/ssr/answers
@@ -129,7 +129,7 @@ proc emitShell*(ctx: StreamContext) =
     if ctx.loadingIds.len > 0:
       ctx.shell.add generateDlScript(ctx.nonce)
     if ctx.answers != nil:
-      ctx.shell.add ctx.answers.answersScript(ctx.nonce)
+      ctx.shell.addLarge ctx.answers.answersScript(ctx.nonce)
     ctx.output.write(ctx.shell)
     ctx.chunks.add(ctx.shell)
     ctx.output.flush()
@@ -210,8 +210,8 @@ proc streamLoading*(ctx: StreamContext; body: proc(): string;
     sent = true
     var chunk = ""
     if ctx.answers != nil:
-      chunk.add ctx.answers.answersScript(ctx.nonce)
-    chunk.add "<template id=\"" & id & "\">" & node & "</template>" &
+      chunk.addLarge ctx.answers.answersScript(ctx.nonce)
+    chunk.addLarge "<template id=\"" & id & "\">" & node & "</template>" &
       scriptOpenTag(ctx.nonce) & "$dl(\"" & id & "\")</script>"
     ctx.output.write(chunk)
     ctx.chunks.add(chunk)

@@ -4,6 +4,7 @@
 ## with an in-memory tree of MockNode objects. Useful for unit testing
 ## renderer logic without requiring a real browser DOM.
 
+import ../core/large_text
 import std/[tables, hashes]
 
 import ../core/boundary_meter
@@ -353,7 +354,7 @@ proc textContent*(node: MockNode): string =
   if node.kind == mnkText:
     return node.text
   for child in node.children:
-    result.add(textContent(child))
+    result.addLarge textContent(child)
 
 proc inputValue*(r: MockRenderer; node: MockNode): string =
   result = if "value" in node.attributes: node.attributes["value"] else: node.text

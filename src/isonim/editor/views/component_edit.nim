@@ -12,7 +12,7 @@
 import isonim/editor/views/view_lifecycle
 import std/[strutils, math, strformat]
 
-import isonim/core/[signals, computation, owner, batch]
+import isonim/core/[signals, computation, owner, batch, large_text]
 import isonim/dsl/ui
 import isonim/editor/viewmodels
 import isonim/editor/edit_palette
@@ -30,10 +30,10 @@ const
   bgPreview = "var(--isonim-bg-preview, #F2EFE9)"
 
 func htmlEscape(value: string): string =
-  value.replace("&", "&amp;")
-    .replace("<", "&lt;")
-    .replace(">", "&gt;")
-    .replace("\"", "&quot;")
+  value.replaceLarge("&", "&amp;")
+    .replaceLarge("<", "&lt;")
+    .replaceLarge(">", "&gt;")
+    .replaceLarge("\"", "&quot;")
 
 func previewSchemaKey(selected: ElementRef): string =
   func ownerPrefix(key, property: string): string =
@@ -4600,7 +4600,7 @@ __ISONIM_SCENE_GRAPH_WALK__
 })();
 </script>
 """
-  bridge.replace("__ISONIM_SCENE_GRAPH_WALK__", sceneGraphWalkJs)
+  bridge.replaceLarge("__ISONIM_SCENE_GRAPH_WALK__", sceneGraphWalkJs)
 
 func firstScriptPosition*(html: string): int =
   ## Where a script placed in ``html`` runs before any script of the
@@ -4648,44 +4648,22 @@ proc editablePreviewDocument*(documentHtml: string;
   ## document. The project document remains the rendered component source.
   func jsString(value: string): string =
     value
-      .replace("\\", "\\\\")
-      .replace("\"", "\\\"")
-      .replace("\n", "\\n")
-      .replace("\r", "\\r")
-
-  func spliced(text, marker, by: string): string =
-    ## ``text`` with each ``marker`` replaced by ``by``, joined with `&`:
-    ## `strutils.replace` appends each piece with `push.apply` on the JS
-    ## backend (see below), and the bridge after its last marker is longer
-    ## than the engine's argument limit.
-    var at = 0
-    while true:
-      let found = text.find(marker, at)
-      if found < 0:
-        return result & text[at .. ^1]
-      result = result & text[at ..< found] & by
-      at = found + marker.len
+      .replaceLarge("\\", "\\\\")
+      .replaceLarge("\"", "\\\"")
+      .replaceLarge("\n", "\\n")
+      .replaceLarge("\r", "\\r")
 
   let injected = editablePreviewBridgeTemplate
-    .spliced("__ISONIM_SOURCE__", metadata.sourceFile.jsString)
-    .spliced("__ISONIM_LINE__", $max(metadata.sourceLine, 1))
-    .spliced("__ISONIM_MODE__", (case mode
+    .replaceLarge("__ISONIM_SOURCE__", metadata.sourceFile.jsString)
+    .replaceLarge("__ISONIM_LINE__", $max(metadata.sourceLine, 1))
+    .replaceLarge("__ISONIM_MODE__", (case mode
       of emSpec: "spec"
       of emView: "view"
       of emComment: "comment"
       of emEdit: "edit"))
-  # Splice by index rather than `strutils.replace`. On the JS backend a
-  # Nim `string` is an array of char codes and `replace` appends each
-  # piece with `result.push.apply(result, piece)`; a piece longer than
-  # the engine's argument limit (~121k entries in V8) raises
-  # "Maximum call stack size exceeded". Real project documents cross
-  # that limit easily (the GRIP home page is ~159k chars), so entering
-  # Comment/Edit mode on any sizeable page threw here and the preview
-  # never got its selection bridge. `&` compiles to `Array.concat`,
-  # which has no such limit.
-  # Spliced by index for the same reason as the bridge below: on the JS
-  # backend `strutils.replace` pushes each piece with `apply`, which blows the
-  # argument limit on a document this size.
+  # Spliced with `&`: a project document is longer than one append may be on
+  # the JS backend (see isonim/core/large_text).
+  #
   # Injected at the END OF HEAD, and the position is the whole point.
   #
   # The bridge below goes before `</body>`. That is right for everything else

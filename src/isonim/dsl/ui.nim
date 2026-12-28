@@ -66,6 +66,8 @@ import ../ssr/markers
 # in the INSTANTIATING module, which need not have imported the core at all.
 # Only the client arm uses it; the SSR and streaming arms emit no effects.
 import ../core/computation
+# Bound too: string mode appends every non-literal part with it.
+import ../core/large_text
 
 proc recordDirective(value: bool): string =
   ## A typed privacy directive: false is explicit, never HTML presence.
@@ -1548,7 +1550,13 @@ proc ssrAdd(acc, res, part: NimNode) {.compileTime.} =
         last[0][0] == res and last[1].kind == nnkStrLit:
       last[1] = newStrLitNode(last[1].strVal & part.strVal)
       return
-  acc.add(newCall(newDotExpr(res, ident"add"), part))
+  # Literals and hydration keys are short, and most parts of a page are one of
+  # the two, so they skip the check for a long part.
+  if part.kind == nnkStrLit or
+      (part.kind == nnkCall and part[0].eqIdent("ssrHydrationKey")):
+    acc.add(newCall(newDotExpr(res, ident"add"), part))
+  else:
+    acc.add(newCall(bindSym"addLarge", res, part))
 
 proc ssrVoidElementInto(tagName: string; acc, res: NimNode) {.compileTime.} =
   ## A bare void element (`br`, `hr`): `<br />`, with its hydration key.

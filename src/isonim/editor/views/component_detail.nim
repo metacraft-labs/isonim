@@ -1,3 +1,4 @@
+import isonim/core/large_text
 import isonim/editor/views/view_lifecycle
 ## IsoNim Editor — Component Detail View.
 ##
@@ -149,10 +150,10 @@ proc componentVariantsForStory(vm: EditorVM;
 
 func jsString(value: string): string =
   value
-    .replace("\\", "\\\\")
-    .replace("\"", "\\\"")
-    .replace("\n", "\\n")
-    .replace("\r", "\\r")
+    .replaceLarge("\\", "\\\\")
+    .replaceLarge("\"", "\\\"")
+    .replaceLarge("\n", "\\n")
+    .replaceLarge("\r", "\\r")
 
 func jsLiteral(value: string): string =
   "\"" & value.jsString & "\""
@@ -242,15 +243,15 @@ func componentPropertyMutationsJsLiteral(
   result = "["
   for i, m in mutations:
     if i > 0: result.add ","
-    result.add "{\"selector\":" & m.selector.jsLiteral
+    result.addLarge "{\"selector\":" & m.selector.jsLiteral
     result.add ",\"kind\":" & $m.kind.ord
-    result.add ",\"attributeName\":" & m.attributeName.jsLiteral
-    result.add ",\"classPrefix\":" & m.classPrefix.jsLiteral
+    result.addLarge ",\"attributeName\":" & m.attributeName.jsLiteral
+    result.addLarge ",\"classPrefix\":" & m.classPrefix.jsLiteral
     result.add ",\"values\":["
     for j, v in m.values:
       if j > 0: result.add ","
-      result.add "{\"sourceValue\":" & v.sourceValue.jsLiteral
-      result.add ",\"previewValue\":" & v.previewValue.jsLiteral & "}"
+      result.addLarge "{\"sourceValue\":" & v.sourceValue.jsLiteral
+      result.addLarge ",\"previewValue\":" & v.previewValue.jsLiteral & "}"
     result.add "]}"
   result.add "]"
 

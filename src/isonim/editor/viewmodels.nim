@@ -4,6 +4,7 @@
 ## No CSS, no colors, no rendering — only signals, memos, and enums.
 ## Created via withViewModel inside createRoot.
 
+import isonim/core/large_text
 import isonim/core/nondet as nondet
 import std/[algorithm, hashes, json, math, options, sequtils, sets, strutils, tables]
 from std/unicode import runeLen, runeSubStr, Rune, toUTF8
@@ -2113,7 +2114,7 @@ func designTokensAmong(raw: string):
           at = after
           continue
       result.malformed = true
-    result.css.add tokens[at].source(raw)
+    result.css.addLarge tokens[at].source(raw)
     inc at
 
 proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
@@ -16786,8 +16787,8 @@ func layerIndex(doc: VectorDocument; id: string): int =
   -1
 
 func escapeSvg(value: string): string =
-  value.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").
-    replace(">", "&gt;")
+  value.replaceLarge("&", "&amp;").replaceLarge("\"", "&quot;").replaceLarge("<", "&lt;").
+    replaceLarge(">", "&gt;")
 
 type
   VectorTrailingRotation = object
@@ -16862,15 +16863,15 @@ func vectorAttributeText(name, value: string): string =
   ## so that reading the attribute again gives it back -- a tab or line
   ## break it holds is written as a character reference, since a literal
   ## one would be read as a space.
-  " " & name & "=\"" & value.escapeSvg.replace("\t", "&#9;").
-    replace("\n", "&#10;").replace("\r", "&#13;") & "\""
+  " " & name & "=\"" & value.escapeSvg.replaceLarge("\t", "&#9;").
+    replaceLarge("\n", "&#10;").replaceLarge("\r", "&#13;") & "\""
 
 func vectorKeptAttributes(obj: VectorObject): string =
   ## The kept attributes but ``style`` (see ``vectorStyleAttribute``), in
   ## order, with the values they were read with.
   for attribute in obj.keptAttributes:
     if attribute.name != "style":
-      result.add vectorAttributeText(attribute.name, attribute.value)
+      result.addLarge vectorAttributeText(attribute.name, attribute.value)
 
 func vectorStyleAttribute(obj: VectorObject): string =
   ## The object's ``style``: the declarations kept from its content, then
@@ -17033,7 +17034,7 @@ func vectorDefinitions(svg: string; written: seq[string] = @[]): string =
       let openEnd = element.find(">")
       if openEnd >= 0 and element[0 .. openEnd].vectorAttr("id") in written:
         continue
-    result.add element
+    result.addLarge element
 
 func renderVectorDefs(doc: VectorDocument; carried = "";
     defined: seq[string] = @[]): string =
@@ -17085,7 +17086,7 @@ func optimizeVectorSvg*(svg: string): string =
         stop = svg.len
       for j in i ..< stop:
         if svg[j] notin whitespace:
-          result.add svg[i ..< stop]
+          result.addLarge svg[i ..< stop]
           break
       i = stop
     elif svg.continuesWith("<!--", i) or svg.continuesWith("<![CDATA[", i) or
@@ -17100,7 +17101,7 @@ func optimizeVectorSvg*(svg: string): string =
         else: ("<![CDATA[", "]]>")
       let stop = svg.find(terminator, i + opener.len)
       let next = if stop < 0: svg.len else: stop + terminator.len
-      result.add svg[i ..< next]
+      result.addLarge svg[i ..< next]
       i = next
     else:
       # A tag, up to its ``>`` outside quoted attribute values.
@@ -17565,7 +17566,7 @@ func vectorObjectFromElement(name: string; attributes: VectorSvgAttributes;
       if declaration.name notin modeled:
         keptStyle.add declaration.name & ":" & declaration.value
     if keptStyle.len > 0:
-      result.keptAttributes.add (name: "style", value: keptStyle.join(";"))
+      result.keptAttributes.add (name: "style", value: keptStyle.joinLarge(";"))
   # An inheritable property an enclosing group set and the object does not
   # model or set itself goes with it, since the group is not written.
   for property in frame.pushed:
@@ -18016,14 +18017,14 @@ func exportVectorDocumentSvg*(doc: VectorDocument): string =
   var rootKept = ""
   for attribute in reading.rootAttributes:
     if attribute.name notin vectorRootAttributesWritten:
-      rootKept.add vectorAttributeText(attribute.name, attribute.value)
+      rootKept.addLarge vectorAttributeText(attribute.name, attribute.value)
   var body = ""
   if doc.a11y.title.len > 0:
-    body.add "<title>" & doc.a11y.title.escapeSvg & "</title>"
+    body.addLarge "<title>" & doc.a11y.title.escapeSvg & "</title>"
   if doc.a11y.desc.len > 0:
-    body.add "<desc>" & doc.a11y.desc.escapeSvg & "</desc>"
+    body.addLarge "<desc>" & doc.a11y.desc.escapeSvg & "</desc>"
   for item in reading.carried:
-    body.add item
+    body.addLarge item
   var further: seq[string] = @[]
   for i, symbol in doc.symbols:
     if i > 0 and symbol.svgContent.len > 0:
@@ -18033,24 +18034,24 @@ func exportVectorDocumentSvg*(doc: VectorDocument): string =
   # is one of the content's own, and the next export writes the
   # definitions in the same order.
   let kept = content.vectorDefinitions(further)
-  let loose = reading.definitions.join
-  body.add kept
-  body.add doc.renderVectorDefs(kept & loose, reading.gradientIds)
-  body.add loose
+  let loose = reading.definitions.joinLarge
+  body.addLarge kept
+  body.addLarge doc.renderVectorDefs(kept & loose, reading.gradientIds)
+  body.addLarge loose
   for i, symbol in doc.symbols:
     if i > 0 and symbol.svgContent.len > 0:
-      body.add "<symbol id=\"" & symbol.id.escapeSvg & "\">" &
+      body.addLarge "<symbol id=\"" & symbol.id.escapeSvg & "\">" &
         symbol.svgContent & "</symbol>"
   for layer in doc.layers:
     # A hidden layer is written, not displayed: its objects are content of
     # the symbol, and loading the content gives the layer back hidden.
-    body.add "<g id=\"" & layer.id.escapeSvg & "\" data-layer=\"" &
+    body.addLarge "<g id=\"" & layer.id.escapeSvg & "\" data-layer=\"" &
       layer.name.escapeSvg & "\"" &
       (if layer.visible: "" else: " display=\"none\"") & ">"
     for objectId in layer.objectIds:
       let idx = doc.objectIndex(objectId)
       if idx >= 0:
-        body.add renderVectorObject(doc.objects[idx])
+        body.addLarge renderVectorObject(doc.objects[idx])
     body.add "</g>"
   "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"" & doc.viewBox.escapeSvg &
     "\" width=\"" & $doc.width & "\" height=\"" & $doc.height &

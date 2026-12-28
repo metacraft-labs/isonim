@@ -489,6 +489,7 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_escape_writers.nim
     {{rq}} nim c -r tests/test_streaming.nim
     {{rq}} nim c -r tests/test_dsl_ssr.nim
+    {{rq}} nim c -r tests/test_ssr_large_parts.nim
     {{rq}} nim c -r tests/test_dsl_helper_calls.nim
     {{rq}} nim c -r tests/test_round_trip.nim
     {{rq}} nim c -r tests/test_benchmark.nim
@@ -640,6 +641,7 @@ test-c: build-tailwind
     {{rq}} nim c -r --out:build/tests/test_editor_variable_binding_vm tests/test_editor_variable_binding_vm.nim
     {{rq}} nim c -r --out:build/tests/test_editor_variable_chip tests/test_editor_variable_chip.nim
     {{rq}} nim c -r --out:build/tests/test_editor_variable_picker_vm tests/test_editor_variable_picker_vm.nim
+    {{rq}} nim c -r --out:build/tests/test_editor_large_text tests/test_editor_large_text.nim
     {{rq}} nim c -r --out:build/tests/test_editor_vendor_dist_check tests/test_editor_vendor_dist_check.nim
     {{rq}} nim c -r --out:build/tests/test_editor_viewport_resize_publisher tests/test_editor_viewport_resize_publisher.nim
     {{rq}} nim c -r --out:build/tests/test_editor_workspace_settings tests/test_editor_workspace_settings.nim
@@ -675,6 +677,7 @@ test-hcr-shim:
 test-js: build-tailwind
     {{rq}} nim js -r tests/test_escape_writers.nim
     {{rq}} nim js -r --out:build/test_credential_comparison_is_constant_time.js tests/test_credential_comparison_is_constant_time.nim
+    {{rq}} nim js -r -d:nodejs --out:build/tests/test_editor_large_text.js tests/test_editor_large_text.nim
     {{rq}} nim js -d:nodejs --out:build/test_editor_workspace_refresh.js tests/test_editor_workspace_refresh.nim
     python3 tools/run_nim_js_test.py build/test_editor_workspace_refresh.js
     # The C half of this headless suite is in test-c, with the other editor
@@ -828,6 +831,7 @@ test-js: build-tailwind
     {{rq}} bash tests/run_hydration_mutants.sh
     {{rq}} nim js -r tests/test_hydration_set_text.nim
     {{rq}} nim js -r tests/test_hydration_dsl_markup.nim
+    {{rq}} nim js -r tests/test_ssr_large_parts.nim
     {{rq}} nim js -r tests/test_app_e2e.nim
     {{rq}} nim js -r tests/test_web_components_advanced.nim
     {{rq}} nim js -r tests/test_third_party.nim
@@ -971,9 +975,11 @@ test-dsl: build-tailwind
     {{rq}} nim c -r tests/test_dsl.nim
     {{rq}} nim js -r tests/test_dsl.nim
     {{rq}} nim c -r tests/test_dsl_ssr.nim
+    {{rq}} nim c -r tests/test_ssr_large_parts.nim
     # The client hydrating what the string backend wrote, for the DSL forms
     # whose two sides differ (inline handlers, fragments). JS only (Node).
     {{rq}} nim js -r tests/test_hydration_dsl_markup.nim
+    {{rq}} nim js -r tests/test_ssr_large_parts.nim
     # Static vocabulary checks. C only: shells out to `nim check`.
     {{rq}} nim c -r tests/test_dsl_vocabulary.nim
     # The user guide's "Control flow" section: it says `if`/`for`/`case` are
@@ -1035,6 +1041,7 @@ test-ssr:
     {{rq}} nim c -r tests/test_streaming.nim
     {{rq}} nim c -r --out:build/tests/test_loading_boundary_ssr tests/test_loading_boundary_ssr.nim
     {{rq}} nim c -r tests/test_dsl_ssr.nim
+    {{rq}} nim c -r tests/test_ssr_large_parts.nim
     {{rq}} nim c -r tests/test_round_trip.nim
 
 # Privileged policy qualification; full field-choice enforcement remains pending.
@@ -2229,7 +2236,7 @@ test-browser-hmr-transport: build-hmr-transport-fixture
     cd tests/browser && PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} npx playwright test --project=hmr-transport
 
 # Run Playwright browser tests (requires: just demo-build && cd tests/browser && npm install)
-test-browser: test-browser-demo test-browser-ssr test-browser-hmr test-browser-hmr-parametric test-browser-hmr-transport
+test-browser: test-browser-demo test-browser-ssr test-ssr-large-parts-browser test-browser-hmr test-browser-hmr-parametric test-browser-hmr-transport
 
 # --- Playwright: one-shot entry points ------------------------------------
 #
@@ -2295,7 +2302,7 @@ _require-dev-chromium:
     fi
 
 # Build everything, then run the six static in-repo Playwright projects (51 tests).
-test-browser-all: node-deps browser-test-deps test-editor-vector-canvas-gui test-editor-agent-highlight-fallback-gui test-editor-settings-controls-gui
+test-browser-all: node-deps browser-test-deps test-ssr-large-parts-browser test-editor-vector-canvas-gui test-editor-agent-highlight-fallback-gui test-editor-settings-controls-gui
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_example_reset_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_undo_batch_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/e2e_editor_css_values_gui.mjs
@@ -3212,6 +3219,10 @@ test-export-permutations-browser:
 
 test-experiment-mutants: build-tailwind
     {{rq}} node tools/test_experiment_mutants.mjs
+
+test-ssr-large-parts-browser: browser-test-deps
+    {{rq}} nim js --out:build/tests/test_ssr_large_parts.browser.js tests/test_ssr_large_parts.nim
+    {{rq}} node tests/test_ssr_large_parts_browser.mjs
 
 test-stable-ids: manifest-check
     {{rq}} nim c -r --out:build/test_iid_stability tests/test_iid_stability.nim

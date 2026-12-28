@@ -1,6 +1,7 @@
 ## Compiler-owned bindings for opted-in CSS constants. No DOM, filesystem or
 ## caller-supplied source paths: the project owns source declarations and the
 ## rendered catalog owns target identity. Complex/ambiguous rules are refused.
+import isonim/core/large_text
 import std/[json, strutils, tables, sha1, options, algorithm]
 from std/unicode import Rune, `$`
 import isonim/editor/[html_classes, css_patch, source_catalog, source_style_values, types, viewmodels]
@@ -51,7 +52,7 @@ func nimTripleQuotedValue*(body: string): string =
   ## reads every line end (CRLF or a lone CR, as in a file checked out with
   ## Windows line ends) as LF, and a newline right after the opening quotes
   ## (whitespace before it allowed) is not part of the value.
-  let text = body.replace("\r\n", "\n").replace('\r', '\n')
+  let text = body.replaceLarge("\r\n", "\n").replace('\r', '\n')
   var at = 0
   while at < text.len and text[at] in {' ', '\t'}: inc at
   if at < text.len and text[at] == '\n': text[at + 1 .. ^1]

@@ -3,6 +3,7 @@
 ## Fully dogfoods IsoNim: all elements via ui macro with if/for/case.
 ## Only uses manual setStyle for reactive effects (createRenderEffect).
 
+import ../../core/large_text
 import isonim/core/nondet as nondet
 from nim_everywhere/platform import HttpRequest, HttpResponse, HttpMethod, hmPost
 when defined(js):
@@ -6970,7 +6971,7 @@ proc renderEditorShell*[R, E](r: R; vm: EditorVM;
             body.add "# "
             body.add b.title
             body.add "\n\n"
-          body.add b.bodyMarkdown
+          body.addLarge b.bodyMarkdown
       if body.len == 0:
         body = "# Spec\n\nNo brief available for the selected story."
       # TBAR-M5: a brief-body change from outside (e.g. story switch)

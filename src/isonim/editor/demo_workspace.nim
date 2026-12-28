@@ -5,6 +5,7 @@
 ## Node JS against the example's real foundation source
 ## (`tests/test_editor_reset_removal.nim`).
 
+import ../core/large_text
 import std/[strutils, tables]
 
 import isonim/editor/types
@@ -143,8 +144,8 @@ func demoComponentDocument*(source, title, body: string): string =
   ## The demonstration renders the exact source its authored writer changes.
   ## Its class-backed long-tail declarations are not synthetic browser values.
   func html(value: string): string =
-    value.replace("&", "&amp;").replace("<", "&lt;")
-      .replace(">", "&gt;").replace("\"", "&quot;")
+    value.replaceLarge("&", "&amp;").replaceLarge("<", "&lt;")
+      .replaceLarge(">", "&gt;").replaceLarge("\"", "&quot;")
   let classStart = source.find(".destination-card")
   let css = if classStart >= 0:
     ":root {" & source[0 ..< classStart] & "}\n" & source[classStart .. ^1]

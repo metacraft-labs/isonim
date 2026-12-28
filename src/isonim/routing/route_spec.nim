@@ -5,6 +5,7 @@
 ## on both targets: building a path from a request object, and sample
 ## requests for the generated policy tests.
 
+import ../core/large_text
 import std/[strutils, json, options]
 import ../server/policy
 
@@ -225,7 +226,7 @@ proc sampleQuery*[T](pattern: string): string =
 proc escapeScriptJson*(json: string): string =
   ## JSON safe inside a `<script>` element: `<` is escaped, so `</script>`
   ## cannot end the element early.
-  json.replace("<", "\\u003c")
+  json.replaceLarge("<", "\\u003c")
 
 proc pageDataScript*(json: string): string =
   "<script type=\"application/json\" id=\"" & pageDataScriptId & "\">" &
