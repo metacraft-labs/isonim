@@ -544,6 +544,9 @@ proc cmdServe*(cfg: ReviewConfig; migDir: string = "";
   # The owned Harbor and every provider inherit ordinary credentials, never the
   # browser registration authority retained only in the control registry.
   delEnv("ISONIM_EDITOR_BROWSER_BOOTSTRAP")
+  # The token file's path stays in the daemon: no agent, Harbor or other
+  # process it starts inherits the variable that names it.
+  let tokenFile = keepReviewTokenFile(tokenFile)
   var cfg = cfg
   normalizeExplicitHarbor(cfg)
   let preparation = newHarborPreparation(cfg)

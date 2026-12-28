@@ -148,33 +148,25 @@ when defined(js):
 when not defined(js):
   proc getNative(url: string; timeoutMs: int = 5000): HttpCallbackResult =
     try:
-      let client = newHttpClient(timeout = timeoutMs)
-      defer: client.close()
-      let resp = client.request(url, httpMethod = HttpGet,
-                                headers = withReviewToken(url, []))
-      let code = try: parseInt(resp.status.split(' ')[0]) except ValueError: 0
+      let (code, answer) = reviewDaemonFetch(url, HttpGet, timeoutMs = timeoutMs)
       let kind =
         if code == 409: hcConflict
         elif code in 200..299: hcOk
         else: hcError
-      return HttpCallbackResult(kind: kind, body: resp.body, statusCode: code)
+      return HttpCallbackResult(kind: kind, body: answer, statusCode: code)
     except CatchableError as e:
       return HttpCallbackResult(kind: hcError, body: e.msg, statusCode: 0)
 
   proc postNative(url, body: string;
                   timeoutMs: int = 5000): HttpCallbackResult =
     try:
-      let client = newHttpClient(timeout = timeoutMs)
-      defer: client.close()
-      let h = withReviewToken(url, [("Content-Type", "application/json")])
-      let resp = client.request(url, httpMethod = HttpPost,
-                                body = body, headers = h)
-      let code = try: parseInt(resp.status.split(' ')[0]) except ValueError: 0
+      let (code, answer) = reviewDaemonFetch(url, HttpPost, body,
+        [("Content-Type", "application/json")], timeoutMs)
       let kind =
         if code == 409: hcConflict
         elif code in 200..299: hcOk
         else: hcError
-      return HttpCallbackResult(kind: kind, body: resp.body, statusCode: code)
+      return HttpCallbackResult(kind: kind, body: answer, statusCode: code)
     except CatchableError as e:
       return HttpCallbackResult(kind: hcError, body: e.msg, statusCode: 0)
 

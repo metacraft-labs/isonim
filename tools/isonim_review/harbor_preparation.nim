@@ -6,6 +6,7 @@ import ./config
 import ./local_harbor
 import ../../src/isonim/editor/shutdown_policy
 import ../../src/isonim/editor/design_review/agent_routes
+import ../../src/isonim/editor/design_review/daemon_token
 
 const EpochEnvironment = "ISONIM_INTERNAL_HARBOR_EPOCH"
 
@@ -106,9 +107,7 @@ proc prepare(preparation: HarborPreparation): Future[string] {.async, gcsafe.} =
   preparation.repository = repo
   preparation.epoch = ""
   for byte in urandom(32): preparation.epoch.add toHex(byte, 2)
-  var environment = newStringTable(modeCaseSensitive)
-  for key, value in envPairs(): environment[key] = value
-  environment.del("ISONIM_EDITOR_BROWSER_BOOTSTRAP")
+  var environment = childEnvironment()
   environment[EpochEnvironment] = preparation.epoch
   preparation.directory = createPrivateDirectory("isonim-harbor-prepare-")
   try:
@@ -168,7 +167,7 @@ proc runHarborPreparationChild*(repo, directory: string;
     shouldStop: proc(): bool): int =
   let epoch = getEnv(EpochEnvironment)
   delEnv(EpochEnvironment)              # Never passed into producer/providers.
-  delEnv("ISONIM_EDITOR_BROWSER_BOOTSTRAP")
+  for key in WithheldFromChildren: delEnv(key)
   if epoch.len != 64:
     raise newException(IOError, "Missing Harbor preparation authority")
   for ch in epoch:

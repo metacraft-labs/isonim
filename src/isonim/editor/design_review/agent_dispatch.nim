@@ -80,7 +80,10 @@ proc legacyClaudeCodeSubprocessBackend*(): AgentBackend
       args.add "--image"
       args.add p
     args.add prompt
-    let p = startProcess(bin, args = args, options = {poUsePath})
+    # The agent gets neither the daemon's token file nor the browser's
+    # bootstrap credential.
+    let p = startProcess(bin, args = args, env = childEnvironment(),
+                         options = {poUsePath})
     defer: p.close()
     let stdoutRead = p.outputStream.readAll()
     let exitCode = p.waitForExit()
@@ -137,23 +140,18 @@ proc daemonBackend*(daemonUrl: string;
   result = proc(prompt: string; pngPaths: seq[string]):
       string {.gcsafe.} =
     var resolvedSession = pinnedSession
-    let httpClient = newHttpClient(timeout = timeout)
-    defer: httpClient.close()
     if resolvedSession.len == 0:
-      let headers = withReviewToken(url, [("Content-Type", "application/json")])
-      let resp = httpClient.request(url & "/api/agent/sessions",
-                                    httpMethod = HttpPost,
-                                    body = "{}", headers = headers)
-      let status = parseInt(resp.status.split(' ')[0])
+      let (status, answer) = reviewDaemonFetch(url & "/api/agent/sessions",
+        HttpPost, "{}", [("Content-Type", "application/json")], timeout)
       if status != 200:
         raise newException(AgentDispatchError,
           "daemonBackend: POST /api/agent/sessions returned " &
-          $status & ": " & resp.body)
-      resolvedSession = parseJson(resp.body){"sessionId"}.getStr("")
+          $status & ": " & answer)
+      resolvedSession = parseJson(answer){"sessionId"}.getStr("")
       if resolvedSession.len == 0:
         raise newException(AgentDispatchError,
           "daemonBackend: daemon returned empty sessionId; body=" &
-          resp.body)
+          answer)
     var pngPathsJson = newJArray()
     for p in pngPaths:
       pngPathsJson.add(%p)
@@ -165,20 +163,15 @@ proc daemonBackend*(daemonUrl: string;
       }],
       "pngPaths": pngPathsJson,
     })
-    let headers = withReviewToken(url, [
-      ("Content-Type", "application/json"),
-      ("Accept", "text/event-stream"),
-    ])
-    let resp = httpClient.request(url & "/api/agent/prompts",
-                                  httpMethod = HttpPost,
-                                  body = body, headers = headers)
-    let status = parseInt(resp.status.split(' ')[0])
+    let (status, answer) = reviewDaemonFetch(url & "/api/agent/prompts",
+      HttpPost, body, [("Content-Type", "application/json"),
+                       ("Accept", "text/event-stream")], timeout)
     if status != 200:
       raise newException(AgentDispatchError,
         "daemonBackend: POST /api/agent/prompts returned " &
-        $status & ": " & resp.body)
+        $status & ": " & answer)
     var collected = ""
-    for rawEvent in resp.body.split("\n\n"):
+    for rawEvent in answer.split("\n\n"):
       if rawEvent.len == 0: continue
       var eventType = "session/update"
       var dataPayload = ""

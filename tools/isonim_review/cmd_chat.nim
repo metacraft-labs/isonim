@@ -109,14 +109,8 @@ proc readSseEvent*(sock: Socket): tuple[event: SseEvent; eof: bool] =
 
 proc createSession*(daemonUrl: string): string =
   ## POST /api/agent/sessions and return the session id.
-  let client = newHttpClient(timeout = 30_000)
-  defer: client.close()
-  let headers = withReviewToken(daemonUrl, [("Content-Type", "application/json")])
-  let resp = client.request(daemonUrl & "/api/agent/sessions",
-                            httpMethod = HttpPost,
-                            body = "{}", headers = headers)
-  let body = resp.body
-  let status = parseInt(resp.status.split(' ')[0])
+  let (status, body) = reviewDaemonFetch(daemonUrl & "/api/agent/sessions",
+    HttpPost, "{}", [("Content-Type", "application/json")], 30_000)
   if status != 200:
     error "agent session creation rejected", status = status, body = body
     raise newException(IOError,
@@ -132,38 +126,15 @@ proc cancelSession*(daemonUrl, sessionId: string) =
   ## Fire-and-forget cancel.  Swallows errors — the daemon side may
   ## already have cleaned up.
   try:
-    let client = newHttpClient(timeout = 5_000)
-    defer: client.close()
-    let headers = withReviewToken(daemonUrl, [("Content-Type", "application/json")])
     let body = $(%* {"sessionId": sessionId})
-    discard client.request(daemonUrl & "/api/agent/cancel",
-                           httpMethod = HttpPost, body = body, headers = headers)
+    discard reviewDaemonFetch(daemonUrl & "/api/agent/cancel", HttpPost, body,
+      [("Content-Type", "application/json")], 5_000)
   except CatchableError as e:
     debug "cancel-session HTTP call failed", reason = e.msg
 
 # --------------------------------------------------------------------------- #
 #  SSE prompt round-trip.                                                      #
 # --------------------------------------------------------------------------- #
-
-proc parseUrl*(url: string): tuple[host: string; port: int; path: string] =
-  ## Tiny URL parser for ``http://host[:port]/path``.  Avoids the
-  ## ``std/uri`` import (which doesn't expose enough port-default logic
-  ## without further plumbing).
-  var s = url
-  if s.startsWith("http://"):
-    s = s[7 .. ^1]
-  elif s.startsWith("https://"):
-    s = s[8 .. ^1]
-  let slash = s.find('/')
-  let hostPart = if slash >= 0: s[0 ..< slash] else: s
-  let pathPart = if slash >= 0: s[slash .. ^1] else: "/"
-  let colon = hostPart.rfind(':')
-  if colon < 0:
-    return (hostPart, 80, pathPart)
-  let port =
-    try: parseInt(hostPart[colon + 1 .. ^1])
-    except ValueError: 80
-  (hostPart[0 ..< colon], port, pathPart)
 
 proc submitPromptStream*(
     daemonUrl, sessionId, promptText: string;
@@ -184,26 +155,18 @@ proc submitPromptStream*(
       "content": [{"type": "text", "text": promptText}],
     }],
   })
-  let parsed = parseUrl(daemonUrl)
-  let sock = newSocket()
+  # The token check comes before the connection (`connectReviewDaemon`).
+  let conn =
+    try: connectReviewDaemon(daemonUrl)
+    except OSError as e:
+      raise newException(IOError, "chat: failed to connect to daemon at " &
+        displayDaemonUrl(daemonUrl) & ": " & e.msg)
+  let sock = conn.socket
   defer:
     try: sock.close() except CatchableError: discard
-  try:
-    sock.connect(parsed.host, Port(parsed.port), timeout = 5_000)
-  except OSError as e:
-    raise newException(IOError,
-      "chat: failed to connect to daemon at " & daemonUrl & ": " & e.msg)
-
-  # ``parsed.path`` is either "/" (no extra prefix) or a base-path the
-  # operator provided (rare for the daemon).  Trim the trailing slash
-  # before appending the route, otherwise we generate "//api/agent/...".
-  let base =
-    if parsed.path == "/": ""
-    elif parsed.path.endsWith("/"): parsed.path[0 .. ^2]
-    else: parsed.path
-  var req = "POST " & base & "/api/agent/prompts HTTP/1.1\c\L"
-  req.add "Host: " & parsed.host & ":" & $parsed.port & "\c\L"
-  req.add ReviewTokenHeader & ": " & reviewTokenForUrl(daemonUrl) & "\c\L"
+  var req = "POST " & conn.basePath & "/api/agent/prompts HTTP/1.1\c\L"
+  req.add "Host: " & conn.hostHeader & "\c\L"
+  req.add ReviewTokenHeader & ": " & conn.token & "\c\L"
   req.add "Content-Type: application/json\c\L"
   req.add "Content-Length: " & $body.len & "\c\L"
   req.add "Accept: text/event-stream\c\L"
@@ -211,7 +174,7 @@ proc submitPromptStream*(
   req.add "\c\L"
   req.add body
   sock.send(req)
-  debug "SSE request sent", host = parsed.host, port = parsed.port,
+  debug "SSE request sent", host = conn.hostHeader,
     promptBytes = promptText.len
 
   let (status, _) = readHttpHeader(sock)

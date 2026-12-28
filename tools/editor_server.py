@@ -240,19 +240,47 @@ def review_token_file_for(daemon_url: str, explicit: str = "") -> str:
     return os.path.join(runtime, "isonim-review", f"token-{port}")
 
 
-def is_loopback_url(url: str) -> bool:
-    """Whether ``url``'s host is ``localhost`` or a loopback IP address, as
-    written (a name or number that only resolves to one is not)."""
+def daemon_endpoint(url: str) -> tuple[str, int, str] | None:
+    """The host, port and path (without a trailing ``/``) a call to the
+    daemon at ``url`` uses, from one parse of it, or None when ``url`` is not
+    an ``http`` URL whose host is ``localhost`` or a loopback IP address as
+    written: 127.0.0.0/8 or ``::1``, with no zone after ``%`` (a zone is not
+    part of the address, and the name in it may be looked up), and a name or
+    number that only resolves to one does not count. A call connects to the
+    host returned here, never to another spelling of it. ``localhost`` is
+    ``127.0.0.1``, the address the daemon's own ``--bind localhost`` listens
+    on: the name is not looked up, so a listener on another address it may
+    name gets nothing."""
     try:
-        host = urllib.parse.urlsplit(url).hostname or ""
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+        port = parts.port or 80
     except ValueError:
-        return False
+        return None
+    if parts.scheme != "http":
+        return None
+    path = parts.path.rstrip("/")
     if host == "localhost":
-        return True
+        return "127.0.0.1", port, path
+    if "%" in host:
+        return None
     try:
-        return ipaddress.ip_address(host.split("%")[0]).is_loopback
+        ip = ipaddress.ip_address(host)
     except ValueError:
-        return False
+        return None
+    if not (ip.version == 4 and ip.is_loopback or ip == ipaddress.IPv6Address("::1")):
+        return None
+    return str(ip), port, path
+
+
+def is_loopback_url(url: str) -> bool:
+    """Whether ``daemon_endpoint`` accepts ``url``."""
+    return daemon_endpoint(url) is not None
+
+
+class DaemonTokenUnavailable(Exception):
+    """There is no launch token to send to the daemon: its URL is not loopback,
+    or its token file is missing or unsafe. Nothing is sent to it."""
 
 
 def daemon_review_token(daemon_url: str, path: str) -> str | None:
@@ -263,6 +291,21 @@ def daemon_review_token(daemon_url: str, path: str) -> str | None:
     if not is_loopback_url(daemon_url):
         return None
     return read_review_token(path)
+
+
+def daemon_connection(daemon_url: str, timeout: float):
+    """A connection (not yet open) to the daemon at ``daemon_url``, and the
+    URL's path without a trailing ``/``, for a call that carries the launch
+    token. The connection makes the one request it is given, to the daemon's
+    address, and nothing else: whatever the daemon answers is the caller's
+    result, and no setting in the environment sends it anywhere else. It
+    connects to the host ``daemon_endpoint`` checked; for a URL it refuses,
+    ``DaemonTokenUnavailable``."""
+    endpoint = daemon_endpoint(daemon_url)
+    if endpoint is None:
+        raise DaemonTokenUnavailable()
+    host, port, path = endpoint
+    return http.client.HTTPConnection(host, port, timeout=timeout), path
 
 
 def read_review_token(path: str) -> str | None:
@@ -294,11 +337,14 @@ def await_daemon(process, lines, timeout, token_file=""):
             token = read_review_token(token_file)
             if token is None:
                 raise RuntimeError("Editor daemon wrote no readable token file")
-            req = urllib.request.Request(endpoint + "/api/agent/sessions", method="OPTIONS",
-                                         headers={REVIEW_TOKEN_HEADER: token})
-            with urllib.request.urlopen(req, timeout=5) as response:
-                if response.status != 204:
-                    raise RuntimeError("Editor daemon readiness check failed")
+            connection, _ = daemon_connection(endpoint, 5)
+            try:
+                connection.request("OPTIONS", "/api/agent/sessions", headers={REVIEW_TOKEN_HEADER: token})
+                status = connection.getresponse().status
+            finally:
+                connection.close()
+            if status != 204:
+                raise RuntimeError("Editor daemon readiness check failed")
             return endpoint
     raise TimeoutError("Editor daemon did not become ready; see startup output")
 
@@ -623,8 +669,6 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
     source_results: dict = {}
 
     def api_request(self, target_url=None, inject_meta=False) -> None:
-        endpoint = urllib.parse.urlsplit(target_url or self.daemon_url)
-        conn = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=1800)
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         headers = {"Content-Type": self.headers.get("Content-Type", "application/json")}
         # Forward only the editor control credential, never backend credentials.
@@ -632,11 +676,16 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             headers["X-IsoNim-Control"] = self.headers["X-IsoNim-Control"]
         # The daemon's launch token, read now from its token file; a client's
         # is never forwarded (the headers are built here, not copied).
+        # The connection goes to the host the loopback check accepted.
         if target_url is None or target_url == self.daemon_url:
             token = daemon_review_token(self.daemon_url, self.review_token_file)
             if token is None:
                 return self.send_error(502, "Editor daemon token unavailable")
             headers[REVIEW_TOKEN_HEADER] = token
+            conn, _ = daemon_connection(self.daemon_url, 1800)
+        else:
+            endpoint = urllib.parse.urlsplit(target_url)
+            conn = http.client.HTTPConnection(endpoint.hostname, endpoint.port, timeout=1800)
         # The page's `Origin` goes to a kept frontend, so it can check it
         # too, only when it is exactly this proxy's own. `refused` lets a
         # GET or HEAD outside `/api/` through with any `Origin` (a page may
@@ -1151,15 +1200,24 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             def authorize(admit=False):
                 admission = dict(params)
                 admission["admit"] = admit
-                headers = {"Content-Type": "application/json", "X-IsoNim-Control": self.headers.get("X-IsoNim-Control", "")}
+                # Without the daemon's token nothing goes to it, the control
+                # credential included (the URL is not loopback, or the file
+                # is missing or unsafe): `DaemonTokenUnavailable` is a 502.
                 token = daemon_review_token(self.daemon_url, self.review_token_file)
-                if token is not None:
-                    headers[REVIEW_TOKEN_HEADER] = token
-                request = urllib.request.Request(self.daemon_url + "/api/editor/rpc",
-                    data=json.dumps({"jsonrpc": "2.0", "id": "source", "method": "editor.source-authorize", "params": admission}).encode(),
-                    headers=headers)
-                with urllib.request.urlopen(request, timeout=3) as response:
+                if token is None:
+                    raise DaemonTokenUnavailable()
+                headers = {"Content-Type": "application/json", "X-IsoNim-Control": self.headers.get("X-IsoNim-Control", ""),
+                           REVIEW_TOKEN_HEADER: token}
+                body = json.dumps({"jsonrpc": "2.0", "id": "source", "method": "editor.source-authorize", "params": admission}).encode()
+                connection, base = daemon_connection(self.daemon_url, 3)
+                try:
+                    connection.request("POST", base + "/api/editor/rpc", body, headers)
+                    response = connection.getresponse()
+                    if response.status != 200:
+                        raise ValueError(f"Editor daemon answered {response.status} to the source authorization")
                     authorization = json.load(response)
+                finally:
+                    connection.close()
                 if "error" in authorization: raise ValueError(authorization["error"]["message"])
                 return authorization["result"]
             authorize()
@@ -1218,7 +1276,9 @@ class EditorHandler(http.server.SimpleHTTPRequestHandler):
             if os.environ.get("ISONIM_SOURCE_DIAGNOSTICS") == "timing":
                 # Private developer diagnostics: no credentials/source payload.
                 self.log_message("inspector-source-timing %s", json.dumps({**timings, "bytes": len(data)}))
-        except (KeyError, ValueError, OSError, urllib.error.URLError, subprocess.SubprocessError) as error:
+        except DaemonTokenUnavailable:
+            return self.send_error(502, "Editor daemon token unavailable")
+        except (KeyError, ValueError, OSError, http.client.HTTPException, urllib.error.URLError, subprocess.SubprocessError) as error:
             data = json.dumps({"ok": False, "diagnostic": str(error)}).encode()
             self.send_response(400)
             self.send_header("Content-Type", "application/json")
@@ -1356,9 +1416,15 @@ def serve(directory: Path, project_root: Path, port: int, bind: str = DEFAULT_BI
                 serve_frontend(directory, project_root, port, bind, ready_url, command, daemon, frontend_command, browser_bootstrap, daemon_binary,
                                tui_term_token_file, review_token_file)
         else:
-            serve_frontend(directory, project_root, port, bind, daemon_url, command, frontend_command=frontend_command, browser_bootstrap=os.environ.get("ISONIM_EDITOR_BROWSER_BOOTSTRAP", ""), source_binary=daemon_binary,
+            # The bootstrap credential and the token file's path stay in this
+            # process: the app backend, the publish command, source jobs and
+            # the frontends it starts do not inherit them.
+            browser_bootstrap = os.environ.pop("ISONIM_EDITOR_BROWSER_BOOTSTRAP", "")
+            review_token_file = review_token_file_for(daemon_url, daemon_token_file)
+            os.environ.pop("ISONIM_REVIEW_TOKEN_FILE", None)
+            serve_frontend(directory, project_root, port, bind, daemon_url, command, frontend_command=frontend_command, browser_bootstrap=browser_bootstrap, source_binary=daemon_binary,
                            tui_term_token_file=tui_term_token_file,
-                           review_token_file=review_token_file_for(daemon_url, daemon_token_file))
+                           review_token_file=review_token_file)
 
 
 def serve_frontend(directory, project_root, port, bind, daemon_url, command, daemon=None, frontend_command=None, browser_bootstrap="", source_binary=None,

@@ -23,13 +23,38 @@
 ## if it is a regular file of the reader's user with mode 0600 holding
 ## exactly the 64 digits and an optional newline.
 
-import std/[httpcore, net, os, oserrors, posix, strutils, sysrand, uri]
+import std/[httpclient, httpcore, net, os, oserrors, posix, strtabs, strutils, sysrand, uri]
 import ../../server/constant_time
 
 const
   ReviewTokenHeader* = "X-IsoNim-Review-Token"
   ReviewTokenFileEnv* = "ISONIM_REVIEW_TOKEN_FILE"
   ReviewTokenHexLen* = 64
+  WithheldFromChildren* = [ReviewTokenFileEnv, "ISONIM_EDITOR_BROWSER_BOOTSTRAP"]
+    ## What no process the daemon or a command-line client starts (an agent,
+    ## the Harbor runtime and what it runs) may inherit: the variable that
+    ## names the daemon's token file, and the browser's bootstrap credential.
+
+proc childEnvironment*(): StringTableRef =
+  ## This process's environment without `WithheldFromChildren`, for a child
+  ## process.
+  result = newStringTable(modeCaseSensitive)
+  for key, value in envPairs(): result[key] = value
+  for key in WithheldFromChildren: result.del(key)
+
+var chosenReviewTokenFile: string
+  ## The token file a command-line client was pointed at, kept in the process
+  ## instead of its environment.
+
+proc keepReviewTokenFile*(explicit: string): string =
+  ## `explicit`, else `$ISONIM_REVIEW_TOKEN_FILE`; the variable is then removed
+  ## from this process's environment, so that nothing this process starts
+  ## inherits it. Returns the path ("" when neither names one), which
+  ## `reviewTokenFileFor` uses from then on. Call it once, at startup, before
+  ## any thread or child process is started.
+  result = if explicit.len > 0: explicit else: getEnv(ReviewTokenFileEnv)
+  delEnv(ReviewTokenFileEnv)
+  chosenReviewTokenFile = result
 
 type
   ReviewTokenError* = object of CatchableError
@@ -73,9 +98,13 @@ proc defaultReviewTokenFile*(port: int): string =
   reviewRuntimeDir() / ("token-" & $port)
 
 proc reviewTokenFileFor*(explicit: string; port: int): string =
-  ## `explicit`, else `$ISONIM_REVIEW_TOKEN_FILE`, else the default for
-  ## `port`.
+  ## `explicit`, else the path `keepReviewTokenFile` kept, else
+  ## `$ISONIM_REVIEW_TOKEN_FILE`, else the default for `port`.
+  var kept: string
+  {.cast(gcsafe).}:
+    kept = chosenReviewTokenFile
   if explicit.len > 0: explicit
+  elif kept.len > 0: kept
   elif getEnv(ReviewTokenFileEnv).len > 0: getEnv(ReviewTokenFileEnv)
   else: defaultReviewTokenFile(port)
 
@@ -185,32 +214,115 @@ proc daemonUrlPort*(daemonUrl: string): int =
   else: 80
 
 proc isLoopbackAddress*(address: string): bool =
-  ## An IP address in `127.0.0.0/8` or `::1`, written as one (a zone after
-  ## `%` aside).
+  ## An IP address in `127.0.0.0/8` or `::1`, written as one, with no zone
+  ## (`%`): a zone is not part of the address, and the name in it may be
+  ## looked up.
+  if '%' in address: return false
   try:
-    let ip = parseIpAddress(address.split('%')[0])
+    let ip = parseIpAddress(address)
     case ip.family
     of IpAddressFamily.IPv4: ip.address_v4[0] == 127
     of IpAddressFamily.IPv6: ip == parseIpAddress("::1")
   except ValueError:
     false
 
+proc displayDaemonUrl*(daemonUrl: string): string =
+  ## `daemonUrl` for a message: without any user name or password.
+  var parsed = parseUri(daemonUrl)
+  if parsed.username.len == 0 and parsed.password.len == 0: return daemonUrl
+  parsed.username = ""
+  parsed.password = ""
+  $parsed
+
+type
+  ReviewDaemonEndpoint* = object
+    ## Where a client connects for a daemon URL (`reviewDaemonEndpoint`).
+    host*: string  ## The loopback IP address as checked, in its usual
+                   ## form; `127.0.0.1` for `localhost`.
+    port*: int
+    path*: string  ## The URL's path without a trailing `/`, and its query.
+
+proc hostPort*(endpoint: ReviewDaemonEndpoint): string =
+  ## The endpoint's host (an IPv6 address in brackets) and port, as `Host`
+  ## and a URL write them.
+  (if ':' in endpoint.host: "[" & endpoint.host & "]" else: endpoint.host) &
+    ":" & $endpoint.port
+
+proc url*(endpoint: ReviewDaemonEndpoint): string =
+  ## The URL a client sends its request to: the endpoint's own.
+  "http://" & endpoint.hostPort & endpoint.path
+
+proc reviewDaemonEndpoint*(daemonUrl: string): ReviewDaemonEndpoint =
+  ## The address, port and path a client uses for the daemon at `daemonUrl`,
+  ## from one parse of it: a client connects to the host checked here and to
+  ## no other spelling of it. Raises `ReviewTokenError`, naming the URL
+  ## without its user name or password, unless `daemonUrl` is an `http` URL
+  ## whose host is `localhost` or a loopback IP address as written
+  ## (`isLoopbackAddress`): the daemon listens on loopback only, and its
+  ## launch token is sent to no other host. `localhost` is `127.0.0.1`, the
+  ## address the daemon's own `--bind localhost` listens on: the name is not
+  ## looked up, so a listener on another address it may name gets nothing.
+  let parsed = parseUri(daemonUrl)
+  let host = parsed.hostname
+  let local = host.toLowerAscii == "localhost"
+  var port = -1
+  if parsed.port.len == 0: port = 80
+  else:
+    try: port = parseInt(parsed.port)
+    except ValueError: discard
+  if parsed.scheme.toLowerAscii != "http" or port notin 1..65535 or
+     not (local or isLoopbackAddress(host)):
+    raise newException(ReviewTokenError, "daemon URL " &
+      displayDaemonUrl(daemonUrl) &
+      " is not loopback; the review daemon's launch token is sent only to a loopback daemon")
+  result.host = if local: "127.0.0.1" else: $parseIpAddress(host)
+  result.port = port
+  result.path =
+    if parsed.path.endsWith("/"): parsed.path[0 .. ^2] else: parsed.path
+  if parsed.query.len > 0: result.path.add "?" & parsed.query
+
 proc isLoopbackDaemonUrl*(daemonUrl: string): bool =
-  ## Whether `daemonUrl`'s host is `localhost` or a loopback IP address. The
-  ## daemon listens on loopback only, and its launch token is sent to no
-  ## other host.
-  let host = parseUri(daemonUrl).hostname
-  host.toLowerAscii == "localhost" or isLoopbackAddress(host)
+  ## Whether `reviewDaemonEndpoint` accepts `daemonUrl`.
+  try:
+    discard reviewDaemonEndpoint(daemonUrl)
+    true
+  except ReviewTokenError:
+    false
 
 proc reviewTokenForUrl*(daemonUrl: string): string =
   ## The launch token of the daemon at `daemonUrl`, from
   ## `$ISONIM_REVIEW_TOKEN_FILE`, else the default file for its port.
   ## Raises `ReviewTokenError`, without reading any file, when `daemonUrl`
-  ## is not a loopback URL (`isLoopbackDaemonUrl`).
-  if not isLoopbackDaemonUrl(daemonUrl):
-    raise newException(ReviewTokenError, "daemon URL " & daemonUrl &
-      " is not loopback; the review daemon's launch token is sent only to a loopback daemon")
-  readReviewToken(reviewTokenFileFor("", daemonUrlPort(daemonUrl)))
+  ## is not a loopback URL (`reviewDaemonEndpoint`).
+  readReviewToken(reviewTokenFileFor("", reviewDaemonEndpoint(daemonUrl).port))
+
+type
+  DaemonConnection* = object
+    ## A connection `connectReviewDaemon` opened.
+    socket*: Socket
+    hostHeader*: string  ## The `Host` value: host (IPv6 in brackets) and port.
+    basePath*: string    ## The URL's path without a trailing `/`; "" for none.
+    token*: string       ## The daemon's launch token.
+
+proc connectReviewDaemon*(daemonUrl: string;
+                          timeoutMs = 5_000): DaemonConnection =
+  ## Open a connection to the daemon at `daemonUrl` for a request written by
+  ## hand (the event-stream clients). The URL is checked and the token read
+  ## first, so a URL that is not loopback raises `ReviewTokenError` before
+  ## any connection; the connection then goes to the host
+  ## `reviewDaemonEndpoint` checked. Raises `OSError` when the connection
+  ## fails.
+  let endpoint = reviewDaemonEndpoint(daemonUrl)
+  result.token = readReviewToken(reviewTokenFileFor("", endpoint.port))
+  result.hostHeader = endpoint.hostPort
+  result.basePath = endpoint.path.split('?', maxsplit = 1)[0]
+  let socket = newSocket(if ':' in endpoint.host: Domain.AF_INET6 else: Domain.AF_INET)
+  try:
+    socket.connect(endpoint.host, Port(endpoint.port), timeoutMs)
+  except CatchableError as e:
+    socket.close()
+    raise e
+  result.socket = socket
 
 proc withReviewToken*(daemonUrl: string;
                       headers: openArray[(string, string)]): HttpHeaders =
@@ -218,6 +330,32 @@ proc withReviewToken*(daemonUrl: string;
   var all = @headers
   all.add (ReviewTokenHeader, reviewTokenForUrl(daemonUrl))
   newHttpHeaders(all)
+
+type
+  ReviewDaemonAnswer* = tuple[code: int, body: string]
+    ## The daemon's answer to `reviewDaemonFetch`: its status code (0 when
+    ## the status line has none) and its body.
+
+proc reviewDaemonFetch*(url: string; httpMethod: HttpMethod; body = "";
+                        headers: openArray[(string, string)] = [];
+                        timeoutMs = 10_000): ReviewDaemonAnswer =
+  ## Send one request, with the launch token, to the daemon at `url` (its
+  ## base URL and the path), at the address `reviewDaemonEndpoint` checked,
+  ## and return the daemon's answer as it came. No other request follows, whatever the answer: one
+  ## that points to another URL is returned as it is, so the token goes to
+  ## `url`'s daemon and nowhere else. Every command-line and library client
+  ## that sends the token sends it through here (`connectReviewDaemon` for
+  ## the event streams). Raises `ReviewTokenError` as `reviewTokenForUrl`
+  ## does, before any connection, and what the HTTP client raises.
+  let endpoint = reviewDaemonEndpoint(url)
+  var all = @headers
+  all.add (ReviewTokenHeader, readReviewToken(reviewTokenFileFor("", endpoint.port)))
+  let client = newHttpClient(maxRedirects = 0, timeout = timeoutMs)
+  defer: client.close()
+  let resp = client.request(endpoint.url, httpMethod = httpMethod, body = body,
+                            headers = newHttpHeaders(all))
+  let code = try: parseInt(resp.status.split(' ')[0]) except ValueError: 0
+  (code: code, body: resp.body)
 
 proc reviewTokenMatches*(presented: openArray[string]; token: string): bool =
   ## Whether `presented` (the request's values of `X-IsoNim-Review-Token`)

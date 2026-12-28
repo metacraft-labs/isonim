@@ -187,22 +187,18 @@ proc streamCampaignSse(daemonUrl, path, body: string;
                        writeText: bool = true) =
   ## Send a POST to the daemon and stream the SSE response.  Text chunks
   ## go to stdout; non-text frames go to stderr (parsed compactly).
-  let parsed = parseUrl(daemonUrl)
-  let sock = newSocket()
+  # The token check comes before the connection (`connectReviewDaemon`).
+  let conn =
+    try: connectReviewDaemon(daemonUrl)
+    except OSError as e:
+      raise newException(IOError, "campaign stream: cannot connect to " &
+        displayDaemonUrl(daemonUrl) & ": " & e.msg)
+  let sock = conn.socket
   defer:
     try: sock.close() except CatchableError: discard
-  try:
-    sock.connect(parsed.host, Port(parsed.port), timeout = 5_000)
-  except OSError as e:
-    raise newException(IOError,
-      "campaign stream: cannot connect to " & daemonUrl & ": " & e.msg)
-  let base =
-    if parsed.path == "/": ""
-    elif parsed.path.endsWith("/"): parsed.path[0 .. ^2]
-    else: parsed.path
-  var req = "POST " & base & path & " HTTP/1.1\c\L"
-  req.add "Host: " & parsed.host & ":" & $parsed.port & "\c\L"
-  req.add ReviewTokenHeader & ": " & reviewTokenForUrl(daemonUrl) & "\c\L"
+  var req = "POST " & conn.basePath & path & " HTTP/1.1\c\L"
+  req.add "Host: " & conn.hostHeader & "\c\L"
+  req.add ReviewTokenHeader & ": " & conn.token & "\c\L"
   req.add "Content-Type: application/json\c\L"
   req.add "Content-Length: " & $body.len & "\c\L"
   req.add "Accept: text/event-stream\c\L"
@@ -384,23 +380,12 @@ proc cmdCampaignStart*(cfg: ReviewConfig; opts: CampaignStartOptions): int =
 
 proc httpGet(daemonUrl, path: string; timeoutMs = 10_000):
     tuple[code: int; body: string] =
-  let client = newHttpClient(timeout = timeoutMs)
-  defer: client.close()
-  let resp = client.request(daemonUrl & path, httpMethod = HttpGet,
-                            headers = withReviewToken(daemonUrl, []))
-  let status = parseInt(resp.status.split(' ')[0])
-  return (code: status, body: resp.body)
+  reviewDaemonFetch(daemonUrl & path, HttpGet, timeoutMs = timeoutMs)
 
 proc httpPostJson(daemonUrl, path, body: string; timeoutMs = 10_000):
     tuple[code: int; body: string] =
-  let client = newHttpClient(timeout = timeoutMs)
-  defer: client.close()
-  let headers = withReviewToken(daemonUrl, [("Content-Type", "application/json")])
-  let resp = client.request(daemonUrl & path,
-                            httpMethod = HttpPost,
-                            body = body, headers = headers)
-  let status = parseInt(resp.status.split(' ')[0])
-  return (code: status, body: resp.body)
+  reviewDaemonFetch(daemonUrl & path, HttpPost, body,
+    [("Content-Type", "application/json")], timeoutMs)
 
 proc cmdCampaignList*(cfg: ReviewConfig; opts: CampaignListOptions): int =
   let baseUrl =
