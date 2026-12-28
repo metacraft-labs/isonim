@@ -66,7 +66,7 @@ const build = spawnSync(
     "--path:src",
     "--path:.",
     "--path:../nim-everywhere/src",
-    "--path:../isonim-render-serve/src",
+    "--path:../isonim-render-serve/src","--path:../isonim-tui-serve/src",
     "--path:../nim-acp/src",
     "--path:../nim-agent-harbor/src",
     "--path:../nim-agents/src",

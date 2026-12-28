@@ -82,7 +82,7 @@ const oracleBuild = spawnSync(
     "--path:../nim-acp/src",
     "--path:../nim-agent-harbor/src",
     "--path:../nim-agents/src",
-    "--path:../isonim-render-serve/src",
+    "--path:../isonim-render-serve/src","--path:../isonim-tui-serve/src",
     "--out:" + classOracle,
     "tests/helpers/editor_context_snapshot.nim",
   ],

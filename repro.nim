@@ -35,7 +35,7 @@
 ## The repo's own ``tests/config.nims`` resolves these with hand-maintained
 ## ``--path:../../nim-*/src`` / ``--path:../../isonim-render-serve/src``
 ## flags (and the ``Justfile`` recipes repeat them inline). This recipe
-## expresses those five sibling dependencies the reprobuild-native way
+## expresses those six sibling dependencies the reprobuild-native way
 ## instead: ``uses: "<sibling>"`` names each PRODUCER project by its
 ## workspace directory name; reprobuild builds each from source (its
 ## ``library`` edge) and threads its ``src/`` root onto THIS repo's
@@ -44,7 +44,7 @@
 ## ``../../nim-*/src`` literals. Editing a sibling's ``src/`` invalidates +
 ## rebuilds this repo's affected test compiles (the reused SC-4 fold).
 ##
-## All five siblings are in the rollout's AVAILABLE set (each ships a landed
+## All six siblings are in the rollout's AVAILABLE set (each ships a landed
 ## ``repro.nim`` with a ``library`` export), so this is proper SC-11
 ## develop-mode consumption — NOT a SKIP and NOT a hardcoded path.
 ##
@@ -54,7 +54,7 @@
 ## consumer) and ``nim-agent-harbor/repro.nim`` (single-sibling consumer):
 ##
 ## * Declares the toolchain floor via ``uses:`` (``nim`` + ``gcc``) plus the
-##   five sibling ``uses:`` edges. Mirrors the nimble file's
+##   six sibling ``uses:`` edges. Mirrors the nimble file's
 ##   ``requires "nim >= 2.0.0"``.
 ## * Declares ``library isonim`` — the importable umbrella
 ##   (``src/isonim.nim``) so the downstream isonim renderer repos
@@ -366,7 +366,9 @@
 ## ``nim-agents``, ``isonim-cocoa`` via ``isonim-render-serve``, ``nim-stew`` via
 ## ``nim-faststreams``), which is why they were the ones omitted. ``just
 ## check-siblings`` now fails on either half: a declared sibling missing from
-## disk, or a ``config.nims`` path missing from the declaration file.
+## disk, or a ``config.nims`` path missing from the declaration file. The root
+## ``config.nims`` adds a ninth, ``isonim-tui-serve``, via
+## ``isonim-render-serve``.
 ##
 ## **Tool provisioning.** ``defaultToolProvisioning "path"`` matches the
 ## canonical recipes: the nix dev shell puts ``nim`` + ``gcc`` on ``PATH``,
@@ -576,7 +578,7 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_editor_specialized_editors"),
   spec("test_editor_section_stroke"),
   spec("test_editor_section_typography"),
-  # --- SC-11 sibling-exercising editor tests (the reason for the five
+  # --- SC-11 sibling-exercising editor tests (the reason for the six
   #     ``uses:`` edges — each compiles a sibling ``src/`` root threaded via
   #     the ``nimPathDirs`` channel), FULL build+execute (headless-runnable):
   spec("test_editor_agent_context"),          # import nim_acp
@@ -1120,7 +1122,7 @@ package isonim:
     when not defined(windows):
       "nix"
 
-    # The five landed sibling Nim-library producers (SC-11 develop-mode
+    # The six landed sibling Nim-library producers (SC-11 develop-mode
     # from-source consumption). ``src/isonim/editor/*`` import each of these;
     # naming the workspace project here makes reprobuild build the sibling
     # from source (its ``library`` edge) and thread its ``src/`` root onto
@@ -1136,6 +1138,9 @@ package isonim:
                             # so every edge importing nim_agents needs it on
                             # ``--path:`` (dropping it breaks nim_agents compile).
     "nim-everywhere"        # library nim_everywhere
+    "isonim-tui-serve"      # library isonim_tui_serve — needed transitively:
+                            # ``isonim_render_serve`` takes its WebSocket
+                            # frames and its HTTP server from it.
 
   # Library declaration — the ``src/`` tree is importable when this package
   # is consumed via ``uses: "isonim"``. The umbrella is ``src/isonim.nim``
@@ -1167,7 +1172,7 @@ package isonim:
     #
     # ``paths`` reproduces exactly what ``tests/config.nims`` + the
     # ``Justfile`` recipes put on ``--path`` for the native corpus, MINUS
-    # the five sibling ``src`` roots (those are threaded by the SC-11
+    # the six sibling ``src`` roots (those are threaded by the SC-11
     # ``nimPathDirs`` channel off the ``uses:`` edges):
     #   * ``src`` + ``.``               — the repo's own module roots.
     #   * ``vendor/{chronicles,serialization,json_serialization}`` +

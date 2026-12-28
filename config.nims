@@ -71,3 +71,12 @@ block worktreeLocalNimcache:
   if rel.len > 0:
     cacheDir.add("/" & rel)
   switch("nimcache", cacheDir & "/" & project & suffix)
+
+# isonim-render-serve takes its WebSocket frames and, in native builds, its HTTP
+# server from isonim-tui-serve, so whatever imports the bridge needs it: the
+# editor, its tests and tools, and the browser builds. Set here and not in
+# `tests/config.nims`, because those are compiled from several directories and
+# Nim reads this file for every module inside the checkout. A main module written
+# elsewhere has to pass the path itself. `.github/sibling-repos` names the
+# checkout; `just check-siblings` reads the line below in this spelling.
+switch("path", thisDir() & "/../isonim-tui-serve/src")

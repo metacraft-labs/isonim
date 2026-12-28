@@ -50,9 +50,13 @@ isonim-render-serve
 #                        h264_videotoolbox_encoder.nim imports
 #                        `isonim_cocoa/appkit/capture_videotoolbox`
 #                        unconditionally on macOS.
+#   isonim-tui-serve  <- isonim-render-serve/src/isonim_render_serve/
+#                        ws_frame.nim imports `isonim_tui_serve/wsframe`. Its
+#                        path is in the root `config.nims`.
 nim-agent-harbor
 nim-faststreams=82c8c3edb5fa7a4fdfcdb5d8ab53bbe1830d4503
 isonim-cocoa
+isonim-tui-serve
 
 # nim-stew is reached only through nim-faststreams: `faststreams/inputs.nim`
 # imports `stew/ptrops`. It is easy to conclude it is unneeded, because on a

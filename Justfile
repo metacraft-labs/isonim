@@ -165,7 +165,11 @@ check-siblings:
         [ "$#" -ge 1 ] || continue
         [ "$1" = "$root_name" ] && continue
         reached="$reached $1"
-      done < <(grep -o -E '\$projectDir[A-Za-z0-9_./-]*' "$cfgfile" | sed -e 's#^\$projectDir/\{0,1\}##')
+        # `thisDir() & "/.."` also means the directory of the config, spelled
+        # for a config that modules in subdirectories read.
+      done < <({ grep -o -E '\$projectDir[A-Za-z0-9_./-]*' "$cfgfile" || true
+                 grep -v '^[[:space:]]*#' "$cfgfile" | grep -o -E 'thisDir\(\) & "/[A-Za-z0-9_./-]*' || true
+               } | sed -e 's#^\$projectDir/\{0,1\}##' -e 's#^thisDir() & "/##')
     done < <(find . -name 'config.nims' -not -path './vendor/*' -not -path './src/isonim/layout/yoga/*' | sort)
 
     reached="$(printf '%s\n' $reached | grep -v '^$' | sort -u)"

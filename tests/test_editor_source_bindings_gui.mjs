@@ -23,7 +23,7 @@ cpSync(repo+'/tests/fixtures/editor_inspector_project',project,{recursive:true})
 const env={...process.env,ISONIM_SOURCE_FRAMEWORK:repo};
 function build(command,args,label){const result=spawnSync(command,args,{cwd:repo,env,encoding:'utf8',timeout:70000});writeFileSync(root+'/'+label+'.log',result.stdout+result.stderr);assert.equal(result.status,0,result.stdout+result.stderr);}
 build('python3',[repo+'/tools/build_source_catalog.py',project],'catalog');
-build('nim',['js','--path:src','--path:.','--path:../nim-everywhere/src','--path:../isonim-render-serve/src','--path:../nim-acp/src','--path:../nim-agent-harbor/src','--path:../nim-agents/src','-o:'+pub+'/editor.js','examples/source_project/editor.nim'],'production-editor');
+build('nim',['js','--path:src','--path:.','--path:../nim-everywhere/src','--path:../isonim-render-serve/src','--path:../isonim-tui-serve/src','--path:../nim-acp/src','--path:../nim-agent-harbor/src','--path:../nim-agents/src','-o:'+pub+'/editor.js','examples/source_project/editor.nim'],'production-editor');
 for(const [from,to] of [['src/isonim/editor/index.html','index.html'],['node_modules/fabric/dist/index.min.js','fabric.min.js'],['node_modules/paper/dist/paper-core.min.js','paper-core.min.js'],['node_modules/svgo/dist/svgo.browser.js','svgo.browser.js']])copyFileSync(repo+'/'+from,pub+'/'+to);
 const config=root+'/agent.toml';writeFileSync(config,'[agent]\nbackend="custom"\ncommand="python3"\nargs='+JSON.stringify([repo+'/tests/helpers/editor_control_peer.py'])+'\nprimer_enabled=false\n');
 const proof={head:spawnSync('git',['rev-parse','HEAD'],{cwd:repo,encoding:'utf8'}).stdout.trim(),cases:[],errors:[],agentRequests:[],sourceRequests:[]};

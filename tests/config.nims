@@ -23,7 +23,7 @@ block reportMissingSiblings:
   let workspace = thisDir() & "/../.."
   for sibling in ["nim-faststreams", "nim-stew", "nim-everywhere", "nim-acp",
                   "nim-agent-harbor", "nim-agents", "isonim-render-serve",
-                  "isonim-cocoa"]:
+                  "isonim-tui-serve", "isonim-cocoa"]:
     # isonim-cocoa is reached only on macOS (see below).
     if sibling == "isonim-cocoa" and not defined(macosx):
       continue
