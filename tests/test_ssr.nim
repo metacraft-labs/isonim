@@ -46,6 +46,12 @@ suite "SSR - Render":
     # With nonce
     let scriptNonce = generateHydrationScript(nonce = "abc123")
     check "nonce=\"abc123\"" in scriptNonce
+    # The nonce is an attribute value: a `"` or `&` in it is escaped, so it
+    # cannot end the attribute early and add another one.
+    let scriptQuoted = generateHydrationScript(nonce = "n0\" data-x=\"1&")
+    check scriptQuoted.startsWith(
+      "<script nonce=\"n0&quot; data-x=&quot;1&amp;\">")
+    check "data-x=\"" notin scriptQuoted
 
   test "test_ssr_for_component":
     let items = @["apple", "banana", "cherry"]

@@ -280,6 +280,27 @@ suite "OutputStream":
       check "<script nonce=\"Zm9vYmFyYmF6\">function $dl(id)" in output
       check "<script nonce=\"Zm9vYmFyYmF6\">$dl(\"S:2\")</script>" in output
 
+  test "stream_scripts_escape_the_nonce_as_an_attribute_value":
+    ## The nonce is written inside a double-quoted attribute, so a `"` or
+    ## `&` in it is escaped there: it cannot end the attribute early and add
+    ## another one. The same nonce must reach all three scripts escaped.
+    withServer:
+      let one = svc.valueOf("one")
+      let two = svc.valueOf("two")
+      let sr = renderToStream(proc(sc: StreamContext): string =
+        ssrElement("div", children =
+          sc.streamLoading(one.shows, markup("<p>Loading</p>")) &
+          sc.streamLoading(two.shows, markup("<p>Loading</p>")))
+      , StreamOptions(nonce: "n0\" data-x=\"1&"))
+      ctx.step(20)
+      let output = sr.getFullOutput()
+      check output.count("<script") == 3
+      check output.count(
+        "<script nonce=\"n0&quot; data-x=&quot;1&amp;\">") == 3
+      check "<script nonce=\"n0&quot; data-x=&quot;1&amp;\">function $dl(id)" in output
+      check "<script nonce=\"n0&quot; data-x=&quot;1&amp;\">$dl(\"S:2\")</script>" in output
+      check "data-x=\"" notin output
+
   test "stream_scripts_without_nonce_have_no_nonce_attribute":
     withServer:
       let one = svc.valueOf("one")

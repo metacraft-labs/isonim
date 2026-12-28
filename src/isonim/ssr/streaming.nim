@@ -28,6 +28,7 @@ import isonim/core/[graph, owner, loading]
 import isonim/ssr/stream
 import isonim/ssr/markers
 import isonim/ssr/answers
+from isonim/ssr/serializer import scriptOpenTag
 
 type
   StreamOptions* = object
@@ -94,12 +95,6 @@ type
 
 var currentStreamContext* {.threadvar.}: StreamContext
   ## The context of the streamed render started last on this thread.
-
-proc scriptOpenTag(nonce: string): string =
-  ## `<script>`, with the response's CSP nonce when there is one.  A page
-  ## served under a nonce-based Content-Security-Policy runs only inline
-  ## scripts that carry it, so every script the streamer emits needs it.
-  if nonce.len > 0: "<script nonce=\"" & nonce & "\">" else: "<script>"
 
 proc generateDlScript(nonce: string): string =
   ## The `$dl` function that swaps a streamed loading boundary's content in:

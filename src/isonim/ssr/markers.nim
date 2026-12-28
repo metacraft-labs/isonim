@@ -22,6 +22,8 @@
 ## enclosing `ui:` block (rather than called inline, e.g. through `raw`)
 ## takes its keys before its ancestors and will not match the client.
 
+import ./escape
+
 when defined(isonimStableIds):
   import ../dsl/stable_ids
 
@@ -163,7 +165,8 @@ proc generateHydrationScript*(eventNames: seq[string] = defaultHydrationEvents;
   ## copy of the script on the same page does nothing.
   result = "<script"
   if nonce.len > 0:
-    result.add " nonce=\"" & nonce & "\""
+    # An attribute value: escaped like every other one this renderer writes.
+    result.add " nonce=\"" & escapeAttr(nonce) & "\""
   result.add ">"
   when defined(isonimInternalReplayReads):
     # Internal preparation only. Ordinary/recordable capture scripts retain
