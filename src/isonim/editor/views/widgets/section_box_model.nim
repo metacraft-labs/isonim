@@ -55,6 +55,7 @@ from isonim/core/batch import untrack
 import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/property_labels
+import isonim/editor/refusal_log
 import isonim/editor/numeric_precision
 import isonim/editor/numeric_expression
 import isonim/editor/viewmodels
@@ -264,7 +265,7 @@ proc boxModelFieldRefusal*(vm: EditorVM; property: string;
   if vm.inspector.selectedElement.val.tag.len == 0:
     return "Select an element to edit its box model."
   if vm.inspectorProperty(property).isNone:
-    return "Can't change " & propertyLabel(property) & " on this element."
+    return cannotChangeText(property)
   if wiring.readOnlyReason != nil:
     result = wiring.readOnlyReason()
   if result.len == 0 and property in ["margin", "padding"]:
@@ -327,10 +328,11 @@ proc commitBoxModelField*(vm: EditorVM; property: string;
       untrack(proc(): Option[SourceScopeChoice] = wiring.selectedSourceScope())
     else: none(SourceScopeChoice)
   let scope = if selected.isSome: selected.get.kind else: sskLocalInstance
-  let admission = untrack(proc(): string =
+  let admission = untrack(proc(): Refusal =
     vm.propertyValueCommitRefusal(property, value, scope))
   if admission.len > 0:
-    return finish(BoxModelCommitOutcome(ok: false, message: admission))
+    logRefusal(admission.text, admission.detail, property = property)
+    return finish(BoxModelCommitOutcome(ok: false, message: admission.text))
   var outcome = BoxModelCommitOutcome(ok: true, changed: true)
   wiring.commitAsync(value, proc(ok: bool) =
     if ok:

@@ -45,6 +45,7 @@ import isonim/core/[signals, computation, owner, context, batch]
 import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/property_labels
+import isonim/editor/refusal_log
 import isonim/editor/viewmodels
 from isonim/editor/css_patch import cssCollapsedValue
 import ./property_commit
@@ -351,7 +352,8 @@ proc commitSectionRawCss*(vm: EditorVM; registry: InspectorSectionCss;
     let refusal = vm.propertyValueCommitRefusal(declaration.property,
       declaration.value, scope)
     if refusal.len > 0:
-      return finish(rawCssRefusal(declaration.property & ": " & refusal))
+      logRefusal(refusal.text, refusal.detail, property = declaration.property)
+      return finish(rawCssRefusal(declaration.property & ": " & refusal.text))
     wirings.add wiring
     changes.add declaration
   if changes.len > 1 and vm.hasNativeSourceCommit:

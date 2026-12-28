@@ -2328,7 +2328,7 @@ test.describe("IsoNim packaged editor example", () => {
     const layoutMessage = page.locator('[data-section-raw-css-message="layout"]');
     await expect(layoutMessage).toBeVisible();
     await expect(layoutMessage).toContainText(
-      "gap: No project schema or source map entry can safely represent this edit.");
+      "gap: Can't change the gap on this element.");
     expect(await undoCount()).toBe(start + 2);
     expect(await pendingSourceEdits(page)).toBe(0);
     expect(await demoSourceContent(page, demoFoundationSource)).toBe(written);
@@ -2449,7 +2449,7 @@ test.describe("IsoNim packaged editor example", () => {
     await page.keyboard.press("Enter");
     await expect(message).toBeVisible();
     await expect(message).toContainText(
-      "Padding top: No project schema or source map entry can safely represent this edit.");
+      "Padding top: Can't change the top padding on this element.");
     await expect(top).toHaveValue("24");
     expect(await undoCount()).toBe(start + 1);
     expect(await demoSourceContent(page, demoFoundationSource)).toBe(at24);
@@ -3228,9 +3228,9 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(field("Padding top")).toHaveValue("24");
     await expect(canvasMessage).toBeVisible();
     await expect(canvasMessage).toContainText(
-      "No project schema or source map entry can safely represent this edit.");
+      "Can't change the top padding on this element.");
     await expect(boxMessage).toContainText(
-      "Padding top: No project schema or source map entry can safely represent this edit.");
+      "Padding top: Can't change the top padding on this element.");
     expect(await undoCount()).toBe(start + 1);
     expect(await demoSourceContent(page, demoFoundationSource)).toBe(at(24));
 
@@ -3242,7 +3242,7 @@ test.describe("IsoNim packaged editor example", () => {
     await page.mouse.up();
     await expect.poll(() => used("margin-bottom")).toBe("0px");
     await expect(boxMessage).toContainText(
-      "Margin bottom: No project schema or source map entry can safely represent this edit.");
+      "Margin bottom: Can't change the bottom margin on this element.");
     await expect(canvasMessage).toBeVisible();
     expect(await undoCount()).toBe(start + 1);
 

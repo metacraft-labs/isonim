@@ -96,7 +96,8 @@ suite "Phase G section_state":
         check choice.sourceFile == generic[i].sourceFile
         check choice.sourceLine == generic[i].sourceLine
         check choice.schemaKey == generic[i].schemaKey
-        check choice.reason.contains("inline")
+        check choice.reason.startsWith("Can't change the ")
+        check choice.detail.contains("inline")
       vm.hasAsyncSourceProject = false
       check vm.sourceScopeChoices(prop) == generic
       vm.hasAsyncSourceProject = true

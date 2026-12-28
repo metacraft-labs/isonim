@@ -3294,7 +3294,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       await expect(tokenChip).toHaveAttribute("aria-disabled", "true");
       await expect(tokenChip).toHaveAttribute("data-source-scope-editable", "false");
       await expect(tokenChip).toHaveAttribute("title",
-        "No project schema owner is currently mapped for this scope.");
+        "Not available for this property.");
       await expect(tokenChip).toHaveAttribute("data-source-scope-schema", "");
       // Choosing it changes nothing: not the scope, the history or the journal.
       await tokenChip.click({ force: true });

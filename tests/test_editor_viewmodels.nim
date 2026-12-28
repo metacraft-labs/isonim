@@ -7183,7 +7183,8 @@ suite "Editor ViewModels (M27 workspace file writes)":
         schemaKey: "components.card.opacity",
         conflictKey: schemaFile & ":opacity"))
       check vm.inspector.sourceJournalOwnershipDiagnostics().anyIt(
-        it.message.contains("explicit ownership scope"))
+        it.message == "It is not known what this change applies to, so it can't be saved." and
+        it.detail.contains("explicit ownership scope"))
       dispose()
 
   test "agent_proposals_target_design_schema_scopes":

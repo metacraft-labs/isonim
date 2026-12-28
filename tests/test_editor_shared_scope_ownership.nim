@@ -294,7 +294,8 @@ suite "A shared scope is offered only by the element's own owner":
       panel.property("padding-top")).choiceOf(sskSharedClass)
     check shared.schemaKey == ""
     check not shared.editable
-    check shared.reason ==
+    check shared.reason == "Not available for this property."
+    check shared.detail ==
       "No project schema owner is currently mapped for this scope."
     # The Topbar itself still gets its rule.
     check sourceScopeChoices(schema, topbar, topbar.property(
@@ -329,7 +330,9 @@ suite "A shared scope is offered only by the element's own owner":
     let shared = sourceScopeChoices(schema, panel,
       panel.property("padding-top")).choiceOf(sskSharedClass)
     check not shared.editable and shared.schemaKey == ""
-    check shared.reason.startsWith("Multiple Shared class owners")
+    check shared.reason ==
+      "More than one place could set this, so this choice is not available."
+    check shared.detail.startsWith("Multiple Shared class owners")
 
   test "a DOM-path edge the element's path cannot confirm offers nothing":
     ## The writer's predicate accepts a path-scoped edge for an element with
@@ -344,7 +347,9 @@ suite "A shared scope is offered only by the element's own owner":
     let shared = sourceScopeChoices(schema, topbar,
       topbar.property("padding-top")).choiceOf(sskSharedClass)
     check not shared.editable and shared.schemaKey == ""
-    check shared.reason.startsWith("Multiple Shared class owners")
+    check shared.reason == "It is not certain what sets this on this " &
+      "element, so this choice is not available."
+    check "by a DOM path" in shared.detail
     # With a path to check, the edge is honoured where it matches and
     # ignored where it does not.
     var located = topbar
@@ -354,8 +359,17 @@ suite "A shared scope is offered only by the element's own owner":
       "classes.panel.padding-top"
     located.domPath = "main > header.bo-topbar"
     check sourceScopeChoices(schema, located, located.property(
-      "padding-top")).choiceOf(sskSharedClass).reason ==
+      "padding-top")).choiceOf(sskSharedClass).detail ==
       "No project schema owner is currently mapped for this scope."
+
+  test "a rule with no place in the source is disabled, and says so":
+    var node = classNode(TopbarKey, "padding-top")
+    node.sourceSpan = SourceSpan()
+    let shared = sourceScopeChoices(topbarSchema(node), topbar,
+      topbar.property("padding-top")).choiceOf(sskSharedClass)
+    check not shared.editable
+    check shared.reason == "Not available for this property."
+    check "no source-backed writer" in shared.detail
 
   test "the owner component's chain names one node per scope, or none":
     ## A component token is offered at its scope only as the one member of
@@ -378,7 +392,9 @@ suite "A shared scope is offered only by the element's own owner":
       token("topbar.padding.compact")), topbar, padding).choiceOf(
       sskComponentToken)
     check not two.editable and two.schemaKey == ""
-    check two.reason.startsWith("Multiple Component token owners")
+    check two.reason ==
+      "More than one place could set this, so this choice is not available."
+    check two.detail.startsWith("Multiple Component token owners")
     # No identified owner, no chain: the Panel's token is not the Topbar's.
     check sourceScopeChoices(topbarSchema(token("panel.padding", "Panel")),
       topbar, padding).choiceOf(sskComponentToken).schemaKey == ""

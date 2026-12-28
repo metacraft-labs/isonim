@@ -71,3 +71,33 @@ proc propertyLabel*(property: string): string =
   for (css, words) in knownLabels:
     if css == p: return "the " & words
   "the " & p.replace('-', ' ')
+
+proc cannotChangeText*(property: string): string =
+  ## The refusal of a change that nothing in the project can take.
+  "Can't change " & propertyLabel(property) & " on this element."
+
+proc valueLabel(property: string): string =
+  ## `propertyLabel` where ``property`` need not be CSS: a field of a component
+  ## or a token file has a key ("state.loading", "sampleLabel"), which reads as
+  ## "this value".
+  let p = property.strip
+  if not p.startsWith("--") and ('.' in p or p != p.toLowerAscii): "this value"
+  else: propertyLabel(property)
+
+proc cannotChangeHereText*(property: string): string =
+  ## The same where no element is meant: a suggestion of the assistant, a
+  ## component's variant, a pending edit.
+  "Can't change " & valueLabel(property) & " here."
+
+proc cannotRemoveHereText*(property: string; token = false): string =
+  ## The refusal of a removal (Reset, or a deleted line of CSS). ``token``
+  ## names a design token, whose definition would be removed.
+  "Can't remove " &
+    (if token: "the " & property.strip & " token" else: valueLabel(property)) &
+    " here."
+
+const
+  ScopeUnavailableText* = "Not available for this property."
+    ## A choice of what a change applies to that this property does not have.
+  UnknownTargetText* =
+    "It is not known what this change applies to, so it can't be saved."

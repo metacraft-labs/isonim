@@ -17,6 +17,7 @@ import isonim/dsl/ui
 import isonim/editor/viewmodels
 import isonim/editor/edit_palette
 import isonim/editor/preview_identity
+import isonim/editor/refusal_log
 import isonim/editor/selection_reread
 import isonim/editor/types
 import isonim/editor/views/preview_mount
@@ -7396,6 +7397,7 @@ proc installPreviewSelectionBridge*[R, E](r: R; frame: E; vm: EditorVM) =
         for d in outcome.diagnostics:
           if d.message.len > 0:
             reason = d.message
+            logRefusal(d.message, d.detail, d.file, d.line, d.property)
             break
         # A command that runs another editor command (Create variant,
         # Duplicate, Delete) says why in its command state.

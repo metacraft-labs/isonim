@@ -2071,7 +2071,7 @@ suite "refusals":
       need(top)
       r.typeInto(top, "12")
       top.press("Enter")
-      check "No project schema or source map entry can safely represent this edit" in
+      check "Can't change the top margin on this element." in
         textOf(panel.boxMessage)
       check r.inputOf(top) == "4"
       check vm.value("margin-top") == "4px"
@@ -2635,7 +2635,7 @@ suite "canvas margin and padding handles":
       check vm.commitBoxCanvasDrag(recorder(outcomes))
       check outcomes[].len == 1
       check not outcomes[][0].ok
-      check "No project schema or source map entry can safely represent this edit" in
+      check "Can't change the top padding on this element." in
         outcomes[][0].message
       check textOf(panel.boxMessage) == "Padding top: " & outcomes[][0].message
       check r.inputOf(top) == "18"
@@ -3116,7 +3116,7 @@ suite "an edit of a rule another declaration decides for the element":
       check not local.ok
       check why in local.message
       # And the multi-edit admission (a section's raw CSS) answers the same.
-      check why in vm.propertyValueCommitRefusal("padding", "20px", sskSharedClass)
+      check why in vm.propertyValueCommitRefusal("padding", "20px", sskSharedClass).text
       check vm.inspector.pendingSourceEdits.val.len == 0
       check vm.inspector.undoStack.val.len == 0
       check foundation[] == DemoFoundationInitialSource
@@ -3976,7 +3976,7 @@ suite "text that is not a number, typed into a padding row or its box field":
       # `2 px` is two values: refused with the reason the text path gives,
       # nothing staged, and the field shows the source's value again.
       let reason = vm.propertyValueCommitRefusal("padding-top", "2 px",
-        sskSharedClass)
+        sskSharedClass).text
       # It names the space (numvar review R9), on the text path as here.
       check reason == "`2 px`: a unit must touch its number (write `2px`)."
       check vm.commitInspectorValue("padding-top", "2 px", sskSharedClass).message == reason

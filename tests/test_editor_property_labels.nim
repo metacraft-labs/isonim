@@ -24,6 +24,20 @@ suite "property labels":
     check propertyLabel("--Brand-Gap") == "the --Brand-Gap variable"
     check propertyLabel("  --spacing-L  ") == "the --spacing-L variable"
 
+  test "a refusal that means no element names CSS properties only":
+    check cannotChangeText("gap") == "Can't change the gap on this element."
+    check cannotChangeHereText("gap") == "Can't change the gap here."
+    check cannotChangeHereText("--Brand-Gap") ==
+      "Can't change the --Brand-Gap variable here."
+    check cannotChangeHereText("state.loading") == "Can't change this value here."
+    check cannotChangeHereText("sampleLabel") == "Can't change this value here."
+    check cannotRemoveHereText("padding-top") ==
+      "Can't remove the top padding here."
+    check cannotRemoveHereText("tokens.radius.md") ==
+      "Can't remove this value here."
+    check cannotRemoveHereText("--radius-md", token = true) ==
+      "Can't remove the --radius-md token here."
+
   test "a name of only whitespace reads as this setting":
     check propertyLabel("   ") == "this setting"
     check propertyLabel("\t") == "this setting"

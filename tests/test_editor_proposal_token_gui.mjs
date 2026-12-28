@@ -69,7 +69,7 @@ const server=createServer((req,res)=>{const url=new URL(req.url,'http://x');cons
 await new Promise(resolve=>server.listen(Number(process.env.ISONIM_PROPOSAL_TOKEN_PORT||0),'127.0.0.1',resolve));
 const origin='http://127.0.0.1:'+server.address().port;
 const foundation='examples/wanderlust/design-system/foundations.css';
-const NOT_REMOVABLE="This project's source writer cannot remove the --wl-space-card token from "+foundation+'.';
+const NOT_REMOVABLE="Can't remove the --wl-space-card token here.";
 const proof={head:process.env.ISONIM_TEST_HEAD||'working copy',cases:[],failures:[],errors:[]};
 let browser;
 try {

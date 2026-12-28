@@ -43,7 +43,8 @@ func sourceScopeChoiceLine(prefix: string; choice: SourceScopeChoice): string =
     " owner=" & choice.ownerLabel & " file=" & choice.sourceFile & ":" &
     $choice.sourceLine & " schema=" & choice.schemaKey & " editable=" &
     $choice.editable & " usage=" & $choice.usageCount & " risk=" &
-    $choice.riskLevel & " reason=" & choice.reason
+    $choice.riskLevel & " reason=" & choice.reason &
+    (if choice.detail.len > 0: " detail=" & choice.detail else: "")
 
 proc addSourceScopeChoiceLines(lines: var seq[string];
     choices: seq[SourceScopeChoice]; prefix = "  ") =
@@ -86,7 +87,8 @@ proc diagnosticsToAcpContentBlocks*(
   for diagnostic in diagnostics:
     lines.add "- " & diagnostic.source & " " & diagnostic.severity & " " &
       diagnostic.category & " " & diagnostic.file & ":" & $diagnostic.line &
-      " " & diagnostic.property & " " & diagnostic.message
+      " " & diagnostic.property & " " & diagnostic.message &
+      (if diagnostic.detail.len > 0: " (" & diagnostic.detail & ")" else: "")
   @[textBlock(lines.joinLarge("\n"))]
 
 proc fileDiffsToAcpContentBlocks*(diffs: seq[AgentFileDiff]): seq[ContentBlock] =

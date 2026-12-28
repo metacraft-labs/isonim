@@ -178,7 +178,7 @@ proc mountLayoutModeExtras*[R, E](r: R; parent: E; vm: EditorVM;
   proc wrapReason(): string =
     if not isFlexLayout(layoutMode.val): return flexWrapReason
     if vm.inspectorProperty("flex-wrap").isNone:
-      return "Can't change " & propertyLabel("flex-wrap") & " on this element."
+      return cannotChangeText("flex-wrap")
     if wrapWiring.readOnlyReason != nil: wrapWiring.readOnlyReason() else: ""
 
   proc tracksReason(): string =

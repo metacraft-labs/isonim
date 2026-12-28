@@ -1004,6 +1004,9 @@ type
     riskLevel*: SourceScopeRiskLevel
     impact*: SourceScopeImpact
     reason*: string
+    detail*: string
+      ## What a programmer needs to know about it; not shown on screen
+      ## (`refusal_log`).
     authorsValue*: bool
       ## This scope's owner is known to set the property's current value:
       ## its schema node is keyed by the property's own identity (schema
@@ -1291,6 +1294,9 @@ type
   PropertyEditDiagnostic* = object
     kind*: PropertyEditDiagnosticKind
     message*: string
+    detail*: string
+      ## What a programmer needs to know about it; not shown on screen
+      ## (`refusal_log`).
     file*: string
     line*: int
     property*: string
@@ -1613,6 +1619,9 @@ type
     severity*: string
     category*: string
     message*: string
+    detail*: string
+      ## What a programmer needs to know about it; not shown on screen
+      ## (`refusal_log`).
     file*: string
     line*: int
     property*: string
@@ -1943,6 +1952,9 @@ type
   WorkspaceEditDiagnostic* = object
     kind*: WorkspaceEditDiagnosticKind
     message*: string
+    detail*: string
+      ## What a programmer needs to know about it; not shown on screen
+      ## (`refusal_log`).
     file*: string
     schemaKey*: string
     property*: string
@@ -2645,6 +2657,9 @@ type
   ComponentVariantDiagnostic* = object
     kind*: ComponentVariantDiagnosticKind
     message*: string
+    detail*: string
+      ## What a programmer needs to know about it; not shown on screen
+      ## (`refusal_log`).
     component*: string
     variantKey*: string
     field*: string

@@ -787,7 +787,7 @@ suite "responsive overrides":
           prop.originDetail = "iframe-dom:card:gap"
           prop.sharedCount = 0
       check vm.selectInspectorElement(unowned)
-      const unmapped = "No project schema owner is currently mapped for this scope."
+      const unmapped = "Not available for this property."
       check vm.responsiveOverrideScope("gap").refusal == unmapped
       check textOf(findByAttr(panel, "data-layout-override-scope", "true")) == unmapped
       let unscoped = commitResponsiveOverrideValue(vm, "gap", "2px", "mobile")
@@ -812,8 +812,10 @@ suite "responsive overrides":
       let vm = layoutVm(foundation, overrides = false)
       let refused = commitResponsiveOverrideValue(vm, "gap", "4px", "mobile")
       check not refused.ok
-      check refused.message == "This project's source writer cannot write a " &
-        "gap override inside " & Compact & " in " & DemoFoundationSource & "."
+      check refused.message == "Can't change the gap for one screen size only."
+      check vm.inspector.editDiagnostics.val[0].detail ==
+        "This project's source writer cannot write a gap override inside " &
+        Compact & " in " & DemoFoundationSource & "."
       check vm.stacks == (0, 0)
       # The same commit is still admitted for the base rule.
       check commitInspectorValue(vm, "gap", "4px", sskSharedClass).ok

@@ -31,6 +31,7 @@ import isonim/core/signals
 import isonim/core/nondet
 import isonim/editor/types
 import isonim/editor/property_labels
+import isonim/editor/refusal_log
 import isonim/editor/viewmodels
 import isonim/editor/editable_cells
 import isonim/editor/numeric_expression
@@ -204,12 +205,15 @@ type
 func refusal(message: string; scope = sskLocalInstance): PropertyCommitOutcome =
   PropertyCommitOutcome(ok: false, message: message, scope: scope)
 
-proc firstDiagnosticMessage(diagnostics: seq[PropertyEditDiagnostic];
-    fallback: string): string =
+proc refusedEdit(diagnostics: seq[PropertyEditDiagnostic]; property: string;
+    scope: SourceScopeChoiceKind): PropertyCommitOutcome =
+  ## The refusal of an edit the view-model did not accept: its first message
+  ## for the row, that message's detail for the console.
   for d in diagnostics:
     if d.message.len > 0:
-      return d.message
-  fallback
+      logRefusal(d.message, d.detail, d.file, d.line, d.property)
+      return refusal(d.message, scope)
+  refusal(cannotChangeText(property), scope)
 
 proc localPreviewRefusal(elementId, domPath, property: string): string =
   ## Real preview capability check before any local transaction/cell mutation.
@@ -495,8 +499,7 @@ proc commitInspectorValue*(vm: EditorVM; property, rawValue: string;
 
   let found = vm.inspectorProperty(property)
   if found.isNone:
-    return refusal("Can't change " & propertyLabel(property) & " on this element.",
-      scope)
+    return refusal(cannotChangeText(property), scope)
 
   # A preview left changed by a read that could not put it back decides
   # nothing more: which rule an edit lands in, and whether the preview shows
@@ -532,15 +535,12 @@ proc commitInspectorValue*(vm: EditorVM; property, rawValue: string;
   if scope == sskLocalInstance:
     let res = vm.editCssProperty(property, normalized, pesLocal, peoInspector)
     if res.status != pesAccepted:
-      return refusal(firstDiagnosticMessage(res.diagnostics,
-        "This edit to " & property & " was rejected."), scope)
+      return refusedEdit(res.diagnostics, property, scope)
     followers = res.sideFollowers
   else:
     let res = vm.editSharedDesignProperty(property, normalized, scope)
     if res.status != pesAccepted:
-      return refusal(firstDiagnosticMessage(res.diagnostics,
-        "This scope has no source-backed writer in the project schema."),
-        scope)
+      return refusedEdit(res.diagnostics, property, scope)
     followers = res.sideFollowers
     rule = res.previewRule
 
@@ -672,6 +672,7 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
           if choice.kind == sskLocalInstance:
             choice.editable = false
             choice.reason = reason
+            choice.detail = ""
 
   proc effectiveScope(choices: seq[SourceScopeChoice];
       found: Option[PropertyInfo]): SourceScopeChoiceKind =
@@ -708,7 +709,7 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
       else:
         message.val =
           if choice.reason.len > 0: choice.reason
-          else: "This scope has no source-backed writer in the project schema."
+          else: ScopeUnavailableText
 
   proc scopeOptions(): seq[CompactChoiceOption] =
     let found = vm.inspectorProperty(capturedProperty)
@@ -891,6 +892,7 @@ proc commitResponsiveOverrideValue*(vm: EditorVM; property, rawValue,
   let outcome = vm.commitResponsiveOverride(property, rawValue, previous,
     target)
   if not outcome.ok:
+    logRefusal(outcome.message, outcome.detail, property = property)
     return refusal(outcome.message, sskSharedClass)
   if not vm.sourceAdapterReady.val:
     return PropertyCommitOutcome(ok: false,

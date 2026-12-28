@@ -77,6 +77,7 @@
 import std/[options, random, strutils, tables, unittest]
 
 import isonim/core/[batch, computation, owner, signals]
+import isonim/editor/refusal_log
 import isonim/editor/types
 import isonim/editor/viewmodels
 import isonim/editor/workspace
@@ -2078,7 +2079,7 @@ suite "An accepted proposal asks the questions its commit would":
       if proposal.id == id: return proposal.status
 
   template refusedUnchanged(vm: EditorVM; foundation: ref string;
-      id: string; reason: string) =
+      id: string; reason: string; why = "") =
     block:
       # Once: a caller may pass the call that makes the proposal.
       let proposal = id
@@ -2087,6 +2088,7 @@ suite "An accepted proposal asks the questions its commit would":
       check not accepted.ok
       check accepted.diagnostics.len == 1
       check accepted.diagnostics[0].message == reason & " Nothing was changed."
+      if why.len > 0: check accepted.diagnostics[0].detail == why
       check vm.refusalOf(proposal) == reason
       check vm.statusOf(proposal) == aepsProposed
       check vm.inspector.pendingSourceEdits.val.len == 0
@@ -2107,8 +2109,7 @@ suite "An accepted proposal asks the questions its commit would":
       foundation[] = DemoFoundationInitialSource
       let vm = wanderlustVm(foundation)
       let reason = vm.propertyResetRefusal("padding", sskComponentToken)
-      check reason == "This project's source writer cannot remove the " &
-        "--wl-space-card token from " & DemoFoundationSource & "."
+      check reason == "Can't remove the --wl-space-card token here."
       let id = vm.propose(scratchPlan("padding", "", sskComponentToken))
       vm.refusedUnchanged(foundation, id, reason)
       dispose()
@@ -2752,7 +2753,7 @@ suite "An accepted proposal asks the questions its commit would":
       let before = foundation[]
       let undoable = vm.inspector.undoStack.val.len
       check vm.propertyValueCommitRefusal("display", value,
-        sskLocalInstance) == SharedContents
+        sskLocalInstance).text == SharedContents
       let typed = vm.commitInspectorValue("display", value, sskLocalInstance)
       check not typed.ok
       check typed.message == SharedContents & " Nothing was changed."
@@ -2971,7 +2972,7 @@ suite "An accepted proposal asks the questions its commit would":
       vm.showDisplayRow()
       let id = vm.propose(hostPlan("contents"))
       check vm.propertyValueCommitRefusal("display", "contents",
-        sskLocalInstance) == ""
+        sskLocalInstance).len == 0
       vm.workspaceEditAdapter.schema[^1].owner = weoShared
       vm.refusedUnchanged(foundation, id, SharedContentsProposal)
       vm.refusedTyped(foundation)
@@ -3094,6 +3095,7 @@ suite "An accepted proposal asks the questions its commit would":
         scope: pesLocal, sourceScope: sskLocalInstance,
         expectedOldValue: "block"))
       vm.refusedUnchanged(foundation, id,
+        "It is not known what this change applies to, so it can't be saved.",
         "Pending source edit is missing a stable source owner key.")
       check vm.commitInspectorValue("overflow", "hidden", sskSharedClass).ok
       vm.save()
@@ -3115,6 +3117,7 @@ suite "An accepted proposal asks the questions its commit would":
             sourceScope: sskLocalInstance, expectedOldValue: "block")],
         selectedEditIndexes: @[0, 1], validity: aepvCurrent))
       vm.refusedUnchanged(foundation, id,
+        "It is not known what this change applies to, so it can't be saved.",
         "Pending source edit is missing a stable source owner key.")
       dispose()
 
@@ -3131,6 +3134,7 @@ suite "An accepted proposal asks the questions its commit would":
         title: "Overflow", sourceEdits: @[plan], selectedEditIndexes: @[0],
         validity: aepvCurrent, status: aepsProposed)]
       vm.refusedUnchanged(foundation, "host-1",
+        "It is not known what this change applies to, so it can't be saved.",
         "Pending source edit must use an explicit ownership scope.")
       dispose()
 
@@ -3894,9 +3898,10 @@ suite "Every component-variant commit asks the schema and the writer at the act"
   ## `components.schema`) cannot represent. The positive controls make the
   ## same commits where the schema represents them and the writer accepts.
   const UnownedFile = "unowned.schema"
-  const Unrepresentable =
-    "No project schema or source map entry can safely represent this edit." &
-    " Nothing was changed."
+  const
+    UnrepresentableDetail =
+      "No project schema or source map entry can safely represent this edit."
+    ValueUnrepresentable = "Can't change this value here. Nothing was changed."
 
   type StatingWriter = ref object
     refuses: string
@@ -4015,17 +4020,18 @@ suite "Every component-variant commit asks the schema and the writer at the act"
       let vm = statingEditor(project, writer)
       let before = vm.variants.variants.val
       vm.refusedWith(vm.editComponentVariantField("StatusBadge", "unowned",
-        "sampleLabel", "Monthly report"), Unrepresentable, "sampleLabel",
+        "sampleLabel", "Monthly report"), ValueUnrepresentable, "sampleLabel",
         UnownedFile)
+      check vm.variants.diagnostics.val[0].detail == UnrepresentableDetail
       vm.nothingMoved(project, before)
       vm.refusedWith(vm.editComponentProperty("StatusBadge", "unowned",
-        "tone", "success"), Unrepresentable, "tone", UnownedFile)
+        "tone", "success"), "Can't change the tone here. Nothing was changed.", "tone", UnownedFile)
       vm.nothingMoved(project, before)
       vm.refusedWith(vm.editComponentStateControl("StatusBadge", "unowned",
-        "loading", "true"), Unrepresentable, "state.loading", UnownedFile)
+        "loading", "true"), ValueUnrepresentable, "state.loading", UnownedFile)
       vm.nothingMoved(project, before)
       vm.refusedWith(vm.createStoryForComponentState("StatusBadge",
-        "unowned", "loading"), Unrepresentable, "story.loading", UnownedFile)
+        "unowned", "loading"), ValueUnrepresentable, "story.loading", UnownedFile)
       vm.nothingMoved(project, before)
       check writer.asked.len == 0
       dispose()

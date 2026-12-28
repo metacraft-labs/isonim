@@ -27,7 +27,9 @@ import std/[options, strutils, tables, unittest]
 
 import isonim/core/[computation, owner, signals]
 import isonim/testing/mock_dom
+import isonim/editor/agent_context
 import isonim/editor/types
+import isonim/editor/refusal_log
 import isonim/editor/viewmodels
 import isonim/editor/workspace
 import isonim/editor/views/foundations_page
@@ -198,6 +200,173 @@ proc findByAttr(node: MockNode; name, value: string): MockNode =
     if found != nil:
       return found
 
+when defined(js):
+  proc consoleWarnings(act: proc()): seq[string] =
+    ## What ``act`` writes to the console with `console.warn`.
+    var count = 0
+    var joined: cstring
+    {.emit: """const warned = [], original = console.warn;
+      console.warn = function() { warned.push(Array.from(arguments).join(' ')); };
+      try {""".}
+    act()
+    {.emit: [""" } finally { console.warn = original; }
+      """, count, """ = warned.length; """, joined, """ = warned.join('\n');"""].}
+    if count > 0: result = ($joined).split('\n')
+    check result.len == count
+
+suite "A refusal says what the user can do, and its detail goes to the log":
+  const
+    Unavailable = "Not available for this property."
+    Unmapped = "No project schema owner is currently mapped for this scope."
+
+  test "a commit at a scope nothing owns: plain on the row, detail once in the console":
+    createRoot proc(dispose: proc()) =
+      let vm = newEditor(MemoryProject())
+      var outcome: PropertyCommitOutcome
+      proc act() =
+        outcome = vm.commitInspectorValue("border-radius", "12px",
+          sskGlobalPrimitiveToken)
+      when defined(js):
+        let warned = consoleWarnings(act)
+        check warned.len == 1
+        check Unmapped in warned[0]
+        check "property border-radius" in warned[0]
+        # Working out the choices is no act and logs nothing.
+        check consoleWarnings(proc() =
+          discard vm.choice(sskGlobalPrimitiveToken)).len == 0
+      else:
+        act()
+      check not outcome.ok
+      check outcome.message == Unavailable
+      check vm.choice(sskGlobalPrimitiveToken).detail == Unmapped
+      check vm.inspector.pendingSourceEdits.val.len == 0
+      dispose()
+
+  test "a save of an edit that names no owner: plain in the status, detail for the assistant":
+    createRoot proc(dispose: proc()) =
+      let vm = newEditor(MemoryProject())
+      const detail = "Pending source edit is missing a stable source owner key."
+      vm.inspector.journalSourceEdit(SourceEditPlan(file: ComponentFile,
+        property: "opacity", oldValue: "1", newValue: "0.8", scope: pesLocal))
+      let saved = vm.applyWorkspaceFileEdits()
+      check not saved.ok
+      require saved.diagnostics.len == 1
+      check saved.diagnostics[0].message ==
+        "It is not known what this change applies to, so it can't be saved."
+      check saved.diagnostics[0].detail == detail
+      let told = diagnosticsToAcpContentBlocks(
+        vm.buildAgentPromptContext().diagnostics)
+      require told.len == 1
+      check detail in told[0].text
+      dispose()
+
+  test "a writer's refusal of a scope keeps no detail of another reason":
+    createRoot proc(dispose: proc()) =
+      let vm = newEditor(MemoryProject())
+      var element = vm.inspector.selectedElement.val
+      for prop in element.properties.mitems:
+        if prop.name == "border-radius": prop.tokenName = "primitive.radius"
+      check vm.selectInspectorElement(element)
+      check vm.choice(sskGlobalPrimitiveToken).editable
+      check vm.choice(sskGlobalPrimitiveToken).detail == ""
+      vm.workspaceEditAdapter.editRefusal = proc(plan: SourceEditPlan;
+          schema: WorkspaceEditableSchemaEntry): string = "The writer says no."
+      let choice = vm.choice(sskGlobalPrimitiveToken)
+      check not choice.editable
+      check choice.reason == "The writer says no."
+      check choice.detail == ""
+      dispose()
+
+  test "an undo refused over a pending edit with no owner keeps the detail":
+    createRoot proc(dispose: proc()) =
+      let vm = newEditor(MemoryProject())
+      vm.editPad("top", "6px"); vm.save()
+      vm.inspector.journalSourceEdit(SourceEditPlan(file: ComponentFile,
+        property: "opacity", oldValue: "1", newValue: "0.8", scope: pesLocal))
+      var refused: EditorCommandState
+      proc act() = refused = vm.runEditorCommand(eckUndo)
+      when defined(js):
+        let warned = consoleWarnings(act)
+        check warned.len == 1
+        check "missing a stable source owner key" in warned[0]
+      else:
+        act()
+      check refused.status == ecsFailed
+      check "It is not known what this change applies to" in refused.diagnostic
+      check "owner key" notin refused.diagnostic
+      require vm.inspector.editDiagnostics.val.len == 1
+      check vm.inspector.editDiagnostics.val[0].detail ==
+        "Pending source edit is missing a stable source owner key."
+      dispose()
+
+  test "a canvas gesture the project cannot save keeps the detail":
+    createRoot proc(dispose: proc()) =
+      let vm = newEditor(MemoryProject())
+      # The project states who owns its values, and nothing for this one.
+      var schema = vm.designSystemSchema.val
+      schema.sourceOwnership = @[DesignSourceOwnership(
+        elementSourceKey: "another.element", property: "gap",
+        nodeKey: PanelRadiusKey)]
+      vm.designSystemSchema.val = schema
+      let moved = vm.applyDirectCanvasOperation(DirectCanvasOperation(
+        kind: dcokResize, property: "gap", value: "40px", oldValue: "4px"))
+      check not moved.ok
+      require moved.diagnostics.len > 0
+      check moved.diagnostics[0].message ==
+        "Can't change the gap on this element."
+      check moved.diagnostics[0].detail ==
+        "No source ownership edge maps property 'gap' to the project schema."
+      dispose()
+
+  test "a refused component edit and a refused suggestion are each logged once":
+    createRoot proc(dispose: proc()) =
+      let vm = newEditor(MemoryProject())
+      const Unowned = "unowned.schema"
+      vm.variants.variants.val = @[ComponentVariantDefinition(
+        component: "Badge", variantKey: "default",
+        properties: @[ComponentPropertyDefinition(name: "tone", kind: cpkEnum,
+          value: "info",
+          options: @["info", "success"], sourceFile: Unowned, sourceLine: 1,
+          schemaKey: "badge.tone")])]
+      let id = vm.chat.addAgentEditProposal(AgentEditProposal(
+        title: "Fade", summary: "Fade", sourceEdits: @[SourceEditPlan(
+          file: Unowned, property: "opacity", oldValue: "1", newValue: "0.8",
+          scope: pesLocal, sourceScope: sskLocalInstance,
+          schemaKey: "badge.opacity")],
+        selectedEditIndexes: @[0], validity: aepvCurrent))
+      var component: ComponentVariantEditResult
+      var suggestion: WorkspaceEditResult
+      proc editComponent() =
+        component = vm.editComponentProperty("Badge", "default", "tone",
+          "success")
+      proc acceptSuggestion() = suggestion = vm.acceptAgentProposedEdit(id)
+      when defined(js):
+        for act in [editComponent, acceptSuggestion]:
+          let warned = consoleWarnings(act)
+          check warned.len == 1
+          check "safely represent" in warned[0]
+      else:
+        editComponent()
+        acceptSuggestion()
+      check component.status == pesRejected
+      require component.diagnostics.len == 1
+      check component.diagnostics[0].message ==
+        "Can't change the tone here. Nothing was changed."
+      check not suggestion.ok
+      require suggestion.diagnostics.len == 1
+      check suggestion.diagnostics[0].message ==
+        "Can't change the opacity here. Nothing was changed."
+      check "safely represent" in suggestion.diagnostics[0].detail
+      dispose()
+
+  test "the log line names where to look, and is empty without a detail":
+    check refusalLogLine("Not saved.", "") == ""
+    check refusalLogLine("Not saved.", "No key.") ==
+      "IsoNim editor: Not saved. Detail: No key."
+    check refusalLogLine("Not saved.", "No key.", "theme.css", 4, "gap", "k") ==
+      "IsoNim editor: Not saved. Detail: No key. " &
+      "[property gap, file theme.css:4, key k]"
+
 suite "An edit the project cannot write is refused when it is committed":
   test "the unwritable component-token scope is disabled, with its reason, and is not the default":
     ## The consumer's Corner radius row defaulted to a component token its
@@ -209,7 +378,8 @@ suite "An edit the project cannot write is refused when it is committed":
       let token = vm.choice(sskComponentToken)
       check token.kind == sskComponentToken
       check not token.editable
-      check "safely represent" in token.reason
+      check token.reason == "Can't change the corner radius on this element."
+      check "safely represent" in token.detail
       let local = vm.choice(sskLocalInstance)
       check local.editable
       let wiring = vm.inspectorRowWiring("border-radius")
@@ -226,7 +396,8 @@ suite "An edit the project cannot write is refused when it is committed":
       let generation = vm.autoSaveGeneration.val
       let outcome = vm.commitInspectorValue("border-radius", "12px", sskComponentToken)
       check not outcome.ok
-      check "safely represent" in outcome.message
+      check outcome.message == "Can't change the corner radius on this element."
+      check "safely represent" in vm.inspector.editDiagnostics.val[0].detail
       check vm.value("border-radius") == "8px"
       check vm.stacks == (0, 0)
       check vm.inspector.pendingSourceEdits.val.len == 0
@@ -251,7 +422,9 @@ suite "An edit the project cannot write is refused when it is committed":
       let edited = vm.editCssProperty("padding-top", "6px", pesLocal)
       check edited.status != pesAccepted
       check edited.diagnostics.len == 1
-      check "safely represent" in edited.diagnostics[0].message
+      check edited.diagnostics[0].message ==
+        "Can't change the top padding on this element. Nothing was changed."
+      check "safely represent" in edited.diagnostics[0].detail
       check vm.value("padding-top") == "0px"
       check vm.stacks == (0, 0)
       check vm.inspector.pendingSourceEdits.val.len == 0
@@ -290,7 +463,9 @@ suite "An edit the project cannot write is refused when it is committed":
       let refused = vm.commitInspectorValue("border-radius", "var(--nope)",
         sskSemanticToken)
       check not refused.ok
-      check "safely represent" in refused.message
+      check refused.message ==
+        "Can't change the corner radius on this element. Nothing was changed."
+      check "safely represent" in vm.inspector.editDiagnostics.val[0].detail
       check vm.value("border-radius") == "8px"
       check vm.stacks == (0, 0)
       check vm.inspector.pendingSourceEdits.val.len == 0

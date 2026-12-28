@@ -13,6 +13,7 @@ import isonim/viewmodel
 import isonim/services/[async_value, streams, actions]
 import isonim/editor/types
 import isonim/editor/property_labels
+import isonim/editor/refusal_log
 import isonim/editor/preview_zoom
 import isonim/editor/preview_fullscreen
 import isonim/editor/html_classes
@@ -1362,13 +1363,26 @@ func isEmptyStoryRef(story: StoryRef): bool =
   story.group.len == 0 and story.name.len == 0
 
 func workspaceDiagnostic(kind: WorkspaceEditDiagnosticKind; message: string;
-    file = ""; schemaKey = ""; property = ""): WorkspaceEditDiagnostic =
+    file = ""; schemaKey = ""; property = "";
+    detail = ""): WorkspaceEditDiagnostic =
   WorkspaceEditDiagnostic(
     kind: kind,
     message: message,
+    detail: detail,
     file: file,
     schemaKey: schemaKey,
     property: property)
+
+func asRefusal(diagnostic: WorkspaceEditDiagnostic): Refusal =
+  refused(diagnostic.message, diagnostic.detail)
+
+func firstRefusal(diagnostics: seq[PropertyEditDiagnostic];
+    fallback: string): Refusal =
+  ## The first diagnostic that says something, with its own detail.
+  for diagnostic in diagnostics:
+    if diagnostic.message.len > 0:
+      return refused(diagnostic.message, diagnostic.detail)
+  refused(fallback)
 
 func writeBridgeStateFromSignals*(writeSource, adapterConfigured, stagingOnly,
     sourceReady, recovered: bool; stage: WorkspaceEditStage;
@@ -4534,6 +4548,8 @@ proc refuseInspectorHistory(editor: EditorVM; kind: EditorCommandKind;
   ## A refused undo/redo changes nothing but what it reports: the history,
   ## the journal, the preview and the file stay exactly as they were.
   editor.inspector.editDiagnostics.val = @[refusal]
+  logRefusal(refusal.message, refusal.detail, refusal.file, refusal.line,
+    refusal.property)
   editor.refuseHistoryCommand(kind, refusal.message, refusal.file,
     refusal.property)
 proc sendAgentPrompt*(editor: EditorVM): bool {.discardable.}
@@ -5540,12 +5556,14 @@ func sourceJournalOwnershipDiagnostics(plans: seq[SourceEditPlan]): seq[
   for plan in plans:
     if plan.scope == pesUnspecified:
       result.add PropertyEditDiagnostic(kind: pedSchemaViolation,
-        message: "Pending source edit must use an explicit ownership scope.",
+        message: UnknownTargetText,
+        detail: "Pending source edit must use an explicit ownership scope.",
         file: plan.file, line: plan.line, property: plan.property)
     if plan.schemaKey.len == 0 and plan.conflictKey.len == 0 and
         plan.tokenName.len == 0 and plan.variantKey.len == 0:
       result.add PropertyEditDiagnostic(kind: pedSchemaViolation,
-        message: "Pending source edit is missing a stable source owner key.",
+        message: UnknownTargetText,
+        detail: "Pending source edit is missing a stable source owner key.",
         file: plan.file, line: plan.line, property: plan.property)
 
 proc sourceJournalOwnershipDiagnostics*(inspector: InspectorVM): seq[
@@ -6155,11 +6173,14 @@ func resolveWorkspaceSchema(adapter: WorkspaceEditAdapter;
       if entry.property.len == 0:
         return (true, entry, true)
 
-const UnrepresentableSourceEditMessage =
-  "No project schema or source map entry can safely represent this edit."
+const
+  UnrepresentableSourceEditDetail =
+    "No project schema or source map entry can safely represent this edit."
+  SourcePlanFileMismatchDetail =
+    "The source plan file does not match the resolved project schema file."
 
 proc sourcePlanAdmissionRefusal(editor: EditorVM;
-    plan: SourceEditPlan): string =
+    plan: SourceEditPlan; onElement = true): Refusal =
   ## Why the project's writer can never write ``plan``, or "" when it can.
   ##
   ## The automatic write resolves every plan against the adapter's schema
@@ -6173,16 +6194,21 @@ proc sourcePlanAdmissionRefusal(editor: EditorVM;
   ## No adapter means nothing to ask: such an edit is reported as staged but
   ## unwritable where it was made. The native asynchronous source project owns
   ## its own admission (`inspectorSourceCommit`).
+  ##
+  ## ``onElement`` is false where the edit is not made on a selected element (a
+  ## suggestion of the assistant, a component's variant): the text then names
+  ## none.
   let adapter = editor.workspaceEditAdapter
   if adapter.isNil or editor.hasAsyncSourceProject:
-    return ""
+    return
+  let cannotChange = if onElement: cannotChangeText(plan.property)
+    else: cannotChangeHereText(plan.property)
   let resolved = adapter.resolveWorkspaceSchema(plan)
   if not resolved.ok:
-    return UnrepresentableSourceEditMessage
+    return refused(cannotChange, UnrepresentableSourceEditDetail)
   if not resolved.entryOwnsFile and resolved.entry.file.len > 0 and
       plan.file.len > 0 and resolved.entry.file != plan.file:
-    return "The source plan file does not match the resolved project " &
-      "schema file."
+    return refused(cannotChange, SourcePlanFileMismatchDetail)
   # An empty value is planned as a removal (`cssSourcePlanKind`), and Reset
   # commits exactly that. Each schema entry states whether its writer can
   # remove the declaration it owns; one that cannot would otherwise be handed
@@ -6194,21 +6220,24 @@ proc sourcePlanAdmissionRefusal(editor: EditorVM;
   if plan.breakpointCondition.len > 0 and not resolved.entry.breakpointOverrides:
     let file =
       if resolved.entry.file.len > 0: resolved.entry.file else: plan.file
-    return "This project's source writer cannot write a " & plan.property &
-      " override inside " & plan.breakpointCondition & " in " & file & "."
+    return refused("Can't change " & propertyLabel(plan.property) &
+      " for one screen size only.",
+      "This project's source writer cannot write a " & plan.property &
+      " override inside " & plan.breakpointCondition & " in " & file & ".")
   if plan.planKind == cspPropertyRemoval and not resolved.entry.removable:
     let file =
       if resolved.entry.file.len > 0: resolved.entry.file else: plan.file
     # Named as what would be removed: a token entry's removal is the
     # removal of the token's definition, not of the declaration that uses it.
     if resolved.entry.kind == wskToken and resolved.entry.property.startsWith("--"):
-      return "This project's source writer cannot remove the " &
-        resolved.entry.property & " token from " & file & "."
-    return "This project's source writer cannot remove the " & plan.property &
-      " declaration from " & file & "."
-  ""
+      return refused(cannotRemoveHereText(resolved.entry.property, token = true),
+        "This project's source writer cannot remove the " &
+        resolved.entry.property & " token from " & file & ".")
+    return refused(cannotRemoveHereText(plan.property),
+      "This project's source writer cannot remove the " & plan.property &
+      " declaration from " & file & ".")
 
-proc removalWriteRefusal(editor: EditorVM; plan: SourceEditPlan): string
+proc removalWriteRefusal(editor: EditorVM; plan: SourceEditPlan): Refusal
 proc withRecordedPriority(editor: EditorVM;
     plan: SourceEditPlan): SourceEditPlan
 proc withRuleOrderedSides(editor: EditorVM;
@@ -6525,7 +6554,7 @@ proc sharedOwnerRefusal(editor: EditorVM; plan: SourceEditPlan): string =
       editor.planWritesShared(plan):
     return SharedDisplayContentsMessage
 
-proc sourcePlanCommitRefusal(editor: EditorVM; plan: SourceEditPlan): string =
+proc sourcePlanCommitRefusal(editor: EditorVM; plan: SourceEditPlan): Refusal =
   ## Everything a commit of ``plan`` is refused for at the act: the schema
   ## admission, a value the shared declaration it writes cannot take
   ## (`sharedOwnerRefusal`), the writer's own statement, an edit of a rule
@@ -6534,11 +6563,11 @@ proc sourcePlanCommitRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   ## it joins can find the one declaration to remove (`removalWriteRefusal`).
   result = editor.sourcePlanAdmissionRefusal(plan)
   if result.len == 0:
-    result = editor.sharedOwnerRefusal(plan)
+    result = refused(editor.sharedOwnerRefusal(plan))
   if result.len == 0:
-    result = editor.writerEditRefusal(plan)
+    result = refused(editor.writerEditRefusal(plan))
   if result.len == 0:
-    result = editor.decidedElsewhereRefusal(plan)
+    result = refused(editor.decidedElsewhereRefusal(plan))
   if result.len == 0:
     result = editor.removalWriteRefusal(plan)
 
@@ -6553,7 +6582,8 @@ proc editInspectorProperty*(editor: EditorVM;
     if refusal.len > 0:
       prepared.outcome = PropertyEditResult(status: pesRejected,
         diagnostics: @[PropertyEditDiagnostic(kind: pedSchemaViolation,
-          message: refusal & " Nothing was changed.", file: plan.file, line: plan.line,
+          message: refusal.text & " Nothing was changed.",
+          detail: refusal.detail, file: plan.file, line: plan.line,
           property: plan.property)])
     else:
       # Whether the declaration it expects carries an `!important` now, for
@@ -6701,7 +6731,7 @@ proc canvasShorthandSides*(editor: EditorVM; shorthand, value: string):
       property: shorthand, newValue: value, kind: pekCss, scope: pesLocal,
       origin: peoInspector)))
   if prepared.outcome.status != pesAccepted: return
-  if untrack(proc(): string =
+  if untrack(proc(): Refusal =
       editor.sourcePlanCommitRefusal(prepared.transaction.sourceEdit)).len > 0:
     return
   let overridden = untrack(proc(): string =
@@ -7861,7 +7891,7 @@ func resolveDesignSourceOwnership*(schema: DesignSystemSchema;
 
   if not foundProperty:
     result.diagnostics.add designDiagnostic(dsdMissingSourceOwnership,
-      "Can't change " & propertyLabel(property) & " on this element.",
+      cannotChangeText(property),
       element.sourceFile, element.sourceLine, property, element.schemaKey)
     return
 
@@ -7965,10 +7995,17 @@ func layoutCommand*(family: LayoutControlFamily; property, value: string;
     sourceBackedOnly: sourceBackedOnly)
 
 func propertyDiagnosticFromDesign(kind: PropertyEditDiagnosticKind;
-    message: string; design: DesignSchemaDiagnostic): PropertyEditDiagnostic =
+    property, fallbackDetail: string;
+    design: DesignSchemaDiagnostic): PropertyEditDiagnostic =
+  ## The user learns that ``property`` cannot be changed here; what the design
+  ## schema lacks is the detail.
   PropertyEditDiagnostic(
     kind: kind,
-    message: message,
+    message: cannotChangeText(property),
+    detail:
+      if design.message.len > 0 and design.message != cannotChangeText(property):
+        design.message
+      else: fallbackDetail,
     file: design.file,
     line: design.line,
     property: design.property)
@@ -8006,14 +8043,13 @@ proc planLayoutControlEdit*(schema: DesignSystemSchema; element: ElementRef;
   if command.sourceBackedOnly and not ownership.ok:
     for d in ownership.diagnostics:
       result.diagnostics.add propertyDiagnosticFromDesign(
-        pedSchemaViolation,
-        if d.message.len > 0: d.message
-        else: "Layout control requires a source-backed schema owner.",
-        d)
+        pedSchemaViolation, command.property,
+        "Layout control requires a source-backed schema owner.", d)
     if result.diagnostics.len == 0:
       result.diagnostics.add PropertyEditDiagnostic(
         kind: pedSchemaViolation,
-        message: "Layout control requires a source-backed schema owner.",
+        message: cannotChangeText(command.property),
+        detail: "Layout control requires a source-backed schema owner.",
         file: element.sourceFile,
         line: element.sourceLine,
         property: command.property)
@@ -8253,8 +8289,9 @@ proc stageDirectCanvasPlan(editor: EditorVM; operation: DirectCanvasOperation;
   if refusal.len > 0:
     result = DirectCanvasOperationResult(ok: false, operation: operation,
       diagnostics: @[PropertyEditDiagnostic(kind: pedSchemaViolation,
-        message: refusal & " Nothing was changed.", file: plan.file,
-        line: plan.line, property: plan.property)])
+        message: refusal.text & " Nothing was changed.",
+        detail: refusal.detail, file: plan.file, line: plan.line,
+        property: plan.property)])
     editor.inspector.editDiagnostics.val = result.diagnostics
     return
   let record = EditRecord(
@@ -8298,8 +8335,8 @@ proc planOwnedDirectSourceEdit(editor: EditorVM; operation: DirectCanvasOperatio
   if not ownership.ok:
     for d in ownership.diagnostics:
       result.diagnostics.add propertyDiagnosticFromDesign(pedSchemaViolation,
-        if d.message.len > 0: d.message
-        else: "Direct canvas operation requires source ownership.", d)
+        operation.property,
+        "Direct canvas operation requires source ownership.", d)
     return
   let file =
     if ownership.ownership.sourceSpan.file.len > 0:
@@ -8688,6 +8725,9 @@ func sourceScopeSummary(kind: SourceScopeChoiceKind; usageCount: int): string =
   else:
     "updates the mapped project source"
 
+const NoScopeWriterDetail =
+  "This scope has no source-backed writer in the project schema."
+
 type SourceScopeOwner = object
   ## The project schema node that owns ``prop`` on the selected element at
   ## one source scope, as `sourceScopeOwner` decides it.
@@ -8696,6 +8736,9 @@ type SourceScopeOwner = object
   ambiguous: bool
     ## Source-ownership edges for this element and property name different
     ## nodes of this scope, so which one owns it is not known.
+  unverified: bool
+    ## The scope is not known because a DOM-path edge could not be checked:
+    ## the element states no path. ``ambiguous`` is set as well.
   authorsValue: bool
     ## The owner is known to set the value the element shows: the node is
     ## keyed by the property's own identity, or it is the element's (by key
@@ -8792,6 +8835,7 @@ func sourceScopeOwner(schema: DesignSystemSchema; element: ElementRef;
     if owned.unverified or
         (owner.key.len > 0 and owner.key != owned.node.key):
       ambiguous = true
+      result.unverified = owned.unverified
       break
     owner = owned.node
   if not ambiguous and owner.key.len > 0:
@@ -8825,7 +8869,7 @@ proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
   proc makeChoice(kind: SourceScopeChoiceKind; ownerLabel = "";
       file = ""; line = 0; schemaKey = ""; editable = false;
       usageCount = 0; affectedComponents: seq[string] = @[];
-      affectedStories: seq[StoryRef] = @[]; reason = "";
+      affectedStories: seq[StoryRef] = @[]; reason = ""; detail = "";
       impact = DesignSchemaImpact(); authorsValue = false): SourceScopeChoice =
     let risk = if prop.nativeSourceToken and kind == sskSemanticToken: ssrHigh else: sourceScopeRisk(impact, usageCount)
     let label = kind.sourceScopeChoiceLabel()
@@ -8855,14 +8899,16 @@ proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
       editable: editable, usageCount: scopeImpact.usageCount,
       affectedComponents: scopeImpact.affectedComponents,
       affectedStories: scopeImpact.affectedStories, riskLevel: risk,
-      impact: scopeImpact, reason: reason, authorsValue: authorsValue)
+      impact: scopeImpact, reason: reason, detail: detail,
+      authorsValue: authorsValue)
 
   result.add makeChoice(sskLocalInstance, "Selected instance",
     if prop.sourceFile.len > 0: prop.sourceFile else: element.sourceFile,
     if prop.sourceLine > 0: prop.sourceLine else: element.sourceLine,
     if prop.schemaKey.len > 0: prop.schemaKey else: element.schemaKey,
     (prop.hasSource or prop.directStyleAllowed or element.hasSource) and not prop.nativeSourceShared,
-    1, reason = if prop.nativeSourceShared: "This declaration belongs to a shared stylesheet rule."
+    1, reason = if prop.nativeSourceShared: 
+      "This value comes from a shared style, so it can't be changed for this element alone."
       else: "Edit this element without changing shared sources.")
 
   for kind in [sskStoryFixture, sskComponentSchemaApi, sskSharedClass,
@@ -8888,10 +8934,20 @@ proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
     let owner = schema.sourceScopeOwner(element, prop, kind)
     let best = owner.node
     if owner.ambiguous:
-      result.add makeChoice(kind, reason = "Multiple " &
-        kind.sourceScopeChoiceLabel() & " owners are mapped to this " &
-        "property on the selected element; choose a source-backed schema " &
-        "key first.")
+      result.add makeChoice(kind, reason =
+        if owner.unverified:
+          "It is not certain what sets this on this element, so this choice " &
+          "is not available."
+        else:
+          "More than one place could set this, so this choice is not available.",
+        detail =
+          if owner.unverified:
+            "A " & kind.sourceScopeChoiceLabel() & " owner is mapped to this " &
+            "property by a DOM path, and the selected element states none."
+          else:
+            "Multiple " & kind.sourceScopeChoiceLabel() & " owners are " &
+            "mapped to this property on the selected element; choose a " &
+            "source-backed schema key first.")
     elif best.key.len == 0:
       let propSuggestsKind =
         (kind == sskStoryFixture and prop.schemaKey.startsWith("fixtures.")) or
@@ -8909,6 +8965,7 @@ proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
           (prop.tokenName.startsWith("primitive.") or
             prop.tokenName.startsWith("foundation.")))
       if propSuggestsKind:
+        let writable = prop.hasSource or prop.directStyleAllowed
         result.add makeChoice(kind,
           ownerLabel =
             if prop.tokenName.len > 0: "token " & prop.tokenName
@@ -8917,15 +8974,18 @@ proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
           file = prop.sourceFile,
           line = prop.sourceLine,
           schemaKey = prop.schemaKey,
-          editable = prop.hasSource or prop.directStyleAllowed,
+          editable = writable,
           usageCount = prop.sharedCount,
-          reason = "Property source map exposes this scope without a full schema node.",
+          reason = if writable: "This edit changes the shared source declaration."
+            else: ScopeUnavailableText,
+          detail = if writable: ""
+            else: "Property source map exposes this scope without a full schema node.",
           # Offered only because the property's own provenance names this
           # scope (its schema key, token or shared-use count).
           authorsValue = true)
       else:
-        result.add makeChoice(kind, reason =
-          "No project schema owner is currently mapped for this scope.")
+        result.add makeChoice(kind, reason = ScopeUnavailableText,
+          detail = "No project schema owner is currently mapped for this scope.")
     else:
       let impact = designSchemaImpact(schema, best.key)
       let ownerLabel =
@@ -8941,7 +9001,11 @@ proc sourceScopeChoices*(schema: DesignSystemSchema; element: ElementRef;
         usageCount = best.usageCount,
         affectedComponents = best.components,
         affectedStories = best.stories,
-        reason = "Source-backed " & kind.sourceScopeChoiceLabel().toLowerAscii(),
+        reason =
+          if best.sourceSpan.hasSource:
+            "Source-backed " & kind.sourceScopeChoiceLabel().toLowerAscii()
+          else: ScopeUnavailableText,
+        detail = if best.sourceSpan.hasSource: "" else: NoScopeWriterDetail,
         impact = impact,
         # A node that only could hold the property (a rule with no such
         # declaration, another member of the component's chain) does not
@@ -8960,7 +9024,8 @@ proc sourceScopeChoices*(editor: EditorVM; prop: PropertyInfo): seq[
   if editor.hasAsyncSourceProject and prop.origin == poSetStyle:
     for choice in result.mitems:
       choice.editable = false
-      choice.reason = "Read-only: native source editing does not own this inline declaration."
+      choice.reason = cannotChangeText(prop.name)
+      choice.detail = "Native source editing does not own this inline declaration."
   # A shared scope whose edit the project's writer has no entry for is shown
   # disabled, with the reason, instead of being offered (and, when it is the
   # first writable-looking scope, pre-selected) and then refused by the
@@ -8991,15 +9056,18 @@ proc sourceScopeChoices*(editor: EditorVM; prop: PropertyInfo): seq[
       # and is never the default (editor spec "Saving").
       if refusal.len == 0 and not writer.isNil:
         let plan = prop.sharedScopePlan(request, offered, choice)
-        refusal = untrack(proc(): string = editor.writerEditRefusal(plan))
+        refusal = refused(untrack(proc(): string =
+          editor.writerEditRefusal(plan)))
       # And a rule another declaration overrides for this element, which the
       # commit refuses too (`decidedElsewhereRefusal`).
       if refusal.len == 0 and not editor.workspaceEditAdapter.editRule.isNil:
         let plan = prop.sharedScopePlan(request, offered, choice)
-        refusal = untrack(proc(): string = editor.decidedElsewhereRefusal(plan))
+        refusal = refused(untrack(proc(): string =
+          editor.decidedElsewhereRefusal(plan)))
       if refusal.len > 0:
         choice.editable = false
-        choice.reason = refusal
+        choice.reason = refusal.text
+        choice.detail = refusal.detail
 
 func sourceScopeImpacts(choices: seq[SourceScopeChoice]): seq[SourceScopeImpact] =
   for choice in choices:
@@ -9155,7 +9223,8 @@ func sourceScopeDiagnosticsForChoice(schema: DesignSystemSchema;
     requestedKind: SourceScopeChoiceKind): seq[PropertyEditDiagnostic] =
   if choice.kind != requestedKind:
     result.add PropertyEditDiagnostic(kind: pedSchemaViolation,
-      message: "No M50 source-scope choice exists for " &
+      message: cannotChangeText(prop.name),
+      detail: "No source-scope choice exists for " &
         requestedKind.sourceScopeChoiceLabel() & ".",
       file: prop.sourceFile, line: prop.sourceLine, property: prop.name)
     return
@@ -9167,7 +9236,10 @@ func sourceScopeDiagnosticsForChoice(schema: DesignSystemSchema;
     result.add PropertyEditDiagnostic(kind: pedSchemaViolation,
       message:
         if choice.reason.len > 0: choice.reason
-        else: "This scope has no source-backed writer in the project schema.",
+        else: cannotChangeText(prop.name),
+      detail:
+        if choice.detail.len > 0 or choice.reason.len > 0: choice.detail
+        else: NoScopeWriterDetail,
       file: if choice.sourceFile.len > 0: choice.sourceFile else: prop.sourceFile,
       line: if choice.sourceLine > 0: choice.sourceLine else: prop.sourceLine,
       property: prop.name)
@@ -9228,10 +9300,14 @@ proc sharedDesignEditorFor(editor: EditorVM; prop: PropertyInfo;
     status = sdesReadOnly
     readOnlyReason =
       if choice.reason.len > 0: choice.reason
-      else: "This scope has no source-backed writer in the project schema."
+      else: cannotChangeText(prop.name)
   if readOnlyReason.len > 0:
     diagnostics.add PropertyEditDiagnostic(kind: pedSchemaViolation,
       message: readOnlyReason,
+      detail:
+        if category == sdecUnsupported: ""
+        elif choice.detail.len > 0 or choice.reason.len > 0: choice.detail
+        else: NoScopeWriterDetail,
       file: if choice.sourceFile.len > 0: choice.sourceFile else: prop.sourceFile,
       line: if choice.sourceLine > 0: choice.sourceLine else: prop.sourceLine,
       property: prop.name)
@@ -9370,7 +9446,7 @@ proc planSharedDesignEdit*(editor: EditorVM; property, newValue: string;
 
 proc plannedInspectorCommit(editor: EditorVM; property, value: string;
     scope: SourceScopeChoiceKind; localFallback: string):
-    tuple[plan: SourceEditPlan; refusal: string] =
+    tuple[plan: SourceEditPlan; refusal: Refusal] =
   ## The source plan a row commit of ``value`` at ``scope`` would stage,
   ## planned WITHOUT staging it -- the same planning `commitInspectorValue`
   ## reaches through `editCssProperty` (local instance) or
@@ -9384,18 +9460,15 @@ proc plannedInspectorCommit(editor: EditorVM; property, value: string;
       property: property, newValue: value, kind: pekCss, scope: pesLocal,
       origin: peoInspector))
     if prepared.outcome.status != pesAccepted:
-      for d in prepared.outcome.diagnostics:
-        if d.message.len > 0: return (SourceEditPlan(), d.message)
-      return (SourceEditPlan(), localFallback)
-    return (prepared.transaction.sourceEdit, "")
+      return (SourceEditPlan(),
+        prepared.outcome.diagnostics.firstRefusal(localFallback))
+    return (prepared.transaction.sourceEdit, Refusal())
   let planned = editor.planSharedDesignEdit(property,
     normalizePrimitiveInputValue(property, value), scope)
   if planned.status != pesAccepted:
-    for d in planned.diagnostics:
-      if d.message.len > 0: return (SourceEditPlan(), d.message)
     return (SourceEditPlan(),
-      "This scope has no source-backed writer in the project schema.")
-  (planned.sourceEdit, "")
+      planned.diagnostics.firstRefusal(cannotChangeText(property)))
+  (planned.sourceEdit, Refusal())
 
 proc propertyResetRefusal*(editor: EditorVM; property: string;
     scope: SourceScopeChoiceKind; checkWrite = true): string =
@@ -9427,7 +9500,7 @@ proc propertyResetRefusal*(editor: EditorVM; property: string;
       found = true
       break
   if not found:
-    return "Can't change " & propertyLabel(property) & " on this element."
+    return cannotChangeText(property)
   if prop.value.strip.len == 0:
     return "There is no " & property & " declaration to reset."
   if not editor.workspacePermissions.val.writeSource:
@@ -9475,21 +9548,21 @@ proc propertyResetRefusal*(editor: EditorVM; property: string;
           # planned refusal stays.
           if editor.workspaceEditAdapter.resolveWorkspaceSchema(removal).ok:
             let stated = editor.sourcePlanAdmissionRefusal(removal)
-            if stated.len > 0: return stated
-    return planned.refusal
+            if stated.len > 0: return stated.text
+    return planned.refusal.text
   let plan = planned.plan
   if checkWrite:
-    return editor.sourcePlanCommitRefusal(plan)
+    return editor.sourcePlanCommitRefusal(plan).text
   # Without the file read, still every question the commit asks that reads
   # no file -- the writer's own statement included (`writerEditRefusal`), so
   # a reactively shown Reset (a Fill entry's Delete) is not offered where the
   # writer would refuse the removal for this element.
-  result = editor.sourcePlanAdmissionRefusal(plan)
+  result = editor.sourcePlanAdmissionRefusal(plan).text
   if result.len == 0:
     result = untrack(proc(): string = editor.writerEditRefusal(plan))
 
 proc propertyValueCommitRefusal*(editor: EditorVM; property, value: string;
-    scope: SourceScopeChoiceKind): string =
+    scope: SourceScopeChoiceKind): Refusal =
   ## Why a row commit of ``value`` for ``property`` at ``scope`` would be
   ## refused at the act, or "" when it would be admitted -- asked WITHOUT
   ## staging anything.
@@ -9513,28 +9586,28 @@ proc propertyValueCommitRefusal*(editor: EditorVM; property, value: string;
   let element = editor.inspector.selectedElement.val
   if element.tag.len == 0:
     # Plain words: shown under the field it concerns, so no CSS name.
-    return "Select an element first."
+    return refused("Select an element first.")
   var found = false
   for candidate in element.properties:
     if candidate.name == property:
       found = true
       break
   if not found:
-    return "Can't change " & propertyLabel(property) & " on this element."
+    return refused(cannotChangeText(property))
   if not editor.workspacePermissions.val.writeSource:
-    return "This project is view-only, so changes cannot be saved."
+    return refused(
+      "This project is view-only, so changes cannot be saved.")
   if editor.hasAsyncSourceProject or editor.inspectorSourceCommit != nil:
     let prepared = editor.inspector.preparePropertyEdit(PropertyEditRequest(
       property: property, newValue: value, kind: pekCss,
       scope: if scope == sskLocalInstance: pesLocal else: pesShared,
       origin: peoInspector))
     if prepared.outcome.status != pesAccepted:
-      for d in prepared.outcome.diagnostics:
-        if d.message.len > 0: return d.message
-      return "This edit to " & property & " was rejected."
-    return ""
+      return prepared.outcome.diagnostics.firstRefusal(
+        cannotChangeText(property))
+    return
   let planned = editor.plannedInspectorCommit(property, value, scope,
-    "This edit to " & property & " was rejected.")
+    cannotChangeText(property))
   if planned.refusal.len > 0: return planned.refusal
   editor.sourcePlanCommitRefusal(planned.plan)
 
@@ -9565,6 +9638,8 @@ type
     ok*: bool
     message*: string
       ## The refusal, never empty when ``ok`` is false.
+    detail*: string
+      ## What a programmer needs to know about it (`refusal_log`).
     plan*: SourceEditPlan
 
 const ResponsiveOverrideModes = [
@@ -9642,8 +9717,7 @@ proc responsiveOverrideScope*(editor: EditorVM;
       found = true
       break
   if not found:
-    return (SourceScopeChoice(), "Can't change " & propertyLabel(property) &
-      " on this element.")
+    return (SourceScopeChoice(), cannotChangeText(property))
   var unwritable = -1
   let choices = editor.sourceScopeChoices(prop)
   for i, choice in choices:
@@ -9654,8 +9728,7 @@ proc responsiveOverrideScope*(editor: EditorVM;
     let reason = choices[unwritable].reason
     return (choices[unwritable],
       if reason.len > 0: reason
-      else: "The class rule that owns " & property & " has no source-backed " &
-        "writer in the project schema.")
+      else: cannotChangeText(property))
   (SourceScopeChoice(), "No class rule owns " & property & " for this " &
     "element. A responsive override is written into the element's class " &
     "rule repeated inside a breakpoint, and its other scopes have no rule " &
@@ -9663,24 +9736,26 @@ proc responsiveOverrideScope*(editor: EditorVM;
 
 proc responsiveOverridePlan(editor: EditorVM; property, value,
     previousValue: string; target: ResponsiveOverrideTarget): tuple[
-    plan: SourceEditPlan; refusal: string] =
+    plan: SourceEditPlan; refusal: Refusal] =
   ## The plan a responsive override of ``property`` to ``value`` for
   ## ``target`` would stage, planned without staging it, or the refusal its
   ## commit would give. ``previousValue`` is what the breakpoint's rule
   ## declares for the property now ("" for none), which the write verifies.
   if editor.inspector.selectedElement.val.tag.len == 0:
-    return (SourceEditPlan(), "Select an element before setting a " &
-      "responsive override.")
+    return (SourceEditPlan(), refused("Select an element before " &
+      "setting a responsive override."))
   if not editor.workspacePermissions.val.writeSource:
-    return (SourceEditPlan(), "This project is view-only, so changes cannot be saved.")
+    return (SourceEditPlan(),
+      refused("This project is view-only, so changes cannot be saved."))
   if editor.hasAsyncSourceProject or editor.inspectorSourceCommit != nil:
-    return (SourceEditPlan(), "The native source connection does not write " &
-      "responsive overrides.")
+    return (SourceEditPlan(), refused("The native source connection " &
+      "does not write responsive overrides."))
   if target.refusal.len > 0:
-    return (SourceEditPlan(), target.refusal)
+    return (SourceEditPlan(), refused(target.refusal))
   let scope = editor.responsiveOverrideScope(property)
   if scope.refusal.len > 0:
-    return (SourceEditPlan(), scope.refusal)
+    return (SourceEditPlan(),
+      refused(scope.refusal, scope.choice.detail))
   let planned = editor.plannedInspectorCommit(property, value, sskSharedClass,
     "This " & property & " override was rejected.")
   if planned.refusal.len > 0:
@@ -9696,7 +9771,7 @@ proc responsiveOverridePlan(editor: EditorVM; property, value,
   let refusal = editor.sourcePlanCommitRefusal(plan)
   if refusal.len > 0:
     return (SourceEditPlan(), refusal)
-  (plan, "")
+  (plan, Refusal())
 
 proc responsiveOverrideRefusal*(editor: EditorVM; property, value,
     previousValue: string; target: ResponsiveOverrideTarget): string =
@@ -9704,7 +9779,8 @@ proc responsiveOverrideRefusal*(editor: EditorVM; property, value,
   ## would be refused at the act, or "" -- asked without staging anything
   ## (editor spec "Saving": a refusal the editor can know at the act is made
   ## at the act).
-  editor.responsiveOverridePlan(property, value, previousValue, target).refusal
+  editor.responsiveOverridePlan(property, value, previousValue,
+    target).refusal.text
 
 proc commitResponsiveOverride*(editor: EditorVM; property, value,
     previousValue: string;
@@ -9723,8 +9799,10 @@ proc commitResponsiveOverride*(editor: EditorVM; property, value,
     target)
   if planned.refusal.len > 0:
     editor.inspector.editDiagnostics.val = @[PropertyEditDiagnostic(
-      kind: pedSchemaViolation, message: planned.refusal, property: property)]
-    return ResponsiveOverrideOutcome(ok: false, message: planned.refusal)
+      kind: pedSchemaViolation, message: planned.refusal.text,
+      detail: planned.refusal.detail, property: property)]
+    return ResponsiveOverrideOutcome(ok: false, message: planned.refusal.text,
+      detail: planned.refusal.detail)
   var plan = planned.plan
   editor.inspector.stampHistoryEntry(plan)
   editor.inspector.inheritUnwrittenExpectation(plan)
@@ -9826,7 +9904,8 @@ proc editSharedDesignProperty*(editor: EditorVM; property, newValue: string;
   let admission = editor.sourcePlanCommitRefusal(result.sourceEdit)
   if admission.len > 0:
     let refused = PropertyEditDiagnostic(kind: pedSchemaViolation,
-      message: admission & " Nothing was changed.",
+      message: admission.text & " Nothing was changed.",
+      detail: admission.detail,
       file: result.sourceEdit.file, line: result.sourceEdit.line,
       property: property)
     editor.inspector.editDiagnostics.val = @[refused]
@@ -9840,7 +9919,8 @@ proc editSharedDesignProperty*(editor: EditorVM; property, newValue: string;
     let stale = editor.sourcePlanCommitRefusal(captured)
     if stale.len > 0:
       let refused = PropertyEditDiagnostic(kind: pedSchemaViolation,
-        message: stale & " Nothing was changed.",
+        message: stale.text & " Nothing was changed.",
+        detail: stale.detail,
         file: captured.file, line: captured.line, property: property)
       editor.inspector.editDiagnostics.val = @[refused]
       return SharedDesignEditResult(status: pesRejected, editor: result.editor,
@@ -11911,12 +11991,13 @@ proc componentCommitRefusal(editor: EditorVM;
   ## "Saving": a refusal the editor can know at the act is made at the act).
   ## The admission comes first: the writer's statement is made only about a
   ## plan the schema resolves.
-  var refusal = editor.sourcePlanAdmissionRefusal(plan)
+  var refusal = editor.sourcePlanAdmissionRefusal(plan, onElement = false)
   if refusal.len == 0:
-    refusal = editor.writerEditRefusal(plan)
+    refusal = refused(editor.writerEditRefusal(plan))
   if refusal.len > 0:
+    logRefusal(refusal.text, refusal.detail, plan.file, plan.line, plan.property)
     result.add ComponentVariantDiagnostic(kind: cvdMissingVariantSchema,
-      message: refusal & " Nothing was changed.",
+      message: refusal.text & " Nothing was changed.", detail: refusal.detail,
       component: variant.component, variantKey: variant.variantKey,
       field: plan.property, file: plan.file, line: plan.line)
 
@@ -12365,6 +12446,9 @@ proc failWorkspaceEdit(editor: EditorVM; diagnostics: seq[WorkspaceEditDiagnosti
   editor.previewHoldRelease.val = editor.previewHoldRelease.val + 1
   editor.workspaceEditStage.val = stage
   editor.workspaceEditDiagnostics.val = diagnostics
+  for refused in diagnostics:
+    logRefusal(refused.message, refused.detail, refused.file,
+      property = refused.property, schemaKey = refused.schemaKey)
   editor.workspaceBridgeRecovered.val = false
   WorkspaceEditResult(
     ok: false,
@@ -12469,10 +12553,10 @@ proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
   let resolved = adapter.resolveWorkspaceSchema(plan)
   if not resolved.ok:
     result.diagnostics.add workspaceDiagnostic(wedMissingSchema,
-      UnrepresentableSourceEditMessage,
+      cannotChangeHereText(plan.property),
       file = plan.file,
       schemaKey = if plan.schemaKey.len > 0: plan.schemaKey else: plan.conflictKey,
-      property = plan.property)
+      property = plan.property, detail = UnrepresentableSourceEditDetail)
     return
 
   # Skipped when the entry owns the file: the resolution already knew the
@@ -12483,10 +12567,10 @@ proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
       resolved.entry.file.len > 0 and plan.file.len > 0 and
       resolved.entry.file != plan.file:
     result.diagnostics.add workspaceDiagnostic(wedUnsafeSourceMap,
-      "The source plan file does not match the resolved project schema file.",
+      cannotChangeHereText(plan.property),
       file = plan.file,
       schemaKey = resolved.entry.key,
-      property = plan.property)
+      property = plan.property, detail = SourcePlanFileMismatchDetail)
     return
 
   let targetFile =
@@ -12774,7 +12858,7 @@ proc adoptChat(vm: EditorVM; chat: AgentChatVM) =
          else: " without the `!important` this proposal expects") &
         ", as it stood when the proposal arrived."
 
-proc removalWriteRefusal(editor: EditorVM; plan: SourceEditPlan): string =
+proc removalWriteRefusal(editor: EditorVM; plan: SourceEditPlan): Refusal =
   ## Why the write a removal joins could not remove its declaration, or "".
   ##
   ## Which declaration owns a property is a fact of the file, but it is known
@@ -12804,10 +12888,8 @@ proc removalWriteRefusal(editor: EditorVM; plan: SourceEditPlan): string =
       continue
     if i < journal.high:
       return
-    let reason =
-      if drafted.diagnostics.len > 0: drafted.diagnostics[0].message
-      else: "The " & plan.property & " declaration cannot be removed."
-    return reason
+    return if drafted.diagnostics.len > 0: drafted.diagnostics[0].asRefusal
+      else: refused("The " & plan.property & " declaration cannot be removed.")
 
 proc withRuleOrderedSides(editor: EditorVM;
     transaction: var CSSPropertyEditTransaction): string =
@@ -13424,15 +13506,17 @@ proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnost
     let ownership = sourceJournalOwnershipDiagnostics(@[plan])
     if ownership.len > 0:
       drafted.diagnostics.add workspaceDiagnostic(wedUnsafeSourceMap,
-        ownership[0].message, file = plan.file, property = plan.property)
+        ownership[0].message, file = plan.file, property = plan.property,
+        detail = ownership[0].detail)
     else:
       drafted = adapter.draftWorkspacePlan(drafts,
         editor.stampedForWrite(plan))
     if drafted.ok:
       continue
-    let reason =
-      if drafted.diagnostics.len > 0: drafted.diagnostics[0].message
-      else: "it cannot be written"
+    let why =
+      if drafted.diagnostics.len > 0: drafted.diagnostics[0].asRefusal
+      else: refused("it cannot be written")
+    let reason = why.text
     if plan in before:
       # Already pending before the command: the command would be written
       # together with an edit that cannot be.
@@ -13445,13 +13529,14 @@ proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnost
           " cannot be written (" & reason.strip(chars = {'.', ' '}) &
           "), and this " & action.toLowerAscii & " would be written with it. " &
           "No source was changed.",
-        file: plan.file, line: plan.line, property: plan.property)
+        detail: why.detail, file: plan.file, line: plan.line,
+        property: plan.property)
     var message = reason.replace("Undo/redo refused", action & " refused")
     if not drafted.restoreRefused:
       message = action & " refused: " & message.strip(chars = {' '}) &
         (if message.endsWith("."): "" else: ".") & " No source was changed."
     return PropertyEditDiagnostic(kind: pedSourceConflict,
-      message: message, file: plan.file, line: plan.line,
+      message: message, detail: why.detail, file: plan.file, line: plan.line,
       property: plan.property)
 
 # --------------------------------------------------------------------------- #
@@ -13739,7 +13824,8 @@ proc applyWorkspaceFileEdits*(editor: EditorVM): WorkspaceEditResult {.discardab
     for diagnostic in ownershipDiagnostics:
       diagnostics.add workspaceDiagnostic(wedUnsafeSourceMap,
         diagnostic.message, file = diagnostic.file,
-        schemaKey = "", property = diagnostic.property)
+        schemaKey = "", property = diagnostic.property,
+        detail = diagnostic.detail)
     return editor.failWorkspaceEdit(diagnostics)
 
   let adapterReq = editor.requireWorkspaceAdapter()
@@ -14054,6 +14140,7 @@ func propertyDiagnosticSnapshot(
       severity: "warning",
       category: $diagnostic.kind,
       message: diagnostic.message,
+      detail: diagnostic.detail,
       file: diagnostic.file,
       line: diagnostic.line,
       property: diagnostic.property)
@@ -14066,6 +14153,7 @@ func workspaceDiagnosticSnapshot(
       severity: "error",
       category: $diagnostic.kind,
       message: diagnostic.message,
+      detail: diagnostic.detail,
       file: diagnostic.file,
       property: diagnostic.property)
 
@@ -14111,6 +14199,7 @@ func variantDiagnosticSnapshot(
       severity: "warning",
       category: $diagnostic.kind,
       message: diagnostic.message,
+      detail: diagnostic.detail,
       file: diagnostic.file,
       line: diagnostic.line,
       property: diagnostic.variantKey & "." & diagnostic.field)
@@ -14955,7 +15044,7 @@ proc proposalConflictReason(editor: EditorVM; adapter: WorkspaceEditAdapter;
     plan.expectedOldValue & "` this proposal was made against; re-run the " &
     "proposal against the source as it is now."
 
-proc proposalWriteRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string =
+proc proposalWriteRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): Refusal =
   ## Why the write an acceptance of ``plans`` makes would refuse one of
   ## them, or "": the journal the acceptance leaves -- the pending edits,
   ## then each plan journaled as the acceptance journals it
@@ -14998,15 +15087,15 @@ proc proposalWriteRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string 
       continue
     if i < kept: return
     if drafted.diagnostics.len == 0:
-      return "The " & step.property & " edit cannot be written."
+      return refused("The " & step.property & " edit cannot be written.")
     if not drafted.staleValue:
-      return drafted.diagnostics[0].message
+      return drafted.diagnostics[0].asRefusal
     # The write's coarse check, which speaks of a pending edit and of
     # reloading: nothing of the proposal is pending. The writer's own
     # reason says what the file holds instead ("declares X, not Y"), as a
     # priority refusal does.
-    return editor.proposalConflictReason(adapter, drafts,
-      editor.stampedForWrite(step))
+    return refused(editor.proposalConflictReason(adapter, drafts,
+      editor.stampedForWrite(step)))
   # And the project's review, which the write runs over these same drafted
   # patches before writing anything (`applyWorkspaceFileEdits`): a pure
   # question of the patches, so known at the act. A review that rejects the
@@ -15024,10 +15113,10 @@ proc proposalWriteRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string 
     alone.add drafted.patch
   if alone.len > 0 and not adapter.review(alone).ok: return
   for diagnostic in review.diagnostics:
-    if diagnostic.message.len > 0: return diagnostic.message
-  "The project's review rejected this proposal's edit."
+    if diagnostic.message.len > 0: return diagnostic.asRefusal
+  refused("The project's review rejected this proposal's edit.")
 
-proc proposalJournalRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string =
+proc proposalJournalRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): Refusal =
   ## Why the write would refuse the journal an acceptance of ``plans``
   ## leaves before drafting any of it, or "": the questions
   ## `applyWorkspaceFileEdits` asks of the whole journal, for the plans the
@@ -15046,13 +15135,14 @@ proc proposalJournalRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): strin
   ##   make. (Write permission is asked first by `proposalAcceptRefusal`.)
   for plan in plans:
     let ownership = sourceJournalOwnershipDiagnostics(@[plan])
-    if ownership.len > 0: return ownership[0].message
+    if ownership.len > 0:
+      return refused(ownership[0].message, ownership[0].detail)
   if not editor.hasAsyncSourceProject:
     let adapter = editor.requireWorkspaceAdapter()
     if not adapter.ok and adapter.diagnostics.len > 0:
-      return adapter.diagnostics[0].message
+      return adapter.diagnostics[0].asRefusal
 
-proc proposalAcceptRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string =
+proc proposalAcceptRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): Refusal =
   ## Why accepting ``plans`` is refused at the act, or "" -- the questions an
   ## inspector commit or Reset of the same edit asks before anything moves
   ## (`sourcePlanCommitRefusal`), so an accepted proposal is a commit like
@@ -15083,25 +15173,27 @@ proc proposalAcceptRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string
   ## element renders, and a proposal is an edit of the source with no
   ## element: it is accepted from the chat, whatever the inspector selects.
   if not editor.workspacePermissions.val.writeSource:
-    return "This project is view-only, so changes cannot be saved."
+    return refused(
+      "This project is view-only, so changes cannot be saved.")
   # A native-inspector composition writes only through its native worker,
   # from the inspector's property fields (`stagedWriteRefusal`): a
   # proposal's plans would be journaled and could never be written -- the
   # write failed visibly and left them pending. Its other questions are the
   # worker's, as for its inspector commits; this one is known at the act.
   if editor.stagedWriteRefusal().len > 0:
-    return "This project's native source writer changes source only " &
-      "through the inspector's property fields; this proposal cannot be " &
-      "written."
+    return refused("This project's native source writer changes source " &
+      "only through the inspector's property fields; this proposal cannot " &
+      "be written.")
   # What the write refuses the whole journal for, known from the plans and
   # the composition alone (`proposalJournalRefusal`).
   result = editor.proposalJournalRefusal(plans)
   if result.len > 0: return
   for plan in plans:
     # The value first, as a typed edit is validated before it is planned.
-    result = editor.proposalValueRefusal(plan)
-    if result.len == 0: result = editor.sourcePlanAdmissionRefusal(plan)
-    if result.len == 0: result = editor.writerEditRefusal(plan)
+    result = refused(editor.proposalValueRefusal(plan))
+    if result.len == 0:
+      result = editor.sourcePlanAdmissionRefusal(plan, onElement = false)
+    if result.len == 0: result = refused(editor.writerEditRefusal(plan))
     if result.len == 0: result = editor.removalWriteRefusal(plan)
     if result.len > 0: return
   # And what the write itself would find, drafted now (`proposalWriteRefusal`).
@@ -15149,13 +15241,14 @@ proc acceptAgentProposedEdit*(editor: EditorVM; id: string;
   # proposal (`AgentEditProposal.refusal`).
   let refusal =
     if proposal.status in {aepsAccepted, aepsPartiallyAccepted}:
-      "This proposal is already accepted."
+      refused("This proposal is already accepted.")
     else: editor.proposalAcceptRefusal(accepted)
-  editor.chat.setAgentProposalRefusal(id, refusal)
+  editor.chat.setAgentProposalRefusal(id, refusal.text)
   if refusal.len > 0:
+    logRefusal(refusal.text, refusal.detail)
     return WorkspaceEditResult(ok: false, stage: editor.workspaceEditStage.val,
       diagnostics: @[workspaceDiagnostic(wedPatchFailed,
-        refusal & " Nothing was changed.")])
+        refusal.text & " Nothing was changed.", detail = refusal.detail)])
   for plan in accepted:
     editor.inspector.journalSourceEdit(plan)
   editor.workspaceEditStage.val = wesDirty
@@ -15226,12 +15319,13 @@ proc revertAgentProposedEdit*(editor: EditorVM; id: string): WorkspaceEditResult
         "Agent edit proposal has no reversible source edits.")])
   # Asked at the act, before anything is journaled: a revert the write
   # would refuse is refused here, with the reason on the proposal.
-  let refusal = editor.proposalRevertRefusal(reversals)
-  editor.chat.setAgentProposalRefusal(id, refusal)
+  let refusal = refused(editor.proposalRevertRefusal(reversals))
+  editor.chat.setAgentProposalRefusal(id, refusal.text)
   if refusal.len > 0:
+    logRefusal(refusal.text, refusal.detail)
     return WorkspaceEditResult(ok: false, stage: editor.workspaceEditStage.val,
       diagnostics: @[workspaceDiagnostic(wedPatchFailed,
-        refusal & " Nothing was changed.")])
+        refusal.text & " Nothing was changed.", detail = refusal.detail)])
   for plan in reversals:
     editor.inspector.journalSourceEdit(plan)
   editor.workspaceEditStage.val = wesDirty
