@@ -1,8 +1,9 @@
 ## Whether a value is valid for a CSS property at parse time, as the CSS
 ## specifications define it (CSS Syntax 3 §5, CSS Values 4 and 5).
 ##
-## `validateCssValue` is the one entry of this library. It says what is wrong
-## and where; the words for people are the caller's.
+## `validateCssValue`, and `validateCssPart` for one part of a value, are the
+## entries of this library. They say what is wrong and where; the words for
+## people are the caller's.
 
 import isonim/css/values/grammar
 import isonim/css/values/prose
@@ -74,9 +75,9 @@ func endsInEscape(text: string): bool =
     if text[k] != '\\': break
     result = not result
 
-proc validateCssValue*(property, text: string): CssVerdict =
-  ## ``property`` in lower case, a custom property as `--name`. ``text`` is
-  ## the value alone, without a priority.
+proc judge(property, text: string; whole: bool): CssVerdict =
+  ## ``property`` may also be a type. ``whole``: ``text`` is all of a
+  ## declaration's value.
   let all = cssTokens(text)
   let tokens = withoutSpace(all)
   if not isCssValueText(all) or endsInEscape(text): return CssVerdict(kind: cvkNotAValue)
@@ -91,7 +92,7 @@ proc validateCssValue*(property, text: string): CssVerdict =
   of crGood: return CssVerdict(kind: cvkValid)
   of crNone: discard
   if custom: return CssVerdict(kind: cvkValid)
-  if tokens.len == 1 and tokens[0].kind == ctkIdent and
+  if whole and tokens.len == 1 and tokens[0].kind == ctkIdent and
       asciiLower(tokens[0].value) in cssWideKeywords:
     return CssVerdict(kind: cvkValid)
   if not hasCssDefinition(property): return CssVerdict(kind: cvkNoDefinition)
@@ -107,3 +108,13 @@ proc validateCssValue*(property, text: string): CssVerdict =
     result.after = token.after
     if token.kind == ctkFunction:
       result.after = tokens[afterBlock(tokens, match.farthest) - 1].after
+
+proc validateCssValue*(property, text: string): CssVerdict =
+  ## ``property`` in lower case, a custom property as `--name`. ``text`` is
+  ## the value alone, without a priority.
+  judge(property, text, whole = true)
+
+proc validateCssPart*(kind, text: string): CssVerdict =
+  ## Whether ``text`` can stand where a value has a part of the type ``kind``,
+  ## written as in a definition: `<length [0,∞]>`, `<color>`.
+  judge(kind, text, whole = false)

@@ -193,6 +193,10 @@ func parseRawCss*(text: string): RawCssParse =
         return RawCssParse(error: "Unterminated comment in the raw CSS.")
       current.add ' '
       i = close + 1
+    elif c == '\\' and i + 1 < text.len and text[i + 1] != '\n':
+      # An escape: the next character is text (`var(--a\;b)`).
+      current.add c & text[i + 1]
+      inc i
     elif c in {'"', '\''}:
       quote = c
       current.add c

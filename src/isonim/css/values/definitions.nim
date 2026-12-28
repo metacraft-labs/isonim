@@ -840,8 +840,8 @@ const cssTypeDefinitions*: seq[tuple[name, syntax: string]] = @[
   # Local: In prose: Filter Effects 1 §6.1, negative values are not allowed.
   ("brightness()", "brightness( [ <number [0,∞]> | <percentage [0,∞]> ]? )"),
   ("calc-size()", "calc-size( <calc-size-basis>, <calc-sum> )"),
-  # Local: In prose: CSS Sizing 4 §7, a sizing keyword also stands for a sizing function such as fit-content().
-  ("calc-size-basis", "[ <size-keyword> | fit-content( <length-percentage [0,∞]> ) | <calc-sum> | <calc-size()> | any ]"),
+  # Local: In prose: CSS Sizing 4 §7, a sizing keyword also stands for a related sizing function, fit-content() or stretch().
+  ("calc-size-basis", "[ <size-keyword> | fit-content( <length-percentage [0,∞]> ) | stretch( <length-percentage [0,∞]> ) | <calc-sum> | <calc-size()> | any ]"),
   ("cf-image", "[ <image> | <color> ] && <percentage [0,100]>?"),
   ("change()", "change()"),
   # Local: In prose: CSS Images 4 §3.2, one or two sizes, and only one for a circle.

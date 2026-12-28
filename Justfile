@@ -2724,7 +2724,7 @@ test-css-values:
     #!/usr/bin/env bash
     set -euo pipefail
     python3 tests/test_css_grammar_data.py
-    for stem in test_css_values_tokenizer test_css_values_math test_css_values_math_corpus test_css_values_grammar test_css_values_substitution test_css_values_bounded_work test_css_values_corpus test_css_values_verdicts test_css_values_refusal_words test_editor_aspect_ratio_zero_note; do
+    for stem in test_css_values_tokenizer test_css_values_math test_css_values_math_corpus test_css_values_grammar test_css_values_substitution test_css_values_bounded_work test_css_values_corpus test_css_values_verdicts test_css_values_refusal_words test_editor_aspect_ratio_zero_note test_css_values_compound_fields test_css_values_row_units test_css_values_read_back test_css_values_proposal_acceptance; do
       {{rq}} nim c -r --out:build/"$stem" tests/"$stem".nim
       {{rq}} nim js -d:nodejs --out:build/"$stem".js tests/"$stem".nim
       python3 tools/run_nim_js_test.py build/"$stem".js

@@ -809,7 +809,8 @@ suite "the shadow editor":
       vm.write()
       # A field takes a length; anything else is refused and changes nothing.
       r.typeInto(blur, "soft")
-      check panel.message("data-shadow-message") == "Blur: type a length (soft)."
+      check panel.message("data-shadow-message") == "Shadow blur " &
+        "cannot take 'soft'. It takes a length of 0 or more."
       check vm.value(shadowProperty) == "0px 4px 30px rgba(15, 23, 42, 0.12)"
       check r.inputValue(blur) == "30px"
       let spread = editor.labelled("Shadow spread")
@@ -1217,7 +1218,8 @@ suite "compound number fields follow the property row's numeric rules":
       check vm.stacks == (6, 0)
       # A space before the unit is two values, refused.
       r.typeInto(blur, "2 px")
-      check panel.message("data-shadow-message") == "Blur: type a length (2 px)."
+      check panel.message("data-shadow-message") == "Shadow blur " &
+        "cannot take '2'. A length needs a unit, such as 2px. It takes a length of 0 or more."
       check vm.stacks == (6, 0)
       # A step moves the value and writes it formatted, in its unit.
       r.typeInto(blur, "1.50")

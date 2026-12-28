@@ -111,9 +111,11 @@ func reservedNames(definition: string): seq[string] =
   of "single-transition-property": @["none"]  # CSS Transitions 1 §2.1
   else: @[]
 
-func isReserved(name: string; reserved: openArray[string]): bool =
+func isReserved(name, written: string; reserved: openArray[string]): bool =
+  ## ``name`` is the lower case of ``written``: a keyword is excluded in any
+  ## case, the start of a name as it is.
   for word in reserved:
-    if name == word or word[^1] == '*' and name.startsWith(word[0 .. ^2]):
+    if name == word or word[^1] == '*' and written.startsWith(word[0 .. ^2]):
       return true
 
 var
@@ -289,7 +291,10 @@ proc root(name: string): Node =
     for (property, syntax) in cssPropertyDefinitions: sources[property] = syntax
     for (kind, syntax) in cssTypeDefinitions: sources["<" & kind & ">"] = syntax
   if name in roots: return roots[name]
-  if name notin sources: return nil
+  if name notin sources:
+    # One type with its range, as a definition writes it.
+    if not name.startsWith("<"): return nil
+    sources[name] = name
   var r = Reader(text: sources[name], owner: name.strip(chars = {'<', '>'}))
   result = r.readChoice()
   r.skipSpace()
@@ -368,7 +373,7 @@ proc terminalEnds(m: var Matcher; node: Node; at: int): Ends =
     of nkMark:
       if token.isMark(node.name): result.add at + 1
     else:
-      if node.reserved.len == 0 or not m.names[at].isReserved(node.reserved):
+      if node.reserved.len == 0 or not m.names[at].isReserved(token.value, node.reserved):
         for place in matchCssType(node.name, m.text, m.tokens, at, node.range,
             node.percentages, m.known): result.add place
   if result.isNil: m.miss(node, at)
@@ -510,15 +515,13 @@ proc matchCssProperty*(property, text: string; tokens: seq[CssToken]): CssMatch
 
 proc keepsSizeKeywords(m: Matcher; property: string): bool =
   ## CSS Sizing 4, calc-size(): a keyword it starts from is one the property
-  ## takes by itself, and so is `fit-content()`.
+  ## takes by itself. Every property that takes `calc-size()` takes
+  ## `fit-content()` and `stretch()`.
   for at, token in m.tokens:
     if token.kind != ctkFunction or m.names[at] != "calc-size": continue
-    let word =
-      if m.tokens[at + 1].kind == ctkIdent: m.names[at + 1]
-      elif m.names[at + 1] == "fit-content": "fit-content(1px)"
-      else: "any"
-    if word != "any":
-      if not matchCssProperty(property, word, cssTokens(word)).ok: return false
+    let basis = m.tokens[at + 1]
+    if basis.kind == ctkIdent and m.names[at + 1] != "any" and
+        not matchCssProperty(property, basis.value, @[basis]).ok: return false
   true
 
 proc cssTypeStarts*(kind: string): seq[string] =

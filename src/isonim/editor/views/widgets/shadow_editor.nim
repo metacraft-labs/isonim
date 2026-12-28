@@ -36,7 +36,9 @@ import isonim/core/[signals, computation, owner]
 from isonim/core/batch import untrack
 import isonim/dsl/ui
 import isonim/editor/viewmodels
+import isonim/css/values/validation
 import isonim/editor/css_compound_values
+import isonim/editor/css_refusal_words
 import isonim/editor/numeric_precision
 import isonim/editor/views/view_lifecycle
 import ./advanced_controls
@@ -398,14 +400,23 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
         if layerRefusal().len > 0 and base().len == 0: ""
         else: get(layerNow()),
       commit: proc(text: string): bool =
+        # The part is judged by itself: in the list a keyword would be read
+        # as another part, and move the lengths after it.
+        let verdict = validateCssPart(
+          if minimum.isSome: "<length [0,∞]>" else: "<length>", text)
+        if verdict.kind != cvkValid:
+          reject(cssPartRefusalWords(ariaLabel, text, verdict))
+          return false
         var layer = untrack(base)[untrack(layerIndex)]
         put(layer, text)
-        # The field takes a length; what is not one is refused here rather
-        # than written into the list as a colour.
-        let checked = parseCssShadowList(serializeCssShadowLayer(layer))
-        if not checked.ok or checked.layers.len != 1 or
-            checked.layers[0].color != layer.color:
-          reject(label & ": type a length (" & text & ").")
+        # A variable may stand for any part, or several (`var(--a) red`), so
+        # the list would not read back as it was written.
+        let written = serializeCssShadowLayer(layer)
+        var checked = parseCssShadowList(written)
+        if checked.ok and checked.layers.len == 1: put(checked.layers[0], text)
+        if not checked.ok or serializeCssShadowList(checked.layers) != written:
+          reject(ariaLabel & " cannot take '" & text & "'. A value with a " &
+            "variable is written as text, in the " & shadowProperty & " row.")
           return false
         commitLayers(withLayer(layer), label),
       draft: proc(text: string) =

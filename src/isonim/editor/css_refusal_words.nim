@@ -200,9 +200,8 @@ func brokenText(text: string): string =
   if hasBlock: "a part in { } can only be the whole value."
   else: "the \\ at its end has nothing after it."
 
-proc cssRefusalWords*(property, text: string; verdict: CssVerdict): string =
-  ## Why ``text`` is no value of ``property``, or "" when it is one.
-  let name = "`" & property & "`"
+proc refusalWords(name, property, text: string; verdict: CssVerdict): string =
+  ## ``property`` is "" for a part of a value.
   case verdict.kind
   of cvkValid, cvkEmpty: ""
   of cvkNotAValue:
@@ -255,3 +254,12 @@ proc cssRefusalWords*(property, text: string; verdict: CssVerdict): string =
         ". " & (if problem.len > 0: problem & " " else: "") &
         "It takes " & expectedWords(verdict.expected) &
         (if place.len > 0: " there." else: ".")
+
+proc cssRefusalWords*(property, text: string; verdict: CssVerdict): string =
+  ## Why ``text`` is no value of ``property``, or "" when it is one.
+  refusalWords("`" & property & "`", property, text, verdict)
+
+proc cssPartRefusalWords*(field, text: string; verdict: CssVerdict): string =
+  ## Why ``text`` is nothing for the part of a value the control ``field``
+  ## edits, or "".
+  refusalWords(field, "", text, verdict)

@@ -14996,14 +14996,25 @@ proc proposalValueRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   var named = plan.property
   var reasons: seq[string] = @[]
   var judged = false
-  if plan.planKind == cspTokenUpdate and plan.tokenName.len > 0:
-    for token in editor.foundations.tokens.val:
-      if token.key.sameTokenKey(plan.tokenName):
-        judged = true
-        named = "the " & token.key & " token"
-        for diagnostic in editor.validateFoundationTokenEdit(token, value):
-          reasons.add diagnostic.message
+  # A token plan is judged by the declaration it writes, not by the name it
+  # carries: with the key of a class rule it writes that rule.
+  let tokens = editor.foundations.tokens.val
+  var owner = -1
+  if plan.planKind == cspTokenUpdate:
+    for i, token in tokens:
+      if token.schemaKey.len > 0 and token.schemaKey == resolved.entry.key:
+        owner = i
         break
+    if owner < 0 and resolved.entry.kind == wskToken:
+      for i, token in tokens:
+        if token.key.sameTokenKey(plan.tokenName):
+          owner = i
+          break
+  if owner >= 0:
+    judged = true
+    named = "the " & tokens[owner].key & " token"
+    for diagnostic in editor.validateFoundationTokenEdit(tokens[owner], value):
+      reasons.add diagnostic.message
   if not judged:
     if value.strip().len == 0:
       reasons.add EmptyProposalValueReason

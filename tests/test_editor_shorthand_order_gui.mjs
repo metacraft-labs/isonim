@@ -449,6 +449,15 @@ try {
   assert.equal(await field('Padding right').inputValue(),'var(--wl-space-card)');
   cases.push('a commented-out rule with an unbalanced brace is not read as the card rule');
 
+  // 19a. An escaped quote or bracket before the shorthand is text: the
+  // declarations after it are still read (CSS Syntax 3 §4.3.7).
+  for(const name of ["a\\'b",'a\\(b']){
+    await open('font-family: '+name+'; padding: var(--wl-space-card); padding-top: 24px;');
+    await assertPoll(()=>rendered('padding-'),['24px','16px','16px','16px'],'the variable renders after '+name);
+    assert.equal(await field('Padding right').inputValue(),'var(--wl-space-card)',name);
+  }
+  cases.push('an escaped quote or bracket does not hide the declarations after it');
+
   // 20. The shorthand changed in place in the preview's CSSOM, the <style>
   // text now stale: the stale variable is not reported (review r3, N2b).
   await open('padding: var(--wl-space-card); padding-top: 24px;');

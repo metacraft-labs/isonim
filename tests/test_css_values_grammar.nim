@@ -108,8 +108,8 @@ suite "CSS value definitions":
     refuses "transition-property", "opacity, none"
     takes "transition-property", "none", "opacity, foo"
     refuses "will-change", "all", "opacity, auto"
-    takes "view-transition-name", "none", "card", "-ua", "a-ua-"
-    refuses "view-transition-name", "auto", "Match-Element", "-ua-card", "-UA-card", "none none"
+    takes "view-transition-name", "none", "card", "-ua", "a-ua-", "-UA-card"
+    refuses "view-transition-name", "auto", "Match-Element", "-ua-card", "none none"
     takes "view-transition-class", "none", "a auto"
     refuses "view-transition-class", "a none", "none none"
     takes "color-scheme", "normal", "light dark", "only light", "dark only", "sepia"
@@ -193,7 +193,8 @@ suite "CSS value definitions":
   test "calc-size() calculates with the size it is given":
     takes "width", "calc-size(auto, size * 2 + 10%)", "calc-size(min-content, SIZE)",
       "calc-size(calc-size(any, 1px), size)", "calc-size(any, 1px + 10%)",
-      "calc-size(10px + 5%, size)", "calc-size(fit-content(10px), size)"
+      "calc-size(10px + 5%, size)", "calc-size(fit-content(10px), size)",
+      "calc-size(stretch(10px), size)"
     refuses "width", "calc-size(auto, size * size)", "calc-size(auto, 2)", "calc(size)",
       "calc-size(any, size / 2)", "calc-size(size, size)", "calc-size(2 * size, size)"
     # It starts only from a keyword the property has.

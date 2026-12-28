@@ -35,7 +35,8 @@
 ## Inputs"). `compoundNumber` is for display only (positions in pixels).
 
 import std/[math, strutils]
-from isonim/css/values/math as css_math import isCssMathFunction
+from isonim/css/values/math as css_math import cssMathType, isCssMathFunction,
+  isOfBase, cbtLength
 
 import isonim/editor/css_color_literal
 import isonim/editor/numeric_precision
@@ -750,7 +751,7 @@ type
   CssShadowLayer* = object
     inset*: bool
     x*, y*, blur*, spread*: string
-      ## Lengths as written (`8px`, `0`, `0.5rem`); blur and spread are ""
+      ## Lengths as written (`8px`, `0`, `calc(1px + 1em)`); blur and spread are ""
       ## when the source leaves them out.
     color*: string
       ## As written, or "" for `currentcolor` by omission.
@@ -767,13 +768,15 @@ func parseCssShadowLayer(text: string; layer: var CssShadowLayer): string =
   var colorParts: seq[string] = @[]
   var lengthsDone = false
   for token in splitTopLevelWhitespace(text):
-    if isComputed(token):
+    # A calculation in a shadow can only be one of its lengths.
+    let calculated = cssMathType(token).isOfBase(cbtLength)
+    if isComputed(token) and not calculated:
       return "it has a computed value (" & token & ")"
     if token.toLowerAscii() == "inset":
       if layer.inset: return "inset is written twice"
       layer.inset = true
       if lengths.len > 0: lengthsDone = true
-    elif isCssLength(token):
+    elif calculated or isCssLength(token):
       if lengthsDone: return "its lengths are not written together"
       if colorParts.len > 0 and lengths.len == 0: discard
       lengths.add token

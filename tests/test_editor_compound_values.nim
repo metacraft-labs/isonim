@@ -192,9 +192,9 @@ suite "shadows":
         ("1px 2px -3px red", "cannot be negative"),
         ("var(--shadow)", "variable"),
         ("inset inset 1px 2px", "twice"),
-        ("0 0 calc(2px + 1px) red", "computed"),
-        ("0 0 round(3px, 1px)", "computed"), ("0 0 ABS(2px) red", "computed"),
-        ("0 4px max(8px, 1em)", "computed"),
+        ("0 0 calc(2s + 1s) red", "computed"),
+        ("0 0 env(blur) red", "computed"),
+        ("0 0 max(50%, 1px) red", "computed"),
         ("0 4px 8px red /* soft */", "comment")]:
       let parsed = parseCssShadowList(text)
       check not parsed.ok
@@ -207,7 +207,10 @@ suite "shadows":
         # Lengths are numbers: units in lower case (editor spec "Numeric
         # Inputs", approved 2026-11-03); the colour as authored.
         ("red 1PX 2PX", "1px 2px red"),
-        ("inset 0 0 0 1px currentcolor", "inset 0 0 0 1px currentcolor")]:
+        ("inset 0 0 0 1px currentcolor", "inset 0 0 0 1px currentcolor"),
+        # A calculated length is a length, kept as written.
+        ("0 0 round(3px, 1px)", "0 0 round(3px, 1px)"),
+        ("red 0 ABS(2px) calc(var(--b) * 1px)", "0 ABS(2px) calc(var(--b) * 1px) red")]:
       let parsed = parseCssShadowList(text)
       check parsed.ok
       check serializeCssShadowList(parsed.layers) == written

@@ -2205,7 +2205,8 @@ __ISONIM_SCENE_GRAPH_WALK__
         else if (c === quote) quote = '';
         continue;
       }
-      if (c === '"' || c === "'") quote = c;
+      if (c === '\\') i++;
+      else if (c === '"' || c === "'") quote = c;
       else if (c === '(') depth++;
       else if (c === ')') depth--;
       else if (c === ';' && depth === 0) {

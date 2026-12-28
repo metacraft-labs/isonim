@@ -38,6 +38,16 @@ suite "Work of matching a CSS value":
     check many.steps < few.steps * 5 div 2
     check few.steps > 100
 
+  test "anchors within anchors are counted, and add the same work each":
+    proc nested(depth: int): CssVerdict =
+      validateCssValue("top", "calc(" & "anchor(top, ".repeat(depth) & "1px" &
+        ")".repeat(depth) & " + 1px)")
+    let (few, many) = (nested(15), nested(30))
+    checkpoint $few.steps & " and " & $many.steps
+    check few.kind == cvkValid and many.kind == cvkValid
+    check few.steps > 15 * 3
+    check many.steps < few.steps * 5 div 2
+
   test "nesting is read to the depth CSS asks for, and has an end":
     # Every kind of value here is a function that may hold its like. Beyond
     # the limit the value is refused, whatever the depth: matching is
