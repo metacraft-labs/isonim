@@ -14,8 +14,10 @@ type
     cvkValid
     cvkEmpty            ## Nothing but whitespace and comments.
     cvkNotAValue        ## No declaration value: open or stray brackets, an
-                        ## open string, `;`, `!`, or a last backslash that
-                        ## would escape what follows the value.
+                        ## open string, `;`, `!`, a `{}` block beside something
+                        ## else, or a last backslash that would escape what
+                        ## follows the value.
+    cvkTooDeep          ## Functions and brackets nested deeper than is read.
     cvkBadReference     ## A malformed `var()`, `env()`, `attr()`, `if()` or
                         ## `inherit()`, named in ``name``.
     cvkUnsupported      ## A substitution function not supported here, named in
@@ -35,6 +37,32 @@ type
     steps*: int
       ## The work the match took.
 
+const maxNesting = 64
+  ## CSS asks for 32 levels in a calculation (CSS Values 4 §10.8) and names no
+  ## number elsewhere. Matching is recursive, and a browser's stack ends at
+  ## about 280 levels.
+
+func nesting(tokens: openArray[CssToken]): int =
+  ## The deepest level of functions and brackets.
+  var level = 0
+  for token in tokens:
+    case token.kind
+    of ctkFunction, ctkOpenParen, ctkOpenSquare, ctkOpenBrace:
+      inc level
+      result = max(result, level)
+    of ctkCloseParen, ctkCloseSquare, ctkCloseBrace: dec level
+    else: discard
+
+func hasBlockBesideText(tokens: openArray[CssToken]): bool =
+  ## A `{}` block outside of a function can only be the whole value (CSS
+  ## Syntax 3 §5.5.6, consume a declaration).
+  var at = 0
+  while at < tokens.len:
+    if tokens[at].kind == ctkOpenBrace:
+      return at > 0 or afterBlock(tokens, at) < tokens.len
+    at = if tokens[at].kind in {ctkFunction, ctkOpenParen, ctkOpenSquare}:
+      afterBlock(tokens, at) else: at + 1
+
 func endsInEscape(text: string): bool =
   ## Whether the text ends in a backslash that escapes nothing in it.
   for k in countdown(text.high, 0):
@@ -48,14 +76,16 @@ proc validateCssValue*(property, text: string): CssVerdict =
   let tokens = withoutSpace(all)
   if not isCssValueText(all) or endsInEscape(text): return CssVerdict(kind: cvkNotAValue)
   if tokens.len == 0: return CssVerdict(kind: cvkEmpty)
-  let (state, name) = cssReferences(tokens)
+  if nesting(tokens) > maxNesting: return CssVerdict(kind: cvkTooDeep)
+  let custom = property.len > 2 and property[0 .. 1] == "--"
+  if not custom and hasBlockBesideText(tokens): return CssVerdict(kind: cvkNotAValue)
+  let (state, name) = cssReferences(text, tokens)
   case state
   of crMalformed: return CssVerdict(kind: cvkBadReference, name: name)
   of crUnsupported: return CssVerdict(kind: cvkUnsupported, name: name)
   of crGood: return CssVerdict(kind: cvkValid)
   of crNone: discard
-  if property.len > 2 and property[0 .. 1] == "--":
-    return CssVerdict(kind: cvkValid)
+  if custom: return CssVerdict(kind: cvkValid)
   if tokens.len == 1 and tokens[0].kind == ctkIdent and
       asciiLower(tokens[0].value) in cssWideKeywords:
     return CssVerdict(kind: cvkValid)

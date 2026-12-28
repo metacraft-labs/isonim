@@ -1,14 +1,18 @@
 ## Rules the CSS specifications state in prose beside a value definition and
 ## that no definition can express.
 
+import std/strutils
+import isonim/css/values/math
 import isonim/css/values/tokenizer
 import isonim/css/values/types
 
-func isFactor(text: string; tokens: openArray[CssToken]; at: int): bool =
+func isFactor(text: string; tokens: openArray[CssToken]; at: int;
+    known: openArray[CssKnownPart]): bool =
   tokens[at].kind in {ctkNumber, ctkFunction} and
-    matchCssType("number", text, tokens, at).len > 0
+    matchCssType("number", text, tokens, at, known = known).len > 0
 
-func isFlex(text: string; tokens: openArray[CssToken]): bool =
+func isFlex(text: string; tokens: openArray[CssToken];
+    known: openArray[CssKnownPart]): bool =
   ## CSS Flexbox 1 §7.1.1: a zero without a unit is a flex factor unless two
   ## factors stand before it. So `0 1 1` has three factors and no basis.
   if tokens[0].kind != ctkNumber: return true
@@ -16,7 +20,7 @@ func isFlex(text: string; tokens: openArray[CssToken]): bool =
   var last = 0
   var at = 0
   while at < tokens.len:
-    if not isFactor(text, tokens, at): return true
+    if not isFactor(text, tokens, at, known): return true
     inc factors
     last = at
     at = if tokens[at].kind == ctkFunction: afterBlock(tokens, at) else: at + 1
@@ -24,16 +28,19 @@ func isFlex(text: string; tokens: openArray[CssToken]): bool =
 
 func areaCells(row: string; cells: var seq[string]): bool =
   ## The cell names of one string, "" for an empty cell. False for a character
-  ## no cell can hold.
-  for token in cssTokens(row):
-    case token.kind
-    of ctkWhitespace: discard
-    of ctkIdent:
-      cells.add token.value
-    of ctkDelim:
-      if token.value != ".": return false
-      # A run of dots is one cell.
-      if token.first == 0 or row[token.first - 1] != '.': cells.add ""
+  ## no cell can hold. A name is a run of the characters of identifiers and may
+  ## start with any of them, so `1st` is one.
+  const nameChars = Letters + Digits + {'-', '_', '\x80'..'\xff'}
+  var at = 0
+  while at < row.len:
+    let first = at
+    if row[at] in cssWhitespace: inc at
+    elif row[at] == '.':
+      while at < row.len and row[at] == '.': inc at
+      cells.add ""
+    elif row[at] in nameChars:
+      while at < row.len and row[at] in nameChars: inc at
+      cells.add row[first ..< at]
     else: return false
   true
 
@@ -63,10 +70,41 @@ func isGridAreas(tokens: openArray[CssToken]): bool =
           if rows[between][column] != name: return false
   true
 
-func obeysProse*(property, text: string; tokens: openArray[CssToken]): bool =
+func isSubgrid(tokens: openArray[CssToken]): bool =
+  ## CSS Grid 2 §7.2.3.2: one `repeat(auto-fill, ...)` in the names of a
+  ## `subgrid`.
+  var fills = 0
+  for at, token in tokens:
+    if token.isDelim('/'): fills = 0
+    elif token.kind == ctkFunction and at + 1 < tokens.len and
+        asciiLower(token.value) == "repeat" and
+        asciiLower(tokens[at + 1].value) == "auto-fill":
+      # In a track list the definition allows only one by itself.
+      inc fills
+      if fills > 1: return false
+  true
+
+func isImageSetOnce(tokens: openArray[CssToken]): bool =
+  ## CSS Images 4 §2.4: no `image-set()` inside of another, at any depth.
+  var at = 0
+  while at < tokens.len:
+    if tokens[at].kind == ctkFunction and asciiLower(tokens[at].value) == "image-set":
+      let after = afterBlock(tokens, at)
+      for k in at + 1 ..< after:
+        if tokens[k].kind == ctkFunction and asciiLower(tokens[k].value) == "image-set":
+          return false
+      at = after
+    else: inc at
+  true
+
+func obeysProse*(property, text: string; tokens: openArray[CssToken];
+    known: openArray[CssKnownPart]): bool =
   ## Whether a value that matches the definition of ``property`` keeps the
   ## rules its specification adds.
+  if not isImageSetOnce(tokens): return false
   case property
-  of "flex": isFlex(text, tokens)
-  of "grid", "grid-template", "grid-template-areas": isGridAreas(tokens)
+  of "flex": isFlex(text, tokens, known)
+  of "grid-template-areas": isGridAreas(tokens)
+  of "grid", "grid-template": isGridAreas(tokens) and isSubgrid(tokens)
+  of "grid-template-columns", "grid-template-rows": isSubgrid(tokens)
   else: true

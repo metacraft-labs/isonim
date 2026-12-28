@@ -8,8 +8,32 @@
       "append": "| -webkit-box | -webkit-inline-box",
       "reason": "Legacy line clamping needs them: CSS Overflow 4, Legacy compatibility for line clamping."
     },
+    "overflow-block": {
+      "append": "| overlay",
+      "reason": "In prose: CSS Overflow 3 §3.1, `overlay` is an older name of `auto`."
+    },
+    "overflow-inline": {
+      "append": "| overlay",
+      "reason": "In prose: CSS Overflow 3 §3.1, `overlay` is an older name of `auto`."
+    },
+    "overflow-x": {
+      "append": "| overlay",
+      "reason": "In prose: CSS Overflow 3 §3.1, `overlay` is an older name of `auto`."
+    },
+    "overflow-y": {
+      "append": "| overlay",
+      "reason": "In prose: CSS Overflow 3 §3.1, `overlay` is an older name of `auto`."
+    },
     "stroke-dasharray": {
       "syntax": "none | [ <length-percentage [0,∞]> | <number [0,∞]> ]+#",
+      "reason": "In prose: SVG 2 §13.5, a negative value is invalid."
+    },
+    "stroke-linejoin": {
+      "append": "| miter-clip",
+      "reason": "SVG 2 §13.5 has it; the data has the newer CSS Fill and Stroke 3 alone."
+    },
+    "stroke-miterlimit": {
+      "syntax": "<number [0,∞]>",
       "reason": "In prose: SVG 2 §13.5, a negative value is invalid."
     },
     "stroke-width": {
@@ -21,8 +45,8 @@
       "reason": "In prose: CSS Text 4 §7.1, the string must be a single character."
     },
     "transition": {
-      "syntax": "<single-transition># | none || <time> || <easing-function> || <time> || <transition-behavior-value>",
-      "reason": "In prose: CSS Transitions 1 §2.5, `none` only where the list has one item."
+      "syntax": "<single-transition># | none || <time [0s,∞]> || <easing-function> || <time> || <transition-behavior-value>",
+      "reason": "In prose: CSS Transitions 1 §2.2 and §2.5, a duration is never negative, and `none` stands only where the list has one item."
     }
   },
   "types": {
@@ -95,8 +119,8 @@
       "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
     },
     "single-transition": {
-      "syntax": "<single-transition-property> || <time> || <easing-function> || <time> || <transition-behavior-value>",
-      "reason": "In prose: CSS Transitions 1 §2.5, `none` only where the list has one item; see `transition`."
+      "syntax": "<single-transition-property> || <time [0s,∞]> || <easing-function> || <time> || <transition-behavior-value>",
+      "reason": "In prose: CSS Transitions 1 §2.2 and §2.5, a duration is never negative, and `none` stands only where the list has one item; see `transition`."
     },
     "size-keyword": {
       "syntax": "auto | min-content | max-content | fit-content | stretch | contain | content",
@@ -105,6 +129,10 @@
     "steps()": {
       "syntax": "steps( <integer [1,∞]> , [ jump-start | jump-end | jump-both | start | end ]? ) | steps( <integer [2,∞]> , jump-none )",
       "reason": "In prose: CSS Easing Functions 1 §2.3, at least one step, and two with jump-none."
+    },
+    "symbols()": {
+      "syntax": "symbols( [ alphabetic | numeric ] [ <string> | <image> ]{2,} ) | symbols( [ cyclic | symbolic | fixed ]? [ <string> | <image> ]+ )",
+      "reason": "In prose: CSS Counter Styles 3, symbols(), at least two symbols where they are digits or letters."
     },
     "target-name": {
       "syntax": "<string>",

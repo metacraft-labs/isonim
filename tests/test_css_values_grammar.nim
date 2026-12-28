@@ -145,6 +145,9 @@ suite "CSS value definitions":
     refuses "grid-template-areas", "'a b' 'a'", "''", "'a b' 'b a'", "'a b a'",
       "'a a' 'a b'", "'. a' 'a a'", "'a .' 'a a'",
       "'a $'", "'a b' 'c b' 'a b'"
+    # A name in the string may start with any of its characters.
+    takes "grid-template-areas", "'1st 2nd'", "'1 2'", "'1e3 -'", "'--a a.b'"
+    refuses "grid-template-areas", "'a/b'", "'a(b)'"
     takes "grid-template", "'a b' 10px 'a c' / 1fr 2fr"
     refuses "grid-template", "'a b' 10px 'a' / 1fr 2fr"
     takes "transition-timing-function", "steps(1)", "steps(2, jump-none)", "linear(0)"
@@ -157,10 +160,68 @@ suite "CSS value definitions":
     refuses "background-image", "radial-gradient(circle 10px 20px, red, blue)"
     takes "stroke", "red", "url(#a) none", "context-fill"
     refuses "stroke-width", "-1px"
+    takes "stroke-miterlimit", "0", "4"
+    refuses "stroke-miterlimit", "-1"
+    takes "stroke-linejoin", "miter-clip", "miter round"
+    takes "overflow", "overlay", "hidden overlay"
+    takes "transition", "-1s", "1s -2s", "-1s 2s"
+    refuses "transition", "-1s -2s", "opacity -1s -1s"
+    takes "list-style-type", "symbols(alphabetic 'a' 'b')", "symbols('a')"
+    refuses "list-style-type", "symbols(alphabetic 'a')", "symbols(numeric 'a')"
+    takes "background-image", "image-set(url(a) 1x, 'b' 2x)",
+      "image-set(url(a) 1x), image-set(url(b) 1x)",
+      "mesh-gradient(red, blue; green, yellow)"
+    refuses "background-image", "image-set(image-set(url(a) 1x) 1x)",
+      "image-set(url(a) 1x), image-set(image-set(url(a) 1x) 1x)",
+      "image-set(cross-fade(image-set(url(a) 1x), red) 1x)", "mesh-gradient(red, blue)"
+    takes "grid-template-columns", "subgrid repeat(auto-fill, [a]) [b] repeat(2, [c])"
+    refuses "grid-template-columns",
+      "subgrid repeat(auto-fill, [a]) repeat(auto-fill, [b])"
+    takes "grid-template",
+      "subgrid repeat(auto-fill, [a]) / subgrid repeat(auto-fill, [b])"
 
   test "calc-size() calculates with the size it is given":
-    takes "width", "calc-size(auto, size * 2 + 10%)", "calc-size(min-content, SIZE)"
-    refuses "width", "calc-size(auto, size * size)", "calc-size(auto, 2)", "calc(size)"
+    takes "width", "calc-size(auto, size * 2 + 10%)", "calc-size(min-content, SIZE)",
+      "calc-size(calc-size(any, 1px), size)", "calc-size(any, 1px + 10%)",
+      "calc-size(10px + 5%, size)"
+    refuses "width", "calc-size(auto, size * size)", "calc-size(auto, 2)", "calc(size)",
+      "calc-size(any, size / 2)", "calc-size(size, size)", "calc-size(2 * size, size)"
+    # It starts only from a keyword the property has.
+    takes "flex-basis", "calc-size(content, size)"
+    refuses "width", "calc-size(content, size)"
+    refuses "max-width", "calc-size(auto, size)"
+
+  test "a relative colour names the components it starts from":
+    takes "color", "rgb(from red r g b)", "rgb(from red r g b / alpha)",
+      "rgb(from rgb(1 2 3) B calc(g * 2) 0)", "hsl(from red calc(h + 180) s l)",
+      "hwb(from red h w b)", "lab(from red l a b)", "oklch(from red calc(l + 0.1) c h)",
+      "color(from red srgb r g b)", "color(from red xyz x y z / alpha)",
+      "ictcp(from red i ct cp)", "jzazbz(from red j a b)", "jzczhz(from red j c h)",
+      "color(from red --mine c none k)", "alpha(from red / calc(alpha / 2))",
+      "color-mix(in srgb, rgb(from red r g b), blue)"
+    refuses "color", "rgb(r g b)", "rgb(1 2 b)", "rgb(from red h g b)", "rgb(from red calc(l) g b)",
+      "color(from red srgb x y z)", "oklch(from red calc(l + 1px) c h)",
+      "rgb(from rgb(r 0 0) r g b)", "rgb(from red)", "color(from red --mine)",
+      "color(from red --mine calc(none))"
+
+  test "functions that are a length or a number stand in calculations":
+    takes "top", "anchor(top)", "calc(anchor(--a bottom) + 10px)",
+      "max(anchor(top), 10px)", "anchor(top, anchor(--b top))",
+      "calc(anchor(top, calc(anchor(--b top) + 1px)) * 2)"
+    refuses "top", "calc(anchor(--a) + 10px)", "calc(anchor(top) * anchor(top))",
+      "anchor(top, 1s)"
+    takes "inset", "calc(anchor(top) + 1px) 0"
+    takes "width", "calc(anchor-size(width) / 2)"
+    takes "margin-top", "calc(1px + anchor-size(width))"
+    # Only where the property takes them.
+    refuses "width", "calc(anchor(top) + 1px)", "anchor(top)"
+    refuses "padding-top", "calc(anchor-size(width) + 1px)"
+    takes "z-index", "sibling-index()", "calc(sibling-count() - 1)"
+    takes "width", "calc(1px * sibling-count())", "calc-mix(1px 20%, 2em)"
+    takes "transition-delay", "calc(sibling-index() * 100ms)"
+    refuses "width", "sibling-index()", "calc(1px * sibling-index(1))"
+    takes "opacity", "progress(1px, 0px, 2px)", "progress(no-clamp 1, 0, 2)"
+    refuses "opacity", "progress(1px, 0px)", "progress(1px, 0s, 2px)", "calc-mix(1px 20%)"
 
   test "path() holds SVG path data":
     takes "clip-path", "circle(10%)", "path('M0 0')",
@@ -170,7 +231,8 @@ suite "CSS value definitions":
     refuses "clip-path", "circle(10% 20%)", "path('')", "path(' ')", "path('L0 0')",
       "path('M0')", "path('M0 0 L')", "path('M0 0 L1')", "path('M0 0,')",
       "path('M0 0 L1,,2')", "path('M0 0 X1 2')", "path('M0 0 A-1 5 0 0 1 5 6')",
-      "path('M0 0 A5 5 0 2 1 5 6')", "path('M0 0 z 5')", "path('M,0 0')"
+      "path('M0 0 A5 5 0 2 1 5 6')", "path('M0 0 z 5')", "path('M,0 0')",
+      "path('M1. 2')", "path('M1 2.')"
 
   test "what stands in the way is named":
     let tooMany = validateCssValue("gap", "1px 2px 3px")
@@ -180,6 +242,8 @@ suite "CSS value definitions":
     let wrong = validateCssValue("transform", "rotate(1px)")
     check (wrong.first, wrong.after) == (7, 10)
     check "<angle>" in wrong.expected
+    let anchor = validateCssValue("top", "anchor(top, 1s)")
+    check (anchor.first, anchor.after) == (12, 14)
     let short = validateCssValue("quotes", "'a'")
     check (short.first, short.after) == (3, 3)
     check short.expected == @["<string>"]
@@ -193,7 +257,8 @@ suite "CSS value definitions":
 
   test "a text that is no declaration value is told apart":
     for value in ["1px;", "red !important", "calc(1px", "1px)", "\"a", "url(a b)",
-        "/* open", "[a", "(]", "1px }"]:
+        "/* open", "[a", "(]", "1px }", "1px {a}", "{a} 1px", "1px {var(--a)}",
+        "var(--a) {}"]:
       checkpoint value
       let kind = validateCssValue("width", value).kind
       check kind == cvkNotAValue
@@ -202,3 +267,4 @@ suite "CSS value definitions":
     check validateCssValue("no-such-property", "1px").kind == cvkNoDefinition
     check validateCssValue("no-such-property", "inherit").kind == cvkValid
     check validateCssValue("--any", "{ a: b }").kind == cvkValid
+    check validateCssValue("--any", "1px { a: b }").kind == cvkValid

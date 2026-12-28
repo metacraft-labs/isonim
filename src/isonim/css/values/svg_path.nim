@@ -19,6 +19,7 @@ func takePathNumber(text: string; at: var int; signed: bool): bool =
   while k < text.len and text[k] in Digits: (inc k; inc digits)
   if k < text.len and text[k] == '.':
     inc k
+    if k >= text.len or text[k] notin Digits: return false
     while k < text.len and text[k] in Digits: (inc k; inc digits)
   if digits == 0: return false
   if k < text.len and text[k] in {'e', 'E'}:

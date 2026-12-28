@@ -1095,7 +1095,6 @@
   "superellipse()": "superellipse(<number> | infinity | -infinity)",
   "symbolic-glyph": "disc | circle | square | disclosure-open | disclosure-closed",
   "symbols()": "symbols( <symbols-type>? [ <string> | <image> ]+ )",
-  "symbols-type": "cyclic | numeric | alphabetic | symbolic | fixed",
   "syntax": "'*' | <syntax-component> [ <syntax-combinator> <syntax-component> ]* | <syntax-string>",
   "syntax-combinator": "'|'",
   "syntax-component": "<syntax-single-component> <syntax-multiplier>? | '<' transform-list '>'",

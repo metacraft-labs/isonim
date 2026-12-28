@@ -89,13 +89,21 @@ func percentagesOf*(kind: string): CssPercentages =
 func isNumeric(kind: string): bool =
   kind in ["number", "integer", "percentage"] or dimensionBase(kind).known
 
+func within(known: openArray[CssKnownPart]; first, after, shift: int): seq[CssKnownPart] =
+  ## The parts inside ``first ..< after``, moved by ``shift``.
+  for part in known:
+    if part.first >= first and part.after <= after:
+      result.add CssKnownPart(first: part.first + shift, after: part.after + shift,
+        isLength: part.isLength)
+
 func matchMath(kind, text: string; tokens: openArray[CssToken]; at: int;
-    percentages: CssPercentages): int =
+    percentages: CssPercentages; known: openArray[CssKnownPart]): int =
   ## Where the math function at ``at`` ends when it stands for this type.
   let after = afterBlock(tokens, at)
   if after < 0: return -1
-  let resolved = cssMathType(text[tokens[at].first ..< tokens[after - 1].after],
-    percentages)
+  let (first, last) = (tokens[at].first, tokens[after - 1].after)
+  let resolved = cssMathType(text[first ..< last], percentages,
+    known.within(first, last, -first))
   let fits =
     case kind
     of "number", "integer": resolved.isNumber
@@ -137,44 +145,57 @@ func isDashedIdent*(token: CssToken): bool =
   ## The name of a custom property. `--` alone is reserved (CSS Variables 1 §2).
   token.kind == ctkIdent and token.value.len > 2 and token.value[0 .. 1] == "--"
 
-func matchCalcSum(text: string; tokens: openArray[CssToken]; at: int): int =
-  ## The `<calc-sum>` of `calc-size()`, where `size` is the length being
-  ## computed (CSS Values 5, calc-size()).
+func matchCalcSum(text: string; tokens: openArray[CssToken]; at: int;
+    known: openArray[CssKnownPart]): int =
+  ## A `<calc-sum>` of `calc-size()`, which is a length.
   var after = at
-  var sum = "calc("
   while after < tokens.len and
       tokens[after].kind notin closers + {ctkComma, ctkSemicolon}:
-    let next =
-      if tokens[after].kind in openers: afterBlock(tokens, after) else: after + 1
-    if next < 0: return -1
-    for k in after ..< next:
-      let size = tokens[k].kind == ctkIdent and asciiLower(tokens[k].value) == "size"
-      if k > at and tokens[k].first > tokens[k - 1].after: sum.add ' '
-      sum.add(if size: "1px" else: tokens[k].source(text))
-    after = next
-  if after > at and cssMathType(sum & ")", cpLength).isOfBase(cbtLength): after
+    after = if tokens[after].kind in openers: afterBlock(tokens, after) else: after + 1
+    if after < 0: return -1
+  if after == at: return -1
+  const head = "calc("
+  let (first, last) = (tokens[at].first, tokens[after - 1].after)
+  if cssMathType(head & text[first ..< last] & ")", cpLength,
+      known.within(first, last, head.len - first)).isOfBase(cbtLength): after
   else: -1
 
+func afterKnown(kind: string; tokens: openArray[CssToken]; at: int;
+    known: openArray[CssKnownPart]): int =
+  ## Where the known part at ``at`` ends when it is of this type, or -1.
+  for part in known:
+    if part.first == tokens[at].first and kind in (
+        if part.isLength: ["length", "length-percentage"] else: ["number", "integer"]):
+      result = at + 1
+      while result < tokens.len and tokens[result].first < part.after: inc result
+      return
+  -1
+
 func matchCssType*(kind, text: string; tokens: openArray[CssToken]; at: int;
-    range = anyRange; percentages = cpNone): seq[int] =
+    range = anyRange; percentages = cpNone;
+    known: openArray[CssKnownPart] = []): seq[int] =
   ## Where a value of the type ``kind`` that starts at token ``at`` can end.
   ## ``tokens`` are those of ``text`` without whitespace and comments.
   ## ``percentages`` is what a percentage in a math function stands for when
-  ## the type itself takes none.
+  ## the type itself takes none. ``known`` are the parts of ``text`` that are
+  ## a length or a number by their place.
   if at >= tokens.len: return
   template token: CssToken = tokens[at]
     # In place: the JS backend would copy the token and its strings.
   if kind.isNumeric:
+    if known.len > 0:
+      let after = afterKnown(kind, tokens, at, known)
+      if after >= 0: return @[after]
     if token.kind == ctkFunction and isCssMathFunction(token.value):
       let own = percentagesOf(kind)
       let after = matchMath(kind, text, tokens, at,
-        if own == cpNone: percentages else: own)
+        if own == cpNone: percentages else: own, known)
       if after >= 0: return @[after]
     elif matchNumeric(kind, token, range): return @[at + 1]
     return
   case kind
   of "calc-sum":
-    let after = matchCalcSum(text, tokens, at)
+    let after = matchCalcSum(text, tokens, at, known)
     if after >= 0: return @[after]
   of "any-value", "declaration-value":
     # The callers check for bad tokens, `;` and `!` in the whole value.

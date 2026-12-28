@@ -9,6 +9,7 @@
 
 import std/[algorithm, parseutils, sequtils, strutils, tables]
 import isonim/css/values/definitions
+import isonim/css/values/known_parts
 import isonim/css/values/math
 import isonim/css/values/prose
 import isonim/css/values/tokenizer
@@ -29,6 +30,11 @@ type
     nkRepeat      ## `*`, `+`, `?`, `{A,B}` and `#`.
     nkNotEmpty    ## `!`
 
+  Ends = ref object
+    ## Where a match can end; nil when there is none. A reference, because the
+    ## JS backend copies a sequence each time it is handed on.
+    places: seq[int]
+
   Node = ref object
     kind: NodeKind
     name: string
@@ -46,7 +52,7 @@ type
       ## Of a reference: what it stands for, once that was looked up.
     run: int
       ## The match that ``ends`` is of.
-    ends: seq[seq[int]]
+    ends: seq[Ends]
       ## By the token a match of this node starts at: where it can end.
     tried: seq[bool]
 
@@ -71,6 +77,7 @@ type
     tokens: seq[CssToken]
     names: seq[string]
       ## Of each token its value in lower case.
+    known: seq[CssKnownPart]
     run: int
     match: CssMatch
     missed: seq[Node]
@@ -304,12 +311,22 @@ func isMark(token: CssToken; name: string): bool =
   of ctkCloseParen: name == ")"
   of ctkOpenSquare: name == "["
   of ctkCloseSquare: name == "]"
+  of ctkSemicolon: name == ";"
   of ctkDelim: name == token.value
   else: false
 
-proc endsOf(m: var Matcher; node: Node; at: int): seq[int]
+func add(ends: var Ends; place: int) =
+  ## Adds a place that is not there yet.
+  if ends.isNil: ends = Ends(places: @[place])
+  elif place notin ends.places: ends.places.add place
 
-proc terminalEnds(m: var Matcher; node: Node; at: int): seq[int] =
+iterator items(ends: Ends): int =
+  if not ends.isNil:
+    for place in ends.places: yield place
+
+proc endsOf(m: var Matcher; node: Node; at: int): Ends
+
+proc terminalEnds(m: var Matcher; node: Node; at: int): Ends =
   if node.kind == nkMark and node.name == ",":
     # A comma of the definition is left out where what it separates is (§2.1).
     if m.isBoundaryBefore(at) or m.isEnd(at): result.add at
@@ -334,11 +351,11 @@ proc terminalEnds(m: var Matcher; node: Node; at: int): seq[int] =
       if token.isMark(node.name): result.add at + 1
     else:
       if node.reserved.len == 0 or m.names[at] notin node.reserved:
-        result = matchCssType(node.name, m.text, m.tokens, at, node.range,
-          node.percentages)
-  if result.len == 0: m.miss(node, at)
+        for place in matchCssType(node.name, m.text, m.tokens, at, node.range,
+            node.percentages, m.known): result.add place
+  if result.isNil: m.miss(node, at)
 
-proc unorderedEnds(m: var Matcher; node: Node; at: int): seq[int] =
+proc unorderedEnds(m: var Matcher; node: Node; at: int): Ends =
   ## `&&` and `||`: each part at most once. A state is the parts used so far
   ## and the place reached.
   let full = (1 shl node.parts.len) - 1
@@ -347,16 +364,14 @@ proc unorderedEnds(m: var Matcher; node: Node; at: int): seq[int] =
   while k < states.len:
     let (used, place) = states[k]
     inc k
-    if (if node.kind == nkAll: used == full else: used != 0) and
-        place notin result:
-      result.add place
+    if (if node.kind == nkAll: used == full else: used != 0): result.add place
     for i, part in node.parts:
       if (used and (1 shl i)) != 0: continue
       for after in m.endsOf(part, place):
         let state = (used or (1 shl i), after)
         if state notin states: states.add state
 
-proc repeatedEnds(m: var Matcher; node: Node; at: int): seq[int] =
+proc repeatedEnds(m: var Matcher; node: Node; at: int): Ends =
   # Beyond ``least`` the count matters only while there is an upper end.
   let cap = if node.most == many: node.least else: node.most
   var states = @[(0, at)]
@@ -364,7 +379,7 @@ proc repeatedEnds(m: var Matcher; node: Node; at: int): seq[int] =
   while k < states.len:
     let (count, place) = states[k]
     inc k
-    if count >= node.least and place notin result: result.add place
+    if count >= node.least: result.add place
     if count == node.most: continue
     var next = place
     if node.commas and place > at:
@@ -385,39 +400,41 @@ proc resolved(node: Node): Node =
   if node.kind == nkProperty and result.kind == nkRepeat and result.commas:
     result = result.parts[0]
 
-proc nodeEnds(m: var Matcher; node: Node; at: int): seq[int] =
+proc nodeEnds(m: var Matcher; node: Node; at: int): Ends =
   case node.kind
   of nkWord, nkCall, nkMark, nkBasic: m.terminalEnds(node, at)
   of nkType, nkProperty:
     if node.target.isNil: node.target = node.resolved
     m.endsOf(node.target, at)
   of nkSequence:
-    var places = @[at]
-    for part in node.parts:
-      var next: seq[int]
+    var places = m.endsOf(node.parts[0], at)
+    for k in 1 ..< node.parts.len:
+      var next: Ends
       for place in places:
-        for after in m.endsOf(part, place):
-          if after notin next: next.add after
+        for after in m.endsOf(node.parts[k], place): next.add after
       places = next
     places
   of nkOne:
-    var places: seq[int]
+    var places: Ends
     for part in node.parts:
-      for after in m.endsOf(part, at):
-        if after notin places: places.add after
+      for after in m.endsOf(part, at): places.add after
     places
   of nkAll, nkSome: m.unorderedEnds(node, at)
   of nkRepeat: m.repeatedEnds(node, at)
   of nkNotEmpty:
-    var places: seq[int]
+    var places: Ends
     for after in m.endsOf(node.parts[0], at):
       if after > at: places.add after
     places
 
-proc endsOf(m: var Matcher; node: Node; at: int): seq[int] =
+proc endsOf(m: var Matcher; node: Node; at: int): Ends =
+  if node.kind in {nkWord, nkCall, nkMark}:
+    # One comparison costs less than keeping its answer.
+    inc m.match.steps
+    return m.terminalEnds(node, at)
   if node.run != m.run:
     node.run = m.run
-    node.ends = newSeq[seq[int]](m.tokens.len + 1)
+    node.ends = newSeq[Ends](m.tokens.len + 1)
     node.tried = newSeq[bool](m.tokens.len + 1)
   if not node.tried[at]:
     # Set first: a definition that names itself before it takes a token
@@ -446,6 +463,45 @@ proc readCssDefinitions*(): int =
   for (kind, _) in cssTypeDefinitions: visit(root("<" & kind & ">"))
   roots.len
 
+proc mentions(node: Node; kind: string): bool =
+  ## Whether the definition of a property, or of one it refers to, names this
+  ## type.
+  case node.kind
+  of nkType: node.name == kind
+  of nkProperty: node.resolved.mentions(kind)
+  else: node.parts.anyIt(it.mentions(kind))
+
+proc addAnchors(m: var Matcher; definition: Node) =
+  ## `anchor()` and `anchor-size()` are lengths, also in a calculation, where
+  ## the property takes them (CSS Anchor Positioning 1 §3.2 and §5.1).
+  for kind in ["anchor()", "anchor-size()"]:
+    if (kind[0 .. ^3]) notin m.names or not definition.mentions(kind): continue
+    # From the last one: the fallback of one may hold another.
+    for at in countdown(m.tokens.high, 0):
+      if m.tokens[at].kind != ctkFunction or m.names[at] & "()" != kind: continue
+      let after = afterBlock(m.tokens, at)
+      for place in m.endsOf(root("<" & kind & ">"), at):
+        if place == after:
+          m.known.add CssKnownPart(first: m.tokens[at].first,
+            after: m.tokens[after - 1].after, isLength: true)
+  # What was tried so far says nothing of the value as a whole.
+  m.match = CssMatch()
+  m.missed.setLen 0
+  inc runs
+  m.run = runs
+
+proc matchCssProperty*(property, text: string; tokens: seq[CssToken]): CssMatch
+
+proc keepsSizeKeywords(m: Matcher; property: string): bool =
+  ## CSS Sizing 4, calc-size(): a keyword it starts from is one the property
+  ## takes by itself.
+  for at, token in m.tokens:
+    if token.kind == ctkFunction and m.names[at] == "calc-size" and
+        m.tokens[at + 1].kind == ctkIdent and m.names[at + 1] != "any":
+      let word = m.names[at + 1]
+      if not matchCssProperty(property, word, cssTokens(word)).ok: return false
+  true
+
 proc matchCssProperty*(property, text: string; tokens: seq[CssToken]): CssMatch =
   ## Whether ``text`` matches the definition of ``property``, which must have
   ## one. ``tokens`` are its tokens without whitespace and comments and must
@@ -456,12 +512,18 @@ proc matchCssProperty*(property, text: string; tokens: seq[CssToken]): CssMatch 
   inc runs
   var m = Matcher(text: text, tokens: tokens, run: runs)
   for token in tokens: m.names.add asciiLower(token.value)
-  let ends = m.endsOf(definition, 0)
-  m.match.ok = tokens.len > 0 and tokens.len in ends and
-    obeysProse(property, text, tokens)
-  if ends.len > 0 and max(ends) > m.match.farthest:
+  m.known = knownParts(tokens, m.names)
+  if tokens.anyIt(it.kind == ctkFunction): m.addAnchors(definition)
+  var farthest = -1
+  var whole = false
+  for place in m.endsOf(definition, 0):
+    farthest = max(farthest, place)
+    if place == tokens.len: whole = true
+  m.match.ok = tokens.len > 0 and whole and
+    obeysProse(property, text, tokens, m.known) and m.keepsSizeKeywords(property)
+  if farthest > m.match.farthest:
     # A whole value ends before the text does, and nothing may follow it.
-    m.match.farthest = max(ends)
+    m.match.farthest = farthest
     m.missed.setLen 0
   if not m.match.ok:
     for node in m.missed: m.match.expected.add node.written

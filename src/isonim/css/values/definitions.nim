@@ -478,7 +478,8 @@ const cssPropertyDefinitions*: seq[tuple[name, syntax: string]] = @[
   ("outline-width", "<line-width>"),
   ("overflow", "<'overflow-block'>{1,2}"),
   ("overflow-anchor", "auto | none"),
-  ("overflow-block", "visible | hidden | clip | scroll | auto"),
+  # Local: In prose: CSS Overflow 3 §3.1, `overlay` is an older name of `auto`.
+  ("overflow-block", "visible | hidden | clip | scroll | auto | overlay"),
   ("overflow-clip-margin", "<visual-box> || <length>"),
   ("overflow-clip-margin-block", "<visual-box> || <length>"),
   ("overflow-clip-margin-block-end", "<visual-box> || <length>"),
@@ -490,10 +491,13 @@ const cssPropertyDefinitions*: seq[tuple[name, syntax: string]] = @[
   ("overflow-clip-margin-left", "<visual-box> || <length>"),
   ("overflow-clip-margin-right", "<visual-box> || <length>"),
   ("overflow-clip-margin-top", "<visual-box> || <length>"),
-  ("overflow-inline", "visible | hidden | clip | scroll | auto"),
+  # Local: In prose: CSS Overflow 3 §3.1, `overlay` is an older name of `auto`.
+  ("overflow-inline", "visible | hidden | clip | scroll | auto | overlay"),
   ("overflow-wrap", "normal | break-word | anywhere"),
-  ("overflow-x", "visible | hidden | clip | scroll | auto"),
-  ("overflow-y", "visible | hidden | clip | scroll | auto"),
+  # Local: In prose: CSS Overflow 3 §3.1, `overlay` is an older name of `auto`.
+  ("overflow-x", "visible | hidden | clip | scroll | auto | overlay"),
+  # Local: In prose: CSS Overflow 3 §3.1, `overlay` is an older name of `auto`.
+  ("overflow-y", "visible | hidden | clip | scroll | auto | overlay"),
   ("overlay", "none | auto"),
   ("overscroll-behavior", "[ contain | none | auto | chain ]{1,2}"),
   ("overscroll-behavior-block", "contain | none | auto | chain"),
@@ -655,8 +659,10 @@ const cssPropertyDefinitions*: seq[tuple[name, syntax: string]] = @[
   ("stroke-dashoffset", "<length-percentage> | <number>"),
   ("stroke-image", "<paint>#"),
   ("stroke-linecap", "butt | round | square"),
-  ("stroke-linejoin", "[ crop | arcs | miter ] || [ bevel | round | fallback ]"),
-  ("stroke-miterlimit", "<number>"),
+  # Local: SVG 2 §13.5 has it; the data has the newer CSS Fill and Stroke 3 alone.
+  ("stroke-linejoin", "[ crop | arcs | miter ] || [ bevel | round | fallback ] | miter-clip"),
+  # Local: In prose: SVG 2 §13.5, a negative value is invalid.
+  ("stroke-miterlimit", "<number [0,∞]>"),
   ("stroke-opacity", "<'opacity'>"),
   ("stroke-origin", "match-parent | fill-box | stroke-box | content-box | padding-box | border-box"),
   ("stroke-position", "<position>#"),
@@ -727,8 +733,8 @@ const cssPropertyDefinitions*: seq[tuple[name, syntax: string]] = @[
   ("transform-box", "content-box | border-box | fill-box | stroke-box | view-box"),
   ("transform-origin", "[ left | center | right | top | bottom | <length-percentage> ] | [ left | center | right | <length-percentage> ] [ top | center | bottom | <length-percentage> ] <length>? | [ [ center | left | right ] && [ center | top | bottom ] ] <length>?"),
   ("transform-style", "flat | preserve-3d"),
-  # Local: In prose: CSS Transitions 1 §2.5, `none` only where the list has one item.
-  ("transition", "<single-transition># | none || <time> || <easing-function> || <time> || <transition-behavior-value>"),
+  # Local: In prose: CSS Transitions 1 §2.2 and §2.5, a duration is never negative, and `none` stands only where the list has one item.
+  ("transition", "<single-transition># | none || <time [0s,∞]> || <easing-function> || <time> || <transition-behavior-value>"),
   ("transition-behavior", "<transition-behavior-value>#"),
   ("transition-delay", "<time>#"),
   ("transition-duration", "<time [0s,∞]>#"),
@@ -1108,8 +1114,8 @@ const cssTypeDefinitions*: seq[tuple[name, syntax: string]] = @[
   ("single-animation-iteration-count", "infinite | <number [0,∞]>"),
   ("single-animation-play-state", "running | paused"),
   ("single-animation-timeline", "auto | none | <dashed-ident> | <scroll()> | <view()>"),
-  # Local: In prose: CSS Transitions 1 §2.5, `none` only where the list has one item; see `transition`.
-  ("single-transition", "<single-transition-property> || <time> || <easing-function> || <time> || <transition-behavior-value>"),
+  # Local: In prose: CSS Transitions 1 §2.2 and §2.5, a duration is never negative, and `none` stands only where the list has one item; see `transition`.
+  ("single-transition", "<single-transition-property> || <time [0s,∞]> || <easing-function> || <time> || <transition-behavior-value>"),
   ("single-transition-property", "all | <custom-ident>"),
   # Local: Defined in prose: CSS Values 5, calc-size(), the sizing keywords the property takes.
   ("size-keyword", "auto | min-content | max-content | fit-content | stretch | contain | content"),
@@ -1130,8 +1136,8 @@ const cssTypeDefinitions*: seq[tuple[name, syntax: string]] = @[
   ("stripes()", "stripes( <color-stripe># )"),
   ("superellipse()", "superellipse(<number> | infinity | -infinity)"),
   ("symbolic-glyph", "disc | circle | square | disclosure-open | disclosure-closed"),
-  ("symbols()", "symbols( <symbols-type>? [ <string> | <image> ]+ )"),
-  ("symbols-type", "cyclic | numeric | alphabetic | symbolic | fixed"),
+  # Local: In prose: CSS Counter Styles 3, symbols(), at least two symbols where they are digits or letters.
+  ("symbols()", "symbols( [ alphabetic | numeric ] [ <string> | <image> ]{2,} ) | symbols( [ cyclic | symbolic | fixed ]? [ <string> | <image> ]+ )"),
   ("syntax", "'*' | <syntax-component> [ <syntax-combinator> <syntax-component> ]* | <syntax-string>"),
   ("syntax-combinator", "'|'"),
   ("syntax-component", "<syntax-single-component> <syntax-multiplier>? | '<' transform-list '>'"),

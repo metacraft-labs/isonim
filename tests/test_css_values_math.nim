@@ -141,6 +141,14 @@ suite "CSS math function types":
     check not takes("atan2(10%, 5%)", cbtAngle)
     check takes("atan2(10%, 5%)", cbtAngle, cpLength)
 
+  test "a part of known type counts as what it is":
+    # `x` and `size`, by their place in the text.
+    let known = @[CssKnownPart(first: 5, after: 6),
+      CssKnownPart(first: 9, after: 13, isLength: true)]
+    check cssMathType("calc(x * size)", known = known).isOfBase(cbtLength)
+    check not cssMathType("calc(x + size)", known = known).ok
+    check not cssMathType("calc(x * size)").ok
+
   test "a var() fits every type, and the rest is still checked":
     for text in ["calc(var(--a))", "calc(var(--a) * 1px)",
         "calc(var(--a, (1, 2)) * 1px)", "min(var(--a), 1px)"]:

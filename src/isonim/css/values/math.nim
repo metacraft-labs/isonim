@@ -43,7 +43,15 @@ type
       ## It fits every place.
     powers: array[CssBaseType, int]
 
+  CssKnownPart* = object
+    ## A part of the text whose type its place decides: a function such as
+    ## `anchor()`, or a keyword that names a component of a colour.
+    first*, after*: int
+    isLength*: bool
+      ## Else it is a number.
+
   Parser = object
+    known: seq[CssKnownPart]
     tokens: seq[CssToken]
     at: int
     percentages: CssPercentages
@@ -51,7 +59,9 @@ type
 const
   mathFunctions = ["calc", "min", "max", "clamp", "round", "mod", "rem",
     "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt",
-    "hypot", "log", "exp", "abs", "sign"]
+    "hypot", "log", "exp", "abs", "sign",
+    # CSS Values 5. `calc-interpolate()` and `random()` are not read yet.
+    "progress", "calc-mix"]
   roundingStrategies = ["nearest", "up", "down", "to-zero", "line-width"]
   lengthUnits = [
     # Relative to a font (§6.1.1).
@@ -159,6 +169,10 @@ func valueType(p: var Parser; depth: int): CssMathType =
   ## `<calc-value>` (§10.8).
   p.skipSpace()
   let token = p.peek()
+  for part in p.known:
+    if part.first == token.first and p.at < p.tokens.len:
+      while p.at < p.tokens.len and p.tokens[p.at].first < part.after: inc p.at
+      return if part.isLength: ofBase(cbtLength) else: number()
   inc p.at
   case token.kind
   of ctkNumber: number()
@@ -233,6 +247,10 @@ func callType(p: var Parser; name: string; depth: int): CssMathType =
     if strategy.len > 0:
       if p.peek().kind != ctkComma: return failure()
       inc p.at
+  elif name == "progress":
+    p.skipSpace()
+    let token = p.peek()
+    if token.kind == ctkIdent and asciiLower(token.value) == "no-clamp": inc p.at
   # The arguments. `clamp()` may leave out a bound with `none`.
   var args: seq[CssMathType]
   while true:
@@ -242,6 +260,10 @@ func callType(p: var Parser; name: string; depth: int): CssMathType =
               else: sumType(p, depth)
     if not arg.ok: return failure()
     args.add arg
+    if name == "calc-mix" and p.peek().kind == ctkPercentage:
+      # The share of this argument, not a value of the calculation.
+      inc p.at
+      p.skipSpace()
     let next = p.peek()
     inc p.at
     if next.kind == ctkCloseParen: break
@@ -256,7 +278,9 @@ func callType(p: var Parser; name: string; depth: int): CssMathType =
   case name
   of "calc", "abs":
     if count == 1: result = common
-  of "min", "max", "hypot":
+  of "progress":
+    if count == 3: result = number()
+  of "min", "max", "hypot", "calc-mix":
     result = common
   of "clamp":
     if count == 3: result = common
@@ -285,11 +309,13 @@ func callType(p: var Parser; name: string; depth: int): CssMathType =
     if count <= 2 and plain: result = number()
   else: discard
 
-func cssMathType*(text: string; percentages = cpNone): CssMathType =
+func cssMathType*(text: string; percentages = cpNone;
+    known: seq[CssKnownPart] = @[]): CssMathType =
   ## The type of ``text`` when it is one math function and nothing else
   ## (whitespace and comments around it aside), where percentages mean
   ## ``percentages``. Not ``ok`` otherwise.
-  var p = Parser(tokens: significant(cssTokens(text)), percentages: percentages)
+  var p = Parser(tokens: significant(cssTokens(text)), percentages: percentages,
+    known: known)
   p.skipSpace()
   let token = p.peek()
   if token.kind != ctkFunction or not isCssMathFunction(token.value):

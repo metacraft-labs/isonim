@@ -37,3 +37,24 @@ suite "Work of matching a CSS value":
     check few.kind == cvkValid and many.kind == cvkValid
     check many.steps < few.steps * 5 div 2
     check few.steps > 100
+
+  test "nesting is read to the depth CSS asks for, and has an end":
+    # Every kind of value here is a function that may hold its like. Beyond
+    # the limit the value is refused, whatever the depth: matching is
+    # recursive, and a browser would end it with an exception.
+    for (property, open, middle, close) in [
+        ("width", "calc(", "1px", ")"), ("width", "(", "1px", ")"),
+        ("width", "var(--a,", "1px", ")"), ("width", "if(else:", "1px", ")"),
+        ("width", "calc-size(", "auto", ",size)"), ("--any", "{", "", "}"),
+        ("color", "color-mix(in srgb,", "red", ",blue)"),
+        ("color", "light-dark(red,", "red", ")"),
+        ("background-image", "cross-fade(", "url(a)", ")")]:
+      checkpoint property & " " & open
+      proc nested(depth: int): CssVerdictKind =
+        validateCssValue(property,
+          open.repeat(depth) & middle & close.repeat(depth)).kind
+      let bare = if open == "(": cvkMismatch else: cvkValid
+      check nested(32) == bare
+      check nested(64) == bare
+      check nested(65) == cvkTooDeep
+      check nested(20_000) == cvkTooDeep
