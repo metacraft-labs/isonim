@@ -645,14 +645,15 @@ proc createAsync*[S, T](input: proc(): S;
   ## batch that writes the outcome, and `onDone` when it is answered. Not
   ## yet a stable API.
   ##
-  ## `keepPrevious` (proposed, not yet a stable API): by default a new
+  ## `keepPrevious` (not yet a stable API): by default a new
   ## question keeps the older question's answer shown (`pending`), which
   ## suits a question that refines the last one, such as a filter. With
   ## `false` every new question is a first load: the older answer is not
   ## shown, `val` gives the placeholder (or `default(T)`), the status is
   ## `loading` and `read` waits. Use it when the older answer belongs to a
   ## different subject (another document) and would be wrong to show; SWR's
-  ## `keepPreviousData` is the same choice. `refresh` is unaffected.
+  ## `keepPreviousData` is the same choice. `refresh` is unaffected. Both
+  ## forms of `createAsyncStream` take the same option.
   ##
   ## A question equal (`==`) to the last one asks nothing; `refresh` asks
   ## it again. `cancel` is never called for a call that has answered. A
@@ -780,7 +781,8 @@ proc createAsyncStream*[S, C, A](input: proc(): S;
                                  known: proc(question: S): Option[A] = nil;
                                  onDone: proc(question: S; acc: A) = nil;
                                  onSettled: proc(question: S;
-                                     outcome: Outcome[A]) = nil):
+                                     outcome: Outcome[A]) = nil;
+                                 keepPrevious = true):
     AsyncValue[A] =
   ## The stream `call` answers the question `input` yields with, folded
   ## into an accumulator: `init(question)` builds a fresh one when the
@@ -789,8 +791,9 @@ proc createAsyncStream*[S, C, A](input: proc(): S;
   ## once per chunk. The stream is re-subscribed whenever the question
   ## changes, and the old one is cancelled at the producer; the previous
   ## accumulator stays shown (`pending`) until the new stream's first
-  ## chunk, and a refresh's stream likewise starts a fresh accumulator at
-  ## its first chunk. A stream that finishes with no chunk answers with a
+  ## chunk (with `keepPrevious = false` it is not shown: the new question
+  ## is a first load, as `createAsync` describes), and a refresh's stream
+  ## likewise starts a fresh accumulator at its first chunk. A stream that finishes with no chunk answers with a
   ## fresh `init(question)`. A stopped stream (replaced, refreshed over,
   ## finished or ended with the value) folds nothing, even from a producer
   ## that keeps calling. `done` is set once the stream finishes; a stream
@@ -823,7 +826,7 @@ proc createAsyncStream*[S, C, A](input: proc(): S;
   ## that writes it, and `onDone` when it finishes.
   let hook = settleHookOf(onDone, onSettled)
   newAsyncValue[S, A](input, placeholder, marks, element, known, hook,
-    true,
+    keepPrevious,
     proc(av: AsyncValue[A]; question: S; f: Flight) =
       var stream: ServiceStream[C]
       when defined(isonimHydrateAnswers):
@@ -893,7 +896,8 @@ proc createAsyncStream*[S, C](input: proc(): S;
                               known: proc(question: S): Option[seq[C]] = nil;
                               onDone: proc(question: S; chunks: seq[C]) = nil;
                               onSettled: proc(question: S;
-                                  outcome: Outcome[seq[C]]) = nil):
+                                  outcome: Outcome[seq[C]]) = nil;
+                              keepPrevious = true):
     AsyncValue[seq[C]] =
   ## The chunks of the stream `call` answers the question `input` yields
   ## with, re-subscribed whenever the question changes; the old stream is
@@ -901,7 +905,8 @@ proc createAsyncStream*[S, C](input: proc(): S;
   ## the fold form above with an empty sequence as the accumulator and
   ## `add` as the fold, so each chunk is appended in place. The previous
   ## question's chunks stay shown (`pending`) until the new stream's first
-  ## chunk replaces them. `done` is set once the stream finishes. A stream
+  ## chunk replaces them; with `keepPrevious = false` they are not shown
+  ## (see `createAsync`). `done` is set once the stream finishes. A stream
   ## that fails keeps its chunks so far and shows `failed`. `known` answers
   ## a new question at once with chunks the ViewModel already has (a
   ## finished stream, no call); `onSettled` is called once when the stream
@@ -915,7 +920,7 @@ proc createAsyncStream*[S, C](input: proc(): S;
   createAsyncStream[S, C, seq[C]](input, call,
     proc(question: S): seq[C] = newSeq[C](),
     proc(acc: var seq[C]; chunk: C) = acc.add(chunk),
-    placeholder, marks, element, known, onDone, onSettled)
+    placeholder, marks, element, known, onDone, onSettled, keepPrevious)
 
 proc status*[T](av: AsyncValue[T]): AsyncStatus =
   ## What `av` shows now (tracked; see `AsyncStatus`). Derived in the same

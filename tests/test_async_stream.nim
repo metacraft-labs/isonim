@@ -106,6 +106,44 @@ suite "async value over a stream":
     stopWatching()
     av.dispose()
 
+  test "without keepPrevious a new stream is a first load, in both forms":
+    # The older question's chunks (or accumulator) are not shown under the
+    # new question: it is loading, with nothing shown, until its own first
+    # chunk.
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService(intervalMs = 10, chunkCount = 3)
+    let q = createSignal("a")
+    let chunked = createAsyncStream(proc(): string = q.val, svc.streamOf,
+                                    keepPrevious = false)
+    let folded = createAsyncStream(proc(): string = q.val, svc.streamOf,
+      proc(question: string): string = "",
+      proc(acc: var string; chunk: string) = acc.add(chunk),
+      placeholder = some("..."), keepPrevious = false)
+    var shown: seq[seq[string]]
+    var stopWatching: proc()
+    createRoot proc(d: proc()) =
+      stopWatching = d
+      createEffect proc() = shown.add chunked.val
+    ctx.step(10)
+    check chunked.val == chunks("a", 1)
+    check folded.val == chunkFor("a", 1)
+    q.val = "b"
+    check svc.cancels == @["a", "a"]
+    check chunked.loading and not chunked.pending
+    check chunked.val.len == 0
+    check folded.loading and folded.provisional
+    check folded.val == "..."
+    ctx.step(10)
+    check chunked.ready and chunked.val == chunks("b", 1)
+    check folded.ready and folded.val == chunkFor("b", 1)
+    check shown == @[newSeq[string](), chunks("a", 1), newSeq[string](),
+                     chunks("b", 1)]
+    stopWatching()
+    chunked.dispose()
+    folded.dispose()
+
   test "refresh re-subscribes quietly and replaces the chunks":
     let ctx = newFakeAsyncContext()
     ctx.install()
