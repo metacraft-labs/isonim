@@ -129,21 +129,52 @@ try{
   };
   const realFrame=page.locator('.editor-preview iframe').filter({visible:true}).first().contentFrame();
   await realFrame.locator('[data-isonim-element-id="long-text-12"]').waitFor();
-  await alignLayerPoll();
-  await page.evaluate(()=>{
+  // The control holds only while nothing else schedules a walk of the preview
+  // between the mutation and the read: a resize or a style change around the
+  // preview does, and that walk publishes the row too. A poll alone does not.
+  // Every schedule sets `record.dirty`, so those are counted, with the call
+  // that scheduled them. A round with one proves nothing and is repeated; a
+  // round without one decides.
+  let control;const disturbedRounds=[];
+  const layersSettled=()=>page.waitForFunction(()=>{
     const record=[...window.__isonimSceneGraphReaderRuntime.records.values()].find(r=>!r.closed);
-    window.__readerControl=record;record.docObserver.disconnect();
-    const target=record.doc.querySelector('[data-isonim-element-id="long-text-12"]');
-    target.setAttribute('data-isonim-element-id','observer-falsifier');
+    return record&&!record.dirty&&record.frame===null&&
+      !document.querySelector('[data-scene-graph-row="observer-falsifier"]');
   });
-  await page.waitForTimeout(400);
-  assert.equal(await page.locator('[data-scene-graph-row="observer-falsifier"]').count(),0,
-    'Disconnected real observer falsifies prompt interior identity publication');
-  await page.evaluate(()=>{
-    const record=window.__readerControl;
-    record.doc.querySelector('[data-isonim-element-id="observer-falsifier"]').setAttribute('data-isonim-element-id','long-text-12');
-    record.docObserver.observe(record.doc.body,{subtree:true,childList:true,characterData:true,attributes:true});
-  });
+  for(let round=1;round<=5;round++){
+    await layersSettled();
+    await alignLayerPoll();
+    await page.evaluate(()=>{
+      const record=[...window.__isonimSceneGraphReaderRuntime.records.values()].find(r=>!r.closed);
+      window.__readerControl=record;record.docObserver.disconnect();
+      const walks=window.__readerControlWalks=[];let dirty=record.dirty;
+      if(dirty||record.frame!==null)walks.push('already scheduled');
+      Object.defineProperty(record,'dirty',{configurable:true,enumerable:true,get:()=>dirty,
+        set(value){if(value)walks.push(String(new Error().stack).split('\n').slice(1,5).join(' | '));dirty=value;}});
+      const target=record.doc.querySelector('[data-isonim-element-id="long-text-12"]');
+      target.setAttribute('data-isonim-element-id','observer-falsifier');
+    });
+    await page.waitForTimeout(400);
+    control=await page.evaluate(()=>{
+      const record=window.__readerControl,dirty=record.dirty;
+      const seen={rows:document.querySelectorAll('[data-scene-graph-row="observer-falsifier"]').length,
+        walks:[...window.__readerControlWalks]};
+      Object.defineProperty(record,'dirty',{configurable:true,enumerable:true,writable:true,value:dirty});
+      // Observed again before the name goes back, so that Layers also drops a
+      // row that another walk published.
+      record.docObserver.observe(record.doc.body,{subtree:true,childList:true,characterData:true,attributes:true});
+      record.doc.querySelector('[data-isonim-element-id="observer-falsifier"]').setAttribute('data-isonim-element-id','long-text-12');
+      return seen;
+    });
+    control.round=round;
+    if(control.walks.length===0)break;
+    disturbedRounds.push(control);
+  }
+  await layersSettled();
+  proof.cases.push({width,name:'disconnected-observer control',control,disturbedRounds});
+  assert.equal(control.walks.length,0,'Every round of the disconnected-observer control met another walk: '+JSON.stringify(control));
+  assert.equal(control.rows,0,
+    'Disconnected real observer falsifies prompt interior identity publication: '+JSON.stringify(control));
   const positivePoll=await alignLayerPoll();
   await realFrame.locator('[data-isonim-element-id="long-text-12"]').evaluate(el=>{
     el.setAttribute('data-isonim-element-id','observer-positive');el.textContent='Notify label';
