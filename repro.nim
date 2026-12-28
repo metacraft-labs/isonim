@@ -521,6 +521,9 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_editor_vendor_dist_check"),
   spec("test_editor_viewport_resize_publisher"),
   spec("test_editor_widget_property_row"),
+  spec("test_css_values_tokenizer"),
+  spec("test_css_values_math"),
+  spec("test_css_values_math_corpus"),
   spec("test_editor_color_popover"),
   spec("test_editor_color_picker"),
   spec("test_editor_surface_toggle_vm"),
@@ -618,6 +621,8 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_editor_color_popover",
   "test_editor_color_picker",
   "test_editor_widget_property_row", "test_editor_section_fill", "test_editor_source_scope_row",
+  "test_css_values_tokenizer", "test_css_values_math",
+  "test_css_values_math_corpus",
   "test_editor_chat_activity",
   "test_editor_control",
   "test_credential_comparison_is_constant_time",
@@ -1966,7 +1971,7 @@ package isonim:
       testBuildActions.add(jsCompileEdge)
       jsBuildActions.add(jsCompileEdge)
       let guardedC2 = stem in ["test_effects", "test_editor_widget_property_row", "test_editor_color_popover", "test_editor_section_fill", "test_editor_source_scope_row"]
-      let pyRunner = stem in ["test_editor_shell_views", "test_editor_shell_controls", "test_editor_renderer_boundaries", "test_editor_preview_mount", "test_editor_source_markup", "test_editor_workspace_refresh", "test_editor_source_write_receipts", "test_editor_save_pipeline", "test_editor_act_time_refusals", "test_editor_inspector_controls", "test_editor_reset_removal", "test_editor_section_raw_css", "test_editor_section_box_model", "test_editor_section_layout_controls", "test_editor_compound_values", "test_editor_specialized_editors"] or guardedC2 or stem in ["test_editor_chat_view_lifetime", "test_editor_chat_tabs_vm", "test_editor_chat_activity"] or stem == "test_editor_color_picker" or stem in ["test_editor_section_source", "test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"] or stem in ["test_map_keyed", "test_keyed_clear", "test_keyed_clear_web", "test_deferred_flush", "test_split_effects"] or stem in ["test_async_answered_now", "test_answer_recorder", "test_answer_handoff", "test_stream_loading"]
+      let pyRunner = stem in ["test_editor_shell_views", "test_editor_shell_controls", "test_editor_renderer_boundaries", "test_editor_preview_mount", "test_editor_source_markup", "test_editor_workspace_refresh", "test_editor_source_write_receipts", "test_editor_save_pipeline", "test_editor_act_time_refusals", "test_editor_inspector_controls", "test_editor_reset_removal", "test_editor_section_raw_css", "test_editor_section_box_model", "test_editor_section_layout_controls", "test_editor_compound_values", "test_editor_specialized_editors"] or guardedC2 or stem in ["test_editor_chat_view_lifetime", "test_editor_chat_tabs_vm", "test_editor_chat_activity"] or stem == "test_editor_color_picker" or stem in ["test_editor_section_source", "test_editor_section_appearance", "test_editor_section_component_props", "test_editor_section_layout", "test_editor_section_position", "test_editor_section_stroke", "test_editor_section_effects"] or stem in ["test_map_keyed", "test_keyed_clear", "test_keyed_clear_web", "test_deferred_flush", "test_split_effects"] or stem in ["test_async_answered_now", "test_answer_recorder", "test_answer_handoff", "test_stream_loading"] or stem.startsWith("test_css_values_")
       let jsExecuteEdge =
         if pyRunner:
           sh.shell(command = "python3 tools/run_nim_js_test.py " & jsOut, cacheable = false,

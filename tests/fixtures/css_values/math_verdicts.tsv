@@ -1,0 +1,2885 @@
+# property	value	verdict	decided by	reason the editor still refuses it
+--brand	calc(1px + 2px)	valid	chromium	the editor has no grammar for this property yet
+--space-card	calc(1px + 2px)	valid	chromium	the editor has no grammar for this property yet
+--x	calc(1px + 2px)	valid	chromium	the editor has no grammar for this property yet
+accent-color	calc(1)	invalid	chromium
+accent-color	calc(10%)	invalid	chromium
+accent-color	calc(1deg)	invalid	chromium
+accent-color	calc(1px + 10%)	invalid	chromium
+accent-color	calc(1px)	invalid	chromium
+accent-color	calc(1s)	invalid	chromium
+align-items	calc(1)	invalid	chromium
+align-items	calc(10%)	invalid	chromium
+align-items	calc(1deg)	invalid	chromium
+align-items	calc(1px + 10%)	invalid	chromium
+align-items	calc(1px)	invalid	chromium
+align-items	calc(1s)	invalid	chromium
+aspect-ratio	calc(1)	valid	chromium
+aspect-ratio	calc(10%)	invalid	chromium
+aspect-ratio	calc(16 / 9)	valid	chromium
+aspect-ratio	calc(1deg)	invalid	chromium
+aspect-ratio	calc(1px + 10%)	invalid	chromium
+aspect-ratio	calc(1px)	invalid	chromium
+aspect-ratio	calc(1s)	invalid	chromium
+backdrop-filter	calc(1)	invalid	chromium
+backdrop-filter	calc(10%)	invalid	chromium
+backdrop-filter	calc(1deg)	invalid	chromium
+backdrop-filter	calc(1px + 10%)	invalid	chromium
+backdrop-filter	calc(1px)	invalid	chromium
+backdrop-filter	calc(1s)	invalid	chromium
+background-color	calc(1)	invalid	chromium
+background-color	calc(10%)	invalid	chromium
+background-color	calc(1deg)	invalid	chromium
+background-color	calc(1px + 10%)	invalid	chromium
+background-color	calc(1px)	invalid	chromium
+background-color	calc(1s)	invalid	chromium
+background-image	calc(1)	invalid	chromium
+background-image	calc(10%)	invalid	chromium
+background-image	calc(1deg)	invalid	chromium
+background-image	calc(1px + 10%)	invalid	chromium
+background-image	calc(1px)	invalid	chromium
+background-image	calc(1s)	invalid	chromium
+background-position	0 0, calc(100% - 10px) 0	valid	chromium
+background-position	calc( 10% - 1px ) 0	valid	chromium
+background-position	calc(1)	invalid	chromium
+background-position	calc(10% - 1px) 0	valid	chromium
+background-position	calc(10%)	valid	chromium
+background-position	calc(10%-1px) 0	invalid	chromium
+background-position	calc(1deg)	invalid	chromium
+background-position	calc(1px + 1) 0	invalid	chromium
+background-position	calc(1px + 10%)	valid	chromium
+background-position	calc(1px / 0) 0	valid	chromium
+background-position	calc(1px)	valid	chromium
+background-position	calc(1s)	invalid	chromium
+background-position	calc(1s) 0	invalid	chromium
+background-position	calc(50%) calc(50%)	valid	chromium
+background-position	calc(pi) 0	invalid	chromium
+background-position	left calc(10% + 1px) top 5px	valid	chromium
+background-position	left calc(10%) center	valid	chromium
+background-position	left calc(1px + 2px)	valid	chromium
+background-position	left calc(1px+2px)	invalid	chromium
+background-position	left calc(banana)	invalid	chromium
+background-position	right calc(1px * 2) bottom 0	valid	chromium
+background-size	auto calc(banana)	invalid	chromium
+background-size	calc(1)	invalid	chromium
+background-size	calc(10%)	valid	chromium
+background-size	calc(100% / 3) calc(2em)	valid	chromium
+background-size	calc(1deg)	invalid	chromium
+background-size	calc(1px + 1) auto	invalid	chromium
+background-size	calc(1px + 10%)	valid	chromium
+background-size	calc(1px / 0) auto	valid	chromium
+background-size	calc(1px)	valid	chromium
+background-size	calc(1s)	invalid	chromium
+background-size	calc(50% + 1px) auto	valid	chromium
+background-size	calc(e) auto	invalid	chromium
+background-size	cover, calc(10px) auto	valid	chromium
+border-bottom-left-radius	calc(1)	invalid	chromium
+border-bottom-left-radius	calc(10%)	valid	chromium
+border-bottom-left-radius	calc(1deg)	invalid	chromium
+border-bottom-left-radius	calc(1px + 10%)	valid	chromium
+border-bottom-left-radius	calc(1px)	valid	chromium
+border-bottom-left-radius	calc(1s)	invalid	chromium
+border-bottom-right-radius	calc(1)	invalid	chromium
+border-bottom-right-radius	calc(10%)	valid	chromium
+border-bottom-right-radius	calc(1deg)	invalid	chromium
+border-bottom-right-radius	calc(1px + 10%)	valid	chromium
+border-bottom-right-radius	calc(1px)	valid	chromium
+border-bottom-right-radius	calc(1s)	invalid	chromium
+border-color	calc(1)	invalid	chromium
+border-color	calc(10%)	invalid	chromium
+border-color	calc(1deg)	invalid	chromium
+border-color	calc(1px + 10%)	invalid	chromium
+border-color	calc(1px)	invalid	chromium
+border-color	calc(1s)	invalid	chromium
+border-radius	1px / calc(1s)	invalid	chromium
+border-radius	1px calc(	invalid	chromium
+border-radius	1px calc()	invalid	chromium
+border-radius	1px calc(banana)	invalid	chromium
+border-radius	CALC(2)	invalid	chromium
+border-radius	CALC(2px)	valid	chromium
+border-radius	Min(2px, 1px)	valid	chromium
+border-radius	abs(-2)	invalid	chromium
+border-radius	abs(10%)	valid	chromium
+border-radius	abs(1px)	valid	chromium
+border-radius	abs(1px, 2px)	invalid	chromium
+border-radius	asin(1)	invalid	chromium
+border-radius	atan2(1px, 2px)	invalid	chromium
+border-radius	calc( 2px )	valid	chromium
+border-radius	calc((1 + 2) * 1px)	valid	chromium
+border-radius	calc((1px + 2px) * 2)	valid	chromium
+border-radius	calc()	invalid	chromium
+border-radius	calc(-infinity * 1px)	valid	chromium
+border-radius	calc(0 / 0)	invalid	chromium
+border-radius	calc(1 / 0)	invalid	chromium
+border-radius	calc(1)	invalid	chromium
+border-radius	calc(10% + 1)	invalid	chromium
+border-radius	calc(10% + 1px)	valid	chromium
+border-radius	calc(10% / 1%)	invalid	chromium
+border-radius	calc(10% / 1px)	invalid	chromium
+border-radius	calc(10%)	valid	chromium
+border-radius	calc(1deg + 1turn)	invalid	chromium
+border-radius	calc(1deg)	invalid	chromium
+border-radius	calc(1e308 * 10)	invalid	chromium
+border-radius	calc(1e999px)	valid	chromium
+border-radius	calc(1foo)	invalid	chromium
+border-radius	calc(1fr)	invalid	chromium
+border-radius	calc(1hz / 1khz)	invalid	chromium
+border-radius	calc(1px	invalid	editor: an open function would take in what follows it in the stylesheet
+border-radius	calc(1px * 1px)	invalid	chromium
+border-radius	calc(1px * 2) / 2px	valid	chromium
+border-radius	calc(1px * 2) / calc(10%)	valid	chromium
+border-radius	calc(1px + )	invalid	chromium
+border-radius	calc(1px + 1)	invalid	chromium
+border-radius	calc(1px + 10%)	valid	chromium
+border-radius	calc(1px + 2 px)	invalid	chromium
+border-radius	calc(1px + 2px)	valid	chromium
+border-radius	calc(1px +2px)	invalid	chromium
+border-radius	calc(1px - -2px)	valid	chromium
+border-radius	calc(1px -(2px))	invalid	chromium
+border-radius	calc(1px / 0)	valid	chromium
+border-radius	calc(1px / 0) / 2px	valid	chromium
+border-radius	calc(1px)	valid	chromium
+border-radius	calc(1px) 2px	valid	chromium
+border-radius	calc(1px+2px)	invalid	chromium
+border-radius	calc(1s + 1ms)	invalid	chromium
+border-radius	calc(1s)	invalid	chromium
+border-radius	calc(2 px)	invalid	chromium
+border-radius	calc(2*3px)	valid	chromium
+border-radius	calc(2px )	valid	chromium
+border-radius	calc(2px * 2px / 1px / 1px)	invalid	chromium
+border-radius	calc(2px * 2px / 1px)	valid	chromium
+border-radius	calc(2px / 2px)	invalid	chromium
+border-radius	calc(2px)	valid	chromium
+border-radius	calc(3px*2)	valid	chromium
+border-radius	calc(NaN * 1px)	valid	chromium
+border-radius	calc(e * 1px)	valid	chromium
+border-radius	calc(infinity * 1px)	valid	chromium
+border-radius	calc(pi)	invalid	chromium
+border-radius	calc(sign(1px))	invalid	chromium
+border-radius	calc(sin(30deg) * 10px)	valid	chromium
+border-radius	clamp(1px)	invalid	chromium
+border-radius	clamp(1px, 2px, 3px)	valid	chromium
+border-radius	clamp(1px, none, 3px)	invalid	chromium
+border-radius	clamp(none, 2px, 3px)	valid	chromium
+border-radius	clamp(none, 2px, none)	valid	chromium
+border-radius	exp(1)	invalid	chromium
+border-radius	hypot(3, 4)	invalid	chromium
+border-radius	hypot(3px, 4px)	valid	chromium
+border-radius	log(8, 2)	invalid	chromium
+border-radius	max()	invalid	chromium
+border-radius	max(1px)	valid	chromium
+border-radius	min(10%, 5px)	valid	chromium
+border-radius	min(1px, 2 px)	invalid	chromium
+border-radius	min(1px, 2px)	valid	chromium
+border-radius	min(2)	invalid	chromium
+border-radius	min(2px, 3s)	invalid	chromium
+border-radius	mod(18px, 5px)	valid	chromium
+border-radius	pow(2, 3)	invalid	chromium
+border-radius	pow(2px, 2)	invalid	chromium
+border-radius	rem(18, 5)	invalid	chromium
+border-radius	round(1.5)	invalid	chromium
+border-radius	round(1.5px)	invalid	chromium
+border-radius	round(10px, 3px)	valid	chromium
+border-radius	round(15%, 10%)	valid	chromium
+border-radius	round(down)	invalid	chromium
+border-radius	round(line-width, 1.5px)	valid	spec: CSS Values 4 10.3, round(line-width, <length>)
+border-radius	round(line-width, 2)	invalid	chromium
+border-radius	round(up, 10px, 3px)	valid	chromium
+border-radius	sign(10%)	invalid	chromium
+border-radius	sign(1px)	invalid	chromium
+border-radius	sin(1px)	invalid	chromium
+border-radius	sin(30deg)	invalid	chromium
+border-radius	sqrt(4)	invalid	chromium
+border-top-left-radius	1px calc(	invalid	chromium
+border-top-left-radius	1px calc()	invalid	chromium
+border-top-left-radius	1px calc(banana)	invalid	chromium
+border-top-left-radius	calc(1)	invalid	chromium
+border-top-left-radius	calc(10%)	valid	chromium
+border-top-left-radius	calc(1deg)	invalid	chromium
+border-top-left-radius	calc(1px + 10%)	valid	chromium
+border-top-left-radius	calc(1px)	valid	chromium
+border-top-left-radius	calc(1s)	invalid	chromium
+border-top-right-radius	calc(1)	invalid	chromium
+border-top-right-radius	calc(10%)	valid	chromium
+border-top-right-radius	calc(1deg)	invalid	chromium
+border-top-right-radius	calc(1px + 10%)	valid	chromium
+border-top-right-radius	calc(1px)	valid	chromium
+border-top-right-radius	calc(1s)	invalid	chromium
+border-top-width	CALC(2)	invalid	chromium
+border-top-width	CALC(2px)	valid	chromium
+border-top-width	Min(2px, 1px)	valid	chromium
+border-top-width	abs(-2)	invalid	chromium
+border-top-width	abs(10%)	invalid	chromium
+border-top-width	abs(1px)	valid	chromium
+border-top-width	abs(1px, 2px)	invalid	chromium
+border-top-width	asin(1)	invalid	chromium
+border-top-width	atan2(1px, 2px)	invalid	chromium
+border-top-width	calc((1px + 2px) * 2)	valid	chromium
+border-top-width	calc()	invalid	chromium
+border-top-width	calc(-infinity * 1px)	valid	chromium
+border-top-width	calc(0 / 0)	invalid	chromium
+border-top-width	calc(1 / 0)	invalid	chromium
+border-top-width	calc(1)	invalid	chromium
+border-top-width	calc(10% + 1)	invalid	chromium
+border-top-width	calc(10% + 1px)	invalid	chromium
+border-top-width	calc(10% / 1%)	invalid	chromium
+border-top-width	calc(10% / 1px)	invalid	chromium
+border-top-width	calc(10%)	invalid	chromium
+border-top-width	calc(1deg + 1turn)	invalid	chromium
+border-top-width	calc(1deg)	invalid	chromium
+border-top-width	calc(1e308 * 10)	invalid	chromium
+border-top-width	calc(1e999px)	valid	chromium
+border-top-width	calc(1foo)	invalid	chromium
+border-top-width	calc(1fr)	invalid	chromium
+border-top-width	calc(1hz / 1khz)	invalid	chromium
+border-top-width	calc(1px	invalid	editor: an open function would take in what follows it in the stylesheet
+border-top-width	calc(1px * 1px)	invalid	chromium
+border-top-width	calc(1px + )	invalid	chromium
+border-top-width	calc(1px + 1)	invalid	chromium
+border-top-width	calc(1px + 10%)	invalid	chromium
+border-top-width	calc(1px + 2px)	valid	chromium
+border-top-width	calc(1px +2px)	invalid	chromium
+border-top-width	calc(1px - -2px)	valid	chromium
+border-top-width	calc(1px -(2px))	invalid	chromium
+border-top-width	calc(1px / 0)	valid	chromium
+border-top-width	calc(1px)	valid	chromium
+border-top-width	calc(1px) 2px	invalid	chromium
+border-top-width	calc(1px+2px)	invalid	chromium
+border-top-width	calc(1s + 1ms)	invalid	chromium
+border-top-width	calc(1s)	invalid	chromium
+border-top-width	calc(2*3px)	valid	chromium
+border-top-width	calc(2px * 2px / 1px / 1px)	invalid	chromium
+border-top-width	calc(2px * 2px / 1px)	valid	chromium
+border-top-width	calc(2px / 2px)	invalid	chromium
+border-top-width	calc(3px*2)	valid	chromium
+border-top-width	calc(NaN * 1px)	valid	chromium
+border-top-width	calc(e * 1px)	valid	chromium
+border-top-width	calc(infinity * 1px)	valid	chromium
+border-top-width	calc(pi)	invalid	chromium
+border-top-width	calc(sign(1px))	invalid	chromium
+border-top-width	calc(sin(30deg) * 10px)	valid	chromium
+border-top-width	clamp(1px)	invalid	chromium
+border-top-width	clamp(1px, 2px, 3px)	valid	chromium
+border-top-width	clamp(1px, none, 3px)	invalid	chromium
+border-top-width	clamp(none, 2px, 3px)	valid	chromium
+border-top-width	clamp(none, 2px, none)	valid	chromium
+border-top-width	exp(1)	invalid	chromium
+border-top-width	hypot(3, 4)	invalid	chromium
+border-top-width	hypot(3px, 4px)	valid	chromium
+border-top-width	log(8, 2)	invalid	chromium
+border-top-width	max()	invalid	chromium
+border-top-width	max(1px)	valid	chromium
+border-top-width	max(1px, 0.1em)	valid	chromium
+border-top-width	min(10%, 5px)	invalid	chromium
+border-top-width	min(2)	invalid	chromium
+border-top-width	min(2px, 3s)	invalid	chromium
+border-top-width	mod(18px, 5px)	valid	chromium
+border-top-width	pow(2, 3)	invalid	chromium
+border-top-width	pow(2px, 2)	invalid	chromium
+border-top-width	rem(18, 5)	invalid	chromium
+border-top-width	round(1.5)	invalid	chromium
+border-top-width	round(1.5px)	invalid	chromium
+border-top-width	round(10px, 3px)	valid	chromium
+border-top-width	round(15%, 10%)	invalid	chromium
+border-top-width	round(down)	invalid	chromium
+border-top-width	round(line-width, 1.5px)	valid	spec: CSS Values 4 10.3, round(line-width, <length>)
+border-top-width	round(line-width, 2)	invalid	chromium
+border-top-width	round(up, 10px, 3px)	valid	chromium
+border-top-width	sign(10%)	invalid	chromium
+border-top-width	sign(1px)	invalid	chromium
+border-top-width	sin(1px)	invalid	chromium
+border-top-width	sin(30deg)	invalid	chromium
+border-top-width	sqrt(4)	invalid	chromium
+border-width	1px calc(	invalid	chromium
+border-width	1px calc()	invalid	chromium
+border-width	1px calc(banana)	invalid	chromium
+border-width	1px min(10%, 2px)	invalid	chromium
+border-width	calc(-1px)	valid	chromium
+border-width	calc(1)	invalid	chromium
+border-width	calc(10%)	invalid	chromium
+border-width	calc(10%) 1px	invalid	chromium
+border-width	calc(1deg)	invalid	chromium
+border-width	calc(1px * 2)	valid	chromium
+border-width	calc(1px + 10%)	invalid	chromium
+border-width	calc(1px + 1em)	valid	chromium
+border-width	calc(1px / 0) 1px	valid	chromium
+border-width	calc(1px)	valid	chromium
+border-width	calc(1s)	invalid	chromium
+border-width	min(1px, 10%)	invalid	chromium
+bottom	calc(1)	invalid	chromium
+bottom	calc(10%)	valid	chromium
+bottom	calc(1deg)	invalid	chromium
+bottom	calc(1px + 10%)	valid	chromium
+bottom	calc(1px)	valid	chromium
+bottom	calc(1s)	invalid	chromium
+box-shadow	calc(1)	invalid	chromium
+box-shadow	calc(10%)	invalid	chromium
+box-shadow	calc(1deg)	invalid	chromium
+box-shadow	calc(1px + 10%)	invalid	chromium
+box-shadow	calc(1px + 10%) 1px red	invalid	chromium
+box-shadow	calc(1px)	invalid	chromium
+box-shadow	calc(1s)	invalid	chromium
+caret-color	calc(1)	invalid	chromium
+caret-color	calc(10%)	invalid	chromium
+caret-color	calc(1deg)	invalid	chromium
+caret-color	calc(1px + 10%)	invalid	chromium
+caret-color	calc(1px)	invalid	chromium
+caret-color	calc(1s)	invalid	chromium
+color	calc(1)	invalid	chromium
+color	calc(10%)	invalid	chromium
+color	calc(1deg)	invalid	chromium
+color	calc(1px + 10%)	invalid	chromium
+color	calc(1px)	invalid	chromium
+color	calc(1s)	invalid	chromium
+column-gap	calc(1)	invalid	chromium
+column-gap	calc(10%)	valid	chromium
+column-gap	calc(1deg)	invalid	chromium
+column-gap	calc(1px + 10%)	valid	chromium
+column-gap	calc(1px)	valid	chromium
+column-gap	calc(1s)	invalid	chromium
+counter-increment	c abs(-3)	valid	chromium
+counter-increment	c calc(1 + 1)	valid	chromium
+counter-increment	c calc(1)	valid	chromium
+counter-increment	c calc(1+1)	invalid	chromium
+counter-increment	c calc(1.5)	valid	chromium
+counter-increment	c calc(1px)	invalid	chromium
+counter-increment	c min(1, 2)	valid	chromium
+counter-increment	c round(1.5)	valid	chromium
+counter-reset	c abs(-3)	valid	chromium
+counter-reset	c calc(1 + 1)	valid	chromium
+counter-reset	c calc(1)	valid	chromium
+counter-reset	c calc(1+1)	invalid	chromium
+counter-reset	c calc(1.5)	valid	chromium
+counter-reset	c calc(1px)	invalid	chromium
+counter-reset	c min(1, 2)	valid	chromium
+counter-reset	c round(1.5)	valid	chromium
+counter-reset	c round(1px)	invalid	chromium
+counter-set	c abs(-3)	valid	chromium
+counter-set	c abs(1px)	invalid	chromium
+counter-set	c calc(1 + 1)	valid	chromium
+counter-set	c calc(1)	valid	chromium
+counter-set	c calc(1+1)	invalid	chromium
+counter-set	c calc(1.5)	valid	chromium
+counter-set	c calc(1px)	invalid	chromium
+counter-set	c calc(e)	valid	chromium
+counter-set	c min(1, 2)	valid	chromium
+counter-set	c mod(5, 2)	valid	chromium
+counter-set	c pow(2, 3)	valid	chromium
+counter-set	c round(1.5)	valid	chromium
+counter-set	c round(1.5px)	invalid	chromium
+counter-set	c sign(1px)	valid	chromium
+counter-set	c sqrt(4)	valid	chromium
+display	calc(1)	invalid	chromium
+display	calc(10%)	invalid	chromium
+display	calc(1deg)	invalid	chromium
+display	calc(1px + 10%)	invalid	chromium
+display	calc(1px)	invalid	chromium
+display	calc(1s)	invalid	chromium
+fill	calc(1)	invalid	chromium
+fill	calc(10%)	invalid	chromium
+fill	calc(1deg)	invalid	chromium
+fill	calc(1px + 10%)	invalid	chromium
+fill	calc(1px)	invalid	chromium
+fill	calc(1s)	invalid	chromium
+filter	blur(calc(10%))	invalid	chromium
+filter	blur(calc(1px * 2))	valid	chromium
+filter	blur(calc(1px * 2)) brightness(calc(1 + .5))	valid	chromium
+filter	blur(calc(1px + 10%))	invalid	chromium
+filter	blur(calc(1px + 1em))	valid	chromium
+filter	blur(calc(1px / 0))	valid	chromium
+filter	blur(calc(banana))	invalid	chromium
+filter	brightness(calc(1 + 0.5))	valid	chromium
+filter	brightness(calc(1px))	invalid	chromium
+filter	calc(1)	invalid	chromium
+filter	calc(10%)	invalid	chromium
+filter	calc(1deg)	invalid	chromium
+filter	calc(1px + 10%)	invalid	chromium
+filter	calc(1px)	invalid	chromium
+filter	calc(1s)	invalid	chromium
+filter	drop-shadow(calc(1px * 2) 0 red)	valid	chromium
+filter	drop-shadow(calc(1px + 10%) 0 red)	invalid	chromium
+filter	drop-shadow(calc(1px / 0) 0 red)	valid	chromium
+filter	hue-rotate(calc(10deg * 2))	valid	chromium
+filter	hue-rotate(calc(10px))	invalid	chromium
+filter	opacity(calc(50%))	valid	chromium
+flex	0 0 calc(0%)	valid	chromium
+flex	0 0 calc(1px+2px)	invalid	chromium
+flex	0 1 calc(1)	invalid	chromium
+flex	0 1 calc(1px)	valid	chromium
+flex	0 calc(0px)	valid	chromium
+flex	1 1 calc(-1px)	valid	chromium
+flex	1 1 calc(0px)	valid	chromium
+flex	1 1 calc(10% + 1px)	valid	chromium
+flex	1 calc(1px) 1	invalid	chromium
+flex	1 calc(2) auto	valid	chromium
+flex	calc(-1)	valid	chromium
+flex	calc(0) 1	valid	chromium
+flex	calc(0) 1 1	invalid	chromium
+flex	calc(0px) 1	valid	chromium
+flex	calc(1)	valid	chromium
+flex	calc(1) 1 10px	valid	chromium
+flex	calc(10%)	valid	chromium
+flex	calc(1deg)	invalid	chromium
+flex	calc(1px + 10%)	valid	chromium
+flex	calc(1px)	valid	chromium
+flex	calc(1px) 1	valid	chromium
+flex	calc(1s)	invalid	chromium
+flex-basis	calc(1)	invalid	chromium
+flex-basis	calc(10%)	valid	chromium
+flex-basis	calc(1deg)	invalid	chromium
+flex-basis	calc(1px + 10%)	valid	chromium
+flex-basis	calc(1px)	valid	chromium
+flex-basis	calc(1s)	invalid	chromium
+flex-basis	calc(50% - 1px)	valid	chromium
+flex-grow	CALC(2)	valid	chromium
+flex-grow	CALC(2px)	invalid	chromium
+flex-grow	Min(2px, 1px)	invalid	chromium
+flex-grow	abs(-2)	valid	chromium
+flex-grow	abs(10%)	invalid	chromium
+flex-grow	abs(1px)	invalid	chromium
+flex-grow	abs(1px, 2px)	invalid	chromium
+flex-grow	asin(1)	invalid	chromium
+flex-grow	atan2(1px, 2px)	invalid	chromium
+flex-grow	calc((1px + 2px) * 2)	invalid	chromium
+flex-grow	calc()	invalid	chromium
+flex-grow	calc(-1)	valid	chromium
+flex-grow	calc(-infinity * 1px)	invalid	chromium
+flex-grow	calc(0 / 0)	valid	chromium
+flex-grow	calc(1 / 0)	valid	chromium
+flex-grow	calc(1 / 2)	valid	chromium
+flex-grow	calc(1)	valid	chromium
+flex-grow	calc(10% + 1)	invalid	chromium
+flex-grow	calc(10% + 1px)	invalid	chromium
+flex-grow	calc(10% / 1%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+flex-grow	calc(10% / 1px)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+flex-grow	calc(10%)	invalid	chromium
+flex-grow	calc(1deg + 1turn)	invalid	chromium
+flex-grow	calc(1deg)	invalid	chromium
+flex-grow	calc(1e308 * 10)	valid	chromium
+flex-grow	calc(1e999px)	invalid	chromium
+flex-grow	calc(1foo)	invalid	chromium
+flex-grow	calc(1fr)	invalid	chromium
+flex-grow	calc(1hz / 1khz)	valid	chromium
+flex-grow	calc(1px	invalid	chromium
+flex-grow	calc(1px * 1px)	invalid	chromium
+flex-grow	calc(1px + )	invalid	chromium
+flex-grow	calc(1px + 1)	invalid	chromium
+flex-grow	calc(1px + 10%)	invalid	chromium
+flex-grow	calc(1px + 2px)	invalid	chromium
+flex-grow	calc(1px +2px)	invalid	chromium
+flex-grow	calc(1px - -2px)	invalid	chromium
+flex-grow	calc(1px -(2px))	invalid	chromium
+flex-grow	calc(1px / 0)	invalid	chromium
+flex-grow	calc(1px)	invalid	chromium
+flex-grow	calc(1px) 2px	invalid	chromium
+flex-grow	calc(1px+2px)	invalid	chromium
+flex-grow	calc(1s + 1ms)	invalid	chromium
+flex-grow	calc(1s)	invalid	chromium
+flex-grow	calc(2*3px)	invalid	chromium
+flex-grow	calc(2px * 2px / 1px / 1px)	valid	chromium
+flex-grow	calc(2px * 2px / 1px)	invalid	chromium
+flex-grow	calc(2px / 2px)	valid	chromium
+flex-grow	calc(3px*2)	invalid	chromium
+flex-grow	calc(NaN * 1px)	invalid	chromium
+flex-grow	calc(e * 1px)	invalid	chromium
+flex-grow	calc(infinity * 1px)	invalid	chromium
+flex-grow	calc(pi)	valid	chromium
+flex-grow	calc(sign(1px))	valid	chromium
+flex-grow	calc(sin(30deg) * 10px)	invalid	chromium
+flex-grow	clamp(1px)	invalid	chromium
+flex-grow	clamp(1px, 2px, 3px)	invalid	chromium
+flex-grow	clamp(1px, none, 3px)	invalid	chromium
+flex-grow	clamp(none, 2px, 3px)	invalid	chromium
+flex-grow	clamp(none, 2px, none)	invalid	chromium
+flex-grow	exp(1)	valid	chromium
+flex-grow	hypot(3, 4)	valid	chromium
+flex-grow	hypot(3px, 4px)	invalid	chromium
+flex-grow	log(8, 2)	valid	chromium
+flex-grow	max()	invalid	chromium
+flex-grow	max(1px)	invalid	chromium
+flex-grow	min(10%, 5px)	invalid	chromium
+flex-grow	min(2)	valid	chromium
+flex-grow	min(2px, 3s)	invalid	chromium
+flex-grow	mod(18px, 5px)	invalid	chromium
+flex-grow	pow(2, 3)	valid	chromium
+flex-grow	pow(2px, 2)	invalid	chromium
+flex-grow	rem(18, 5)	valid	chromium
+flex-grow	round(1.5)	valid	chromium
+flex-grow	round(1.5px)	invalid	chromium
+flex-grow	round(10px, 3px)	invalid	chromium
+flex-grow	round(15%, 10%)	invalid	chromium
+flex-grow	round(down)	invalid	chromium
+flex-grow	round(line-width, 1.5px)	invalid	chromium
+flex-grow	round(line-width, 2)	invalid	chromium
+flex-grow	round(up, 10px, 3px)	invalid	chromium
+flex-grow	sign(10%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+flex-grow	sign(1px)	valid	chromium
+flex-grow	sin(1px)	invalid	chromium
+flex-grow	sin(30deg)	valid	chromium
+flex-grow	sqrt(4)	valid	chromium
+flex-shrink	calc(-1)	valid	chromium
+flex-shrink	calc(1)	valid	chromium
+flex-shrink	calc(10%)	invalid	chromium
+flex-shrink	calc(1deg)	invalid	chromium
+flex-shrink	calc(1px + 10%)	invalid	chromium
+flex-shrink	calc(1px)	invalid	chromium
+flex-shrink	calc(1s)	invalid	chromium
+font	12px/calc(1.5) serif	valid	chromium
+font	calc(1)	invalid	chromium
+font	calc(10%)	invalid	chromium
+font	calc(12px) serif	valid	chromium
+font	calc(1deg)	invalid	chromium
+font	calc(1px + 10%)	invalid	chromium
+font	calc(1px)	invalid	chromium
+font	calc(1s)	invalid	chromium
+font	calc(400) 12px serif	valid	chromium
+font-family	calc(1)	invalid	chromium
+font-family	calc(10%)	invalid	chromium
+font-family	calc(1deg)	invalid	chromium
+font-family	calc(1px + 10%)	invalid	chromium
+font-family	calc(1px)	invalid	chromium
+font-family	calc(1s)	invalid	chromium
+font-size	CALC(2)	invalid	chromium
+font-size	CALC(2px)	valid	chromium
+font-size	Min(2px, 1px)	valid	chromium
+font-size	abs(-2)	invalid	chromium
+font-size	abs(10%)	valid	chromium
+font-size	abs(1px)	valid	chromium
+font-size	abs(1px, 2px)	invalid	chromium
+font-size	asin(1)	invalid	chromium
+font-size	atan2(1px, 2px)	invalid	chromium
+font-size	calc(	invalid	chromium
+font-size	calc( )	invalid	chromium
+font-size	calc( 2px )	valid	chromium
+font-size	calc((1 + 2) * 1px)	valid	chromium
+font-size	calc((1px + 2px)	invalid	editor: an open function would take in what follows it in the stylesheet
+font-size	calc((1px + 2px) * 2)	valid	chromium
+font-size	calc()	invalid	chromium
+font-size	calc(+ 1px)	invalid	chromium
+font-size	calc(-1px)	valid	chromium
+font-size	calc(-infinity * 1px)	valid	chromium
+font-size	calc(0 / 0)	invalid	chromium
+font-size	calc(1 / 0)	invalid	chromium
+font-size	calc(1)	invalid	chromium
+font-size	calc(10% + 1)	invalid	chromium
+font-size	calc(10% + 1px)	valid	chromium
+font-size	calc(10% / 0)	valid	chromium
+font-size	calc(10% / 1%)	invalid	chromium
+font-size	calc(10% / 1px)	invalid	chromium
+font-size	calc(10%)	valid	chromium
+font-size	calc(100% + 2px)	valid	chromium
+font-size	calc(10px + 5)	invalid	chromium
+font-size	calc(1deg + 1px)	invalid	chromium
+font-size	calc(1deg + 1turn)	invalid	chromium
+font-size	calc(1deg)	invalid	chromium
+font-size	calc(1e308 * 10)	invalid	chromium
+font-size	calc(1e999px)	valid	chromium
+font-size	calc(1em + 10%)	valid	chromium
+font-size	calc(1em / (1 - 1))	valid	chromium
+font-size	calc(1foo)	invalid	chromium
+font-size	calc(1fr)	invalid	chromium
+font-size	calc(1hz / 1khz)	invalid	chromium
+font-size	calc(1px	invalid	editor: an open function would take in what follows it in the stylesheet
+font-size	calc(1px * 1px)	invalid	chromium
+font-size	calc(1px * 2px)	invalid	chromium
+font-size	calc(1px + )	invalid	chromium
+font-size	calc(1px + 1)	invalid	chromium
+font-size	calc(1px + 10%)	valid	chromium
+font-size	calc(1px + 2 px)	invalid	chromium
+font-size	calc(1px + 2)	invalid	chromium
+font-size	calc(1px + 2px)	valid	chromium
+font-size	calc(1px + 2px) 3px	invalid	chromium
+font-size	calc(1px + 2px))	invalid	chromium
+font-size	calc(1px +2px)	invalid	chromium
+font-size	calc(1px - -2px)	valid	chromium
+font-size	calc(1px -(2px))	invalid	chromium
+font-size	calc(1px -2px)	invalid	chromium
+font-size	calc(1px / 0)	valid	chromium
+font-size	calc(1px /* c */ + 2px)	valid	chromium
+font-size	calc(1px 2px)	invalid	chromium
+font-size	calc(1px)	valid	chromium
+font-size	calc(1px) !important	invalid	chromium
+font-size	calc(1px) 2px	invalid	chromium
+font-size	calc(1px); color: red	invalid	chromium
+font-size	calc(1px)x	invalid	chromium
+font-size	calc(1px)}	invalid	chromium
+font-size	calc(1px+2px)	invalid	chromium
+font-size	calc(1px, 2px)	invalid	chromium
+font-size	calc(1s + 1ms)	invalid	chromium
+font-size	calc(1s)	invalid	chromium
+font-size	calc(2 * 3)	invalid	chromium
+font-size	calc(2 px)	invalid	chromium
+font-size	calc(2*3px)	valid	chromium
+font-size	calc(2px )	valid	chromium
+font-size	calc(2px * 2px / 1px / 1px)	invalid	chromium
+font-size	calc(2px * 2px / 1px)	valid	chromium
+font-size	calc(2px / 2px)	invalid	chromium
+font-size	calc(2px)	valid	chromium
+font-size	calc(3px*2)	valid	chromium
+font-size	calc(NaN * 1px)	valid	chromium
+font-size	calc(banana)	invalid	chromium
+font-size	calc(e * 1px)	valid	chromium
+font-size	calc(infinity * 1px)	valid	chromium
+font-size	calc(pi)	invalid	chromium
+font-size	calc(sign(1px))	invalid	chromium
+font-size	calc(sin(30deg) * 10px)	valid	chromium
+font-size	clamp(1px)	invalid	chromium
+font-size	clamp(1px, 2deg, 3px)	invalid	chromium
+font-size	clamp(1px, 2px)	invalid	chromium
+font-size	clamp(1px, 2px, 3px)	valid	chromium
+font-size	clamp(1px, 2px, 3px, 4px)	invalid	chromium
+font-size	clamp(1px, none, 3px)	invalid	chromium
+font-size	clamp(1px,,3px)	invalid	chromium
+font-size	clamp(1rem, 2.5vw, 2rem)	valid	chromium
+font-size	clamp(1rem, 2vw)	invalid	chromium
+font-size	clamp(1rem, 2vw, 2rem)	valid	chromium
+font-size	clamp(none, 2px, 3px)	valid	chromium
+font-size	clamp(none, 2px, none)	valid	chromium
+font-size	exp(1)	invalid	chromium
+font-size	hypot(3, 4)	invalid	chromium
+font-size	hypot(3px, 4px)	valid	chromium
+font-size	log(8, 2)	invalid	chromium
+font-size	max()	invalid	chromium
+font-size	max(1px)	valid	chromium
+font-size	max(1px,)	invalid	chromium
+font-size	min()	invalid	chromium
+font-size	min(10%, 5px)	valid	chromium
+font-size	min(10px, 5vw)	valid	chromium
+font-size	min(1px 2px)	invalid	chromium
+font-size	min(1px, 2 px)	invalid	chromium
+font-size	min(1px, 2px)	valid	chromium
+font-size	min(1px, red)	invalid	chromium
+font-size	min(2)	invalid	chromium
+font-size	min(2px, 3s)	invalid	chromium
+font-size	mod(18px, 5px)	valid	chromium
+font-size	pow(2, 3)	invalid	chromium
+font-size	pow(2px, 2)	invalid	chromium
+font-size	rem(18, 5)	invalid	chromium
+font-size	round(1.5)	invalid	chromium
+font-size	round(1.5px)	invalid	chromium
+font-size	round(10px, 3px)	valid	chromium
+font-size	round(15%, 10%)	valid	chromium
+font-size	round(down)	invalid	chromium
+font-size	round(line-width, 1.5px)	valid	spec: CSS Values 4 10.3, round(line-width, <length>)
+font-size	round(line-width, 2)	invalid	chromium
+font-size	round(up, 10px, 3px)	valid	chromium
+font-size	sign(10%)	invalid	chromium
+font-size	sign(1px)	invalid	chromium
+font-size	sin(1px)	invalid	chromium
+font-size	sin(30deg)	invalid	chromium
+font-size	sqrt(4)	invalid	chromium
+font-weight	CALC(2)	valid	chromium
+font-weight	CALC(2px)	invalid	chromium
+font-weight	Min(2px, 1px)	invalid	chromium
+font-weight	abs(-2)	valid	chromium
+font-weight	abs(10%)	invalid	chromium
+font-weight	abs(1px)	invalid	chromium
+font-weight	abs(1px, 2px)	invalid	chromium
+font-weight	asin(1)	invalid	chromium
+font-weight	atan2(1px, 2px)	invalid	chromium
+font-weight	calc((1px + 2px) * 2)	invalid	chromium
+font-weight	calc()	invalid	chromium
+font-weight	calc(-infinity * 1px)	invalid	chromium
+font-weight	calc(0 / 0)	valid	chromium
+font-weight	calc(1 / 0)	valid	chromium
+font-weight	calc(1)	valid	chromium
+font-weight	calc(10% + 1)	invalid	chromium
+font-weight	calc(10% + 1px)	invalid	chromium
+font-weight	calc(10% / 1%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+font-weight	calc(10% / 1px)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+font-weight	calc(10%)	invalid	chromium
+font-weight	calc(1deg + 1turn)	invalid	chromium
+font-weight	calc(1deg)	invalid	chromium
+font-weight	calc(1e308 * 10)	valid	chromium
+font-weight	calc(1e999px)	invalid	chromium
+font-weight	calc(1foo)	invalid	chromium
+font-weight	calc(1fr)	invalid	chromium
+font-weight	calc(1hz / 1khz)	valid	chromium
+font-weight	calc(1px	invalid	chromium
+font-weight	calc(1px * 1px)	invalid	chromium
+font-weight	calc(1px + )	invalid	chromium
+font-weight	calc(1px + 1)	invalid	chromium
+font-weight	calc(1px + 10%)	invalid	chromium
+font-weight	calc(1px + 2px)	invalid	chromium
+font-weight	calc(1px +2px)	invalid	chromium
+font-weight	calc(1px - -2px)	invalid	chromium
+font-weight	calc(1px -(2px))	invalid	chromium
+font-weight	calc(1px / 0)	invalid	chromium
+font-weight	calc(1px)	invalid	chromium
+font-weight	calc(1px) 2px	invalid	chromium
+font-weight	calc(1px+2px)	invalid	chromium
+font-weight	calc(1s + 1ms)	invalid	chromium
+font-weight	calc(1s)	invalid	chromium
+font-weight	calc(2*3px)	invalid	chromium
+font-weight	calc(2px * 2px / 1px / 1px)	valid	chromium
+font-weight	calc(2px * 2px / 1px)	invalid	chromium
+font-weight	calc(2px / 2px)	valid	chromium
+font-weight	calc(3px*2)	invalid	chromium
+font-weight	calc(400 + 100)	valid	chromium
+font-weight	calc(400)	valid	chromium
+font-weight	calc(400px)	invalid	chromium
+font-weight	calc(NaN * 1px)	invalid	chromium
+font-weight	calc(e * 100)	valid	chromium
+font-weight	calc(e * 1px)	invalid	chromium
+font-weight	calc(infinity * 1px)	invalid	chromium
+font-weight	calc(pi)	valid	chromium
+font-weight	calc(sign(1px))	valid	chromium
+font-weight	calc(sin(30deg) * 10px)	invalid	chromium
+font-weight	clamp(1px)	invalid	chromium
+font-weight	clamp(1px, 2px, 3px)	invalid	chromium
+font-weight	clamp(1px, none, 3px)	invalid	chromium
+font-weight	clamp(none, 2px, 3px)	invalid	chromium
+font-weight	clamp(none, 2px, none)	invalid	chromium
+font-weight	exp(1)	valid	chromium
+font-weight	hypot(3, 4)	valid	chromium
+font-weight	hypot(3px, 4px)	invalid	chromium
+font-weight	log(8, 2)	valid	chromium
+font-weight	max()	invalid	chromium
+font-weight	max(1px)	invalid	chromium
+font-weight	min(10%, 5px)	invalid	chromium
+font-weight	min(2)	valid	chromium
+font-weight	min(2px, 3s)	invalid	chromium
+font-weight	mod(18px, 5px)	invalid	chromium
+font-weight	pow(2, 3)	valid	chromium
+font-weight	pow(2px, 2)	invalid	chromium
+font-weight	rem(18, 5)	valid	chromium
+font-weight	round(1.5)	valid	chromium
+font-weight	round(1.5px)	invalid	chromium
+font-weight	round(10px, 3px)	invalid	chromium
+font-weight	round(15%, 10%)	invalid	chromium
+font-weight	round(down)	invalid	chromium
+font-weight	round(line-width, 1.5px)	invalid	chromium
+font-weight	round(line-width, 2)	invalid	chromium
+font-weight	round(up, 10px, 3px)	invalid	chromium
+font-weight	sign(10%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+font-weight	sign(1px)	valid	chromium
+font-weight	sin(1px)	invalid	chromium
+font-weight	sin(30deg)	valid	chromium
+font-weight	sqrt(4)	valid	chromium
+func	calc(1px + 2px)	invalid	chromium
+func	clamp(1px, 2px, 3px)	invalid	chromium
+func	min(1px, 2px)	invalid	chromium
+gap	1px calc(	invalid	chromium
+gap	1px calc()	invalid	chromium
+gap	1px calc(banana)	invalid	chromium
+gap	calc( 2px )	valid	chromium
+gap	calc((1 + 2) * 1px)	valid	chromium
+gap	calc(-1px)	valid	chromium
+gap	calc(-1px) 2px	valid	chromium
+gap	calc(1)	invalid	chromium
+gap	calc(10% + 1px)	valid	chromium
+gap	calc(10%)	valid	chromium
+gap	calc(1deg)	invalid	chromium
+gap	calc(1px * 2) calc(10%)	valid	chromium
+gap	calc(1px + 10%)	valid	chromium
+gap	calc(1px + 2 px)	invalid	chromium
+gap	calc(1px + 2px)	valid	chromium
+gap	calc(1px / 0) 2px	valid	chromium
+gap	calc(1px / 2) 2px	valid	chromium
+gap	calc(1px)	valid	chromium
+gap	calc(1rem + 2px)	valid	chromium
+gap	calc(1s)	invalid	chromium
+gap	calc(2 px)	invalid	chromium
+gap	calc(2px )	valid	chromium
+gap	calc(2px)	valid	chromium
+gap	min(1px, 2 px)	invalid	chromium
+gap	min(1px, 2px)	valid	chromium
+grid-area	1 / calc(2 + 1)	valid	chromium
+grid-area	calc(1 + 1)	valid	chromium
+grid-area	calc(1 + 1) / span calc(2)	valid	chromium
+grid-area	calc(2)	valid	chromium
+grid-area	min(1, 2)	valid	chromium
+grid-area	span calc(1 + 1)	valid	chromium
+grid-column	1 / calc(2 + 1)	valid	chromium
+grid-column	calc(1 + 1)	valid	chromium
+grid-column	calc(1 + 1) / span calc(2)	valid	chromium
+grid-column	calc(2)	valid	chromium
+grid-column	min(1, 2)	valid	chromium
+grid-column	span calc(1 + 1)	valid	chromium
+grid-column-end	1 / calc(2 + 1)	invalid	chromium
+grid-column-end	calc(1 + 1)	valid	chromium
+grid-column-end	calc(2)	valid	chromium
+grid-column-end	min(1, 2)	valid	chromium
+grid-column-end	span calc(1 + 1)	valid	chromium
+grid-column-start	1 / calc(2 + 1)	invalid	chromium
+grid-column-start	calc(1 + 1)	valid	chromium
+grid-column-start	calc(2)	valid	chromium
+grid-column-start	min(1, 2)	valid	chromium
+grid-column-start	span calc(1 + 1)	valid	chromium
+grid-row	1 / calc(2 + 1)	valid	chromium
+grid-row	calc(1 + 1)	valid	chromium
+grid-row	calc(1 + 1) / span calc(2)	valid	chromium
+grid-row	calc(2)	valid	chromium
+grid-row	min(1, 2)	valid	chromium
+grid-row	span calc(1 + 1)	valid	chromium
+grid-row-end	1 / calc(2 + 1)	invalid	chromium
+grid-row-end	calc(1 + 1)	valid	chromium
+grid-row-end	calc(2)	valid	chromium
+grid-row-end	min(1, 2)	valid	chromium
+grid-row-end	span calc(1 + 1)	valid	chromium
+grid-row-start	1 / calc(2 + 1)	invalid	chromium
+grid-row-start	CALC(2)	valid	chromium
+grid-row-start	CALC(2px)	invalid	chromium
+grid-row-start	Min(2px, 1px)	invalid	chromium
+grid-row-start	a abs(-2)	valid	chromium
+grid-row-start	a calc(-1)	valid	chromium
+grid-row-start	a calc(0)	valid	spec: CSS Values 4 10.12, a math function is not range-checked when parsed
+grid-row-start	a calc(1 + 1)	valid	chromium
+grid-row-start	a calc(1+1)	invalid	chromium
+grid-row-start	a calc(1.5)	valid	chromium
+grid-row-start	a calc(1px)	invalid	chromium
+grid-row-start	a calc(2)	valid	chromium
+grid-row-start	a min(1, 2)	valid	chromium
+grid-row-start	a round(2.5)	valid	chromium
+grid-row-start	abs(	invalid	chromium
+grid-row-start	abs(-2)	valid	chromium
+grid-row-start	abs(-2) a	valid	chromium
+grid-row-start	abs(-2) span	valid	chromium
+grid-row-start	abs(10%)	invalid	chromium
+grid-row-start	abs(1px)	invalid	chromium
+grid-row-start	abs(1px, 2px)	invalid	chromium
+grid-row-start	asin(1)	invalid	chromium
+grid-row-start	atan2(1px, 2px)	invalid	chromium
+grid-row-start	calc((1px + 2px) * 2)	invalid	chromium
+grid-row-start	calc()	invalid	chromium
+grid-row-start	calc(-1)	valid	chromium
+grid-row-start	calc(-1) a	valid	chromium
+grid-row-start	calc(-1) span	valid	spec: CSS Values 4 10.12, a math function is not range-checked when parsed
+grid-row-start	calc(-infinity * 1px)	invalid	chromium
+grid-row-start	calc(0 / 0)	valid	spec: CSS Values 4 10.12, a math function is not range-checked when parsed
+grid-row-start	calc(0)	valid	spec: CSS Values 4 10.12, a math function is not range-checked when parsed
+grid-row-start	calc(0) a	valid	spec: CSS Values 4 10.12, a math function is not range-checked when parsed
+grid-row-start	calc(0) span	valid	spec: CSS Values 4 10.12, a math function is not range-checked when parsed
+grid-row-start	calc(1 + 1)	valid	chromium
+grid-row-start	calc(1 + 1) / span calc(2)	invalid	chromium
+grid-row-start	calc(1 + 1) a	valid	chromium
+grid-row-start	calc(1 + 1) span	valid	chromium
+grid-row-start	calc(1 / 0)	valid	chromium
+grid-row-start	calc(1+1)	invalid	chromium
+grid-row-start	calc(1+1) a	invalid	chromium
+grid-row-start	calc(1+1) span	invalid	chromium
+grid-row-start	calc(1.5)	valid	chromium
+grid-row-start	calc(1.5) a	valid	chromium
+grid-row-start	calc(1.5) span	valid	chromium
+grid-row-start	calc(10% + 1)	invalid	chromium
+grid-row-start	calc(10% + 1px)	invalid	chromium
+grid-row-start	calc(10% / 1%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+grid-row-start	calc(10% / 1px)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+grid-row-start	calc(10%)	invalid	chromium
+grid-row-start	calc(1deg + 1turn)	invalid	chromium
+grid-row-start	calc(1e308 * 10)	valid	chromium
+grid-row-start	calc(1e999px)	invalid	chromium
+grid-row-start	calc(1foo)	invalid	chromium
+grid-row-start	calc(1fr)	invalid	chromium
+grid-row-start	calc(1hz / 1khz)	valid	spec: CSS Values 4 10.12, a math function is not range-checked when parsed
+grid-row-start	calc(1px	invalid	chromium
+grid-row-start	calc(1px * 1px)	invalid	chromium
+grid-row-start	calc(1px + )	invalid	chromium
+grid-row-start	calc(1px + 1)	invalid	chromium
+grid-row-start	calc(1px + 2px)	invalid	chromium
+grid-row-start	calc(1px +2px)	invalid	chromium
+grid-row-start	calc(1px - -2px)	invalid	chromium
+grid-row-start	calc(1px -(2px))	invalid	chromium
+grid-row-start	calc(1px / 0)	invalid	chromium
+grid-row-start	calc(1px)	invalid	chromium
+grid-row-start	calc(1px) 2px	invalid	chromium
+grid-row-start	calc(1px) a	invalid	chromium
+grid-row-start	calc(1px) span	invalid	chromium
+grid-row-start	calc(1px+2px)	invalid	chromium
+grid-row-start	calc(1s + 1ms)	invalid	chromium
+grid-row-start	calc(2)	valid	chromium
+grid-row-start	calc(2) a	valid	chromium
+grid-row-start	calc(2) span	valid	chromium
+grid-row-start	calc(2*3px)	invalid	chromium
+grid-row-start	calc(2px * 2px / 1px / 1px)	valid	chromium
+grid-row-start	calc(2px * 2px / 1px)	invalid	chromium
+grid-row-start	calc(2px / 2px)	valid	chromium
+grid-row-start	calc(3px*2)	invalid	chromium
+grid-row-start	calc(NaN * 1px)	invalid	chromium
+grid-row-start	calc(e * 1px)	invalid	chromium
+grid-row-start	calc(infinity * 1px)	invalid	chromium
+grid-row-start	calc(pi)	valid	chromium
+grid-row-start	calc(sign(1px))	valid	chromium
+grid-row-start	calc(sin(30deg) * 10px)	invalid	chromium
+grid-row-start	clamp(1px)	invalid	chromium
+grid-row-start	clamp(1px, 2px, 3px)	invalid	chromium
+grid-row-start	clamp(1px, none, 3px)	invalid	chromium
+grid-row-start	clamp(none, 2px, 3px)	invalid	chromium
+grid-row-start	clamp(none, 2px, none)	invalid	chromium
+grid-row-start	exp(1)	valid	chromium
+grid-row-start	hypot(3, 4)	valid	chromium
+grid-row-start	hypot(3px, 4px)	invalid	chromium
+grid-row-start	log(8, 2)	valid	chromium
+grid-row-start	max()	invalid	chromium
+grid-row-start	max(1px)	invalid	chromium
+grid-row-start	min(1, 2)	valid	chromium
+grid-row-start	min(1, 2) a	valid	chromium
+grid-row-start	min(1, 2) span	valid	chromium
+grid-row-start	min(10%, 5px)	invalid	chromium
+grid-row-start	min(2)	valid	chromium
+grid-row-start	min(2px, 3s)	invalid	chromium
+grid-row-start	mod(18px, 5px)	invalid	chromium
+grid-row-start	pow(2, 3)	valid	chromium
+grid-row-start	pow(2px, 2)	invalid	chromium
+grid-row-start	rem(18, 5)	valid	chromium
+grid-row-start	round(1.5)	valid	chromium
+grid-row-start	round(1.5px)	invalid	chromium
+grid-row-start	round(10px, 3px)	invalid	chromium
+grid-row-start	round(15%, 10%)	invalid	chromium
+grid-row-start	round(2.5)	valid	chromium
+grid-row-start	round(2.5) a	valid	chromium
+grid-row-start	round(2.5) span	valid	chromium
+grid-row-start	round(2px)	invalid	chromium
+grid-row-start	round(down)	invalid	chromium
+grid-row-start	round(line-width, 1.5px)	invalid	chromium
+grid-row-start	round(line-width, 2)	invalid	chromium
+grid-row-start	round(up, 10px, 3px)	invalid	chromium
+grid-row-start	sign(10%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+grid-row-start	sign(1px)	valid	chromium
+grid-row-start	sin(1px)	invalid	chromium
+grid-row-start	sin(30deg)	valid	chromium
+grid-row-start	span abs(-2)	valid	chromium
+grid-row-start	span abs(-2) a	valid	chromium
+grid-row-start	span abs(1px)	invalid	chromium
+grid-row-start	span calc(-1)	valid	spec: CSS Values 4 10.12, a math function is not range-checked when parsed
+grid-row-start	span calc(-1) a	valid	spec: CSS Values 4 10.12, a math function is not range-checked when parsed
+grid-row-start	span calc(0)	valid	spec: CSS Values 4 10.12, a math function is not range-checked when parsed
+grid-row-start	span calc(0) a	valid	spec: CSS Values 4 10.12, a math function is not range-checked when parsed
+grid-row-start	span calc(1 + 1)	valid	chromium
+grid-row-start	span calc(1 + 1) a	valid	chromium
+grid-row-start	span calc(1+1)	invalid	chromium
+grid-row-start	span calc(1+1) a	invalid	chromium
+grid-row-start	span calc(1.5)	valid	chromium
+grid-row-start	span calc(1.5) a	valid	chromium
+grid-row-start	span calc(1px)	invalid	chromium
+grid-row-start	span calc(1px) a	invalid	chromium
+grid-row-start	span calc(2)	valid	chromium
+grid-row-start	span calc(2) a	valid	chromium
+grid-row-start	span min(1, 2)	valid	chromium
+grid-row-start	span min(1, 2) a	valid	chromium
+grid-row-start	span round(2.5)	valid	chromium
+grid-row-start	span round(2.5) a	valid	chromium
+grid-row-start	sqrt(4)	valid	chromium
+grid-template-columns	calc(1)	invalid	chromium
+grid-template-columns	calc(10% + 1px) 1fr	valid	chromium
+grid-template-columns	calc(10%)	valid	chromium
+grid-template-columns	calc(1deg)	invalid	chromium
+grid-template-columns	calc(1fr) 1fr	invalid	chromium
+grid-template-columns	calc(1px + 10%)	valid	chromium
+grid-template-columns	calc(1px / 0) 1fr	valid	chromium
+grid-template-columns	calc(1px)	valid	chromium
+grid-template-columns	calc(1s)	invalid	chromium
+grid-template-columns	minmax(calc(100px + 1em), 1fr)	valid	chromium
+grid-template-columns	minmax(calc(1px * 100), 1fr) calc(20%)	valid	chromium
+grid-template-columns	minmax(calc(1px / 0), 1fr)	valid	chromium
+grid-template-columns	repeat(auto-fill, calc(100px + 10%))	valid	chromium
+grid-template-columns	repeat(auto-fill, calc(1px * 2px))	invalid	chromium
+grid-template-columns	repeat(auto-fill, calc(1px + 1s))	invalid	chromium
+grid-template-columns	repeat(auto-fill, calc(1px / 0))	valid	chromium
+grid-template-columns	repeat(auto-fill, minmax(calc(100px + 1em), 1fr))	valid	chromium
+grid-template-columns	repeat(auto-fill, minmax(calc(1px / 0), 1fr))	valid	chromium
+grid-template-columns	repeat(auto-fill, minmax(min(100%, 1fr), 1fr))	invalid	chromium
+grid-template-columns	repeat(auto-fit, minmax(min(100%, 200px), 1fr))	valid	chromium
+grid-template-rows	calc(1)	invalid	chromium
+grid-template-rows	calc(10%)	valid	chromium
+grid-template-rows	calc(1deg)	invalid	chromium
+grid-template-rows	calc(1px + 10%)	valid	chromium
+grid-template-rows	calc(1px)	valid	chromium
+grid-template-rows	calc(1s)	invalid	chromium
+height	Math.min(1054, Math.ceil(box.height) + 4),	invalid	chromium
+height	calc(-100vh)	valid	chromium
+height	calc(1)	invalid	chromium
+height	calc(10%)	valid	chromium
+height	calc(100vh - 168px)	valid	chromium
+height	calc(1deg)	invalid	chromium
+height	calc(1px + 10%)	valid	chromium
+height	calc(1px)	valid	chromium
+height	calc(1s)	invalid	chromium
+height	max(-1px, 2px)	valid	chromium
+height	round(rows.float * tuiCellLineEm * tuiCellFontSize).int)	invalid	chromium
+inset	1px calc(	invalid	chromium
+inset	1px calc()	invalid	chromium
+inset	1px calc(banana)	invalid	chromium
+inset	calc( 2px )	valid	chromium
+inset	calc((1 + 2) * 1px)	valid	chromium
+inset	calc(1)	invalid	chromium
+inset	calc(10%)	valid	chromium
+inset	calc(1deg)	invalid	chromium
+inset	calc(1px + 10%)	valid	chromium
+inset	calc(1px + 2 px)	invalid	chromium
+inset	calc(1px + 2px)	valid	chromium
+inset	calc(1px)	valid	chromium
+inset	calc(1s)	invalid	chromium
+inset	calc(1s) 0	invalid	chromium
+inset	calc(2 px)	invalid	chromium
+inset	calc(2px )	valid	chromium
+inset	calc(2px)	valid	chromium
+inset	min(1px, 2 px)	invalid	chromium
+inset	min(1px, 2px)	valid	chromium
+justify-content	calc(1)	invalid	chromium
+justify-content	calc(10%)	invalid	chromium
+justify-content	calc(1deg)	invalid	chromium
+justify-content	calc(1px + 10%)	invalid	chromium
+justify-content	calc(1px)	invalid	chromium
+justify-content	calc(1s)	invalid	chromium
+left	' + Math.max(8, Math.min(rect.left, window.innerWidth - 300)) +	invalid	chromium
+left	' + Math.max(8, rect.left - 8) +	invalid	chromium
+left	Math.max(vx + margin, Math.min(a.left, vx + vw - margin - width)),	invalid	chromium
+left	calc(	invalid	chromium
+left	calc( )	invalid	chromium
+left	calc((1px + 2px)	invalid	editor: an open function would take in what follows it in the stylesheet
+left	calc()	invalid	chromium
+left	calc(+ 1px)	invalid	chromium
+left	calc(1)	invalid	chromium
+left	calc(10%)	valid	chromium
+left	calc(100% - 10px)	valid	chromium
+left	calc(10px + 5)	invalid	chromium
+left	calc(1deg + 1px)	invalid	chromium
+left	calc(1deg)	invalid	chromium
+left	calc(1e999px)	valid	chromium
+left	calc(1px * 2px)	invalid	chromium
+left	calc(1px + )	invalid	chromium
+left	calc(1px + 10%)	valid	chromium
+left	calc(1px + 2px) 3px	invalid	chromium
+left	calc(1px + 2px))	invalid	chromium
+left	calc(1px -2px)	invalid	chromium
+left	calc(1px / 0)	valid	chromium
+left	calc(1px /* c */ + 2px)	valid	chromium
+left	calc(1px 2px)	invalid	chromium
+left	calc(1px)	valid	chromium
+left	calc(1px) !important	invalid	chromium
+left	calc(1px); color: red	invalid	chromium
+left	calc(1px)x	invalid	chromium
+left	calc(1px)}	invalid	chromium
+left	calc(1px+2px)	invalid	chromium
+left	calc(1px, 2px)	invalid	chromium
+left	calc(1s)	invalid	chromium
+left	calc(2 * 3)	invalid	chromium
+left	calc(50% - 8px)' : 'top:calc(50% - 8px)'	invalid	chromium
+left	calc(banana)	invalid	chromium
+left	clamp(1px, 2deg, 3px)	invalid	chromium
+left	clamp(1px, 2px)	invalid	chromium
+left	clamp(1px, 2px, 3px, 4px)	invalid	chromium
+left	clamp(1px,,3px)	invalid	chromium
+left	clamp(half + x, 4.0, crosshairSize - 4.0),	invalid	chromium
+left	max(-4px, calc(50% - 32px))	valid	chromium
+left	max(1px,)	invalid	chromium
+left	min()	invalid	chromium
+left	min(1px 2px)	invalid	chromium
+left	min(1px, red)	invalid	chromium
+left	min(calc(100% - 6px), calc(50% + 14px))	valid	chromium
+letter-spacing	CALC(2)	invalid	chromium
+letter-spacing	CALC(2px)	valid	chromium
+letter-spacing	Min(2px, 1px)	valid	chromium
+letter-spacing	abs(-2)	invalid	chromium
+letter-spacing	abs(10%)	valid	chromium
+letter-spacing	abs(1px)	valid	chromium
+letter-spacing	abs(1px, 2px)	invalid	chromium
+letter-spacing	asin(1)	invalid	chromium
+letter-spacing	atan2(1px, 2px)	invalid	chromium
+letter-spacing	calc((1px + 2px) * 2)	valid	chromium
+letter-spacing	calc()	invalid	chromium
+letter-spacing	calc(-infinity * 1px)	valid	chromium
+letter-spacing	calc(0 / 0)	invalid	chromium
+letter-spacing	calc(1 / 0)	invalid	chromium
+letter-spacing	calc(1)	invalid	chromium
+letter-spacing	calc(10% + 1)	invalid	chromium
+letter-spacing	calc(10% + 1px)	valid	chromium
+letter-spacing	calc(10% / 1%)	invalid	chromium
+letter-spacing	calc(10% / 1px)	invalid	chromium
+letter-spacing	calc(10%)	valid	chromium
+letter-spacing	calc(1deg + 1turn)	invalid	chromium
+letter-spacing	calc(1deg)	invalid	chromium
+letter-spacing	calc(1e308 * 10)	invalid	chromium
+letter-spacing	calc(1e999px)	valid	chromium
+letter-spacing	calc(1foo)	invalid	chromium
+letter-spacing	calc(1fr)	invalid	chromium
+letter-spacing	calc(1hz / 1khz)	invalid	chromium
+letter-spacing	calc(1px	invalid	editor: an open function would take in what follows it in the stylesheet
+letter-spacing	calc(1px * 1px)	invalid	chromium
+letter-spacing	calc(1px + )	invalid	chromium
+letter-spacing	calc(1px + 0.1em)	valid	chromium
+letter-spacing	calc(1px + 1)	invalid	chromium
+letter-spacing	calc(1px + 10%)	valid	chromium
+letter-spacing	calc(1px + 2px)	valid	chromium
+letter-spacing	calc(1px +2px)	invalid	chromium
+letter-spacing	calc(1px - -2px)	valid	chromium
+letter-spacing	calc(1px -(2px))	invalid	chromium
+letter-spacing	calc(1px / 0)	valid	chromium
+letter-spacing	calc(1px)	valid	chromium
+letter-spacing	calc(1px) 2px	invalid	chromium
+letter-spacing	calc(1px+2px)	invalid	chromium
+letter-spacing	calc(1s + 1ms)	invalid	chromium
+letter-spacing	calc(1s)	invalid	chromium
+letter-spacing	calc(2*3px)	valid	chromium
+letter-spacing	calc(2px * 2px / 1px / 1px)	invalid	chromium
+letter-spacing	calc(2px * 2px / 1px)	valid	chromium
+letter-spacing	calc(2px / 2px)	invalid	chromium
+letter-spacing	calc(3px*2)	valid	chromium
+letter-spacing	calc(NaN * 1px)	valid	chromium
+letter-spacing	calc(e * 1px)	valid	chromium
+letter-spacing	calc(infinity * 1px)	valid	chromium
+letter-spacing	calc(pi)	invalid	chromium
+letter-spacing	calc(sign(1px))	invalid	chromium
+letter-spacing	calc(sin(30deg) * 10px)	valid	chromium
+letter-spacing	clamp(1px)	invalid	chromium
+letter-spacing	clamp(1px, 2px, 3px)	valid	chromium
+letter-spacing	clamp(1px, none, 3px)	invalid	chromium
+letter-spacing	clamp(none, 2px, 3px)	valid	chromium
+letter-spacing	clamp(none, 2px, none)	valid	chromium
+letter-spacing	exp(1)	invalid	chromium
+letter-spacing	hypot(3, 4)	invalid	chromium
+letter-spacing	hypot(3px, 4px)	valid	chromium
+letter-spacing	log(8, 2)	invalid	chromium
+letter-spacing	max()	invalid	chromium
+letter-spacing	max(1px)	valid	chromium
+letter-spacing	min(10%, 5px)	valid	chromium
+letter-spacing	min(2)	invalid	chromium
+letter-spacing	min(2px, 3s)	invalid	chromium
+letter-spacing	mod(18px, 5px)	valid	chromium
+letter-spacing	pow(2, 3)	invalid	chromium
+letter-spacing	pow(2px, 2)	invalid	chromium
+letter-spacing	rem(18, 5)	invalid	chromium
+letter-spacing	round(1.5)	invalid	chromium
+letter-spacing	round(1.5px)	invalid	chromium
+letter-spacing	round(10px, 3px)	valid	chromium
+letter-spacing	round(15%, 10%)	valid	chromium
+letter-spacing	round(down)	invalid	chromium
+letter-spacing	round(line-width, 1.5px)	valid	spec: CSS Values 4 10.3, round(line-width, <length>)
+letter-spacing	round(line-width, 2)	invalid	chromium
+letter-spacing	round(up, 10px, 3px)	valid	chromium
+letter-spacing	sign(10%)	invalid	chromium
+letter-spacing	sign(1px)	invalid	chromium
+letter-spacing	sin(1px)	invalid	chromium
+letter-spacing	sin(30deg)	invalid	chromium
+letter-spacing	sqrt(4)	invalid	chromium
+line-height	CALC(2)	valid	chromium
+line-height	CALC(2px)	valid	chromium
+line-height	Min(2px, 1px)	valid	chromium
+line-height	abs(-2)	valid	chromium
+line-height	abs(10%)	valid	chromium
+line-height	abs(1px)	valid	chromium
+line-height	abs(1px, 2px)	invalid	chromium
+line-height	asin(1)	invalid	chromium
+line-height	atan2(1px, 2px)	invalid	chromium
+line-height	calc(	invalid	chromium
+line-height	calc( )	invalid	chromium
+line-height	calc((1px + 2px)	invalid	editor: an open function would take in what follows it in the stylesheet
+line-height	calc((1px + 2px) * 2)	valid	chromium
+line-height	calc()	invalid	chromium
+line-height	calc(+ 1px)	invalid	chromium
+line-height	calc(-1)	valid	chromium
+line-height	calc(-1px)	valid	chromium
+line-height	calc(-infinity * 1px)	valid	chromium
+line-height	calc(0 / 0)	valid	chromium
+line-height	calc(1 + 1px)	invalid	chromium
+line-height	calc(1 / (2 - 2))	valid	chromium
+line-height	calc(1 / 0)	valid	chromium
+line-height	calc(1)	valid	chromium
+line-height	calc(1.5 * 2)	valid	chromium
+line-height	calc(1.5 / 0)	valid	chromium
+line-height	calc(1.5)	valid	chromium
+line-height	calc(10% + 1)	invalid	chromium
+line-height	calc(10% + 1px)	valid	chromium
+line-height	calc(10% / 1%)	valid	chromium
+line-height	calc(10% / 1px)	valid	chromium
+line-height	calc(10%)	valid	chromium
+line-height	calc(100% + 2px)	valid	chromium
+line-height	calc(10px + 5)	invalid	chromium
+line-height	calc(1deg + 1px)	invalid	chromium
+line-height	calc(1deg + 1turn)	invalid	chromium
+line-height	calc(1deg)	invalid	chromium
+line-height	calc(1e308 * 10)	valid	chromium
+line-height	calc(1e999px)	valid	chromium
+line-height	calc(1em + 2px)	valid	chromium
+line-height	calc(1foo)	invalid	chromium
+line-height	calc(1fr)	invalid	chromium
+line-height	calc(1hz / 1khz)	valid	chromium
+line-height	calc(1px	invalid	editor: an open function would take in what follows it in the stylesheet
+line-height	calc(1px * 1px)	invalid	chromium
+line-height	calc(1px * 2)	valid	chromium
+line-height	calc(1px * 2px)	invalid	chromium
+line-height	calc(1px + )	invalid	chromium
+line-height	calc(1px + 1)	invalid	chromium
+line-height	calc(1px + 10%)	valid	chromium
+line-height	calc(1px + 2px)	valid	chromium
+line-height	calc(1px + 2px) 3px	invalid	chromium
+line-height	calc(1px + 2px))	invalid	chromium
+line-height	calc(1px +2px)	invalid	chromium
+line-height	calc(1px - -2px)	valid	chromium
+line-height	calc(1px -(2px))	invalid	chromium
+line-height	calc(1px -2px)	invalid	chromium
+line-height	calc(1px / 0)	valid	chromium
+line-height	calc(1px /* c */ + 2px)	valid	chromium
+line-height	calc(1px 2px)	invalid	chromium
+line-height	calc(1px)	valid	chromium
+line-height	calc(1px) !important	invalid	chromium
+line-height	calc(1px) 2px	invalid	chromium
+line-height	calc(1px); color: red	invalid	chromium
+line-height	calc(1px)x	invalid	chromium
+line-height	calc(1px)}	invalid	chromium
+line-height	calc(1px+2px)	invalid	chromium
+line-height	calc(1px, 2px)	invalid	chromium
+line-height	calc(1s + 1ms)	invalid	chromium
+line-height	calc(1s)	invalid	chromium
+line-height	calc(2 * 3)	valid	chromium
+line-height	calc(2*3px)	valid	chromium
+line-height	calc(2px * 2px / 1px / 1px)	valid	chromium
+line-height	calc(2px * 2px / 1px)	valid	chromium
+line-height	calc(2px / 2px)	valid	chromium
+line-height	calc(3 / 2)	valid	chromium
+line-height	calc(3px*2)	valid	chromium
+line-height	calc(NaN * 1px)	valid	chromium
+line-height	calc(banana)	invalid	chromium
+line-height	calc(e * 1px)	valid	chromium
+line-height	calc(infinity * 1px)	valid	chromium
+line-height	calc(pi)	valid	chromium
+line-height	calc(sign(1px))	valid	chromium
+line-height	calc(sin(30deg) * 10px)	valid	chromium
+line-height	clamp(1, 1.5, 2)	valid	chromium
+line-height	clamp(1px)	invalid	chromium
+line-height	clamp(1px, 2, 3px)	invalid	chromium
+line-height	clamp(1px, 2deg, 3px)	invalid	chromium
+line-height	clamp(1px, 2px)	invalid	chromium
+line-height	clamp(1px, 2px, 3px)	valid	chromium
+line-height	clamp(1px, 2px, 3px, 4px)	invalid	chromium
+line-height	clamp(1px, none, 3px)	invalid	chromium
+line-height	clamp(1px,,3px)	invalid	chromium
+line-height	clamp(none, 2px, 3px)	valid	chromium
+line-height	clamp(none, 2px, none)	valid	chromium
+line-height	exp(1)	valid	chromium
+line-height	hypot(3, 4)	valid	chromium
+line-height	hypot(3px, 4px)	valid	chromium
+line-height	log(8, 2)	valid	chromium
+line-height	max()	invalid	chromium
+line-height	max(1em, 20px)	valid	chromium
+line-height	max(1px)	valid	chromium
+line-height	max(1px,)	invalid	chromium
+line-height	min()	invalid	chromium
+line-height	min(1, 1px)	invalid	chromium
+line-height	min(1.2, 2)	valid	chromium
+line-height	min(10%, 5px)	valid	chromium
+line-height	min(1px 2px)	invalid	chromium
+line-height	min(1px, red)	invalid	chromium
+line-height	min(2)	valid	chromium
+line-height	min(2px, 3s)	invalid	chromium
+line-height	mod(18px, 5px)	valid	chromium
+line-height	pow(2, 3)	valid	chromium
+line-height	pow(2px, 2)	invalid	chromium
+line-height	rem(18, 5)	valid	chromium
+line-height	round(1.5)	valid	chromium
+line-height	round(1.5px)	invalid	chromium
+line-height	round(10px, 3px)	valid	chromium
+line-height	round(15%, 10%)	valid	chromium
+line-height	round(down)	invalid	chromium
+line-height	round(line-width, 1.5px)	valid	spec: CSS Values 4 10.3, round(line-width, <length>)
+line-height	round(line-width, 2)	invalid	chromium
+line-height	round(up, 10px, 3px)	valid	chromium
+line-height	sign(10%)	valid	chromium
+line-height	sign(1px)	valid	chromium
+line-height	sin(1px)	invalid	chromium
+line-height	sin(30deg)	valid	chromium
+line-height	sqrt(4)	valid	chromium
+list-style-type	calc(1)	invalid	chromium
+list-style-type	calc(10%)	invalid	chromium
+list-style-type	calc(1deg)	invalid	chromium
+list-style-type	calc(1px + 10%)	invalid	chromium
+list-style-type	calc(1px)	invalid	chromium
+list-style-type	calc(1s)	invalid	chromium
+margin	1px calc(	invalid	chromium
+margin	1px calc()	invalid	chromium
+margin	1px calc(2 * 3)	invalid	chromium
+margin	1px calc(banana)	invalid	chromium
+margin	calc( 2px )	valid	chromium
+margin	calc((1 + 2) * 1px)	valid	chromium
+margin	calc(1)	invalid	chromium
+margin	calc(10%)	valid	chromium
+margin	calc(1deg)	invalid	chromium
+margin	calc(1px + 10%)	valid	chromium
+margin	calc(1px + 2 px)	invalid	chromium
+margin	calc(1px + 2px)	valid	chromium
+margin	calc(1px + 2px) 10%	valid	chromium
+margin	calc(1px + 2px) 2px	valid	chromium
+margin	calc(1px + 2px) auto	valid	chromium
+margin	calc(1px)	valid	chromium
+margin	calc(1px+2px) 2px	invalid	chromium
+margin	calc(1s)	invalid	chromium
+margin	calc(2 px)	invalid	chromium
+margin	calc(2px )	valid	chromium
+margin	calc(2px)	valid	chromium
+margin	min(1px, 2 px)	invalid	chromium
+margin	min(1px, 2px)	valid	chromium
+margin-bottom	calc(1)	invalid	chromium
+margin-bottom	calc(10%)	valid	chromium
+margin-bottom	calc(1deg)	invalid	chromium
+margin-bottom	calc(1px + 10%)	valid	chromium
+margin-bottom	calc(1px)	valid	chromium
+margin-bottom	calc(1s)	invalid	chromium
+margin-left	calc(1)	invalid	chromium
+margin-left	calc(10% - 1px)	valid	chromium
+margin-left	calc(10%)	valid	chromium
+margin-left	calc(1deg)	invalid	chromium
+margin-left	calc(1px + 10%)	valid	chromium
+margin-left	calc(1px)	valid	chromium
+margin-left	calc(1s)	invalid	chromium
+margin-right	calc(1)	invalid	chromium
+margin-right	calc(10%)	valid	chromium
+margin-right	calc(1deg)	invalid	chromium
+margin-right	calc(1px + 10%)	valid	chromium
+margin-right	calc(1px)	valid	chromium
+margin-right	calc(1s)	invalid	chromium
+margin-top	CALC(2)	invalid	chromium
+margin-top	CALC(2px)	valid	chromium
+margin-top	Min(2px, 1px)	valid	chromium
+margin-top	abs(-2)	invalid	chromium
+margin-top	abs(10%)	valid	chromium
+margin-top	abs(1px)	valid	chromium
+margin-top	abs(1px, 2px)	invalid	chromium
+margin-top	asin(1)	invalid	chromium
+margin-top	atan2(1px, 2px)	invalid	chromium
+margin-top	calc((1px + 2px) * 2)	valid	chromium
+margin-top	calc()	invalid	chromium
+margin-top	calc(-infinity * 1px)	valid	chromium
+margin-top	calc(0 / 0)	invalid	chromium
+margin-top	calc(1 / 0)	invalid	chromium
+margin-top	calc(1)	invalid	chromium
+margin-top	calc(10% + 1)	invalid	chromium
+margin-top	calc(10% + 1px)	valid	chromium
+margin-top	calc(10% / 1%)	invalid	chromium
+margin-top	calc(10% / 1px)	invalid	chromium
+margin-top	calc(10%)	valid	chromium
+margin-top	calc(1deg + 1turn)	invalid	chromium
+margin-top	calc(1deg)	invalid	chromium
+margin-top	calc(1e308 * 10)	invalid	chromium
+margin-top	calc(1e999px)	valid	chromium
+margin-top	calc(1foo)	invalid	chromium
+margin-top	calc(1fr)	invalid	chromium
+margin-top	calc(1hz / 1khz)	invalid	chromium
+margin-top	calc(1px	invalid	editor: an open function would take in what follows it in the stylesheet
+margin-top	calc(1px * 1px)	invalid	chromium
+margin-top	calc(1px + )	invalid	chromium
+margin-top	calc(1px + 1)	invalid	chromium
+margin-top	calc(1px + 10%)	valid	chromium
+margin-top	calc(1px + 2px)	valid	chromium
+margin-top	calc(1px +2px)	invalid	chromium
+margin-top	calc(1px - -2px)	valid	chromium
+margin-top	calc(1px -(2px))	invalid	chromium
+margin-top	calc(1px / 0)	valid	chromium
+margin-top	calc(1px)	valid	chromium
+margin-top	calc(1px) 2px	invalid	chromium
+margin-top	calc(1px+2px)	invalid	chromium
+margin-top	calc(1s + 1ms)	invalid	chromium
+margin-top	calc(1s)	invalid	chromium
+margin-top	calc(2*3px)	valid	chromium
+margin-top	calc(2px * 2px / 1px / 1px)	invalid	chromium
+margin-top	calc(2px * 2px / 1px)	valid	chromium
+margin-top	calc(2px / 2px)	invalid	chromium
+margin-top	calc(3px*2)	valid	chromium
+margin-top	calc(NaN * 1px)	valid	chromium
+margin-top	calc(e * 1px)	valid	chromium
+margin-top	calc(infinity * 1px)	valid	chromium
+margin-top	calc(pi)	invalid	chromium
+margin-top	calc(sign(1px))	invalid	chromium
+margin-top	calc(sin(30deg) * 10px)	valid	chromium
+margin-top	clamp(1px)	invalid	chromium
+margin-top	clamp(1px, 2px, 3px)	valid	chromium
+margin-top	clamp(1px, none, 3px)	invalid	chromium
+margin-top	clamp(none, 2px, 3px)	valid	chromium
+margin-top	clamp(none, 2px, none)	valid	chromium
+margin-top	exp(1)	invalid	chromium
+margin-top	hypot(3, 4)	invalid	chromium
+margin-top	hypot(3px, 4px)	valid	chromium
+margin-top	log(8, 2)	invalid	chromium
+margin-top	max()	invalid	chromium
+margin-top	max(1px)	valid	chromium
+margin-top	min(10%, 5px)	valid	chromium
+margin-top	min(2)	invalid	chromium
+margin-top	min(2px, 3s)	invalid	chromium
+margin-top	mod(18px, 5px)	valid	chromium
+margin-top	pow(2, 3)	invalid	chromium
+margin-top	pow(2px, 2)	invalid	chromium
+margin-top	rem(18, 5)	invalid	chromium
+margin-top	round(1.5)	invalid	chromium
+margin-top	round(1.5px)	invalid	chromium
+margin-top	round(10px, 3px)	valid	chromium
+margin-top	round(15%, 10%)	valid	chromium
+margin-top	round(down)	invalid	chromium
+margin-top	round(line-width, 1.5px)	valid	spec: CSS Values 4 10.3, round(line-width, <length>)
+margin-top	round(line-width, 2)	invalid	chromium
+margin-top	round(up, 10px, 3px)	valid	chromium
+margin-top	sign(10%)	invalid	chromium
+margin-top	sign(1px)	invalid	chromium
+margin-top	sin(1px)	invalid	chromium
+margin-top	sin(30deg)	invalid	chromium
+margin-top	sqrt(4)	invalid	chromium
+max-height	calc(1)	invalid	chromium
+max-height	calc(10%)	valid	chromium
+max-height	calc(1deg)	invalid	chromium
+max-height	calc(1px + 10%)	valid	chromium
+max-height	calc(1px)	valid	chromium
+max-height	calc(1s)	invalid	chromium
+max-width	calc(1)	invalid	chromium
+max-width	calc(10%)	valid	chromium
+max-width	calc(100% - 16px)	valid	chromium
+max-width	calc(100% - 188px)	valid	chromium
+max-width	calc(100% - 64px)	valid	chromium
+max-width	calc(100vw - 32px)	valid	chromium
+max-width	calc(1deg)	invalid	chromium
+max-width	calc(1px + 10%)	valid	chromium
+max-width	calc(1px)	valid	chromium
+max-width	calc(1s)	invalid	chromium
+max-width	min(100%, 600px)	valid	chromium
+max-width	min(320px, 38vw) !important	invalid	chromium
+max-width	min(92vw, 760px)	valid	chromium
+min-height	calc(1)	invalid	chromium
+min-height	calc(10%)	valid	chromium
+min-height	calc(1deg)	invalid	chromium
+min-height	calc(1px + 10%)	valid	chromium
+min-height	calc(1px)	valid	chromium
+min-height	calc(1s)	invalid	chromium
+min-width	calc(-5%)	valid	chromium
+min-width	calc(1)	invalid	chromium
+min-width	calc(10%)	valid	chromium
+min-width	calc(1deg)	invalid	chromium
+min-width	calc(1px + 10%)	valid	chromium
+min-width	calc(1px)	valid	chromium
+min-width	calc(1s)	invalid	chromium
+min-width	min(320px, 38vw) !important	invalid	chromium
+mix-blend-mode	calc(1)	invalid	chromium
+mix-blend-mode	calc(10%)	invalid	chromium
+mix-blend-mode	calc(1deg)	invalid	chromium
+mix-blend-mode	calc(1px + 10%)	invalid	chromium
+mix-blend-mode	calc(1px)	invalid	chromium
+mix-blend-mode	calc(1s)	invalid	chromium
+object-position	calc(1)	invalid	chromium
+object-position	calc(10%)	valid	chromium
+object-position	calc(100% - 10px) 0	valid	chromium
+object-position	calc(10px) 0 0	invalid	chromium
+object-position	calc(1deg)	invalid	chromium
+object-position	calc(1deg) 0	invalid	chromium
+object-position	calc(1px + 10%)	valid	chromium
+object-position	calc(1px)	valid	chromium
+object-position	calc(1s)	invalid	chromium
+object-position	calc(1s) 0	invalid	chromium
+object-position	right calc(10px) bottom 0	valid	chromium
+opacity	CALC(2)	valid	chromium
+opacity	CALC(2px)	invalid	chromium
+opacity	Min(2px, 1px)	invalid	chromium
+opacity	abs(-2)	valid	chromium
+opacity	abs(10%)	valid	chromium
+opacity	abs(1px)	invalid	chromium
+opacity	abs(1px, 2px)	invalid	chromium
+opacity	asin(1)	invalid	chromium
+opacity	atan2(1px, 2px)	invalid	chromium
+opacity	calc((1px + 2px) * 2)	invalid	chromium
+opacity	calc()	invalid	chromium
+opacity	calc(-1)	valid	chromium
+opacity	calc(-infinity * 1px)	invalid	chromium
+opacity	calc(0 / 0)	valid	chromium
+opacity	calc(0.5)	valid	chromium
+opacity	calc(0.5s)	invalid	chromium
+opacity	calc(1 - 0.25)	valid	chromium
+opacity	calc(1 / (1 - 1))	valid	chromium
+opacity	calc(1 / 0)	valid	chromium
+opacity	calc(1 / 2)	valid	chromium
+opacity	calc(1)	valid	chromium
+opacity	calc(10% + 1)	invalid	chromium
+opacity	calc(10% + 1px)	invalid	chromium
+opacity	calc(10% / 1%)	valid	chromium
+opacity	calc(10% / 1px)	invalid	spec: CSS Values 4 10.9, a percentage over a length is no number
+opacity	calc(10%)	valid	chromium
+opacity	calc(1deg + 1turn)	invalid	chromium
+opacity	calc(1deg)	invalid	chromium
+opacity	calc(1e308 * 10)	valid	chromium
+opacity	calc(1e999px)	invalid	chromium
+opacity	calc(1foo)	invalid	chromium
+opacity	calc(1fr)	invalid	chromium
+opacity	calc(1hz / 1khz)	valid	chromium
+opacity	calc(1px	invalid	chromium
+opacity	calc(1px * 1px)	invalid	chromium
+opacity	calc(1px + )	invalid	chromium
+opacity	calc(1px + 1)	invalid	chromium
+opacity	calc(1px + 10%)	invalid	chromium
+opacity	calc(1px + 2px)	invalid	chromium
+opacity	calc(1px +2px)	invalid	chromium
+opacity	calc(1px - -2px)	invalid	chromium
+opacity	calc(1px -(2px))	invalid	chromium
+opacity	calc(1px / 0)	invalid	chromium
+opacity	calc(1px)	invalid	chromium
+opacity	calc(1px) 2px	invalid	chromium
+opacity	calc(1px+2px)	invalid	chromium
+opacity	calc(1s + 1ms)	invalid	chromium
+opacity	calc(1s)	invalid	chromium
+opacity	calc(2*3px)	invalid	chromium
+opacity	calc(2px * 2px / 1px / 1px)	valid	chromium
+opacity	calc(2px * 2px / 1px)	invalid	chromium
+opacity	calc(2px / 2px)	valid	chromium
+opacity	calc(3px*2)	invalid	chromium
+opacity	calc(50%)	valid	chromium
+opacity	calc(NaN * 1px)	invalid	chromium
+opacity	calc(e * 1px)	invalid	chromium
+opacity	calc(e / 3)	valid	chromium
+opacity	calc(infinity * 1px)	invalid	chromium
+opacity	calc(pi)	valid	chromium
+opacity	calc(sign(1px))	valid	chromium
+opacity	calc(sin(30deg) * 10px)	invalid	chromium
+opacity	clamp(0, 0.5, 1)	valid	chromium
+opacity	clamp(1px)	invalid	chromium
+opacity	clamp(1px, 2px, 3px)	invalid	chromium
+opacity	clamp(1px, none, 3px)	invalid	chromium
+opacity	clamp(none, 2px, 3px)	invalid	chromium
+opacity	clamp(none, 2px, none)	invalid	chromium
+opacity	exp(1)	valid	chromium
+opacity	hypot(3, 4)	valid	chromium
+opacity	hypot(3px, 4px)	invalid	chromium
+opacity	log(8, 2)	valid	chromium
+opacity	max()	invalid	chromium
+opacity	max(1px)	invalid	chromium
+opacity	min(1, 0.5)	valid	chromium
+opacity	min(1, 1px)	invalid	chromium
+opacity	min(10%, 5px)	invalid	chromium
+opacity	min(2)	valid	chromium
+opacity	min(2px, 3s)	invalid	chromium
+opacity	mod(18px, 5px)	invalid	chromium
+opacity	pow(2, 3)	valid	chromium
+opacity	pow(2px, 2)	invalid	chromium
+opacity	rem(18, 5)	valid	chromium
+opacity	round(1.5)	valid	chromium
+opacity	round(1.5px)	invalid	chromium
+opacity	round(10px, 3px)	invalid	chromium
+opacity	round(15%, 10%)	valid	chromium
+opacity	round(down)	invalid	chromium
+opacity	round(line-width, 1.5px)	invalid	chromium
+opacity	round(line-width, 2)	invalid	chromium
+opacity	round(up, 10px, 3px)	invalid	chromium
+opacity	sign(10%)	valid	chromium
+opacity	sign(1px)	valid	chromium
+opacity	sin(1px)	invalid	chromium
+opacity	sin(30deg)	valid	chromium
+opacity	sqrt(4)	valid	chromium
+order	CALC(2)	valid	chromium
+order	CALC(2px)	invalid	chromium
+order	Min(2px, 1px)	invalid	chromium
+order	abs(-2)	valid	chromium
+order	abs(10%)	invalid	chromium
+order	abs(1px)	invalid	chromium
+order	abs(1px, 2px)	invalid	chromium
+order	asin(1)	invalid	chromium
+order	atan2(1px, 2px)	invalid	chromium
+order	calc((1px + 2px) * 2)	invalid	chromium
+order	calc()	invalid	chromium
+order	calc(-infinity * 1px)	invalid	chromium
+order	calc(0 / 0)	valid	chromium
+order	calc(1 + 1)	valid	chromium
+order	calc(1 / 0)	valid	chromium
+order	calc(1)	valid	chromium
+order	calc(1.5)	valid	chromium
+order	calc(10% + 1)	invalid	chromium
+order	calc(10% + 1px)	invalid	chromium
+order	calc(10% / 1%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+order	calc(10% / 1px)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+order	calc(10%)	invalid	chromium
+order	calc(1deg + 1turn)	invalid	chromium
+order	calc(1deg)	invalid	chromium
+order	calc(1e308 * 10)	valid	chromium
+order	calc(1e999px)	invalid	chromium
+order	calc(1foo)	invalid	chromium
+order	calc(1fr)	invalid	chromium
+order	calc(1hz / 1khz)	valid	chromium
+order	calc(1px	invalid	chromium
+order	calc(1px * 1px)	invalid	chromium
+order	calc(1px + )	invalid	chromium
+order	calc(1px + 1)	invalid	chromium
+order	calc(1px + 10%)	invalid	chromium
+order	calc(1px + 2px)	invalid	chromium
+order	calc(1px +2px)	invalid	chromium
+order	calc(1px - -2px)	invalid	chromium
+order	calc(1px -(2px))	invalid	chromium
+order	calc(1px / 0)	invalid	chromium
+order	calc(1px)	invalid	chromium
+order	calc(1px) 2px	invalid	chromium
+order	calc(1px+2px)	invalid	chromium
+order	calc(1s + 1ms)	invalid	chromium
+order	calc(1s)	invalid	chromium
+order	calc(2*3px)	invalid	chromium
+order	calc(2px * 2px / 1px / 1px)	valid	chromium
+order	calc(2px * 2px / 1px)	invalid	chromium
+order	calc(2px / 2px)	valid	chromium
+order	calc(3px*2)	invalid	chromium
+order	calc(NaN * 1px)	invalid	chromium
+order	calc(e * 1px)	invalid	chromium
+order	calc(infinity * 1px)	invalid	chromium
+order	calc(pi)	valid	chromium
+order	calc(sign(1px))	valid	chromium
+order	calc(sin(30deg) * 10px)	invalid	chromium
+order	clamp(1px)	invalid	chromium
+order	clamp(1px, 2px, 3px)	invalid	chromium
+order	clamp(1px, none, 3px)	invalid	chromium
+order	clamp(none, 2px, 3px)	invalid	chromium
+order	clamp(none, 2px, none)	invalid	chromium
+order	exp(1)	valid	chromium
+order	hypot(3, 4)	valid	chromium
+order	hypot(3px, 4px)	invalid	chromium
+order	log(8, 2)	valid	chromium
+order	max()	invalid	chromium
+order	max(1px)	invalid	chromium
+order	min(10%, 5px)	invalid	chromium
+order	min(2)	valid	chromium
+order	min(2px, 3s)	invalid	chromium
+order	mod(18px, 5px)	invalid	chromium
+order	pow(2, 3)	valid	chromium
+order	pow(2px, 2)	invalid	chromium
+order	rem(18, 5)	valid	chromium
+order	round(1.5)	valid	chromium
+order	round(1.5px)	invalid	chromium
+order	round(10px, 3px)	invalid	chromium
+order	round(15%, 10%)	invalid	chromium
+order	round(down)	invalid	chromium
+order	round(line-width, 1.5px)	invalid	chromium
+order	round(line-width, 2)	invalid	chromium
+order	round(up, 10px, 3px)	invalid	chromium
+order	sign(10%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+order	sign(1px)	valid	chromium
+order	sin(1px)	invalid	chromium
+order	sin(30deg)	valid	chromium
+order	sqrt(4)	valid	chromium
+outline-color	calc(1)	invalid	chromium
+outline-color	calc(10%)	invalid	chromium
+outline-color	calc(1deg)	invalid	chromium
+outline-color	calc(1px + 10%)	invalid	chromium
+outline-color	calc(1px)	invalid	chromium
+outline-color	calc(1s)	invalid	chromium
+outline-offset	calc(	invalid	chromium
+outline-offset	calc( )	invalid	chromium
+outline-offset	calc((1px + 2px)	invalid	editor: an open function would take in what follows it in the stylesheet
+outline-offset	calc()	invalid	chromium
+outline-offset	calc(+ 1px)	invalid	chromium
+outline-offset	calc(-1px)	valid	chromium
+outline-offset	calc(1)	invalid	chromium
+outline-offset	calc(10%)	invalid	chromium
+outline-offset	calc(10px + 5)	invalid	chromium
+outline-offset	calc(1deg + 1px)	invalid	chromium
+outline-offset	calc(1deg)	invalid	chromium
+outline-offset	calc(1e999px)	valid	chromium
+outline-offset	calc(1pt + 1px)	valid	chromium
+outline-offset	calc(1px * 2px)	invalid	chromium
+outline-offset	calc(1px + )	invalid	chromium
+outline-offset	calc(1px + 1)	invalid	chromium
+outline-offset	calc(1px + 10%)	invalid	chromium
+outline-offset	calc(1px + 1px)	valid	chromium
+outline-offset	calc(1px + 2px)	valid	chromium
+outline-offset	calc(1px + 2px) 3px	invalid	chromium
+outline-offset	calc(1px + 2px))	invalid	chromium
+outline-offset	calc(1px + red)	invalid	chromium
+outline-offset	calc(1px -2px)	invalid	chromium
+outline-offset	calc(1px / (3 - 3))	valid	chromium
+outline-offset	calc(1px / 0)	valid	chromium
+outline-offset	calc(1px /* c */ + 2px)	valid	chromium
+outline-offset	calc(1px 2px)	invalid	chromium
+outline-offset	calc(1px)	valid	chromium
+outline-offset	calc(1px) !important	invalid	chromium
+outline-offset	calc(1px); color: red	invalid	chromium
+outline-offset	calc(1px)x	invalid	chromium
+outline-offset	calc(1px)}	invalid	chromium
+outline-offset	calc(1px+2px)	invalid	chromium
+outline-offset	calc(1px, 2px)	invalid	chromium
+outline-offset	calc(1s)	invalid	chromium
+outline-offset	calc(2 * 3)	invalid	chromium
+outline-offset	calc(banana)	invalid	chromium
+outline-offset	clamp(1px, 2deg, 3px)	invalid	chromium
+outline-offset	clamp(1px, 2px)	invalid	chromium
+outline-offset	clamp(1px, 2px, 3px, 4px)	invalid	chromium
+outline-offset	clamp(1px,,3px)	invalid	chromium
+outline-offset	max(1px,)	invalid	chromium
+outline-offset	min()	invalid	chromium
+outline-offset	min(1px 2px)	invalid	chromium
+outline-offset	min(1px, 10%)	invalid	chromium
+outline-offset	min(1px, red)	invalid	chromium
+outline-width	calc(1)	invalid	chromium
+outline-width	calc(10%)	invalid	chromium
+outline-width	calc(1deg)	invalid	chromium
+outline-width	calc(1px + 10%)	invalid	chromium
+outline-width	calc(1px + 1em)	valid	chromium
+outline-width	calc(1px)	valid	chromium
+outline-width	calc(1s)	invalid	chromium
+outline-width	clamp(1px, 10%, 3px)	invalid	chromium
+overflow	1px calc(	invalid	chromium
+overflow	1px calc()	invalid	chromium
+overflow	1px calc(banana)	invalid	chromium
+overflow	calc(1)	invalid	chromium
+overflow	calc(10%)	invalid	chromium
+overflow	calc(1deg)	invalid	chromium
+overflow	calc(1px + 10%)	invalid	chromium
+overflow	calc(1px)	invalid	chromium
+overflow	calc(1s)	invalid	chromium
+padding	(1 + min(2, 3)) 4px	invalid	chromium
+padding	1px calc(	invalid	chromium
+padding	1px calc()	invalid	chromium
+padding	1px calc(10% - 2px)	valid	chromium
+padding	1px calc(banana)	invalid	chromium
+padding	calc(-1px)	valid	chromium
+padding	calc(1)	invalid	chromium
+padding	calc(10% + 1px)	valid	chromium
+padding	calc(10%)	valid	chromium
+padding	calc(1cm) 2px	valid	chromium
+padding	calc(1deg)	invalid	chromium
+padding	calc(1px * 2px) 1px	invalid	chromium
+padding	calc(1px + 10%)	valid	chromium
+padding	calc(1px + 2px) 4px	valid	chromium
+padding	calc(1px)	valid	chromium
+padding	calc(1rem / 2)	valid	chromium
+padding	calc(1s)	invalid	chromium
+padding-bottom	calc(1)	invalid	chromium
+padding-bottom	calc(10%)	valid	chromium
+padding-bottom	calc(1deg)	invalid	chromium
+padding-bottom	calc(1px + 10%)	valid	chromium
+padding-bottom	calc(1px)	valid	chromium
+padding-bottom	calc(1s)	invalid	chromium
+padding-left	calc(1)	invalid	chromium
+padding-left	calc(10%)	valid	chromium
+padding-left	calc(1deg)	invalid	chromium
+padding-left	calc(1px + 10%)	valid	chromium
+padding-left	calc(1px)	valid	chromium
+padding-left	calc(1s)	invalid	chromium
+padding-right	calc(1)	invalid	chromium
+padding-right	calc(10%)	valid	chromium
+padding-right	calc(1deg)	invalid	chromium
+padding-right	calc(1px + 10%)	valid	chromium
+padding-right	calc(1px)	valid	chromium
+padding-right	calc(1s)	invalid	chromium
+padding-top	calc(	invalid	chromium
+padding-top	calc( )	invalid	chromium
+padding-top	calc( 2px )	valid	chromium
+padding-top	calc((1 + 2) * 1px)	valid	chromium
+padding-top	calc((1px + 2px)	invalid	editor: an open function would take in what follows it in the stylesheet
+padding-top	calc()	invalid	chromium
+padding-top	calc(+ 1px)	invalid	chromium
+padding-top	calc(1)	invalid	chromium
+padding-top	calc(10%)	valid	chromium
+padding-top	calc(10px + 5)	invalid	chromium
+padding-top	calc(1deg + 1px)	invalid	chromium
+padding-top	calc(1deg)	invalid	chromium
+padding-top	calc(1e999px)	valid	chromium
+padding-top	calc(1px * 2px)	invalid	chromium
+padding-top	calc(1px + )	invalid	chromium
+padding-top	calc(1px + 10%)	valid	chromium
+padding-top	calc(1px + 2 px)	invalid	chromium
+padding-top	calc(1px + 2px)	valid	chromium
+padding-top	calc(1px + 2px) 3px	invalid	chromium
+padding-top	calc(1px + 2px))	invalid	chromium
+padding-top	calc(1px -2px)	invalid	chromium
+padding-top	calc(1px / 0)	valid	chromium
+padding-top	calc(1px /* c */ + 2px)	valid	chromium
+padding-top	calc(1px 2px)	invalid	chromium
+padding-top	calc(1px)	valid	chromium
+padding-top	calc(1px) !important	invalid	chromium
+padding-top	calc(1px); color: red	invalid	chromium
+padding-top	calc(1px)x	invalid	chromium
+padding-top	calc(1px)}	invalid	chromium
+padding-top	calc(1px+2px)	invalid	chromium
+padding-top	calc(1px, 2px)	invalid	chromium
+padding-top	calc(1s)	invalid	chromium
+padding-top	calc(2 * 3)	invalid	chromium
+padding-top	calc(2 px)	invalid	chromium
+padding-top	calc(2px )	valid	chromium
+padding-top	calc(2px)	valid	chromium
+padding-top	calc(banana)	invalid	chromium
+padding-top	clamp(1px, 2deg, 3px)	invalid	chromium
+padding-top	clamp(1px, 2px)	invalid	chromium
+padding-top	clamp(1px, 2px, 3px, 4px)	invalid	chromium
+padding-top	clamp(1px,,3px)	invalid	chromium
+padding-top	max(1px,)	invalid	chromium
+padding-top	min()	invalid	chromium
+padding-top	min(1px 2px)	invalid	chromium
+padding-top	min(1px, 2 px)	invalid	chromium
+padding-top	min(1px, 2px)	valid	chromium
+padding-top	min(1px, red)	invalid	chromium
+perspective	CALC(2)	invalid	chromium
+perspective	CALC(2px)	valid	chromium
+perspective	Min(2px, 1px)	valid	chromium
+perspective	abs(-2)	invalid	chromium
+perspective	abs(10%)	invalid	chromium
+perspective	abs(1px)	valid	chromium
+perspective	abs(1px, 2px)	invalid	chromium
+perspective	asin(1)	invalid	chromium
+perspective	atan2(1px, 2px)	invalid	chromium
+perspective	calc((1px + 2px) * 2)	valid	chromium
+perspective	calc()	invalid	chromium
+perspective	calc(-1px)	valid	chromium
+perspective	calc(-infinity * 1px)	valid	chromium
+perspective	calc(0 / 0)	invalid	chromium
+perspective	calc(1 / 0)	invalid	chromium
+perspective	calc(10% + 1)	invalid	chromium
+perspective	calc(10% + 1px)	invalid	chromium
+perspective	calc(10% / 1%)	invalid	chromium
+perspective	calc(10% / 1px)	invalid	chromium
+perspective	calc(10%)	invalid	chromium
+perspective	calc(100px)	valid	chromium
+perspective	calc(10px + 1em)	valid	chromium
+perspective	calc(1deg + 1turn)	invalid	chromium
+perspective	calc(1e308 * 10)	invalid	chromium
+perspective	calc(1e999px)	valid	chromium
+perspective	calc(1foo)	invalid	chromium
+perspective	calc(1fr)	invalid	chromium
+perspective	calc(1hz / 1khz)	invalid	chromium
+perspective	calc(1px	invalid	editor: an open function would take in what follows it in the stylesheet
+perspective	calc(1px * 1px)	invalid	chromium
+perspective	calc(1px + )	invalid	chromium
+perspective	calc(1px + 1)	invalid	chromium
+perspective	calc(1px + 2px)	valid	chromium
+perspective	calc(1px +2px)	invalid	chromium
+perspective	calc(1px - -2px)	valid	chromium
+perspective	calc(1px -(2px))	invalid	chromium
+perspective	calc(1px / 0)	valid	chromium
+perspective	calc(1px) 2px	invalid	chromium
+perspective	calc(1px+2px)	invalid	chromium
+perspective	calc(1s + 1ms)	invalid	chromium
+perspective	calc(2*3px)	valid	chromium
+perspective	calc(2px * 2px / 1px / 1px)	invalid	chromium
+perspective	calc(2px * 2px / 1px)	valid	chromium
+perspective	calc(2px / 2px)	invalid	chromium
+perspective	calc(3px*2)	valid	chromium
+perspective	calc(NaN * 1px)	valid	chromium
+perspective	calc(e * 1px)	valid	chromium
+perspective	calc(infinity * 1px)	valid	chromium
+perspective	calc(pi)	invalid	chromium
+perspective	calc(sign(1px))	invalid	chromium
+perspective	calc(sin(30deg) * 10px)	valid	chromium
+perspective	clamp(1px)	invalid	chromium
+perspective	clamp(1px, 2px, 3px)	valid	chromium
+perspective	clamp(1px, none, 3px)	invalid	chromium
+perspective	clamp(none, 2px, 3px)	valid	chromium
+perspective	clamp(none, 2px, none)	valid	chromium
+perspective	exp(1)	invalid	chromium
+perspective	hypot(3, 4)	invalid	chromium
+perspective	hypot(3px, 4px)	valid	chromium
+perspective	log(8, 2)	invalid	chromium
+perspective	max()	invalid	chromium
+perspective	max(0px, 1px)	valid	chromium
+perspective	max(1px)	valid	chromium
+perspective	min(10%, 5px)	invalid	chromium
+perspective	min(2)	invalid	chromium
+perspective	min(2px, 3s)	invalid	chromium
+perspective	mod(18px, 5px)	valid	chromium
+perspective	pow(2, 3)	invalid	chromium
+perspective	pow(2px, 2)	invalid	chromium
+perspective	rem(18, 5)	invalid	chromium
+perspective	round(1.5)	invalid	chromium
+perspective	round(1.5px)	invalid	chromium
+perspective	round(10px, 3px)	valid	chromium
+perspective	round(15%, 10%)	invalid	chromium
+perspective	round(down)	invalid	chromium
+perspective	round(line-width, 1.5px)	valid	spec: CSS Values 4 10.3, round(line-width, <length>)
+perspective	round(line-width, 2)	invalid	chromium
+perspective	round(up, 10px, 3px)	valid	chromium
+perspective	sign(10%)	invalid	chromium
+perspective	sign(1px)	invalid	chromium
+perspective	sin(1px)	invalid	chromium
+perspective	sin(30deg)	invalid	chromium
+perspective	sqrt(4)	invalid	chromium
+position	calc(1)	invalid	chromium
+position	calc(10%)	invalid	chromium
+position	calc(1deg)	invalid	chromium
+position	calc(1px + 10%)	invalid	chromium
+position	calc(1px)	invalid	chromium
+position	calc(1s)	invalid	chromium
+right	calc(1)	invalid	chromium
+right	calc(10%)	valid	chromium
+right	calc(1deg)	invalid	chromium
+right	calc(1px + 10%)	valid	chromium
+right	calc(1px)	valid	chromium
+right	calc(1s)	invalid	chromium
+rotate	1 1 1 calc(10deg)	valid	chromium
+rotate	CALC(2)	invalid	chromium
+rotate	CALC(2px)	invalid	chromium
+rotate	Min(2px, 1px)	invalid	chromium
+rotate	abs(-2)	invalid	chromium
+rotate	abs(10%)	invalid	chromium
+rotate	abs(1px)	invalid	chromium
+rotate	abs(1px, 2px)	invalid	chromium
+rotate	asin(1)	valid	chromium
+rotate	atan2(1px, 2px)	valid	chromium
+rotate	calc((1px + 2px) * 2)	invalid	chromium
+rotate	calc()	invalid	chromium
+rotate	calc(-infinity * 1px)	invalid	chromium
+rotate	calc(0 * 1deg)	valid	chromium
+rotate	calc(0 / 0)	invalid	chromium
+rotate	calc(0)	invalid	chromium
+rotate	calc(0deg)	valid	chromium
+rotate	calc(1 / 0)	invalid	chromium
+rotate	calc(1)	invalid	chromium
+rotate	calc(1) 0 0 45deg	valid	chromium
+rotate	calc(10% + 1)	invalid	chromium
+rotate	calc(10% + 1px)	invalid	chromium
+rotate	calc(10% / 1%)	invalid	chromium
+rotate	calc(10% / 1px)	invalid	chromium
+rotate	calc(10%)	invalid	chromium
+rotate	calc(10)	invalid	chromium
+rotate	calc(10deg + 1px)	invalid	chromium
+rotate	calc(10deg + 1turn)	valid	chromium
+rotate	calc(10deg + 5deg)	valid	chromium
+rotate	calc(10deg / 0)	valid	chromium
+rotate	calc(10deg)	valid	chromium
+rotate	calc(10px)	invalid	chromium
+rotate	calc(1deg + 1turn)	valid	chromium
+rotate	calc(1deg)	valid	chromium
+rotate	calc(1deg) z	valid	chromium
+rotate	calc(1e308 * 10)	invalid	chromium
+rotate	calc(1e999px)	invalid	chromium
+rotate	calc(1foo)	invalid	chromium
+rotate	calc(1fr)	invalid	chromium
+rotate	calc(1hz / 1khz)	invalid	chromium
+rotate	calc(1px	invalid	chromium
+rotate	calc(1px * 1px)	invalid	chromium
+rotate	calc(1px + )	invalid	chromium
+rotate	calc(1px + 1)	invalid	chromium
+rotate	calc(1px + 10%)	invalid	chromium
+rotate	calc(1px + 2px)	invalid	chromium
+rotate	calc(1px +2px)	invalid	chromium
+rotate	calc(1px - -2px)	invalid	chromium
+rotate	calc(1px -(2px))	invalid	chromium
+rotate	calc(1px / 0)	invalid	chromium
+rotate	calc(1px)	invalid	chromium
+rotate	calc(1px) 2px	invalid	chromium
+rotate	calc(1px+2px)	invalid	chromium
+rotate	calc(1rad * 2)	valid	chromium
+rotate	calc(1s + 1ms)	invalid	chromium
+rotate	calc(1s)	invalid	chromium
+rotate	calc(1turn / 2)	valid	chromium
+rotate	calc(2*3px)	invalid	chromium
+rotate	calc(2px * 2px / 1px / 1px)	invalid	chromium
+rotate	calc(2px * 2px / 1px)	invalid	chromium
+rotate	calc(2px / 2px)	invalid	chromium
+rotate	calc(3px*2)	invalid	chromium
+rotate	calc(45deg)	valid	chromium
+rotate	calc(NaN * 1px)	invalid	chromium
+rotate	calc(e * 1px)	invalid	chromium
+rotate	calc(infinity * 1px)	invalid	chromium
+rotate	calc(pi * 1rad)	valid	chromium
+rotate	calc(pi)	invalid	chromium
+rotate	calc(sign(1px))	invalid	chromium
+rotate	calc(sin(30deg) * 10px)	invalid	chromium
+rotate	clamp(1px)	invalid	chromium
+rotate	clamp(1px, 2px, 3px)	invalid	chromium
+rotate	clamp(1px, none, 3px)	invalid	chromium
+rotate	clamp(none, 2px, 3px)	invalid	chromium
+rotate	clamp(none, 2px, none)	invalid	chromium
+rotate	exp(1)	invalid	chromium
+rotate	hypot(3, 4)	invalid	chromium
+rotate	hypot(3px, 4px)	invalid	chromium
+rotate	log(8, 2)	invalid	chromium
+rotate	max()	invalid	chromium
+rotate	max(1px)	invalid	chromium
+rotate	min(10%, 5px)	invalid	chromium
+rotate	min(2)	invalid	chromium
+rotate	min(2px, 3s)	invalid	chromium
+rotate	mod(18px, 5px)	invalid	chromium
+rotate	pow(2, 3)	invalid	chromium
+rotate	pow(2px, 2)	invalid	chromium
+rotate	rem(18, 5)	invalid	chromium
+rotate	round(1.5)	invalid	chromium
+rotate	round(1.5px)	invalid	chromium
+rotate	round(10px, 3px)	invalid	chromium
+rotate	round(15%, 10%)	invalid	chromium
+rotate	round(down)	invalid	chromium
+rotate	round(line-width, 1.5px)	invalid	chromium
+rotate	round(line-width, 2)	invalid	chromium
+rotate	round(up, 10px, 3px)	invalid	chromium
+rotate	sign(10%)	invalid	chromium
+rotate	sign(1px)	invalid	chromium
+rotate	sin(1px)	invalid	chromium
+rotate	sin(30deg)	invalid	chromium
+rotate	sqrt(4)	invalid	chromium
+rotate	x calc(1deg)	valid	chromium
+row-gap	calc(1)	invalid	chromium
+row-gap	calc(10%)	valid	chromium
+row-gap	calc(1deg)	invalid	chromium
+row-gap	calc(1px + 10%)	valid	chromium
+row-gap	calc(1px)	valid	chromium
+row-gap	calc(1s)	invalid	chromium
+scale	CALC(2)	valid	chromium
+scale	CALC(2px)	invalid	chromium
+scale	Min(2px, 1px)	invalid	chromium
+scale	abs(-2)	valid	chromium
+scale	abs(10%)	valid	chromium
+scale	abs(1px)	invalid	chromium
+scale	abs(1px, 2px)	invalid	chromium
+scale	asin(1)	invalid	chromium
+scale	atan2(1px, 2px)	invalid	chromium
+scale	calc((1px + 2px) * 2)	invalid	chromium
+scale	calc()	invalid	chromium
+scale	calc(-infinity * 1px)	invalid	chromium
+scale	calc(0 / 0)	valid	chromium
+scale	calc(1 / 0)	valid	chromium
+scale	calc(1)	valid	chromium
+scale	calc(10% + 1)	invalid	chromium
+scale	calc(10% + 1px)	invalid	chromium
+scale	calc(10% / 1%)	valid	chromium
+scale	calc(10% / 1px)	invalid	spec: CSS Values 4 10.9, a percentage over a length is no number
+scale	calc(10%)	valid	chromium
+scale	calc(1deg + 1turn)	invalid	chromium
+scale	calc(1deg)	invalid	chromium
+scale	calc(1e308 * 10)	valid	chromium
+scale	calc(1e999px)	invalid	chromium
+scale	calc(1foo)	invalid	chromium
+scale	calc(1fr)	invalid	chromium
+scale	calc(1hz / 1khz)	valid	chromium
+scale	calc(1px	invalid	chromium
+scale	calc(1px * 1px)	invalid	chromium
+scale	calc(1px + )	invalid	chromium
+scale	calc(1px + 1)	invalid	chromium
+scale	calc(1px + 10%)	invalid	chromium
+scale	calc(1px + 2px)	invalid	chromium
+scale	calc(1px +2px)	invalid	chromium
+scale	calc(1px - -2px)	invalid	chromium
+scale	calc(1px -(2px))	invalid	chromium
+scale	calc(1px / 0)	invalid	chromium
+scale	calc(1px)	invalid	chromium
+scale	calc(1px) 2px	invalid	chromium
+scale	calc(1px+2px)	invalid	chromium
+scale	calc(1s + 1ms)	invalid	chromium
+scale	calc(1s)	invalid	chromium
+scale	calc(2)	valid	chromium
+scale	calc(2) 3	valid	chromium
+scale	calc(2*3px)	invalid	chromium
+scale	calc(2px * 2px / 1px / 1px)	valid	chromium
+scale	calc(2px * 2px / 1px)	invalid	chromium
+scale	calc(2px / 2px)	valid	chromium
+scale	calc(3px*2)	invalid	chromium
+scale	calc(NaN * 1px)	invalid	chromium
+scale	calc(e * 1px)	invalid	chromium
+scale	calc(infinity * 1px)	invalid	chromium
+scale	calc(pi)	valid	chromium
+scale	calc(sign(1px))	valid	chromium
+scale	calc(sin(30deg) * 10px)	invalid	chromium
+scale	clamp(1px)	invalid	chromium
+scale	clamp(1px, 2px, 3px)	invalid	chromium
+scale	clamp(1px, none, 3px)	invalid	chromium
+scale	clamp(none, 2px, 3px)	invalid	chromium
+scale	clamp(none, 2px, none)	invalid	chromium
+scale	exp(1)	valid	chromium
+scale	hypot(3, 4)	valid	chromium
+scale	hypot(3px, 4px)	invalid	chromium
+scale	log(8, 2)	valid	chromium
+scale	max()	invalid	chromium
+scale	max(1px)	invalid	chromium
+scale	min(10%, 5px)	invalid	chromium
+scale	min(2)	valid	chromium
+scale	min(2px, 3s)	invalid	chromium
+scale	mod(18px, 5px)	invalid	chromium
+scale	pow(2, 3)	valid	chromium
+scale	pow(2px, 2)	invalid	chromium
+scale	rem(18, 5)	valid	chromium
+scale	round(1.5)	valid	chromium
+scale	round(1.5px)	invalid	chromium
+scale	round(10px, 3px)	invalid	chromium
+scale	round(15%, 10%)	valid	chromium
+scale	round(down)	invalid	chromium
+scale	round(line-width, 1.5px)	invalid	chromium
+scale	round(line-width, 2)	invalid	chromium
+scale	round(up, 10px, 3px)	invalid	chromium
+scale	sign(10%)	valid	chromium
+scale	sign(1px)	valid	chromium
+scale	sin(1px)	invalid	chromium
+scale	sin(30deg)	valid	chromium
+scale	sqrt(4)	valid	chromium
+stroke	calc(1)	invalid	chromium
+stroke	calc(10%)	invalid	chromium
+stroke	calc(1deg)	invalid	chromium
+stroke	calc(1px + 10%)	invalid	chromium
+stroke	calc(1px)	invalid	chromium
+stroke	calc(1s)	invalid	chromium
+tab-size	CALC(2)	valid	chromium	the editor has no grammar for this property yet
+tab-size	CALC(2px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	Min(2px, 1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	abs(-2)	valid	chromium	the editor has no grammar for this property yet
+tab-size	abs(10%)	invalid	chromium
+tab-size	abs(1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	abs(1px, 2px)	invalid	chromium
+tab-size	asin(1)	invalid	chromium
+tab-size	atan2(1px, 2px)	invalid	chromium
+tab-size	calc((1px + 2px) * 2)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc()	invalid	chromium
+tab-size	calc(-infinity * 1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(0 / 0)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1 / 0)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(10% + 1)	invalid	chromium
+tab-size	calc(10% + 1px)	invalid	chromium
+tab-size	calc(10% / 1%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+tab-size	calc(10% / 1px)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+tab-size	calc(10%)	invalid	chromium
+tab-size	calc(1deg + 1turn)	invalid	chromium
+tab-size	calc(1e308 * 10)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1e999px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1foo)	invalid	chromium
+tab-size	calc(1fr)	invalid	chromium
+tab-size	calc(1hz / 1khz)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1px	invalid	editor: an open function would take in what follows it in the stylesheet
+tab-size	calc(1px * 1px)	invalid	chromium
+tab-size	calc(1px + )	invalid	chromium
+tab-size	calc(1px + 1)	invalid	chromium
+tab-size	calc(1px + 2px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1px +2px)	invalid	chromium
+tab-size	calc(1px - -2px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1px -(2px))	invalid	chromium
+tab-size	calc(1px / 0)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1px) 2px	invalid	chromium
+tab-size	calc(1px+2px)	invalid	chromium
+tab-size	calc(1s + 1ms)	invalid	chromium
+tab-size	calc(2*3px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(2px * 2px / 1px / 1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(2px * 2px / 1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(2px / 2px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(3px*2)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(NaN * 1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(e * 1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(infinity * 1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(pi)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(sign(1px))	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(sin(30deg) * 10px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	clamp(1px)	invalid	chromium
+tab-size	clamp(1px, 2px, 3px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	clamp(1px, none, 3px)	invalid	chromium
+tab-size	clamp(none, 2px, 3px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	clamp(none, 2px, none)	valid	chromium	the editor has no grammar for this property yet
+tab-size	exp(1)	valid	chromium	the editor has no grammar for this property yet
+tab-size	hypot(3, 4)	valid	chromium	the editor has no grammar for this property yet
+tab-size	hypot(3px, 4px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	log(8, 2)	valid	chromium	the editor has no grammar for this property yet
+tab-size	max()	invalid	chromium
+tab-size	max(1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	min(10%, 5px)	invalid	chromium
+tab-size	min(2)	valid	chromium	the editor has no grammar for this property yet
+tab-size	min(2px, 3s)	invalid	chromium
+tab-size	mod(18px, 5px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	pow(2, 3)	valid	chromium	the editor has no grammar for this property yet
+tab-size	pow(2px, 2)	invalid	chromium
+tab-size	rem(18, 5)	valid	chromium	the editor has no grammar for this property yet
+tab-size	round(1.5)	valid	chromium	the editor has no grammar for this property yet
+tab-size	round(1.5px)	invalid	chromium
+tab-size	round(10px, 3px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	round(15%, 10%)	invalid	chromium
+tab-size	round(down)	invalid	chromium
+tab-size	round(line-width, 1.5px)	invalid	chromium
+tab-size	round(line-width, 2)	invalid	chromium
+tab-size	round(up, 10px, 3px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	sign(10%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
+tab-size	sign(1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	sin(1px)	invalid	chromium
+tab-size	sin(30deg)	valid	chromium	the editor has no grammar for this property yet
+tab-size	sqrt(4)	valid	chromium	the editor has no grammar for this property yet
+text-align	calc(1)	invalid	chromium
+text-align	calc(10%)	invalid	chromium
+text-align	calc(1deg)	invalid	chromium
+text-align	calc(1px + 10%)	invalid	chromium
+text-align	calc(1px)	invalid	chromium
+text-align	calc(1s)	invalid	chromium
+text-decoration	calc(1)	invalid	chromium
+text-decoration	calc(10%)	valid	chromium
+text-decoration	calc(1deg)	invalid	chromium
+text-decoration	calc(1px + 10%)	valid	chromium
+text-decoration	calc(1px)	valid	chromium
+text-decoration	calc(1s)	invalid	chromium
+text-decoration	underline calc(1px * 2)	valid	chromium
+text-decoration	underline calc(1px + 10%)	valid	chromium
+text-decoration	underline calc(1px / 0)	valid	chromium
+text-decoration	underline calc(banana)	invalid	chromium
+text-indent	calc(-5%)	valid	chromium
+text-indent	calc(1em - 2px)	valid	chromium
+text-transform	calc(1)	invalid	chromium
+text-transform	calc(10%)	invalid	chromium
+text-transform	calc(1deg)	invalid	chromium
+text-transform	calc(1px + 10%)	invalid	chromium
+text-transform	calc(1px)	invalid	chromium
+text-transform	calc(1s)	invalid	chromium
+top	' + Math.max(8, rect.top - 8) +	invalid	chromium
+top	' + Math.min(window.innerHeight - 150, rect.bottom + 10) +	invalid	chromium
+top	Math.max(	invalid	chromium
+top	calc(1)	invalid	chromium
+top	calc(10%)	valid	chromium
+top	calc(1deg)	invalid	chromium
+top	calc(1px + 10%)	valid	chromium
+top	calc(1px)	valid	chromium
+top	calc(1rem + 2px)	valid	chromium
+top	calc(1s)	invalid	chromium
+top	calc(50% - 1px)	valid	chromium
+top	clamp(half + y, 4.0, crosshairSize - 4.0))	invalid	chromium
+transform	calc(1)	invalid	chromium
+transform	calc(10%)	invalid	chromium
+transform	calc(1deg)	invalid	chromium
+transform	calc(1px + 10%)	invalid	chromium
+transform	calc(1px)	invalid	chromium
+transform	calc(1s)	invalid	chromium
+transform	perspective(calc(1px + 10%))	invalid	chromium
+transform	rotate(calc())	invalid	chromium
+transform	rotate(calc(-45deg))	valid	chromium
+transform	rotate(calc(10deg * 1deg))	invalid	chromium
+transform	rotate(calc(10deg + 5deg))	valid	chromium
+transform	rotate(calc(10deg / 0))	valid	chromium
+transform	rotate(calc(10deg+5deg))	invalid	chromium
+transform	rotate(calc(1deg/**/+ 2deg))	invalid	chromium
+transform	rotate(calc(90deg / 2))	valid	chromium
+transform	rotate(calc(banana))	invalid	chromium
+transform	rotate(calc(pi * 1rad))	valid	chromium
+transform	rotate(min(10deg, 1turn))	valid	chromium
+transform	rotate(min(1px))	invalid	chromium
+transform	scale(calc(1 / (3 - 3)))	valid	chromium
+transform	scale(calc(1 / 0))	valid	chromium
+transform	scale(calc(1.5))	valid	chromium
+transform	scale(calc(10px))	invalid	chromium
+transform	scale(calc(2 * 0.5))	valid	chromium
+transform	scale(calc(50%))	valid	chromium
+transform	skew(calc(10deg), 0)	valid	chromium
+transform	skew(calc(1px))	invalid	chromium
+transform	translate(1px, calc(1px / 0))	valid	chromium
+transform	translate(calc(10% - 1px), calc(1em))	valid	chromium
+transform	translate(calc(10deg))	invalid	chromium
+transform	translate(calc(10px + 10%))	valid	chromium
+transform	translate(calc(1px * 2), min(10%, 5px))	valid	chromium
+transform	translate(calc(1px */**/-2), 1px)	valid	chromium
+transform	translate(calc(1px + 1))	invalid	chromium
+transform	translate(calc(1px / 0))	valid	chromium
+transform	translate(calc(1px / 2))	valid	chromium
+transform	translate(calc(1px /**/- 2px))	valid	chromium
+transform	translate(calc(1px/**/- 2px))	invalid	chromium
+transform	translate(calc(1px/**/-2px))	invalid	chromium
+transform	translateX(calc(100% - 1px))	valid	chromium
+transform	translateX(calc(1s))	invalid	chromium
+transform	translateZ(calc(1px + 10%))	invalid	chromium
+transform	translateZ(calc(1px + 1em))	valid	chromium
+transform-origin	calc(1)	invalid	chromium
+transform-origin	calc(10% + 1px) bottom	valid	chromium
+transform-origin	calc(10%)	valid	chromium
+transform-origin	calc(1deg)	invalid	chromium
+transform-origin	calc(1px + 10%)	valid	chromium
+transform-origin	calc(1px)	valid	chromium
+transform-origin	calc(1s)	invalid	chromium
+transform-origin	calc(50% + 1px) top	valid	chromium
+transition	calc(1)	invalid	chromium
+transition	calc(10%)	invalid	chromium
+transition	calc(1deg)	invalid	chromium
+transition	calc(1px + 10%)	invalid	chromium
+transition	calc(1px)	invalid	chromium
+transition	calc(1s)	valid	chromium
+transition	opacity 1s calc(-1s)	valid	chromium
+transition	opacity calc(-1s)	valid	chromium
+transition	opacity calc(1s + 1ms)	valid	chromium
+transition-delay	calc(-1s)	valid	chromium
+transition-delay	calc(1)	invalid	chromium
+transition-delay	calc(10%)	invalid	chromium
+transition-delay	calc(1deg)	invalid	chromium
+transition-delay	calc(1px + 10%)	invalid	chromium
+transition-delay	calc(1px)	invalid	chromium
+transition-delay	calc(1s - 2s)	valid	chromium
+transition-delay	calc(1s)	valid	chromium
+transition-delay	calc(1s+1s)	invalid	chromium
+transition-duration	1s, calc(1s / 0)	valid	chromium
+transition-duration	1s, calc(2s / 4)	valid	chromium
+transition-duration	CALC(2)	invalid	chromium
+transition-duration	CALC(2px)	invalid	chromium
+transition-duration	Min(2px, 1px)	invalid	chromium
+transition-duration	abs(-2)	invalid	chromium
+transition-duration	abs(10%)	invalid	chromium
+transition-duration	abs(1px)	invalid	chromium
+transition-duration	abs(1px, 2px)	invalid	chromium
+transition-duration	asin(1)	invalid	chromium
+transition-duration	atan2(1px, 2px)	invalid	chromium
+transition-duration	calc((1px + 2px) * 2)	invalid	chromium
+transition-duration	calc()	invalid	chromium
+transition-duration	calc(-1s)	valid	chromium
+transition-duration	calc(-infinity * 1px)	invalid	chromium
+transition-duration	calc(0 / 0)	invalid	chromium
+transition-duration	calc(1 / 0)	invalid	chromium
+transition-duration	calc(1)	invalid	chromium
+transition-duration	calc(10% + 1)	invalid	chromium
+transition-duration	calc(10% + 1px)	invalid	chromium
+transition-duration	calc(10% / 1%)	invalid	chromium
+transition-duration	calc(10% / 1px)	invalid	chromium
+transition-duration	calc(10%)	invalid	chromium
+transition-duration	calc(100ms * 2)	valid	chromium
+transition-duration	calc(100ms + 1px)	invalid	chromium
+transition-duration	calc(100ms) 1s	invalid	chromium
+transition-duration	calc(100ms*)	invalid	chromium
+transition-duration	calc(100ms+2ms)	invalid	chromium
+transition-duration	calc(1deg + 1turn)	invalid	chromium
+transition-duration	calc(1deg)	invalid	chromium
+transition-duration	calc(1e308 * 10)	invalid	chromium
+transition-duration	calc(1e999px)	invalid	chromium
+transition-duration	calc(1foo)	invalid	chromium
+transition-duration	calc(1fr)	invalid	chromium
+transition-duration	calc(1hz / 1khz)	invalid	chromium
+transition-duration	calc(1px	invalid	chromium
+transition-duration	calc(1px * 1px)	invalid	chromium
+transition-duration	calc(1px + )	invalid	chromium
+transition-duration	calc(1px + 1)	invalid	chromium
+transition-duration	calc(1px + 10%)	invalid	chromium
+transition-duration	calc(1px + 2px)	invalid	chromium
+transition-duration	calc(1px +2px)	invalid	chromium
+transition-duration	calc(1px - -2px)	invalid	chromium
+transition-duration	calc(1px -(2px))	invalid	chromium
+transition-duration	calc(1px / 0)	invalid	chromium
+transition-duration	calc(1px)	invalid	chromium
+transition-duration	calc(1px) 2px	invalid	chromium
+transition-duration	calc(1px+2px)	invalid	chromium
+transition-duration	calc(1s * 1s)	invalid	chromium
+transition-duration	calc(1s * 2)	valid	chromium
+transition-duration	calc(1s + 1)	invalid	chromium
+transition-duration	calc(1s + 100ms)	valid	chromium
+transition-duration	calc(1s + 1ms)	valid	chromium
+transition-duration	calc(1s / (2 - 2))	valid	chromium
+transition-duration	calc(1s / 0)	valid	chromium
+transition-duration	calc(1s / 0), 1s	valid	chromium
+transition-duration	calc(1s / 2)	valid	chromium
+transition-duration	calc(1s / 2), 1s	valid	chromium
+transition-duration	calc(1s / 2), calc(1px)	invalid	chromium
+transition-duration	calc(1s / 2), calc(200ms + 1s)	valid	chromium
+transition-duration	calc(1s)	valid	chromium
+transition-duration	calc(1s+1s)	invalid	chromium
+transition-duration	calc(2)	invalid	chromium
+transition-duration	calc(2*3px)	invalid	chromium
+transition-duration	calc(2px * 2px / 1px / 1px)	invalid	chromium
+transition-duration	calc(2px * 2px / 1px)	invalid	chromium
+transition-duration	calc(2px / 2px)	invalid	chromium
+transition-duration	calc(3px*2)	invalid	chromium
+transition-duration	calc(NaN * 1px)	invalid	chromium
+transition-duration	calc(e * 1px)	invalid	chromium
+transition-duration	calc(e * 1s)	valid	chromium
+transition-duration	calc(e)	invalid	chromium
+transition-duration	calc(infinity * 1px)	invalid	chromium
+transition-duration	calc(pi)	invalid	chromium
+transition-duration	calc(sign(1px))	invalid	chromium
+transition-duration	calc(sin(30deg) * 10px)	invalid	chromium
+transition-duration	clamp(1px)	invalid	chromium
+transition-duration	clamp(1px, 2px, 3px)	invalid	chromium
+transition-duration	clamp(1px, none, 3px)	invalid	chromium
+transition-duration	clamp(none, 2px, 3px)	invalid	chromium
+transition-duration	clamp(none, 2px, none)	invalid	chromium
+transition-duration	exp(1)	invalid	chromium
+transition-duration	hypot(3, 4)	invalid	chromium
+transition-duration	hypot(3px, 4px)	invalid	chromium
+transition-duration	log(8, 2)	invalid	chromium
+transition-duration	max()	invalid	chromium
+transition-duration	max(1px)	invalid	chromium
+transition-duration	min(10%, 5px)	invalid	chromium
+transition-duration	min(1s, 200ms)	valid	chromium
+transition-duration	min(2)	invalid	chromium
+transition-duration	min(2px, 3s)	invalid	chromium
+transition-duration	mod(18px, 5px)	invalid	chromium
+transition-duration	pow(2, 3)	invalid	chromium
+transition-duration	pow(2px, 2)	invalid	chromium
+transition-duration	rem(18, 5)	invalid	chromium
+transition-duration	round(1.5)	invalid	chromium
+transition-duration	round(1.5px)	invalid	chromium
+transition-duration	round(10px, 3px)	invalid	chromium
+transition-duration	round(15%, 10%)	invalid	chromium
+transition-duration	round(down)	invalid	chromium
+transition-duration	round(line-width, 1.5px)	invalid	chromium
+transition-duration	round(line-width, 2)	invalid	chromium
+transition-duration	round(up, 10px, 3px)	invalid	chromium
+transition-duration	sign(10%)	invalid	chromium
+transition-duration	sign(1px)	invalid	chromium
+transition-duration	sin(1px)	invalid	chromium
+transition-duration	sin(30deg)	invalid	chromium
+transition-duration	sqrt(4)	invalid	chromium
+transition-property	calc(1)	invalid	chromium
+transition-property	calc(10%)	invalid	chromium
+transition-property	calc(1deg)	invalid	chromium
+transition-property	calc(1px + 10%)	invalid	chromium
+transition-property	calc(1px)	invalid	chromium
+transition-property	calc(1s)	invalid	chromium
+transition-timing-function	calc(1)	invalid	chromium
+transition-timing-function	calc(10%)	invalid	chromium
+transition-timing-function	calc(1deg)	invalid	chromium
+transition-timing-function	calc(1px + 10%)	invalid	chromium
+transition-timing-function	calc(1px)	invalid	chromium
+transition-timing-function	calc(1s)	invalid	chromium
+translate	1px 2px calc(3%)	invalid	chromium
+translate	1px 2px calc(3px)	valid	chromium
+translate	calc( 2px )	valid	chromium
+translate	calc((1 + 2) * 1px)	valid	chromium
+translate	calc(1)	invalid	chromium
+translate	calc(10% + 1px) 0	valid	chromium
+translate	calc(10%)	valid	chromium
+translate	calc(1deg)	invalid	chromium
+translate	calc(1px + 1%) calc(2px)	valid	chromium
+translate	calc(1px + 10%)	valid	chromium
+translate	calc(1px + 2 px)	invalid	chromium
+translate	calc(1px + 2px)	valid	chromium
+translate	calc(1px)	valid	chromium
+translate	calc(1s)	invalid	chromium
+translate	calc(2 px)	invalid	chromium
+translate	calc(2px )	valid	chromium
+translate	calc(2px)	valid	chromium
+translate	min(1px, 2 px)	invalid	chromium
+translate	min(1px, 2px)	valid	chromium
+width	CALC(1px + 2px)	valid	chromium
+width	CALC(2)	invalid	chromium
+width	CALC(2px)	valid	chromium
+width	Math.round(handleBox.width),	invalid	chromium
+width	Min(2px, 1px)	valid	chromium
+width	abs(-2)	invalid	chromium
+width	abs(10%)	valid	chromium
+width	abs(1px)	valid	chromium
+width	abs(1px, 2px)	invalid	chromium
+width	asin(1)	invalid	chromium
+width	atan2(1px, 2px)	invalid	chromium
+width	calc(	invalid	chromium
+width	calc( ( 1px + 2px ) * 2 )	valid	chromium
+width	calc( )	invalid	chromium
+width	calc( /* c */ 1px + 2px )	valid	chromium
+width	calc( /**/ 1px + 2px )	valid	chromium
+width	calc( 1px + 2px )	valid	chromium
+width	calc( 2px )	valid	chromium
+width	calc("1px")	invalid	chromium
+width	calc((((((((((1px))))))))))	valid	chromium
+width	calc(((1px)))	valid	chromium
+width	calc(())	invalid	chromium
+width	calc((/**/-1px) + 2px)	valid	chromium
+width	calc((/**/1px) + 2px)	valid	chromium
+width	calc((1 + 2) * 1px)	valid	chromium
+width	calc((1 / 0) * 0px)	valid	chromium
+width	calc((1e308 + 1e308) * 1px)	valid	chromium
+width	calc((1px + 2px)	invalid	editor: an open function would take in what follows it in the stylesheet
+width	calc((1px + 2px) * 2)	valid	chromium
+width	calc((1px + 2px) * 3)	valid	chromium
+width	calc((1px) (2px))	invalid	chromium
+width	calc((1px)/**/+ 2px)	invalid	chromium
+width	calc((1px)/**/-2px)	invalid	chromium
+width	calc()	invalid	chromium
+width	calc(* 2)	invalid	chromium
+width	calc(+ 1px)	invalid	chromium
+width	calc(+/**/1px)	invalid	chromium
+width	calc(+1px)	valid	chromium
+width	calc(- 1px)	invalid	chromium
+width	calc(-(1px))	invalid	chromium
+width	calc(-/**/(1px))	invalid	chromium
+width	calc(-/**/1px)	invalid	chromium
+width	calc(-1 * 1px)	valid	chromium
+width	calc(-1 * pi * 1px)	valid	chromium
+width	calc(-1px)	valid	chromium
+width	calc(-infinity * 1px)	valid	chromium
+width	calc(-pi * 1px)	invalid	chromium
+width	calc(/**/-1px + 2px)	valid	chromium
+width	calc(/**/1px + 2px)	valid	chromium
+width	calc(0 * 1px)	valid	chromium
+width	calc(0 / 0)	invalid	chromium
+width	calc(0 / 1px)	invalid	chromium
+width	calc(0)	invalid	chromium
+width	calc(0px - 10px)	valid	chromium
+width	calc(0px / 1)	valid	chromium
+width	calc(0px / 5 + 1px)	valid	chromium
+width	calc(1 + 2px)	invalid	chromium
+width	calc(1 / 0)	invalid	chromium
+width	calc(1)	invalid	chromium
+width	calc(1.7e308px + 1e308px)	valid	chromium
+width	calc(10% * 10%)	invalid	chromium
+width	calc(10% + 1)	invalid	chromium
+width	calc(10% + 1px)	valid	chromium
+width	calc(10% - 1px)	valid	chromium
+width	calc(10% / 0)	valid	chromium
+width	calc(10% / 1%)	invalid	chromium
+width	calc(10% / 10%)	invalid	chromium
+width	calc(10% / 1px)	invalid	chromium
+width	calc(10% / 2 - 1px * 3)	valid	chromium
+width	calc(10%)	valid	chromium
+width	calc(100% - (2 * 1rem))	valid	chromium
+width	calc(100% - 10px)	valid	chromium
+width	calc(100% - 10px) -1px	invalid	chromium
+width	calc(100% - 2rem)	valid	chromium
+width	calc(100% / (3 - 1))	valid	chromium
+width	calc(100% / 3)	valid	chromium
+width	calc(100px-10px)	invalid	chromium
+width	calc(100vw - 48px)	valid	chromium
+width	calc(10px * 2)	valid	chromium
+width	calc(10px + 5)	invalid	chromium
+width	calc(10px+5em)	invalid	chromium
+width	calc(1cm + 1px)	valid	chromium
+width	calc(1deg + 1px)	invalid	chromium
+width	calc(1deg + 1turn)	invalid	chromium
+width	calc(1deg)	invalid	chromium
+width	calc(1e300px)	valid	chromium
+width	calc(1e308 * 10)	invalid	chromium
+width	calc(1e308px * 10)	valid	chromium
+width	calc(1e308px * 2)	valid	chromium
+width	calc(1e308px + 1e308px)	valid	chromium
+width	calc(1e308px - -1e308px)	valid	chromium
+width	calc(1e999px)	valid	chromium
+width	calc(1foo)	invalid	chromium
+width	calc(1fr)	invalid	chromium
+width	calc(1hz / 1khz)	invalid	chromium
+width	calc(1px	invalid	editor: an open function would take in what follows it in the stylesheet
+width	calc(1px * ((2)))	valid	chromium
+width	calc(1px * (0 - 0) / (0 * 5))	valid	chromium
+width	calc(1px * (1 / 0))	valid	chromium
+width	calc(1px * (1e308 + 1e308))	valid	chromium
+width	calc(1px * (1px + 2px))	invalid	chromium
+width	calc(1px * (2 + 3))	valid	chromium
+width	calc(1px * (2 / 4))	valid	chromium
+width	calc(1px * (2))	valid	chromium
+width	calc(1px * (pi + e))	valid	chromium
+width	calc(1px * )	invalid	chromium
+width	calc(1px * * 2)	invalid	chromium
+width	calc(1px * -/**/2)	invalid	chromium
+width	calc(1px * -0)	valid	chromium
+width	calc(1px * -2)	valid	chromium
+width	calc(1px * -e)	invalid	chromium
+width	calc(1px * /**/-2)	valid	chromium
+width	calc(1px * 0)	valid	chromium
+width	calc(1px * 1%)	invalid	chromium
+width	calc(1px * 1.7976931348623157e308)	valid	chromium
+width	calc(1px * 1.8e308)	valid	chromium
+width	calc(1px * 1e200 * 1e200)	valid	chromium
+width	calc(1px * 1e300)	valid	chromium
+width	calc(1px * 1e308 * 10)	valid	chromium
+width	calc(1px * 1e308)	valid	chromium
+width	calc(1px * 1e999)	valid	chromium
+width	calc(1px * 1px)	invalid	chromium
+width	calc(1px * 2 / 0.5)	valid	chromium
+width	calc(1px * 2/**/-1px)	invalid	chromium
+width	calc(1px * 2px)	invalid	chromium
+width	calc(1px * NaN)	valid	chromium
+width	calc(1px * clamp(0, 1, 2))	valid	chromium
+width	calc(1px * e)	valid	chromium
+width	calc(1px * e1)	invalid	chromium
+width	calc(1px * max(1e308, 1e308) * 10)	valid	chromium
+width	calc(1px * min(1px, 2))	invalid	chromium
+width	calc(1px * min(2, 3))	valid	chromium
+width	calc(1px * nan)	valid	chromium
+width	calc(1px */**/-2)	valid	chromium
+width	calc(1px + "2px")	invalid	chromium
+width	calc(1px + (2))	invalid	chromium
+width	calc(1px + )	invalid	chromium
+width	calc(1px + +2px)	valid	chromium
+width	calc(1px + -/**/2px)	invalid	chromium
+width	calc(1px + /**/-2px)	valid	chromium
+width	calc(1px + 1)	invalid	chromium
+width	calc(1px + 10%)	valid	chromium
+width	calc(1px + 1deg)	invalid	chromium
+width	calc(1px + 1s)	invalid	chromium
+width	calc(1px + 2 px)	invalid	chromium
+width	calc(1px + 2)	invalid	chromium
+width	calc(1px + 2foo)	invalid	chromium
+width	calc(1px + 2px * 3 - 4px / 2)	valid	chromium
+width	calc(1px + 2px /* ( */)	valid	chromium
+width	calc(1px + 2px)	valid	chromium
+width	calc(1px + 2px) -1px	invalid	chromium
+width	calc(1px + 2px) 3px	invalid	chromium
+width	calc(1px + 2px))	invalid	chromium
+width	calc(1px + 2px/**/)	valid	chromium
+width	calc(1px + min(1, 2))	invalid	chromium
+width	calc(1px ++ 2px)	invalid	chromium
+width	calc(1px +- 2px)	invalid	chromium
+width	calc(1px +/* c */2px)	invalid	chromium
+width	calc(1px +/**/ 2px)	valid	chromium
+width	calc(1px +/**/-2px)	invalid	chromium
+width	calc(1px +/**/2px)	invalid	chromium
+width	calc(1px +2px)	invalid	chromium
+width	calc(1px - - 2px)	invalid	chromium
+width	calc(1px - -2px)	valid	chromium
+width	calc(1px - /**/2px)	valid	chromium
+width	calc(1px -(2px))	invalid	chromium
+width	calc(1px -/**/2px)	invalid	chromium
+width	calc(1px -2px)	invalid	chromium
+width	calc(1px / ((1 - 1)))	valid	chromium
+width	calc(1px / (0 / 5))	valid	chromium
+width	calc(1px / (0))	valid	chromium
+width	calc(1px / (0.1 + 0.2))	valid	chromium
+width	calc(1px / (1 - (2 - 1)))	valid	chromium
+width	calc(1px / (1 - 0.5))	valid	chromium
+width	calc(1px / (1 - 1) * 2)	valid	chromium
+width	calc(1px / (1 - 1))	valid	chromium
+width	calc(1px / (1 / 0))	valid	chromium
+width	calc(1px / (2 * 0))	valid	chromium
+width	calc(1px / (2 * 3 - 6))	valid	chromium
+width	calc(1px / (2 - 1))	valid	chromium
+width	calc(1px / (2 - 2px))	invalid	chromium
+width	calc(1px / (5 - 2 - 3))	valid	chromium
+width	calc(1px / (e - 2))	valid	chromium
+width	calc(1px / (pi - pi))	valid	chromium
+width	calc(1px / -0)	valid	chromium
+width	calc(1px / -0.0)	valid	chromium
+width	calc(1px / -2)	valid	chromium
+width	calc(1px / 0)	valid	chromium
+width	calc(1px / 0.0)	valid	chromium
+width	calc(1px / 0.5)	valid	chromium
+width	calc(1px / 0e3)	valid	chromium
+width	calc(1px / 1 / 0)	valid	chromium
+width	calc(1px / 1e-10)	valid	chromium
+width	calc(1px / 1e-200 / 1e-200)	valid	chromium
+width	calc(1px / 1e-400)	valid	chromium
+width	calc(1px / 1e-999)	valid	chromium
+width	calc(1px / 2 * 0)	valid	chromium
+width	calc(1px / 2px)	invalid	chromium
+width	calc(1px / calc(0))	valid	chromium
+width	calc(1px / clamp(-1, 0, 1))	valid	chromium
+width	calc(1px / clamp(-1, 2, 3))	valid	chromium
+width	calc(1px / clamp(-1, 5, 0))	valid	chromium
+width	calc(1px / clamp(0, 0, 0))	valid	chromium
+width	calc(1px / clamp(0, 1, 2))	valid	chromium
+width	calc(1px / clamp(0, 5, -1))	valid	chromium
+width	calc(1px / clamp(1, 0, 2))	valid	chromium
+width	calc(1px / clamp(1, 2, 3))	valid	chromium
+width	calc(1px / max(-1, 0))	valid	chromium
+width	calc(1px / max(0, -5))	valid	chromium
+width	calc(1px / max(0, 1))	valid	chromium
+width	calc(1px / min(0, 1))	valid	chromium
+width	calc(1px / min(1, 2))	valid	chromium
+width	calc(1px / min(1, 2, 0))	valid	chromium
+width	calc(1px / nan)	valid	chromium
+width	calc(1px /* ) */ + 2px)	valid	chromium
+width	calc(1px /* c */ + 2px)	valid	chromium
+width	calc(1px /**/ + /**/ 2px)	valid	chromium
+width	calc(1px /**/+ 2px)	valid	chromium
+width	calc(1px /**/+2px)	invalid	chromium
+width	calc(1px /**/- 2px)	valid	chromium
+width	calc(1px /**/-2px)	invalid	chromium
+width	calc(1px //**/-2)	valid	chromium
+width	calc(1px /0)	valid	chromium
+width	calc(1px 2px)	invalid	chromium
+width	calc(1px)	valid	chromium
+width	calc(1px) !important	invalid	chromium
+width	calc(1px) 2px	invalid	chromium
+width	calc(1px) inherit	invalid	chromium
+width	calc(1px); color: red	invalid	chromium
+width	calc(1px)x	invalid	chromium
+width	calc(1px)}	invalid	chromium
+width	calc(1px*/**/2)	valid	chromium
+width	calc(1px*2)	valid	chromium
+width	calc(1px+ 2px)	invalid	chromium
+width	calc(1px+/**/ 2px)	invalid	chromium
+width	calc(1px+2px)	invalid	chromium
+width	calc(1px, 2px)	invalid	chromium
+width	calc(1px- 2px)	invalid	chromium
+width	calc(1px/ 0)	valid	chromium
+width	calc(1px/**/ +2px)	invalid	chromium
+width	calc(1px/**/*/**/2)	valid	chromium
+width	calc(1px/**/+ 2px)	invalid	chromium
+width	calc(1px/**/+/**/2px)	invalid	chromium
+width	calc(1px/**/+2px)	invalid	chromium
+width	calc(1px/**/- 2px)	invalid	chromium
+width	calc(1px/**/-(2px))	invalid	chromium
+width	calc(1px/**/-.5px)	invalid	chromium
+width	calc(1px/**/-/**/2px)	invalid	chromium
+width	calc(1px/**/-2px + 3px)	invalid	chromium
+width	calc(1px/**/-2px)	invalid	chromium
+width	calc(1px/**//2)	valid	chromium
+width	calc(1px/0)	valid	chromium
+width	calc(1px/2)	valid	chromium
+width	calc(1px\+ 2px)	invalid	chromium
+width	calc(1qq)	invalid	chromium
+width	calc(1s + 1ms)	invalid	chromium
+width	calc(1s)	invalid	chromium
+width	calc(2 * 10px)	valid	chromium
+width	calc(2 * 3)	invalid	chromium
+width	calc(2 */**/-1px)	valid	chromium
+width	calc(2 / 0 * 1px)	valid	chromium
+width	calc(2 / 1px)	invalid	chromium
+width	calc(2 px)	invalid	chromium
+width	calc(2*-1px)	valid	chromium
+width	calc(2*3px)	valid	chromium
+width	calc(2/**/-1px)	invalid	chromium
+width	calc(2px )	valid	chromium
+width	calc(2px * 2px / 1px / 1px)	invalid	chromium
+width	calc(2px * 2px / 1px)	valid	chromium
+width	calc(2px * E)	valid	chromium
+width	calc(2px / 2px)	invalid	chromium
+width	calc(2px)	valid	chromium
+width	calc(3px*2)	valid	chromium
+width	calc(NaN * 1px)	valid	chromium
+width	calc(PI * 1px)	valid	chromium
+width	calc(banana)	invalid	chromium
+width	calc(clamp(1, 2, 3) * 1px)	valid	chromium
+width	calc(e * 1px)	valid	chromium
+width	calc(e(1))	invalid	chromium
+width	calc(e)	invalid	chromium
+width	calc(e1px)	invalid	chromium
+width	calc(epx)	invalid	chromium
+width	calc(infinity * 1px)	valid	chromium
+width	calc(max(1, 2) * 1px)	valid	chromium
+width	calc(min(1px, 2px) + 10%)	valid	chromium
+width	calc(min(1px, 2px) / 2)	valid	chromium
+width	calc(min(1px/**/- 2px, 3px))	invalid	chromium
+width	calc(nan)	invalid	chromium
+width	calc(pi * 1px + 1)	invalid	chromium
+width	calc(pi * 1px)	valid	chromium
+width	calc(pi px)	invalid	chromium
+width	calc(pi(1px))	invalid	chromium
+width	calc(pi)	invalid	chromium
+width	calc(pie * 1px)	invalid	chromium
+width	calc(pipx)	invalid	chromium
+width	calc(px)	invalid	chromium
+width	calc(sign(1px))	invalid	chromium
+width	calc(sin(30deg) * 10px)	valid	chromium
+width	clamp( 1px , (2px) , 3px )	valid	chromium
+width	clamp(-1px, 1px, 2px)	valid	chromium
+width	clamp(/**/-1px, 2px, 3px)	valid	chromium
+width	clamp(10px, 50%, 300px)	valid	chromium
+width	clamp(1px)	invalid	chromium
+width	clamp(1px, /**/2px, 3px)	valid	chromium
+width	clamp(1px, 1px / 0, 2px)	valid	chromium
+width	clamp(1px, 2, 3px)	invalid	chromium
+width	clamp(1px, 2deg, 3px)	invalid	chromium
+width	clamp(1px, 2px)	invalid	chromium
+width	clamp(1px, 2px, 3px)	valid	chromium
+width	clamp(1px, 2px, 3px, 4px)	invalid	chromium
+width	clamp(1px, 50%, 100px)	valid	chromium
+width	clamp(1px, none, 3px)	invalid	chromium
+width	clamp(1px,,3px)	invalid	chromium
+width	clamp(min(1px, 2px), 10%, max(3px, 4px))	valid	chromium
+width	clamp(none, 2px, 3px)	valid	chromium
+width	clamp(none, 2px, none)	valid	chromium
+width	exp(1)	invalid	chromium
+width	hypot(3, 4)	invalid	chromium
+width	hypot(3px, 4px)	valid	chromium
+width	log(8, 2)	invalid	chromium
+width	max()	invalid	chromium
+width	max(-1px, 0px)	valid	chromium
+width	max(0, width), height: max(0, height))	invalid	chromium
+width	max(1, 2)	invalid	chromium
+width	max(10px, 2vw)	valid	chromium
+width	max(1e308px * 10, 1px)	valid	chromium
+width	max(1px)	valid	chromium
+width	max(1px, 1deg)	invalid	chromium
+width	max(1px, 2em, 3vw)	valid	chromium
+width	max(1px,)	invalid	chromium
+width	max(1px,/**/-2px)	valid	chromium
+width	max(calc(1px + 2px), 10%)	valid	chromium
+width	min(	invalid	chromium
+width	min( 1px , 2px )	valid	chromium
+width	min()	invalid	chromium
+width	min(,1px)	invalid	chromium
+width	min(-1px, 10px)	valid	chromium
+width	min(10%, 5px)	valid	chromium
+width	min(100%, 40rem)	valid	chromium
+width	min(10px)	valid	chromium
+width	min(1cm, 2pt)	valid	chromium
+width	min(1px 2px)	invalid	chromium
+width	min(1px, 10%)	valid	chromium
+width	min(1px, 1px / 0)	valid	chromium
+width	min(1px, 1s)	invalid	chromium
+width	min(1px, 2 px)	invalid	chromium
+width	min(1px, 2)	invalid	chromium
+width	min(1px, 2px)	valid	chromium
+width	min(1px, 2px) / 2	invalid	chromium
+width	min(1px, red)	invalid	chromium
+width	min(1px,)	invalid	chromium
+width	min(1px/**/, 2px)	valid	chromium
+width	min(1px/**/-2px)	invalid	chromium
+width	min(2)	invalid	chromium
+width	min(2px, 3s)	invalid	chromium
+width	min(320px, 38vw) !important	invalid	chromium
+width	min(max(1px, 2px), clamp(1px, 2px, 3px))	valid	chromium
+width	min(pi, 1px)	invalid	chromium
+width	mod(18px, 5px)	valid	chromium
+width	pow(2, 3)	invalid	chromium
+width	pow(2px, 2)	invalid	chromium
+width	rem(18, 5)	invalid	chromium
+width	round(1.5)	invalid	chromium
+width	round(1.5px)	invalid	chromium
+width	round(10px, 3px)	valid	chromium
+width	round(15%, 10%)	valid	chromium
+width	round(cols.float * cellWidthPx).int + 2 * tuiCellBorderPx,	invalid	chromium
+width	round(down)	invalid	chromium
+width	round(line-width, 1.5px)	valid	spec: CSS Values 4 10.3, round(line-width, <length>)
+width	round(line-width, 2)	invalid	chromium
+width	round(up, 10px, 3px)	valid	chromium
+width	sign(10%)	invalid	chromium
+width	sign(1px)	invalid	chromium
+width	sin(1px)	invalid	chromium
+width	sin(30deg)	invalid	chromium
+width	sqrt(4)	invalid	chromium
+width	style.width,rectWidth:String(Math.round(rect.width))	invalid	chromium
+word-spacing	calc(1)	invalid	chromium
+word-spacing	calc(10%)	valid	chromium
+word-spacing	calc(1deg)	invalid	chromium
+word-spacing	calc(1px + 0.1em)	valid	chromium
+word-spacing	calc(1px + 10%)	valid	chromium
+word-spacing	calc(1px + 1em)	valid	chromium
+word-spacing	calc(1px)	valid	chromium
+word-spacing	calc(1s)	invalid	chromium
+z-index	CALC(2)	valid	chromium
+z-index	CALC(2px)	invalid	chromium
+z-index	Min(2px, 1px)	invalid	chromium
+z-index	abs(-2)	valid	chromium
+z-index	abs(10%)	invalid	chromium
+z-index	abs(1px)	invalid	chromium
+z-index	abs(1px, 2px)	invalid	chromium
+z-index	asin(1)	invalid	chromium
+z-index	atan2(1px, 2px)	invalid	chromium
+z-index	calc((1px + 2px) * 2)	invalid	chromium
+z-index	calc()	invalid	chromium
+z-index	calc(-infinity * 1px)	invalid	chromium
+z-index	calc(0 / 0)	valid	chromium
+z-index	calc(1 + 2)	valid	chromium
+z-index	calc(1 / 0)	valid	chromium
+z-index	calc(1)	valid	chromium
+z-index	calc(10% + 1)	invalid	chromium
+z-index	calc(10% + 1px)	invalid	chromium
+z-index	calc(10% / 1%)	invalid	chromium
+z-index	calc(10% / 1px)	invalid	chromium
+z-index	calc(10%)	invalid	chromium
+z-index	calc(1deg + 1turn)	invalid	chromium
+z-index	calc(1deg)	invalid	chromium
+z-index	calc(1e308 * 10)	valid	chromium
+z-index	calc(1e999px)	invalid	chromium
+z-index	calc(1foo)	invalid	chromium
+z-index	calc(1fr)	invalid	chromium
+z-index	calc(1hz / 1khz)	valid	chromium
+z-index	calc(1px	invalid	chromium
+z-index	calc(1px * 1px)	invalid	chromium
+z-index	calc(1px + )	invalid	chromium
+z-index	calc(1px + 1)	invalid	chromium
+z-index	calc(1px + 10%)	invalid	chromium
+z-index	calc(1px + 2px)	invalid	chromium
+z-index	calc(1px +2px)	invalid	chromium
+z-index	calc(1px - -2px)	invalid	chromium
+z-index	calc(1px -(2px))	invalid	chromium
+z-index	calc(1px / 0)	invalid	chromium
+z-index	calc(1px)	invalid	chromium
+z-index	calc(1px) 2px	invalid	chromium
+z-index	calc(1px+2px)	invalid	chromium
+z-index	calc(1s + 1ms)	invalid	chromium
+z-index	calc(1s)	invalid	chromium
+z-index	calc(2)	valid	chromium
+z-index	calc(2*3px)	invalid	chromium
+z-index	calc(2px * 2px / 1px / 1px)	valid	chromium
+z-index	calc(2px * 2px / 1px)	invalid	chromium
+z-index	calc(2px / 2px)	valid	chromium
+z-index	calc(3px*2)	invalid	chromium
+z-index	calc(NaN * 1px)	invalid	chromium
+z-index	calc(e * 1px)	invalid	chromium
+z-index	calc(infinity * 1px)	invalid	chromium
+z-index	calc(pi)	valid	chromium
+z-index	calc(sign(1px))	valid	chromium
+z-index	calc(sin(30deg) * 10px)	invalid	chromium
+z-index	clamp(1px)	invalid	chromium
+z-index	clamp(1px, 2px, 3px)	invalid	chromium
+z-index	clamp(1px, none, 3px)	invalid	chromium
+z-index	clamp(none, 2px, 3px)	invalid	chromium
+z-index	clamp(none, 2px, none)	invalid	chromium
+z-index	exp(1)	valid	chromium
+z-index	hypot(3, 4)	valid	chromium
+z-index	hypot(3px, 4px)	invalid	chromium
+z-index	log(8, 2)	valid	chromium
+z-index	max()	invalid	chromium
+z-index	max(1px)	invalid	chromium
+z-index	min(10%, 5px)	invalid	chromium
+z-index	min(2)	valid	chromium
+z-index	min(2px, 3s)	invalid	chromium
+z-index	mod(18px, 5px)	invalid	chromium
+z-index	pow(2, 3)	valid	chromium
+z-index	pow(2px, 2)	invalid	chromium
+z-index	rem(18, 5)	valid	chromium
+z-index	round(1.5)	valid	chromium
+z-index	round(1.5px)	invalid	chromium
+z-index	round(10px, 3px)	invalid	chromium
+z-index	round(15%, 10%)	invalid	chromium
+z-index	round(down)	invalid	chromium
+z-index	round(line-width, 1.5px)	invalid	chromium
+z-index	round(line-width, 2)	invalid	chromium
+z-index	round(up, 10px, 3px)	invalid	chromium
+z-index	sign(10%)	invalid	chromium
+z-index	sign(1px)	valid	chromium
+z-index	sin(1px)	invalid	chromium
+z-index	sin(30deg)	valid	chromium
+z-index	sqrt(4)	valid	chromium

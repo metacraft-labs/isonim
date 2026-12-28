@@ -35,6 +35,7 @@
 ## Inputs"). `compoundNumber` is for display only (positions in pixels).
 
 import std/[math, strutils]
+from isonim/css/values/math as css_math import isCssMathFunction
 
 import isonim/editor/css_color_literal
 import isonim/editor/numeric_precision
@@ -230,14 +231,13 @@ func cssAngleDegrees*(text: string; degrees: var float): bool =
   discard angleInDegrees(number, unit, degrees)
   true
 
-const computedFunctions = ["calc(", "min(", "max(", "clamp(", "env(", "attr("]
-  ## Functions whose result the editors cannot read: a value that holds one
-  ## is edited as text in its row.
-
 func isComputed(token: string): bool =
-  let lowered = token.toLowerAscii()
-  for name in computedFunctions:
-    if lowered.startsWith(name): return true
+  ## Whether ``token`` is a function whose result the editors cannot read: a
+  ## value that holds one is edited as text in its row.
+  let paren = token.find('(')
+  if paren <= 0: return false
+  let name = token[0 ..< paren]
+  isCssMathFunction(name) or name.toLowerAscii() in ["env", "attr"]
 
 func hasComment(text: string): bool =
   ## CSS comments (https://www.w3.org/TR/css-syntax-3/#consume-comment): a

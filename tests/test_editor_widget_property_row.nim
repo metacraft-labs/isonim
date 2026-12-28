@@ -1472,9 +1472,9 @@ suite "a typed value is checked against its property's CSS grammar":
         ("border-top-left-radius", "inherit 2px")]:
       refuses(p, v)
     # Math is type-checked (CSS Values 4 §10.9): `+`/`-` need one type, `*`
-    # a number side, `/` a number divisor; a zero divisor is not finite and
-    # is refused (editor spec: non-finite values are rejected); a time is not
-    # a length.
+    # a number side, `/` a number divisor, or the units must cancel out; a
+    # time is not a length. A zero divisor or an infinite result is a value
+    # (§10.9; editor spec "Value validation").
     for (p, v) in [("width", "calc(100% - 2 * 16px)"), ("width", "calc(10px / 2)"),
         ("width", "calc((100% - 2rem) / 3)"), ("line-height", "calc(2 * 3)"),
         ("line-height", "calc(1em + 2px)"), ("font-size", "calc(1rem + 2%)"),
@@ -1482,22 +1482,20 @@ suite "a typed value is checked against its property's CSS grammar":
         ("transform", "rotate(calc(10deg + 5deg)) scale(calc(1.5))")]:
       accepts(p, v)
     for (p, v) in [("font-size", "calc(1px * 2px)"), ("font-size", "calc(10px + 5)"),
-        ("font-size", "calc(2 * 3)"), ("font-size", "calc(1px / 0)"),
-        ("outline-offset", "calc(10px + 5)"), ("outline-offset", "calc(1px / 0)"),
-        ("line-height", "calc(1px * 2px)"), ("line-height", "calc(1px / 0)"),
+        ("font-size", "calc(2 * 3)"), ("outline-offset", "calc(10px + 5)"),
+        ("line-height", "calc(1px * 2px)"),
         ("line-height", "clamp(1px, 2px)"), ("line-height", "min(1px, red)"),
-        ("width", "calc(1s)"), ("width", "calc(2px / 1px)"), ("width", "calc(1px / 0.0)"),
+        ("width", "calc(1s)"), ("width", "calc(2px / 1px)"),
         ("left", "calc(10px + 5)"), ("padding-top", "calc(2 * 3)"),
-        ("transition-duration", "calc(1px)"), ("transition-duration", "calc(1s + 1)"),
-        # A divisor that folds to zero, and any folded result that is not
-        # finite, is refused (CSS Values 4 §10.10; editor spec: non-finite
-        # values are rejected).
+        ("transition-duration", "calc(1px)"), ("transition-duration", "calc(1s + 1)")]:
+      refuses(p, v)
+    for (p, v) in [("font-size", "calc(1px / 0)"), ("outline-offset", "calc(1px / 0)"),
+        ("line-height", "calc(1px / 0)"), ("width", "calc(1px / 0.0)"),
         ("width", "calc(1px / (1 - 1))"), ("width", "calc(1px / (2 * 0))"),
         ("width", "calc(1px * 1e999)"), ("width", "calc(1px / min(0, 1))"),
         ("width", "calc(1px / clamp(0, -1, 0))"), ("width", "calc(1e300px * 1e300)"),
         ("line-height", "calc(2 / (3 - 3))"), ("font-size", "calc(1rem / max(-1, 0))")]:
-      refuses(p, v)
-    # Divisors that fold to a non-zero number stay valid.
+      accepts(p, v)
     for (p, v) in [("width", "calc(1px / (2 - 1))"), ("width", "calc(100% / min(3, 4))"),
         ("line-height", "calc((1 + 2) / 2)"), ("width", "calc(1px / var(--n))")]:
       accepts(p, v)
@@ -1542,10 +1540,12 @@ suite "a typed value is checked against its property's CSS grammar":
       accepts(p, v)
     # A comment is not the whitespace math needs around `+` and `-` (CSS
     # Values 4 §10.1); real whitespace beside it still counts.
-    for v in ["calc(1px/**/+ 2px)", "calc(1px +/**/2px)", "calc(1px/**/-/**/2px)"]:
+    for v in ["calc(1px/**/+ 2px)", "calc(1px +/**/2px)", "calc(1px/**/-/**/2px)",
+        "abs(1px/**/+ 2px)", "round(1px +/**/2px, 1px)"]:
       refuses("width", v)
     for v in ["calc(1px /**/ + 2px)", "calc(1px + /**/2px)", "calc(1px/**/ + 2px)",
-        "calc(2/**/*3px)", "calc(1px */**/-2)", "calc(/**/-1px + 2px)", "max(1px,/**/-2px)"]:
+        "calc(2/**/*3px)", "calc(1px */**/-2)", "calc(/**/-1px + 2px)", "max(1px,/**/-2px)",
+        "abs(1px /**/ + 2px)", "round(1px/**/ + 2px,/**/-2px)"]:
       accepts("width", v)
     # A comment ends a token: `-/**/1px` is a `-` and then `1px`, not a
     # signed number, which math does not take.
@@ -1590,12 +1590,11 @@ suite "a typed value is checked against its property's CSS grammar":
         ("outline-width", "clamp(1px, 10%, 3px)"), ("outline-width", "-1px"),
         ("word-spacing", "2s")]:
       refuses(p, v)
-    # The numeric constants pi and e are finite numbers; infinity and NaN are
-    # not (CSS Values 4 §10.7.2).
-    for v in ["calc(pi * 1px)", "calc(e * 1px)", "calc(1px * PI)", "calc(2px / e)"]:
+    # The constants (CSS Values 4 §10.7) are numbers, infinity and NaN too.
+    for v in ["calc(pi * 1px)", "calc(e * 1px)", "calc(1px * PI)", "calc(2px / e)",
+        "calc(infinity * 1px)", "calc(NaN * 1px)", "calc(1px * -infinity)"]:
       accepts("width", v)
-    for v in ["calc(infinity * 1px)", "calc(NaN * 1px)", "calc(1px * -infinity)",
-        "calc(1px * pie)"]:
+    for v in ["calc(1px * pie)", "infinity", "calc(infinity)"]:
       refuses("width", v)
     # A length plus a percentage is a length-percentage, never a plain
     # length (R8): length-only arguments refuse it.
@@ -1603,11 +1602,65 @@ suite "a typed value is checked against its property's CSS grammar":
         ("transform", "perspective(calc(10%))"), ("filter", "drop-shadow(calc(1px + 10%) 1px)")]:
       refuses(p, v)
     accepts("filter", "blur(calc(1px + 1em))")
-    # Dimension sums in one unit fold, so one that overflows is refused (F6).
+    # A sum that overflows is a value, which CSS clamps (§10.12).
     for v in ["calc(1e308px + 1e308px)", "calc(1e308px * 10)", "min(1e308px + 1e308px, 1px)",
-        "calc((1e308px + 1e308px) / 2)"]:
-      refuses("width", v)
-    accepts("width", "calc(1e307px + 1e307px)")
+        "calc((1e308px + 1e308px) / 2)", "calc(1e307px + 1e307px)"]:
+      accepts("width", v)
+    # Every math function, wherever its type is taken (CSS Values 4 §10.2-
+    # 10.9), in any case, with unit powers carried through `*` and `/`.
+    for (p, v) in [("width", "round(10px, 3px)"), ("width", "abs(-1px)"),
+        ("width", "CALC(2PX)"), ("width", "calc(2px * 2px / 1px / 1px * 1px)"),
+        ("width", "mod(18px, 5px)"), ("width", "hypot(3px, 10%)"),
+        ("width", "clamp(none, 50%, 300px)"), ("width", "round(line-width, 1px)"),
+        ("width", "calc(sin(30deg) * 10px)"), ("z-index", "calc(sign(1px))"),
+        ("z-index", "round(1.5)"), ("z-index", "calc(2px / 2px)"),
+        ("order", "calc(1px / 1px)"), ("order", "abs(-2)"),
+        ("line-height", "calc(2px / 1px)"),
+        ("opacity", "sqrt(0.25)"), ("opacity", "round(15%, 10%)"),
+        ("rotate", "atan2(1px, 2px)"), ("rotate", "asin(0.5)"),
+        ("transition-duration", "round(1.5s, 1s)"), ("margin-top", "max(-1px, 1em)"),
+        ("transform", "rotate(calc(sin(1deg) * 1deg))"),
+        ("transform", "translateX(abs(1px)) rotate(atan(1))"),
+        ("padding", "round(1px, 1px) mod(5%, 2%)")]:
+      accepts(p, v)
+    # A list that starts with a math function and ends with another function
+    # is a list, not one math value.
+    for (p, v) in [("grid-auto-rows", "max(10px, 1em) minmax(0, 1fr)"),
+        ("grid-auto-columns", "min(10px, 1em) minmax(0, 1fr)"),
+        ("grid-template", "max(10px, 1em) / minmax(0, 1fr)"),
+        ("grid", "max(10px, 1em) / minmax(0, 1fr)"),
+        ("background", "min(10px, 2px) 0 linear-gradient(red, blue)"),
+        ("box-shadow", "max(1px, 2px) 2px 3px token(shadow)"),
+        # A shadow takes a math function for each of its lengths.
+        ("box-shadow", "1px 2px round(3px, 1px)"),
+        ("box-shadow", "1px 2px calc(3px) red, inset 0 0 abs(-1px)"),
+        ("text-shadow", "calc(1px + 1px) 2px RED"),
+        ("content", "min(1px, 2px) var(--mark)"),
+        ("content", "attr(title) calc(1px)"),
+        ("content", "calc(1px) token(mark)"), ("will-change", "abs(1s) env(x)"),
+        ("flex", "calc(1) 1 abs(10%)"), ("flex", "round(1.5)")]:
+      accepts(p, v)
+    # A list holds math only where its property takes that type.
+    for (p, v) in [("content", "calc(1px) calc(1px)"),
+        ("quotes", "min(1px, 2px) min(1px, 2px)"), ("will-change", "abs(1) abs(1)"),
+        ("color", "calc(1px) linear-gradient(red, blue)"),
+        ("background-image", "calc(1px) linear-gradient(red, blue)"),
+        ("background", "calc(1) 0 linear-gradient(red, blue)")]:
+      checkpoint p & ": " & v
+      check "() must hold a complete expression" in $reasons(p, v)
+    for (p, v) in [("box-shadow", "1px 2px round(3)"), ("box-shadow", "1px abs(10%) red"),
+        ("box-shadow", "1px calc(2px)calc(3px)"), ("flex", "sign(10%)"),
+        ("flex", "sign(10%) 1 auto"), ("flex", "abs(1px) 1px")]:
+      refuses(p, v)
+    for (p, v) in [("z-index", "abs(1px)"), ("width", "sign(1px)"),
+        ("width", "min(2px, 3s)"), ("width", "round(1.5)"), ("width", "abs(1px, 2px)"),
+        ("width", "calc(2px * 2px / 1px / 1px)"), ("width", "sin(1px)"),
+        ("order", "sign(10%)"), ("border-top-width", "round(10%, 1px)"),
+        ("rotate", "sin(1deg)"), ("opacity", "calc(10% + 1)"),
+        ("transition-duration", "calc(1hz * 1s)"), ("width", "clamp(1px, none, 2px)"),
+        # A bare product is no value; it needs a function around it.
+        ("transform", "rotate(sin(1deg) * 1deg)"), ("width", "2 * 3px")]:
+      refuses(p, v)
     # url(): a backslash must escape a character, and never a newline (R6).
     for v in ["url(a\\)", "url(\\)", "url(a\\\nb)", "url(a\\\rb)"]:
       refuses("filter", v)
@@ -2729,20 +2782,27 @@ suite "a numeric row writes what was typed":
     # refused for what is wrong with it, never with a sentence saying the
     # property takes no lengths; the first reason (the one a row shows) is
     # the math function's.
-    let mathReason = "calc() must hold a complete, finite expression whose " &
+    let mathReason = "calc() must hold a complete expression whose " &
       "operands have the types this property takes."
     for property in ["font-size", "letter-spacing", "border-width",
         "border-top-width", "line-height", "outline-offset", "margin-top"]:
-      for value in ["calc(2)", "calc(1px + )", "calc(1px / 0)",
-          "calc(infinity * 1px)", "calc(1px + 1deg)"]:
+      for value in ["calc(2)", "calc(1px + )", "calc(1px * 1px)",
+          "calc(infinity)", "calc(1px + 1deg)"]:
         # A number is a line-height (CSS Inline 3 §4.2).
-        if property == "line-height" and value == "calc(2)": continue
+        if property == "line-height" and value in ["calc(2)", "calc(infinity)"]:
+          continue
         checkpoint property & ": " & value
         let got = reasons(property, value)
         check got.len > 0
         if got.len > 0: check got[0] == mathReason
         for message in got:
           check "does not take a length" notin message
+    # Another math function is named as itself, never called a keyword.
+    for (value, name) in [("min(2px, 3s)", "min"), ("clamp(1px)", "clamp"),
+        ("ROUND(1.5)", "round"), ("Calc(2)", "calc")]:
+      checkpoint value
+      check reasons("width", value)[0] == name & "() must hold a complete " &
+        "expression whose operands have the types this property takes."
     # Lengths the editor's grammar does not check for a property that takes
     # them are refused as unchecked, not as lengths the property refuses.
     check reasons("border-spacing", "10px") ==
@@ -2812,7 +2872,7 @@ suite "a numeric row writes what was typed":
         check "does not take a length" notin message
     # numvar review R8: malformed math in such a property is refused for
     # being malformed, not called an unchecked length.
-    let mathReason2 = "calc() must hold a complete, finite expression whose " &
+    let mathReason2 = "calc() must hold a complete expression whose " &
       "operands have the types this property takes."
     for property in ["background", "border-top", "border-spacing"]:
       for value in ["calc()", "calc(1px + )", "calc(10px + 1s)", "calc(1deg)"]:
@@ -2826,9 +2886,10 @@ suite "a numeric row writes what was typed":
     # numvar review R12: a plain number in math is well formed where the
     # property takes numbers.
     for property in ["tab-size", "border-image-width", "border-image-outset"]:
-      checkpoint property
-      check reasons(property, "calc(2)") == @["The editor cannot check calc(2) for `" &
-        property & "` yet, so it is not written."]
+      for value in ["calc(2)", "calc(2px / 1px)", "round(1.5)"]:
+        checkpoint property & ": " & value
+        check reasons(property, value) == @["The editor cannot check " & value &
+          " for `" & property & "` yet, so it is not written."]
     check reasons("border-spacing", "calc(2)")[0] == mathReason2
     # numvar review R10: a range the property gives leads over "cannot check".
     check reasons("column-width", "-1px")[0] == "column-width cannot be negative."

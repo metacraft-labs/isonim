@@ -1,6 +1,7 @@
 ## Finite numeric literal colors shared by inspector controls and source writers.
 ## Hex/RGB/HSL channels are decoded without evaluating token/expression owners.
 import std/[math, strutils]
+from isonim/css/values/math as css_math import isCssMathFunction
 
 type LiteralColorChannels* = tuple[valid: bool, red, green, blue, alpha: int]
 
@@ -189,11 +190,6 @@ const hueMethods = ["shorter", "longer", "increasing", "decreasing"]
   ## color-mix()'s interpolation spaces and hue methods
   ## (https://www.w3.org/TR/css-color-4/#interpolation-space).
 
-const mathFunctions = ["calc", "min", "max", "clamp", "round", "mod", "rem",
-  "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot",
-  "log", "exp", "abs", "sign"]
-  ## Math functions a component may be written as (CSS Values 4 §10).
-
 const referenceFunctions = ["var", "env", "attr"]
   ## Substitutions: a value holding one is a colour only by what it resolves
   ## to, which this text does not say.
@@ -268,7 +264,7 @@ func validComponent(token: string; kind: ComponentKind;
   ## syntax -- one of the origin colour's channel keywords.
   if token == "none" or token in channels: return true
   let name = functionName(token)
-  if name.len > 0: return name in mathFunctions
+  if name.len > 0: return isCssMathFunction(name)
   let (ok, unit) = numberUnit(token)
   if not ok: return false
   case kind
@@ -326,7 +322,7 @@ func validColorFunction(name, body: string): bool =
         if part == "none": return false
         let math = functionName(part).len > 0
         if math:
-          if functionName(part) notin mathFunctions: return false
+          if not isCssMathFunction(functionName(part)): return false
           continue
         let (ok, unit) = numberUnit(part)
         if not ok: return false
@@ -382,7 +378,7 @@ func validColorFunction(name, body: string): bool =
       for token in group:
         if isCssColorValue(token): inc color
         elif functionName(token).len > 0:
-          if functionName(token) notin mathFunctions: return false
+          if not isCssMathFunction(functionName(token)): return false
           given = -100 # a computed percentage: its range is not known here
         else:
           let (ok, unit) = numberUnit(token)

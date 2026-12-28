@@ -1831,7 +1831,7 @@ test-editor-preview-generation: node-deps build-tailwind
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" python3 tools/test_editor_preview_generation_mutants.py
 
 # Run editor ViewModel tests
-test-editor: node-deps test-design-review-local-harbor test-design-review-harbor-build test-editor-control test-editor-source test-editor-chat-activity test-editor-story-navigation test-editor-preview-generation test-editor-choice-group
+test-editor: node-deps test-css-values test-design-review-local-harbor test-design-review-harbor-build test-editor-control test-editor-source test-editor-chat-activity test-editor-story-navigation test-editor-preview-generation test-editor-choice-group
     {{rq}} nim c -r tests/test_editor_workspace.nim
     {{rq}} nim c -r tests/test_wanderlust_example.nim
     {{rq}} nim js -d:nodejs --out:build/test_wanderlust_example.js tests/test_wanderlust_example.nim
@@ -2634,6 +2634,16 @@ editor-inspector-build: build-tailwind
     mkdir -p build/editor-inspector
     {{rq}} nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-inspector/editor.js tests/helpers/editor_popup_workspace.nim
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" --check build/editor-inspector/editor.js
+
+# The CSS value library: tokenizer and math types, natively and as JS.
+test-css-values:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for stem in test_css_values_tokenizer test_css_values_math test_css_values_math_corpus; do
+      {{rq}} nim c -r --out:build/"$stem" tests/"$stem".nim
+      {{rq}} nim js -d:nodejs --out:build/"$stem".js tests/"$stem".nim
+      python3 tools/run_nim_js_test.py build/"$stem".js
+    done
 
 # Only the accepted C2 unittest units use the semantic JS outcome guard.
 test-editor-c2-headless:

@@ -73,6 +73,7 @@ suite "gradients":
         # A position the editor cannot read is not taken into the colour,
         # where a later edit would add a second position after it.
         ("linear-gradient(red calc(50% - 10px), blue)", "cannot read"),
+        ("linear-gradient(red round(30%, 7%), blue)", "cannot read"),
         ("linear-gradient(red var(--at), blue)", "cannot read"),
         ("linear-gradient(10% red, blue)", "cannot read"),
         ("conic-gradient(red 90deg, blue)", "cannot read"),
@@ -192,6 +193,7 @@ suite "shadows":
         ("var(--shadow)", "variable"),
         ("inset inset 1px 2px", "twice"),
         ("0 0 calc(2px + 1px) red", "computed"),
+        ("0 0 round(3px, 1px)", "computed"), ("0 0 ABS(2px) red", "computed"),
         ("0 4px max(8px, 1em)", "computed"),
         ("0 4px 8px red /* soft */", "comment")]:
       let parsed = parseCssShadowList(text)

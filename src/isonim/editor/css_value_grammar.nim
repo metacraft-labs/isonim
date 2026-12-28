@@ -9,6 +9,7 @@
 
 import std/[math, sequtils, strutils]
 from std/unicode import Rune, toUTF8
+import isonim/css/values/math as css_math
 import isonim/editor/css_color_literal
 import isonim/editor/css_compound_values
 
@@ -198,20 +199,17 @@ func cssIntegerText*(token: string): bool =
 # which reads a shadow's lengths by it, and is exported from here as well.
 export css_compound_values.cssLengthUnits
 
-type CssMathType* = enum
-  ## The type a math expression resolves to (CSS Values 4 §10.9, reduced to
-  ## the base types the editor's properties take). `cmtLengthPercent` is a
-  ## sum of a length and a percentage; `cmtAny` is a `var()` reference, whose
-  ## type is known only once it resolves.
-  cmtInvalid, cmtNumber, cmtLength, cmtPercent, cmtLengthPercent, cmtTime,
-  cmtAngle, cmtAny
+type CssMathKind* = enum
+  ## What a property may take a math function as. `cmtLengthPercent` is a sum
+  ## of a length and a percentage.
+  cmtNumber, cmtLength, cmtPercent, cmtLengthPercent, cmtTime, cmtAngle
 
 const
   cssLengthPercentTypes* = {cmtLength, cmtPercent, cmtLengthPercent}
   cssLengthTypes* = {cmtLength}
 
 func cssMathFunctionCall*(token: string;
-    allowed: set[CssMathType] = cssLengthPercentTypes): bool
+    allowed: set[CssMathKind] = cssLengthPercentTypes): bool
 
 func splitCssDimension*(text: string): tuple[number, unit: string]
 
@@ -229,7 +227,7 @@ func cssLengthToken(token: string; percent = true): bool =
   ## `+0` and `0.0` are that number as much as `0` is.
   let text = token.toLowerAscii()
   if cssZeroNumberToken(text): return true
-  if cssFunctionName(text) in ["calc", "min", "max", "clamp"]:
+  if isCssMathFunction(cssFunctionName(text)):
     # A math function whose arguments are well formed and of length type.
     return cssMathFunctionCall(text,
       if percent: cssLengthPercentTypes else: cssLengthTypes)
@@ -388,385 +386,49 @@ func splitCssDimension*(text: string): tuple[number, unit: string] =
       i = j
   (text[0 ..< i], text[i .. ^1])
 
-const cssMathFunctions = ["calc", "min", "max", "clamp"]
-const otherCssMathFunctions = ["round", "mod", "rem", "sin", "cos", "tan",
-  "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp",
-  "abs", "sign"]
-  ## The CSS Values 4 math functions (§10.3-10.8) besides
-  ## ``cssMathFunctions``. Only an `<integer>` slot takes them
-  ## (``integerMathType``); elsewhere the editor does not, as before.
-
-type CssMathValue = object
-  ## A math expression's type and, when it folds, its value: numbers, and a
-  ## dimension scaled only by numbers, fold (CSS Values 4 §10.10); a sum of
-  ## dimensions or a `var()` does not.
-  t: CssMathType
-  known: bool
-  value: float
-  unit: string  ## the unit ``value`` is in; empty for a number
-
-func mathInvalid(): CssMathValue = CssMathValue(t: cmtInvalid)
-
-func finiteValue(v: CssMathValue): CssMathValue =
-  ## A folded value that is not finite makes the expression invalid (editor
-  ## spec: non-finite values are rejected).
-  if v.known and classify(v.value) in {fcNan, fcInf, fcNegInf}: mathInvalid()
-  else: v
-
-func cssMathCallValue(token: string): CssMathValue
-
-func cssMathOperandValue(token: string): CssMathValue =
-  let text = token.toLowerAscii()
-  if text.startsWith("(") and text.endsWith(")") and isCompleteFunction(text):
-    # A parenthesised sub-expression.
-    return cssMathCallValue("calc" & text)
-  if cssFunctionName(text) in cssMathFunctions:
-    return cssMathCallValue(text)
-  if cssFunctionName(text) == "var" and isCompleteFunction(text):
-    return CssMathValue(t: cmtAny)
-  # The finite numeric constants (CSS Values 4 §10.7.2); `infinity` and
-  # `NaN` are not finite and are refused.
-  if text == "pi": return CssMathValue(t: cmtNumber, known: true, value: PI)
-  if text == "e": return CssMathValue(t: cmtNumber, known: true, value: E)
-  let (number, unit) = splitCssDimension(text)
-  var value = 0.0
-  # A literal too large to be finite (`1e999`) does not parse.
-  if number.len == 0 or not tryParseFloatValue(number, value):
-    return mathInvalid()
-  let t =
-    if unit.len == 0: cmtNumber
-    elif unit == "%": cmtPercent
-    elif unit in cssLengthUnits: cmtLength
-    elif unit in ["ms", "s"]: cmtTime
-    elif unit in ["deg", "grad", "rad", "turn"]: cmtAngle
-    else: cmtInvalid
-  if t == cmtInvalid: return mathInvalid()
-  CssMathValue(t: t, known: true, value: value, unit: unit)
-
-func addTypes(a, b: CssMathType): CssMathType =
-  ## `+` and `-` (§10.9): both sides of one type; a length and a percentage
-  ## make a length-percentage.
-  if a == cmtInvalid or b == cmtInvalid: return cmtInvalid
-  if a == cmtAny: return b
-  if b == cmtAny: return a
-  if a == b: return a
-  if a in cssLengthPercentTypes and b in cssLengthPercentTypes:
-    return cmtLengthPercent
-  cmtInvalid
-
-func multiplyTypes(a, b: CssMathType): CssMathType =
-  ## `*` (§10.9): at least one side is a number.
-  if a == cmtInvalid or b == cmtInvalid: return cmtInvalid
-  if a == cmtNumber: return b
-  if b == cmtNumber: return a
-  if a == cmtAny or b == cmtAny: return cmtAny
-  cmtInvalid
-
-func addValues(a, b: CssMathValue; subtract: bool): CssMathValue =
-  let t = addTypes(a.t, b.t)
-  if t == cmtInvalid: return mathInvalid()
-  # Values in one unit are summed (and so checked for overflow); a sum
-  # across units is not folded.
-  let known = a.known and b.known and a.unit == b.unit
-  finiteValue(CssMathValue(t: t, known: known, unit: a.unit,
-    value: if known: (if subtract: a.value - b.value else: a.value + b.value)
-           else: 0.0))
-
-func multiplyValues(a, b: CssMathValue): CssMathValue =
-  let t = multiplyTypes(a.t, b.t)
-  if t == cmtInvalid: return mathInvalid()
-  let known = a.known and b.known
-  finiteValue(CssMathValue(t: t, known: known,
-    unit: if a.unit.len > 0: a.unit else: b.unit,
-    value: if known: a.value * b.value else: 0.0))
-
-func divideValues(a, b: CssMathValue): CssMathValue =
-  ## `/` (§10.9): the divisor is a number; one that folds to zero gives a
-  ## non-finite result and is refused.
-  if a.t == cmtInvalid or b.t notin {cmtNumber, cmtAny}: return mathInvalid()
-  if b.known and b.value == 0: return mathInvalid()
-  let known = a.known and b.known
-  finiteValue(CssMathValue(t: a.t, known: known, unit: a.unit,
-    value: if known: a.value / b.value else: 0.0))
-
-func mathSumTokens(text: string): seq[string] =
-  ## ``text``'s calc() sum cut into operands and the operators between them
-  ## (`+` and `-` standing alone, `*` and `/` anywhere at the top level),
-  ## alternating and starting with an operand; empty when it is not so
-  ## shaped.
-  var tokens: seq[string]
-  let structural = structuralChars(text)
-  var depth = 0
-  var current = ""
-  for k, ch in text:
-    let markup = structural[k]
-    if markup and ch == '(': inc depth
-    elif markup and ch == ')': dec depth
-    if markup and depth == 0 and ch in Whitespace:
-      if current.len > 0: tokens.add current
-      current = ""
-    elif markup and depth == 0 and ch in {'*', '/'}:
-      if current.len > 0: tokens.add current
-      tokens.add $ch
-      current = ""
-    else:
-      current.add ch
-  if current.len > 0: tokens.add current
-  if tokens.len == 0 or tokens.len mod 2 == 0: return @[]
-  for i in countup(1, tokens.len - 2, 2):
-    if tokens[i] notin ["+", "-", "*", "/"]: return @[]
-  tokens
-
-func cssMathSumValue(text: string): CssMathValue =
-  ## A calc() sum (CSS Values 4 §10.1, §10.9): products of operands joined
-  ## by `+` and `-`, which must be surrounded by whitespace (so `1px+2px` is
-  ## one malformed operand). `*` needs a number on one side; `/` needs a
-  ## number divisor that does not fold to zero.
-  let tokens = mathSumTokens(text)
-  if tokens.len == 0: return mathInvalid()
-  var total: CssMathValue
-  var first = true
-  var subtract = false
-  var j = 0
-  while j < tokens.len:
-    var product = cssMathOperandValue(tokens[j])
-    while j + 2 < tokens.len and tokens[j + 1] in ["*", "/"]:
-      let right = cssMathOperandValue(tokens[j + 2])
-      product =
-        if tokens[j + 1] == "*": multiplyValues(product, right)
-        else: divideValues(product, right)
-      if product.t == cmtInvalid: return mathInvalid()
-      j += 2
-    if product.t == cmtInvalid: return mathInvalid()
-    total = if first: product else: addValues(total, product, subtract)
-    first = false
-    if total.t == cmtInvalid: return mathInvalid()
-    # The `+` or `-` before the next product.
-    if j + 1 < tokens.len: subtract = tokens[j + 1] == "-"
-    j += 2
-  total
-
-func cssMathCallValue(token: string): CssMathValue =
-  ## The type, and folded value, of a complete `calc()`, `min()`, `max()`
-  ## or `clamp()` call: its arguments' common type (§10.9).
-  let text = token.strip().toLowerAscii()
-  let name = cssFunctionName(text)
-  if name notin cssMathFunctions or not isCompleteFunction(text) or
-      text.len < name.len + 2:
-    return mathInvalid()
-  let args = commaItems(text[name.len + 1 ..< text.len - 1])
-  case name
-  of "calc":
-    if args.len != 1: return mathInvalid()
-  of "clamp":
-    if args.len != 3: return mathInvalid()
-  else:
-    if args.len < 1: return mathInvalid()
-  var values: seq[CssMathValue]
-  var t = cmtAny
-  for i, arg in args:
-    if arg.len == 0: return mathInvalid()
-    let v = cssMathSumValue(arg)
-    if v.t == cmtInvalid: return mathInvalid()
-    t = if i == 0: v.t else: addTypes(t, v.t)
-    if t == cmtInvalid: return mathInvalid()
-    values.add v
-  if name == "calc": return values[0]
-  # min(), max() and clamp() over values in one unit fold.
-  let known = values.allIt(it.known and it.unit == values[0].unit)
-  var folded = 0.0
-  if known:
-    case name
-    of "min": folded = values.mapIt(it.value).min
-    of "max": folded = values.mapIt(it.value).max
-    else: folded = max(values[0].value, min(values[1].value, values[2].value))
-  finiteValue(CssMathValue(t: t, known: known, value: folded,
-    unit: values[0].unit))
-
-func cssMathCallType(token: string): CssMathType =
-  cssMathCallValue(token).t
-
 func cssMathFunctionCall*(token: string;
-    allowed: set[CssMathType] = cssLengthPercentTypes): bool =
-  ## A complete `calc()`, `min()`, `max()` or `clamp()` call (CSS Values 4
-  ## §10) whose arguments are well-formed and well-typed, resolving to one
-  ## of the ``allowed`` types (a `var()`-typed result is taken).
-  let t = cssMathCallType(token)
-  t != cmtInvalid and (t == cmtAny or t in allowed)
+    allowed: set[CssMathKind] = cssLengthPercentTypes): bool =
+  ## Whether ``token`` is one complete math function (CSS Values 4 §10) that
+  ## resolves to one of the ``allowed`` types. A value with a `var()` in it
+  ## fits any of them. Where lengths and percentages are both taken, the
+  ## percentages stand for lengths.
+  let percentages =
+    if allowed * {cmtPercent, cmtLengthPercent} == {}: cpNone
+    elif allowed * {cmtLength, cmtLengthPercent} != {}: cpLength
+    else: cpOwnType
+  let t = cssMathType(token, percentages)
+  (cmtNumber in allowed and t.isNumber) or
+    (allowed * {cmtLength, cmtLengthPercent} != {} and
+      t.isOfBase(cbtLength)) or
+    (cmtPercent in allowed and t.isOfBase(cbtPercent)) or
+    (cmtTime in allowed and t.isOfBase(cbtTime)) or
+    (cmtAngle in allowed and t.isOfBase(cbtAngle))
 
-type
-  MathDimension = enum
-    ## The base types a dimension in a math expression has (CSS Values 4
-    ## §10.9 and CSS Typed OM's base types); a percentage is not among them
-    ## in an `<integer>` slot, which gives it nothing to resolve against.
-    mdLength, mdAngle, mdTime, mdFrequency, mdResolution
-  IntegerMathType = object
-    ## A math expression's type as an `<integer>` slot reads it (CSS Values 4
-    ## §10.9): the power of each base type, carried through `*` and `/`
-    ## and judged only for the whole expression, so `2px * 2px / 1px / 1px`
-    ## is a number. ``any`` is a `var()`, whose type is known only once it
-    ## resolves; it matches every type. Never folded: an `<integer>` slot
-    ## rounds and clamps its value (§10.12), so a division by zero or an
-    ## infinite result is not an error there.
-    ok, any: bool
-    powers: array[MathDimension, int]
+func startsWithMathFunction*(raw: string): bool =
+  ## Whether ``raw`` starts with a call of a math function, well formed or
+  ## not.
+  let name = cssFunctionName(raw)
+  name.len < raw.strip().len and isCssMathFunction(name)
 
-func intInvalid(): IntegerMathType = IntegerMathType()
-func intNumber(): IntegerMathType = IntegerMathType(ok: true)
-func intAny(): IntegerMathType = IntegerMathType(ok: true, any: true)
-func intOf(d: MathDimension): IntegerMathType =
-  result = IntegerMathType(ok: true)
-  result.powers[d] = 1
-
-func isNumber(t: IntegerMathType): bool =
-  t.ok and (t.any or t.powers.allIt(it == 0))
-
-func sameType(a, b: IntegerMathType): IntegerMathType =
-  ## The type of a sum or of arguments that must agree (§10.9): one type;
-  ## a `var()` takes the other's.
-  if not a.ok or not b.ok: return intInvalid()
-  if a.any: return b
-  if b.any: return a
-  if a.powers == b.powers: a else: intInvalid()
-
-func combine(a, b: IntegerMathType; sign: int): IntegerMathType =
-  ## `*` (``sign`` 1) or `/` (``sign`` -1): powers add or subtract.
-  if not a.ok or not b.ok: return intInvalid()
-  if a.any or b.any: return intAny()
-  result = intNumber()
-  for d in MathDimension: result.powers[d] = a.powers[d] + sign * b.powers[d]
-
-func dimensionOfUnit(unit: string): tuple[ok: bool, d: MathDimension] =
-  if unit in cssLengthUnits: (true, mdLength)
-  elif unit in ["deg", "grad", "rad", "turn"]: (true, mdAngle)
-  elif unit in ["s", "ms"]: (true, mdTime)
-  elif unit in ["hz", "khz"]: (true, mdFrequency)
-  elif unit in ["dpi", "dpcm", "dppx", "x"]: (true, mdResolution)
-  else: (false, mdLength)
-
-func integerMathCall(token: string): IntegerMathType
-
-func integerMathOperand(token: string): IntegerMathType =
-  ## A calc() operand (§10.1): a number or a dimension, a constant
-  ## (§10.7.2: `e`, `pi`, `infinity`, `-infinity`, `NaN`), a `var()`, a
-  ## parenthesised sum or a math function.
-  let text = token.toLowerAscii()
-  if text.startsWith("(") and text.endsWith(")") and isCompleteFunction(text):
-    return integerMathCall("calc" & text)
-  let name = cssFunctionName(text)
-  if '(' in text and (name in cssMathFunctions or name in otherCssMathFunctions):
-    return integerMathCall(text)
-  if name == "var" and isCompleteFunction(text): return intAny()
-  if text in ["e", "pi", "infinity", "-infinity", "nan"]: return intNumber()
-  let (number, unit) = splitCssDimension(text)
-  var value = 0.0
-  if number.len == 0 or not tryParseFloatValue(number, value):
-    return intInvalid()
-  if unit.len == 0: return intNumber()
-  let (known, d) = dimensionOfUnit(unit)
-  if known: intOf(d) else: intInvalid()
-
-func integerMathSum(text: string): IntegerMathType =
-  ## A calc() sum (§10.1), cut as ``cssMathSumValue`` cuts it: products
-  ## whose powers are carried, joined by `+` and `-` between terms of one
-  ## type.
-  let tokens = mathSumTokens(text)
-  if tokens.len == 0: return intInvalid()
-  var total = IntegerMathType()
-  var first = true
-  var j = 0
-  while j < tokens.len:
-    var product = integerMathOperand(tokens[j])
-    while j + 2 < tokens.len and tokens[j + 1] in ["*", "/"]:
-      product = combine(product, integerMathOperand(tokens[j + 2]),
-        if tokens[j + 1] == "*": 1 else: -1)
-      j += 2
-    if not product.ok: return intInvalid()
-    total = if first: product else: sameType(total, product)
-    if not total.ok: return intInvalid()
-    first = false
-    j += 2
-  total
-
-func integerMathCall(token: string): IntegerMathType =
-  ## The type of a complete math function call (CSS Values 4 §10.2-10.8).
-  ## Each argument is a calc() sum, none empty; the arity and argument types
-  ## are each function's own:
-  ##
-  ## * `calc(A)`; `min(A#)`, `max(A#)`, `clamp(A, B, C)`, `hypot(A#)`,
-  ##   `mod(A, B)`, `rem(A, B)`: one type, the result's.
-  ## * `round([<rounding-strategy>,]? A [, B]?)`: the strategy (`nearest`,
-  ##   `up`, `down`, `to-zero`) only first; A and B of one type, B omitted
-  ##   only when A is a number.
-  ## * `abs(A)`: A's type. `sign(A)`: a number, whatever A's type.
-  ## * `sin()`, `cos()`, `tan()`: a number or an angle, giving a number.
-  ## * `asin()`, `acos()`, `atan()`: a number, giving an angle;
-  ##   `atan2(A, B)`: one type, giving an angle.
-  ## * `pow(A, B)`, `sqrt(A)`, `log(A [, B]?)`, `exp(A)`: numbers.
-  let text = token.strip().toLowerAscii()
-  let name = cssFunctionName(text)
-  if (name notin cssMathFunctions and name notin otherCssMathFunctions) or
-      not isCompleteFunction(text) or text.len < name.len + 2:
-    return intInvalid()
-  var args = commaItems(text[name.len + 1 ..< text.len - 1])
-  if name == "round" and args.len > 0 and
-      args[0] in ["nearest", "up", "down", "to-zero"]:
-    args = args[1 .. ^1]
-  var types: seq[IntegerMathType]
-  for arg in args:
-    if arg.len == 0: return intInvalid()
-    let t = integerMathSum(arg)
-    if not t.ok: return intInvalid()
-    types.add t
-  func common(ts: seq[IntegerMathType]): IntegerMathType =
-    result = intAny()
-    for t in ts:
-      result = sameType(result, t)
-      if not result.ok: return
-  let n = types.len
-  let angle = intOf(mdAngle)
-  case name
-  of "calc", "abs":
-    if n == 1: types[0] else: intInvalid()
-  of "min", "max", "hypot":
-    if n >= 1: common(types) else: intInvalid()
-  of "clamp":
-    if n == 3: common(types) else: intInvalid()
-  of "mod", "rem":
-    if n == 2: common(types) else: intInvalid()
-  of "round":
-    if n == 2 or (n == 1 and types[0].isNumber): common(types)
-    else: intInvalid()
-  of "sign":
-    if n == 1: intNumber() else: intInvalid()
-  of "sin", "cos", "tan":
-    if n == 1 and (types[0].isNumber or sameType(types[0], angle).ok):
-      intNumber()
-    else: intInvalid()
-  of "asin", "acos", "atan":
-    if n == 1 and types[0].isNumber: angle else: intInvalid()
-  of "atan2":
-    if n == 2 and common(types).ok: angle else: intInvalid()
-  of "pow":
-    if n == 2 and types.allIt(it.isNumber): intNumber() else: intInvalid()
-  of "sqrt", "exp":
-    if n == 1 and types[0].isNumber: intNumber() else: intInvalid()
-  of "log":
-    if n in 1 .. 2 and types.allIt(it.isNumber): intNumber()
-    else: intInvalid()
-  else: intInvalid()
+func isLoneMathFunction*(raw: string): bool =
+  ## Whether ``raw`` is one call of a math function, its arguments good or
+  ## not, and no list that starts with one (`max(1px, 2px) minmax(0, 1fr)`).
+  startsWithMathFunction(raw) and raw.strip().endsWith(")") and
+    splitCssTokens(raw.strip()).len == 1
 
 type CssComponentCheck* = proc(property, value: string): bool {.closure.}
   ## Whether ``value``, one component or sample value, passes
   ## ``property``'s single-value rules (units, ranges, keywords).
 
 proc cssMathTypesFor*(propName: string; single: CssComponentCheck):
-    set[CssMathType] =
+    set[CssMathKind] =
   ## The math result types ``propName`` takes, derived from its own
   ## single-value rule so the two cannot drift: a type is allowed when a
   ## plain value of that type is (`1px`, `10%`, `1`, `1s`, `1deg`).
-  if propName == "transform":
-    # A transform list holds functions only (CSS Transforms 1 §6).
+  if propName in ["transform", "flex"]:
+    # A transform list holds functions only (CSS Transforms 1 §6). `flex` has
+    # a grammar of its own: its numbers are factors, which take no
+    # percentages, although its basis does (CSS Flexbox 1 §7.1).
     return {}
   if single(propName, "1px"): result.incl cmtLength
   if single(propName, "10%"): result.incl cmtPercent
@@ -776,6 +438,26 @@ proc cssMathTypesFor*(propName: string; single: CssComponentCheck):
   if single(propName, "1s"): result.incl cmtTime
   if single(propName, "1deg"): result.incl cmtAngle
 
+func misplacedMathFunction*(propName, raw: string): string =
+  ## The name of a math function that is an item of the list ``raw`` though
+  ## ``propName`` takes none of its type there, or "". These properties have
+  ## no list grammar here that would notice. What a `token()`, `env()` or
+  ## `attr()` beside it stands for is not known, so such a list is left alone
+  ## (a value with a `var()` is not judged this far).
+  let allowed: set[CssMathKind] =
+    case propName
+    of "background": cssLengthPercentTypes
+    of "background-color", "background-image", "color", "content", "fill",
+        "quotes", "stroke", "will-change": {}
+    else: return ""
+  let lowered = raw.toLowerAscii()
+  for reference in ["token(", "env(", "attr("]:
+    if reference in lowered: return ""
+  for item in splitCssTokens(raw):
+    if startsWithMathFunction(item) and
+        not cssMathFunctionCall(item, allowed):
+      return cssFunctionName(item)
+
 func lengthPercentToken(token: string; percent = true;
     negative = true): bool =
   ## A `<length>` (any CSS length unit, or unitless `0`), with ``percent``
@@ -783,7 +465,7 @@ func lengthPercentToken(token: string; percent = true;
   ## literal below zero is refused (a math function is range-checked at
   ## computed-value time, CSS Values 4 §10.12).
   let text = token.toLowerAscii()
-  if cssFunctionName(text) in cssMathFunctions:
+  if isCssMathFunction(cssFunctionName(text)):
     return cssMathFunctionCall(text,
       if percent: cssLengthPercentTypes else: cssLengthTypes)
   if cssFunctionName(text) == "var" and isCompleteFunction(text): return true
@@ -897,7 +579,7 @@ func functionArguments(token: string): seq[string] =
 
 func numberToken(token: string; min = NegInf; max = Inf): bool =
   var value = 0.0
-  if cssFunctionName(token) in cssMathFunctions:
+  if isCssMathFunction(cssFunctionName(token)):
     return cssMathFunctionCall(token, {cmtNumber})
   tryParseFloatValue(token, value) and value >= min and value <= max
 
@@ -907,7 +589,7 @@ func integerToken(token: string; min: int): bool =
     value >= float(min) and token.allIt(it in {'0'..'9', '+', '-'})
 
 func numberPercentToken(token: string; negative = true): bool =
-  if cssFunctionName(token) in cssMathFunctions:
+  if isCssMathFunction(cssFunctionName(token)):
     return cssMathFunctionCall(token, {cmtNumber, cmtPercent})
   if token.len > 1 and token.endsWith("%"):
     return numberToken(token[0 ..< token.len - 1],
@@ -917,7 +599,7 @@ func numberPercentToken(token: string; negative = true): bool =
 func angleToken(token: string): bool =
   ## An `<angle>` or, as transform and filter functions allow, `<zero>`.
   if token == "0": return true
-  if cssFunctionName(token) in cssMathFunctions:
+  if isCssMathFunction(cssFunctionName(token)):
     return cssMathFunctionCall(token, {cmtAngle})
   let (number, unit) = splitCssDimension(token)
   var value = 0.0
@@ -926,7 +608,7 @@ func angleToken(token: string): bool =
 
 func timeToken(token: string; negative: bool): bool =
   ## A `<time>` (CSS Values 4 §7.2); a unitless number is not one.
-  if cssFunctionName(token) in cssMathFunctions:
+  if isCssMathFunction(cssFunctionName(token)):
     return cssMathFunctionCall(token, {cmtTime})
   let (number, unit) = splitCssDimension(token)
   var value = 0.0
@@ -1246,7 +928,7 @@ proc cssValueAcceptedByGrammar*(propName, raw: string;
   if not balancedCss(text): return false
   if validMultiComponent(propName, text, component): return true
   let single = splitCssTokens(text).len == 1
-  if single and cssFunctionName(text) in cssMathFunctions:
+  if single and isCssMathFunction(cssFunctionName(text)):
     # One math function, of a type the property's own values have.
     let allowed = cssMathTypesFor(propName, component)
     return allowed.len > 0 and cssMathFunctionCall(text, allowed)
@@ -1284,8 +966,8 @@ func stripCssComments*(raw: string): tuple[ok: bool, text: string] =
   ## ``raw`` with each `/* ... */` outside a string or an unquoted `url()`
   ## removed (CSS Syntax 3 §4.3.2: a comment is not part of the value). A
   ## comment ends the token before it and separates it from the next, so it
-  ## becomes a space. Inside a math function (`calc()`, `min()`, `max()`,
-  ## `clamp()` and parentheses nested in them) a comment touching a `+` or
+  ## becomes a space. Inside a math function (`calc()`, `min()`, `round()`
+  ## and so on, and parentheses nested in them) a comment touching a `+` or
   ## `-` with no real whitespace on its other side is neither the whitespace
   ## an operator needs (CSS Values 4 §10.1) nor part of a signed number
   ## (`-/**/1px` is a `-` and then `1px`), so it becomes a character no math
@@ -1332,7 +1014,7 @@ func stripCssComments*(raw: string): tuple[ok: bool, text: string] =
           inc i
           continue
       let enclosingMath = mathStack.len > 0 and mathStack[^1]
-      mathStack.add(name in ["calc", "min", "max", "clamp"] or
+      mathStack.add(isCssMathFunction(name) or
         (name.len == 0 and enclosingMath))
       result.text.add ch
     elif ch == ')':
@@ -1556,16 +1238,12 @@ func integerWord(word: string; positive = false; nonZero = false): bool =
   ## is not. A math function is not range-checked when parsed (CSS Values 4
   ## §10.12: an out-of-range result is clamped), so `span calc(0)` is taken.
   ## Every CSS Values 4 math function is typed by its signature
-  ## (§10.2-10.8, ``integerMathCall``), with unit powers carried through
+  ## (§10.2-10.8, ``cssMathType``), with unit powers carried through
   ## `*` and `/`: `round(1.5)`, `abs(-2)`, `sign(1px)`, `sin(1deg)`,
   ## `abs(sign(1px))`, `abs(1dppx / 1x)` and `abs(2px * 2px / 1px / 1px)`
   ## are numbers; `abs(1px)`, `sin(1px)`, `asin(1)`, `sign()`, `abs(1, 2)`
   ## and `round(down)` are not.
-  if '(' in word:
-    let name = cssFunctionName(word)
-    if name notin cssMathFunctions and name notin otherCssMathFunctions:
-      return false
-    return integerMathCall(word).isNumber
+  if '(' in word: return cssMathType(word).isNumber
   if not cssIntegerText(word): return false
   let negative = word[0] == '-'
   let zero = word.allIt(it in {'+', '-', '0'})
@@ -1981,7 +1659,13 @@ func validShadowValue*(raw: string): bool =
   let text = raw.strip().toLowerAscii()
   if text in cssWideKeywords or text == "none": return true
   if "var(" in text or "token(" in text: return true
-  parseCssShadowList(raw).ok
+  # A math function that is a length stands for one here; the shadow editor
+  # itself cannot read it and leaves such a value to its row.
+  var layers: seq[string]
+  for layer in commaItems(raw.strip()):
+    layers.add spaceItems(layer).mapIt(
+      if cssMathFunctionCall(it, cssLengthTypes): "1px" else: it).join(" ")
+  parseCssShadowList(layers.join(", ")).ok
 
 # A property row's value is one declaration's value. A `var()` reference may
 # stand for any value (CSS Variables 1 §3.1: a property holding a well-formed
@@ -2192,7 +1876,7 @@ const fontSizeKeywords = ["xx-small", "x-small", "small", "medium", "large",
 
 func obliqueAngle(token: string): bool =
   ## `oblique <angle [-90deg,90deg]>` (CSS Fonts 4 §2.4).
-  if cssFunctionName(token) in cssMathFunctions:
+  if isCssMathFunction(cssFunctionName(token)):
     return cssMathFunctionCall(token, {cmtAngle})
   let (number, unit) = splitCssDimension(token)
   var value = 0.0
@@ -2229,11 +1913,11 @@ func validFontShorthandValue*(raw: string): bool =
       if i + 1 < tokens.len and obliqueAngle(tokens[i + 1]): inc i
     elif token == "small-caps" and not variant: variant = true
     elif token in ["bold", "bolder", "lighter"] and not weight: weight = true
-    elif not weight and cssFunctionName(token) notin cssMathFunctions and
+    elif not weight and not isCssMathFunction(cssFunctionName(token)) and
         splitCssDimension(token).unit.len == 0 and numberToken(token, 1, 1000):
       # `<font-weight-absolute>` takes a number in [1, 1000] (§2.2).
       weight = true
-    elif not weight and cssFunctionName(token) in cssMathFunctions and
+    elif not weight and isCssMathFunction(cssFunctionName(token)) and
         cssMathFunctionCall(token, {cmtNumber}):
       weight = true
     elif token in fontWidthKeywords and not width: width = true
@@ -2337,9 +2021,9 @@ func validFlexShorthand*(raw: string): bool =
   let parts = spaceItems(text)
   if parts.len notin 1..3: return false
   func factor(token: string): bool =
-    cssFunctionName(token) notin cssMathFunctions and
+    not isCssMathFunction(cssFunctionName(token)) and
       splitCssDimension(token).unit.len == 0 and numberToken(token, min = 0) or
-      (cssFunctionName(token) in cssMathFunctions and
+      (isCssMathFunction(cssFunctionName(token)) and
         cssMathFunctionCall(token, {cmtNumber}))
   func basis(token: string): bool =
     token in ["auto", "content", "min-content", "max-content",

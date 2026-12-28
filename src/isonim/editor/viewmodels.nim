@@ -1913,7 +1913,7 @@ proc parseCssPropertyValue*(property, raw: string;
       result.canonical = "token(" & token & ")"
     return
 
-  if text.startsWith("calc(") and text.endsWith(")"):
+  if isLoneMathFunction(text):
     result.kind = cvkLengthPercentage
     return
   if text.contains("gradient("):
@@ -2159,6 +2159,10 @@ func borderPropertyTakesColour(propName: string): bool =
     "border-inline", "border-block-start", "border-block-end",
     "border-inline-start", "border-inline-end", "outline"]
 
+const MathReasonTail = "() must hold a complete expression whose " &
+  "operands have the types this property takes."
+  ## What is wrong with a math function, after its name.
+
 proc cssValueShapeDiagnostics(prop: PropertyInfo;
     normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
   ## The single-value rules: the value's kind, unit, range and keyword.
@@ -2237,7 +2241,7 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
                     else: cssLengthTypes
     if cssNumberTakingProperty(propName): mathTypes.incl cmtNumber
     let wellFormedMath = normalized.kind == cvkLengthPercentage and
-      (not raw.toLowerAscii().startsWith("calc(") or
+      (not startsWithMathFunction(raw) or
        cssMathFunctionCall(raw, mathTypes))
     let uncheckedLength = lengthInCss and
       ((normalized.kind == cvkLength and lengthList) or
@@ -2248,7 +2252,7 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
     # unchecked-length reason comes first instead.
     let mathValue = normalized.kind == cvkLengthPercentage and takesLengths and
       not uncheckedLength
-    let mathRefused = mathValue and raw.toLowerAscii().startsWith("calc(") and
+    let mathRefused = mathValue and startsWithMathFunction(raw) and
       not cssMathFunctionCall(raw, cssMathTypesFor(propName, cssComponentAccepted))
     unchecked = uncheckedLength and not (isLineWidth and normalized.kind == cvkColor)
     if not mathRefused:
@@ -2349,10 +2353,15 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Timing function calls must be complete.")
   if normalized.kind == cvkLengthPercentage and
-      raw.toLowerAscii().startsWith("calc(") and
+      startsWithMathFunction(raw) and
       not cssMathFunctionCall(raw, cssMathTypesFor(propName, cssComponentAccepted)):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
-      "calc() must hold a complete, finite expression whose operands have the types this property takes.")
+      cssFunctionName(raw) & MathReasonTail)
+  elif normalized.kind != cvkLengthPercentage:
+    let misplaced = misplacedMathFunction(propName, raw)
+    if misplaced.len > 0:
+      result.add cssDiagnostic(pedInvalidCssValue, prop,
+        misplaced & MathReasonTail)
   if normalized.kind == cvkOverflow and not validKeywordForProperty(propName, raw):
     result.add cssDiagnostic(pedInvalidCssValue, prop,
       "Unsupported keyword '" & raw & "' for " & propName & ".")
@@ -2404,7 +2413,7 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
   # checks below read the property with the same incomplete grammar, so
   # their sentences would call a well-formed value malformed.
   if unchecked:
-    result = result.filterIt(not it.message.startsWith("calc() must hold") and
+    result = result.filterIt(not it.message.endsWith(MathReasonTail) and
       it.message != "CSS length values must use a numeric amount.")
     # A reason the property's own range gives (`column-width` cannot be
     # negative) says more than that the editor cannot check it: it leads.
@@ -2424,7 +2433,7 @@ proc cssValueShapeDiagnostics(prop: PropertyInfo;
     var ordered = @[result[own]]
     for i, d in result:
       if i == own or d.message.startsWith(kindPrefix) or
-          d.message.startsWith("calc() must hold a complete"):
+          d.message.endsWith(MathReasonTail):
         continue
       ordered.add d
     result = ordered
@@ -15284,8 +15293,8 @@ proc proposalValueRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   ## Why the value ``plan`` would write is refused, or "": the validation a
   ## typed edit of the same declaration passes (editor spec "Planned
   ## interaction parity": every exposed editable property uses the same
-  ## validation; invalid or non-finite values are rejected without changing
-  ## source).
+  ## validation; a value that is not valid for its property is rejected
+  ## without changing source).
   ##
   ## A plan the project writes into a CSS declaration -- a source-map entry
   ## or a token's declaration -- is judged as its row judges a typed value
