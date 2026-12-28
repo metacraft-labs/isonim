@@ -664,6 +664,12 @@ type
       ## Withdraws the installed source project's first catalog read; its
       ## answer, should it still arrive, then writes nothing. Opening a
       ## workspace calls it (``applyWorkspace``).
+    sourceCatalogMissed*: Signal[bool]
+      ## No first catalog read is running that could still make the project
+      ## ready: it failed, brought none, or was withdrawn. It is not repeated,
+      ## so while ``sourceAdapterReady`` is false only a reload loads the
+      ## project; while that is true this says nothing.
+      ## Nil until a source project is attached.
     inspectorSourceCommit*: proc(element: ElementRef; property, value: string;
       scope: SourceScopeChoiceKind; done: proc(ok: bool; diagnostic: string) {.closure.}) {.closure.}
       ## Optional asynchronous native source transaction. Completion is delivered
@@ -4766,6 +4772,17 @@ proc commandPaletteEntries*(editor: EditorVM): seq[EditorCommandPaletteEntry] =
       status: state.status,
       diagnostic: state.diagnostic)
 
+proc sourceNotReadyText*(editor: EditorVM): string =
+  ## Why nothing can be written while `sourceAdapterReady` is false. A native
+  ## inspector project becomes ready with its first catalog read, so there it
+  ## is a passing state, unless that read ended without a catalog.
+  if not editor.hasAsyncSourceProject:
+    "The editor can't write to this project."
+  elif editor.sourceCatalogMissed != nil and editor.sourceCatalogMissed.val:
+    "The project is not loaded. Reload the page, then try again."
+  else:
+    "The project is still loading. Try again in a moment."
+
 proc commandRequirementFailure(editor: EditorVM;
     kind: EditorCommandKind): string =
   let story = editor.selectedStory.val
@@ -4774,8 +4791,8 @@ proc commandRequirementFailure(editor: EditorVM;
   let source = editor.selectedSourceContext()
 
   if kind == eckSave and editor.sourceBindingMetadataDirty != nil and editor.sourceBindingMetadataDirty.val:
-    if not permissions.writeSource: return "This workspace is read-only for binding metadata changes."
-    if editor.sourceBindingMetadataSave == nil: return "Binding metadata connection unavailable."
+    if not permissions.writeSource: return "This project is view-only, so changes cannot be saved."
+    if editor.sourceBindingMetadataSave == nil: return "The editor is not connected right now. Try again in a moment; if it fails again, reload the page."
     return ""
 
   if kind in {eckOpenStory, eckSetViewport, eckOpenPanel, eckClosePanel, eckSelectItem,
@@ -4813,7 +4830,7 @@ proc commandRequirementFailure(editor: EditorVM;
     if not permissions.writeSource:
       return "This project is view-only, so changes cannot be saved."
     if not editor.sourceAdapterReady.val:
-      return "No source edit adapter is ready."
+      return editor.sourceNotReadyText()
     return ""
 
   if kind in {eckRevert, eckDiscard} and
@@ -4834,7 +4851,7 @@ proc commandRequirementFailure(editor: EditorVM;
     if not permissions.writeSource:
       return "This project is view-only, so changes cannot be saved."
     if not editor.sourceAdapterReady.val:
-      return "No source edit adapter is ready."
+      return editor.sourceNotReadyText()
 
   case kind
   of eckEdit:
@@ -4845,14 +4862,14 @@ proc commandRequirementFailure(editor: EditorVM;
     ""
   of eckOpenSource:
     if not permissions.readSource:
-      "This workspace does not allow source reads."
+      "Opening the source is turned off in this project."
     elif source.file.len == 0:
       "No source metadata is available for the current selection."
     else:
       ""
   of eckApply, eckSave:
     if editor.inspector.pendingSourceEdits.val.len == 0:
-      "There are no pending source edits."
+      "There are no changes to save."
     else:
       ""
   of eckRevert, eckDiscard:
@@ -4865,22 +4882,22 @@ proc commandRequirementFailure(editor: EditorVM;
       ""
   of eckDuplicate:
     if not permissions.duplicate:
-      "This workspace does not allow duplicate operations."
+      "Duplicating is turned off in this project."
     else:
       ""
   of eckDelete:
     if not permissions.delete:
-      "This workspace does not allow delete operations."
+      "Deleting is turned off in this project."
     else:
       ""
   of eckCreateVariant:
     if not permissions.createVariant:
-      "This workspace does not allow variant creation."
+      "Adding a variant is turned off in this project."
     else:
       ""
   of eckCreateStory:
     if not permissions.createStory:
-      "This workspace does not allow story creation."
+      "Adding a story is turned off in this project."
     else:
       ""
   of eckSelectPrevious, eckSelectNext, eckSelectParent, eckSelectChild,
@@ -7044,7 +7061,7 @@ proc editInspectorProperty*(editor: EditorVM;
                 source: "manual-edit",
                 severity: "warning",
                 category: "proposal-rebase",
-                message: "Manual edits changed the same source ownership scope after this AI proposal was created.",
+                message: "You changed something in the same place after this suggestion was made. Ask for a new one.",
                 file: changedPlan.file,
                 line: changedPlan.line,
                 property: changedPlan.property)
@@ -9880,7 +9897,7 @@ proc propertyResetRefusal*(editor: EditorVM; property: string;
       return "This " & property & " declaration cannot be removed."
     return ""
   if editor.workspaceEditAdapter.isNil:
-    return "No source edit adapter is ready to remove this declaration."
+    return "The editor can't write to this project."
   let planned = editor.plannedInspectorCommit(property, "", scope,
     "This " & property & " declaration cannot be removed.")
   if planned.refusal.len > 0:
@@ -12623,7 +12640,7 @@ proc createStoryForComponentState*(editor: EditorVM; component, variantKey,
   if variantIndex < 0 or stateIndex < 0:
     let diagnostic = ComponentVariantDiagnostic(
       kind: cvdMissingVariantSchema,
-      message: "Unknown state for create-story command.",
+      message: "This state was not found.",
       component: component,
       variantKey: variantKey,
       field: stateKey)

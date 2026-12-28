@@ -4,6 +4,7 @@
 when not defined(js): {.error: "Source browser bridge requires JS".}
 import std/[json, options, strutils]
 import nim_everywhere/async_compat
+from nim_everywhere/platform import parseJsonText
 from std/jsffi import JsObject, to
 import isonim/core/[signals, computation, owner, batch]
 import isonim/services/[async_value, actions, deferred]
@@ -156,6 +157,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
     if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceProjectMappingDispose')) """, vm, """.sourceProjectMappingDispose = null;
     if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceProjectOperationSerial')) """, vm, """.sourceProjectOperationSerial = 0;
     if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceCatalogReadWithdraw')) """, vm, """.sourceCatalogReadWithdraw = null;
+    if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceCatalogMissed')) """, vm, """.sourceCatalogMissed = null;
     if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceProjectBuildInFlight')) """, vm, """.sourceProjectBuildInFlight = false;
     if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceBindingMetadataDirty')) """, vm, """.sourceBindingMetadataDirty = null;
     if (!Object.prototype.hasOwnProperty.call(""", vm, """, 'sourceBindingMetadataHash')) """, vm, """.sourceBindingMetadataHash = [];
@@ -198,7 +200,15 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
   # the read's answer, should it still arrive, is not wanted (`none` asks
   # nothing).
   let catalogQuestion = createSignal(some(vm.workspaceId))
-  proc withdrawCatalogRead() = catalogQuestion.val = none(string)
+  if vm.sourceCatalogMissed == nil:
+    vm.sourceCatalogMissed = createSignal(false)
+  else:
+    vm.sourceCatalogMissed.val = false
+  proc withdrawCatalogRead() =
+    catalogQuestion.val = none(string)
+    # Also once the catalog is in: opening another workspace withdraws the
+    # read and then makes the loaded project not ready again.
+    vm.sourceCatalogMissed.val = true
   vm.sourceCatalogReadWithdraw = withdrawCatalogRead
   proc bindingFailure(message: string; metadata = false) =
     vm.workspaceEditStage.val = wesFailed
@@ -224,7 +234,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
       if done != nil:
         outcome.onComplete(proc(o: Outcome[MetadataSaved]) =
             if o.kind == OutcomeKind.answered: done(o.value.ok, o.value.diagnostic)
-            else: done(false, "Binding metadata was not saved."),
+            else: done(false, "Your variable changes were not saved."),
           proc(message: string) = done(false, message))
   proc saveNow(settled: proc(ok: bool; diagnostic: string)) =
     vm.sourceBindingMetadataSaveAgain = false
@@ -243,8 +253,12 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
     vm.sourceBindingMetadataDirty.val = true
     if not vm.workspacePermissions.val.writeSource or vm.sourceBindingMetadataHash.len == 0 or vm.controlSourceTransport == nil:
       let diagnostic = if not vm.workspacePermissions.val.writeSource:
-        "This workspace is read-only for binding metadata changes."
-        else: "Binding metadata connection unavailable."
+        "This project is view-only, so changes cannot be saved."
+        elif vm.controlSourceTransport == nil:
+          "The editor is not connected right now. Try again in a moment; if it fails again, reload the page."
+        elif not vm.sourceAdapterReady.val: vm.sourceNotReadyText()
+        # Its catalog came, its metadata did not: that read is not repeated.
+        else: "The project is not loaded. Reload the page, then try again."
       bindingFailure(diagnostic, metadata = true)
       settled(false, diagnostic)
       return
@@ -278,9 +292,9 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
       else:
         # Preserve live metadata as pending. Save retries the same guarded
         # consumer; a revision conflict requires reload rather than blind overwrite.
-        bindingFailure("Binding metadata was not saved: " & reply{"diagnostic"}.getStr("Write failed."), metadata = true)
+        bindingFailure("Your variable changes were not saved. " & reply{"diagnostic"}.getStr("Write failed."), metadata = true)
       settled(reply{"ok"}.getBool(),
-        if not reply{"ok"}.getBool(): reply{"diagnostic"}.getStr("Binding metadata was not saved.") else: ""))
+        if not reply{"ok"}.getBool(): reply{"diagnostic"}.getStr("Your variable changes were not saved.") else: ""))
   # An inspector edit or a build asked while another write runs, or while a
   # metadata save waits, is refused (`refused`), never queued behind it.
   proc runWrite(kind: LaneRun; write: proc(settled: proc()) {.closure.}; refused: proc() {.closure.}) =
@@ -332,7 +346,10 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
     discard createAsync(proc(): Option[string] = catalogQuestion.val,
       proc(workspace: Option[string]): PlatformFuture[cstring] = readCatalog(),
       onDone = proc(workspace: Option[string]; raw: cstring) =
-        if not raw.isNil: receiveInitial(raw))
+        if raw.isNil: vm.sourceCatalogMissed.val = true
+        else: receiveInitial(raw),
+      onSettled = proc(workspace: Option[string]; outcome: Outcome[cstring]) =
+        if outcome.kind == OutcomeKind.failed: vm.sourceCatalogMissed.val = true)
     if inspectorEditing:
       # Bumped shortly after the preview changes width, so the conditions a
       # declaration depends on are asked again once the frame has its size.
@@ -445,7 +462,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
       done(false, "This project is view-only, so changes cannot be saved.", "", "", false, nil)
       return
     if vm.controlSourceTransport == nil:
-      done(false, "Source connection unavailable.", "", "", false, nil)
+      done(false, "The editor is not connected right now. Try again in a moment; if it fails again, reload the page.", "", "", false, nil)
       return
     var mappingKey, sourceHash: string
     var expected: JsonNode
@@ -769,7 +786,8 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
 
   proc receiveInitial(raw: cstring) =
     try:
-      let reply = parseJson($raw)
+      # `parseJson` lets the browser's own error escape the handler below.
+      let reply = parseJsonText($raw)
       if reply{"diagnostic"} != nil: raise newException(ValueError, reply["diagnostic"].getStr())
       applyCatalog(reply)
       if inspectorEditing:
@@ -820,6 +838,7 @@ proc attachSourceProject*(vm: EditorVM; base: EditorWorkspace; inspectorEditing 
             done(ok, data)),
           busy)
     except CatchableError as error:
+      vm.sourceCatalogMissed.val = true
       vm.workspaceEditStage.val = wesFailed
       vm.workspaceEditDiagnostics.val = @[WorkspaceEditDiagnostic(kind: wedMissingAdapter,
         message: "Source project unavailable: " & error.msg)]

@@ -816,12 +816,34 @@ suite "source writes after a stall past the browser lease":
         "editor.state", "editor.wait", "editor.register", "editor.unknown"]:
       check not renewsBrowserLease(name, newJObject())
 
-  test "a refused source write reads as an action, with the code kept":
-    check sourceRefusalText("disconnected_instance") ==
-      "This tab lost its connection to the editor service. Reload the page, then make the change again. (disconnected_instance)"
-    for code in ["stale_instance", "stale_connection_epoch", "wrong_workspace", "browser_credential_required",
-        "source_permission_denied", "stale_inspector_source_target"]:
-      let text = sourceRefusalText(code)
-      check text.endsWith(" (" & code & ")") and text.len > code.len + 20
-    for passthrough in ["Source changed before the pending edit could be applied.", "Project compiler exceeded 120 seconds", ""]:
+  test "a refused source write reads as an action, without the code":
+    for (code, text) in {
+        "disconnected_instance": "This tab lost its connection to the editor service. Reload the page, then make the change again.",
+        "stale_instance": "This tab's editor session was replaced, for example by a newer tab or a project switch. Reload the page, then make the change again.",
+        "browser_credential_required": "This tab is not authorized to write source. Reload the page, then make the change again.",
+        "source_permission_denied": "This project does not allow this change.",
+        "stale_inspector_source_target": "The selection, story or viewport changed before the change was saved. Make the change again.",
+        sourceNotConnected: "The editor is not connected right now. Try again in a moment; if it fails again, reload the page.",
+        sourceConnectionFailed: "The connection was lost before the editor could confirm this change. Reload the page to check it.",
+        sourceReplyInvalid: "The editor could not confirm this change. Reload the page to check it.",
+        # Codes without a sentence of their own never show either.
+        sourceAdmissionFailed: "The request could not be completed. Try again; if it fails again, reload the page.",
+        "unknown_operation": "The request could not be completed. Try again; if it fails again, reload the page."}:
+      check sourceRefusalText(code) == text
+    for code in ["stale_connection_epoch", "wrong_workspace"]:
+      check sourceRefusalText(code) == sourceRefusalText("stale_instance")
+    for passthrough in ["Source changed before the pending edit could be applied.", "Project compiler exceeded 120 seconds",
+        "src/my_card.nim(3, 5) Error: undeclared identifier: 'my_name'", "Timeout", ""]:
       check sourceRefusalText(passthrough) == passthrough
+
+  test "a refused source reply keeps the code beside the text":
+    let refused = %* {"ok": false, "diagnostic": "disconnected_instance", "detail": 7}
+    let shown = shownSourceReply(refused)
+    check shown["code"].getStr == "disconnected_instance"
+    check shown["diagnostic"].getStr == sourceRefusalText("disconnected_instance")
+    check shown["detail"].getInt == 7
+    # The reply itself is left alone: the ACK sends it.
+    check refused == %* {"ok": false, "diagnostic": "disconnected_instance", "detail": 7}
+    for same in [%* {"ok": true, "diagnostic": "disconnected_instance"}, %* {"ok": false},
+        %* {"ok": false, "diagnostic": "Type mismatch in line 3."}, %* {"ok": false, "diagnostic": 4}]:
+      check shownSourceReply(same) == same

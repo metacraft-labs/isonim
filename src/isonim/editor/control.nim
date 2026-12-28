@@ -5,6 +5,7 @@ import std/[json, options, strutils, tables]
 import isonim/core/signals
 import isonim/editor/[types, viewmodels]
 import isonim/editor/streaming_preview
+from nim_everywhere/platform import parseJsonText
 
 export types
 
@@ -13,26 +14,73 @@ proc hasDurableSourceControl(vm: EditorVM): bool =
     (vm.workspaceEditAdapter != nil and vm.workspaceEditAdapter.durableSourceControl and
       vm.workspaceEditAdapter.compile != nil and vm.workspaceEditAdapter.reloadPreview != nil)
 
+const
+  ## Refusals the browser transport raises itself, in the same form as the
+  ## service's own codes, so both pass through `sourceRefusalText`.
+  sourceNotConnected* = "source_not_connected"
+  sourceConnectionFailed* = "source_connection_failed"
+  sourceReplyInvalid* = "source_reply_invalid"
+  sourceAdmissionFailed* = "source_admission_failed"
+
+proc isRefusalCode(diagnostic: string): bool =
+  ## A bare code of the service (`unknown_operation`), as opposed to a
+  ## message written for people.
+  '_' in diagnostic and diagnostic.allCharsInSet({'a'..'z', '0'..'9', '_'})
+
 proc sourceRefusalText*(diagnostic: string): string =
   ## The status-bar text for a source write the control service refused.
   ## The service reports bare codes; Saving requires an actionable
-  ## diagnostic, so each code the user can act on is explained, with the code
-  ## kept at the end for support. Any other diagnostic (a compiler or worker
-  ## message, already written for people) is returned unchanged.
-  let action =
-    case diagnostic
-    of "disconnected_instance":
-      "This tab lost its connection to the editor service. Reload the page, then make the change again."
-    of "stale_instance", "stale_connection_epoch", "wrong_workspace":
-      "This tab's editor session was replaced, for example by a newer tab or a project switch. Reload the page, then make the change again."
-    of "browser_credential_required", "ambiguous_target: explicit instance required":
-      "This tab is not authorized to write source. Reload the page, then make the change again."
-    of "source_permission_denied":
-      "Writing source is not permitted in this workspace."
-    of "stale_inspector_source_target":
-      "The selection, story or viewport changed before the change was saved. Make the change again."
-    else: ""
-  if action.len == 0: diagnostic else: action & " (" & diagnostic & ")"
+  ## diagnostic, so a code is explained in plain words and never shown
+  ## itself (`shownSourceReply` keeps it). Any other diagnostic (a compiler or
+  ## worker message, already written for people) is returned unchanged.
+  case diagnostic
+  of "disconnected_instance":
+    "This tab lost its connection to the editor service. Reload the page, then make the change again."
+  of "stale_instance", "stale_connection_epoch", "wrong_workspace":
+    "This tab's editor session was replaced, for example by a newer tab or a project switch. Reload the page, then make the change again."
+  of "browser_credential_required", "ambiguous_target: explicit instance required":
+    "This tab is not authorized to write source. Reload the page, then make the change again."
+  of "source_permission_denied":
+    "This project does not allow this change."
+  of "stale_inspector_source_target":
+    "The selection, story or viewport changed before the change was saved. Make the change again."
+  of sourceNotConnected:
+    "The editor is not connected right now. Try again in a moment; if it fails again, reload the page."
+
+  of sourceConnectionFailed:
+    # The request may have arrived: only its answer is known to be lost.
+    "The connection was lost before the editor could confirm this change. Reload the page to check it."
+  of sourceReplyInvalid:
+    "The editor could not confirm this change. Reload the page to check it."
+  else:
+    if diagnostic.isRefusalCode:
+      "The request could not be completed. Try again; if it fails again, reload the page."
+    else: diagnostic
+
+proc readSourceReply*(raw: string): JsonNode =
+  ## The service's answer to a source request. Anything that is not a JSON
+  ## object, such as a proxy's error page, reads as a refusal, so the request
+  ## always settles and never keeps the source project's write lane.
+  # Not `parseJson`: in the browser its error escapes `except CatchableError`.
+  try: result = parseJsonText(raw)
+  except JsonParsingError: result = nil
+  if result == nil or result.kind != JObject:
+    result = %* {"ok": false, "diagnostic": sourceReplyInvalid}
+
+proc shownSourceReply*(reply: JsonNode): JsonNode =
+  ## A refused source reply as the editor shows it: the diagnostic in plain
+  ## words and, when that replaced a code, the code in a field of its own, for
+  ## the log and for the agent that asked. Any other reply is returned as is.
+  result = reply
+  if reply{"ok"}.getBool() or reply{"diagnostic"} == nil or
+      reply{"diagnostic"}.kind != JString:
+    return
+  let diagnostic = reply{"diagnostic"}.getStr()
+  let shown = sourceRefusalText(diagnostic)
+  if shown != diagnostic:
+    result = reply.copy()
+    result["diagnostic"] = %shown
+    result["code"] = %diagnostic
 
 proc controlStoryId*(story: StoryRef): string =
   storyIdFor(story)

@@ -354,6 +354,8 @@ when defined(js):
     for group in vm.sidebar.groups.val:
       for item in group.items: result.add item.name
 
+  const notLoaded = "The project is not loaded. Reload the page, then try again."
+
   suite "Source project first catalog read":
     test "the first catalog is applied when it arrives":
       createRoot proc(dispose: proc()) =
@@ -362,8 +364,10 @@ when defined(js):
         let reloads = vm.livePreviewReloadGeneration.val
         vm.attachSourceProject(base, catalog = catalogReply("Compiled"))
         check not vm.sourceAdapterReady.val
+        check vm.sourceNotReadyText() == "The project is still loading. Try again in a moment."
         drainCallbacks()
         check vm.sourceAdapterReady.val
+        check not vm.sourceCatalogMissed.val
         check "Compiled" in vm.storyNames
         check vm.sourceBindingMetadataHash == repeat('a', 40)
         check vm.controlAsyncCommandAdapter != nil
@@ -384,8 +388,56 @@ when defined(js):
         check vm.sourceBindingMetadataHash.len == 0
         check vm.controlAsyncCommandAdapter == nil
         check vm.propertyBindingFor(key).isSome
+        # The read is not repeated, so the editor does not say "loading".
+        check vm.sourceNotReadyText() == notLoaded
         vm.sourceProjectMappingDispose()
         dispose()
+
+    test "a first catalog read that brings no catalog says so, also after a discard":
+      for raw in [cstring(nil), "<html>502</html>".cstring, "[]".cstring,
+          """{"diagnostic":"No catalog."}""".cstring]:
+        createRoot proc(dispose: proc()) =
+          let base = sourceProject()
+          let vm = createEditorVM(base)
+          let answer = raw
+          vm.attachSourceProject(base, catalog = SourceCatalogService(
+            proc(): PlatformFuture[cstring] = newCompletedFuture(answer)))
+          drainCallbacks()
+          check not vm.sourceAdapterReady.val
+          check vm.sourceNotReadyText() == notLoaded
+          vm.workspaceEditDiagnostics.val = @[]
+          check vm.sourceNotReadyText() == notLoaded
+          vm.attachSourceProject(base, catalog = catalogReply("Compiled"))
+          check vm.sourceNotReadyText() != notLoaded
+          drainCallbacks()
+          check vm.sourceAdapterReady.val
+          vm.sourceProjectMappingDispose()
+          dispose()
+
+    test "a catalog service that fails, or a workspace opened after the load, is not loading":
+      createRoot proc(dispose: proc()) =
+        let base = sourceProject()
+        let vm = createEditorVM(base)
+        vm.attachSourceProject(base, catalog = SourceCatalogService(
+          proc(): PlatformFuture[cstring] = raise newException(ValueError, "no service")))
+        drainCallbacks()
+        check vm.sourceNotReadyText() == notLoaded
+        vm.attachSourceProject(base, catalog = catalogReply("Compiled"))
+        drainCallbacks()
+        check vm.sourceAdapterReady.val
+        vm.applyWorkspace(newEditorWorkspace("Other", @[], id = "other"))
+        check not vm.sourceAdapterReady.val
+        check vm.sourceNotReadyText() == notLoaded
+        vm.sourceProjectMappingDispose()
+        dispose()
+
+    test "a source reply that is not a JSON object reads as a refusal":
+      # In the browser build: there `parseJson`'s error passes `except`.
+      for raw in ["<html>502</html>", "", "null", "[]"]:
+        let reply = readSourceReply(raw)
+        check not reply{"ok"}.getBool()
+        check reply{"diagnostic"}.getStr() == sourceReplyInvalid
+      check readSourceReply("""{"ok":true}"""){"ok"}.getBool()
 
     test "a metadata save sent before the first catalog arrives keeps it out":
       createRoot proc(dispose: proc()) =

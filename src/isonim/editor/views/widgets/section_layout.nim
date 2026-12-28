@@ -262,7 +262,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
         layoutMode.val = slug # Explicit preview/library composition.
         return
       if not vm.sourceAdapterReady.val:
-        modeMessage.val = "Loading editable properties."
+        modeMessage.val = vm.sourceNotReadyText()
         return
       let props = vm.inspector.properties.val
       let display = findPropertyValue(props, "display", "block")
@@ -302,7 +302,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
       var reason = ""
       if not vm.workspacePermissions.val.writeSource: reason = "This project is view-only, so changes cannot be saved."
       elif hasSourceWriter():
-        if not vm.sourceAdapterReady.val: reason = "Loading editable properties."
+        if not vm.sourceAdapterReady.val: reason = vm.sourceNotReadyText()
         elif changes.len > 1: reason = "The editor cannot safely change both layout declarations together yet."
         elif changes.len == 1: reason = layoutWiring(changes[0].property).readOnlyReason()
       r.setAttribute(btn, "aria-disabled", if reason.len > 0: "true" else: "false")

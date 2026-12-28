@@ -301,6 +301,7 @@ suite "Every commit path schedules the automatic write":
         "success").status == pesAccepted
       check vm.inspector.pendingSourceEdits.val.len == 1
       check vm.autoSaveGeneration.val == 0
+      check vm.sourceNotReadyText() == "The editor can't write to this project."
       dispose()
 
   test "a preview-only composition with no edit adapter schedules nothing":

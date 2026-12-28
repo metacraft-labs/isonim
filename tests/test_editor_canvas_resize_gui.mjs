@@ -785,9 +785,9 @@ try {
     // workspace does not grant.
     for(const [menuItem,readonly,why] of [
       ['Create variant',true,readOnlyWhy],
-      ['Create variant',false,/This workspace does not allow variant creation\./],
-      ['Duplicate',false,/This workspace does not allow duplicate operations\./],
-      ['Delete',false,/This workspace does not allow delete operations\./]]){
+      ['Create variant',false,/Adding a variant is turned off in this project\./],
+      ['Duplicate',false,/Duplicating is turned off in this project\./],
+      ['Delete',false,/Deleting is turned off in this project\./]]){
       const label='context '+menuItem+(readonly?' (read-only)':' (writable)');
       await open(startRule,{readonly});
       const history=await undoCount(),before=await source(),start=await computed('padding-top');

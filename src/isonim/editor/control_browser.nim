@@ -20,6 +20,15 @@ type
     onClosed*: proc(conversation: string) {.closure.}
     onRegistered*: proc() {.closure.}
 
+proc loggedSourceReply(reply: JsonNode): JsonNode =
+  ## The reply as the editor shows it. A code it replaced goes to the browser
+  ## console, where a programmer finds it.
+  result = shownSourceReply(reply)
+  let code = result{"code"}.getStr()
+  if code.len > 0:
+    let detail = ("IsoNim editor: source request refused: " & code).cstring
+    {.emit: ["console.warn(", detail, ");"].}
+
 const AckTimeoutMs = 5000
   ## An ACK with no answer by then is abandoned and counts as lost, so a hung
   ## request cannot hold back the re-send of its outcome.
@@ -408,7 +417,7 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
   """].}
   vm.controlSourceTransport = proc(request: JsonNode; done: proc(data: JsonNode) {.closure.}) =
     if bridge.disposed or not bridge.connected:
-      done(%* {"ok": false, "diagnostic": "Editor control connection unavailable."})
+      done(loggedSourceReply(%* {"ok": false, "diagnostic": sourceNotConnected}))
       return
     var registered: JsonNode
     proc sendSource() =
@@ -419,15 +428,11 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
       let sourceBody = ($params).cstring
       proc receiveSource(raw: cstring) =
         if bridge.disposed: return
-        var reply: JsonNode
-        try: reply = parseJson($raw)
-        except CatchableError: reply = %* {"ok": false, "diagnostic": "Source bridge returned an invalid response."}
+        let reply = readSourceReply($raw)
+        if reply{"diagnostic"}.getStr() == sourceReplyInvalid:
+          {.emit: ["console.warn('IsoNim editor: unreadable source reply:', ", raw, ".slice(0, 200));"].}
         # The user sees an actionable refusal; the ACK below keeps the code.
-        var shown = reply
-        if not reply{"ok"}.getBool() and reply{"diagnostic"} != nil and reply{"diagnostic"}.kind == JString:
-          shown = reply.copy()
-          shown["diagnostic"] = %sourceRefusalText(reply["diagnostic"].getStr())
-        done(shown)
+        done(loggedSourceReply(reply))
         if registered != nil:
           registered["status"] = %(if reply{"ok"}.getBool(): "applied" else: "failed")
           if not reply{"ok"}.getBool(): registered["error"] = reply{"diagnostic"}
@@ -436,8 +441,10 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
       {.emit: ["""
         fetch(""", sourceUrl, """, {method:'POST',credentials:'omit',headers:{
           'Content-Type':'application/json','X-IsoNim-Control':""", sourceAuth, """},body:""", sourceBody, """})
-          .then(r=>r.text()).then(""", receiveSourceCallback, """)
-          .catch(()=>""", receiveSourceCallback, """('{"ok":false,"diagnostic":"Source bridge connection failed."}'));
+          .then(r=>r.text()).then(""", receiveSourceCallback, """,error=>{
+            console.warn('IsoNim editor: source request failed:',error);
+            """, receiveSourceCallback, """('{"ok":false,"diagnostic":"source_connection_failed"}');
+          });
       """].}
     if request{"command"}.getStr() in ["inspector-edit", "bindings-save"]:
       var registration = bridge.scope()
@@ -447,7 +454,8 @@ proc installControlBridge*(vm: EditorVM; root: Element): BrowserControlBridge =
       registration["state"] = state
       bridge.fetchRpc(if request{"command"}.getStr() == "bindings-save": "editor.bindings-source" else: "editor.inspector-source", registration, proc(reply: JsonNode) =
         if reply{"result"} == nil:
-          done(%* {"ok": false, "diagnostic": sourceRefusalText(reply{"error", "message"}.getStr("Inspector source admission failed."))})
+          done(loggedSourceReply(%* {"ok": false,
+            "diagnostic": reply{"error", "message"}.getStr(sourceAdmissionFailed)}))
         else:
           registered = reply["result"]
           sendSource())

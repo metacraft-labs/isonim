@@ -112,7 +112,7 @@ proc submit*(vm: CommentPopoverVM; submitProc: CommentSubmitProc) =
   if vm.draft.val.isNone:
     return
   if submitProc == nil:
-    vm.error.val = "no submit handler configured"
+    vm.error.val = "Comments can't be sent in this project."
     return
   let captured = vm
   let draft = vm.draft.val.get

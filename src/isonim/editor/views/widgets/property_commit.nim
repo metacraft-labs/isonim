@@ -550,7 +550,7 @@ proc commitInspectorValue*(vm: EditorVM; property, rawValue: string;
   # than as a rejection, but it still reports.
   if not vm.sourceAdapterReady.val:
     return PropertyCommitOutcome(ok: false,
-      message: "Staged, but no source edit adapter is ready to write it.",
+      message: "This change is not saved. " & vm.sourceNotReadyText(),
       scope: scope, committedValue: normalized)
 
   # Show it. Before anything is written, before anything is debounced: the
@@ -799,7 +799,7 @@ proc inspectorRowWiring*(vm: EditorVM; property: string): InspectorRowWiring =
       if effectiveScope() == sskLocalInstance:
         return selectedPreviewRefusal(capturedProperty)
       return ""
-    if not ready: return "Loading editable properties."
+    if not ready: return vm.sourceNotReadyText()
     let property = vm.inspectorProperty(capturedProperty)
     if property.isSome and property.get.origin == poSetStyle:
       return "Read-only: native source editing does not own this inline declaration."
@@ -894,7 +894,7 @@ proc commitResponsiveOverrideValue*(vm: EditorVM; property, rawValue,
     return refusal(outcome.message, sskSharedClass)
   if not vm.sourceAdapterReady.val:
     return PropertyCommitOutcome(ok: false,
-      message: "Staged, but no source edit adapter is ready to write it.",
+      message: "This change is not saved. " & vm.sourceNotReadyText(),
       scope: sskSharedClass, committedValue: outcome.plan.newValue)
   let previewId =
     if selected.id.len > 0: selected.id

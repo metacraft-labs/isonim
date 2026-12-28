@@ -935,7 +935,7 @@ suite "the shadow editor":
     # admits its own writes (`propertyValueCommitRefusal` asks it only to
     # validate) and the row's wiring calls its bridge without asking, so the
     # editor's own check is all that stands between a refusal that arrives
-    # mid-drag -- the project reloading ("Loading editable properties."), or
+    # mid-drag -- the project reloading ("The project is still loading. ..."), or
     # reporting the declaration as one it does not own -- and the bridge
     # (editor spec "Saving": a refusal at the act changes nothing).
     createRoot proc(dispose: proc()) =
@@ -972,7 +972,7 @@ suite "the shadow editor":
           if prop.name == shadowProperty:
             prop.nativeEditRefusal = "the declaration is generated."
         check vm.selectInspectorElement(refused)
-      for (refuse, why) in [(reloading, "Loading editable properties"),
+      for (refuse, why) in [(reloading, "The project is still loading"),
           (disowned, "the declaration is generated")]:
         vm.sourceAdapterReady.val = true
         check vm.selectInspectorElement(owned)

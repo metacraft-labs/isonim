@@ -747,12 +747,23 @@ suite "Editor ViewModels (M25 edit commands)":
         delete: true)
       let adapterMissing = vm.evaluateCommand(eckSave)
       check adapterMissing.status == ecsDisabled
-      check adapterMissing.diagnostic.contains("adapter")
+      check adapterMissing.diagnostic ==
+        "The editor can't write to this project."
+      # A native inspector project is not ready until its first catalog read:
+      # that passes, unless the read ended without one.
+      vm.hasAsyncSourceProject = true
+      check vm.evaluateCommand(eckSave).diagnostic ==
+        "The project is still loading. Try again in a moment."
+      vm.sourceCatalogMissed = createSignal(true)
+      check vm.evaluateCommand(eckSave).diagnostic ==
+        "The project is not loaded. Reload the page, then try again."
+      vm.sourceCatalogMissed = nil
+      vm.hasAsyncSourceProject = false
 
       vm.sourceAdapterReady.val = true
       let noPendingEdits = vm.evaluateCommand(eckSave)
       check noPendingEdits.status == ecsDisabled
-      check noPendingEdits.diagnostic.contains("pending source edits")
+      check noPendingEdits.diagnostic == "There are no changes to save."
 
       let edit = vm.editCssProperty("padding", "24px", pesLocal)
       check edit.status == pesAccepted

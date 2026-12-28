@@ -918,7 +918,7 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(saveOption).toHaveAttribute("aria-disabled", "true");
     await expect(saveOption).toHaveAttribute(
       "data-command-diagnostic",
-      "There are no pending source edits.",
+      "There are no changes to save.",
     );
     await page.keyboard.press("ArrowDown");
     await expect(commentOption).toHaveAttribute("tabindex", "0");
@@ -943,7 +943,7 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(palette).toHaveAttribute("aria-hidden", "false");
     await expect(
       page.locator("#isonim-command-palette-diagnostic"),
-    ).toContainText("There are no pending source edits.");
+    ).toContainText("There are no changes to save.");
 
     await page.keyboard.press("Escape");
     await expect(palette).toHaveAttribute("aria-hidden", "true");
