@@ -97,6 +97,12 @@ suite "Phase G section_position":
       let before = vm.inspector.selectedElement.val
       for button in buttons:
         check button.attributes.getOrDefault("aria-disabled") == "true"
+        check button.attributes.getOrDefault("title") ==
+          (if "data-position-distribute" in button.attributes:
+             "Distributing is not available yet."
+           elif "data-position-flip" in button.attributes:
+             "Flipping is not available yet."
+           else: "Aligning is not available yet.")
         let active = button.attributes.getOrDefault("data-position-align-active")
         button.fireEvent("click")
         for keyName in ["Enter", " "]:

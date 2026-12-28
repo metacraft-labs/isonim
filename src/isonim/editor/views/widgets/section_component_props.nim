@@ -5,8 +5,8 @@
 ##   When the selection is a component instance, render the component
 ##   schema's variant + state + slot properties as property rows. When
 ##   the selection is NOT a component instance, render the section's
-##   empty-state placeholder ("No component schema bound to this
-##   selection").
+##   empty-state placeholder ("This selection has no component
+##   options.").
 ##
 ## Phase G surfaces a coarse view of the selection's schema-backed
 ## properties; generated stylesheet and token identity keys are not schemas.
@@ -67,7 +67,7 @@ proc mountSectionComponentProps*[R, E](r: R; parent: E; vm: EditorVM) =
       tdiv(ref = emptyEl,
             `data-component-props-empty` = "true",
             padding = "8px 0", font_size = "11px", color = textMuted):
-        text "No component schema bound to this selection"
+        text "This selection has no component options."
   r.appendChild(parent, body)
 
   proc rebuildList(el: ElementRef) =

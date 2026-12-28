@@ -815,6 +815,7 @@ suite "Editor Shell Views (M2)":
       let union = findByAttr(vector, "aria-label", "Vector Union")
       check union != nil
       check union.attributes["data-vector-action"] == "boolean-unite"
+      check union.attributes["title"] == "Union"
 
       # No Save control (editor spec "Saving"); the source write state the
       # Save button used to carry is on the toolbar.

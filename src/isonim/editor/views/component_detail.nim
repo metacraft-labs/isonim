@@ -443,8 +443,7 @@ proc renderComponentStateButton[R, E](r: R; vm: EditorVM;
     result = choiceRow.root
     r.setAttribute(result, "data-component-state-control", state.key)
     r.setAttribute(result, "title",
-      componentStateKindLabel(state.kind) & " state routed through schema " &
-        state.schemaKey)
+      componentStateKindLabel(state.kind) & " state")
     return
 
   let activate = proc() =
@@ -469,8 +468,7 @@ proc renderComponentStateButton[R, E](r: R; vm: EditorVM;
   r.setAttribute(result, "aria-label", "Set component state " & state.key)
   r.setAttribute(result, "data-component-state-control", state.key)
   r.setAttribute(result, "title",
-    componentStateKindLabel(state.kind) & " state routed through schema " &
-      state.schemaKey)
+    componentStateKindLabel(state.kind) & " state")
   r.addEventListener(result, "click", activate)
   r.addEventListener(result, "keydown", activate)
 
@@ -868,7 +866,7 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
           border_radius = "8px",
           background_color = bgSurface)
   r.setAttribute(componentProperties, "aria-label",
-    "Component property schema and variant matrix")
+    "Component options and variants")
   # The component the property panel shows, and the line under its header
   # that says why a commit made there was refused.
   let shownComponent = createSignal("")
@@ -892,7 +890,7 @@ proc renderComponentDetail*[R, E](r: R; vm: EditorVM): E =
   if not renderedVariants:
     let preview = renderGenericComponentPreview[R, E](r,
       "Component preview",
-      "Select a component story from the workspace sidebar.")
+      "Choose a component from the sidebar.")
     let section = renderVariantSection[R, E](r,
       "Component preview",
       "Project-owned component state",

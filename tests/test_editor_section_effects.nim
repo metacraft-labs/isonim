@@ -37,7 +37,11 @@ suite "Phase G section_effects":
       let empty = findByAttr(root, "data-effects-empty", "true")
       check empty != nil
       check empty.styles.getOrDefault("display") == "block"
+      check empty.textContent == "No shadow or filter on this element."
       check findByAttr(root, "data-effects-add", "true") != nil
+      check findByAttr(root, "data-effects-add", "true").attributes
+        .getOrDefault("title") ==
+          "Adding an effect from here is not available yet. Use the rows below."
       dispose()
 
   test "+ Add effect appends an entry and hides the empty-state":

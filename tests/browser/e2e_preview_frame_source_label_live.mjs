@@ -8,7 +8,7 @@
 // little-endian length, then the JSON body). It checks the label:
 //
 //   * labelled hello  -> `[data-preview-frame-source="synthetic"]` is shown and
-//     reads "Synthetic preview: GPUI draws boxes only on Linux";
+//     reads "Simplified preview: on Linux this shows boxes only";
 //   * unlabelled hello -> the label is not shown (a launcher that declares no
 //     frame source, such as a macOS build with the headless renderer).
 //
@@ -43,7 +43,7 @@ const STORY = "/index.html?view=page&storyGroup=Pages" +
   "&story=" + encodeURIComponent("Trip Planner") +
   "&kind=page&index=0&viewport=desktop&zoom=fit";
 const LABEL_SELECTOR = '[data-preview-frame-source="synthetic"]';
-const LABEL_TEXT = "Synthetic preview: GPUI draws boxes only on Linux";
+const LABEL_TEXT = "Simplified preview: on Linux this shows boxes only";
 const captureDir = process.env.PSZ_N20_CAPTURE_DIR || "";
 
 let server = null;

@@ -195,7 +195,7 @@ proc mountSectionLayout*[R, E](r: R; parent: E; vm: EditorVM) =
   proc mountScopeDetails(property: string; wiring: InspectorRowWiring; field: E) =
     proc details(): string =
       let selected = wiring.selectedSourceScope()
-      if selected.isNone: return property & ": no mapped source scope."
+      if selected.isNone: return property & ": it is not known what a change here applies to."
       let choice = selected.get
       result = property & " · " & choice.label & " · Owner: " & choice.ownerLabel
       if choice.sourceFile.len > 0:

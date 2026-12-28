@@ -300,7 +300,7 @@ proc renderChatPanel*[R, E](r: R; vm: EditorVM): E =
       span(font_size = "11px", line_height = "1.5", color = textSecondary):
         text "Use Comment mode to collect review notes, or describe token, variant, typography, spacing, radius, shadow, and state changes here."
       span(font_size = "11px", line_height = "1.5", color = textSecondary):
-        text "Manual Edit mode opens the source-backed inspector in this same sidebar space."
+        text "Edit mode shows the inspector here, so you can change things by hand."
   r.appendChild(messagesArea, empty)
 
   # Inserting a suggestion edits the draft; it does not submit a turn.

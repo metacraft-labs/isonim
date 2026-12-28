@@ -1608,7 +1608,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       .click();
 
     const propertyPanel = page
-      .getByLabel("Component property schema and variant matrix")
+      .getByLabel("Component options and variants")
       .first();
     await expect(propertyPanel).toBeVisible();
     await expect(
@@ -1728,7 +1728,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       .toBe(beforeComponentSchema);
     await page.reload();
     await expect(
-      page.getByLabel("Component property schema and variant matrix").first(),
+      page.getByLabel("Component options and variants").first(),
     ).toBeVisible();
     await expect(
       page.getByRole("button", {
@@ -1786,7 +1786,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       .click();
 
     const propertyPanel = page
-      .getByLabel("Component property schema and variant matrix")
+      .getByLabel("Component options and variants")
       .first();
     await expect(propertyPanel).toBeVisible();
     const previewFrame = page.locator(
@@ -1845,7 +1845,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       .toBe(beforeComponentSchema);
     await page.reload();
     await expect(
-      page.getByLabel("Component property schema and variant matrix").first(),
+      page.getByLabel("Component options and variants").first(),
     ).toBeVisible();
     await expect(
       page

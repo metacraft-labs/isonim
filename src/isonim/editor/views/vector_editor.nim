@@ -230,8 +230,10 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
         tdiv(display = "flex", align_items = "center", gap = "2px",
               background_color = bgSurface, border_radius = "6px",
               padding = "3px", border = "1px solid " & border):
-          for op in [("Union", "boolean-unite"), ("Sub", "boolean-subtract"),
-              ("Inter", "boolean-intersect"), ("Excl", "boolean-exclude")]:
+          for op in [("Union", "boolean-unite", "Union"),
+              ("Sub", "boolean-subtract", "Subtract"),
+              ("Inter", "boolean-intersect", "Intersect"),
+              ("Excl", "boolean-exclude", "Exclude")]:
             let opLabel = op[0]
             let opAction = op[1]
             tdiv(padding = "4px 8px", border_radius = "4px",
@@ -240,7 +242,7 @@ proc renderVectorEditor*[R, E](r: R; vm: EditorVM): E =
                   `role` = "button", tabindex = "0",
                   `aria-label` = "Vector " & opLabel,
                   `data-vector-action` = opAction,
-                  title = opLabel & " via Paper.js path backend"):
+                  title = op[2]):
               text opLabel
         # Zoom / export
         tdiv(display = "flex", align_items = "center", gap = "8px"):

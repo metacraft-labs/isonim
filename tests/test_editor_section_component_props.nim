@@ -87,6 +87,7 @@ suite "Phase G section_component_props":
       let empty = findByAttr(root, "data-component-props-empty", "true")
       check empty != nil
       check empty.styles.getOrDefault("display") == "block"
+      check empty.textContent == "This selection has no component options."
 
       vm.inspector.selectedElement.val = ElementRef(tag: "div",
         properties: @[

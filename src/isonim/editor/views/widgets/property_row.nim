@@ -2217,7 +2217,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
     paste: proc(value: string) = pasteValue(value),
     unavailableReason: proc(): string =
       if cfg.cssProperty.len == 0:
-        "This row is not connected to a source property."
+        "Nothing can be pasted into this row."
       elif cfg.readOnlyReason != nil: cfg.readOnlyReason()
       else: "",
     resetReason: cfg.resetReason,

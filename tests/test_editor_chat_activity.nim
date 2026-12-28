@@ -749,11 +749,11 @@ suite "Full public Harbor event presentation":
       check setting[0].attributes.getOrDefault("aria-checked") == "false"
       var guidanceCount = 0
       proc guidance(node: MockNode) =
-        if node.tag == "span" and node.textContent in ["Manual Edit mode opens the source-backed inspector in this same sidebar space.", "tap to insert"]:
+        if node.tag == "span" and node.textContent in ["Edit mode shows the inspector here, so you can change things by hand.", "tap to insert"]:
           inc guidanceCount
           check node.styles.getOrDefault("color") == textSecondary
         for child in node.children: guidance(child)
-      check panel.textContent.contains("Manual Edit mode opens the source-backed inspector in this same sidebar space.")
+      check panel.textContent.contains("Edit mode shows the inspector here, so you can change things by hand.")
       check panel.textContent.contains("tap to insert")
       guidance(panel)
       check guidanceCount == 2

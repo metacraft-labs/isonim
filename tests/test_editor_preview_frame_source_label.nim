@@ -87,7 +87,7 @@ suite "PSZ-M3 note 20: synthetic frame label":
       check vm.streamingPreview.frameSource.val == "synthetic"
       let (shown, text) = labelState(vm)
       check shown
-      check text == "Synthetic preview: GPUI draws boxes only on Linux"
+      check text == "Simplified preview: on Linux this shows boxes only"
 
   test "a GPUI frame whose launcher declares nothing does not show the label":
     createRoot do (dispose: proc()):

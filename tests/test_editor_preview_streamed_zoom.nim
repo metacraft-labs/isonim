@@ -89,7 +89,7 @@ proc pageStory(): StoryRef =
   StoryRef(group: "Destination", name: "Default", kind: skPage, index: 0)
 
 const
-  syntheticLabelText = "Synthetic preview: GPUI draws boxes only on Linux"
+  syntheticLabelText = "Simplified preview: on Linux this shows boxes only"
     ## The note the page preview shows under a synthetic frame
     ## (``renderPagePreview``, ``frameSourceLabel``).
   textSkipReason = "synthetic source, text needs RS-M14b"

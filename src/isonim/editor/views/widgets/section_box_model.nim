@@ -823,7 +823,7 @@ proc mountSectionBoxModel*[R, E](r: R; parent: E; vm: EditorVM;
       else: none(SourceScopeChoice)
     r.setTextContent(scopeNote,
       if selected.isNone: boxModelFieldLabel(property) & " (" & property &
-        "): no mapped source scope."
+        "): it is not known what a change here applies to."
       else: boxModelFieldLabel(property) & " (" & property & ") · " &
         selected.get.label & " · Owner: " & selected.get.ownerLabel)
     # The same, where it is asked for: on the scope chips' tooltip (the

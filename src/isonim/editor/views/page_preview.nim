@@ -288,7 +288,7 @@ proc renderPagePreview*[R, E](r: R; vm: EditorVM): E =
           text_overflow = "ellipsis",
           max_width = "calc(100% - 16px)",
           display = "none"):
-      text "Synthetic preview: GPUI draws boxes only on Linux"
+      text "Simplified preview: on Linux this shows boxes only"
   discard frameSourceNode
   r.appendChild(zoomStage, frameSourceLabel)
   # PSZ-M3 note 22: the note that replaces a frame the renderer fell back from.

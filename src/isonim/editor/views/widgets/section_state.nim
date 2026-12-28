@@ -62,7 +62,7 @@ proc mountSectionState*[R, E](r: R; parent: E; vm: EditorVM) =
       tdiv(ref = emptyEl,
             `data-state-empty` = "true",
             padding = "8px 0", font_size = "11px", color = textMuted):
-        text "No reactive state in selection"
+        text "This selection has no states to switch."
   r.appendChild(parent, body)
 
   var renderedTarget: StateFocusTarget

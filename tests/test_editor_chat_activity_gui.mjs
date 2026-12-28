@@ -448,7 +448,7 @@ try{
     await mountedReady(designPage,`navigation-design-${width}`);
     const approval=designPage.getByRole('checkbox',{name:'Require approval for agent navigation',exact:true});
     const help=designPage.locator('[data-editor-control-approval-help="true"]');
-    const manual=designPage.getByText('Manual Edit mode opens the source-backed inspector in this same sidebar space.',{exact:true});
+    const manual=designPage.getByText('Edit mode shows the inspector here, so you can change things by hand.',{exact:true});
     const hint=designPage.getByText('tap to insert',{exact:true});
     assert.equal(await help.innerText(),'Turn off to let the agent focus, select, and highlight items automatically.');
     assert.equal(await approval.getAttribute('aria-describedby'),await help.getAttribute('id'));

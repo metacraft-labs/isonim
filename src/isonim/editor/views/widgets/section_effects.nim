@@ -86,7 +86,7 @@ proc mountSectionEffects*[R, E](r: R; parent: E; vm: EditorVM) =
             padding = "8px 0",
             font_size = "11px",
             color = textMuted):
-        text "No effect values exposed by this selection."
+        text "No shadow or filter on this element."
       tdiv(`data-effects-readonly-message` = "true", role = "note",
             font_size = "11px", color = textMuted):
         text "This list summarises the effects. Edit the shadow, filters " &
@@ -97,7 +97,8 @@ proc mountSectionEffects*[R, E](r: R; parent: E; vm: EditorVM) =
             `data-effects-add` = "true",
             `aria-label` = "Add effect",
             `aria-disabled` = "true",
-            title = "Effect source editing is unavailable in the inspector.",
+            title = "Adding an effect from here is not available yet. " &
+              "Use the rows below.",
             display = "flex", align_items = "center",
             justify_content = "center",
             height = "26px",

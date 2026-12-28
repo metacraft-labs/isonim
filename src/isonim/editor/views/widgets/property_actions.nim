@@ -70,8 +70,7 @@ type
 
 const
   propertyResetUnavailableReason* =
-    "Reset returns the property to its token, class or inherited value. " &
-    "This property is not connected to a source writer, so Reset is unavailable."
+    "Reset is not available for this property."
   menuBg = "var(--isonim-bg-popup, #FCFBF8)"
   menuBorder = "var(--isonim-border-popup, #E5E0D7)"
   itemColor = "var(--isonim-text-primary, #1D1C1A)"

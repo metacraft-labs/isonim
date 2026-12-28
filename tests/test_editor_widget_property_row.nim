@@ -86,6 +86,11 @@ const
 #  parser shows up alongside the widget assertions.
 # --------------------------------------------------------------------------- #
 
+suite "Scope tooltip":
+  test "a field with no known scope says so in plain words":
+    check sourceScopeDetails(none(SourceScopeChoice)) ==
+      "It is not known what a change here applies to."
+
 suite "Phase D property_row evalMathExpr":
 
   test "bare integer parses":

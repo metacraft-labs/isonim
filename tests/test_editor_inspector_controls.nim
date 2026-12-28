@@ -331,6 +331,8 @@ suite "property copy / paste / reset":
       need(reset)
       check reset.attributes.getOrDefault("aria-disabled") == "true"
       check reset.attributes.getOrDefault("title") == propertyResetUnavailableReason
+      check propertyResetUnavailableReason ==
+        "Reset is not available for this property."
       reset.fireEvent("click")
       check findByAttr(menu, "data-property-actions-message", "true").textContent ==
         propertyResetUnavailableReason

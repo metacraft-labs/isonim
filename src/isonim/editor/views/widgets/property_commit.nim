@@ -62,7 +62,7 @@ func sourceScopeAbbrev*(kind: SourceScopeChoiceKind): string =
 func sourceScopeDetails*(selected: Option[SourceScopeChoice]): string =
   ## Where the scope a field commits at lives: the scope chip's tooltip.
   ## These lines used to sit under every field as a note.
-  if selected.isNone: return "No mapped source scope."
+  if selected.isNone: return "It is not known what a change here applies to."
   let choice = selected.get
   result = choice.label
   if choice.ownerLabel.len > 0: result.add " \xC2\xB7 Owner: " & choice.ownerLabel

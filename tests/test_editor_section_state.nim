@@ -37,6 +37,7 @@ suite "Phase G section_state":
       let empty = findByAttr(root, "data-state-empty", "true")
       check empty != nil
       check empty.styles.getOrDefault("display") == "block"
+      check empty.textContent == "This selection has no states to switch."
       dispose()
 
   test "isReactiveStateProperty flags setStyle origin + signal: marker":
