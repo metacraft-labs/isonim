@@ -1,7 +1,12 @@
-"""Exact filesystem custody for the registered-handler historical byte control.
+"""Exact filesystem custody for the registered-handler byte control.
 
 These assertions authenticate whole core graphs, not a guessed import closure.
 Compiler Processing provenance is checked separately on successful real builds.
+
+The byte control compares the current core with the same core without the
+registered-handler feature (`without_feature`), not with a fixed historical
+commit: a fixed commit stops matching the rest of the core at the next core
+change, after which the control cannot run at all.
 """
 from contextlib import contextmanager
 from pathlib import Path
@@ -10,6 +15,9 @@ import re
 import subprocess
 
 OWNER = "isonim/core/nondet.nim"
+FEATURE_DEFINE = "isonimInternalRegisteredHandlers"
+_INLINE = re.compile(r'\(when defined\(' + FEATURE_DEFINE + r'\): """.*?""" else: ""\)')
+_BLOCK_HEAD = "when defined(js) and defined(" + FEATURE_DEFINE + "):"
 
 def digest(body):
     return hashlib.sha256(body).hexdigest()
@@ -23,6 +31,39 @@ def identities(graph):
 
 def authenticate(scope, expected):
     assert identities(bodies(scope)) == expected, "exact expected core phase inventory"
+
+def without_feature(owner_body):
+    """`nondet.nim` with every piece guarded by the feature's define removed.
+
+    Two pieces exist: the `callRegistered` entry spliced into the listener
+    table by an inline `when`, replaced by an empty string; and the `when`
+    block declaring the call, whose lines become empty. Line positions are
+    kept, because debug JavaScript carries source line numbers; a define-off
+    build of the result is what the core emits without the feature. Raises
+    when the pieces are not found exactly once, or the define survives.
+    """
+    text = owner_body.decode()
+    text, inline = _INLINE.subn('""', text)
+    assert inline == 1, "one inline registered-handler splice"
+    lines = text.split("\n")
+    heads = [i for i, line in enumerate(lines) if line == _BLOCK_HEAD]
+    assert len(heads) == 1, "one registered-handler declaration block"
+    i = heads[0]
+    lines[i] = ""
+    i += 1
+    while i < len(lines) and (lines[i] == "" or lines[i].startswith(" ")):
+        lines[i] = ""
+        i += 1
+    result = "\n".join(lines).encode()
+    assert FEATURE_DEFINE.encode() not in result, "no registered-handler define left"
+    assert result.count(b"\n") == owner_body.count(b"\n"), "line positions kept"
+    return result
+
+def feature_removed_graph(candidate):
+    """The candidate core with the feature removed from its owner only."""
+    graph = dict(candidate)
+    graph[OWNER] = without_feature(candidate[OWNER])
+    return graph
 
 def historical_graph(repo, revision):
     # Git objects, never a worktree or an implicit promisor fetch.

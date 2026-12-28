@@ -3528,6 +3528,10 @@ test-client-target-resolver: build-tailwind
 test-registered-handler:
     python3 tools/test_registered_handler.py
 
+# The original qualification (1d642b52 against 239e39fe), from Git objects.
+test-registered-handler-historical:
+    python3 tools/test_registered_handler.py --historical
+
 # Private actual-owner document loading; real parser/resource/upload boundaries.
 test-record-document-progress-owner:
     python3 tools/test_record_document_progress_owner.py

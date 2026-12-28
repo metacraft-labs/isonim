@@ -4,11 +4,26 @@
 No alternate listener registry, fake DOM, owner or Replay cursor is used. The
 finite production source inverses share the unchanged browser assertions with
 fresh genuine companions. Output, inputs and command refusals are retained.
+
+Two modes. By default (`just test-registered-handler`) it tests the current
+core: the candidate is the working tree, and the define-off byte control
+compares it with the same core without the registered-handler feature
+(`registered_handler_core.without_feature`). With `--historical`
+(`just test-registered-handler-historical`) it repeats the original
+qualification from Git objects: the core of the qualified commit against its
+parent's, both read with `git cat-file`, so it does not depend on the working
+tree's core. The compiler, nim-everywhere, Chromium and the browser test are
+today's in both modes.
 """
 from pathlib import Path
 import hashlib,itertools,json,os,re,shlex,shutil,subprocess,sys,tempfile,time
-from registered_handler_core import (OWNER, bodies, identities, authenticate, historical_graph,
- conserve_common, phase, administrative_controls, processed_modules, reject_added_imports)
+from registered_handler_core import (OWNER, bodies, identities, authenticate, feature_removed_graph,
+ historical_graph, install, conserve_common, phase, administrative_controls, processed_modules,
+ reject_added_imports)
+HISTORICAL='--historical' in sys.argv[1:]
+# The qualified change (registered handlers called directly) and its parent.
+QUALIFIED='1d642b5280b2b4f9b5928266641f0bba06078dcc'
+HISTORICAL_PARENT='239e39febd3a5a2b9810cabb5915ce6c6b8ee291'
 expected_graphs={}
 ROOT=Path(__file__).resolve().parent.parent
 OUT_PARENT=Path(os.environ.get('REGISTERED_EVIDENCE',str(ROOT/'build/registered-handler-evidence')))
@@ -134,12 +149,19 @@ if not (OUT/'source').exists():
  (OUT/'source/isonim').mkdir(parents=True)
  # Only the genuine core module scope imported by these fixtures is copied.
  # Renderer/site/Yoga corpora are not inputs to this private operation.
- shutil.copytree(ROOT/'src/isonim/core',OUT/'source/isonim/core')
-candidate_graph=bodies(ROOT/'src')
+ if HISTORICAL:install(OUT/'source',historical_graph(ROOT,QUALIFIED))
+ else:shutil.copytree(ROOT/'src/isonim/core',OUT/'source/isonim/core')
+candidate_graph=historical_graph(ROOT,QUALIFIED) if HISTORICAL else bodies(ROOT/'src')
 expected_graphs[str((OUT/'source').resolve())]=identities(candidate_graph)
 authenticate(OUT/'source',identities(candidate_graph))
 FIX=OUT/'fixtures';FIX.mkdir(exist_ok=True)
+if HISTORICAL:
+ qualified=subprocess.check_output(['git','show',QUALIFIED+':tests/test_registered_handler.mjs'],cwd=ROOT,env=os.environ|{'GIT_NO_LAZY_FETCH':'1'})
+ assert qualified==(ROOT/'tests/test_registered_handler.mjs').read_bytes(),'browser test differs from the qualified commit'
 for name in ['registered_handler.nim','registered_handler_native.nim']:
+ if HISTORICAL:
+  qualified=subprocess.check_output(['git','show',QUALIFIED+':tests/fixtures/'+name],cwd=ROOT,env=os.environ|{'GIT_NO_LAZY_FETCH':'1'})
+  assert qualified==(ROOT/'tests/fixtures'/name).read_bytes(),'fixture differs from the qualified commit: '+name
  if (FIX/name).exists():assert (FIX/name).read_bytes()==(ROOT/'tests/fixtures'/name).read_bytes(),'fixture drift on resume'
  else:shutil.copyfile(ROOT/'tests/fixtures'/name,FIX/name)
 # Snapshot the real wrapper/engine/stdlib and source before compilation, and the
@@ -169,7 +191,7 @@ else:(OUT/'INPUTS-BEFORE.json').write_text(json.dumps(bindings,sort_keys=True,in
 source_before=snapshot('source-before',OUT/'source')
 guard('owning-core-bindings')
 owning_core={'isonim/core/'+key:value for key,value in snapshot('owning-core-before',ROOT/'src/isonim/core').items()}
-assert source_before==owning_core,'exact current owning core bodies before consumers'
+if not HISTORICAL:assert source_before==owning_core,'exact current owning core bodies before consumers'
 
 def native_build_metadata(output,cache):
  candidates=[]
@@ -321,15 +343,19 @@ for name,a,b,case,oracle in mutants:
  (src/'isonim/core/nondet.nim').write_text(replacement)
 (OUT/'MUTANT-SITES.json').write_text(json.dumps([dict(name=n,before=a,after=b,case=c,oracle=o)for n,a,b,c,o in mutants],indent=2))
 
-# Genuine parent source comes from the owning Git object, never dirty worktree.
-parent='239e39febd3a5a2b9810cabb5915ce6c6b8ee291'
+# The baseline is the current core without the feature: nondet.nim with every
+# piece under its define removed, line positions kept. It compares what the
+# feature adds when the define is off, for whatever the rest of the core is.
+# (A fixed historical parent, 239e39fe, was used until 2026-12-28; it stopped
+# matching the rest of the core at the next core commit.)
 guard('parent-source')
-parent_graph=historical_graph(ROOT,parent)
+parent_graph=historical_graph(ROOT,HISTORICAL_PARENT) if HISTORICAL else feature_removed_graph(candidate_graph)
 original=parent_graph[OWNER]
-(OUT/'GENUINE-PARENT-nondet.nim').write_bytes(original)
+assert original!=candidate_graph[OWNER],'feature-removed owner differs from the candidate'
+(OUT/'FEATURE-REMOVED-nondet.nim').write_bytes(original)
 conserve_common(parent_graph,candidate_graph)
 additions=set(candidate_graph)-set(parent_graph)
-(OUT/'CORE-PHASES.json').write_text(json.dumps(dict(parent=parent,parentGraph=identities(parent_graph),candidateGraph=identities(candidate_graph),additions=sorted(additions)),indent=2))
+(OUT/'CORE-PHASES.json').write_text(json.dumps(dict(parent=HISTORICAL_PARENT if HISTORICAL else 'feature-removed',parentGraph=identities(parent_graph),candidateGraph=identities(candidate_graph),additions=sorted(additions)),indent=2))
 controls=administrative_controls(parent_graph,candidate_graph,OUT)
 (OUT/'ADMINISTRATIVE-CONTROLS.json').write_text(json.dumps(controls,indent=2))
 # A real compiling new-leaf import must be observed and rejected. This is an
