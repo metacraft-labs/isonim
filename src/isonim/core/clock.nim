@@ -25,24 +25,43 @@ type
   ClockBase* = ref object of RootObj
     ## Base type for all clocks.
     dispatchSequence*: uint64
+      ## How many dispatches this clock has delivered: each timer callback,
+      ## animation frame, fetch settlement and event delivered through
+      ## `listen` counts one; a microtask belongs to the dispatch that queued it.
     when defined(isonimRecordable):
       randomDrawCount*: uint64
+        ## How many `random`/`randomFloat` draws were taken from this backend.
       checkpointDispatch*: proc()
+        ## Called by `beginDispatch` after each count, when set: the hook of
+        ## the checkpoint session observing this clock, nil otherwise.
     lastTimerId: int
     kind: ClockKind
     ## Boundary backend state shared by RealClock and TestClock.
     when defined(isonimNondetCoverage):
       seamCalls*: Table[string, int] ## Explicit test coverage instrumentation only.
     scripted*: bool
+      ## True for a test backend: read seams answer from `reads`, never from
+      ## the browser or the OS.
     reads*: Table[string, seq[JsonNode]]
+      ## Scripted answers per seam name; each read consumes the first.
     randomState*: Rand
+      ## The seeded generator `random` and `randomFloat` draw from.
     bootEnv*: JsonNode
+      ## The boot environment snapshot `env` returns copies of; nil until read.
     storage*: Table[string, string]
+      ## `storageSet`'s writes on a scripted backend, key to value.
     nativeLocation*: string
+      ## The last URL `pushState`/`replaceState` passed on a scripted backend.
     nextHandle*: int
+      ## The last handle issued by `scheduleAt`, `scheduleEvery` or
+      ## `requestFrame`.
     seamTimers*: Table[int, int]
+      ## Pending seam timers: handle to this clock's timer id.
     frameCancels*: Table[int, proc()]
+      ## Pending animation frames: handle to the proc that cancels the frame.
     fetchResponse*: proc(request: HttpRequest): neTime.PlatformFuture[HttpResponse]
+      ## When set, answers `fetch` instead of the network; a scripted backend
+      ## must set it before fetching, and its JS `browserFetch` uses it too.
 
   RealClock* = ref object of ClockBase
     ## Production clock using real system time.
@@ -52,18 +71,25 @@ type
     ## Deterministic clock for testing.
     ## Time only advances via explicit advance() or setTime() calls.
     currentTime*: float64
+      ## The clock's time in milliseconds; moved by `advance` and `setTime`.
     scheduled: seq[ScheduledCallback]  ## Sorted by time
     nextId: int
 
 # Current global clock (thread-local)
 var currentClock* {.threadvar.}: ClockBase
+  ## The clock (and nondet backend) selected on this thread; nil until one
+  ## is installed.
 
 when defined(isonimRecordable):
   template beginDispatch*(clock: ClockBase) =
+    ## Count one dispatch on `clock` and call its `checkpointDispatch` hook
+    ## when set. Only in builds with `-d:isonimRecordable`.
     inc clock.dispatchSequence
     if clock.checkpointDispatch != nil: clock.checkpointDispatch()
 
 method now*(clock: ClockBase): float64 {.base.} =
+  ## The clock's time in milliseconds. The base raises `ValueError`: a clock
+  ## type without a time source of its own cannot answer.
   raise newException(ValueError, "clock backend has no time source")
 
 proc rawClockNow(): float64 {.tags: [neTime.RawNondet].} =
@@ -84,9 +110,13 @@ method now*(clock: TestClock): float64 =
   clock.currentTime
 
 method schedule*(clock: ClockBase; callback: proc(); delayMs: float64): int {.base.} =
+  ## Run `callback` after `delayMs`; returns an id for `cancel`. The base
+  ## raises `ValueError`: a clock type without a timer source cannot schedule.
   raise newException(ValueError, "clock backend has no timer source")
 
 method cancel*(clock: ClockBase; id: int) {.base.} =
+  ## Cancel the pending callback `id`. The base raises `ValueError`: a clock
+  ## type without a timer source has nothing to cancel.
   raise newException(ValueError, "clock backend has no cancellation source")
 
 method schedule*(clock: RealClock; callback: proc(); delayMs: float64): int =
@@ -121,6 +151,8 @@ method scheduleMicrotask*(clock: RealClock; callback: proc()): int =
   id
 
 method cancel*(clock: RealClock; id: int) =
+  ## Cancel a pending platform timer or microtask by its id; an id that
+  ## already ran or was cancelled is ignored.
   if id in clock.platformTimers:
     neTime.cancelTimer(clock.platformTimers[id])
     clock.platformTimers.del(id)
@@ -165,9 +197,12 @@ proc setTime*(clock: TestClock; t: float64) =
     clock.currentTime = t
 
 proc newTestClock*(startTime: float64 = 0.0): TestClock =
+  ## A scripted test clock at `startTime` ms, with no pending callbacks;
+  ## its timer ids start at 1.
   TestClock(kind: ckTest, scripted: true, currentTime: startTime, scheduled: @[], nextId: 1)
 
 proc newRealClock*(): RealClock =
+  ## A clock on the platform's monotonic time and timers (not scripted).
   RealClock(kind: ckReal)
 
 when defined(js) and not defined(isonimDirectNondet):

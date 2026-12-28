@@ -4,3 +4,6 @@
 import std/jsffi
 
 proc resolveIidLookup*(iid: cstring): JsObject {.importjs: "((iid) => { globalThis.__isonimValidateIids(iid); return globalThis.__isonimIids.get(iid)?.deref() || null; })(#)".}
+  ## The element currently holding stable id `iid`, or null when none is
+  ## alive. Revalidates that id's claims first, so it throws when two mounted
+  ## elements hold it. Needs the web renderer's registry (`isonimStableIds`).

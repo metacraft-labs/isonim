@@ -8,10 +8,17 @@ when defined(js): import std/jsffi
 
 type
   SignalRegistration* = ref object
+    ## The registry's metadata for one signal: never a reference to it.
     ordinal*: int
+      ## Creation order within the current recording, from 1.
     writes*: uint64
+      ## How many accepted writes the signal has had; hashed in place of the
+      ## value when the value has no stable contribution (`"writes"`).
     active*: bool
+      ## False once the signal or its owner is gone; inactive entries are
+      ## skipped by the hash and dropped by `liveSignalCount`.
     typeName*: string
+      ## The name of the signal's value type.
     when defined(js):
       weak: JsObject
       contribution: proc(value: JsObject): string
@@ -22,10 +29,15 @@ type
         ## ownership. Cleared by that field's destructor before deallocation.
       contribution: proc(value: pointer): string {.nimcall.}
   SignalLease* = object
+    ## A signal's handle on its registration. On native its destructor marks
+    ## the registration inactive before the signal's memory is released.
     registration*: SignalRegistration
+      ## The registration this lease keeps current.
 
 when not defined(js):
   proc `=destroy`*(lease: var SignalLease) =
+    ## When `lease` is the field `bindSignalLease` bound, deactivate its
+    ## registration and clear the raw address; a copy only drops its reference.
     if lease.registration != nil and
         lease.registration.leaseAddress == cast[pointer](addr lease):
       lease.registration.active = false
@@ -161,6 +173,9 @@ when defined(js):
   proc deref(value: JsObject): JsObject {.importjs: "(#.deref() || null)".}
   proc registerSignal*(value: JsObject; typeName: string;
       contribution: proc(value: JsObject): string): SignalRegistration =
+    ## Register a signal (JS): held through a `WeakRef`, so the registry never
+    ## keeps it alive. Returns the active entry with the next ordinal;
+    ## `contribution` renders its value for `signalStateHash`.
     inc nextOrdinal
     result = SignalRegistration(ordinal: nextOrdinal, active: true,
       typeName: typeName, weak: weakRef(value), contribution: contribution)
@@ -168,6 +183,9 @@ when defined(js):
 else:
   proc registerSignal*(value: pointer; typeName: string;
       contribution: proc(value: pointer): string {.nimcall.}): SignalRegistration =
+    ## Register a signal (native) by its raw address, which the signal's lease
+    ## clears before release. Returns the active entry with the next ordinal;
+    ## `contribution` renders its value for `signalStateHash`.
     inc nextOrdinal
     result = SignalRegistration(ordinal: nextOrdinal, active: true,
       typeName: typeName, address: value, contribution: contribution)
@@ -184,6 +202,9 @@ proc liveSignalCount*(): int =
   live.len
 
 proc signalStateHash*(randomDraws: uint64): string =
+  ## FNV-1a hash (8 hex digits) of every live signal's ordinal, type name and
+  ## value contribution (or write count), in ordinal order, then of
+  ## `randomDraws`. Compacts the registry first, as `liveSignalCount` does.
   discard liveSignalCount()
   # Copy metadata into a separate sequence. An alias would let JS additions
   # extend this traversal; a contributor may also compact the global registry.

@@ -101,7 +101,9 @@ type
     ops*: array[BoundaryOp, int]
       ## crossings, per operation
     opcodeBytes*: int64
+      ## one byte per operation: the opcode
     handleBytes*: int64
+      ## `HandleWidth` bytes per node handle argument
     lengthBytes*: int64
       ## the 4-byte length prefixes — separated from `payloadBytes` because a
       ## boundary that carries many SHORT strings pays a different share of
@@ -110,9 +112,13 @@ type
     payloadBytes*: int64
       ## the UTF-8 string bytes themselves
     stringArgs*: int64
+      ## how many string arguments the operations carried
     handleArgs*: int64
+      ## how many node handle arguments the operations carried
     encodeNs*: int64
+      ## nanoseconds spent writing the frames (only while `meterCodec` is on)
     decodeNs*: int64
+      ## nanoseconds spent reading the strings back out of them (likewise)
     decodedStrings*: int64
       ## how many strings the decode actually reconstructed. A decode timing
       ## over zero reconstructed strings is a timing of a loop that did not
@@ -142,6 +148,7 @@ var meterCodec* = false
   ## encode is not, so a caller measuring the view's own wall time can count
   ## without paying for the codec.
 var meter*: BoundaryMeter
+  ## The tally `noteOp` adds to; `resetMeter` zeroes it.
 
 
 # ---------------------------------------------------------------------------
@@ -284,9 +291,12 @@ proc resetMeter*() =
   bmReset()
 
 proc totalBytes*(m: BoundaryMeter): int64 =
+  ## Every byte the recorded operations occupy on the wire: opcodes, node
+  ## handles, length prefixes and UTF-8 payload.
   m.opcodeBytes + m.handleBytes + m.lengthBytes + m.payloadBytes
 
 proc totalCrossings*(m: BoundaryMeter): int =
+  ## How many renderer operations were recorded, over every `BoundaryOp`.
   for op in BoundaryOp:
     result += m.ops[op]
 

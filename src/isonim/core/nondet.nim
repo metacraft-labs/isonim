@@ -53,33 +53,65 @@ var isonimDirect = {
 
 type
   ClockEffect* = object of RootEffect
+    ## Effect tag of the clock seams: reading time (`now`, `nowMs`,
+    ## `wallNow`) and scheduling or cancelling timers and frames.
   RandomEffect* = object of RootEffect
+    ## Effect tag of the randomness seams: `random`, `randomFloat` and
+    ## `randomUuid`.
   NetEffect* = object of RootEffect
+    ## Effect tag of the network seams: `fetch` and, on JS, `browserFetch`.
   StorageEffect* = object of RootEffect
+    ## Effect tag of the storage seams: `storageGet`, `storageSet` and
+    ## `cookieGet`.
   LayoutEffect* = object of RootEffect
+    ## Effect tag of the layout reads: `measure`, `clientSize`, `viewport`
+    ## and `matchMedia`.
   DomEventEffect* = object of RootEffect
+    ## Effect tag of the document seams: location and history (`location`,
+    ## `pushState`, `replaceState`), the boot environment (`env`) and, on
+    ## JS, event listeners and the recorded event coordinates.
   Rect* = object
+    ## A rectangle in CSS pixels. `measure` returns an element's bounding
+    ## client rectangle (relative to the viewport); `viewport` returns the
+    ## window's inner size at origin (0, 0).
     x*, y*, width*, height*: float64
+      ## The top-left corner (`x`, `y`) and the size of the rectangle.
   ClientSize* = object
     ## An element's `clientWidth` and `clientHeight`: the layout box without
     ## the scrollbar gutter, not the bounding rectangle `measure` returns.
     width*, height*: int
+      ## Whole CSS pixels, as the DOM reports `clientWidth`/`clientHeight`.
   NondetBackend* = ClockBase
+    ## The backend every seam here goes through: the selected clock
+    ## (`currentClock`) with its boundary state (scripted reads, the seeded
+    ## generator, the boot snapshot, pending timers and frames). A real
+    ## backend asks the browser or the OS; a scripted one, its script.
 
 const seamTable* = ["now", "wallNow", "scheduleAt", "scheduleEvery",
   "requestFrame", "cancel", "random", "randomFloat", "fetch",
   "storageGet", "storageSet", "cookieGet", "measure", "clientSize", "viewport",
   "matchMedia", "location", "pushState", "replaceState", "env", "randomUuid"]
+  ## The names of the public seams, as `script` keys them and as the
+  ## `-d:isonimNondetCoverage` counters (`seamCalls`) record them.
 
 proc install*(b: NondetBackend)
+  ## Select `b` as the current backend (`currentClock`) and route
+  ## nim-everywhere's platform hook (monotonic time, timers, microtasks,
+  ## fetch) through it. Installing nil clears both the selection and the hook.
 
 proc clock*(b: NondetBackend): ClockBase = b
+  ## The backend as its clock. `NondetBackend` is `ClockBase`, so this is
+  ## the same object.
 
 proc newRealBackend*(seed: int64): NondetBackend =
   ## Bootstrap supplies the hydration seed when present.
   result = newRealClock()
   result.randomState = initRand(seed)
 proc newTestBackend*(startMs = 0.0; seed = 1'i64): NondetBackend =
+  ## A scripted backend on a `TestClock` that starts at `startMs` and moves
+  ## only when advanced. Every read seam, `random` included, answers from
+  ## `script` (a missing answer raises `ValueError`); `seed` seeds the
+  ## generator the backend carries.
   result = newTestClock(startMs)
   result.randomState = initRand(seed)
 when defined(js):
@@ -90,6 +122,10 @@ else:
     if not urandom(bytes): raise newException(IOError, "cannot seed page randomness")
     for i, value in bytes: result = result or (int64(value) shl (i * 8))
 proc backend*(): NondetBackend =
+  ## The current backend. With none selected it installs a real backend
+  ## seeded with the page seed (JS: the hydration seed, created from
+  ## `crypto.getRandomValues` when absent; native: OS randomness, `IOError`
+  ## when unavailable); a clock selected without the hook gets the hook.
   if currentClock == nil: install(newRealBackend(pageSeed()))
   elif currentBackendHook == nil: install(currentClock)
   currentClock
@@ -100,6 +136,9 @@ template note(name: string) =
     let selected = backend()
     selected.seamCalls[name] = selected.seamCalls.getOrDefault(name) + 1
 proc script*(b: NondetBackend; name: string; values: seq[JsonNode]) =
+  ## Set the answers of seam `name` (a `seamTable` name) on a scripted
+  ## backend, replacing any left: each read consumes the first value.
+  ## Raises `ValueError` when `b` is not scripted.
   if not b.scripted: raise newException(ValueError, "not a scripted backend")
   b.reads[name] = values
 proc read(b: NondetBackend; name: string): JsonNode =
@@ -108,6 +147,9 @@ proc read(b: NondetBackend; name: string): JsonNode =
   result = b.reads[name][0]
   b.reads[name].delete(0)
 proc now*(): MonoTime {.tags: [ClockEffect].} =
+  ## The backend clock's monotonic time: `performance.now()` on JS and the
+  ## OS monotonic clock on native for a real backend, the test clock's own
+  ## time for a scripted one. Only differences between readings mean anything.
   when directNondet:
     var epoch: MonoTime
     return epoch + initDuration(nanoseconds = int64(directNow() * 1_000_000))
@@ -127,6 +169,9 @@ proc nowMs*(): float64 {.tags: [ClockEffect].} =
       note("now")
       return backend().now()
 proc wallNow*(): Time {.tags: [ClockEffect].} =
+  ## The wall-clock time. A real backend asks the system (`getTime`); a
+  ## scripted backend reads Unix seconds (a float) from its script; a read
+  ## replay answers from its log.
   {.cast(tags: []).}:
     note("wallNow")
     let b = backend()
@@ -150,6 +195,9 @@ proc scheduleAt*(afterMs: float64; cb: proc()): int {.tags: [ClockEffect].} =
         cb(), afterMs)
       id
 proc cancel*(id: int) {.tags: [ClockEffect].} =
+  ## Cancel a pending `scheduleAt`, `scheduleEvery` or `requestFrame` by the
+  ## handle it returned. A handle that already fired or was cancelled is
+  ## ignored.
   when directNondet:
     directCancel(id)
     return
@@ -164,6 +212,10 @@ proc cancel*(id: int) {.tags: [ClockEffect].} =
         b.cancel(b.seamTimers[id])
         b.seamTimers.del(id)
 proc scheduleEvery*(intervalMs: float64; cb: proc()): int {.tags: [ClockEffect].} =
+  ## Run `cb` every `intervalMs` on the backend clock until `cancel(id)`;
+  ## returns that handle. The next run is armed after `cb` returns, so a
+  ## callback that cancels itself does not run again. Raises `ValueError`
+  ## for an interval that is not positive.
   when directNondet:
     if intervalMs <= 0: raise newException(ValueError, "interval must be positive")
     return directEvery(intervalMs, cb)
@@ -209,6 +261,10 @@ proc requestFrameObservation(cb: proc(observation: FrameObservation)): int =
   scheduleAt(16, proc() = cb((browserTimestamp: none(float64))))
 
 proc requestFrame*(cb: proc()): int {.tags: [ClockEffect].} =
+  ## Run `cb` once before the next frame; returns a handle for `cancel`.
+  ## A real JS backend uses `requestAnimationFrame` and counts the frame as
+  ## a dispatch; a scripted backend and native use a 16 ms timer on the
+  ## backend clock; a read replay delivers frames from its log.
   when directNondet:
     return directFrame(cb)
   else:
@@ -216,6 +272,9 @@ proc requestFrame*(cb: proc()): int {.tags: [ClockEffect].} =
       note("requestFrame")
       requestFrameObservation(proc(observation: FrameObservation) = cb())
 proc random*(): uint64 {.tags: [RandomEffect].} =
+  ## The next 64-bit value of the page's seeded generator; a scripted
+  ## backend reads it (an integer) from its script. A read replay refuses
+  ## it. Not for identifiers that must not collide: use `randomUuid`.
   {.cast(tags: []).}:
     refuseReadReplay(currentClock, "random")
     note("random")
@@ -228,6 +287,9 @@ proc random*(): uint64 {.tags: [RandomEffect].} =
       if b.scripted: return uint64(b.read("random").getBiggestInt())
       b.randomState.next()
 proc randomFloat*(): float64 {.tags: [RandomEffect].} =
+  ## A float in `0.0 .. 1.0` (both inclusive) from the page's seeded
+  ## generator, the same seam as `random`: a scripted backend reads it from
+  ## its script, a read replay refuses it.
   {.cast(tags: []).}:
     refuseReadReplay(currentClock, "randomFloat")
     note("randomFloat")
@@ -273,6 +335,10 @@ when defined(js):
   proc settled[T](future: Future[T]; cb: proc()): Future[T]
       {.importjs: "(function(f,cb){return f.then(function(v){cb();return v;},function(e){cb();throw e;});})(#,#)".}
 proc fetch*(request: HttpRequest): PlatformFuture[HttpResponse] {.tags: [NetEffect].} =
+  ## Send one HTTP request through the backend: its `fetchResponse` answers
+  ## when set (a scripted backend without one raises `ValueError`), else
+  ## nim-everywhere's platform fetch does. The settlement counts as a
+  ## dispatch. A read replay refuses it.
   {.cast(tags: []).}:
     refuseReadReplay(currentClock, "fetch")
     note("fetch")
@@ -317,6 +383,9 @@ proc installBridge() =
     fetch: proc(request: HttpRequest): PlatformFuture[HttpResponse] = fetch(request)))
 
 proc install*(b: NondetBackend) =
+  ## Select `b` as the current backend (`currentClock`) and route
+  ## nim-everywhere's platform hook (monotonic time, timers, microtasks,
+  ## fetch) through it. Installing nil clears both the selection and the hook.
   currentClock = b
   if b == nil: installBackendHook(nil)
   else: installBridge()
@@ -365,10 +434,17 @@ proc storageObservation(key: string): StorageObservation =
   (present: not observed.isNil and observed.kind != JNull, value: observed.getStr())
 
 proc storageGet*(key: string): string {.tags: [StorageEffect].} =
+  ## The `localStorage` value of `key`, "" when absent. A scripted backend
+  ## reads it from its script (not from `storageSet`'s writes); a read
+  ## replay answers from its log; native without a script raises `ValueError`.
   {.cast(tags: []).}:
     note("storageGet")
     storageObservation(key).value
 proc storageSet*(key, value: string) {.tags: [StorageEffect].} =
+  ## Write `value` under `key`: `localStorage.setItem` on a real JS backend,
+  ## the backend's `storage` table on a scripted one. Native without a
+  ## script raises `ValueError`; a read replay accepts the write only where
+  ## its log permits storage output, and raises otherwise.
   {.cast(tags: []).}:
     when defined(js) and defined(isonimInternalReplayReads):
       requireReadReplayStorageOutput(currentClock)
@@ -379,10 +455,16 @@ proc storageSet*(key, value: string) {.tags: [StorageEffect].} =
       when defined(js): rawStorageWrite(key.cstring, value.cstring)
       else: raise newException(ValueError, "browser storage unavailable on native")
 proc cookieGet*(): string {.tags: [StorageEffect].} =
+  ## The page's `document.cookie` string. A scripted backend reads it from
+  ## its script; a read replay answers from its log; native without a script
+  ## raises `ValueError`.
   {.cast(tags: []).}:
     note("cookieGet")
     readValue("cookieGet").getStr()
 proc location*(): string {.tags: [DomEventEffect].} =
+  ## The current path, `window.location.pathname`. A scripted backend reads
+  ## it from its script; a read replay answers from its navigation log;
+  ## native without a script raises `ValueError`.
   when directNondet:
     {.cast(tags: []).}:
       return $directPath()
@@ -404,6 +486,10 @@ proc historyObservation(name, url: string): HistoryObservation =
     raise newException(ValueError, "browser history unavailable on native")
 
 proc pushState*(url: string) {.tags: [DomEventEffect].} =
+  ## Add a history entry for `url` (`history.pushState(null, '', url)`). A
+  ## scripted backend records `url` in its `nativeLocation` instead; a read
+  ## replay checks the navigation against its log; native without a script
+  ## raises `ValueError`.
   when directNondet:
     directHistory("pushState", cstring(url))
     return
@@ -419,6 +505,10 @@ proc pushState*(url: string) {.tags: [DomEventEffect].} =
           return
       discard historyObservation("pushState", url)
 proc replaceState*(url: string) {.tags: [DomEventEffect].} =
+  ## Replace the current history entry with `url`
+  ## (`history.replaceState(null, '', url)`); otherwise the same seam as
+  ## `pushState`: scripted backends record `nativeLocation`, a read replay
+  ## checks its log, native without a script raises `ValueError`.
   when directNondet:
     directHistory("replaceState", cstring(url))
     return
@@ -438,10 +528,17 @@ proc asRect(value: JsonNode): Rect =
 proc asClientSize(value: JsonNode): ClientSize =
   ClientSize(width: value["width"].getInt(), height: value["height"].getInt())
 proc viewport*(): Rect {.tags: [LayoutEffect].} =
+  ## The window's `innerWidth` x `innerHeight` at origin (0, 0). A scripted
+  ## backend reads it from its script; a read replay answers from its log;
+  ## native without a script raises `ValueError`.
   {.cast(tags: []).}:
     note("viewport")
     asRect(readValue("viewport"))
 proc matchMedia*(query: string): bool {.tags: [LayoutEffect].} =
+  ## Whether the main window matches the media `query`
+  ## (`matchMedia(query).matches`). A scripted backend reads it from its
+  ## script; a read replay answers from its log; native without a script
+  ## raises `ValueError`.
   {.cast(tags: []).}:
     note("matchMedia")
     readValue("matchMedia", query).getBool()
@@ -463,6 +560,9 @@ when defined(js):
       if b.scripted: return b.read("matchMedia").getBool()
       rawWindowMatchMedia(win, query.cstring)
   proc measure*(el: JsObject): Rect {.tags: [LayoutEffect].} =
+    ## The element's bounding client rectangle (`getBoundingClientRect()`),
+    ## relative to the viewport. A scripted backend reads it from its script;
+    ## a read replay answers for an element with a stable iid from its log.
     {.cast(tags: []).}:
       when defined(isonimInternalReplayReads):
         if currentClock.isReadReplay:
@@ -474,6 +574,8 @@ when defined(js):
       asRect(parseJson($rawRead("measure", "", el)))
 else:
   proc measure*(el: pointer): Rect {.tags: [LayoutEffect].} =
+    ## Native has no layout to measure: only a scripted backend answers, from
+    ## its script (`el` is not read); otherwise raises `ValueError`.
     {.cast(tags: []).}:
       refuseReadReplay(currentClock, "measure")
       note("measure")
@@ -494,6 +596,8 @@ when defined(js):
       asClientSize(parseJson($rawRead("clientSize", "", el)))
 else:
   proc clientSize*(el: pointer): ClientSize {.tags: [LayoutEffect].} =
+    ## Native has no layout to read: only a scripted backend answers, from
+    ## its script (`el` is not read); otherwise raises `ValueError`.
     {.cast(tags: []).}:
       refuseReadReplay(currentClock, "clientSize")
       note("clientSize")
@@ -516,9 +620,12 @@ when defined(js):
       rawRecordedClientY(ev)
 
 proc env*(): JsonNode {.tags: [DomEventEffect].} =
+  ## The boot environment snapshot (URL, user agent, language, time zone,
+  ## viewport, preferences, build metadata), read once per backend; callers
+  ## cannot mutate the stored snapshot through aliases (each gets a copy).
+  ## Scripted backends read it from their script; native without one raises.
   {.cast(tags: []).}:
     note("env")
-    ## Snapshot once; callers cannot mutate the stored snapshot through aliases.
     let b = backend()
     if b.bootEnv == nil: b.bootEnv = readValue("env")
     b.bootEnv.copy()
@@ -688,6 +795,7 @@ when defined(js):
     refuseReadReplay(currentClock, "setListenerHook")
     {.emit: ["isonimEventListeners.setHook(", hook, ");"].}
   type ListenerDisposer* = proc()
+    ## Removes the registration `listen` made; calling it again does nothing.
   proc rawListen(node: JsObject; event: cstring; handler: JsObject;
       capture: bool; nextSequence: proc(): int; eventTime: proc(): float64;
       registered: proc(dispose: ListenerDisposer)): ListenerDisposer
