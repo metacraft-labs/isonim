@@ -1306,7 +1306,7 @@ test.describe("IsoNim packaged editor example", () => {
     await openSourcePropertyRows(page);
     await expect(
       page.locator('[data-component-props-list] [data-property-row-css-property="filter"]'),
-    ).toContainText("Filter values must use supported CSS filter functions");
+    ).toContainText("`filter` cannot take 'glow(4px)'.");
 
     // The user's sequence is debounced as one write, rather than waiting a
     // debounce after every gesture. Verify EVERY declaration in the actual
@@ -2301,7 +2301,7 @@ test.describe("IsoNim packaged editor example", () => {
     await expect(field).toHaveAttribute("aria-invalid", "true");
     await field.fill("transform: scale(2); filter: glow(4px)");
     await field.press("Enter");
-    await expect(message).toContainText("Filter values must use supported CSS filter functions");
+    await expect(message).toContainText("`filter` cannot take 'glow(4px)'.");
     expect(await undoCount()).toBe(start + 2);
     expect(await pendingSourceEdits(page)).toBe(0);
     expect(await demoSourceContent(page, demoFoundationSource)).toBe(written);

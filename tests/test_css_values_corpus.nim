@@ -52,7 +52,8 @@ suite "CSS value verdicts":
       if expected: properties.incl property
       if (validateCssValue(property, value).kind == cvkValid) != expected:
         wrong.add property & ": " & value
-      if editorTakes(property, value) != expected:
+      # The editor reads `$name` as a design token, which is no CSS.
+      if not value.startsWith("$") and editorTakes(property, value) != expected:
         editorWrong.add property & ": " & value
     checkpoint $wrong.len & " wrong: " & wrong[0 ..< min(10, wrong.len)].join(" | ")
     check wrong.len == 0

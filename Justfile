@@ -1897,6 +1897,8 @@ test-editor: node-deps test-css-values test-design-review-local-harbor test-desi
 test-browser-editor-example: node-deps editor-build
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_example_reset_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_undo_batch_gui.mjs
+    PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/e2e_editor_css_values_gui.mjs
+    PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/e2e_css_values_budget.mjs
     cd tests/browser && {{rq}} npm install && PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} npx playwright test --project=editor-example
 
 # Run the M43 visual screenshot, pixel, layout, and review brief gates.
@@ -2287,6 +2289,8 @@ _require-dev-chromium:
 test-browser-all: node-deps browser-test-deps test-editor-vector-canvas-gui test-editor-agent-highlight-fallback-gui test-editor-settings-controls-gui
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_example_reset_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_undo_batch_gui.mjs
+    PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/e2e_editor_css_values_gui.mjs
+    PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/e2e_css_values_budget.mjs
     cd tests/browser && PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} npx playwright test --project=demo-app --project=hmr --project=hmr-parametric --project=hmr-transport --project=web-worker --project=worker-steps --project=editor-example
 
 # The gate run on every push: the three HMR projects, 25 tests, ~20s of
@@ -2658,12 +2662,13 @@ editor-inspector-build: build-tailwind
     {{rq}} nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-inspector/editor.js tests/helpers/editor_popup_workspace.nim
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" --check build/editor-inspector/editor.js
 
-# The CSS value library, natively and as JS, and its generated definitions.
+# The CSS value library and the editor's use of it, natively and as JS, and the
+# generated definitions.
 test-css-values:
     #!/usr/bin/env bash
     set -euo pipefail
     python3 tests/test_css_grammar_data.py
-    for stem in test_css_values_tokenizer test_css_values_math test_css_values_math_corpus test_css_values_grammar test_css_values_substitution test_css_values_bounded_work test_css_values_corpus; do
+    for stem in test_css_values_tokenizer test_css_values_math test_css_values_math_corpus test_css_values_grammar test_css_values_substitution test_css_values_bounded_work test_css_values_corpus test_css_values_verdicts test_css_values_refusal_words test_editor_aspect_ratio_zero_note; do
       {{rq}} nim c -r --out:build/"$stem" tests/"$stem".nim
       {{rq}} nim js -d:nodejs --out:build/"$stem".js tests/"$stem".nim
       python3 tools/run_nim_js_test.py build/"$stem".js
@@ -3050,10 +3055,13 @@ test-editor-specialized-editors: build-tailwind
 
 # Reset, set, undo, undo in the packaged editor example: its real example
 # writer, served from build/editor, physical pointer and keyboard input. Then
-# edits made within one debounce, undone and redone one by one.
+# edits made within one debounce, undone and redone one by one; CSS values,
+# wrong and valid; and the time to judge one.
 test-editor-example-reset-gui: node-deps editor-build
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_example_reset_gui.mjs
     PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/test_editor_undo_batch_gui.mjs
+    PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/e2e_editor_css_values_gui.mjs
+    PLAYWRIGHT_CHROMIUM_EXECUTABLE="${PLAYWRIGHT_CHROMIUM_EXECUTABLE:-$(command -v chromium)}" {{rq}} "${ISONIM_SCENARIO_NODE:-node}" tests/e2e_css_values_budget.mjs
 
 test-editor-c4a: test-editor-selection-keys test-editor-source-write-receipts test-editor-save-pipeline test-editor-act-time-refusals test-editor-shared-scope-ownership test-editor-inspector-controls test-editor-reset-removal test-editor-section-raw-css test-editor-section-box-model test-editor-section-layout-controls test-editor-specialized-editors test-editor-c4a-headless test-editor-c4a-compounds test-editor-c4a-properties test-editor-c4a-remaining test-editor-inline-preview test-editor-c4a-gestures test-editor-c4a-color test-editor-c4a-grip
 

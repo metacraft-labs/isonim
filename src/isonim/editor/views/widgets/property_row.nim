@@ -62,6 +62,7 @@ import isonim/dsl/ui
 import isonim/editor/types
 import isonim/editor/numeric_precision
 import isonim/editor/numeric_expression
+import isonim/editor/css_value_notes
 import isonim/editor/viewmodels
 import isonim/editor/views/inspector_text
 import isonim/editor/views/choice_row
@@ -292,6 +293,7 @@ const
   # deep red in Warm Light), on design request: amber read as a warning
   # rather than "this change was not made".
   prMessageColor = "var(--isonim-error, #BE302A)"
+  prNoteColor    = "var(--isonim-text-muted, #646058)"
 
   prUnitBg       = "transparent"
   prUnitColor    = "var(--isonim-text-muted, #6B675F)"
@@ -958,6 +960,7 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
   var bindNode: E
   var moreNode: E
   var messageNode: E
+  var noteNode: E
 
   # Phase G+1: the root is now a column — the 4-slot line, plus a
   # refusal line beneath it. The root keeps every
@@ -2487,6 +2490,21 @@ proc mountPropertyRow*[R, E](r: R; parent: E;
       r.setStyle(messageNode, "opacity",
         if refusal.len > 0: "1" else: "0.78")
       r.setStyle(messageNode, "display", if text.len > 0: "block" else: "none")
+
+  if cfg.kind == prkText and cfg.cssProperty.len > 0:
+    # A valid value that does not do what it says (editor spec "Value
+    # validation"): said here, and the edit stands.
+    let noteEl = ui(r):
+      tdiv(ref = noteNode, `data-property-row-note` = "true",
+        role = "status", `aria-live` = "polite",
+        display = "none", padding = "2px 0 8px", font_size = "11px",
+        line_height = "14px", color = prNoteColor):
+        text ""
+    r.appendChild(root, noteEl)
+    createRenderEffect proc() =
+      let note = cssValueNote(cfg.cssProperty, cfg.textValue.val)
+      r.setTextContent(noteNode, note)
+      r.setStyle(noteNode, "display", if note.len > 0: "block" else: "none")
 
   if cfg.readOnlyReason != nil:
     createRenderEffect proc() =

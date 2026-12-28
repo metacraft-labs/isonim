@@ -123,7 +123,7 @@ proc partProblem(part: string; expected: seq[string]): string =
     return "It must be the whole value."
   if tokens.len > 0 and tokens[0].kind == ctkFunction and
       isCssMathFunction(tokens[0].value):
-    let math = cssMathType(part)
+    let math = cssMathType(part, cpOwnType)
     if not math.ok and not cssMathType(part, cpLength).ok:
       return "It is no complete calculation: + and - need a space on both " &
         "sides, and the units must fit together."

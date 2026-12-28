@@ -1303,7 +1303,7 @@ suite "box model fields follow the property row's numeric rules":
       # A space between the number and its unit is two values, refused as
       # on a row and the text path; so is a unit margin does not take.
       for (typed, reason) in [("2 px", "a unit must touch its number (write `2px`)"),
-          ("1+1deg", "`margin-left` cannot take '1'. A length needs a unit")]:
+          ("1+1deg", "`margin-left` cannot take '2deg'.")]:
         r.commitField(panel, "Margin left", typed)
         check display(panel.boxMessage) == "block"
         check reason in textOf(panel.boxMessage)

@@ -158,22 +158,22 @@ suite "Compiler owned stylesheet capabilities":
     let inlineCatalog = pageCatalog("<div class='panel' style='--panel : #000000'></div>", readFile(source), @["styles", "tokens"])
     check compiledStyleBindings(inlineCatalog,manifest,proc(file:string):string = readFile(directory / file)).len == 0
 
-  test "exposed corner longhands validate finite nonnegative spatial lengths":
+  test "exposed corner longhands validate nonnegative spatial lengths":
     for property in ["border-top-left-radius","border-top-right-radius","border-bottom-right-radius","border-bottom-left-radius"]:
-      for value in ["8px","2em","12%","0"]:
+      for value in ["8px","2em","12%","0","1e999px"]:
         check validateCssPropertyValue(PropertyInfo(name:property,directStyleAllowed:true),
           PropertyEditRequest(property:property,newValue:value,kind:pekCss),parseCssPropertyValue(property,value)).len == 0
-      for value in ["8","-2px","NaNpx","Infinitypx","1e999px","8ms","2s","4garbage"]:
+      for value in ["8","-2px","NaNpx","Infinitypx","8ms","2s","4garbage"]:
         check validateCssPropertyValue(PropertyInfo(name:property,directStyleAllowed:true),
           PropertyEditRequest(property:property,newValue:value,kind:pekCss),parseCssPropertyValue(property,value)).len > 0
 
-  test "native color validation accepts complete finite forms and rejects prefixes":
+  test "native color validation accepts complete forms and rejects prefixes":
     for raw in ["#1234", "rgb(18, 52, 86)", "rgba(18, 52, 86, .5)",
-        "rgb(10% 20% 30% / 50%)", "hsl(120deg, 50%, 25%)", "hsla(1turn, 50%, 25%, .5)", "rgba(18,52,86)", "hsla(120,50%,25%)", "hsl(10 50 50)"]:
+        "rgb(10% 20% 30% / 50%)", "hsl(120deg, 50%, 25%)", "hsla(1turn, 50%, 25%, .5)", "rgba(18,52,86)", "hsla(120,50%,25%)", "hsl(10 50 50)", "rgb(1e999,2,3)"]:
       check validateCssPropertyValue(PropertyInfo(name:"background-color",directStyleAllowed:true),
         PropertyEditRequest(property:"background-color",newValue:raw),
         parseCssPropertyValue("background-color",raw)).len == 0
-    for raw in ["rgb(NaN,2,3)","rgba(1,2,3,Infinity)","rgb(1e999,2,3)",
+    for raw in ["rgb(NaN,2,3)","rgba(1,2,3,Infinity)",
         "rgb(1,2)","rgb(1,2,3)junk","hsl(10,junk,20%)","rgb(1,,3)", "hsl(10%,50%,50%)", "rgb(10%,20,30)", "RGB(NaN,2,3)"]:
       check validateCssPropertyValue(PropertyInfo(name:"background-color",directStyleAllowed:true),
         PropertyEditRequest(property:"background-color",newValue:raw),
@@ -198,7 +198,8 @@ suite "Compiler owned stylesheet capabilities":
       if property == "font-family": continue
       # A list style may name a counter style the project defines, so one
       # identifier is taken; two words are not a counter-style name.
-      let words = if property == "list-style-type": @["far fast"]
+      # A transition may name a property no browser knows yet, the same way.
+      let words = if property in ["list-style-type", "transition-property"]: @["far fast"]
                   else: @["far", "fast", "x-y", "far fast"]
       for word in words:
         checkpoint property & ": " & word
@@ -222,7 +223,7 @@ suite "Compiler owned stylesheet capabilities":
       "grid-auto-flow": @["row", "column", "dense", "row dense"],
       "min-height": @["auto", "40px"], "max-height": @["none", "80vh"],
       "background-color": @["#fff", "red", "transparent", "currentColor", "hsl(200 50% 50%)"],
-      "color": @["black", "currentcolor"], "outline-color": @["red", "currentColor", "auto", "invert"],
+      "color": @["black", "currentcolor"], "outline-color": @["red", "currentColor", "auto"],
       "border-color": @["red", "red blue", "transparent"],
       "border-top-color": @["red"],
       "box-shadow": @["none", "var(--s)", "0 1px 2px rgba(0,0,0,0.2)", "inset 0 0 4px #000",
@@ -234,7 +235,7 @@ suite "Compiler owned stylesheet capabilities":
       "background-size": @["auto", "cover", "contain", "50%"],
       "outline-offset": @["2px", "0", "-1px"],
       "filter": @["none", "blur(2px)"],
-      "transition-property": @["all", "none", "opacity", "opacity, transform", "--x"],
+      "transition-property": @["all", "none", "opacity", "opacity, transform", "--x", "far"],
       "transition-duration": @["200ms", "0.3s", "0s", "var(--d)"],
       "transition-delay": @["0s", "100ms"],
       "background-position": @["center", "left top"],
@@ -256,10 +257,10 @@ suite "Compiler owned stylesheet capabilities":
         checkpoint property & ": " & value
         check refusals(property, value) == 0
     # The added forms stay narrow: a counter-style name is one identifier,
-    # outline-color takes only auto and invert beyond colours, and display
+    # outline-color takes only auto beyond colours (CSS UI 4), and display
     # only the two legacy -webkit- boxes.
     for (property, value) in [("list-style-type", "9lives"),
-        ("list-style-type", "a.b"), ("outline-color", "outline"),
+        ("list-style-type", "a.b"), ("outline-color", "outline"), ("outline-color", "invert"),
         ("display", "-webkit-flexbox")]:
       checkpoint property & ": " & value
       check refusals(property, value) > 0

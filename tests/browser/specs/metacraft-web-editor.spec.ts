@@ -2203,7 +2203,7 @@ test.describe("metacraft-web IsoNim editor consumer", () => {
       await expect(widthMenu).toBeVisible();
       await widthMenu.getByRole("menuitem", { name: "Paste property" }).click();
       await expect(widthRow).toContainText(
-        "`border-width` takes a width (a length, thin, medium or thick), not a colour.",
+        "It takes a length of 0 or more, hairline, medium, thick or thin.",
       );
       expect(await history()).toBe(startHistory + 2);
 
