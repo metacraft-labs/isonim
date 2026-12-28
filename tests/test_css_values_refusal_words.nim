@@ -32,11 +32,33 @@ suite "Words of a refused CSS value":
           "CSS unit. It takes a length or percentage of 0 or more."),
         ("padding-top", "12", "`padding-top` cannot take '12'. A length needs a unit, " &
           "such as 12px. It takes a length or percentage of 0 or more."),
+        ("transition-duration", "2", "`transition-duration` cannot take '2'. A time " &
+          "needs a unit, such as 2s. It takes a time of 0 or more."),
+        ("rotate", "45", "`rotate` cannot take '45'. An angle needs a unit, such as 45deg."),
+        ("rotate", "x 45", "`rotate` cannot take '45' after 'x'. An angle needs a unit, " &
+          "such as 45deg. It takes an angle there."),
+        ("background-image", "banana", "`background-image` cannot take 'banana'. " &
+          "It takes an image or none."),
+        ("gap", "1px inherit", "`gap` cannot take 'inherit' after '1px'. It must be the " &
+          "whole value. It takes a length or percentage of 0 or more, hairline, medium, " &
+          "normal, thick or thin there."),
+        ("display", "foo", "`display` cannot take 'foo'. It takes one of its keywords " &
+          "(such as -webkit-box, -webkit-inline-box, block)."),
+        ("color", "#12345", "`color` cannot take '#12345'. A colour written with # has " &
+          "3, 4, 6 or 8 digits, each 0-9 or a-f. It takes a colour."),
+        ("transition", "1px", "`transition` cannot take '1px'. It takes a name, a time, " &
+          "a timing function, all, allow-discrete, none or normal."),
+        ("order", "calc(1px * 2px)", "`order` cannot take 'calc(1px * 2px)'. Its units " &
+          "multiply to something no property takes. It takes a whole number."),
+        ("padding", "1px $a", "`padding` cannot take '$' after '1px'. A design token " &
+          "written $name must be the whole value; beside other parts it is token(name). " &
+          "It takes a length or percentage of 0 or more there."),
         ("order", "1.5", "`order` cannot take '1.5'. It must be a whole number. " &
           "It takes a whole number."),
         ("quotes", "'a'", "`quotes` is not complete: after ''a'' it needs a text in quotes."),
         ("padding-top", "calc(1px+2px)", "`padding-top` cannot take 'calc(1px+2px)'. " &
-          "It is no complete calculation: + and - need a space on both sides, and " &
+          "It is no complete calculation: a function needs all its values, a unit " &
+          "touches its number, + and - need a space on both sides, and " &
           "the units must fit together. It takes a length or percentage of 0 or more."),
         ("order", "calc(1px)", "`order` cannot take 'calc(1px)'. It gives a length. " &
           "It takes a whole number.")]:
@@ -57,7 +79,16 @@ suite "Words of a refused CSS value":
       check part in words(property, value)
 
   test "a text that is no value and a bad reference say what is needed":
-    check "every bracket and quote closed" in words("width", "calc(1px")
+    for (value, problem) in [("calc(1px", "'calc(' is not closed"),
+        ("(1px]", "'(' is not closed"), ("1px)", "')' closes nothing"),
+        ("12px;", "a ';' ends the value"), ("12px !important", "a '!' cannot be in it"),
+        ("'a", "starts with ' is not closed"), ("min('a", "starts with ' is not closed"),
+        ("1px /* a", "the comment is not closed"), ("url(a", "the url( is not closed"),
+        ("url(a b.png)", "goes in quotes"), ("min(url(a b.png))", "goes in quotes"),
+        ("1px {}", "a part in { }"), ("a\\", "the \\ at its end")]:
+      checkpoint value
+      check words("width", value).startsWith("`width` takes one complete value: ")
+      check problem in words("width", value)
     check "It takes a name such as --accent" in words("width", "var(a)")
     check "does not support it yet" in words("width", "first-valid(1px)")
     check words("no-such", "1px").startsWith(

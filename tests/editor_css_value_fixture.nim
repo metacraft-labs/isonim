@@ -11,7 +11,7 @@ import isonim/editor/views/widgets/property_commit
 
 export options, signals, editor, demo_workspace, property_commit
 
-proc cssValueVm*(properties: openArray[(string, string)]):
+proc cssValueVm*(properties: openArray[(string, string)]; designTokens = true):
     tuple[vm: EditorVM; source: ref string] =
   result.source = new(string)
   result.source[] = DemoFoundationInitialSource
@@ -21,6 +21,8 @@ proc cssValueVm*(properties: openArray[(string, string)]):
     kind: skComponent, index: 0)
   var schema = demoDesignSystemSchema()
   var adapter = demoVectorEditAdapter(vector, result.source)
+  if not designTokens:
+    schema.nodes.keepItIf(it.kind notin {dsnFoundation, dsnSemanticToken, dsnComponentToken})
   var element = demoInspectorElement()
   for (property, value) in properties:
     if element.properties.anyIt(it.name == property): continue
@@ -42,7 +44,7 @@ proc cssValueVm*(properties: openArray[(string, string)]):
     storyGroups = @[StoryGroup(name: "DestinationCard", kind: skComponent,
       expanded: true, items: @[StoryItem(name: "Default", kind: skComponent,
         group: "DestinationCard")])],
-    initialStory = some(story), foundationTokens = demoFoundationTokens(),
+    initialStory = some(story), foundationTokens = (if designTokens: demoFoundationTokens() else: @[]),
     designSystemSchema = schema,
     permissions = EditorWorkspacePermissions(readSource: true, writeSource: true),
     editAdapter = adapter))

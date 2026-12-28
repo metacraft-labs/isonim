@@ -48,9 +48,10 @@ suite "A ratio with a zero":
       dispose()
 
   test "only a ratio known to be without effect has a note":
-    for value in ["16 / 9", "auto", "calc(0)", "var(--r, 0)", "0.5", "1 / 0.1"]:
+    for value in ["16 / 9", "auto", "calc(0)", "var(--r, 0)", "0.5", "1 / 0.1",
+        "1 / calc(0)"]:
       checkpoint value
       check cssValueNote("aspect-ratio", value) == ""
-    for value in ["0", "0.0", "1 / 0e3", "1e999 / 1"]:
+    for value in ["0", "0.0", "1 / 0e3", "1e999 / 1", "calc(1) / 0"]:
       checkpoint value
       check cssValueNote("aspect-ratio", value).len > 0

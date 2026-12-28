@@ -1979,7 +1979,10 @@ suite "a typed value is checked against its property's CSS grammar":
     # judged by the property's grammar as before.
     check written("width", "token(a)") == "token(a)"
     check written("width", "$a") == "token(a)"
-    for (p, v) in [("overflow", "token(a) var(--b)"), ("aspect-ratio", "token(a, var(--b))")]:
+    # Two references are two parts, each what it is.
+    accepts("overflow", "token(a) var(--b)")
+    check written("overflow", "token(a) var(--b)") == "token(a) var(--b)"
+    for (p, v) in [("aspect-ratio", "token(a, var(--b))")]:
       refuses(p, v)
     # `$key` is one key (as `tokenReferenceIn` reads it): `$a var(--b)` is
     # not a token reference, holds a var(), and is written as typed rather
@@ -2776,8 +2779,9 @@ suite "a numeric row writes what was typed":
         check "<" notin message
     # A math function is refused for what is wrong with it: that it is
     # incomplete, or what it gives instead of a length.
-    const incomplete = "It is no complete calculation: + and - need a space " &
-      "on both sides, and the units must fit together."
+    const incomplete = "It is no complete calculation: a function needs all its " &
+      "values, a unit touches its number, + and - need a space on both sides, " &
+      "and the units must fit together."
     for property in ["font-size", "letter-spacing", "border-width",
         "border-top-width", "line-height", "outline-offset", "margin-top",
         "border-top", "border-spacing", "box-shadow", "text-shadow",

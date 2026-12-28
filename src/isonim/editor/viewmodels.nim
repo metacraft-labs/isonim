@@ -16,6 +16,7 @@ import isonim/editor/preview_zoom
 import isonim/editor/preview_fullscreen
 import isonim/editor/html_classes
 import isonim/editor/css_patch
+from isonim/css/values/grammar import withoutSpace
 import isonim/css/values/math as css_math
 import isonim/css/values/tokenizer
 import isonim/css/values/types as css_types
@@ -1901,6 +1902,19 @@ func holdsVarReference(text: string): bool =
   ## the value, so `#FFF /* var(--x) */` holds none).
   hasVarReference(stripCssComments(text).text)
 
+func isPlainColor(text: string): bool =
+  ## Whether ``text`` is one colour, a hash or a function of numbers, with
+  ## no name in it whose case could matter.
+  let tokens = withoutSpace(cssTokens(text))
+  if tokens.len == 1: return tokens[0].kind == ctkHash
+  if tokens.len == 0 or tokens[0].kind != ctkFunction or
+      afterBlock(tokens, 0) != tokens.len: return false
+  for token in tokens[1 .. ^2]:
+    if token.kind notin {ctkNumber, ctkPercentage, ctkDimension, ctkComma} and not token.isDelim('/') and
+        not (token.kind == ctkIdent and asciiLower(token.value) == "none"):
+      return false
+  true
+
 proc parseCssPropertyValue*(property, raw: string;
     variant = crvBase): CSSPropertyValue =
   let text = raw.strip()
@@ -1995,8 +2009,11 @@ proc parseCssPropertyValue*(property, raw: string;
     # names, hex digits, units and keywords are ASCII case-insensitive). A
     # custom property name is not (CSS Variables 1 §2; editor spec "Token
     # names are case-sensitive"): `rgb(var(--Ink) 0 0)` folded would name
-    # `--ink`. A colour holding `var()` is therefore written as typed.
-    result.canonical = if holdsVarReference(text): text else: text.toLowerAscii()
+    # `--ink`, and an address beside a colour would be another one. Only one
+    # colour of numbers is folded, never the value of a custom property.
+    result.canonical =
+      if not prop.startsWith("--") and isPlainColor(text): text.toLowerAscii()
+      else: text
     return
   if text.endsWith("%"):
     result.kind = cvkPercentage
@@ -2078,22 +2095,26 @@ func setsDisplayContents(property: string; value: CSSPropertyValue): bool =
   property.normalizedCssName() == "display" and
     keywordText(value.canonical.withoutCssComments()) == "contents"
 
-func withDesignTokensAsReferences(raw: string): string =
-  ## ``raw`` with each `token(key)` among its parts written as a `var()`,
-  ## which is what it stands for. `$key` is a token only as the whole value.
+func designTokensAmong(raw: string):
+    tuple[keys: seq[string], css: string, malformed: bool] =
+  ## The key of each `token(key)` among the parts of ``raw``, and ``raw``
+  ## with each written as a `var()`, which is what it stands for. `$key` is a
+  ## token only as the whole value. ``malformed``: one of them has no key.
   let tokens = cssTokens(raw)
   var at = 0
   while at < tokens.len:
-    var after = at + 1
     if tokens[at].kind == ctkFunction and tokens[at].value == "token":
-      after = afterBlock(tokens, at)
-    else:
-      result.add tokens[at].source(raw)
-      inc at
-      continue
-    if after < 0: return raw
-    result.add "var(--token)"
-    at = after
+      let after = afterBlock(tokens, at)
+      if after > 0:
+        let key = tokenNameFromRaw(raw[tokens[at].first ..< tokens[after - 1].after])
+        if key.len > 0:
+          result.keys.add key
+          result.css.add "var(--token)"
+          at = after
+          continue
+      result.malformed = true
+    result.css.add tokens[at].source(raw)
+    inc at
 
 proc validateCssPropertyValue*(prop: PropertyInfo; request: PropertyEditRequest;
     normalized: CSSPropertyValue): seq[PropertyEditDiagnostic] =
@@ -2142,16 +2163,16 @@ proc validateCssValue(prop: PropertyInfo; request: PropertyEditRequest;
   if request.newValue.strip.len == 0:
     return @[]
   let raw = normalized.raw.strip()
-  if designTokenSpelling(raw):
-    # Written in the `token(key)` form, so nothing may stand beside the key.
-    # Whether the project defines it is asked where its tokens are known
-    # (`unknownDesignTokenDiagnostics`).
-    if normalized.tokenName.contains({'(', ')'}):
-      result.add cssDiagnostic(pedInvalidCssValue, prop,
-        "A design token holds only its name, as in token(space.card).")
-  else:
+  # Whether the project defines a design token is asked where its tokens are
+  # known (`unknownDesignTokenDiagnostics`).
+  if not designTokenSpelling(raw):
     let property = prop.name.normalizedCssName()
-    let verdict = validateCssValue(property, withDesignTokensAsReferences(raw))
+    let parts = designTokensAmong(raw)
+    var verdict = validateCssValue(property, parts.css)
+    if parts.malformed and verdict.kind == cvkValid:
+      # A reference beside it makes CSS take any text.
+      result.add cssDiagnostic(pedInvalidCssValue, prop, "`" & property &
+        "`: a design token holds only its name, as in token(space.card).")
     case verdict.kind
     of cvkValid: discard
     of cvkEmpty:
@@ -2344,6 +2365,13 @@ const slashSeparatedProperties = ["aspect-ratio", "border-radius",
   ## Masking 1 §7.6 and §8.7, Backgrounds 3 §3.10): there a `/` is a
   ## separator, never a division (`grid-row: 1 / -1`).
 
+proc slashSeparates(prop, text: string): bool =
+  ## Whether a `/` in ``text`` stands between components: where the property
+  ## has such a grammar, and in any value CSS takes as it is
+  ## (`columns: 3 / 200px`).
+  text.contains("/") and (prop in slashSeparatedProperties or
+    validateCssValue(prop, text).kind == cvkValid)
+
 func componentCount(text: string): int =
   ## How many whitespace-separated values ``text`` reads as. A new value
   ## starts where an operand follows another operand with no operator
@@ -2409,7 +2437,7 @@ proc normalizePrimitiveInputValue*(property, raw: string): string =
   # written as typed, whatever it holds.
   if prop.startsWith("--"):
     return text
-  if prop in slashSeparatedProperties and text.contains("/"):
+  if slashSeparates(prop, text):
     return text
   if severalComponents(text):
     return text
@@ -2435,8 +2463,7 @@ proc arithmeticReading(property, raw: string): tuple[count: int, value: string] 
   ## reads as and what the expression evaluates to; else (0, "").
   let text = raw.strip()
   let prop = property.normalizedCssName()
-  if prop.startsWith("--") or
-      (prop in slashSeparatedProperties and text.contains("/")):
+  if prop.startsWith("--") or slashSeparates(prop, text):
     return
   let count = componentCount(text)
   if count < 2:
@@ -5933,12 +5960,13 @@ func unknownDesignTokenDiagnostics(schema: DesignSystemSchema;
   ## a custom property needs no declaration (CSS Variables 1 §3; an
   ## undefined one is invalid at computed-value time, where its fallback
   ## applies).
-  if normalized.kind != cvkTokenReference or
-      not designTokenSpelling(normalized.raw):
-    return
-  if designTokenUndefined(schema, foundationTokens, normalized.tokenName):
-    result.add cssDiagnostic(pedInvalidTokenReference, prop,
-      "Unknown design token '" & normalized.tokenName & "'.")
+  let keys =
+    if designTokenSpelling(normalized.raw): @[normalized.tokenName]
+    else: designTokensAmong(normalized.raw).keys
+  for key in keys:
+    if designTokenUndefined(schema, foundationTokens, key):
+      result.add cssDiagnostic(pedInvalidTokenReference, prop,
+        "Unknown design token '" & key & "'.")
 
 proc preparePropertyEdit*(inspector: InspectorVM;
     request: PropertyEditRequest): PreparedPropertyEdit =

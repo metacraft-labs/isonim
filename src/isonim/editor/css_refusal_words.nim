@@ -59,6 +59,17 @@ func typeWords(written: string): string =
     else: "a value"
   if name == "flex": words else: words & range
 
+func withoutNarrower(types: seq[string]): seq[string] =
+  ## Without `a time of 0 or more` beside `a time`.
+  for i, words in types:
+    let kind = words.split(" of ")[0]
+    var covered = false
+    for k, other in types:
+      if k != i and (other == kind or other == kind & " or percentage" or
+          k < i and " of " in words and other.startsWith(kind & " of ")):
+        covered = true
+    if not covered: result.add words
+
 proc expectedWords(expected: seq[string]): string =
   ## "a length or percentage, auto or none"
   # A CSS-wide keyword that a definition repeats, and a bare zero beside an
@@ -78,7 +89,7 @@ proc expectedWords(expected: seq[string]): string =
     elif item.endsWith("()"): functions.add item
     elif item[0] in Letters + Digits + {'-'}: keywords.add item
     else: marks.add "'" & item & "'"
-  types = types.deduplicate()
+  types = withoutNarrower(types.deduplicate())
   types.keepItIf(not ((it.startsWith("a length") or it.startsWith("a percentage")) and
     it.replace("a percentage", "a length or percentage") != it and
       it.replace("a percentage", "a length or percentage") in types or
@@ -117,7 +128,14 @@ proc partProblem(part: string; expected: seq[string]): string =
       token.number & "deg."
     if expected.anyIt(it.startsWith("<time")): return "A time needs a unit, such as " &
       token.number & "s."
+  if part == "$":
+    return "A design token written $name must be the whole value; beside " &
+      "other parts it is token(name)."
+  if part.startsWith("token("):
+    return "A design token holds only its name, as in token(space.card)."
   let tokens = cssTokens(part)
+  if tokens.len == 1 and tokens[0].kind == ctkHash and expected.anyIt("color" in it):
+    return "A colour written with # has 3, 4, 6 or 8 digits, each 0-9 or a-f."
   if tokens.len == 1 and tokens[0].kind == ctkIdent and
       asciiLower(tokens[0].value) in cssWideKeywords:
     return "It must be the whole value."
@@ -125,13 +143,57 @@ proc partProblem(part: string; expected: seq[string]): string =
       isCssMathFunction(tokens[0].value):
     let math = cssMathType(part, cpOwnType)
     if not math.ok and not cssMathType(part, cpLength).ok:
-      return "It is no complete calculation: + and - need a space on both " &
-        "sides, and the units must fit together."
+      return "It is no complete calculation: a function needs all its values, " &
+        "a unit touches its number, + and - need a space on both sides, and " &
+        "the units must fit together."
     for (base, words) in [(cbtLength, "a length"), (cbtPercent, "a percentage"),
         (cbtAngle, "an angle"), (cbtTime, "a time")]:
       if math.isOfBase(base): return "It gives " & words & "."
     if math.isNumber: return "It gives a number."
+    if math.ok: return "Its units multiply to something no property takes."
   ""
+
+func brokenText(text: string): string =
+  ## What keeps ``text`` from being one declaration value.
+  let tokens = cssTokens(text)
+  var at = 0
+  var level = 0
+  var hasBlock = false
+  while at < tokens.len:
+    let token = tokens[at]
+    case token.kind
+    of ctkString, ctkBadString:
+      if not token.closed or token.kind == ctkBadString:
+        return "the text that starts with " & text[token.first] & " is not closed."
+    of ctkComment:
+      if not token.closed: return "the comment is not closed; it needs */."
+    of ctkUrl:
+      if not token.closed: return "the url( is not closed; it needs )."
+    of ctkBadUrl:
+      return "an address with a space, a quote or a bracket goes in quotes, " &
+        "as in url(\"my photo.png\")."
+    of ctkFunction, ctkOpenParen, ctkOpenSquare, ctkOpenBrace:
+      if afterBlock(tokens, at) < 0:
+        # An open part inside of it is what is wrong, when there is one.
+        for k in at + 1 ..< tokens.len:
+          if tokens[k].kind in {ctkBadString, ctkBadUrl} or
+              tokens[k].kind in {ctkString, ctkUrl, ctkComment} and not tokens[k].closed:
+            return brokenText(text[tokens[k].first .. ^1])
+        return "'" & token.source(text) & "' is not closed by its own bracket."
+      if token.kind == ctkOpenBrace and level == 0: hasBlock = true
+      inc level
+    of ctkCloseParen, ctkCloseSquare, ctkCloseBrace:
+      if level == 0: return "'" & token.source(text) & "' closes nothing."
+      dec level
+    of ctkSemicolon:
+      if level == 0: return "a ';' ends the value; type the value alone."
+    of ctkDelim:
+      if level == 0 and token.isDelim('!'):
+        return "a '!' cannot be in it; the editor writes no !important."
+    else: discard
+    inc at
+  if hasBlock: "a part in { } can only be the whole value."
+  else: "the \\ at its end has nothing after it."
 
 proc cssRefusalWords*(property, text: string; verdict: CssVerdict): string =
   ## Why ``text`` is no value of ``property``, or "" when it is one.
@@ -139,9 +201,7 @@ proc cssRefusalWords*(property, text: string; verdict: CssVerdict): string =
   case verdict.kind
   of cvkValid, cvkEmpty: ""
   of cvkNotAValue:
-    name & " takes one complete value: every bracket and quote closed, no " &
-      "`;` or `!` outside of them, no `{}` beside other text, and no `\\` at " &
-      "the end."
+    name & " takes one complete value: " & brokenText(text)
   of cvkTooDeep:
     name & ": the value has more brackets inside each other than the editor reads."
   of cvkBadReference:
@@ -173,6 +233,12 @@ proc cssRefusalWords*(property, text: string; verdict: CssVerdict): string =
     let before = text[0 ..< verdict.first].strip()
     let part = text[verdict.first ..< verdict.after]
     let place = if before.len > 0: "after '" & before & "' " else: ""
+    let (alone, number) = soleNumber(text)
+    if part == "" and alone and number.kind == ctkNumber:
+      for (unit, kind) in [("deg", "An angle"), ("px", "A length"), ("s", "A time")]:
+        if validateCssValue(property, text.strip() & unit).kind == cvkValid:
+          return name & " cannot take '" & text.strip() & "'. " & kind &
+            " needs a unit, such as " & number.number & unit & "."
     if part in ["", ")"]:
       name & " is not complete: " & place & "it needs " &
         expectedWords(verdict.expected) & "."

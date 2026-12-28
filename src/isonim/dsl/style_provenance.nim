@@ -151,6 +151,14 @@ func varReferenceName(inner: string): string =
     else: inc i
   inner[0 ..< min(i, inner.len)].strip()
 
+func isDesignTokenKey(key: string): bool =
+  ## A key holds nothing that CSS reads as more than text: a bracket, quote,
+  ## escape, comment, `;` or `!` in it would end or open something in the
+  ## declaration it is written to.
+  key.len > 0 and "/*" notin key and "*/" notin key and
+    not key.contains({'(', ')', '{', '}', '[', ']', '"', '\'', '\\', ';', '!',
+      '\n', '\r', '\f'})
+
 func tokenReferenceIn*(rawValue: string): string =
   ## The token key inside an authored value, or "" if the value is a literal.
   ##
@@ -161,16 +169,18 @@ func tokenReferenceIn*(rawValue: string): string =
   ##
   ## * `var(--name)`, with or without a fallback: the custom-property name,
   ##   never the fallback (`var(--a, 1px)` names `a`);
-  ## * `token(key)`: the design-schema spelling, everything inside;
+  ## * `token(key)`: the design-schema spelling, everything inside, when
+  ##   it is a key (`token(a) token(b)` is two parts and no reference);
   ## * `$key`: one key, so a value holding whitespace of any kind
   ##   (`$a var(--b)`, `$ a`, `$a<TAB>b`) is not a token reference.
   let text = rawValue.strip()
   if text.startsWith("var(--") and text.endsWith(")"):
     return varReferenceName(text[6 ..< text.len - 1])
   if text.startsWith("token(") and text.endsWith(")"):
-    return text[6 ..< text.len - 1].strip()
+    let key = text[6 ..< text.len - 1].strip()
+    return if key.isDesignTokenKey: key else: ""
   if text.startsWith("$") and text.len > 1:
     for ch in text:
       if ch in Whitespace: return ""
-    return text[1 .. ^1]
+    return if text[1 .. ^1].isDesignTokenKey: text[1 .. ^1] else: ""
   ""
