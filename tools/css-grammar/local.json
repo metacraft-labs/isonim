@@ -26,6 +26,10 @@
     }
   },
   "types": {
+    "animation-action": {
+      "syntax": "none | play | play-once | play-forwards | play-backwards | pause | reset | replay",
+      "reason": "Defined in prose: Animation Triggers 1, the values of <animation-action>."
+    },
     "blur()": {
       "syntax": "blur( <length [0,∞]>? )",
       "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
@@ -49,6 +53,10 @@
     "grayscale()": {
       "syntax": "grayscale( [ <number [0,∞]> | <percentage [0,∞]> ]? )",
       "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
+    },
+    "id": {
+      "syntax": "<hash-token>",
+      "reason": "Defined in prose: CSS UI 4, the <id> of the directional focus navigation, an ID selector."
     },
     "invert()": {
       "syntax": "invert( [ <number [0,∞]> | <percentage [0,∞]> ]? )",
@@ -98,9 +106,27 @@
       "syntax": "steps( <integer [1,∞]> , [ jump-start | jump-end | jump-both | start | end ]? ) | steps( <integer [2,∞]> , jump-none )",
       "reason": "In prose: CSS Easing Functions 1 §2.3, at least one step, and two with jump-none."
     },
+    "target-name": {
+      "syntax": "<string>",
+      "reason": "Defined in prose: CSS UI 4, the <target-name> of the directional focus navigation."
+    },
+    "timeline-range-name": {
+      "syntax": "cover | contain | entry | exit | entry-crossing | exit-crossing | scroll",
+      "reason": "Defined in prose: Scroll-driven Animations 1, the named timeline ranges of a view progress timeline."
+    },
     "url-set": {
       "syntax": "image-set( [ [ <url> | <string> ] [ <resolution> || type( <string> ) ]? ]# )",
       "reason": "Defined in prose: CSS UI 4, `cursor`, an image-set() of URLs only."
     }
+  },
+  "left_out": {
+    "animation-range-center": "Pointer Animations 1 defines the names it takes only in prose, and the draft is unfinished.",
+    "cue": "CSS Speech 1 gives its decibels, semitones and voices in prose, and nothing here speaks.",
+    "cue-after": "CSS Speech 1 gives its decibels, semitones and voices in prose, and nothing here speaks.",
+    "cue-before": "CSS Speech 1 gives its decibels, semitones and voices in prose, and nothing here speaks.",
+    "voice-family": "CSS Speech 1 gives its decibels, semitones and voices in prose, and nothing here speaks.",
+    "voice-pitch": "CSS Speech 1 gives its decibels, semitones and voices in prose, and nothing here speaks.",
+    "voice-range": "CSS Speech 1 gives its decibels, semitones and voices in prose, and nothing here speaks.",
+    "voice-volume": "CSS Speech 1 gives its decibels, semitones and voices in prose, and nothing here speaks."
   }
 }

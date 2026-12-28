@@ -11,7 +11,8 @@ version, `webref.json` holds the part of it this repository uses, and
     generate.py --import FILE   take webref.json from the pinned package
 
 To move to a newer version, change `pin.json`, download the package and import
-it. To cover another property, add it to `properties.txt` and import again.
+it. All properties of the drafts are taken but the vendor-prefixed ones; one of
+those is covered when `local.json` lists it, which also names what is left out.
 """
 
 import base64
@@ -86,17 +87,17 @@ def import_package(path):
             types[entry["name"]] = entry["syntax"]
     # What the local entries replace is kept as published, so only names that
     # the closure reaches are filtered here.
-    used = closure(properties, types, wanted_properties(), load("local.json"))
+    local = load("local.json")
+    properties = {n: s for n, s in properties.items()
+                  if n not in local["left_out"] and
+                  (not n.startswith("-") or n in local["properties"])}
+    used = closure(properties, types, properties, local)
     subset = {
         "properties": {n: properties[n] for n in sorted(used["properties"]) if n in properties},
         "types": {n: types[n] for n in sorted(used["types"]) if n in types},
     }
     (HERE / "webref.json").write_text(
         json.dumps(subset, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-
-
-def wanted_properties():
-    return (HERE / "properties.txt").read_text(encoding="utf-8").split()
 
 
 def nim_string(text):
@@ -107,7 +108,8 @@ def generated():
     pin = load("pin.json")
     data = load("webref.json")
     local = load("local.json")
-    used = closure(data["properties"], data["types"], wanted_properties(), local)
+    used = closure(data["properties"], data["types"],
+                   data["properties"].keys() | local["properties"].keys(), local)
     lines = [
         "## The value definitions of CSS properties and types (CSS Values 4 §2), as",
         f"## {pin['package']} {pin['version']} extracts them from the CSS Editor's Drafts.",

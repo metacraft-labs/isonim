@@ -27,7 +27,7 @@ template refuses(property: string; values: varargs[string]) =
 suite "CSS value definitions":
   test "every definition can be read and names only what is defined":
     check readCssDefinitions() == cssPropertyDefinitions.len + cssTypeDefinitions.len
-    check cssPropertyDefinitions.len > 250
+    check cssPropertyDefinitions.len > 700
 
   test "parts after one another keep their order":
     takes "grid-area", "1 / 2 / 3 / 4"
@@ -185,6 +185,11 @@ suite "CSS value definitions":
     check short.expected == @["<string>"]
     let call = validateCssValue("width", "foo(1px, (2px))")
     check (call.first, call.after) == (0, 15)
+
+  test "a last backslash would escape what follows the value":
+    check validateCssValue("font-family", "a\\").kind == cvkNotAValue
+    check validateCssValue("font-family", "a\\\\\\").kind == cvkNotAValue
+    takes "font-family", "a\\\\", "a\\ b"
 
   test "a text that is no declaration value is told apart":
     for value in ["1px;", "red !important", "calc(1px", "1px)", "\"a", "url(a b)",

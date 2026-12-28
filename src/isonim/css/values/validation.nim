@@ -14,7 +14,8 @@ type
     cvkValid
     cvkEmpty            ## Nothing but whitespace and comments.
     cvkNotAValue        ## No declaration value: open or stray brackets, an
-                        ## open string, `;` or `!`.
+                        ## open string, `;`, `!`, or a last backslash that
+                        ## would escape what follows the value.
     cvkBadReference     ## A malformed `var()`, `env()`, `attr()`, `if()` or
                         ## `inherit()`, named in ``name``.
     cvkUnsupported      ## A substitution function not supported here, named in
@@ -34,12 +35,18 @@ type
     steps*: int
       ## The work the match took.
 
+func endsInEscape(text: string): bool =
+  ## Whether the text ends in a backslash that escapes nothing in it.
+  for k in countdown(text.high, 0):
+    if text[k] != '\\': break
+    result = not result
+
 proc validateCssValue*(property, text: string): CssVerdict =
   ## ``property`` in lower case, a custom property as `--name`. ``text`` is
   ## the value alone, without a priority.
   let all = cssTokens(text)
   let tokens = withoutSpace(all)
-  if not isCssValueText(all): return CssVerdict(kind: cvkNotAValue)
+  if not isCssValueText(all) or endsInEscape(text): return CssVerdict(kind: cvkNotAValue)
   if tokens.len == 0: return CssVerdict(kind: cvkEmpty)
   let (state, name) = cssReferences(tokens)
   case state
