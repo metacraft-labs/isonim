@@ -36,6 +36,45 @@ import ./streams
 
 export deferred, streams
 
+when isonimServiceDiagnostics:
+  # The development-only timeline of the perceived-performance verdicts:
+  # each simulated call is a request in it. The hooks below are calls only:
+  # a local, or a closure, in a generic body changes a release build's
+  # generated names even when its branch is compiled out.
+  import ./verdicts
+
+  proc watchSimulated[T](opName: string; future: PlatformFuture[T]) =
+    ## Record a `simulate` call as a request, at the point it returns
+    ## `future` (synchronously after it began, so at the same clock reading,
+    ## and with nothing kept across `op`, which may raise), and its delivery.
+    ## Subscribed before the caller sees the future, so it runs before the
+    ## caller's own callback, at the same clock reading.
+    let id = perfRequestStart(opName)
+    if id == 0: return
+    future.onComplete(
+      proc(value: T) = perfRequestDelivered(id, failed = false, last = true),
+      proc(message: string) =
+        perfRequestDelivered(id, failed = true, last = true))
+
+  proc observedStream[T](opName: string;
+                         stream: ServiceStream[T]): ServiceStream[T] =
+    ## `stream`, recorded as one request: its subscription, each delivery
+    ## (before the subscriber hears it) and a cancel.
+    result = proc(sink: StreamSink[T]): StreamSubscription =
+      let id = perfRequestStart(opName)
+      let subscription = stream(StreamSink[T](
+        onChunk: proc(chunk: T) =
+          perfRequestDelivered(id, failed = false, last = false)
+          if sink.onChunk != nil: sink.onChunk(chunk),
+        onDone: proc() =
+          perfRequestDelivered(id, failed = false, last = true)
+          if sink.onDone != nil: sink.onDone(),
+        onError: proc(message: string) =
+          perfRequestDelivered(id, failed = true, last = true)
+          if sink.onError != nil: sink.onError(message)))
+      subscription.onCancel(proc() = perfRequestCancelled(id))
+      subscription
+
 type
   NetworkProfile* = object
     name*: string        ## Stable identifier (`"4g"`), used in URLs and reports.
@@ -124,6 +163,7 @@ proc simulate*[T](sim: NetworkSimulator; opName: string;
   if sim.failsNow():
     let message = sim.failureMessage(opName)
     discard scheduleAt(latency, proc() = d.reject(message))
+    when isonimServiceDiagnostics: watchSimulated(opName, d.future)
     return d.future
   proc onValue(value: T) =
     let delay = sim.responseDelayMs(sizeOf(value))
@@ -137,11 +177,14 @@ proc simulate*[T](sim: NetworkSimulator; opName: string;
     # browser page calls; read it directly instead.
     if isSyncResolved(produced):
       onValue(getSyncValue[T](produced))
+      when isonimServiceDiagnostics: watchSimulated(opName, d.future)
       return d.future
     if isSyncFailed(produced):
       onError(getSyncError(produced))
+      when isonimServiceDiagnostics: watchSimulated(opName, d.future)
       return d.future
   produced.onComplete(onValue, onError)
+  when isonimServiceDiagnostics: watchSimulated(opName, d.future)
   d.future
 
 type
@@ -232,6 +275,7 @@ proc simulateStream*[T](sim: NetworkSimulator; opName: string;
       queue.setLen(0)
       inner.cancel())
     outer.subscription
+  when isonimServiceDiagnostics: result = observedStream(opName, result)
 
 proc textBytes*(s: string): int = s.len
   ## Size of a text chunk on the wire, for `simulateStream[string]`.

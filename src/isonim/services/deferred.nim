@@ -65,3 +65,10 @@ proc reject*[T](d: Deferred[T]; message: string) =
     d.rejectFn(message.cstring)
   else:
     d.future.fail(newException(CatchableError, message))
+
+const isonimServiceDiagnostics* {.booldefine: "isonimDiagnostics".} =
+  not defined(release)
+  ## Internal: the development switch `isonimDiagnostics` of the core, read
+  ## by the network simulator, which imports nothing from the core. Declared
+  ## last and under its own name, so that a release build's generated code,
+  ## its names included, is the same as without it.

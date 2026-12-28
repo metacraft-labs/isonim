@@ -455,6 +455,7 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_stream_loading"),
   spec("test_service_streams"),     # injected-service primitives
   spec("test_network_profile"),
+  spec("test_perf_verdicts"),
   spec("test_readiness_marks"),
   # --- DSL / SSR / streaming / round-trip ---
   spec("test_dsl"),

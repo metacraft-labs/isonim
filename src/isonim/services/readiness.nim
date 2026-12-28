@@ -25,6 +25,11 @@ import nim_everywhere/time
 
 import isonim/core/signals
 
+when isonimDiagnostics:
+  # A readiness mark is something the user sees: an acknowledgement in the
+  # verdicts' development-only timeline.
+  import ./verdicts
+
 type
   ReadinessMark* = object
     name*: string
@@ -66,6 +71,7 @@ proc mark*(r: ReadinessMarks; name: string) =
   var next = r.marks.value
   next.add ReadinessMark(name: name, atMs: at)
   r.marks.val = next
+  when isonimDiagnostics: perfAcknowledgeMark(name)
   when defined(js):
     let full = (r.prefix & name).cstring
     {.emit: ["if (typeof performance !== 'undefined' && performance.mark) ",

@@ -207,6 +207,10 @@ import isonim/core/[signals, computation, owner, batch, graph]
 import ./streams
 import ./readiness
 
+when isonimDiagnostics:
+  # The development-only timeline of the perceived-performance verdicts.
+  import ./verdicts
+
 when defined(isonimHydrateAnswers):
   # The synchronous take of an answer replayed during hydration
   # (`isonim/web/answers`). Compiled only under the define, so an app that
@@ -280,6 +284,8 @@ type
     chunked: bool     ## A stream flight has delivered a chunk.
     subscription: StreamSubscription
     cancelHook: proc() {.closure.}
+    when isonimDiagnostics:
+      perfId: int     ## The flight's record in the verdicts' timeline, or 0.
 
   AsyncValue*[T] = ref object
     ## A service's answer to a reactive question (see the module
@@ -313,6 +319,9 @@ type
       ## of one failure report one error object (an error boundary shows
       ## one fallback). Cleared by each failure (`settleError`), so the next
       ## failure, even with the same message, is an error of its own.
+    when isonimDiagnostics:
+      perfValue: int
+        ## Numbers the value in the verdicts' timeline.
     when defined(isonimHydrateAnswers):
       revalidated: bool
         ## The answer replay has run this value's quiet refresh: a value is
@@ -326,6 +335,7 @@ proc stop(f: Flight) =
   ## producer and a future's cancel hook asks the service to stop.
   if f == nil or not f.live: return
   f.live = false
+  when isonimDiagnostics: perfFlightStopped(f.perfId)
   if f.subscription != nil: f.subscription.cancel()
   if f.cancelHook != nil:
     let hook = f.cancelHook
@@ -336,6 +346,16 @@ proc finish(f: Flight) =
   ## `f` has delivered its last event: nothing is left to cancel.
   f.live = false
   f.cancelHook = nil
+
+when isonimDiagnostics:
+  proc perfWaiting(o: Arrival; a: Ask; pending, fresh: bool): FlightWaiting =
+    ## What a value shows while a new flight has delivered nothing: an older
+    ## answer (quietly, or with the wait shown by `refresh(pending = true)`),
+    ## or nothing, so a placeholder.
+    if o.answered > 0 and o.answered >= a.epoch:
+      (if pending and not fresh: fwRefreshing else: fwStale)
+    else:
+      fwNothing
 
 proc mark[T](av: AsyncValue[T]; complete: bool) =
   if av.marks == nil or av.element.len == 0: return
@@ -373,6 +393,10 @@ proc settleAnswer[T](av: AsyncValue[T]; f: Flight; value: T; done: bool;
   o.done = done
   o.refreshing = false
   if done: o.closed = f.serial
+  when isonimDiagnostics:
+    perfFlightAnswered(f.perfId, done)
+    perfBeginSettle(f.perfId)
+    defer: perfEndSettle(f.perfId)
   batch proc() =
     if not keepValue: `val=`(av.answer, value)
     `val=`(av.outcome, o)
@@ -438,6 +462,10 @@ proc settleError[T](av: AsyncValue[T]; f: Flight; message: string;
   o.error = message
   o.refreshing = false
   o.closed = f.serial
+  when isonimDiagnostics:
+    perfFlightFailed(f.perfId)
+    perfBeginSettle(f.perfId)
+    defer: perfEndSettle(f.perfId)
   batch proc() =
     if changed: av.answer.notifyChanged()
     `val=`(av.outcome, o)
@@ -457,6 +485,7 @@ proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
   ## service for one question.
   let av = AsyncValue[T](placeholder: placeholder, marks: marks,
                          element: element)
+  when isonimDiagnostics: av.perfValue = perfNewValue()
   # Answers are written only when they arrive, so no comparison is needed
   # (and `T` need not have one).
   av.answer = createSignal(default(T), never[T])
@@ -480,6 +509,10 @@ proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
       `val=`(av.outcome, o)
     let f = Flight(serial: a.serial, live: true)
     av.current = f
+    when isonimDiagnostics:
+      f.perfId = perfFlightStart(av.perfValue, av.element,
+        perfWaiting(av.outcome.value, a, pending, fresh),
+        not fresh and previous != nil and perfStoppedNow(previous.perfId))
     if fresh and known != nil:
       var answer: Option[T]
       try:
@@ -493,6 +526,9 @@ proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
         av.settleAnswer(f, answer.get, done = true,
                         after = av.answeredHook(hook, question, answer.get))
         return
+    when isonimDiagnostics:
+      perfBeginLaunch(f.perfId)
+      defer: perfEndLaunch(f.perfId)
     launch(av, question, f)
 
   createRoot proc(dispose: proc()) =
@@ -713,6 +749,10 @@ proc foldChunk[S, C, A](av: AsyncValue[A]; f: Flight; question: S; chunk: C;
     if f.subscription != nil: f.subscription.cancel()
     return
   f.chunked = true
+  when isonimDiagnostics:
+    perfFlightAnswered(f.perfId, false)
+    perfBeginSettle(f.perfId)
+    defer: perfEndSettle(f.perfId)
   batch proc() =
     if first: `val=`(av.answer, fresh)
     else: av.answer.notifyChanged()

@@ -6,6 +6,9 @@
 ## Port of SolidJS signal.ts signal creation and write propagation.
 
 import types, graph, batch
+export graph.isonimDiagnostics
+  # The development switch, for the services that read it with no other
+  # need of the core's internals (an export adds no code).
 when isonimDiagnostics:
   import diagnostics
 when defined(isonimRecordable):

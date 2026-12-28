@@ -576,6 +576,13 @@ test-c: build-tailwind
     {{rq}} nim c -r --mm:arc --out:build/tests/test_network_profile_arc tests/test_network_profile.nim
     {{rq}} nim c -r --mm:refc --out:build/tests/test_network_profile_refc tests/test_network_profile.nim
     {{rq}} nim c -r tests/test_readiness_marks.nim
+    # Perceived-performance verdicts: fixtures, and the timeline recorded
+    # from async values over the network simulator.
+    {{rq}} nim c -r --out:build/tests/test_perf_verdicts tests/test_perf_verdicts.nim
+    {{rq}} nim c -r --mm:arc --out:build/tests/test_perf_verdicts_arc tests/test_perf_verdicts.nim
+    {{rq}} nim c -r --mm:refc --out:build/tests/test_perf_verdicts_refc tests/test_perf_verdicts.nim
+    {{rq}} nim c -r -d:isonimDiagnostics=false --out:build/tests/test_perf_verdicts_off tests/test_perf_verdicts.nim
+    {{rq}} nim c -r -d:release --out:build/tests/test_perf_verdicts_release tests/test_perf_verdicts.nim
     # NH-M0 & NH-M5 / HX-S-0: Native HCR shim tests (inactive path & active linked path)
     {{rq}} nim c -r tests/test_native_hcr_shim.nim
     # NH-M2: the native HMR runtime, in BOTH its gating configurations.
@@ -802,6 +809,8 @@ test-js: build-tailwind
     python3 tools/run_nim_js_test.py build/test_service_streams.js
     {{rq}} nim js -d:nodejs --out:build/test_network_profile.js tests/test_network_profile.nim
     python3 tools/run_nim_js_test.py build/test_network_profile.js
+    {{rq}} nim js -d:nodejs --out:build/test_perf_verdicts.js tests/test_perf_verdicts.nim
+    python3 tools/run_nim_js_test.py build/test_perf_verdicts.js
     {{rq}} nim js -d:nodejs --out:build/test_readiness_marks.js tests/test_readiness_marks.nim
     python3 tools/run_nim_js_test.py build/test_readiness_marks.js
     {{rq}} nim js -r tests/test_rxcore.nim

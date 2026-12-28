@@ -65,6 +65,7 @@ const
     "src/isonim/core/deferred.nim",
     "src/isonim/core/split_effect.nim",
     "src/isonim/core/diagnostics.nim",
+    "src/isonim/services/verdicts.nim",
     "src/isonim/core/loading.nim",
     "src/isonim/ssr/loading.nim",
     "src/isonim/services/replayed.nim",
