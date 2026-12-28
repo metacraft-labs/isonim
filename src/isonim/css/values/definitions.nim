@@ -369,13 +369,17 @@ const cssPropertyDefinitions*: seq[tuple[name, syntax: string]] = @[
   ("inset", "<'top'>{1,4} | <'top'>{1,4} / <'inset-back'> <'inset-front'>?"),
   ("inset-back", "<'top'>"),
   ("inset-block", "<'top'>{1,2}"),
-  ("inset-block-end", "auto | <length-percentage>"),
-  ("inset-block-start", "auto | <length-percentage>"),
+  # Local: In prose: CSS Anchor Positioning 1 §3.2 and §5.1, every inset property takes `anchor()` and `anchor-size()`; the data adds them to the physical ones only.
+  ("inset-block-end", "<'top'>"),
+  # Local: In prose: CSS Anchor Positioning 1 §3.2 and §5.1, every inset property takes `anchor()` and `anchor-size()`; the data adds them to the physical ones only.
+  ("inset-block-start", "<'top'>"),
   ("inset-bottom", "<'top'>"),
   ("inset-front", "<'top'>"),
   ("inset-inline", "<'top'>{1,2}"),
-  ("inset-inline-end", "auto | <length-percentage>"),
-  ("inset-inline-start", "auto | <length-percentage>"),
+  # Local: In prose: CSS Anchor Positioning 1 §3.2 and §5.1, every inset property takes `anchor()` and `anchor-size()`; the data adds them to the physical ones only.
+  ("inset-inline-end", "<'top'>"),
+  # Local: In prose: CSS Anchor Positioning 1 §3.2 and §5.1, every inset property takes `anchor()` and `anchor-size()`; the data adds them to the physical ones only.
+  ("inset-inline-start", "<'top'>"),
   ("inset-left", "<'top'>"),
   ("inset-right", "<'top'>"),
   ("inset-top", "<'top'>"),
@@ -836,7 +840,8 @@ const cssTypeDefinitions*: seq[tuple[name, syntax: string]] = @[
   # Local: In prose: Filter Effects 1 §6.1, negative values are not allowed.
   ("brightness()", "brightness( [ <number [0,∞]> | <percentage [0,∞]> ]? )"),
   ("calc-size()", "calc-size( <calc-size-basis>, <calc-sum> )"),
-  ("calc-size-basis", "[ <size-keyword> | <calc-sum> | <calc-size()> | any ]"),
+  # Local: In prose: CSS Sizing 4 §7, a sizing keyword also stands for a sizing function such as fit-content().
+  ("calc-size-basis", "[ <size-keyword> | fit-content( <length-percentage [0,∞]> ) | <calc-sum> | <calc-size()> | any ]"),
   ("cf-image", "[ <image> | <color> ] && <percentage [0,100]>?"),
   ("change()", "change()"),
   # Local: In prose: CSS Images 4 §3.2, one or two sizes, and only one for a circle.

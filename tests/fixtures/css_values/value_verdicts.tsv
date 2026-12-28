@@ -1,4 +1,5 @@
 # property	value	verdict	decided by	differs: the editor judges it otherwise
+--a	{} 1px	valid	chromium	differs
 accent-color	#123	valid	chromium
 accent-color	+1 +1	invalid	chromium
 accent-color	+1 +1 +1px	invalid	chromium
@@ -147,6 +148,7 @@ all	revert-rule	valid	drafts	differs
 all	revert-rule revert-rule	invalid	chromium
 all	unset	valid	chromium
 anchor-name	, --foo	invalid	chromium
+anchor-name	--a, --b	valid	chromium	differs
 anchor-name	--foo	valid	chromium	differs
 anchor-name	--foo, --foo	valid	chromium	differs
 anchor-name	2s	invalid	chromium
@@ -157,6 +159,7 @@ anchor-scope	--foo	valid	chromium	differs
 anchor-scope	--foo, --foo	valid	chromium	differs
 anchor-scope	3deg	invalid	chromium
 anchor-scope	all	valid	chromium	differs
+anchor-scope	all, --a	invalid	chromium
 anchor-scope	none	valid	chromium	differs
 animation	"a" 1s	valid	chromium	differs
 animation	+1 +1	invalid	chromium
@@ -182,6 +185,7 @@ animation	a 0.5	valid	chromium	differs
 animation	a 1s -1s	valid	chromium	differs
 animation	a 1s infinite alternate both paused ease-in	valid	chromium	differs
 animation	a b	invalid	chromium
+animation	a calc(sibling-index() * 1s)	valid	chromium	differs
 animation	auto	valid	chromium	differs
 animation	auto auto, 2s	valid	chromium	differs
 animation	auto, 2s	valid	chromium	differs
@@ -291,6 +295,7 @@ animation-iteration-count	infinite	valid	chromium	differs
 animation-iteration-count	infinite, 0.5	valid	chromium	differs
 animation-iteration-count	infinite, 2	valid	chromium	differs
 animation-iteration-count	infinite, infinite	valid	chromium	differs
+animation-iteration-count	sibling-index()	valid	chromium	differs
 animation-name	""	valid	drafts
 animation-name	"a b"	valid	chromium
 animation-name	"a b", "a b"	valid	chromium
@@ -648,6 +653,7 @@ background-color	device-cmyk(2, 2, 2, 0.5)	valid	drafts	differs
 background-color	device-cmyk(25% 2 none 2 / none)	valid	drafts	differs
 background-color	light-dark(FieldText, contrast-color(wcag2(0.5) tbd-fg contrast-color(tbd-bg wcag2(2) device-cmyk(2, 0.5, 2, 0.5))))	valid	drafts	differs
 background-color	rgb(from currentColor none 2 25%)	valid	chromium	differs
+background-color	rgb(from red r g b)	valid	chromium	differs
 background-color	var(--x	invalid	editor
 background-color	var(--x) !important	invalid	editor
 background-image	+1 +1	invalid	chromium
@@ -700,6 +706,7 @@ background-image	image-set(none)	invalid	chromium	differs
 background-image	image-set(url(a) -1x)	valid	drafts
 background-image	image-set(url(a) 0x)	valid	chromium
 background-image	image-set(url(a) 1x, url(b) 2x)	valid	chromium
+background-image	image-set(url(a)), cross-fade(image-set("a"), image-set("b"))	valid	drafts
 background-image	inherit	valid	chromium
 background-image	initial	valid	chromium
 background-image	linear-gradient(0, red, blue)	valid	chromium
@@ -717,6 +724,7 @@ background-image	linear-gradient(red 1px 2px 3px, blue)	invalid	chromium	differs
 background-image	linear-gradient(red)	valid	chromium
 background-image	linear-gradient(red, 10%, 20%, blue)	invalid	chromium	differs
 background-image	linear-gradient(red, 10%, blue)	valid	chromium
+background-image	linear-gradient(rgb(from red r g b), blue calc(sibling-index() * 1px))	valid	chromium
 background-image	linear-gradient(to top bottom, red, blue)	invalid	chromium	differs
 background-image	linear-gradient(to top left, red, blue)	valid	chromium
 background-image	linear-gradient(top, red, blue)	invalid	chromium	differs
@@ -1008,6 +1016,7 @@ block-size	anchor-size()	valid	chromium	differs
 block-size	anchor-size(--foo)	valid	chromium	differs
 block-size	anchor-size(self-inline --foo)	valid	chromium	differs
 block-size	auto	valid	chromium	differs
+block-size	calc-size(auto, size)	valid	chromium	differs
 block-size	contain	valid	drafts	differs
 block-size	fit-content	valid	chromium	differs
 block-size	fit-content fit-content	invalid	chromium
@@ -2530,6 +2539,7 @@ bottom	anchor-size(inline --foo, 25%)	valid	chromium	differs
 bottom	auto	valid	chromium
 bottom	calc(10%)	valid	chromium
 bottom	calc(1px + 10%)	valid	chromium
+bottom	min(anchor(--a top, anchor-size(height)), 1px)	valid	chromium	differs
 box-decoration-break	/	invalid	chromium
 box-decoration-break	blah	invalid	chromium
 box-decoration-break	clone	valid	chromium	differs
@@ -2555,6 +2565,7 @@ box-shadow	0 -1px	valid	chromium
 box-shadow	0 -1px 2px -1px red	valid	chromium
 box-shadow	0 -8px 16px -8px rgba(15, 23, 42, 0.55)	valid	chromium
 box-shadow	0 0 1.5em 1.5em	valid	chromium
+box-shadow	0 0 rgb(from red r g b)	valid	chromium
 box-shadow	0 1.5em ActiveText ActiveText, none 4px	invalid	chromium
 box-shadow	0 1.5em ActiveText, none 4px	valid	drafts	differs
 box-shadow	1.5em 0 0 slategray	valid	chromium
@@ -2775,12 +2786,15 @@ clip-path	path('M0 0' )	valid	chromium	differs
 clip-path	path('M0 0,,L1 1')	invalid	chromium
 clip-path	path('M0 0,L1 1')	invalid	definition
 clip-path	path('M0 0B1')	invalid	chromium
+clip-path	path('M0 0L1.-2')	invalid	chromium
 clip-path	path('M0 0z L1 1')	valid	chromium	differs
 clip-path	path('M0 0z,')	invalid	chromium
 clip-path	path('M0 0zM1 1')	valid	chromium	differs
 clip-path	path('M1 2.')	invalid	chromium
 clip-path	path('M1,,2')	invalid	chromium
 clip-path	path('M1. 2')	invalid	chromium
+clip-path	path('M1.5.5')	valid	chromium	differs
+clip-path	path('M1.e2 2')	invalid	chromium
 clip-path	path('M1e 2')	invalid	chromium
 clip-path	path('M1e1 2')	valid	chromium	differs
 clip-path	path('M\0a 0 0')	valid	chromium	differs
@@ -2846,6 +2860,7 @@ color	GrayText GrayText	invalid	chromium
 color	Mark	valid	chromium
 color	Mark Mark	invalid	chromium
 color	RGB(1 2 3)	valid	chromium
+color	RGB(FROM red R G B)	valid	chromium	differs
 color	RGB(var(--A) 0 0) /*	invalid	editor
 color	\72 ed	valid	chromium	differs
 color	\72 gb(1 2 3)	valid	chromium	differs
@@ -2854,10 +2869,16 @@ color	background	valid	chromium	differs
 color	color(--x 1)	valid	drafts	differs
 color	color(display-p3 1 0 0 / .5)	valid	chromium
 color	color(from red display-p3 r g b / alpha)	valid	chromium
+color	color(from red display-p3 r g b)	valid	chromium
+color	color(from red rec2020 r g b)	valid	chromium
 color	color(from red srgb r g b)	valid	chromium
+color	color(from red srgb r g)	invalid	chromium
+color	color(from red xyz r g b)	invalid	chromium	differs
 color	color(from red xyz x y z)	valid	chromium
+color	color(from red xyz-d50 x y z / alpha)	valid	chromium
 color	color(srgb 1 0 0)	valid	chromium
 color	color(srgb 1 0)	invalid	chromium
+color	color(srgb r g b)	invalid	chromium
 color	color(xyz 1 2 3)	valid	chromium
 color	color-mix(in hsl longer hue, red, blue)	valid	chromium
 color	color-mix(in lch, red, blue, green)	valid	drafts	differs
@@ -2865,6 +2886,7 @@ color	color-mix(in srgb longer hue, red, blue)	invalid	chromium
 color	color-mix(in srgb, red -1%, blue)	invalid	chromium
 color	color-mix(in srgb, red 0%, blue 0%)	valid	drafts	differs
 color	color-mix(in srgb, red 101%, blue)	invalid	chromium
+color	color-mix(in srgb, rgb(from red r g b) 10%, blue)	valid	chromium
 color	color-mix(red, blue)	valid	chromium	differs
 color	contrast-color(red max)	invalid	chromium
 color	contrast-color(red tbd-fg)	valid	drafts	differs
@@ -2887,17 +2909,26 @@ color	hsl(120deg 50% 50%)	valid	chromium
 color	hsl(1rad 50 50)	valid	chromium
 color	hsl(calc(10deg) 50% 50%)	valid	chromium	differs
 color	hsl(calc(1turn / 3) 50% 50%)	valid	chromium	differs
+color	hsl(from hwb(from red h w b) h s l)	valid	chromium	differs
+color	hsl(from red 120deg 50% 50%)	valid	chromium	differs
+color	hsl(from red calc(h + 10deg) s l)	invalid	chromium
 color	hsl(from red calc(h + 180) s l)	valid	chromium	differs
+color	hsl(from red h s l / alpha)	valid	chromium	differs
 color	hwb(1 2% 3%)	valid	chromium
 color	hwb(1, 2%, 3%)	invalid	chromium
 color	hwb(from red h w b)	valid	chromium
+color	jzazbz(from red jz az bz)	invalid	chromium
+color	jzczhz(from red jz cz hz)	invalid	chromium
 color	lab(50% 20 30)	valid	chromium
 color	lab(from red l a b)	valid	chromium
+color	lch(from red l c h)	valid	chromium
 color	light-dark(currentColor, light-dark(currentColor, contrast-color(currentColor wcag2, device-cmyk(2, 2, 2, 0.5) tbd-bg)))	valid	drafts	differs
 color	light-dark(currentColor, transparent)	valid	chromium
 color	light-dark(device-cmyk(0.5, 2, 0.5, 0.5), light-dark(rgb(2 none 25%), contrast-color(device-cmyk(2, 0.5, 2, 2) tbd-fg)))	valid	drafts	differs
 color	light-dark(red)	invalid	chromium
 color	light-dark(red, blue)	valid	chromium
+color	oklab(from red l a b)	valid	chromium
+color	oklab(from red l c h)	invalid	chromium
 color	oklch(from red calc(l + 0.1) c h)	valid	chromium
 color	oklch(from red l c h / 50%)	valid	chromium
 color	rgb (1 2 3)	invalid	chromium
@@ -2912,17 +2943,38 @@ color	rgb(1,2,3,)	invalid	chromium
 color	rgb(calc(1% + 1) 2 3)	invalid	chromium
 color	rgb(calc(1%) 2 3)	valid	chromium	differs
 color	rgb(calc(1) 2 3)	valid	chromium	differs
+color	rgb(from #abc r g b)	valid	chromium	differs
+color	rgb(from color-mix(in srgb, red, blue) r g b)	valid	chromium	differs
+color	rgb(from currentcolor r g b)	valid	chromium	differs
+color	rgb(from light-dark(red, blue) r g b)	valid	chromium	differs
 color	rgb(from red 1 2 3)	valid	chromium	differs
 color	rgb(from red 1, 2, 3)	invalid	chromium
+color	rgb(from red calc(alpha * 255) g b)	valid	chromium	differs
+color	rgb(from red calc(infinity) g b)	valid	chromium	differs
+color	rgb(from red calc(r * pi) g b)	valid	chromium	differs
+color	rgb(from red calc(r + 10%) g b)	invalid	chromium
+color	rgb(from red calc(r + sibling-index()) g b)	valid	chromium	differs
 color	rgb(from red calc(r) g b)	valid	chromium	differs
+color	rgb(from red clamp(0, r, 200) g b)	valid	chromium	differs
+color	rgb(from red min(r, g) g b)	valid	chromium	differs
 color	rgb(from red none g b)	valid	chromium	differs
 color	rgb(from red r g b / alpha)	valid	chromium	differs
 color	rgb(from red r g b)	valid	chromium	differs
+color	rgb(from red r g)	invalid	chromium
+color	rgb(from red r, g, b)	invalid	chromium
+color	rgb(from red round(nearest, r, 2) g b)	valid	chromium	differs
+color	rgb(from red\  r g b)	invalid	chromium
+color	rgb(from rgb(from red r g b / alpha) calc(r) g b / alpha)	valid	chromium	differs
+color	rgb(from rgb(from red r g b) r g b)	valid	chromium	differs
+color	rgb(from transparent r g b)	valid	chromium	differs
+color	rgb(from var(--x) r g b)	valid	chromium
 color	rgb(none, 1, 2)	invalid	chromium
+color	rgb(sibling-index() 0 0)	valid	chromium	differs
 color	rgb(var(--Ink) 0	invalid	editor
 color	rgb(var(--a) 0 0	invalid	editor
 color	rgba(1 2 3)	valid	chromium
 color	rgba(1,2,3,50%)	valid	chromium
+color	rgba(from red r g b / .5)	valid	chromium	differs
 color	var(--a	invalid	editor
 color	var(--a) !important	invalid	editor
 color	var(--a){}	invalid	editor
@@ -2964,13 +3016,17 @@ color-interpolation-filters	auto auto	invalid	chromium
 color-interpolation-filters	linearRGB	valid	chromium	differs
 color-interpolation-filters	sRGB	valid	chromium	differs
 color-interpolation-filters	srgb	valid	chromium	differs
+color-scheme	dark light foo	valid	chromium	differs
 color-scheme	light 2s	invalid	chromium
 color-scheme	light bar-1 only	valid	chromium	differs
 color-scheme	light light	valid	chromium	differs
+color-scheme	light normal	invalid	chromium
 color-scheme	light only	valid	chromium	differs
-color-scheme	light only bar-1	valid	drafts	differs
+color-scheme	light only bar-1	invalid	chromium
 color-scheme	normal	valid	chromium	differs
-color-scheme	only	valid	drafts	differs
+color-scheme	normal light	invalid	chromium
+color-scheme	only	invalid	chromium
+color-scheme	only only	invalid	chromium
 column-count	#fff	invalid	chromium	differs
 column-count	0	invalid	chromium
 column-count	1	valid	chromium	differs
@@ -3223,6 +3279,7 @@ columns	auto auto / 0	valid	chromium	differs
 columns	auto auto auto	invalid	chromium
 columns	auto auto auto / 0	invalid	chromium
 columns	auto stretch(4px) / auto	valid	drafts	differs
+columns	calc-size(auto, size)	valid	drafts	differs
 columns	calc-size(calc-size(max-content, 10px + 5%), 10px + 5%)	valid	drafts	differs
 columns	fit-content(1.5em)	valid	drafts	differs
 columns	stretch / auto	valid	drafts	differs
@@ -3300,6 +3357,8 @@ contain-intrinsic-width	auto 7	invalid	chromium
 contain-intrinsic-width	auto none	valid	chromium	differs
 contain-intrinsic-width	none	valid	chromium	differs
 container	3deg	invalid	chromium
+container	a / size	valid	chromium	differs
+container	and / size	invalid	chromium
 container	foo / size	valid	chromium	differs
 container	foo 7	invalid	chromium
 container	foo foo	valid	chromium	differs
@@ -3359,6 +3418,7 @@ content	disclosure-open no-open-quote	valid	drafts
 content	element(#foo)	valid	drafts
 content	image(ltr url(a.png), device-cmyk(2, 0.5, 0.5, 0.5)) / attr(foo | foo bar-1)	invalid	chromium	differs
 content	image-set("a b" 2dppx)	valid	chromium
+content	image-set("a" 1x) / "b"	valid	chromium
 content	leader(space) / counter(bar-1, symbols(image(rtl, transparent) url(a.png)))	valid	drafts
 content	no-open-quote disclosure-open	valid	drafts
 content	none	valid	chromium
@@ -3637,6 +3697,7 @@ counter-increment	NONE	valid	chromium
 counter-increment	_c 2	valid	chromium
 counter-increment	a 1 b -2	valid	chromium
 counter-increment	a 1.5	invalid	chromium
+counter-increment	a sibling-index()	valid	chromium	differs
 counter-increment	bar-1	valid	chromium
 counter-increment	bar-1 1 foo 3	valid	chromium
 counter-increment	bar-1 3	valid	chromium
@@ -4161,12 +4222,14 @@ flex	1 0 calc(0)	invalid	chromium
 flex	1 1	valid	chromium
 flex	1 1 1px	valid	chromium
 flex	1 1 calc(0px)	valid	chromium
+flex	1 1 calc-size(auto, size)	valid	drafts	differs
 flex	1 1 fit-content	valid	chromium
 flex	1 1px	valid	chromium
 flex	1 1px 1	invalid	chromium
 flex	1 auto 1	invalid	chromium
 flex	1 calc(1px)	valid	chromium
 flex	1 content 1	invalid	chromium
+flex	1 sibling-index() 0	valid	chromium	differs
 flex	1+1	valid	chromium	differs
 flex	1px 1	valid	chromium
 flex	1px 1 1	valid	chromium
@@ -4182,6 +4245,7 @@ flex	auto 1	valid	chromium
 flex	auto 2	valid	chromium
 flex	calc(1) 1 0	valid	chromium
 flex	calc(1) calc(1) 0	valid	chromium
+flex	calc-size(content, size)	valid	drafts	differs
 flex	content	valid	chromium
 flex	content 0.5	valid	chromium
 flex	content 0.5 0.5	valid	chromium
@@ -4190,6 +4254,8 @@ flex	content 2 0.5	valid	chromium
 flex	min-content	valid	chromium
 flex	none	valid	chromium
 flex	none 1	invalid	chromium
+flex	sibling-index()	valid	chromium	differs
+flex	sibling-index() 1 0	valid	chromium	differs
 flex-basis	#fff	invalid	chromium
 flex-basis	+1 +1	invalid	chromium
 flex-basis	+1 +1 +1px	invalid	chromium
@@ -4217,6 +4283,8 @@ flex-basis	calc(10%)	valid	chromium
 flex-basis	calc(1px + 10%)	valid	chromium
 flex-basis	calc(1px)	valid	chromium
 flex-basis	calc(50% - 1px)	valid	chromium
+flex-basis	calc(anchor-size(width) * 2)	valid	drafts	differs
+flex-basis	calc-size(auto, size)	valid	chromium	differs
 flex-basis	calc-size(content, size)	valid	chromium	differs
 flex-basis	contain	valid	drafts	differs
 flex-basis	content	valid	chromium
@@ -4302,6 +4370,7 @@ flex-grow	2s	invalid	chromium
 flex-grow	CALC(2)	valid	chromium
 flex-grow	calc(10% / 1%)	invalid	CSS Values 4 10.9
 flex-grow	calc(10% / 1px)	invalid	CSS Values 4 10.9
+flex-grow	sibling-index()	valid	chromium	differs
 flex-grow	sign(10%)	invalid	CSS Values 4 10.9
 flex-line-count	1	valid	drafts	differs
 flex-line-count	1 1	invalid	chromium
@@ -4413,8 +4482,11 @@ flow-from	bar-1	valid	drafts	differs
 flow-from	foo	valid	drafts	differs
 flow-from	foo foo	invalid	chromium
 flow-from	none	valid	drafts	differs
+flow-from	normal	valid	drafts	differs
+flow-into	auto	invalid	chromium
 flow-into	bar-1 /	invalid	chromium
 flow-into	bar-1 content	valid	drafts	differs
+flow-into	default	invalid	chromium
 flow-into	foo	valid	drafts	differs
 flow-into	foo content	valid	drafts	differs
 flow-into	foo foo	invalid	chromium
@@ -4560,6 +4632,7 @@ font-feature-settings	"liga" on "liga" 1	invalid	chromium	differs
 font-feature-settings	"liga" on, "liga"	valid	chromium
 font-feature-settings	"liga" on, "liga" "liga"	invalid	chromium	differs
 font-feature-settings	"liga" on, "liga" 1	valid	chromium
+font-feature-settings	"liga" sibling-index()	valid	chromium
 font-feature-settings	"liga" true	invalid	chromium	differs
 font-feature-settings	"liga", "liga"	valid	chromium
 font-feature-settings	"liga", "liga" 1	valid	chromium
@@ -4872,6 +4945,7 @@ font-weight	calc(2000)	valid	chromium
 font-weight	lighter	valid	chromium
 font-weight	lighter lighter	invalid	chromium
 font-weight	normal	valid	chromium
+font-weight	sibling-index()	valid	chromium	differs
 font-weight	sign(10%)	invalid	CSS Values 4 10.9
 font-width	-5px	invalid	chromium
 font-width	25%	valid	drafts	differs
@@ -5058,6 +5132,7 @@ grid-area	bar-1 span / auto / bar-1 3 span	valid	chromium
 grid-area	bar-1 span / foo	valid	chromium
 grid-area	foo / bar-1 / auto	valid	chromium
 grid-area	foo / bar-1 / foo -2	valid	chromium
+grid-area	sibling-index() / 1	valid	chromium	differs
 grid-area	span	invalid	chromium
 grid-area	span a 2 / b	valid	chromium
 grid-area	span bar-1 / span 1	valid	chromium
@@ -5413,6 +5488,8 @@ grid-row-start	foo	valid	chromium
 grid-row-start	foo -2	valid	chromium
 grid-row-start	foo span	valid	chromium
 grid-row-start	initial a	invalid	chromium
+grid-row-start	sibling-index()	valid	chromium	differs
+grid-row-start	sibling-index() a	valid	chromium	differs
 grid-row-start	sign(10%)	invalid	CSS Values 4 10.9
 grid-row-start	span	invalid	chromium
 grid-row-start	span calc(-1)	valid	drafts
@@ -5566,6 +5643,7 @@ grid-template-columns	repeat(auto-fit, [ ] fit-content(1.5em) [ ] minmax(max-con
 grid-template-columns	repeat(auto-fit, auto)	valid	drafts	differs
 grid-template-columns	repeat(calc(2), 1px)	valid	chromium	differs
 grid-template-columns	repeat(min-content, minmax(3, 1fr)) [ bar-1 ]	invalid	chromium
+grid-template-columns	repeat(sibling-count(), 1fr)	valid	chromium	differs
 grid-template-columns	subgrid	valid	chromium
 grid-template-columns	subgrid 1px	invalid	chromium
 grid-template-columns	subgrid [ bar-1 foo ] [ foo foo ]	valid	chromium	differs
@@ -5647,10 +5725,12 @@ height	anchor-size(0)	valid	chromium	differs
 height	anchor-size(4px)	valid	chromium	differs
 height	auto	valid	chromium
 height	auto auto	invalid	chromium
+height	calc(1px * anchor-size(width) / 1px)	valid	chromium	differs
 height	calc-size(10px + 5%, 10px + 5%)	valid	chromium	differs
 height	calc-size(any 10px + 5%)	invalid	chromium
 height	calc-size(any, 10px + 5%)	valid	chromium	differs
 height	calc-size(auto, 50%)	valid	chromium	differs
+height	calc-size(max-content, size)	valid	chromium	differs
 height	contain	valid	drafts	differs
 height	contain contain	invalid	chromium
 height	fit-content(1.5em)	valid	drafts
@@ -5839,12 +5919,14 @@ inset	anchor(25%, 0)	valid	chromium	differs
 inset	anchor(self-end) 0 auto 1.5em / anchor-size(inline -5px 0)	invalid	chromium
 inset	anchor(self-end) 0 auto 1.5em / anchor-size(inline, 0)	valid	drafts	differs
 inset	anchor(self-start, 0) anchor-size(25%) anchor-size(--foo, 25%)	valid	chromium	differs
+inset	anchor(top) anchor(left)	valid	chromium	differs
 inset	anchor-size(--foo) anchor(self-start / auto) anchor(outside, 1.5em) 25%	invalid	chromium
 inset	anchor-size(--foo) anchor(self-start) auto / anchor(outside, 1.5em) 25%	valid	drafts	differs
 inset	anchor-size(inline, 4px) 25% auto 4px / auto auto	valid	drafts	differs
 inset	auto	valid	chromium
 inset	auto auto / anchor(--foo right, 4px)	valid	drafts	differs
 inset	auto auto 4px auto / anchor(25% --foo, 4px)	valid	drafts	differs
+inset	calc(anchor(top)) calc(anchor(left)) 0 auto	valid	chromium	differs
 inset-back	0 anchor-size()	invalid	chromium
 inset-back	anchor-size() --foo	invalid	chromium
 inset-back	anchor-size(--foo width)	valid	drafts	differs
@@ -5869,6 +5951,7 @@ inset-block	anchor(inside) anchor-size()	valid	chromium	differs
 inset-block	anchor-size()	valid	chromium	differs
 inset-block	anchor-size(--foo)	valid	chromium	differs
 inset-block	anchor-size(--foo) auto	valid	chromium	differs
+inset-block	calc(anchor(start) + 1px)	valid	chromium	differs
 inset-block-end	0	valid	chromium	differs
 inset-block-end	25%	valid	chromium	differs
 inset-block-end	25% 25%	invalid	chromium
@@ -5878,9 +5961,13 @@ inset-block-end	auto	valid	chromium	differs
 inset-block-start	-5px	valid	chromium	differs
 inset-block-start	0	valid	chromium	differs
 inset-block-start	1.5em	valid	chromium	differs
+inset-block-start	10px	valid	chromium	differs
 inset-block-start	25%	valid	chromium	differs
 inset-block-start	3deg	invalid	chromium
 inset-block-start	4px	valid	chromium	differs
+inset-block-start	anchor(--foo top)	valid	chromium	differs
+inset-block-start	anchor(top)	valid	chromium	differs
+inset-block-start	calc(anchor-size(width) + 1px)	valid	chromium	differs
 inset-bottom	0	valid	drafts	differs
 inset-bottom	3deg	invalid	chromium
 inset-bottom	anchor(bottom)	valid	drafts	differs
@@ -5912,6 +5999,7 @@ inset-inline	1px auto	valid	chromium	differs
 inset-inline	2 -1 1	invalid	chromium
 inset-inline	anchor(--foo right)	valid	chromium	differs
 inset-inline	anchor(blah right)	invalid	chromium
+inset-inline	anchor(start) anchor(end)	valid	chromium	differs
 inset-inline	anchor-size() anchor(--foo left, 1.5em)	valid	chromium	differs
 inset-inline	anchor-size() anchor(2s left, 1.5em)	invalid	chromium
 inset-inline	anchor-size() auto	valid	chromium	differs
@@ -5930,13 +6018,16 @@ inset-inline-end	3deg	invalid	chromium
 inset-inline-end	4px	valid	chromium	differs
 inset-inline-end	4px 4px	invalid	chromium
 inset-inline-end	auto	valid	chromium	differs
+inset-inline-end	calc(anchor(end) + 1px)	valid	chromium	differs
 inset-inline-start	-5px	valid	chromium	differs
 inset-inline-start	0	valid	chromium	differs
 inset-inline-start	1.5em	valid	chromium	differs
 inset-inline-start	3deg	invalid	chromium
 inset-inline-start	4px	valid	chromium	differs
+inset-inline-start	anchor-size(width)	valid	chromium	differs
 inset-inline-start	auto	valid	chromium	differs
 inset-inline-start	blah	invalid	chromium
+inset-inline-start	calc(anchor(start) + 1px)	valid	chromium	differs
 inset-left	) 4px anchor-size(	invalid	chromium
 inset-left	anchor(25%)	valid	drafts	differs
 inset-left	anchor(top --foo, 4px)	valid	drafts	differs
@@ -5962,6 +6053,7 @@ interactivity	auto	valid	chromium	differs
 interactivity	inert	valid	chromium	differs
 interest-delay	150ms 150ms	valid	chromium	differs
 interest-delay	150ms normal	valid	chromium	differs
+interest-delay	1s -1s	valid	drafts	differs
 interest-delay	2s	valid	chromium	differs
 interest-delay	normal normal	valid	chromium	differs
 interest-delay-end	150ms	valid	chromium	differs
@@ -5970,6 +6062,7 @@ interest-delay-end	2s	valid	chromium	differs
 interest-delay-end	7	invalid	chromium
 interest-delay-end	blah	invalid	chromium
 interest-delay-end	normal	valid	chromium	differs
+interest-delay-start	-1s	valid	drafts	differs
 interest-delay-start	/	invalid	chromium
 interest-delay-start	150ms	valid	chromium	differs
 interest-delay-start	2s	valid	chromium	differs
@@ -6092,6 +6185,7 @@ left	anchor(--foo start, 25%)	valid	chromium	differs
 left	anchor(-5px)	invalid	chromium
 left	anchor(25%, 4px)	valid	chromium	differs
 left	anchor(left)	valid	chromium	differs
+left	anchor(left, anchor(right, anchor-size(height)))	valid	chromium	differs
 left	anchor(outside)	valid	chromium	differs
 left	anchor(self-start, 4px)	valid	chromium	differs
 left	anchor(top --foo, 4px)	valid	chromium	differs
@@ -6099,6 +6193,8 @@ left	anchor-size(--foo)	valid	chromium	differs
 left	auto	valid	chromium
 left	calc((1px + 2px)	invalid	editor
 left	calc(anchor(--a center) - 1px)	valid	chromium	differs
+left	calc(anchor(left) + anchor-size(width))	valid	chromium	differs
+left	max(anchor(left), anchor-size(width))	valid	chromium	differs
 left	outside anchor()	invalid	chromium
 letter-spacing	#fff	invalid	chromium
 letter-spacing	(-2)^2px	invalid	chromium
@@ -6210,10 +6306,12 @@ line-height	calc((1px + 2px)	invalid	editor
 line-height	calc(1)	valid	chromium
 line-height	calc(10% / 1px)	valid	chromium
 line-height	calc(1px	invalid	editor
+line-height	calc(sibling-index() * 1px)	valid	chromium	differs
 line-height	normal	valid	chromium
 line-height	normal 1	invalid	chromium
 line-height	normal normal	invalid	chromium
 line-height	round(line-width, 1.5px)	valid	drafts
+line-height	sibling-index()	valid	chromium	differs
 line-height	var(--x	invalid	editor
 line-height	var(--x) !important	invalid	editor
 line-height-step	/	invalid	chromium
@@ -6310,6 +6408,7 @@ list-style-type	symbols(alphabetic "a b" "a b" element(#foo))	valid	drafts	diffe
 list-style-type	symbols(alphabetic "a b" element(#foo))	valid	drafts	differs
 list-style-type	symbols(alphabetic "a b" image(rtl url(a.png) url(a.png), Mark))	invalid	chromium
 list-style-type	symbols(alphabetic "a b" image(rtl url(a.png), Mark))	valid	drafts	differs
+list-style-type	symbols(alphabetic "a" "b")	valid	drafts	differs
 list-style-type	symbols(alphabetic "a")	invalid	chromium
 list-style-type	symbols(alphabetic url(a.png) "a b")	valid	drafts	differs
 list-style-type	symbols(cyclic "a")	valid	drafts	differs
@@ -6364,6 +6463,7 @@ margin	25% 0	valid	chromium
 margin	4px	valid	chromium
 margin	4px auto auto	valid	chromium
 margin	9e999999999999px	valid	chromium	differs
+margin	anchor(top)	invalid	chromium
 margin	anchor-size() anchor-size(--foo) anchor-size(25%)	valid	chromium	differs
 margin	anchor-size() anchor-size(4px) anchor-size(--foo self-inline) 25%	valid	chromium	differs
 margin	anchor-size() anchor-size(4px) anchor-size(--foo self-inline) 25% 25%	invalid	chromium
@@ -6375,6 +6475,7 @@ margin	auto 25%	valid	chromium
 margin	auto 25% anchor-size()	valid	chromium	differs
 margin	auto anchor-size(inline --foo) auto anchor-size(1.5em)	valid	chromium	differs
 margin	auto auto	valid	chromium
+margin	calc(anchor-size(width)) 1px	valid	chromium	differs
 margin	env(safe-area-inset-top)	valid	chromium	differs
 margin	inherit var(--a	invalid	editor
 margin	inherit var(--a) !important	invalid	editor
@@ -6969,7 +7070,9 @@ max-width	anchor-size(height --foo, 0)	valid	chromium	differs
 max-width	anchor-size(height --foo,)	invalid	chromium
 max-width	anchor-size(self-inline)	valid	chromium	differs
 max-width	auto	invalid	chromium
+max-width	calc(anchor-size(width) * 2)	valid	chromium	differs
 max-width	calc-size(auto, size)	invalid	chromium
+max-width	calc-size(max-content, size)	valid	chromium	differs
 max-width	calc-size(none, size)	invalid	chromium
 max-width	contain	valid	drafts	differs
 max-width	min-content	valid	chromium
@@ -7094,6 +7197,7 @@ min-width	anchor-size(1.5em)	valid	chromium	differs
 min-width	anchor-size(4px)	valid	chromium	differs
 min-width	auto	valid	chromium
 min-width	calc-size(auto, size)	valid	chromium	differs
+min-width	calc-size(min-content, size)	valid	chromium	differs
 min-width	fit-content	valid	chromium
 min-width	max-content	valid	chromium
 min-width	none	invalid	chromium
@@ -7353,8 +7457,15 @@ opacity	50%	valid	chromium
 opacity	7	valid	chromium	differs
 opacity	blah	invalid	chromium
 opacity	calc(10% / 1px)	invalid	CSS Values 4 10.9
+opacity	calc(progress(10%, 0%, 100%))	valid	chromium
+opacity	calc-mix(1 20%, 0 80%)	valid	drafts
 opacity	inherit !important	invalid	editor
+opacity	progress(1, 0, 1px)	invalid	chromium
+opacity	progress(1, 2, 3, 4)	invalid	chromium
+opacity	progress(10%, 0%, 100%)	valid	chromium
 opacity	progress(1px, 0px, 2px)	valid	chromium
+opacity	progress(no-clamp, 1, 0, 1)	invalid	chromium
+opacity	progress(no-clamp, 1, 2)	invalid	chromium
 opacity	random(0, 1)	invalid	chromium
 opacity	var(--x	invalid	editor
 opacity	var(--x) !important	invalid	editor
@@ -7383,10 +7494,14 @@ order	2147483648	valid	chromium
 order	2s	invalid	chromium
 order	3	valid	chromium
 order	3deg	invalid	chromium
+order	SIBLING-INDEX()	valid	chromium	differs
 order	calc(1.5 * 2)	valid	chromium
 order	calc(10% / 1%)	invalid	CSS Values 4 10.9
 order	calc(10% / 1px)	invalid	CSS Values 4 10.9
+order	calc(sibling-count() + 1)	valid	chromium	differs
 order	env(x)	valid	chromium	differs
+order	sibling-index( )	valid	chromium	differs
+order	sibling-index(/**/)	valid	chromium	differs
 order	sign(10%)	invalid	CSS Values 4 10.9
 orphans	/	invalid	chromium
 orphans	0	invalid	chromium
@@ -7567,6 +7682,7 @@ overflow	inherit	valid	chromium
 overflow	inherit var(--x)	valid	chromium
 overflow	initial	valid	chromium
 overflow	overlay	valid	chromium	differs
+overflow	overlay overlay	valid	chromium	differs
 overflow	revert	valid	chromium
 overflow	revert-layer	valid	chromium
 overflow	scroll	valid	chromium
@@ -8320,6 +8436,7 @@ position-try-fallbacks	center end	valid	chromium	differs
 position-try-fallbacks	end	valid	chromium	differs
 position-try-fallbacks	none	valid	chromium	differs
 position-try-fallbacks	none none	invalid	chromium
+position-try-fallbacks	none, --a	invalid	chromium
 position-try-fallbacks	self-start, flip-start	valid	chromium	differs
 position-try-fallbacks	self-start, flip-start flip-inline	valid	chromium	differs
 position-try-fallbacks	span-self-x-end	valid	chromium	differs
@@ -9180,6 +9297,7 @@ string-set	foo "a b", bar-1 "a b"	valid	drafts	differs
 string-set	foo "a b", foo "a b" "a b"	valid	drafts	differs
 string-set	foo "a b", foo "a b" "a b" "a b"	valid	drafts	differs
 string-set	none	valid	drafts	differs
+string-set	none "a"	valid	drafts	differs
 stroke	#fff	valid	chromium
 stroke	#ffffff80	valid	chromium
 stroke	#ggg	invalid	chromium
@@ -9352,6 +9470,7 @@ stroke-miterlimit	0.5	valid	chromium	differs
 stroke-miterlimit	0.5 0.5	invalid	chromium
 stroke-miterlimit	2	valid	chromium	differs
 stroke-miterlimit	3deg	invalid	chromium
+stroke-miterlimit	calc(-1)	valid	chromium	differs
 stroke-opacity	-5px	invalid	chromium
 stroke-opacity	0.5	valid	chromium	differs
 stroke-opacity	2	valid	chromium	differs
@@ -9486,6 +9605,7 @@ tab-size	round(1.5)	valid	chromium	differs
 tab-size	round(10px, 3px)	valid	chromium	differs
 tab-size	round(line-width, 1.5px)	valid	drafts	differs
 tab-size	round(up, 10px, 3px)	valid	chromium	differs
+tab-size	sibling-index()	valid	chromium	differs
 tab-size	sign(10%)	invalid	CSS Values 4 10.9
 tab-size	sign(1px)	valid	chromium	differs
 tab-size	sin(30deg)	valid	chromium	differs
@@ -10074,6 +10194,7 @@ timeline-trigger-name	--foo, --foo	valid	chromium	differs
 timeline-trigger-name	/	invalid	chromium
 timeline-trigger-name	none	valid	chromium	differs
 timeline-trigger-name	none none	invalid	chromium
+timeline-trigger-name	none, none	invalid	drafts
 timeline-trigger-range	/ / normal 4px	invalid	chromium
 timeline-trigger-range	0 / normal 4px	valid	drafts	differs
 timeline-trigger-range	25% normal	valid	drafts	differs
@@ -10101,6 +10222,7 @@ top	-1px -2px	invalid	chromium
 top	-2000.25px	valid	chromium
 top	-3px	valid	chromium
 top	-5px	valid	chromium
+top	-anchor(top)	invalid	chromium
 top	/	invalid	chromium
 top	0	valid	chromium
 top	0 -1	invalid	chromium
@@ -10114,10 +10236,13 @@ top	100%	valid	chromium
 top	10px	valid	chromium
 top	25%	valid	chromium
 top	4px	valid	chromium
+top	ANCHOR(TOP)	valid	chromium	differs
 top	anchor()	invalid	chromium
 top	anchor(--a 50%)	valid	chromium	differs
 top	anchor(--a top, 10px)	valid	chromium	differs
+top	anchor(--a top, calc(anchor-size(width) + 1px))	valid	chromium	differs
 top	anchor(--foo center)	valid	chromium	differs
+top	anchor(calc(1% * sibling-index()))	valid	chromium	differs
 top	anchor(calc(50%))	valid	chromium	differs
 top	anchor(end)	valid	chromium	differs
 top	anchor(inside, 0)	valid	chromium	differs
@@ -10126,12 +10251,25 @@ top	anchor(outside)	valid	chromium	differs
 top	anchor(start, 4px)	valid	chromium	differs
 top	anchor(top, 0)	valid	chromium	differs
 top	anchor(top, anchor(--b top))	valid	chromium	differs
+top	anchor(top, anchor-size(width))	valid	chromium	differs
 top	anchor-size()	valid	chromium	differs
 top	anchor-size(--foo width)	valid	chromium	differs
+top	anchor-size(width, anchor(top))	valid	chromium	differs
+top	anchor-size(width, calc(anchor(top) + 1px))	valid	chromium	differs
 top	auto	valid	chromium
 top	calc((anchor(--a left) + anchor(--a right)) / 2)	valid	chromium	differs
+top	calc(-1 * anchor(top))	valid	chromium	differs
 top	calc(100% - anchor(bottom))	valid	chromium	differs
+top	calc(1px + anchor(/**/top/**/))	valid	chromium	differs
+top	calc(1px + anchor(top)+ 1px)	invalid	chromium
+top	calc(1px +anchor(top))	invalid	chromium
+top	calc(ANCHOR(--a TOP) + 1px)	valid	chromium	differs
 top	calc(anchor(--a bottom) + 10px)	valid	chromium	differs
+top	calc(anchor(calc(10% + 5%)) + 1px)	valid	chromium	differs
+top	calc(anchor(calc(sibling-index() * 1%)))	valid	chromium	differs
+top	calc(anchor(top)*2)	valid	chromium	differs
+top	calc(anchor(top, anchor-size(width)) + 1px)	valid	chromium	differs
+top	calc(anchor(top, anchor-size(width, 1px)))	valid	chromium	differs
 top	max(anchor(top), 10px)	valid	chromium	differs
 top	min(anchor(--a top), anchor(--b top))	valid	chromium	differs
 touch-action	/	invalid	chromium
@@ -10186,6 +10324,7 @@ transform	rotate(0)	valid	chromium
 transform	rotate(1deg), rotate(2deg)	invalid	chromium
 transform	rotate(50%)	invalid	chromium
 transform	rotate(calc(0))	invalid	chromium
+transform	rotate(calc(sibling-index() * 10deg))	valid	chromium	differs
 transform	rotate(var(--a)	invalid	editor
 transform	rotate3d(#fff, 0.5, 2, 0)	invalid	chromium
 transform	rotate3d(1,1,1,0)	valid	chromium
@@ -10197,6 +10336,7 @@ transform	rotateZ(0.5turn)	valid	chromium
 transform	rotateZ(45deg)	valid	chromium
 transform	scale(1,2,3)	invalid	chromium
 transform	scale(50%)	valid	chromium
+transform	scale(sibling-index())	valid	chromium	differs
 transform	scale3d(0.5, 25%, 0.5) translate(1.5em)	valid	chromium
 transform	scale3d(0.5, 25%, 0.5) translate(blah)	invalid	chromium
 transform	scaleX(0.5) translateY(25%)	valid	chromium
@@ -10274,11 +10414,14 @@ transition	-1px -2px	invalid	chromium
 transition	-1s	valid	chromium	differs
 transition	-1s -2s	invalid	chromium
 transition	-1s 2s	valid	chromium	differs
+transition	-1s calc(-1s)	valid	chromium	differs
+transition	-1s, -1s -2s	invalid	chromium
 transition	0	invalid	chromium
 transition	0 -1	invalid	chromium
 transition	0 -1px	invalid	chromium
 transition	0 / 5px	invalid	chromium
 transition	0s	valid	chromium
+transition	0s -1s	valid	chromium
 transition	0s 0	invalid	chromium
 transition	1	invalid	chromium
 transition	150ms 2s, 150ms	valid	chromium
@@ -10286,6 +10429,7 @@ transition	150ms all, 150ms	valid	chromium
 transition	1MS	valid	chromium
 transition	1px var(--a)	valid	chromium
 transition	1s	valid	chromium
+transition	1s -1s	valid	chromium
 transition	1s 2s 3s	invalid	chromium
 transition	1s none	valid	chromium
 transition	1s opacity	valid	chromium
@@ -10301,6 +10445,7 @@ transition	all, all normal #fff	invalid	chromium
 transition	all, all normal 150ms	valid	chromium
 transition	allow-discrete 2s	valid	chromium
 transition	allow-discrete opacity 1s	valid	chromium
+transition	calc(-1s) -2s	valid	chromium
 transition	ease 2s none	valid	chromium
 transition	ease 2s none none	invalid	chromium
 transition	ease ease	valid	chromium	differs
@@ -10607,6 +10752,7 @@ view-timeline	blah	invalid	chromium
 view-timeline	none	valid	chromium	differs
 view-timeline	none 0 auto blah	invalid	chromium
 view-timeline	none 0 auto inline	valid	chromium	differs
+view-timeline	none, none	valid	chromium	differs
 view-timeline	none, none x 1.5em auto	valid	chromium	differs
 view-timeline-axis	7	invalid	chromium
 view-timeline-axis	inline	valid	chromium	differs
@@ -10628,22 +10774,28 @@ view-timeline-name	none, --foo	valid	chromium	differs
 view-timeline-name	none, none	valid	chromium	differs
 view-transition-class	#fff	invalid	chromium	differs
 view-transition-class	-5px	invalid	chromium
+view-transition-class	a none	invalid	chromium
 view-transition-class	bar-1	valid	chromium	differs
 view-transition-class	foo	valid	chromium	differs
 view-transition-class	foo foo	valid	chromium	differs
 view-transition-class	none	valid	chromium	differs
+view-transition-class	none a	invalid	chromium
 view-transition-group	#fff	invalid	chromium	differs
 view-transition-group	2s	invalid	chromium
+view-transition-group	a	valid	chromium	differs
 view-transition-group	bar-1	valid	chromium	differs
 view-transition-group	bar-1 bar-1	invalid	chromium
 view-transition-group	contain	valid	chromium	differs
 view-transition-group	nearest	valid	chromium	differs
 view-transition-group	normal	valid	chromium	differs
+view-transition-name	-ua-x	invalid	drafts
 view-transition-name	a	valid	chromium	differs
+view-transition-name	auto	invalid	chromium
 view-transition-name	bar-1	valid	chromium	differs
 view-transition-name	bar-1 bar-1	invalid	chromium
 view-transition-name	blah	valid	chromium	differs
 view-transition-name	foo	valid	chromium	differs
+view-transition-name	match-element	invalid	drafts
 view-transition-name	none	valid	chromium	differs
 view-transition-scope	-5px	invalid	chromium
 view-transition-scope	3deg	invalid	chromium
@@ -10788,6 +10940,7 @@ width	1epx	invalid	chromium
 width	1foo	invalid	chromium
 width	1fr	invalid	chromium
 width	1px {var(--a)}	invalid	chromium
+width	1px {}	invalid	chromium
 width	1px,	invalid	chromium
 width	1px/**/	valid	chromium
 width	1rlh	valid	chromium
@@ -10800,10 +10953,12 @@ width	CALC(1PX)	valid	chromium
 width	VAR(--A)	valid	chromium
 width	VAR(--a) !important	invalid	editor
 width	[1px]	invalid	chromium
+width	[{var(--a)}]	valid	chromium	differs
 width	\76 ar(--a)	valid	chromium	differs
 width	abs(-1px)	valid	chromium
 width	anchor-size()	valid	chromium	differs
 width	anchor-size() self-inline	invalid	chromium
+width	anchor-size(--a)	valid	chromium	differs
 width	anchor-size(--foo)	valid	chromium	differs
 width	anchor-size(25%)	valid	chromium	differs
 width	anchor-size(4px)	valid	chromium	differs
@@ -10823,9 +10978,11 @@ width	attr(a type(<length> | ))	invalid	chromium
 width	attr(a type(<length> | <color>))	valid	chromium	differs
 width	attr(a type(<length># ))	valid	chromium	differs
 width	attr(a type(a|b))	valid	chromium	differs
+width	attr(a type(var(--x)))	valid	drafts
 width	attr(a var(--t))	valid	drafts
 width	attr(a, )	valid	chromium	differs
 width	attr(data-a type(<length>), 1px)	valid	chromium	differs
+width	attr(var(--a) px)	valid	drafts
 width	attr(var(--x))	valid	drafts
 width	attr(x)	valid	chromium	differs
 width	auto	valid	chromium
@@ -10847,6 +11004,7 @@ width	calc(1px * e)	valid	chromium
 width	calc(1px * log(2, 3))	valid	chromium
 width	calc(1px * pi)	valid	chromium
 width	calc(1px * progress(1, 0, 2))	valid	chromium
+width	calc(1px * progress(100vw, 0px, 1000px))	valid	chromium
 width	calc(1px * sibling-count())	valid	chromium	differs
 width	calc(1px * sign(1%))	valid	chromium
 width	calc(1px * sin(45deg))	valid	chromium
@@ -10864,28 +11022,48 @@ width	calc(1px+2px)	invalid	chromium
 width	calc(1px,2px)	invalid	chromium
 width	calc(1px/**/ + 1%)	valid	chromium
 width	calc(NaN * 1px)	valid	chromium
+width	calc(anchor-size())	valid	chromium	differs
 width	calc(anchor-size(width) / 2)	valid	chromium	differs
 width	calc(pow(2, 3) * 1px)	valid	chromium
 width	calc({1px})	invalid	chromium
+width	calc-mix(10% 20%, 2em)	valid	drafts
+width	calc-mix(1px -5%, 2em)	invalid	chromium
+width	calc-mix(1px 20%, 2em 30%)	valid	drafts
+width	calc-mix(1px 200%, 2em)	invalid	chromium
+width	calc-mix(1px calc(20%), 2em)	valid	drafts
+width	calc-mix(20% 1px, 2em)	invalid	chromium
+width	calc-mix(50%, 1px, 2px)	valid	drafts
 width	calc-size(100px, size)	valid	chromium	differs
+width	calc-size(AUTO, size)	valid	chromium	differs
+width	calc-size(anchor-size(width), size)	valid	chromium	differs
 width	calc-size(any, 1px)	valid	chromium	differs
+width	calc-size(any, calc(size))	invalid	chromium
 width	calc-size(any, size / 2)	invalid	chromium
 width	calc-size(any, size)	invalid	chromium
+width	calc-size(auto, (size + 1px) * 2)	valid	chromium	differs
 width	calc-size(auto, 0)	invalid	chromium
+width	calc-size(auto, calc(size))	valid	chromium	differs
+width	calc-size(auto, calc-size(auto, size))	invalid	chromium
+width	calc-size(auto, clamp(1px, size, 2px))	valid	chromium	differs
 width	calc-size(auto, min(size, 10px))	valid	chromium	differs
 width	calc-size(auto, round(up, size, 20px))	valid	chromium	differs
 width	calc-size(auto, size * 0.5)	valid	chromium	differs
 width	calc-size(auto, size + size)	valid	chromium	differs
 width	calc-size(auto, size +/**/1px)	invalid	chromium
 width	calc-size(auto, size/**/+ 1px)	invalid	chromium
+width	calc-size(auto, size/2)	valid	chromium	differs
 width	calc-size(calc-size(any, 0px), size)	valid	chromium	differs
+width	calc-size(calc-size(any, size), size)	invalid	chromium
 width	calc-size(calc-size(auto, size), size + 1px)	valid	chromium	differs
+width	calc-size(calc-size(max-content, size * 2), size + 1px)	valid	chromium	differs
 width	calc-size(calc-size(size, size), size + 1px)	invalid	chromium
 width	calc-size(content, size)	invalid	chromium
-width	calc-size(fit-content(10px), size)	invalid	chromium
+width	calc-size(fit-content(10px), size)	valid	drafts	differs
+width	calc-size(fit-content, size)	valid	chromium	differs
 width	calc-size(none, size)	invalid	chromium
 width	calc-size(size * 2, size)	invalid	chromium
 width	calc-size(size, size)	invalid	chromium
+width	calc-size(stretch, size)	valid	chromium	differs
 width	clamp(1px, 2%, 3em)	valid	chromium
 width	clamp(none, 1px, 2px)	valid	chromium
 width	contain	valid	drafts	differs
@@ -10893,18 +11071,27 @@ width	contain contain	invalid	chromium
 width	env(a, var(--b))	valid	chromium
 width	env(safe-area-inset-top)	valid	chromium	differs
 width	env(var(--x))	valid	drafts
+width	env(var(--x), 1px)	valid	drafts
 width	env(x -0)	valid	chromium	differs
 width	env(x calc(1))	valid	drafts	differs
+width	env(x var(--y))	valid	drafts
 width	env(x)	valid	chromium	differs
 width	fit-content(10px)	valid	drafts
 width	fit-content(20em)	valid	drafts
+width	fit-content(anchor-size(width))	valid	drafts	differs
+width	fit-content(calc(anchor-size(width) + 1px))	valid	drafts	differs
+width	foo({var(--a)})	valid	chromium	differs
 width	hypot(3px, 4px)	valid	chromium
 width	if (style(--a):1px)	invalid	chromium
 width	if((1px):1px)	valid	chromium	differs
 width	if((else):1px)	valid	chromium	differs
 width	if((foo):1px)	valid	chromium	differs
+width	if(AND: 1px)	invalid	chromium
+width	if(ELSE: 1px)	valid	chromium	differs
+width	if(NOT style(--a): 1px)	valid	chromium	differs
 width	if(else:1px;style(--a):2px)	valid	chromium	differs
 width	if(media(foo bar):1px)	valid	chromium	differs
+width	if(not (not style(--a)): 1px)	valid	chromium	differs
 width	if(not (style(--a)): 1px)	valid	chromium	differs
 width	if(not else:1px)	invalid	chromium
 width	if(not not style(--a): 1px)	invalid	chromium
@@ -10912,20 +11099,26 @@ width	if(not style(--a) and style(--b): 1px)	invalid	chromium
 width	if(style(--a > 1):1px)	valid	chromium	differs
 width	if(style(--a) and (style(--b) or style(--c)):1px)	valid	chromium	differs
 width	if(style(--a) and not style(--b): 1px)	invalid	chromium
+width	if(style(--a) and var(--c): 1px)	valid	chromium
+width	if(style(--a) or (style(--b) and style(--c)): 1px)	valid	chromium	differs
 width	if(style(--a): 1px) 2px	valid	chromium	differs
+width	if(style(--a): {1px} ; else: 2px)	valid	chromium	differs
 width	if(style(--a):{1px;2px})	valid	chromium	differs
+width	if(style(--a);: 1px)	invalid	chromium
 width	if(style(--a:!):1px)	valid	chromium	differs
 width	if(style(--a:b):1px;else:2px)	valid	chromium	differs
 width	if(style(var(--c)): 1px; else: 2px)	valid	chromium	differs
 width	if(supports(1):1px)	valid	chromium	differs
 width	if(var(--c): 1px)	valid	chromium
 width	inherit(var(--x))	valid	drafts
+width	max(1px * sibling-index(), 2px)	valid	chromium	differs
 width	max(1px)	valid	chromium
 width	max-content	valid	chromium
 width	media-progress(1px, 0px, 2px)	invalid	chromium
 width	min()	invalid	chromium
 width	min(100px, anchor-size(width))	valid	chromium	differs
 width	min(1px,)	invalid	chromium
+width	min(anchor-size(--a width, 10px), anchor-size(self-block))	valid	chromium	differs
 width	min-content	valid	chromium
 width	mod(5px, 3px)	valid	chromium
 width	none	invalid	chromium
@@ -10941,6 +11134,7 @@ width	var(---)	valid	chromium
 width	var(--1)	valid	chromium
 width	var(--\61)	valid	chromium
 width	var(--a	invalid	editor
+width	var(--a var(--b))	valid	drafts	differs
 width	var(--a) ! important	invalid	editor
 width	var(--a) !important	invalid	editor
 width	var(--a) "open	invalid	editor
@@ -10957,6 +11151,7 @@ width	var(--a, "unterminated)	invalid	editor
 width	var(--a, "x)	invalid	editor
 width	var(--a, (1px)	invalid	editor
 width	var(--a, )	valid	chromium
+width	var(--a, var(--b	invalid	drafts
 width	var(--a, var(--b)	invalid	editor
 width	var(--a, {1px})	valid	chromium	differs
 width	var(--a, {x})	valid	chromium	differs
@@ -10967,14 +11162,17 @@ width	var(--a/*)	invalid	editor
 width	var(--a\)	invalid	editor
 width	var(--x	invalid	editor
 width	var(--x) !important	invalid	editor
+width	var(var(--a) 1px)	valid	drafts	differs
 width	var(var(--x))	valid	drafts	differs
 width	{1px}	invalid	chromium
 width	{var(--a)}	valid	chromium	differs
+width	{}	invalid	chromium
 will-change	-5px	invalid	chromium
 will-change	3deg	invalid	chromium
 will-change	3deg, bar-1	invalid	chromium	differs
 will-change	Auto, a	invalid	chromium	differs
 will-change	all	invalid	chromium	differs
+will-change	anchor-name	valid	chromium
 will-change	auto	valid	chromium
 will-change	bar-1	valid	chromium
 will-change	bar-1 bar-1, bar-1	invalid	chromium	differs

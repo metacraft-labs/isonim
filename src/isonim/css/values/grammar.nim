@@ -89,8 +89,14 @@ const
 
 func reservedNames(definition: string): seq[string] =
   ## Names a specification reserves in prose in a place that otherwise takes
-  ## any `<custom-ident>`.
+  ## any `<custom-ident>`. One that ends in `*` is the start of names.
   case definition
+  of "color-scheme": @["normal", "light", "dark", "only"]
+    # CSS Color Adjust 1 §2.2
+  of "flow-from", "flow-into": @["none", "auto"]  # CSS Regions 1
+  of "view-transition-class": @["none"]       # CSS View Transitions 2 §10.3
+  of "view-transition-name": @["none", "auto", "match-element", "-ua-*"]
+    # CSS View Transitions 2; the last stands for every name that starts so.
   of "animateable-feature": @["will-change", "none", "all", "auto"]
     # CSS Will Change 1 §2.2
   of "container-name": @["none", "and", "or", "not"]
@@ -102,6 +108,11 @@ func reservedNames(definition: string): seq[string] =
   of "line-names": @["span", "auto"]          # CSS Grid 2 §7.2.1
   of "single-transition-property": @["none"]  # CSS Transitions 1 §2.1
   else: @[]
+
+func isReserved(name: string; reserved: openArray[string]): bool =
+  for word in reserved:
+    if name == word or word[^1] == '*' and name.startsWith(word[0 .. ^2]):
+      return true
 
 var
   # Definitions are read on first use. Each thread has its own.
@@ -350,7 +361,7 @@ proc terminalEnds(m: var Matcher; node: Node; at: int): Ends =
     of nkMark:
       if token.isMark(node.name): result.add at + 1
     else:
-      if node.reserved.len == 0 or m.names[at] notin node.reserved:
+      if node.reserved.len == 0 or not m.names[at].isReserved(node.reserved):
         for place in matchCssType(node.name, m.text, m.tokens, at, node.range,
             node.percentages, m.known): result.add place
   if result.isNil: m.miss(node, at)
@@ -474,18 +485,16 @@ proc mentions(node: Node; kind: string): bool =
 proc addAnchors(m: var Matcher; definition: Node) =
   ## `anchor()` and `anchor-size()` are lengths, also in a calculation, where
   ## the property takes them (CSS Anchor Positioning 1 §3.2 and §5.1).
-  for kind in ["anchor()", "anchor-size()"]:
-    if (kind[0 .. ^3]) notin m.names or not definition.mentions(kind): continue
-    # From the last one: the fallback of one may hold another.
-    for at in countdown(m.tokens.high, 0):
-      if m.tokens[at].kind != ctkFunction or m.names[at] & "()" != kind: continue
-      let after = afterBlock(m.tokens, at)
-      for place in m.endsOf(root("<" & kind & ">"), at):
-        if place == after:
-          m.known.add CssKnownPart(first: m.tokens[at].first,
-            after: m.tokens[after - 1].after, isLength: true)
+  # From the last one: the fallback of one may hold another, of either kind.
+  for at in countdown(m.tokens.high, 0):
+    if m.tokens[at].kind != ctkFunction or
+        m.names[at] notin ["anchor", "anchor-size"]: continue
+    let kind = m.names[at] & "()"
+    if definition.mentions(kind) and not m.endsOf(root("<" & kind & ">"), at).isNil:
+      m.known.add CssKnownPart(first: m.tokens[at].first,
+        after: m.tokens[afterBlock(m.tokens, at) - 1].after, isLength: true)
   # What was tried so far says nothing of the value as a whole.
-  m.match = CssMatch()
+  m.match = CssMatch(steps: m.match.steps)
   m.missed.setLen 0
   inc runs
   m.run = runs
@@ -494,11 +503,14 @@ proc matchCssProperty*(property, text: string; tokens: seq[CssToken]): CssMatch
 
 proc keepsSizeKeywords(m: Matcher; property: string): bool =
   ## CSS Sizing 4, calc-size(): a keyword it starts from is one the property
-  ## takes by itself.
+  ## takes by itself, and so is `fit-content()`.
   for at, token in m.tokens:
-    if token.kind == ctkFunction and m.names[at] == "calc-size" and
-        m.tokens[at + 1].kind == ctkIdent and m.names[at + 1] != "any":
-      let word = m.names[at + 1]
+    if token.kind != ctkFunction or m.names[at] != "calc-size": continue
+    let word =
+      if m.tokens[at + 1].kind == ctkIdent: m.names[at + 1]
+      elif m.names[at + 1] == "fit-content": "fit-content(1px)"
+      else: "any"
+    if word != "any":
       if not matchCssProperty(property, word, cssTokens(word)).ok: return false
   true
 

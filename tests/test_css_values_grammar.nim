@@ -108,6 +108,16 @@ suite "CSS value definitions":
     refuses "transition-property", "opacity, none"
     takes "transition-property", "none", "opacity, foo"
     refuses "will-change", "all", "opacity, auto"
+    takes "view-transition-name", "none", "card", "-ua", "a-ua-"
+    refuses "view-transition-name", "auto", "Match-Element", "-ua-card", "-UA-card", "none none"
+    takes "view-transition-class", "none", "a auto"
+    refuses "view-transition-class", "a none", "none none"
+    takes "color-scheme", "normal", "light dark", "only light", "dark only", "sepia"
+    refuses "color-scheme", "normal light", "only only", "only", "light normal"
+    takes "flow-into", "none", "main", "main content"
+    refuses "flow-into", "auto", "none content"
+    takes "flow-from", "none", "main"
+    refuses "flow-from", "auto"
     refuses "grid-row-start", "span span"
     refuses "counter-reset", "a none"
 
@@ -183,13 +193,17 @@ suite "CSS value definitions":
   test "calc-size() calculates with the size it is given":
     takes "width", "calc-size(auto, size * 2 + 10%)", "calc-size(min-content, SIZE)",
       "calc-size(calc-size(any, 1px), size)", "calc-size(any, 1px + 10%)",
-      "calc-size(10px + 5%, size)"
+      "calc-size(10px + 5%, size)", "calc-size(fit-content(10px), size)"
     refuses "width", "calc-size(auto, size * size)", "calc-size(auto, 2)", "calc(size)",
       "calc-size(any, size / 2)", "calc-size(size, size)", "calc-size(2 * size, size)"
     # It starts only from a keyword the property has.
     takes "flex-basis", "calc-size(content, size)"
     refuses "width", "calc-size(content, size)"
     refuses "max-width", "calc-size(auto, size)"
+    # The comma that ends the first argument, not one within it.
+    refuses "width", "calc-size(min(1px, size), size)"
+    takes "width", "calc-size(min(1px, 2px), size)"
+    refuses "width", "calc-size(fit-content(-1px), size)", "calc-size(fit-content(size), size)"
 
   test "a relative colour names the components it starts from":
     takes "color", "rgb(from red r g b)", "rgb(from red r g b / alpha)",
@@ -211,13 +225,27 @@ suite "CSS value definitions":
     refuses "top", "calc(anchor(--a) + 10px)", "calc(anchor(top) * anchor(top))",
       "anchor(top, 1s)"
     takes "inset", "calc(anchor(top) + 1px) 0"
+    # The fallback of either may hold the other.
+    takes "top", "calc(anchor(top, anchor-size(width)) + 1px)",
+      "min(anchor(--a top, calc(anchor-size(height) * 2)), 1px)"
+    takes "left", "calc(anchor-size(width, anchor(left)) + 1px)",
+      "anchor(left, anchor(right, anchor-size(height)))"
+    refuses "top", "calc(anchor(top, anchor-size(1s)) + 1px)"
+    for property in ["inset-block-start", "inset-block-end", "inset-inline-start",
+        "inset-inline-end"]:
+      takes property, "auto", "10%", "anchor(top)", "calc(anchor(end) + 1px)",
+        "anchor-size(width)"
+      refuses property, "anchor(--a)", "1s", "1px 2px"
     takes "width", "calc(anchor-size(width) / 2)"
     takes "margin-top", "calc(1px + anchor-size(width))"
     # Only where the property takes them.
     refuses "width", "calc(anchor(top) + 1px)", "anchor(top)"
     refuses "padding-top", "calc(anchor-size(width) + 1px)"
     takes "z-index", "sibling-index()", "calc(sibling-count() - 1)"
-    takes "width", "calc(1px * sibling-count())", "calc-mix(1px 20%, 2em)"
+    takes "width", "calc(1px * sibling-count())", "calc-mix(1px 20%, 2em)",
+      "calc-mix(1px 0%, 2em 100%)", "calc-mix(1px calc(20% * 2), 2em)", "calc-mix(10% 20%, 2em)"
+    refuses "width", "calc-mix(1px 200%, 2em)", "calc-mix(1px -5%, 2em)",
+      "calc-mix(1px calc(2px), 2em)", "calc-mix(1px 20% 30%, 2em)", "calc-mix(1px 20, 2em)"
     takes "transition-delay", "calc(sibling-index() * 100ms)"
     refuses "width", "sibling-index()", "calc(1px * sibling-index(1))"
     takes "opacity", "progress(1px, 0px, 2px)", "progress(no-clamp 1, 0, 2)"

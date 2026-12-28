@@ -8,6 +8,22 @@
       "append": "| -webkit-box | -webkit-inline-box",
       "reason": "Legacy line clamping needs them: CSS Overflow 4, Legacy compatibility for line clamping."
     },
+    "inset-block-end": {
+      "syntax": "<'top'>",
+      "reason": "In prose: CSS Anchor Positioning 1 §3.2 and §5.1, every inset property takes `anchor()` and `anchor-size()`; the data adds them to the physical ones only."
+    },
+    "inset-block-start": {
+      "syntax": "<'top'>",
+      "reason": "In prose: CSS Anchor Positioning 1 §3.2 and §5.1, every inset property takes `anchor()` and `anchor-size()`; the data adds them to the physical ones only."
+    },
+    "inset-inline-end": {
+      "syntax": "<'top'>",
+      "reason": "In prose: CSS Anchor Positioning 1 §3.2 and §5.1, every inset property takes `anchor()` and `anchor-size()`; the data adds them to the physical ones only."
+    },
+    "inset-inline-start": {
+      "syntax": "<'top'>",
+      "reason": "In prose: CSS Anchor Positioning 1 §3.2 and §5.1, every inset property takes `anchor()` and `anchor-size()`; the data adds them to the physical ones only."
+    },
     "overflow-block": {
       "append": "| overlay",
       "reason": "In prose: CSS Overflow 3 §3.1, `overlay` is an older name of `auto`."
@@ -61,6 +77,10 @@
     "brightness()": {
       "syntax": "brightness( [ <number [0,∞]> | <percentage [0,∞]> ]? )",
       "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
+    },
+    "calc-size-basis": {
+      "syntax": "[ <size-keyword> | fit-content( <length-percentage [0,∞]> ) | <calc-sum> | <calc-size()> | any ]",
+      "reason": "In prose: CSS Sizing 4 §7, a sizing keyword also stands for a sizing function such as fit-content()."
     },
     "circle()": {
       "syntax": "circle( [ <radial-extent> | <length-percentage [0,∞]> ]? [ at <position> ]? )",

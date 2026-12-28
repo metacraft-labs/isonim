@@ -16,6 +16,8 @@
 ## to CSS (§10.9), and a result outside a property's range is clamped later
 ## (§10.12), so neither makes a function invalid.
 
+import std/parseutils
+
 import isonim/css/values/tokenizer
 
 type
@@ -238,6 +240,20 @@ func takeWord(p: var Parser; words: openArray[string]): string =
       return asciiLower(token.value)
   p.at = before
 
+func takeShare(p: var Parser; depth: int): bool =
+  ## A percentage from 0 to 100, with the parser past it. What a math function
+  ## gives is clamped, so its type decides.
+  let token = p.peek()
+  if token.kind == ctkPercentage:
+    var share: float
+    discard parseFloat(token.number, share)
+    inc p.at
+    return share >= 0 and share <= 100
+  let outside = p.percentages
+  p.percentages = cpOwnType
+  result = valueType(p, depth).isOfBase(cbtPercent)
+  p.percentages = outside
+
 func callType(p: var Parser; name: string; depth: int): CssMathType =
   ## The type of a call of ``name`` (§10.2-10.8), with the parser past its
   ## `(`; leaves it past the `)`.
@@ -260,9 +276,10 @@ func callType(p: var Parser; name: string; depth: int): CssMathType =
               else: sumType(p, depth)
     if not arg.ok: return failure()
     args.add arg
-    if name == "calc-mix" and p.peek().kind == ctkPercentage:
-      # The share of this argument, not a value of the calculation.
-      inc p.at
+    if name == "calc-mix" and p.peek().kind in {ctkPercentage, ctkFunction}:
+      # The share of this argument, not a value of the calculation: a
+      # `<percentage [0,100]>` (CSS Values 5, calc-mix()).
+      if not takeShare(p, depth): return failure()
       p.skipSpace()
     let next = p.peek()
     inc p.at
