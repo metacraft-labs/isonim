@@ -60,13 +60,18 @@ func typeWords(written: string): string =
   if name == "flex": words else: words & range
 
 func withoutNarrower(types: seq[string]): seq[string] =
-  ## Without `a time of 0 or more` beside `a time`.
+  ## Without `a time of 0 or more` beside `a time`, and without `2 or more`
+  ## beside `1 or more`.
+  func least(words: string): string =
+    if words.endsWith(" or more"): words.split(" of ")[^1].split(' ')[0] else: ""
   for i, words in types:
     let kind = words.split(" of ")[0]
     var covered = false
     for k, other in types:
       if k != i and (other == kind or other == kind & " or percentage" or
-          k < i and " of " in words and other.startsWith(kind & " of ")):
+          other.startsWith(kind & " of ") and least(words).len > 0 and
+          least(other).len > 0 and
+          parseFloat(least(other)) < parseFloat(least(words))):
         covered = true
     if not covered: result.add words
 
@@ -150,7 +155,7 @@ proc partProblem(part: string; expected: seq[string]): string =
         (cbtAngle, "an angle"), (cbtTime, "a time")]:
       if math.isOfBase(base): return "It gives " & words & "."
     if math.isNumber: return "It gives a number."
-    if math.ok: return "Its units multiply to something no property takes."
+    if math.ok: return "What it gives has no use here."
   ""
 
 func brokenText(text: string): string =

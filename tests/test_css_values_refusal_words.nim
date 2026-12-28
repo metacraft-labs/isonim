@@ -48,11 +48,15 @@ suite "Words of a refused CSS value":
           "3, 4, 6 or 8 digits, each 0-9 or a-f. It takes a colour."),
         ("transition", "1px", "`transition` cannot take '1px'. It takes a name, a time, " &
           "a timing function, all, allow-discrete, none or normal."),
-        ("order", "calc(1px * 2px)", "`order` cannot take 'calc(1px * 2px)'. Its units " &
-          "multiply to something no property takes. It takes a whole number."),
+        ("order", "calc(1px * 2px)", "`order` cannot take 'calc(1px * 2px)'. What it " &
+          "gives has no use here. It takes a whole number."),
         ("padding", "1px $a", "`padding` cannot take '$' after '1px'. A design token " &
           "written $name must be the whole value; beside other parts it is token(name). " &
           "It takes a length or percentage of 0 or more there."),
+        ("grid-row", "0", "`grid-row` cannot take '0'. It takes a name, a whole number " &
+          "of -1 or less, a whole number of 1 or more, auto or span."),
+        ("animation-timing-function", "steps(0)", "`animation-timing-function` cannot " &
+          "take '0' after 'steps('. It takes a whole number of 1 or more there."),
         ("order", "1.5", "`order` cannot take '1.5'. It must be a whole number. " &
           "It takes a whole number."),
         ("quotes", "'a'", "`quotes` is not complete: after ''a'' it needs a text in quotes."),
