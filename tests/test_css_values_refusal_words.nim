@@ -24,6 +24,8 @@ suite "Words of a refused CSS value":
         ("rotate", "1px", "`rotate` cannot take '1px'. It takes an angle, a number, " &
           "none, x, y or z."),
         ("gap", "1px 2px 3px", "`gap` takes nothing more after '1px 2px' ('3px')."),
+        ("margin", "1px 2px 3s", "`margin` cannot take '3s' after '1px 2px'. It takes " &
+          "a length or percentage or auto there."),
         ("padding-top", "-1px", "`padding-top` cannot take '-1px'. It cannot be " &
           "negative. It takes a length or percentage of 0 or more."),
         ("padding-top", "1pxx", "`padding-top` cannot take '1pxx'. 'pxx' is not a " &
