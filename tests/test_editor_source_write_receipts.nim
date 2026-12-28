@@ -224,6 +224,7 @@ suite "Inspector undo restores the lines its own write produced":
       let refused = vm.runEditorCommand(eckUndo)
       check refused.status == ecsFailed
       check refused.diagnostic.startsWith("Undo refused")
+      check refused.diagnostic.count("refused") == 1 # said once
       check vm.inspector.editDiagnostics.val.anyIt(
         it.kind == pedSourceConflict and it.message == refused.diagnostic)
       check vm.workspaceEditDiagnostics.val.anyIt(it.kind == wedSourceConflict)
@@ -255,6 +256,7 @@ suite "Inspector undo restores the lines its own write produced":
       let refused = vm.runEditorCommand(eckUndo)
       check refused.status == ecsFailed
       check refused.diagnostic.startsWith("Undo refused")
+      check refused.diagnostic.count("refused") == 1 # said once
       check vm.stacks == (3, 0)
       check vm.inspector.pendingSourceEdits.val.len == 0
       check vm.padValue("left") == "6px"
@@ -280,6 +282,7 @@ suite "Inspector undo restores the lines its own write produced":
       let refused = vm.runEditorCommand(eckUndo)
       check refused.status == ecsFailed
       check refused.diagnostic.startsWith("Undo refused")
+      check refused.diagnostic.count("refused") == 1 # said once
       check vm.stacks == (1, 1)
       check vm.padValue("top") == "6px"
       check vm.inspector.pendingSourceEdits.val.len == 1

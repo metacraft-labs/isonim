@@ -172,8 +172,16 @@ suite "Workspace catalog refresh":
       vm.recoverProjectBuild()
       check vm.workspaceEditDiagnostics.val == @[saveFailure]
       check vm.workspaceEditStage.val == wesFailed
+      # The kind decides, not the words: a save's compile failure stays even
+      # when it reads like a failed rebuild.
+      let compileFailure = WorkspaceEditDiagnostic(kind: wedCompileFailed,
+        message: "The project failed to rebuild: actual build failure")
+      vm.workspaceEditDiagnostics.val = @[compileFailure]
+      vm.recoverProjectBuild()
+      check vm.workspaceEditDiagnostics.val == @[compileFailure]
+      check vm.workspaceEditStage.val == wesFailed
       vm.workspaceEditDiagnostics.val = @[WorkspaceEditDiagnostic(
-        kind: wedCompileFailed, message: "The project failed to rebuild: actual build failure")]
+        kind: wedRebuildFailed, message: "Words of any kind")]
       vm.recoverProjectBuild()
       check vm.workspaceEditDiagnostics.val.len == 0
       check vm.workspaceEditStage.val == wesDirty

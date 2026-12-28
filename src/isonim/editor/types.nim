@@ -1870,6 +1870,10 @@ type
     wedFormatFailed
     wedRegenerateFailed
     wedCompileFailed
+    wedRebuildFailed
+      ## The rebuild after a source change failed, or its bundle could not be
+      ## loaded; not a save. The next build that succeeds clears it
+      ## (`recoverProjectBuild`).
     wedReloadFailed
     wedReviewFailed
     wedRollbackFailed

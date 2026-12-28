@@ -447,6 +447,26 @@ suite "Reset at a shared scope asks the writer":
       check project.files[TokenFile] == TokenOriginal
       dispose()
 
+  test "a scope with no writable owner keeps its own reason at Reset":
+    ## The owner has no source position and the project has no entry for it.
+    ## Only an entry can say why a removal is refused, so Reset gives the
+    ## reason the scope is shown with.
+    createRoot proc(dispose: proc()) =
+      let project = ClassRuleProject()
+      var owner = classNode(TopbarKey, "margin-top", "4px")
+      owner.sourceSpan = SourceSpan()
+      let vm = newEditor(project, topbarSchema(owner),
+        captured("component-topbar", "margin-top=4px"))
+      vm.workspaceEditAdapter.schema = @[]
+      let choice = vm.sourceScopeChoices(vm.inspector.selectedElement.val
+        .property("margin-top")).choiceOf(sskSharedClass)
+      check choice.schemaKey.len > 0
+      check not choice.editable
+      check choice.reason.len > 0
+      check vm.propertyResetRefusal("margin-top", sskSharedClass) ==
+        choice.reason
+      dispose()
+
   test "the reactive Reset availability includes the writer's statement":
     ## `checkWrite = false` (a Fill entry's Delete, shown reactively) skips
     ## only the file read, not the writer's refusal.

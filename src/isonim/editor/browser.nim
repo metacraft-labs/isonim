@@ -1634,7 +1634,7 @@ proc exposeWindowEditorHandle*(vm: EditorVM) =
     let buildFailed = proc(message: cstring) =
       vm.workspaceEditStage.val = wesFailed
       vm.workspaceEditDiagnostics.val = @[WorkspaceEditDiagnostic(
-        kind: wedCompileFailed,
+        kind: wedRebuildFailed,
         message: "The project failed to rebuild: " & $message)]
     let buildRecovered = proc() =
       # A failed build leaves the status bar saying so. Clear it on the next

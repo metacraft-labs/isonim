@@ -326,9 +326,7 @@ proc recoverProjectBuild*(vm: EditorVM) =
   if vm.workspaceEditStage.val != wesFailed or vm.workspaceEditDiagnostics.val.len == 0:
     return
   for diagnostic in vm.workspaceEditDiagnostics.val:
-    if diagnostic.kind != wedCompileFailed or
-        not diagnostic.message.startsWith("The project failed to rebuild: "):
-      return
+    if diagnostic.kind != wedRebuildFailed: return
   vm.workspaceEditDiagnostics.val = @[]
   vm.workspaceEditStage.val =
     if vm.inspector.pendingSourceEdits.val.len > 0: wesDirty else: wesClean

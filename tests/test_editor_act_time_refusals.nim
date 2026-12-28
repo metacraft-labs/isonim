@@ -485,6 +485,7 @@ suite "An unsafe undo is refused at the keystroke while another edit is pending"
       let refused = vm.runEditorCommand(eckRedo)
       check refused.status == ecsFailed
       check refused.diagnostic.contains("Redo refused")
+      check refused.diagnostic.count("refused") == 1 # said once
       check vm.token == "24px"
       check vm.foundations.redoStack.val.len == 1
       check vm.inspector.pendingSourceEdits.val.len == 1
@@ -536,6 +537,7 @@ suite "An unsafe undo is refused at the keystroke while another edit is pending"
       let refused = vm.runEditorCommand(eckRedo)
       check refused.status == ecsFailed
       check refused.diagnostic.contains("Redo refused")
+      check refused.diagnostic.count("refused") == 1 # said once
       check vm.value("border-radius") == "12px"
       check vm.inspector.pendingSourceEdits.val.len == 1
       check project.files[ComponentFile] == external

@@ -9887,9 +9887,11 @@ proc propertyResetRefusal*(editor: EditorVM; property: string;
           property: property, newValue: "", kind: pekCss, scope: pesShared,
           origin: peoInspector), choices, choice)
         if removal.planKind == cspPropertyRemoval:
-          let stated = editor.sourcePlanAdmissionRefusal(removal)
-          if stated.len > 0 and stated != UnrepresentableSourceEditMessage:
-            return stated
+          # Ask for a reason only when a schema entry matches; otherwise the
+          # planned refusal stays.
+          if editor.workspaceEditAdapter.resolveWorkspaceSchema(removal).ok:
+            let stated = editor.sourcePlanAdmissionRefusal(removal)
+            if stated.len > 0: return stated
     return planned.refusal
   let plan = planned.plan
   if checkWrite:
@@ -12852,6 +12854,13 @@ type DraftedWorkspacePlan = object
   patch: WorkspaceFilePatch
   diagnostics: seq[WorkspaceEditDiagnostic]
   matchedPriority: DeclarationPriority
+  staleValue: bool
+    ## Refused by the coarse check: the value the plan expects is no longer
+    ## in its file. Told apart by this and never by the message, whose words
+    ## are for the reader.
+  restoreRefused: bool
+    ## Refused while putting back an earlier write. The message then already
+    ## says that the undo or redo is refused.
 
 proc stampedForWrite(editor: EditorVM; plan: SourceEditPlan): SourceEditPlan =
   ## ``plan`` as the write sends it: stamped with the width the preview is
@@ -12931,6 +12940,7 @@ proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
           ". No source was changed.",
         file = targetFile, schemaKey = resolved.entry.key,
         property = plan.property)
+      result.restoreRefused = true
       return
     let restored = restoreSourceWrite(drafts[draftPos].currentContent,
       plan.restoreWrite, "Undo/redo")
@@ -12938,6 +12948,7 @@ proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
       result.diagnostics.add workspaceDiagnostic(wedSourceConflict,
         restored.message, file = targetFile,
         schemaKey = resolved.entry.key, property = plan.property)
+      result.restoreRefused = true
       return
     result.patch = WorkspaceFilePatch(plan: plan, schema: resolved.entry,
       file: targetFile, beforeContent: drafts[draftPos].currentContent,
@@ -12961,6 +12972,7 @@ proc draftWorkspacePlan(adapter: WorkspaceEditAdapter;
       file = targetFile,
       schemaKey = resolved.entry.key,
       property = plan.property)
+    result.staleValue = true
     return
 
   let patchResult = adapter.patchFile(plan, drafts[draftPos].currentContent,
@@ -13807,7 +13819,7 @@ proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnost
   case step.kind
   of ihsRefuse:
     return PropertyEditDiagnostic(kind: pedSourceConflict,
-      message: step.message.replace("Undo refused", action & " refused"),
+      message: step.message,
       file: step.plan.file, line: step.plan.line, property: step.plan.property)
   of ihsNone:
     return
@@ -13854,7 +13866,7 @@ proc inspectorHistoryRefusal(editor: EditorVM; redo: bool): PropertyEditDiagnost
           "No source was changed.",
         file: plan.file, line: plan.line, property: plan.property)
     var message = reason.replace("Undo/redo refused", action & " refused")
-    if not message.startsWith(action & " refused"):
+    if not drafted.restoreRefused:
       message = action & " refused: " & message.strip(chars = {' '}) &
         (if message.endsWith("."): "" else: ".") & " No source was changed."
     return PropertyEditDiagnostic(kind: pedSourceConflict,
@@ -15406,7 +15418,7 @@ proc proposalWriteRefusal(editor: EditorVM; plans: seq[SourceEditPlan]): string 
     if i < kept: return
     if drafted.diagnostics.len == 0:
       return "The " & step.property & " edit cannot be written."
-    if drafted.diagnostics[0].message != StaleSourcePlanMessage:
+    if not drafted.staleValue:
       return drafted.diagnostics[0].message
     # The write's coarse check, which speaks of a pending edit and of
     # reloading: nothing of the proposal is pending. The writer's own
