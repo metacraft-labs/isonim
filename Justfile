@@ -2635,11 +2635,12 @@ editor-inspector-build: build-tailwind
     {{rq}} nim js --path:src --path:. --path:../nim-everywhere/src --path:../isonim-render-serve/src --path:../nim-acp/src --path:../nim-agent-harbor/src --path:../nim-agents/src -o:build/editor-inspector/editor.js tests/helpers/editor_popup_workspace.nim
     {{rq}} "${ISONIM_SCENARIO_NODE:-node}" --check build/editor-inspector/editor.js
 
-# The CSS value library: tokenizer and math types, natively and as JS.
+# The CSS value library, natively and as JS, and its generated definitions.
 test-css-values:
     #!/usr/bin/env bash
     set -euo pipefail
-    for stem in test_css_values_tokenizer test_css_values_math test_css_values_math_corpus; do
+    python3 tests/test_css_grammar_data.py
+    for stem in test_css_values_tokenizer test_css_values_math test_css_values_math_corpus test_css_values_grammar test_css_values_substitution test_css_values_bounded_work test_css_values_corpus; do
       {{rq}} nim c -r --out:build/"$stem" tests/"$stem".nim
       {{rq}} nim js -d:nodejs --out:build/"$stem".js tests/"$stem".nim
       python3 tools/run_nim_js_test.py build/"$stem".js

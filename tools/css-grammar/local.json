@@ -1,0 +1,106 @@
+{
+  "properties": {
+    "clip": {
+      "syntax": "rect( [ <length> | auto ]#{4} ) | rect( [ <length> | auto ]{4} ) | auto",
+      "reason": "The data gives rect() two meanings, and `clip` has its own: CSS Masking 1, `clip`, with the form without commas that it keeps for old content."
+    },
+    "display": {
+      "append": "| -webkit-box | -webkit-inline-box",
+      "reason": "Legacy line clamping needs them: CSS Overflow 4, Legacy compatibility for line clamping."
+    },
+    "stroke-dasharray": {
+      "syntax": "none | [ <length-percentage [0,∞]> | <number [0,∞]> ]+#",
+      "reason": "In prose: SVG 2 §13.5, a negative value is invalid."
+    },
+    "stroke-width": {
+      "syntax": "[ <length-percentage [0,∞]> | <line-width> | <number [0,∞]> ]#",
+      "reason": "In prose: SVG 2 §13.5, a negative value is invalid."
+    },
+    "text-align": {
+      "syntax": "start | end | left | right | center | <one-character> | justify | match-parent | justify-all",
+      "reason": "In prose: CSS Text 4 §7.1, the string must be a single character."
+    },
+    "transition": {
+      "syntax": "<single-transition># | none || <time> || <easing-function> || <time> || <transition-behavior-value>",
+      "reason": "In prose: CSS Transitions 1 §2.5, `none` only where the list has one item."
+    }
+  },
+  "types": {
+    "blur()": {
+      "syntax": "blur( <length [0,∞]>? )",
+      "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
+    },
+    "brightness()": {
+      "syntax": "brightness( [ <number [0,∞]> | <percentage [0,∞]> ]? )",
+      "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
+    },
+    "circle()": {
+      "syntax": "circle( [ <radial-extent> | <length-percentage [0,∞]> ]? [ at <position> ]? )",
+      "reason": "In prose: CSS Images 4 §3.2, one or two sizes, and only one for a circle."
+    },
+    "contrast()": {
+      "syntax": "contrast( [ <number [0,∞]> | <percentage [0,∞]> ]? )",
+      "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
+    },
+    "drop-shadow()": {
+      "syntax": "drop-shadow( [ <color>? && [ <length>{2} <length [0,∞]>? ] ] )",
+      "reason": "In prose: Filter Effects 1 §6.1, the third length is a blur radius as in box-shadow, which is never negative."
+    },
+    "grayscale()": {
+      "syntax": "grayscale( [ <number [0,∞]> | <percentage [0,∞]> ]? )",
+      "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
+    },
+    "invert()": {
+      "syntax": "invert( [ <number [0,∞]> | <percentage [0,∞]> ]? )",
+      "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
+    },
+    "opacity()": {
+      "syntax": "opacity( [ <number [0,∞]> | <percentage [0,∞]> ]? )",
+      "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
+    },
+    "opentype-tag": {
+      "syntax": "<four-characters>",
+      "reason": "In prose: CSS Fonts 4 §6.12, exactly four characters from U+20 to U+7E."
+    },
+    "paint": {
+      "syntax": "none | <color> | <url> [ none | <color> ]? | context-fill | context-stroke",
+      "reason": "The data has the paint of an unfinished draft (CSS Fill and Stroke 3) that leaves out colours. This is SVG 2 §13.2, Specifying paint."
+    },
+    "path()": {
+      "syntax": "path( <'fill-rule'>? , <svg-path> )",
+      "reason": "In prose: CSS Shapes 1 §3.1, a string that is no SVG path data, or an empty path, is invalid."
+    },
+    "radial-gradient-syntax": {
+      "syntax": "[ [ [ [ circle || [ <radial-extent> | <length-percentage [0,∞]> ] ] | [ ellipse || <radial-size> ] ]? [ at <position> ]? ] || <color-interpolation-method> ]? , <color-stop-list>",
+      "reason": "In prose: CSS Images 4 §3.2, two sizes are invalid for a circle."
+    },
+    "radial-size": {
+      "syntax": "<radial-extent>{1,2} | <length-percentage [0,∞]>{1,2}",
+      "reason": "The data has the older CSS Images 3. This is CSS Images 4 §3.2, Expanded with <basic-shape>."
+    },
+    "saturate()": {
+      "syntax": "saturate( [ <number [0,∞]> | <percentage [0,∞]> ]? )",
+      "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
+    },
+    "sepia()": {
+      "syntax": "sepia( [ <number [0,∞]> | <percentage [0,∞]> ]? )",
+      "reason": "In prose: Filter Effects 1 §6.1, negative values are not allowed."
+    },
+    "single-transition": {
+      "syntax": "<single-transition-property> || <time> || <easing-function> || <time> || <transition-behavior-value>",
+      "reason": "In prose: CSS Transitions 1 §2.5, `none` only where the list has one item; see `transition`."
+    },
+    "size-keyword": {
+      "syntax": "auto | min-content | max-content | fit-content | stretch | contain | content",
+      "reason": "Defined in prose: CSS Values 5, calc-size(), the sizing keywords the property takes."
+    },
+    "steps()": {
+      "syntax": "steps( <integer [1,∞]> , [ jump-start | jump-end | jump-both | start | end ]? ) | steps( <integer [2,∞]> , jump-none )",
+      "reason": "In prose: CSS Easing Functions 1 §2.3, at least one step, and two with jump-none."
+    },
+    "url-set": {
+      "syntax": "image-set( [ [ <url> | <string> ] [ <resolution> || type( <string> ) ]? ]# )",
+      "reason": "Defined in prose: CSS UI 4, `cursor`, an image-set() of URLs only."
+    }
+  }
+}

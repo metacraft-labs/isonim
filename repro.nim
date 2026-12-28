@@ -524,6 +524,10 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_css_values_tokenizer"),
   spec("test_css_values_math"),
   spec("test_css_values_math_corpus"),
+  spec("test_css_values_grammar"),
+  spec("test_css_values_substitution"),
+  spec("test_css_values_bounded_work"),
+  spec("test_css_values_corpus"),
   spec("test_editor_color_popover"),
   spec("test_editor_color_picker"),
   spec("test_editor_surface_toggle_vm"),
@@ -622,7 +626,9 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_editor_color_picker",
   "test_editor_widget_property_row", "test_editor_section_fill", "test_editor_source_scope_row",
   "test_css_values_tokenizer", "test_css_values_math",
-  "test_css_values_math_corpus",
+  "test_css_values_math_corpus", "test_css_values_grammar",
+  "test_css_values_substitution",
+  "test_css_values_bounded_work", "test_css_values_corpus",
   "test_editor_chat_activity",
   "test_editor_control",
   "test_credential_comparison_is_constant_time",
@@ -1665,6 +1671,11 @@ package isonim:
       extraInputs = @["tests/test_editor_source_gui.mjs", "tests/helpers/editor_control_peer.py", "examples/source_project",
         "tools/editor_server.py", "tools/owned_child.py", "tools/editor_shutdown.json", "build/bin/isonim", "build/editor-source"]))
 
+    testExecuteActions.add(pythonUnittest.run(
+      source = "tests/test_css_grammar_data.py",
+      actionId = "isonim.css_values_execute.grammar_data",
+      extraInputs = @["tests/test_css_grammar_data.py", "tools/css-grammar",
+        "src/isonim/css/values/definitions.nim"]))
     testExecuteActions.add(pythonUnittest.run(
       source = "tests/test_editor_agent_env.py",
       actionId = "isonim.control_execute.agent_env",

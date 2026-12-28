@@ -31,6 +31,8 @@ type
                   ## (or into a number, which §10.9 treats alike).
     cpLength      ## They are resolved against a length, as in `width`.
     cpAngle
+    cpTime
+    cpFrequency
 
   CssMathType* = object
     ## The type of a math function or of a part of one.
@@ -138,6 +140,8 @@ func percentType(percentages: CssPercentages): CssMathType =
   of cpOwnType: ofBase(cbtPercent)
   of cpLength: ofBase(cbtLength)
   of cpAngle: ofBase(cbtAngle)
+  of cpTime: ofBase(cbtTime)
+  of cpFrequency: ofBase(cbtFrequency)
 
 func skipCall(p: var Parser): bool =
   ## Moves past the rest of a call whose `(` was read. False when it does not
