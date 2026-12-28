@@ -33,9 +33,13 @@
  * Geometry checks wait for font layout and two browser animation frames because
  * the real chat view follows output in requestAnimationFrame. This observes its
  * scheduled scroll; it does not scroll, focus, modify DOM or relax visible bounds.
- * A forwarding scrollIntoView observer records actual delegated destinations for
- * selection/unmount microtask races; it calls the unchanged browser implementation
- * and is restored in finally. It does not substitute navigation or scroll layout.
+ * Forwarding scrollBy/scrollIntoView observers record the story each scroll of the
+ * sidebar's story tree centres (null when it centres none), for selection/unmount
+ * races; they call the unchanged browser implementation. The editor reveals a row
+ * in a microtask and again in the next frame, and each step waits for both. It
+ * scrolls only when the row is near or past the tree's edge, so the tree is made
+ * 40px high for these races: a reveal that finds its row then has to scroll. All
+ * of it is restored in finally.
  * The additive code-reading fixture is shared with native/executed-JS tests.
  * Its long-tool scenario injects genuine public tool_use/tool_result DTO timing
  * through the real Harbor parser/projection/codec/reducer and mounted view;
@@ -130,15 +134,20 @@ function layersSearchPaint(input) {
     borders:['Top','Right','Bottom','Left'].map(side=>({style:css[`border${side}Style`],width:css[`border${side}Width`],color:css[`border${side}Color`]})),
     background:css.backgroundColor,backdrop:backdrop?getComputedStyle(backdrop).backgroundColor:null,
     outline:{style:css.outlineStyle,width:css.outlineWidth,color:css.outlineColor},
-    tokens:{border:token('--isonim-border'),surface:token('--isonim-bg-surface'),accent:token('--isonim-accent')}};
+    tokens:{border:token('--isonim-border'),fieldBorder:token('--isonim-border-field'),surface:token('--isonim-bg-surface'),accent:token('--isonim-accent')}};
 }
 // Before it is focused, the Layers search still reads as an input box. In
 // whichever theme is active, it paints that theme's surface colour behind
-// the input and a solid 1px border in the theme's border colour on all four
-// sides, and neither colour is the sidebar's own, so the box stands out.
-const boundedSearchField=paint=>Boolean(paint.tokens.surface&&paint.tokens.border)&&
-  paint.borders.every(side=>side.style==='solid'&&side.width==='1px'&&side.color===paint.tokens.border)&&
-  paint.background===paint.tokens.surface&&paint.background!==paint.backdrop&&paint.tokens.border!==paint.backdrop;
+// the input and a solid 1px border on all four sides, and neither colour is
+// the sidebar's own, so the box stands out. Gold Dark draws text fields in an
+// outline colour of their own; the light theme uses its general border colour.
+// A transparent outline is none: the surface alone hardly differs from the sidebar.
+const boundedSearchField=paint=>{
+  const border=paint.theme==='gold'?paint.tokens.fieldBorder:paint.tokens.border;
+  return Boolean(paint.tokens.surface&&border)&&!/^rgba\(.*, 0\)$/.test(border)&&
+    paint.borders.every(side=>side.style==='solid'&&side.width==='1px'&&side.color===border)&&
+    paint.background===paint.tokens.surface&&paint.background!==paint.backdrop&&border!==paint.backdrop;
+};
 // Keyboard focus on a sidebar search field is a solid 2px ring in the
 // active theme's accent colour, at 3:1 or more against the field, the
 // non-text contrast minimum: https://www.w3.org/TR/WCAG22/#non-text-contrast
@@ -312,6 +321,22 @@ try{
       await field.evaluate(el=>{el.style.setProperty('background-color','transparent','important');el.style.setProperty('border-style','none','important');});
       const unbounded=await search.evaluate(layersSearchPaint);
       assert.equal(boundedSearchField(unbounded),false,`an unbounded Layers search is rejected: ${JSON.stringify(unbounded)}`);
+      // So are an outline token that is transparent here and a border in another
+      // colour. The field's border-color transition is off while they are read.
+      const outline=theme==='gold'?'--isonim-border-field':'--isonim-border';
+      for(const [name,value] of [[outline,'transparent'],['border-color','rgb(1, 2, 3)']]) {
+        await field.evaluate((el,[name,value,original])=>{
+          if(original===null)el.removeAttribute('style');else el.setAttribute('style',original);
+          el.style.setProperty('transition','none','important');el.style.setProperty(name,value,'important');
+        },[name,value,fieldStyle]);
+        const planted=await search.evaluate(layersSearchPaint);
+        assert(planted.borders.every(side=>side.style==='solid'),'only the colour is planted');
+        assert.equal(boundedSearchField(planted),false,`a Layers search with ${name}: ${value} is rejected: ${JSON.stringify(planted)}`);
+      }
+      await field.evaluate((el,original)=>{
+        if(original===null)el.removeAttribute('style');else el.setAttribute('style',original);
+        el.style.setProperty('transition','none','important');void el.offsetWidth;getComputedStyle(el).borderTopColor;
+      },fieldStyle);
     } finally {
       await field.evaluate((el,value)=>{if(value===null)el.removeAttribute('style');else el.setAttribute('style',value);},fieldStyle);await field.dispose();
     }
@@ -509,8 +534,10 @@ try{
     writeFileSync(path.join(artifacts,`navigation-focus-intro-${width}.json`),JSON.stringify({contrast,pending,applied,rpcFocus,missingRing,blurred,keyboardFocus},null,2));
     await designPage.close();record(`navigation preference semantics, RPC and keyboard focus paint, blur and readable guidance at ${width}`);
   }
-  // Genuine controller outcomes begin with a collapsed Pages tree. No fixture
-  // pre-expansion: only a successfully applied open-story may reveal Details.
+  // Genuine controller outcomes begin with a Pages section the user collapsed:
+  // its only group has the section's name, so the section lists the stories
+  // itself and starts open. Only a successfully applied open-story may reveal
+  // Details.
   for(const [width,height,rail] of [[1440,900,420],[1024,768,240]]) {
     const nav=await browser.newPage({viewport:{width,height}});
     await nav.goto(origin);await nav.waitForFunction(()=>window.__chatTest);
@@ -522,7 +549,9 @@ try{
     await preference.check();
     const before=JSON.parse(await nav.evaluate(()=>window.__chatTest.controlState()));
     const details=nav.locator('[data-story-row="Pages/Details"]');
-    assert.equal(await details.isVisible(),false,'actual initial collapsed Pages hides destination');
+    assert.equal(await details.isVisible(),true,'the open Pages section lists its stories');
+    await nav.getByRole('button',{name:'Toggle Pages section',exact:true}).click();
+    assert.equal(await details.isVisible(),false,'the collapsed Pages section hides destination');
     const command=async request=>JSON.parse(await nav.evaluate(request=>window.__chatTest.control(JSON.stringify(request)),request));
     const destination=before.stories.find(story=>story.name==='Details').id;
     const search=nav.getByRole('textbox',{name:'Search stories',exact:true});
@@ -579,25 +608,42 @@ try{
     assert.equal(await search.inputValue(),'Details','matching filter remains displayed');
     assert(await composer.evaluate(el=>document.activeElement===el));await search.fill('');
     const lifecycle=await nav.evaluate(async width=>{
-      const calls=[],original=Element.prototype.scrollIntoView;
-      Element.prototype.scrollIntoView=function(...args){calls.push(this.getAttribute('data-story-row'));return original.apply(this,args);};
+      const calls=[],{scrollIntoView,scrollBy}=Element.prototype;
+      const tree=document.querySelector('[data-sidebar-story-tree="true"]'),treeStyle=tree.getAttribute('style');
+      for(const [name,value] of [['flex','none'],['min-height','0'],['height','40px']]) tree.style.setProperty(name,value,'important');
+      Element.prototype.scrollIntoView=function(...args){calls.push(this.getAttribute('data-story-row'));return scrollIntoView.apply(this,args);};
+      Element.prototype.scrollBy=function(...args){
+        if(this===tree) {
+          const top=tree.getBoundingClientRect();
+          const centred=Array.from(tree.querySelectorAll('[data-story-row]')).filter(row=>{
+            const box=row.getBoundingClientRect();
+            return row.getClientRects().length>0&&Math.abs(box.top-top.top-Math.max(0,(top.height-box.height)/2)-args[1])<1;
+          });
+          calls.push(centred.length===1?centred[0].getAttribute('data-story-row'):null);
+        }
+        return scrollBy.apply(this,args);
+      };
       const command=(id,name)=>{
         const state=JSON.parse(window.__chatTest.controlState());
         return JSON.parse(window.__chatTest.control(JSON.stringify({commandId:id,command:'open-story',storyId:state.stories.find(s=>s.name===name).id})));
       };
+      const revealed=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
       try {
         const a=command(`race-details-${width}`,'Details'),b=command(`race-home-${width}`,'Home');
-        await Promise.resolve();const newerSelection=[...calls];calls.length=0;
+        await revealed();const newerSelection=[...calls];calls.length=0;
         const detached=command(`race-detach-${width}`,'Details');
         const shell=document.querySelector('[data-shell-row]').parentElement;shell.remove();
-        await Promise.resolve();const unmounted=[...calls];calls.length=0;
+        await revealed();const unmounted=[...calls];calls.length=0;
         window.dispatchEvent(new Event('pagehide'));window.__chatTest.repeatStoryReveal();
-        document.body.appendChild(shell);await Promise.resolve();
+        document.body.appendChild(shell);await revealed();
         return {a,b,detached,newerSelection,unmounted,disposed:[...calls]};
-      } finally {Element.prototype.scrollIntoView=original;}
+      } finally {
+        Object.assign(Element.prototype,{scrollIntoView,scrollBy});
+        if(treeStyle===null) tree.removeAttribute('style');else tree.setAttribute('style',treeStyle);
+      }
     },width);
     assert.equal(lifecycle.a.status,'applied');assert.equal(lifecycle.b.status,'applied');assert.equal(lifecycle.detached.status,'applied');
-    assert.deepEqual(lifecycle.newerSelection,['Pages/Home']);assert.deepEqual(lifecycle.unmounted,[]);assert.deepEqual(lifecycle.disposed,[]);
+    assert.deepEqual(lifecycle.newerSelection,['Pages/Home','Pages/Home']);assert.deepEqual(lifecycle.unmounted,[]);assert.deepEqual(lifecycle.disposed,[]);
     await nav.reload();await nav.waitForFunction(()=>window.__chatTest);await mountedReady(nav,`navigation-remount-${width}`);
     await nav.evaluate(()=>window.__chatTest.localApprovals(true));
     assert.equal((await command({commandId:`remount-${width}`,command:'open-story',storyId:destination})).status,'applied');

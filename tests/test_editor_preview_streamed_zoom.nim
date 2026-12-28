@@ -79,6 +79,13 @@ proc renderedPage(vm: EditorVM): MockNode =
   let r = MockRenderer()
   renderPagePreview[MockRenderer, MockNode](r, vm)
 
+proc scrollHost(page: MockNode): MockNode =
+  ## The preview area: the page's child that holds the zoom stage. The story
+  ## settings bar is mounted ahead of it.
+  for child in page.children:
+    if findByAttr(child, "data-preview-zoom-stage", "true") != nil:
+      return child
+
 proc pxValue(text: string): int =
   ## ``"1440px"`` -> 1440. Only used on values the views write as whole px.
   parseInt(text.replace("px", ""))
@@ -375,7 +382,9 @@ suite "Preview streamed and TUI zoom (PSZ-M3)":
       check canvas.styles["display"] == "block"
       check canvas.styles["image-rendering"] == "pixelated"
       # The preview area has no gutter on the streamed path either (PSZ-M3).
-      check page.children[0].styles["padding"] == "0"
+      let area = page.scrollHost
+      require area != nil
+      check area.styles["padding"] == "0"
 
       # At 1440x900 and 100% the frame keeps its size and no transform is set;
       # the stage is larger than the 1000x700 area, so the area scrolls.
@@ -389,9 +398,9 @@ suite "Preview streamed and TUI zoom (PSZ-M3)":
       check wrapper100.styles["height"] == "900px"
       check pxValue(stage100.styles["width"]) == 1440
       check pxValue(stage100.styles["height"]) == 900
-      check page100.children[0].styles["overflow"] == "auto"
-      check findByAttr(page100.children[0], "data-preview-zoom-stage",
-        "true") != nil
+      let area100 = page100.scrollHost
+      require area100 != nil
+      check area100.styles["overflow"] == "auto"
 
       # The frame image: the captured pixels at Fit, then at 100%. The capture
       # is required; without it this test cannot show the frame's size.
