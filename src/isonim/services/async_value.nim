@@ -478,11 +478,12 @@ proc isNoQuestion[S](question: S): bool =
 proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
                          marks: ReadinessMarks; element: string;
                          known: proc(question: S): Option[T];
-                         hook: SettleHook[S, T];
+                         hook: SettleHook[S, T]; keepPrevious: bool;
                          launch: proc(av: AsyncValue[T]; question: S;
                                       f: Flight) {.closure.}): AsyncValue[T] =
   ## The machinery shared by futures and streams; `launch` calls the
-  ## service for one question.
+  ## service for one question. Without `keepPrevious`, every new question
+  ## starts a new run of questions, so no older answer is shown under it.
   let av = AsyncValue[T](placeholder: placeholder, marks: marks,
                          element: element)
   when isonimDiagnostics: av.perfValue = perfNewValue()
@@ -543,7 +544,7 @@ proc newAsyncValue[S, T](input: proc(): S; placeholder: Option[T];
         return Ask(serial: serial, epoch: epoch, idle: true)
       if not asked or q != question:
         inc serial
-        if not asked: epoch = serial
+        if not asked or not keepPrevious: epoch = serial
         asked = true
         question = q
       Ask(serial: serial, epoch: epoch))
@@ -628,7 +629,8 @@ proc createAsync*[S, T](input: proc(): S;
                         known: proc(question: S): Option[T] = nil;
                         onDone: proc(question: S; value: T) = nil;
                         onSettled: proc(question: S;
-                                        outcome: Outcome[T]) = nil):
+                                        outcome: Outcome[T]) = nil;
+                        keepPrevious = true):
     AsyncValue[T] =
   ## The answer of `call` to the question `input` yields, asked again
   ## whenever the question changes (see the module documentation).
@@ -643,6 +645,15 @@ proc createAsync*[S, T](input: proc(): S;
   ## batch that writes the outcome, and `onDone` when it is answered. Not
   ## yet a stable API.
   ##
+  ## `keepPrevious` (proposed, not yet a stable API): by default a new
+  ## question keeps the older question's answer shown (`pending`), which
+  ## suits a question that refines the last one, such as a filter. With
+  ## `false` every new question is a first load: the older answer is not
+  ## shown, `val` gives the placeholder (or `default(T)`), the status is
+  ## `loading` and `read` waits. Use it when the older answer belongs to a
+  ## different subject (another document) and would be wrong to show; SWR's
+  ## `keepPreviousData` is the same choice. `refresh` is unaffected.
+  ##
   ## A question equal (`==`) to the last one asks nothing; `refresh` asks
   ## it again. `cancel` is never called for a call that has answered. A
   ## future cannot be cancelled, so without `cancel` the work behind a
@@ -651,6 +662,7 @@ proc createAsync*[S, T](input: proc(): S;
   ## returning nil, fails the question; a `Defect` propagates.
   let hook = settleHookOf(onDone, onSettled)
   newAsyncValue[S, T](input, placeholder, marks, element, known, hook,
+    keepPrevious,
     proc(av: AsyncValue[T]; question: S; f: Flight) =
       var future: PlatformFuture[T]
       when defined(isonimHydrateAnswers):
@@ -811,6 +823,7 @@ proc createAsyncStream*[S, C, A](input: proc(): S;
   ## that writes it, and `onDone` when it finishes.
   let hook = settleHookOf(onDone, onSettled)
   newAsyncValue[S, A](input, placeholder, marks, element, known, hook,
+    true,
     proc(av: AsyncValue[A]; question: S; f: Flight) =
       var stream: ServiceStream[C]
       when defined(isonimHydrateAnswers):

@@ -108,6 +108,75 @@ suite "async value over a future":
     stopWatching()
     av.dispose()
 
+  test "without keepPrevious a new question is a first load":
+    # The older answer belongs to another subject: it is not shown under
+    # the new question, which loads as a first question does; a refresh of
+    # the same question still keeps its answer.
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val, svc.fetchOf,
+                         placeholder = some("..."), keepPrevious = false)
+    ctx.step(10)
+    check av.ready and av.val == answerFor("a", 1)
+    let (frames, stopWatching) = watch(av)
+    q.val = "b"
+    check av.status == AsyncStatus.loading
+    check not av.pending
+    check av.val == "..."
+    check av.provisional
+    check svc.asks == @["a", "b"]
+    ctx.step(10)
+    check av.ready
+    check av.val == answerFor("b", 1)
+    check frames.shown == @[answerFor("a", 1), "...", answerFor("b", 1)]
+    check frames.status == @[AsyncStatus.ready, AsyncStatus.loading,
+                             AsyncStatus.ready]
+    av.refresh(pending = true)
+    check av.pending
+    check av.val == answerFor("b", 1)
+    ctx.step(10)
+    check av.ready
+    # Back to an earlier question: still a first load.
+    q.val = "a"
+    check av.loading and av.val == "..."
+    ctx.step(10)
+    check av.ready and av.val == answerFor("a", 2)
+    stopWatching()
+    av.dispose()
+
+  test "without keepPrevious a failed new question shows no older answer":
+    # With the default, a failure keeps the older answer on screen; here
+    # the older answer belongs to another subject and never comes back.
+    let ctx = newFakeAsyncContext()
+    ctx.install()
+    defer: ctx.uninstall()
+    let svc = newRecordingService()
+    svc.failures["b"] = "no such document"
+    let q = createSignal("a")
+    let av = createAsync(proc(): string = q.val, svc.fetchOf,
+                         placeholder = some("..."), keepPrevious = false)
+    ctx.step(10)
+    check av.ready and av.val == answerFor("a", 1)
+    q.val = "b"
+    ctx.step(10)
+    check av.status == AsyncStatus.failed
+    check av.error == "no such document"
+    check av.val == "..."
+    check av.provisional
+    expect AsyncValueError:
+      discard av.read
+    # Asking again, with the wait shown: still a first load, not pending.
+    svc.failures.del("b")
+    av.refresh(pending = true)
+    check av.status == AsyncStatus.loading
+    check av.val == "..."
+    ctx.step(10)
+    check av.ready and av.val == answerFor("b", 2)
+    av.dispose()
+
   test "an answer to a replaced question never shows":
     let ctx = newFakeAsyncContext()
     ctx.install()

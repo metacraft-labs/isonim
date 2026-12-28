@@ -568,6 +568,44 @@ when not defined(js):
         check verdicts(t).len == 0
       disposeAll()
 
+    test "a value that keeps no previous answer waits with a placeholder":
+      # The same click as above, on a value whose new question is a first
+      # load: nothing older is shown, so the wait is a placeholder (no stale
+      # hold), shown at once (no silent wait), and a short one is a flash.
+      for latency in [150, 600]:
+        let ctx = newFakeAsyncContext()
+        ctx.install()
+        let sim = newNetworkSimulator(NetworkProfile(name: "test-" & $latency,
+          label: "Test", latencyMs: latency))
+        let q = createSignal(1)
+        var v: AsyncValue[int]
+        var disposeAll: proc()
+        createRoot proc(dispose: proc()) =
+          disposeAll = dispose
+          v = createAsync[int, int](proc(): int = q.val,
+            proc(n: int): PlatformFuture[int] = sim.answer("load", n),
+            keepPrevious = false)
+        ctx.step(latency + 50)
+        check v.ready
+        discard startTimeline()
+        interaction("next", proc() = q.val = 2)
+        check v.loading
+        ctx.step(latency + 50)
+        let t = stopTimeline()
+        check v.val == 2
+        when isonimDiagnostics:
+          check t.flights.len == 1 and t.flights[0].waiting == fwNothing
+          let vs = verdicts(t)
+          if latency < 200:
+            check vs.codes == @[vcPlaceholderFlash]
+            check vs.len == 1 and vs[0].durationMs == latency
+          else:
+            check vs.len == 0
+        else:
+          check verdicts(t).len == 0
+        disposeAll()
+        ctx.uninstall()
+
     test "refresh during a call records STACKED_REPEAT and ABANDONED_FLIGHT":
       let ctx = newFakeAsyncContext()
       ctx.install()
