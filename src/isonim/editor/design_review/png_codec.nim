@@ -279,11 +279,16 @@ proc decodePng32*(data: openArray[byte]): PngImage =
     raise newException(PngDecodeError, "PNG missing IEND")
 
   let raw = parseZlibStream(idatBuf)
-  let stride = width * 4
-  if raw.len != height * (stride + 1):
+  if width < 1 or height < 1 or width > (high(int) - 1) div 4:
     raise newException(PngDecodeError,
-      "PNG IDAT length " & $raw.len & " != height*(stride+1) (" &
-      $(height * (stride + 1)) & ")")
+      "PNG of " & $width & "x" & $height & " pixels")
+  let stride = width * 4
+  # Divided rather than multiplied: the size is the file's own word, and its
+  # product need not be an `int`.
+  if raw.len mod height != 0 or raw.len div height != stride + 1:
+    raise newException(PngDecodeError,
+      "PNG IDAT length " & $raw.len & " is not that of " & $width & "x" &
+      $height & " pixels")
   var pixels = newSeq[byte](height * stride)
   for y in 0 ..< height:
     let srcRowOff = y * (stride + 1)

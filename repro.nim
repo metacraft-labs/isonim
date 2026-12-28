@@ -774,6 +774,7 @@ const isonimDesignReviewSpecs: seq[DrSpec] = @[
   dr("test_design_review_campaign_pins_pg"),
   dr("test_design_review_capture_store"),
   dr("test_design_review_bridge_client"),
+  dr("test_design_review_png_codec"),
   dr("test_design_review_capture_native_dimensions"),
   dr("test_design_review_record_capture_idempotent"),
   # CLI + serve-daemon over PgFixture — spawn the isonim-review binary.
