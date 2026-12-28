@@ -243,7 +243,10 @@ suite "CSS value definitions":
     refuses "padding-top", "calc(anchor-size(width) + 1px)"
     takes "z-index", "sibling-index()", "calc(sibling-count() - 1)"
     takes "width", "calc(1px * sibling-count())", "calc-mix(1px 20%, 2em)",
-      "calc-mix(1px 0%, 2em 100%)", "calc-mix(1px calc(20% * 2), 2em)", "calc-mix(10% 20%, 2em)"
+      "calc-mix(1px 0%, 2em 100%)", "calc-mix(1px calc(20% * 2), 2em)", "calc-mix(10% 20%, 2em)",
+      "calc-mix(1px calc(20%), 10%)"
+    # Only calc-mix() has shares.
+    refuses "width", "min(1px 20%, 2px)", "clamp(1px, 2px 20%, 3px)"
     refuses "width", "calc-mix(1px 200%, 2em)", "calc-mix(1px -5%, 2em)",
       "calc-mix(1px calc(2px), 2em)", "calc-mix(1px 20% 30%, 2em)", "calc-mix(1px 20, 2em)"
     takes "transition-delay", "calc(sibling-index() * 100ms)"
