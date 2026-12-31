@@ -36,6 +36,9 @@ class TraceparentMutations(unittest.TestCase):
                 target = root / "src/isonim/server/context.nim"
                 shutil.copytree(ROOT / "src/isonim/server", target.parent)
                 shutil.copytree(ROOT / "src/isonim/routing", root / "src/isonim/routing")
+                (root / "src/isonim/core").mkdir(parents=True)
+                shutil.copy2(ROOT / "src/isonim/core/large_text.nim",
+                             root / "src/isonim/core/large_text.nim")
                 text = source.read_text()
                 self.assertEqual(text.count(before), 1)
                 text = text.replace(before, after)

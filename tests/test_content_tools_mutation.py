@@ -64,6 +64,16 @@ MUTANTS = [
       [("diagrams", "hostile renderer CSS in a CDATA stylesheet is refused before cache publication")]),
     ("text-decoration", "fragments.nim", '          "text-decoration",\n', "",
       [("diagrams", "D2 underlined labels keep their text decoration")]),
+    # KaTeX's single row reaches the page: a long inline formula cannot wrap.
+    ("inline-rows", "ext/math.nim", "compactXml(breakInlineMath(root))", "compactXml(root)",
+      [("math", "an inline formula splits into rows at its outer operators; a display one does not")]),
+    # A breaking operator ends its row, where it would be inferred postfix.
+    ("infix-form", "fragments.nim", "    keepInfix(node)\n", "",
+      [("math", "an inline formula splits into rows at its outer operators; a display one does not")]),
+    # Rows split inside delimiters too.
+    ("delimiter-depth", "fragments.nim", "    if depth != 0 or not breaksAfter(node): continue",
+      "    if not breaksAfter(node): continue",
+      [("math", "an inline formula splits into rows at its outer operators; a display one does not")]),
 ]
 reports = ROOT / "build/content-mutation-reports"
 reports.mkdir(parents=True, exist_ok=True)
@@ -74,6 +84,8 @@ for name, source, old, new, cases in MUTANTS:
             shutil.copytree(ROOT / "src/isonim" / directory, scratch / "src/isonim" / directory)
         (scratch / "src/isonim/ssr").mkdir(parents=True)
         shutil.copy2(ROOT / "src/isonim/ssr/escape.nim", scratch / "src/isonim/ssr/escape.nim")
+        (scratch / "src/isonim/core").mkdir(parents=True)
+        shutil.copy2(ROOT / "src/isonim/core/large_text.nim", scratch / "src/isonim/core/large_text.nim")
         (scratch / "helpers").mkdir()
         shutil.copy2(ROOT / "tests/helpers/content_tool_fixture.nim", scratch / "helpers")
         target = scratch / "src/isonim/content" / source

@@ -124,6 +124,72 @@ suite "content extension scanner":
       "><mi>f</mi></math> formula</a> or <del>" & open & "<math display=\"block\" " & ns &
       "><mi>g</mi></math></span></del>.</p>"
     check not isDisplayMath(diagramFragment("<svg><g></g></svg>"))
+  test "an inline formula's outer row splits where TeX breaks a line, and nowhere else":
+    # MathML does not break an inline formula, so a long one would widen a
+    # narrow column; the rows let a stylesheet wrap it after a relation or
+    # a binary operation (The TeXbook, p. 173). The markup is KaTeX's.
+    const ns = "xmlns=\"http://www.w3.org/1998/Math/MathML\""
+    proc broken(row: string; attrs = ""): string =
+      compactXml(breakInlineMath(strictXml("<math " & attrs & ns & "><mrow>" & row & "</mrow></math>")))
+    proc rows(parts: varargs[string]): string =
+      result = "<math " & ns & ">"
+      for part in parts: result.add "<mrow>" & part & "</mrow>"
+      result.add "</math>"
+    proc unchanged(row: string): string = rows(row)
+    # f(x) = a_0 + b x: after the relation and the binary operation. The
+    # operator ends its row, where MathML would infer it postfix, so it keeps
+    # the infix form it had (https://www.w3.org/TR/mathml-core/#dfn-form).
+    check broken("<mi>f</mi><mo stretchy=\"false\">(</mo><mi>x</mi><mo stretchy=\"false\">)</mo>" &
+      "<mo>=</mo><msub><mi>a</mi><mn>0</mn></msub><mo>+</mo><mi>b</mi><mi>x</mi>") == rows(
+      "<mi>f</mi><mo stretchy=\"false\">(</mo><mi>x</mi><mo stretchy=\"false\">)</mo><mo form=\"infix\">=</mo>",
+      "<msub><mi>a</mi><mn>0</mn></msub><mo form=\"infix\">+</mo>", "<mi>b</mi><mi>x</mi>")
+    # Glue after the operator (`\,`, `\quad`) stays on its line; an explicit
+    # form is kept.
+    check broken("<mi>a</mi><mo form=\"prefix\">+</mo><mtext> </mtext><mi>b</mi><mo>→</mo>" &
+      "<mspace width=\"1em\"></mspace><mi>c</mi>") == rows(
+      "<mi>a</mi><mo form=\"prefix\">+</mo><mtext> </mtext>",
+      "<mi>b</mi><mo form=\"infix\">→</mo><mspace width=\"1em\"></mspace>", "<mi>c</mi>")
+    # Not inside delimiters; not after punctuation, a sign, a large operator,
+    # a factorial or a delimiter; not before a sign (starting a row, it
+    # would be inferred prefix, not infix, and spaced differently); not
+    # beside a tie (`~`); not at either end.
+    for row in [
+        "<mo stretchy=\"false\">(</mo><mi>a</mi><mo>+</mo><mi>b</mi><mo stretchy=\"false\">)</mo>",
+        "<mi>a</mi><mo separator=\"true\">,</mo><mi>b</mi>",
+        "<mo>−</mo><mi>x</mi>",
+        "<mo>(</mo><mo>−</mo><mi>x</mi><mo>)</mo>",
+        "<mn>2</mn><mo>∫</mo><mi>f</mi>",
+        "<mn>2</mn><mo movablelimits=\"true\">⋃</mo><mi>A</mi>",
+        "<mi>n</mi><mo stretchy=\"false\">!</mo><mi>m</mi>",
+        "<mi>a</mi><mo>=</mo><mo>−</mo><mi>b</mi>",
+        "<mi>a</mi><mtext> </mtext><mo>=</mo><mi>b</mi>",
+        "<mi>a</mi><mo>=</mo><mtext> </mtext><mi>b</mi>",
+        "<mi>a</mi><mo>=</mo>",
+        "<mi>a</mi><mo>≤</mo><mtext> </mtext>",
+        "<mi>a</mi><mo><mi>x</mi></mo><mi>b</mi>",
+        "<mi>a</mi><mo>mod</mo><mi>b</mi>"]:
+      checkpoint row
+      check broken(row) == unchanged(row)
+    # A closing fence ends an operand: `(a) = (b)` breaks after `=`. An
+    # opening fence or a large operator may start a row: the operator
+    # dictionary lists them only in prefix form, so their spacing is the same.
+    check broken("<mo>(</mo><mi>a</mi><mo>)</mo><mo>=</mo><mo>(</mo><mi>b</mi><mo>)</mo>") ==
+      rows("<mo>(</mo><mi>a</mi><mo>)</mo><mo form=\"infix\">=</mo>", "<mo>(</mo><mi>b</mi><mo>)</mo>")
+    check broken("<mi>a</mi><mo>=</mo><msub><mo>∑</mo><mi>i</mi></msub><mi>i</mi>") ==
+      rows("<mi>a</mi><mo form=\"infix\">=</mo>", "<msub><mo>∑</mo><mi>i</mi></msub><mi>i</mi>")
+    check broken("<mi>a</mi><mo>=</mo><msub><mo form=\"prefix\">−</mo><mi>i</mi></msub>") ==
+      unchanged("<mi>a</mi><mo>=</mo><msub><mo form=\"prefix\">−</mo><mi>i</mi></msub>")
+    # Display formulas scroll in their wrapper instead; a root that is not a
+    # single attribute-free row is left as it is.
+    for source in [
+        "<math display=\"block\" " & ns & "><mrow><mi>a</mi><mo>=</mo><mi>b</mi></mrow></math>",
+        "<math " & ns & "><mi>a</mi><mo>=</mo><mi>b</mi></math>",
+        "<math " & ns & "><mrow dir=\"rtl\"><mi>a</mi><mo>=</mo><mi>b</mi></mrow></math>",
+        "<math " & ns & "><mi>a</mi></math>"]:
+      checkpoint source
+      check compactXml(breakInlineMath(strictXml(source))) == compactXml(strictXml(source))
+    # The rows are valid MathML Core for the fragment validator.
+    check "</mrow><mrow>" in fragmentHtml(mathFragment(broken("<mi>a</mi><mo>=</mo><mi>b</mi>")))
   test "passive SVG grammar refuses remote CSS forms and unsupported selectors":
     for css in ["background-image:image-set('https://example.test/x' 1x)",
         "behavior:none", "fill:red", "--diagram-mask-visible:black"]:

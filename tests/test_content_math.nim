@@ -28,6 +28,19 @@ suite "build time math":
     check "katex" notin result
     check "annotation" notin result
     check "font-face" notin result
+  test "an inline formula splits into rows at its outer operators; a display one does not":
+    # The rows are where a theme may wrap a long inline formula (TeX's
+    # breaks after relations and binary operations); KaTeX writes one row.
+    let source = r"f(x) = a_0 + a_1 x + \frac{a_2}{2} - (b + c)"
+    let inline = html("$" & source & "$")
+    check inline.count("<math ") == 1
+    check inline.count("<mo form=\"infix\">") == 4
+    check "<mo form=\"infix\">=</mo></mrow><mrow><msub>" in inline
+    check "<mo form=\"infix\">−</mo></mrow><mrow><mo stretchy=\"false\">(</mo><mi>b</mi><mo>+</mo>" in inline
+    check inline.count("<mrow>") == 5
+    let display = html("$$" & source & "$$")
+    check "form=" notin display
+    check "</mrow><mrow>" notin display
   test "invalid expression fails at its actual source line":
     var failure = ""
     try: discard html("first\n\n> text\n> $\\frac{$", 8)

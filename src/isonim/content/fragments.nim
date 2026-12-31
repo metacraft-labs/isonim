@@ -4,6 +4,7 @@
 ## MathML vocabulary: https://www.w3.org/TR/mathml-core/ (sections 2 and 3).
 import ../core/large_text
 import std/[strutils, strtabs, xmltree, xmlparser, algorithm]
+from std/unicode import runeLen, runeAt, runes
 import ../ssr/escape
 
 type ContentFragment* = object
@@ -90,6 +91,198 @@ proc mathFragment*(source: string): ContentFragment =
   visit(root)
   result.markup = compactXml(root)
   result.displayMath = root.attr("display") == "block"
+
+# Line-break opportunities for inline formulas.
+#
+# MathML Core lays a formula out on one line and does not break it
+# (https://www.w3.org/TR/mathml-core/, which leaves line breaking out), so a
+# long inline formula widens a narrow column. TeX breaks an inline formula
+# only after a relation or a binary operation at its outer level (The
+# TeXbook, chapter 18, p. 173); Temml, a MathML-only TeX renderer, emits such
+# a break as the end of one top-level `<mrow>` and the start of the next, and
+# a browser can break between the rows of a `<math>` that a stylesheet lays
+# out as a wrapping inline flex container
+# (https://temml.org/docs/en/administration, option `wrap`). Splitting the
+# formula's outer row there changes no glyph or space on one line: a
+# `<math>` with several children is an inferred `<mrow>` of them, and the
+# helpers below never split where an operator's inferred form would change.
+#
+# KaTeX's MathML does not say which `<mo>` is a relation or a binary
+# operation, so a break goes after an outer-level `<mo>` holding one
+# character in infix position, unless it is a delimiter, punctuation
+# (`separator`), a large operator or `!`. Those are the operators TeX
+# classes as Rel or Bin, apart from the ordinary symbols KaTeX already
+# writes as `<mi>` (`\nabla`, `\neg`, `|`).
+
+const
+  openingDelimiters = ["(", "[", "{", "⟨", "⌊", "⌈", "⟦", "⦃", "⟮", "⎰"]
+  closingDelimiters = [")", "]", "}", "⟩", "⌋", "⌉", "⟧", "⦄", "⟯", "⎱"]
+  ambiguousDelimiters = ["|", "‖", "∥"]
+  ## Fences that both open and close: never a break, never a nesting level.
+  noBreakOperators = ["!", "∇"]
+    ## A postfix factorial and an ordinary symbol, which TeX never breaks after.
+
+proc isLargeOperator(text: string): bool =
+  ## N-ary operators (sums, products, integrals, big unions and the like):
+  ## the MathML Core operator dictionary gives them `largeop`
+  ## (https://www.w3.org/TR/mathml-core/#operator-dictionary). TeX classes
+  ## them Op, not Bin or Rel.
+  if text.runeLen != 1: return false
+  let code = text.runeAt(0).int
+  code in 0x220F .. 0x2211 or code in 0x222B .. 0x2233 or
+    code in 0x22C0 .. 0x22C3 or code in 0x2A00 .. 0x2A1C
+
+proc isGlue(node: XmlNode): bool =
+  ## Space between atoms: `<mspace>`, or an `<mtext>` holding only space
+  ## characters (KaTeX writes `\,`, `\;` and `~` that way). Glue after an
+  ## operator stays on the operator's line, as TeX's does.
+  if node.kind != xnElement: return node.kind == xnComment or
+    (node.kind == xnText and node.text.strip().len == 0)
+  if node.tag == "mspace": return true
+  if node.tag != "mtext": return false
+  let text = node.innerText
+  if text.len == 0: return false
+  for rune in text.runes:
+    let code = rune.int
+    if not (code in [0x20, 0xA0, 0x202F, 0x205F, 0x3000] or code in 0x2000 .. 0x200B or
+        code in 0x2061 .. 0x2064):
+      return false
+  true
+
+proc isTie(node: XmlNode): bool =
+  ## A no-break space (`~`): TeX's tie forbids a break beside it.
+  node.kind == xnElement and node.tag == "mtext" and "\u00A0" in node.innerText
+
+proc isEmbellishedOperator(node: XmlNode): bool =
+  ## MathML Core's embellished operator
+  ## (https://www.w3.org/TR/mathml-core/#embellished-operators): an `<mo>`,
+  ## a scripted element or fraction whose first child is one, or a grouping
+  ## whose only non-space child is one. Its form, and so its spacing, depends
+  ## on its position in its row.
+  if node.kind != xnElement: return false
+  case node.tag
+  of "mo": true
+  of "msub", "msup", "msubsup", "munder", "mover", "munderover", "mmultiscripts", "mfrac":
+    for child in node:
+      if child.kind == xnElement: return isEmbellishedOperator(child)
+    false
+  of "mrow", "mstyle", "mphantom", "mpadded":
+    var found = false
+    for child in node:
+      if child.kind != xnElement or isGlue(child): continue
+      if found or not isEmbellishedOperator(child): return false
+      found = true
+    found
+  else: false
+
+proc startsARow(node: XmlNode): bool =
+  ## Whether `node` may start a row without changing its spacing. An operand
+  ## may. An operator may if MathML Core's operator dictionary lists its core
+  ## only in prefix form, as it does for opening fences and large operators
+  ## (https://www.w3.org/TR/mathml-core/#operator-dictionary): inferred
+  ## infix in the middle of a row, it is looked up in prefix form anyway,
+  ## which is what it is inferred as at the start of one. A sign (`-`, `+`)
+  ## has an infix entry as well, so a row never starts with one.
+  if not isEmbellishedOperator(node): return true
+  var core = node
+  while core.tag != "mo":
+    var next: XmlNode
+    for child in core:
+      if child.kind == xnElement and not isGlue(child):
+        next = child
+        break
+    core = next
+  if core.attr("form").len > 0 or core.len != 1 or core[0].kind != xnText: return false
+  let text = core[0].text
+  text in openingDelimiters or isLargeOperator(text)
+
+proc keepInfix(operator: XmlNode) =
+  ## Write down the form an operator in the middle of a row is inferred to
+  ## have, before a split makes it the last child of its row, where it would
+  ## be inferred postfix (https://www.w3.org/TR/mathml-core/#dfn-form). An
+  ## explicit form is kept.
+  if operator.attr("form").len > 0: return
+  if operator.attrs == nil: operator.attrs = newStringTable(modeCaseSensitive)
+  operator.attrs["form"] = "infix"
+
+proc closesAnAtom(node: XmlNode): bool =
+  ## Whether an operator after `node` is infix in TeX's sense: `node` is an
+  ## operand, a closing fence or a postfix `!`, not another operator (after
+  ## which a `-` is a sign, not a subtraction).
+  if not isEmbellishedOperator(node): return true
+  node.tag == "mo" and node.len == 1 and node[0].kind == xnText and
+    (node[0].text in closingDelimiters or node[0].text in ambiguousDelimiters or
+    node[0].text == "!")
+
+proc breaksAfter(node: XmlNode): bool =
+  ## An outer-level `<mo>` TeX would break after, ignoring its position.
+  if node.kind != xnElement or node.tag != "mo" or node.len != 1 or node[0].kind != xnText:
+    return false
+  let text = node[0].text
+  text.runeLen == 1 and text notin openingDelimiters and text notin closingDelimiters and
+    text notin ambiguousDelimiters and text notin noBreakOperators and
+    not isLargeOperator(text) and node.attr("separator") != "true" and
+    node.attr("largeop") != "true" and node.attr("movablelimits").len == 0
+
+proc breakInlineMath*(root: XmlNode): XmlNode =
+  ## An inline `<math>` whose single child is an attribute-free `<mrow>`
+  ## gets that row split into several, one per line-break opportunity, so
+  ## a stylesheet can let the formula wrap there; any other formula is
+  ## returned as it was. A break goes after an outer-level operator that
+  ## `breaksAfter` accepts, when the previous atom ends an operand
+  ## (`closesAnAtom`: so the operator is infix, not a sign), no tie
+  ## surrounds it, and what follows may start a row (`startsARow`: an
+  ## operand, an opening fence or a large operator, not a sign, which would
+  ## be inferred prefix there and spaced differently).
+  ## The glue that follows it stays in its row. It gets `form="infix"`, the
+  ## form it had inside the whole row, because as the last child of its own
+  ## row it would be inferred postfix. So on one line no glyph moves.
+  result = root
+  if root.kind != xnElement or root.tag != "math" or root.attr("display") == "block": return
+  var row: XmlNode
+  for child in root:
+    if child.kind != xnElement: continue
+    if row != nil: return
+    row = child
+  if row == nil or row.tag != "mrow" or (row.attrs != nil and row.attrs.len != 0): return
+  var children: seq[XmlNode]
+  for child in row:
+    if child.kind == xnElement: children.add child
+  var rows: seq[seq[XmlNode]] = @[@[]]
+  var depth = 0
+  var i = 0
+  while i < children.len:
+    let node = children[i]
+    rows[^1].add node
+    inc i
+    if node.tag != "mo" or node.len != 1 or node[0].kind != xnText: continue
+    let text = node[0].text
+    if text in openingDelimiters: inc depth
+    elif text in closingDelimiters: depth = max(0, depth - 1)
+    if depth != 0 or not breaksAfter(node): continue
+    var before = rows[^1].len - 2
+    var tied = false
+    while before >= 0 and isGlue(rows[^1][before]):
+      tied = tied or isTie(rows[^1][before])
+      dec before
+    if tied or before < 0 or not closesAnAtom(rows[^1][before]): continue
+    var after = i
+    while after < children.len and isGlue(children[after]):
+      tied = tied or isTie(children[after])
+      inc after
+    if tied or after >= children.len or not startsARow(children[after]): continue
+    while i < after:
+      rows[^1].add children[i]
+      inc i
+    keepInfix(node)
+    rows.add @[]
+  if rows.len == 1: return
+  result = newElement("math")
+  result.attrs = root.attrs
+  for nodes in rows:
+    let part = newElement("mrow")
+    for node in nodes: part.add node
+    result.add part
 
 proc stylesheetText*(style: XmlNode): string =
   ## The stylesheet a `<style>` element carries. A CDATA section is character

@@ -22,9 +22,10 @@ trap 'rm -rf "$scratch"' EXIT
 # Copy the sources into `$1` and apply mutant `$2` to its parser.
 mutate() {
   local tree=$1 mutant=$2
-  mkdir -p "$tree/src/isonim/content" "$tree/src/isonim/ssr"
+  mkdir -p "$tree/src/isonim/content" "$tree/src/isonim/ssr" "$tree/src/isonim/core"
   cp src/isonim/content/{markdown,anchors,prose,fragments}.nim "$tree/src/isonim/content/"
   cp src/isonim/ssr/escape.nim "$tree/src/isonim/ssr/"
+  cp src/isonim/core/large_text.nim "$tree/src/isonim/core/"
   cp tests/test_content_prose.nim "$tree/test_content_prose.nim"
   node - "$tree/src/isonim/content/markdown.nim" "$mutant" <<'JS'
 const fs = require('fs');

@@ -65,6 +65,47 @@ formula may stand inside a paragraph. Inline formulas and diagrams are not
 wrapped, nor is a display formula in a link's text: HTML allows no element
 with a `tabindex` inside an `<a>`, and the link is the tab stop already.
 
+An inline formula is not given a scroll box: a post has many, and each would
+be a tab stop. It wraps instead, where TeX breaks a formula in running text:
+after a relation or a binary operation at its outer level (The TeXbook,
+p. 173). The KaTeX adapter passes each inline formula through
+`breakInlineMath`, which splits KaTeX's single outer `<mrow>` into one row
+per line, as Temml does for MathML-only output
+([`wrap`](https://temml.org/docs/en/administration)). A stylesheet then lets
+the browser break between the rows:
+
+```css
+math:where(:not([display="block"])) {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  max-width: 100%;
+}
+```
+
+Chromium honours it; Firefox already breaks between the rows by itself;
+WebKit lays inline MathML out on one line whatever the stylesheet says, so
+there a long inline formula still widens the column. A part between two
+breaks that is wider than the column on its own (a long fraction) cannot
+wrap either.
+
+KaTeX's MathML does not say which operator is a relation or a binary
+operation, so `breakInlineMath` breaks after an outer-level `<mo>` of one
+character, outside every bracket pair, that comes after an operand or a
+closing bracket (so `-` as a sign never ends a row), unless it is a
+delimiter, punctuation (`separator="true"`), a large operator or `!`, or a
+no-break space (`~`) stands beside it. It never splits where an operator's
+spacing would change. MathML infers an operator's form from its position in
+its row ([`form`](https://www.w3.org/TR/mathml-core/#dfn-form)): the operator
+that now ends a row gets `form="infix"`, the form it had in the middle of the
+whole row, and a row may start only with an operand, an opening bracket or a
+large operator, which the operator dictionary lists in prefix form only. A
+formula that fits on one line is laid out as before: measured over 20
+formulas at 1280 and 360 pixels, every glyph is where it was in Chromium and
+WebKit; in Firefox, which spaces atoms by its own table, one fraction that
+starts a row moves by 3 pixels. A display formula, a formula whose root is
+not one attribute-free row, and one with no break are returned unchanged.
+
 A region must have a name, and repeated regions on one page need different
 names ([WAI-ARIA Authoring Practices, landmark regions](https://www.w3.org/WAI/ARIA/apg/practices/landmark-regions/);
 axe-core's `landmark-unique`, which compares names case-insensitively).

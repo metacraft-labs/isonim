@@ -2145,7 +2145,8 @@ package isonim:
       actionId = "isonim.content_prose_mutation",
       extraInputs = @["tests/test_content_prose_mutation.sh", "tests/test_content_prose.nim",
         "src/isonim/content/markdown.nim", "src/isonim/content/anchors.nim",
-        "src/isonim/content/prose.nim", "src/isonim/content/fragments.nim", "src/isonim/ssr/escape.nim"])
+        "src/isonim/content/prose.nim", "src/isonim/content/fragments.nim",
+        "src/isonim/ssr/escape.nim", "src/isonim/core/large_text.nim"])
     testExecuteActions.add(proseMutation)
     discard collect("test-content-prose-mutation", @[proseMutation])
     # Native CLI integration is an explicit optional target. Pure parser and
@@ -2159,7 +2160,8 @@ package isonim:
         let edge = buildNimUnittest.build(
           source = "tests/" & stem & ".nim", binary = binary,
           defines = isonimDefines, paths = isonimPaths,
-          extraInputs = @["src/isonim/content", "src/isonim/static", "src/isonim/ssr/escape.nim",
+          extraInputs = @["src/isonim/content", "src/isonim/static",
+            "src/isonim/ssr/escape.nim", "src/isonim/core/large_text.nim",
             "tests/helpers/content_tool_fixture.nim", "tests/fixtures/images"])
         let execute = sh.shell(
           command = "nix develop .#content-tools --command " & binary,
@@ -2176,7 +2178,8 @@ package isonim:
         cacheable = false, actionId = "isonim.content_tools_mutation",
         extraInputs = @["tests/test_content_tools_mutation.py", "tests/test_content_math.nim",
           "tests/test_content_diagrams.nim", "tests/helpers/content_tool_fixture.nim",
-          "src/isonim/content", "src/isonim/static", "src/isonim/ssr/escape.nim", "flake.nix", "flake.lock"])
+          "src/isonim/content", "src/isonim/static", "src/isonim/ssr/escape.nim",
+          "src/isonim/core/large_text.nim", "flake.nix", "flake.lock"])
       appendRegisteredActionToolIdentityRefs(toolsMutation.id, ["nix"])
       testExecuteActions.add(toolsMutation)
       discard collect("test-content-tools", contentToolActions)

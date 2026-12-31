@@ -30,7 +30,10 @@ proc renderMath*(tex: string; display: bool; katexPath: string;
     let root = newElement("math")
     root.attrs = math.attrs
     root.add semantics[0]
-    result = mathFragment(compactXml(root))
+    # An inline formula's outer row is split where TeX would break a line
+    # (`breakInlineMath`), so a theme can wrap a long one in a narrow
+    # column; display formulas scroll in their wrapper instead.
+    result = mathFragment(compactXml(breakInlineMath(root)))
   except ValueError as error:
     raise contentError(location, "KaTeX output: " & error.msg)
 
