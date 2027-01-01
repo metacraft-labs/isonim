@@ -585,6 +585,9 @@ test-c: build-tailwind
     {{rq}} nim c -r tests/test_content_frontmatter_plain_flow_items.nim
     {{rq}} nim c -r tests/test_content_anchors.nim
     {{rq}} nim c -r tests/test_content_highlight.nim
+    {{rq}} nim c -r --out:build/tests/test_highlight_langs tests/test_highlight_langs.nim
+    {{rq}} nim c -r --out:build/tests/test_content_code tests/test_content_code.nim
+    {{rq}} nim c -r --out:build/tests/test_content_highlight_theme tests/test_content_highlight_theme.nim
     {{rq}} nim c -r tests/test_content_directives.nim
     {{rq}} nim c -r --out:build/tests/test_content_extensions tests/test_content_extensions.nim
     {{rq}} nim c -r --out:build/tests/test_content_prose --nimcache:build/nimcache/test_content_prose tests/test_content_prose.nim
@@ -890,6 +893,9 @@ test-js: build-tailwind
     {{rq}} nim js -r tests/test_content_frontmatter_plain_flow_items.nim
     {{rq}} nim js -r tests/test_content_anchors.nim
     {{rq}} nim js -r tests/test_content_highlight.nim
+    {{rq}} nim js -r --out:build/tests/test_highlight_langs.js tests/test_highlight_langs.nim
+    {{rq}} nim js -r --out:build/tests/test_content_code.js tests/test_content_code.nim
+    {{rq}} nim js -r --out:build/tests/test_content_highlight_theme.js tests/test_content_highlight_theme.nim
     {{rq}} nim js -r tests/test_content_directives.nim
     {{rq}} nim js -r --out:build/tests/test_content_extensions.js tests/test_content_extensions.nim
     {{rq}} nim js -r --out:build/tests/test_content_prose.js --nimcache:build/nimcache/test_content_prose_js tests/test_content_prose.nim
@@ -3361,6 +3367,26 @@ test-content-prose:
 # Negative control: restore the original code-span logic in an isolated copy.
 test-content-prose-mutation:
     {{rq}} bash tests/test_content_prose_mutation.sh
+
+# Build-time highlighting: real languages, rendering and token palettes on C/JS.
+test-content-highlight:
+    {{rq}} nim c -r --out:build/tests/test_highlight_langs tests/test_highlight_langs.nim
+    {{rq}} nim js -r --out:build/tests/test_highlight_langs.js tests/test_highlight_langs.nim
+    {{rq}} nim c -r --out:build/tests/test_content_code tests/test_content_code.nim
+    {{rq}} nim js -r --out:build/tests/test_content_code.js tests/test_content_code.nim
+    {{rq}} nim c -r --out:build/tests/test_content_highlight_theme tests/test_content_highlight_theme.nim
+    {{rq}} nim js -r --out:build/tests/test_content_highlight_theme.js tests/test_content_highlight_theme.nim
+
+# Chromium must be installed (or PLAYWRIGHT_CHROMIUM_EXECUTABLE supplied).
+test-content-highlight-browser:
+    {{rq}} nim c --out:build/tests/render_highlight_fixture tests/render_highlight_fixture.nim
+    build/tests/render_highlight_fixture build/tests/highlight.html
+    {{rq}} node --experimental-websocket tests/test_content_highlight_browser.mjs build/tests/highlight.html
+    {{rq}} node tests/test_content_highlight_browser_failures.mjs build/tests/highlight.html
+
+# Falsifying controls run real suites against copied production-source mutants.
+test-content-highlight-mutation:
+    {{rq}} bash tests/test_content_highlight_mutation.sh
 
 # Optional native adapters (KaTeX, D2, Graphviz, libvips, resvg): Nix
 # supplies paths; missing configuration fails.

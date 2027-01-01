@@ -105,10 +105,10 @@ suite "isonim/content/highlight -- tokenize":
 suite "isonim/content/highlight -- the language registry":
   test "the built-in registry knows nim, bash, json and typescript, and their aliases":
     let reg = builtinLanguages()
-    check reg.languages == @["bash", "json", "nim", "typescript"]
+    check reg.languages == @["bash", "c", "console", "cpp", "diff", "go", "json", "lean", "nim", "nix", "python", "rust", "solidity", "toml", "typescript", "yaml"]
     for alias in ["sh", "shell", "ts", "tsx", "js", "jsx", "javascript", "NIM", "Bash"]:
       check reg.findLangSpec(alias)[0]
-    check not reg.findLangSpec("rust")[0]
+    check not reg.findLangSpec("cobol")[0]
     check not reg.findLangSpec("")[0]
 
   test "an alias tokenizes exactly like its canonical language":
@@ -118,7 +118,7 @@ suite "isonim/content/highlight -- the language registry":
 
   test "registerLanguage extends a copy of the registry; the built-in one is untouched":
     var reg = builtinLanguages()
-    reg.registerLanguage("toml", LangSpec(keywords: toHashSet(["true", "false"]),
+    reg.registerLanguage("custom-toml", LangSpec(keywords: toHashSet(["true", "false"]),
       lineComment: @["#"], stringDelims: {'"', '\''}), aliases = ["TOML-file"])
     let toks = reg.tokenize("toml-file", "a = true # c")
     check toks == @[Token(kind: tkPlain, text: "a = "),
@@ -126,10 +126,10 @@ suite "isonim/content/highlight -- the language registry":
                     Token(kind: tkPlain, text: " "),
                     Token(kind: tkComment, text: "# c")]
     # The two-argument form still uses only the built-in languages.
-    check tokenize("toml", "a = true # c") ==
+    check tokenize("custom-toml", "a = true # c") ==
       @[Token(kind: tkPlain, text: "a = true # c")]
-    check "toml" in reg.languages
-    check "toml" notin builtinLanguages().languages
+    check "custom-toml" in reg.languages
+    check "custom-toml" notin builtinLanguages().languages
 
   test "registering an existing name replaces its spec":
     var reg = builtinLanguages()

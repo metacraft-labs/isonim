@@ -111,7 +111,7 @@ suite "long-form prose":
     check b.fenceAttrs.highlightLines == @[1, 2, 3]
     check b.fenceAttrs.diff
     check b.fenceAttrs.diffLines == @[DiffLine(line: 1, kind: dlAdded), DiffLine(line: 2, kind: dlRemoved)]
-    check renderProseHtml(@[b]) == "<pre tabindex=\"0\"><code class=\"language-nim\">+added\n-removed\n keep</code></pre>"
+    check renderProseHtml(@[b]) == "<div class=\"code-block\"><div class=\"code-title\">Example &amp; code</div><pre tabindex=\"0\"><code class=\"language-nim\"><span class=\"code-line code-line-highlight code-line-added\">+added</span>\n<span class=\"code-line code-line-highlight code-line-removed\">-removed</span>\n<span class=\"code-line code-line-highlight\"> keep</span></code></pre></div>"
 
   test "code blocks are keyboard-focusable scroll boxes, with or without a language":
     # A long line scrolls inside the block; tabindex lets a keyboard user
@@ -119,7 +119,7 @@ suite "long-form prose":
     check renderProseHtml(parseMarkdownDoc("```\nplain <code> & text\n```")) ==
       "<pre tabindex=\"0\"><code>plain &lt;code&gt; &amp; text</code></pre>"
     check renderProseHtml(parseMarkdownDoc("```sh\necho \"" & repeat('x', 200) & "\"\n```")) ==
-      "<pre tabindex=\"0\"><code class=\"language-sh\">echo \"" & repeat('x', 200) & "\"</code></pre>"
+      "<pre tabindex=\"0\"><code class=\"language-sh\">echo <span class=\"tok-string\">\"" & repeat('x', 200) & "\"</span></code></pre>"
     # Inline code is not a scroll box and stays a bare <code>.
     check renderProseHtml(parseMarkdownDoc("Use `x`.")) == "<p>Use <code>x</code>.</p>"
 
@@ -661,7 +661,7 @@ suite "prose block rendering and scopes":
     check renderProseHtml(parseMarkdownDoc("1. a\n2. b")) == "<ol><li>a</li><li>b</li></ol>"
     check renderProseHtml(parseMarkdownDoc(":::note\nA\n\nB\n:::")) == "<aside><p>A</p><p>B</p></aside>"
     check renderProseHtml(parseMarkdownDoc("```c\nint x;\n```")) ==
-      "<pre tabindex=\"0\"><code class=\"language-c\">int x;</code></pre>"
+      "<pre tabindex=\"0\"><code class=\"language-c\"><span class=\"tok-keyword\">int</span> x;</code></pre>"
 
   test "a caption with no text of its own is still rendered":
     let html = renderProseHtml(parseMarkdownDoc("Table: ![](x.png)\n\n| A |\n| - |\n| 1 |",

@@ -1,0 +1,6 @@
+[package]
+name = 'C:\tools\' # literal backslash
+ready = true
+count = 1_000
+text = """a "quote"
+# literal"""

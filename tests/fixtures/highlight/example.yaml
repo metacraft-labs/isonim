@@ -1,0 +1,8 @@
+ready: true
+count: 42 # units
+quote: 'it''s # literal'
+url: https://example.test/#part
+text: |
+  # literal
+  false 12
+after: null

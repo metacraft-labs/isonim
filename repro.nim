@@ -488,6 +488,9 @@ const isonimTestSpecs: seq[IsonimTestSpec] = @[
   spec("test_content_frontmatter_plain_flow_items"),
   spec("test_content_anchors"),
   spec("test_content_highlight"),
+  spec("test_highlight_langs"),
+  spec("test_content_code"),
+  spec("test_content_highlight_theme"),
   spec("test_content_directives"),
   spec("test_content_prose"),
   spec("test_content_extensions"),
@@ -684,6 +687,9 @@ const isonimJsTestSpecs: seq[string] = @[
   "test_content_frontmatter_plain_flow_items",
   "test_content_anchors",
   "test_content_highlight",
+  "test_highlight_langs",
+  "test_content_code",
+  "test_content_highlight_theme",
   "test_content_directives",
   "test_content_prose",
   "test_content_extensions",
@@ -1070,6 +1076,8 @@ package isonim:
     # same mechanism ``codetracer/reprobuild.nim`` uses (``"node >=20"`` in
     # its ``uses:`` block powers its ``node(...)`` webpack/stylus edges). The
     # ``nim.js`` typed-tool comes from the already-declared ``nim`` above.
+    # Built-in CDP WebSocket client in test_content_highlight_browser.mjs needs
+    # Node >=20.10 (the flake dev shell provides 24.x); keep >=20 to match repro.lock.
     "node >=20"
     "python3 >=3.9"
     # Recipes run through `just`; CI admits the Windows binary for this role
@@ -1254,7 +1262,7 @@ package isonim:
         # ``src`` + the nimble file are declared inputs so the monitor
         # tracks the transitively imported ``src/isonim/**`` module tree
         # (the reactive core / DSL / editor modules the tests pull in).
-        extraInputs = @["src", "isonim.nimble"] & (if stem == "test_editor_renderer_boundaries": @["tests/test_editor_source_scope_labels.nim", "tests/test_editor_shell_chat_lifetime.nim", "tests/helpers/editor_source_scope_label_cases.nim"] else: @[]) & (if stem == "test_editor_source_scope_labels": @["tests/helpers/editor_source_scope_label_cases.nim"] else: @[]) & (if stem == "test_static_export": @["tests/fixtures/static-export"] else: @[]) & (if stem == "test_static_image_meta": @["tests/fixtures/images"] else: @[]))
+        extraInputs = @["src", "isonim.nimble"] & (if stem == "test_editor_renderer_boundaries": @["tests/test_editor_source_scope_labels.nim", "tests/test_editor_shell_chat_lifetime.nim", "tests/helpers/editor_source_scope_label_cases.nim"] else: @[]) & (if stem == "test_editor_source_scope_labels": @["tests/helpers/editor_source_scope_label_cases.nim"] else: @[]) & (if stem == "test_static_export": @["tests/fixtures/static-export"] else: @[]) & (if stem == "test_static_image_meta": @["tests/fixtures/images"] else: @[]) & (if stem in ["test_highlight_langs", "test_content_highlight_theme"]: @["tests/fixtures/highlight"] else: @[]) & (if stem == "test_content_highlight_theme": @["tests/fixtures/highlight_theme_fixture.nim"] else: @[]))
       buildActions.add(edge.action)
       # ``registerImplicitName = false``: the BUILD edge already owns the
       # binary basename as the implicit target name; the explicit
@@ -1265,7 +1273,7 @@ package isonim:
           extraInputs = (if stem == "test_theming_dtcg": @["../codetracer-design-system/brand/brand.json", "../codetracer-design-system/alias/alias.json", "../codetracer-design-system/mapped/mapped.json"] else: @[]),
           registerImplicitName = false)
         executeActions.add(executeEdge)
-        if stem.startsWith("test_content_") or stem == "test_theming_dtcg":
+        if stem.startsWith("test_content_") or stem in ["test_highlight_langs", "test_theming_dtcg"]:
           contentNativeActions.add(executeEdge)
         if stem in ["test_editor_shell_views", "test_editor_shell_controls"]: currentShellActions.add(executeEdge)
         if stem == "test_editor_renderer_boundaries": rendererBoundaryActions.add(executeEdge)
@@ -1981,7 +1989,7 @@ package isonim:
     for stem in isonimJsTestSpecs:
       let jsSource = "tests/" & stem & ".nim"
       let jsOut = "build/js-test/" & stem & ".js"
-      let pureContent = stem.startsWith("test_content_")
+      let pureContent = stem.startsWith("test_content_") or stem == "test_highlight_langs"
       let jsCompileEdge = nim.js(
         source = jsSource,
         output = jsOut,
@@ -1998,7 +2006,7 @@ package isonim:
         warningsOff = true,
         actionId = "isonim.js_build." & stem,
         after = (if pureContent: @[] else: @[tailwindStylesEdge]),
-        extraInputs = @["src", "isonim.nimble"] & (if pureContent: @[] else: @["build/tailwind-styles.json"]) & (if stem == "test_editor_renderer_boundaries": @["tests/test_editor_source_scope_labels.nim", "tests/test_editor_shell_chat_lifetime.nim", "tests/helpers/editor_source_scope_label_cases.nim"] else: @[]) & (if stem == "test_static_image_meta": @["tests/fixtures/images"] else: @[]))
+        extraInputs = @["src", "isonim.nimble"] & (if pureContent: @[] else: @["build/tailwind-styles.json"]) & (if stem == "test_editor_renderer_boundaries": @["tests/test_editor_source_scope_labels.nim", "tests/test_editor_shell_chat_lifetime.nim", "tests/helpers/editor_source_scope_label_cases.nim"] else: @[]) & (if stem == "test_static_image_meta": @["tests/fixtures/images"] else: @[]) & (if stem in ["test_highlight_langs", "test_content_highlight_theme"]: @["tests/fixtures/highlight"] else: @[]) & (if stem == "test_content_highlight_theme": @["tests/fixtures/highlight_theme_fixture.nim"] else: @[]))
       testBuildActions.add(jsCompileEdge)
       jsBuildActions.add(jsCompileEdge)
       let guardedC2 = stem in ["test_effects", "test_editor_widget_property_row", "test_editor_color_popover", "test_editor_section_fill", "test_editor_source_scope_row"]
@@ -2145,10 +2153,45 @@ package isonim:
       actionId = "isonim.content_prose_mutation",
       extraInputs = @["tests/test_content_prose_mutation.sh", "tests/test_content_prose.nim",
         "src/isonim/content/markdown.nim", "src/isonim/content/anchors.nim",
-        "src/isonim/content/prose.nim", "src/isonim/content/fragments.nim",
-        "src/isonim/ssr/escape.nim", "src/isonim/core/large_text.nim"])
+        "src/isonim/content/prose.nim", "src/isonim/content/highlight.nim",
+        "src/isonim/content/fragments.nim", "src/isonim/ssr/escape.nim",
+        "src/isonim/core/large_text.nim"])
     testExecuteActions.add(proseMutation)
     discard collect("test-content-prose-mutation", @[proseMutation])
+    # Browser styling is a separate opt-in gate, with a typed compiler edge
+    # producing the real fixture generator before its HTML and CDP run edges.
+    let highlightFixtureCompile = nim.c(
+      source = "tests/render_highlight_fixture.nim", output = "build/tests/render_highlight_fixture",
+      defines = isonimDefines, paths = isonimPaths, hintsOff = true,
+      actionId = "isonim.highlight_fixture.compile",
+      extraInputs = @["src", "isonim.nimble", "tests/fixtures/highlight", "tests/fixtures/highlight_theme_fixture.nim"])
+    let highlightFixtureRender = sh.shell(
+      command = "build/tests/render_highlight_fixture build/tests/highlight.html",
+      extraInputs = @["build/tests/render_highlight_fixture"], extraOutputs = @["build/tests/highlight.html"],
+      after = @[highlightFixtureCompile], actionId = "isonim.highlight_fixture.render")
+    let highlightBrowser = node(
+      args = @["--experimental-websocket", "tests/test_content_highlight_browser.mjs", "build/tests/highlight.html"],
+      after = @[highlightFixtureRender],
+      extraInputs = @["tests/test_content_highlight_browser.mjs", "build/tests/highlight.html"],
+      actionId = "isonim.highlight_browser.execute")
+    let highlightBrowserFailures = node(
+      args = @["tests/test_content_highlight_browser_failures.mjs", "build/tests/highlight.html"],
+      after = @[highlightFixtureRender],
+      extraInputs = @["tests/test_content_highlight_browser_failures.mjs", "tests/test_content_highlight_browser.mjs", "build/tests/highlight.html"],
+      actionId = "isonim.highlight_browser.failures")
+    testBuildActions.add(highlightFixtureCompile)
+    discard collect("test-content-highlight-browser", @[highlightBrowser, highlightBrowserFailures])
+    let highlightMutation = sh.shell(
+      command = "bash tests/test_content_highlight_mutation.sh", cacheable = false,
+      actionId = "isonim.content_highlight_mutation",
+      extraInputs = @["tests/test_content_highlight_mutation.sh", "tests/test_highlight_langs.nim",
+        "tests/test_content_code.nim", "tests/fixtures/highlight",
+        "src/isonim/content/markdown.nim", "src/isonim/content/anchors.nim",
+        "src/isonim/content/prose.nim", "src/isonim/content/highlight.nim",
+        "src/isonim/content/fragments.nim", "src/isonim/ssr/escape.nim",
+        "src/isonim/core/large_text.nim", "src/isonim/testing/mock_dom.nim"])
+    testExecuteActions.add(highlightMutation)
+    discard collect("test-content-highlight-mutation", @[highlightMutation])
     # Native CLI integration is an explicit optional target. Pure parser and
     # fragment tests above remain in normal C/JS content gates; no tool absence
     # can become a skipped success, and a default core build needs no CLI.
@@ -2184,7 +2227,7 @@ package isonim:
       testExecuteActions.add(toolsMutation)
       discard collect("test-content-tools", contentToolActions)
       discard collect("test-content-tools-mutation", @[toolsMutation])
-    discard collect("test-content", contentNativeActions & contentJsActions & @[proseMutation])
+    discard collect("test-content", contentNativeActions & contentJsActions & @[proseMutation, highlightMutation])
     discard collect("test-content-c", contentNativeActions)
     discard collect("test-content-js", contentJsActions)
     # --- Every leg of the ``Justfile``'s ``test-c`` and ``test-js`` --------
@@ -2337,7 +2380,8 @@ package isonim:
     # the default build, as ``isonim.authoring_build.browser`` does for the
     # real-account chain.
     let optInAcceptance = [colorSourceEdge, editorServerMetacraftWebEdge, sdkRuntimeEdge,
-      sdkRuntimeValidationEdge, sdkNativeEdge, authoringRealEdge]
+      sdkRuntimeValidationEdge, sdkNativeEdge, authoringRealEdge,
+      highlightBrowser, highlightBrowserFailures]
     var notDefault: seq[string] = @[]
     for action in testExecuteActions: notDefault.add action.id
     for action in optInAcceptance: notDefault.add action.id

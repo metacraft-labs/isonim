@@ -5,6 +5,7 @@ import ../core/large_text
 import std/[sets, strutils]
 from std/unicode import nil
 import ./markdown
+import ./highlight
 import ../ssr/escape
 
 const
@@ -192,6 +193,91 @@ proc plainText(spans: seq[InlineSpan]): string =
 proc titleAttribute*(title: string): string =
   if title.len > 0: " title=\"" & escapeAttr(title) & "\"" else: ""
 
+type CodeLine* = object
+  ## One-based, lossless line view over a single whole-block tokenization.
+  number*: int
+  tokens*: seq[Token]
+  newline*: string
+
+proc codeLines*(lang, code: string): seq[CodeLine] =
+  ## Split *after* lexing so multiline comments and strings retain their kind.
+  if code.len == 0: return @[]
+  result = @[CodeLine(number: 1)]
+  var previousCr = false
+  for token in tokenize(lang, code):
+    var start = 0
+    for n, c in token.text:
+      if c == '\n' and previousCr:
+        # CR and LF can belong to different tokens (line-oriented lexers).
+        # Keep the pair outside the span so HTML normalizes it only once.
+        result[^2].newline.add '\n'
+        start = n + 1
+      elif c in {'\r', '\n'}:
+        if n > start: result[^1].tokens.add Token(kind: token.kind, text: token.text[start ..< n])
+        result[^1].newline = $c
+        result.add CodeLine(number: result.len + 1)
+        start = n + 1
+      previousCr = c == '\r'
+    if start < token.text.len:
+      result[^1].tokens.add Token(kind: token.kind, text: token.text[start .. ^1])
+  if result[^1].tokens.len == 0 and result[^1].newline.len == 0: result.setLen(result.len - 1)
+
+proc codeLineClass*(attrs: FenceAttributes; number: int): string =
+  result = "code-line"
+  if number in attrs.highlightLines: result.add " code-line-highlight"
+  if attrs.diff:
+    for line in attrs.diffLines:
+      if line.line == number:
+        result.add (if line.kind == dlAdded: " code-line-added" else: " code-line-removed")
+
+proc tokenHtml(token: Token): string =
+  let text = escapeHtml(token.text)
+  if token.kind == tkPlain: text
+  else: "<span class=\"" & tokenClass(token.kind) & "\">" & text & "</span>"
+
+proc codeContentHtml*(lang, code: string; attrs = FenceAttributes()): string =
+  ## Token classes and optional line decorations, with no inline style/script.
+  let decorated = attrs.highlightLines.len > 0 or attrs.diff
+  # HTML normalizes CRLF before parsing tags. A lexer may place CR in a
+  # comment and LF in plain text; never put markup between those bytes.
+  # Keep the established whole-token markup for ordinary LF-only code.
+  if not decorated and '\r' notin code:
+    for token in tokenize(lang, code): result.addLarge tokenHtml(token)
+  else:
+    for line in codeLines(lang, code):
+      if decorated: result.add "<span class=\"" & codeLineClass(attrs, line.number) & "\">"
+      for token in line.tokens: result.addLarge tokenHtml(token)
+      if decorated: result.add "</span>"
+      result.add line.newline
+
+proc codeTitleHtml*(title: string): string =
+  if title.len > 0: "<div class=\"code-title\">" & escapeHtml(title) & "</div>" else: ""
+
+proc appendCodeContent*[R, E](r: R; parent: E; lang, code: string;
+                              attrs = FenceAttributes()) =
+  ## Tree renderer counterpart; source only enters text nodes.
+  proc appendTokens(target: E; tokens: seq[Token]) =
+    for token in tokens:
+      if token.kind == tkPlain: r.appendChild(target, r.createTextNode(token.text))
+      else:
+        let span = r.createElement("span")
+        r.setAttribute(span, "class", tokenClass(token.kind))
+        r.appendChild(span, r.createTextNode(token.text))
+        r.appendChild(target, span)
+  let decorated = attrs.highlightLines.len > 0 or attrs.diff
+  if not decorated and '\r' notin code:
+    appendTokens(parent, tokenize(lang, code))
+  else:
+    for line in codeLines(lang, code):
+      if decorated:
+        let span = r.createElement("span")
+        r.setAttribute(span, "class", codeLineClass(attrs, line.number))
+        appendTokens(span, line.tokens)
+        r.appendChild(parent, span)
+      else:
+        appendTokens(parent, line.tokens)
+      if line.newline.len > 0: r.appendChild(parent, r.createTextNode(line.newline))
+
 proc imageAlt*(span: InlineSpan): string =
   ## The `alt` an image span is rendered with: empty for one marked
   ## `{decorative}`, whatever its brackets hold, else its alt text.
@@ -365,7 +451,11 @@ proc renderBlocks(blocks: seq[Block]; scope: ProsePageScope): string =
         result.addLarge generatedHtml(blk.generated, inLink = false)
         continue
       let language = if blk.lang.len > 0: " class=\"language-" & escapeAttr(blk.lang) & "\"" else: ""
-      result.addLarge codeBlockOpen & "<code" & language & ">" & escapeHtml(blk.code) & "</code></pre>"
+      if blk.fenceAttrs.title.len > 0:
+        result.addLarge "<div class=\"code-block\">" & codeTitleHtml(blk.fenceAttrs.title)
+      result.addLarge codeBlockOpen & "<code" & language & ">" &
+        codeContentHtml(blk.lang, blk.code, blk.fenceAttrs) & "</code></pre>"
+      if blk.fenceAttrs.title.len > 0: result.add "</div>"
     of bkTable:
       let (open, caption) = tableOpen(blk, scope)
       result.addLarge open & "<table>" & caption & "<thead><tr>"

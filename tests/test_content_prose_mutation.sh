@@ -23,7 +23,7 @@ trap 'rm -rf "$scratch"' EXIT
 mutate() {
   local tree=$1 mutant=$2
   mkdir -p "$tree/src/isonim/content" "$tree/src/isonim/ssr" "$tree/src/isonim/core"
-  cp src/isonim/content/{markdown,anchors,prose,fragments}.nim "$tree/src/isonim/content/"
+  cp src/isonim/content/{markdown,anchors,prose,fragments,highlight}.nim "$tree/src/isonim/content/"
   cp src/isonim/ssr/escape.nim "$tree/src/isonim/ssr/"
   cp src/isonim/core/large_text.nim "$tree/src/isonim/core/"
   cp tests/test_content_prose.nim "$tree/test_content_prose.nim"
