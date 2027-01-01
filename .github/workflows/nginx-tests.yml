@@ -60,6 +60,7 @@ jobs:
         with:
           env-flavor: nix
           gh-token: ${{ github.token }}
+          repositories: isonim
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
 

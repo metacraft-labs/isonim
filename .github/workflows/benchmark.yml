@@ -45,7 +45,8 @@ jobs:
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: nix
-          gh-token: ${{ github.token }}
+          # No token: every sibling is public, and this job's own token can write
+          # (it pushes gh-pages below), which setup-dev-env refuses.
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
 
@@ -97,7 +98,8 @@ jobs:
         uses: metacraft-labs/metacraft-github-actions/setup-dev-env@dev
         with:
           env-flavor: nix
-          gh-token: ${{ github.token }}
+          # No token: every sibling is public, and this job's own token can write
+          # (it pushes gh-pages below), which setup-dev-env refuses.
           substituters: ${{ vars.SUBSTITUTERS }}
           trusted-public-keys: ${{ vars.TRUSTED_PUBLIC_KEYS }}
 
