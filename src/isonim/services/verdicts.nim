@@ -71,6 +71,16 @@
 ## a search box makes one wait, not one per key. A wait of 0 ms is never a
 ## flash, a hold or a silent wait.
 ##
+## A View may show a wait only some time after it begins, so that a short
+## wait shows nothing (Firefox's guidance above; spin-delay,
+## https://github.com/smeijer/spin-delay, does the same). The async value
+## cannot see that, so the View, or the ViewModel that owns the timer, says
+## so with `waitShownAfter(element, delayMs)` when the delay starts. A flash
+## then counts only the time the wait was visible, and the wait acknowledges
+## an interaction only from the moment it appeared, if it ever did. It has no
+## effect on a value that keeps an older answer on screen with no sign of the
+## wait: to show one there, use `refresh(pending = true)`.
+##
 ## A code's string never changes meaning, a retired code is never reused, and
 ## new codes are appended. Verdicts are warnings: recording them never raises
 ## into the program, never writes a signal and never changes when a call is
@@ -147,12 +157,19 @@ type
     ending*: FlightEnding   ## How it ended.
     repeat*: bool         ## Asked the same question again while its call ran.
     requests*: int        ## Requests made in it.
+    waitShownAfterMs*: int64
+      ## How long after `startMs` the View shows the wait (`waitShownAfter`);
+      ## 0: at once.
 
   AckRecord* = object
     ## Something shown that tells the user their action was seen.
     atMs*: int64          ## When, since the timeline began.
     what*: string         ## The readiness mark, the placeholder or the name
                           ## given to `acknowledge`.
+    flight*: int
+      ## For a flight's wait appearing, that flight's id; 0 otherwise. Such
+      ## an acknowledgement is recorded at the flight's start and counts from
+      ## when its wait was shown, or not at all (see `waitShownAfter`).
 
   PerfTimeline* = ref object
     ## What one thread recorded between `startTimeline` and `stopTimeline`.
@@ -227,6 +244,34 @@ proc lastTime(t: PerfTimeline): int64 =
 
 proc subjectOf(f: FlightRecord): string =
   if f.element.len > 0: f.element else: "value " & $f.value
+
+const maxShownAfterMs = high(int64) div 4
+  ## A longer delay counts as this one (never shown, in practice), so that
+  ## adding it to a time cannot overflow.
+
+proc shownAfter(f: FlightRecord): int64 =
+  clamp(f.waitShownAfterMs, 0'i64, maxShownAfterMs)
+
+proc waitAppears(f: FlightRecord): int64 =
+  ## When `f`'s wait appeared; -1 if never. Shown at once, at its start; shown
+  ## late, when it was due, unless the flight had shown its first answer, or
+  ## ended, by then (an answer at that very reading is taken to win over the
+  ## View's timer); a flight that replaced it carries the wait on.
+  if f.shownAfter == 0: return f.startMs
+  let due = f.startMs + f.shownAfter
+  if f.firstMs >= 0 and f.firstMs <= due: return -1
+  if f.ending != feOpen and f.endMs >= 0 and f.endMs <= due: return -1
+  due
+
+proc ackTime(t: PerfTimeline; flights: Table[int, int]; a: AckRecord): int64 =
+  ## When `a` was seen; -1 if never. A flight's acknowledgement counts when
+  ## its wait appeared (`waitAppears`).
+  if a.flight == 0: return a.atMs
+  let i = flights.getOrDefault(a.flight, -1)
+  if i < 0: return a.atMs
+  let f = t.flights[i]
+  if f.shownAfter == 0: return a.atMs
+  t.flights[i].waitAppears
 
 proc waterfalls(t: PerfTimeline; limits: VerdictLimits; endT: int64;
                 into: var seq[Verdict]) =
@@ -326,6 +371,8 @@ proc waterfalls(t: PerfTimeline; limits: VerdictLimits; endT: int64;
 
 proc silentWaits(t: PerfTimeline; limits: VerdictLimits; endT: int64;
                  into: var seq[Verdict]) =
+  var flights = initTable[int, int]()
+  for i, f in t.flights: flights[f.id] = i
   for it in t.interactions:
     var caused = false
     var seen = endT
@@ -337,8 +384,12 @@ proc silentWaits(t: PerfTimeline; limits: VerdictLimits; endT: int64;
           # Cancelled before it delivered: nothing is waited for after it.
           seen = min(seen, r.endMs)
     if not caused: continue
-    for k in max(0, it.firstAck) ..< t.acks.len:
-      if t.acks[k].atMs >= it.atMs: seen = min(seen, t.acks[k].atMs)
+    for k in 0 ..< t.acks.len:
+      let at = t.ackTime(flights, t.acks[k])
+      # Recorded before the interaction, it counts only when it was seen
+      # after it: a wait already begun that appears later.
+      if at > it.atMs or (at == it.atMs and k >= it.firstAck):
+        seen = min(seen, at)
     let wait = seen - it.atMs
     var level = vlInfo
     var limit = 0'i64
@@ -369,6 +420,10 @@ proc waitRuns(t: PerfTimeline; limits: VerdictLimits; endT: int64;
   while k < order.len:
     let head = t.flights[order[k]]
     var last = head
+    # The run's wait is visible from the earliest time any of its flights'
+    # waits appeared, each by the rule its acknowledgement follows. A wait
+    # the View hid and showed again within the run counts as one.
+    var appears = head.waitAppears
     while k + 1 < order.len:
       let next = t.flights[order[k + 1]]
       if next.value != last.value or last.ending != feStopped or
@@ -376,6 +431,8 @@ proc waitRuns(t: PerfTimeline; limits: VerdictLimits; endT: int64;
         break
       inc k
       last = next
+      let a = next.waitAppears
+      if a >= 0 and (appears < 0 or a < appears): appears = a
     inc k
     var ended: int64
     var shown = false
@@ -404,9 +461,12 @@ proc waitRuns(t: PerfTimeline; limits: VerdictLimits; endT: int64;
         message: "an older answer stayed on screen with no sign that a new " &
           "one was coming; show that the value is being refreshed")
     of fwNothing, fwRefreshing:
-      if shown and wait > 0 and wait < limits.flashMs:
+      # Only what was visible: from the moment the View showed the wait.
+      let visible = (if appears >= 0: ended - appears else: 0'i64)
+      if shown and visible > 0 and visible < limits.flashMs:
         into.add Verdict(code: vcPlaceholderFlash, level: vlInfo,
-          atMs: head.startMs, durationMs: wait, limitMs: limits.flashMs,
+          atMs: appears, durationMs: visible,
+          limitMs: limits.flashMs,
           subject: subjectOf(head),
           message: "a placeholder or wait indicator appeared and was " &
             "replaced before it could be read; delay it, or keep the old " &
@@ -522,12 +582,29 @@ when isonimDiagnostics:
     if active == nil: return 0
     inc nextFlight
     let t = now()
+    # A flight that replaces one stopped at this reading before it showed
+    # anything continues its wait run: the View's indicator timer runs on,
+    # so the time the wait appears does not move.
+    var shownAfter = 0'i64
+    var carried = false
+    for i in countdown(active.flights.high, 0):
+      template p: untyped = active.flights[i]
+      if p.value == value:
+        if p.ending == feStopped and p.firstMs < 0 and p.endMs == t and
+            p.waitShownAfterMs > 0:
+          shownAfter = max(0'i64, p.startMs + p.waitShownAfterMs - t)
+          # Due now or later: this flight shows it, not the stopped one.
+          carried = p.startMs + p.waitShownAfterMs >= t
+        break
     active.flights.add FlightRecord(id: nextFlight, value: value,
       element: element, cause: currentCause(), startMs: t, firstMs: -1,
-      endMs: -1, waiting: waiting, ending: feOpen, repeat: repeat)
-    if waiting in {fwNothing, fwRefreshing}:
+      endMs: -1, waiting: waiting, ending: feOpen, repeat: repeat,
+      waitShownAfterMs: shownAfter)
+    # A stale flight shows no wait of its own, only one it carries on.
+    if waiting in {fwNothing, fwRefreshing} or carried:
       active.acks.add AckRecord(atMs: t, what: "waiting " &
-        (if element.len > 0: element else: "value " & $value))
+        (if element.len > 0: element else: "value " & $value),
+        flight: nextFlight)
     nextFlight
 
   proc perfStoppedNow*(id: int): bool =
@@ -668,3 +745,29 @@ proc acknowledge*(what: string) =
     active.acks.add AckRecord(atMs: now(), what: what)
   else:
     discard what
+
+proc waitShownAfter*(element: string; delayMs: int64) =
+  ## The View shows the current wait of `element` (a readiness element, or
+  ## `value <n>`) only `delayMs` from now, if it is still waiting then: call
+  ## it when the View's delay starts. It sets `waitShownAfterMs` on the
+  ## latest flight of this timeline with that subject, if it is open and has
+  ## shown nothing, counted from that flight's start; a later call for the
+  ## same flight replaces it. With no timeline (or recording), no flight of
+  ## that subject, a latest one that is not waiting or shows an older answer
+  ## with no sign of the wait (`fwStale`), or `delayMs` below 0, it records
+  ## nothing. A flight that replaces that one in the same wait
+  ## run keeps the time the wait appears, so call this again only when the
+  ## View hides its wait and starts the delay anew.
+  when isonimDiagnostics:
+    if active == nil or delayMs < 0: return
+    let t = now()
+    for i in countdown(active.flights.high, 0):
+      template f: untyped = active.flights[i]
+      if subjectOf(f) == element:
+        if f.ending == feOpen and f.firstMs < 0 and
+            (f.waiting != fwStale or f.waitShownAfterMs > 0):
+          f.waitShownAfterMs = t - f.startMs + min(delayMs, maxShownAfterMs)
+        return
+  else:
+    discard element
+    discard delayMs
