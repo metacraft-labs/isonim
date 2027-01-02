@@ -14964,7 +14964,9 @@ func writtenToken(tokens: openArray[FoundationTokenEntry];
   ## ``entry``; -1 when it writes another declaration. The entry decides, not
   ## the name the plan carries: through a class rule's entry it writes that
   ## rule. An entry for a whole file says nothing of what is written in it;
-  ## there the plan's own key, or its custom property, does.
+  ## there the plan's own key, or its custom property, does. Any other
+  ## property says nothing: a token may name `background-color`, which rules
+  ## declare too.
   template first(condition: untyped): untyped =
     for i, token {.inject.} in tokens:
       if condition: return i
@@ -14972,11 +14974,11 @@ func writtenToken(tokens: openArray[FoundationTokenEntry];
     entry.key in [token.schemaKey, "schema:" & token.schemaKey]
   first token.key.sameTokenKey(entry.key) or ("token:" & token.key).sameTokenKey(entry.key)
   if entry.property.len > 0:
-    first token.property == entry.property
+    if entry.property.startsWith("--"): first token.property == entry.property
     if entry.kind != wskToken: return -1
   elif plan.schemaKey.len > 0 or plan.property.startsWith("--"):
     first token.schemaKey.len > 0 and token.schemaKey == plan.schemaKey
-    first token.property.len > 0 and token.property == plan.property
+    if plan.property.startsWith("--"): first token.property == plan.property
     return -1
   first token.key.sameTokenKey(plan.tokenName)
   -1

@@ -402,12 +402,12 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
       commit: proc(text: string): bool =
         # The part is judged by itself: in the list a keyword would be read
         # as another part, and move the lengths after it.
-        proc asText(): bool =
-          reject(ariaLabel & " cannot take '" & text & "'. Write it as text, " &
-            "in the " & shadowProperty & " row.")
-        if text.startsWith("$") or text.toLowerAscii().startsWith("token("):
-          # A design token's name, which the row reads and a length is not.
-          return asText()
+        proc asText(written = "text"): bool =
+          reject(ariaLabel & " cannot take '" & text & "'. Write it as " &
+            written & ", in the " & shadowProperty & " row.")
+        # A design token's name, which the row reads and a length is not.
+        if text.toLowerAscii().startsWith("token("): return asText()
+        if text.startsWith("$"): return asText("token(" & text[1 .. ^1] & ")")
         let verdict = validateCssPart(
           if minimum.isSome: "<length [0,∞]>" else: "<length>", text)
         if verdict.kind != cvkValid:

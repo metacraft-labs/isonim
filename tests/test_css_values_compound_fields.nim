@@ -60,11 +60,14 @@ suite "Fields for one part of a CSS value":
       check textContent(message) == "Shadow blur cannot take '-1px'. It cannot be " &
         "negative. It takes a length of 0 or more."
       # Fine in the row, where the whole shadow is read.
-      for text in ["var(--a)", "2px/* tight */", "$space.card", "token(space.card)"]:
+      for text in ["var(--a)", "2px/* tight */", "token(space.card)"]:
         checkpoint text
         r.typeInto(blur, text)
         check textContent(message) == "Shadow blur cannot take '" & text &
           "'. Write it as text, in the box-shadow row."
+      r.typeInto(blur, "$space.card")
+      check textContent(message) == "Shadow blur cannot take '$space.card'. " &
+        "Write it as token(space.card), in the box-shadow row."
       dispose()
 
   test "a shadow length takes every length, calculated ones too":

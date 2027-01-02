@@ -9,7 +9,7 @@
 ## Run JS:      nim js -d:nodejs -o:build/test_css_values_proposal_acceptance.js tests/test_css_values_proposal_acceptance.nim
 ##              && python3 tools/run_nim_js_test.py build/test_css_values_proposal_acceptance.js
 
-import std/[strutils, unittest]
+import std/[sequtils, strutils, unittest]
 import ./editor_css_value_fixture
 
 const exposed = [("margin-top", "0")]
@@ -100,6 +100,51 @@ suite "CSS values an agent proposes":
         property: planProperty, newValue: "red", scope: pesShared,
         sourceScope: sskGlobalPrimitiveToken, planKind: cspTokenUpdate,
         schemaKey: planKey, tokenName: "space.card", reversible: true))
+      check not vm.acceptAgentProposedEdit(id).ok
+      check "The proposed value of the space.card token, `red`, is refused: " in
+        vm.refusal(id)
+
+  test "a rule is no token's because a token names the same property":
+    for (name, property, named, value, fits) in [
+        ("motion.fast", "margin-top", "motion.fast", "sideways", false),
+        ("motion.fast", "margin-top", "motion.fast", "calc(1px + 2em)", true),
+        ("color.blue.600", "margin-top", "space.card", "var(--wl-space-card)", true),
+        ("color.blue.600", "margin-top", "space.card", "red", false)]:
+      for whole in [false, true]:
+        checkpoint name & " " & value & (if whole: " in a whole file" else: "")
+        let (vm, source) = cssValueVm(exposed)
+        var tokens = vm.foundations.tokens.val
+        for token in tokens.mitems:
+          if token.key == name: token.property = property
+        vm.foundations.tokens.val = tokens
+        if whole:
+          vm.workspaceEditAdapter.schema = @[WorkspaceEditableSchemaEntry(
+            key: "design-system", kind: wskSourceMap, file: DemoFoundationSource)]
+        var plan = planned("4px")
+        plan.newValue = value
+        plan.planKind = cspTokenUpdate
+        plan.tokenName = named
+        let id = vm.propose(plan)
+        discard vm.acceptAgentProposedEdit(id)
+        check ("The proposed value of margin-top, `" & value & "`, is refused: " in
+          vm.refusal(id)) == not fits
+        check "The proposed value of the " notin vm.refusal(id)
+        if not fits: check source[] == DemoFoundationInitialSource
+
+  test "in a file kept as a whole one thing the plan says of the token is enough":
+    for (planKey, planProperty) in [("wanderlust.foundation.space.card", "padding"),
+        ("", "--wl-space-card"), ("", "padding")]:
+      checkpoint planKey & " " & planProperty
+      let (vm, _) = cssValueVm(exposed)
+      check vm.foundations.tokens.val.anyIt(it.key == "space.card" and
+        it.schemaKey == "wanderlust.foundation.space.card" and it.property == "--wl-space-card")
+      vm.workspaceEditAdapter.schema = @[WorkspaceEditableSchemaEntry(
+        key: "design-system", kind: wskSourceMap, file: DemoFoundationSource)]
+      let id = vm.propose(SourceEditPlan(file: DemoFoundationSource,
+        property: planProperty, newValue: "red", scope: pesShared,
+        sourceScope: sskGlobalPrimitiveToken, planKind: cspTokenUpdate,
+        schemaKey: planKey, tokenName: (if planKey.len > 0 or planProperty[0] == '-': "other"
+          else: "space.card"), reversible: true))
       check not vm.acceptAgentProposedEdit(id).ok
       check "The proposed value of the space.card token, `red`, is refused: " in
         vm.refusal(id)
