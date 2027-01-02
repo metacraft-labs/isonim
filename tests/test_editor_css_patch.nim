@@ -1098,6 +1098,28 @@ const structureCssText* = """ & "\"\"\"" & """
     check r.outcome == cpoUnchanged
     check r.content == module
 
+  test "a value with three quotes in a row, which would end the string, is refused":
+    const quotes = "\"\"\""
+    for value in [quotes & "a\"", "\"a\\" & quotes & "b\""]:
+      for property in ["content", "color"]:
+        # Inserted and replaced.
+        checkpoint property & ": " & value
+        check patchCssDeclaration(".chip { color:red; }", ".chip", property, value).ok
+        for r in [
+            patchCssInNimConst(module, "structureCssText", ".chip", property, value),
+            patchCssInNimConstAt(module, "structureCssText", ".chip", property, value, 1440)]:
+          check not r.ok
+          check r.outcome == cpoUnwritable
+          check r.content == ""
+          check "three quotes in a row" in r.message
+    # The same strings in a spelling the file can hold.
+    for value in ["\"\" \"a\"", "'' \"a\"", "\"\""]:
+      checkpoint value
+      let r = patchCssInNimConst(module, "structureCssText", ".chip", "content", value)
+      check r.ok
+      check (" content:" & value & ";") in nimConstBody(r.content, "structureCssText")
+      check r.content.endsWith("\nconst globalCss* = tokenCss & structureCssText\n")
+
 suite "css_patch: removing the one owning declaration (Reset)":
   # Editor spec "Universal Patterns": Reset removes the one declaration that
   # sets the property; anything but exactly one unconditional declaration is

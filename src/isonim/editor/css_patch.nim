@@ -40,6 +40,8 @@ type
     cpoRemoved           ## The one owning declaration was removed.
     cpoUnreadable        ## The value holds an unterminated comment, string
                          ## or `url(`; refused, nothing written.
+    cpoUnwritable        ## The file the stylesheet is kept in cannot hold the
+                         ## new text; refused, nothing written.
 
   CssPatchResult* = object
     ok*: bool
@@ -2165,6 +2167,41 @@ proc patchCssDeclarationUnder*(css, condition, selector, property,
   css.cssWriteRefusal(patchCssDeclarationUnderUnguarded(css, condition,
     selector, property, newValue))
 
+type NimConstBody = tuple[first, after: int; refusal: string]
+  ## Where the body of a raw-string const is, or why there is none.
+
+func nimConstSpan(nimSource, constName: string): NimConstBody =
+  ## The body of `const <constName> = """..."""`, exported or not.
+  for mark in ["*", ""]:
+    let decl = "const " & constName & mark & " = \"\"\""
+    let start = nimSource.find(decl)
+    if start < 0: continue
+    let first = start + decl.len
+    let after = nimSource.find("\"\"\"", first)
+    if after < 0:
+      return (-1, -1, "`" & constName & "` has no closing `\"\"\"`.")
+    return (first, after, "")
+  (-1, -1, "`" & constName & "` is not a raw-string const in this file.")
+
+func intoNimConst(nimSource: string; at: NimConstBody;
+    patched: CssPatchResult): CssPatchResult =
+  ## ``patched``, whose content is the const's body, with the whole module as
+  ## its content. Refused when the body no longer ends where the const does:
+  ## a raw string has no way to write three quotes in a row, which CSS allows
+  ## (`content: """a"`).
+  result = patched
+  if not patched.ok: return
+  if patched.outcome == cpoUnchanged:
+    result.content = nimSource
+    return
+  if (patched.content & "\"\"\"").find("\"\"\"") != patched.content.len:
+    return CssPatchResult(ok: false, outcome: cpoUnwritable,
+      message: "This stylesheet is kept in a Nim string, which three quotes " &
+        "in a row would end. Nothing was written; use single quotes, or put a " &
+        "space between two strings.")
+  result.content = nimSource[0 ..< at.first] & patched.content &
+    nimSource[at.after .. ^1]
+
 func nimConstBody*(nimSource, constName: string): string =
   ## The raw-string body of `const <constName> = """..."""`, or "".
   ##
@@ -2173,20 +2210,9 @@ func nimConstBody*(nimSource, constName: string): string =
   ## body, not the module around it. Locating it here means the fast path and
   ## the patcher agree about where the stylesheet is, rather than each carrying
   ## its own idea of it.
-  let decl = "const " & constName & "* = \"\"\""
-  var start = nimSource.find(decl)
-  var declLen = decl.len
-  if start < 0:
-    let unexported = "const " & constName & " = \"\"\""
-    start = nimSource.find(unexported)
-    declLen = unexported.len
-  if start < 0:
-    return ""
-  let bodyStart = start + declLen
-  let bodyEnd = nimSource.find("\"\"\"", bodyStart)
-  if bodyEnd < 0:
-    return ""
-  nimSource[bodyStart ..< bodyEnd]
+  let at = nimSource.nimConstSpan(constName)
+  if at.refusal.len > 0: return ""
+  nimSource[at.first ..< at.after]
 
 proc patchCssInNimConst*(nimSource, constName, selector, property,
                          newValue: string): CssPatchResult =
@@ -2204,35 +2230,13 @@ proc patchCssInNimConst*(nimSource, constName, selector, property,
   ## appears elsewhere in the module -- in a doc comment, in a second
   ## stylesheet, in ordinary code -- is out of range by construction rather
   ## than by a careful regex.
-  let decl = "const " & constName & "* = \"\"\""
-  var start = nimSource.find(decl)
-  var declLen = decl.len
-  if start < 0:
-    # A non-exported const is still a stylesheet.
-    let unexported = "const " & constName & " = \"\"\""
-    start = nimSource.find(unexported)
-    declLen = unexported.len
-  if start < 0:
+  let at = nimSource.nimConstSpan(constName)
+  if at.refusal.len > 0:
     return CssPatchResult(ok: false, outcome: cpoRuleNotFound,
-      message: "`" & constName & "` is not a raw-string const in this file.")
+      message: at.refusal)
 
-  let bodyStart = start + declLen
-  let bodyEnd = nimSource.find("\"\"\"", bodyStart)
-  if bodyEnd < 0:
-    return CssPatchResult(ok: false, outcome: cpoRuleNotFound,
-      message: "`" & constName & "` has no closing `\"\"\"`.")
-
-  let body = nimSource[bodyStart ..< bodyEnd]
-  result = patchCssDeclaration(body, selector, property, newValue)
-  if not result.ok or result.outcome == cpoUnchanged:
-    # An unchanged patch returns the CSS body as `content`; the caller wants
-    # the whole module back either way, so splice it regardless.
-    if result.outcome == cpoUnchanged:
-      result.content = nimSource
-    return
-  result.content = nimSource[0 ..< bodyStart] & result.content &
-    nimSource[bodyEnd .. ^1]
-
+  nimSource.intoNimConst(at, patchCssDeclaration(
+    nimSource[at.first ..< at.after], selector, property, newValue))
 
 proc patchCssInNimConstAt*(nimSource, constName, selector, property,
                            newValue: string; width: int;
@@ -2241,35 +2245,15 @@ proc patchCssInNimConstAt*(nimSource, constName, selector, property,
   ## rule that governs `property` at `width`, which may be inside an `@media`
   ## block in the same const.
   ##
-  ## The const-locating half is deliberately identical to
-  ## `patchCssInNimConst`'s and stays shared by reading the same declaration
-  ## forms; only the patcher applied to the body differs.
-  let decl = "const " & constName & "* = \"\"\""
-  var start = nimSource.find(decl)
-  var declLen = decl.len
-  if start < 0:
-    let unexported = "const " & constName & " = \"\"\""
-    start = nimSource.find(unexported)
-    declLen = unexported.len
-  if start < 0:
+  ## Only the patcher applied to the body differs.
+  let at = nimSource.nimConstSpan(constName)
+  if at.refusal.len > 0:
     return CssPatchResult(ok: false, outcome: cpoRuleNotFound,
-      message: "`" & constName & "` is not a raw-string const in this file.")
+      message: at.refusal)
 
-  let bodyStart = start + declLen
-  let bodyEnd = nimSource.find("\"\"\"", bodyStart)
-  if bodyEnd < 0:
-    return CssPatchResult(ok: false, outcome: cpoRuleNotFound,
-      message: "`" & constName & "` has no closing `\"\"\"`.")
-
-  let body = nimSource[bodyStart ..< bodyEnd]
-  result = patchCssDeclarationAt(body, selector, property, newValue, width,
-    answers)
-  if not result.ok or result.outcome == cpoUnchanged:
-    if result.outcome == cpoUnchanged:
-      result.content = nimSource
-    return
-  result.content = nimSource[0 ..< bodyStart] & result.content &
-    nimSource[bodyEnd .. ^1]
+  nimSource.intoNimConst(at, patchCssDeclarationAt(
+    nimSource[at.first ..< at.after], selector, property, newValue, width,
+    answers))
 
 const radiusLonghands = ["border-top-left-radius", "border-top-right-radius",
   "border-bottom-right-radius", "border-bottom-left-radius"]
@@ -2389,26 +2373,12 @@ proc removeCssInNimConst*(nimSource, constName, selector,
                           property: string): CssPatchResult =
   ## `removeCssDeclaration` inside a Nim raw-string const, located exactly as
   ## `patchCssInNimConst` locates it.
-  let decl = "const " & constName & "* = \"\"\""
-  var start = nimSource.find(decl)
-  var declLen = decl.len
-  if start < 0:
-    let unexported = "const " & constName & " = \"\"\""
-    start = nimSource.find(unexported)
-    declLen = unexported.len
-  if start < 0:
+  let at = nimSource.nimConstSpan(constName)
+  if at.refusal.len > 0:
     return CssPatchResult(ok: false, outcome: cpoRuleNotFound,
-      message: "`" & constName & "` is not a raw-string const in this file.")
-  let bodyStart = start + declLen
-  let bodyEnd = nimSource.find("\"\"\"", bodyStart)
-  if bodyEnd < 0:
-    return CssPatchResult(ok: false, outcome: cpoRuleNotFound,
-      message: "`" & constName & "` has no closing `\"\"\"`.")
-  result = removeCssDeclaration(nimSource[bodyStart ..< bodyEnd], selector,
-    property)
-  if result.ok:
-    result.content = nimSource[0 ..< bodyStart] & result.content &
-      nimSource[bodyEnd .. ^1]
+      message: at.refusal)
+  nimSource.intoNimConst(at, removeCssDeclaration(
+    nimSource[at.first ..< at.after], selector, property))
 
 func editTargetInNimConst*(nimSource, constName, selector, property: string;
                            width: int;
@@ -2418,20 +2388,10 @@ func editTargetInNimConst*(nimSource, constName, selector, property: string;
   ## Separate from the patch so the UI can ask "where would this go?" without
   ## writing anything -- which is what makes the breakpoint indicator ambient
   ## rather than a report on what just happened.
-  let decl = "const " & constName & "* = \"\"\""
-  var start = nimSource.find(decl)
-  var declLen = decl.len
-  if start < 0:
-    let unexported = "const " & constName & " = \"\"\""
-    start = nimSource.find(unexported)
-    declLen = unexported.len
-  if start < 0:
+  let at = nimSource.nimConstSpan(constName)
+  if at.refusal.len > 0:
     return CssEditTarget(found: false)
-  let bodyStart = start + declLen
-  let bodyEnd = nimSource.find("\"\"\"", bodyStart)
-  if bodyEnd < 0:
-    return CssEditTarget(found: false)
-  nimSource[bodyStart ..< bodyEnd].editTargetAtWidth(selector, property,
+  nimSource[at.first ..< at.after].editTargetAtWidth(selector, property,
     width, answers)
 
 proc cssRuleSelectors*(css: string): seq[string] =
