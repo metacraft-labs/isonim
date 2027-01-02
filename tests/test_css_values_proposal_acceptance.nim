@@ -82,6 +82,28 @@ suite "CSS values an agent proposes":
               "`, is refused: ") in vm.refusal(id)) == not fits
             if not fits: check vm.inspector.pendingSourceEdits.val.len == 0
 
+  test "an entry that is the token's own decides, whatever property is named":
+    for (entryKey, entryProperty, planKey, planProperty) in [
+        # The entry calls what it holds by another name.
+        ("foundation.space.card", "value", "foundation.space.card", "--wl-space-card"),
+        # A row's edit made at the scope of its token.
+        ("token:space.card", "", "classes.destination-card.padding", "padding")]:
+      checkpoint entryKey
+      let (vm, _) = cssValueVm(exposed)
+      var tokens = vm.foundations.tokens.val
+      for token in tokens.mitems:
+        if token.key == "space.card": token.schemaKey = "foundation.space.card"
+      vm.foundations.tokens.val = tokens
+      vm.workspaceEditAdapter.schema = @[WorkspaceEditableSchemaEntry(key: entryKey,
+        kind: wskSourceMap, file: DemoFoundationSource, property: entryProperty)]
+      let id = vm.propose(SourceEditPlan(file: DemoFoundationSource,
+        property: planProperty, newValue: "red", scope: pesShared,
+        sourceScope: sskGlobalPrimitiveToken, planKind: cspTokenUpdate,
+        schemaKey: planKey, tokenName: "space.card", reversible: true))
+      check not vm.acceptAgentProposedEdit(id).ok
+      check "The proposed value of the space.card token, `red`, is refused: " in
+        vm.refusal(id)
+
   test "a rule's value is judged as the rule's in a file kept as a whole":
     for kind in [wskSourceMap, wskToken]:
       checkpoint $kind
