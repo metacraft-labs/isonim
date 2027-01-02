@@ -1,7 +1,7 @@
-# property	value	verdict	decided by	reason the editor still refuses it
---brand	calc(1px + 2px)	valid	chromium	the editor has no grammar for this property yet
---space-card	calc(1px + 2px)	valid	chromium	the editor has no grammar for this property yet
---x	calc(1px + 2px)	valid	chromium	the editor has no grammar for this property yet
+# property	value	verdict	decided by
+--brand	calc(1px + 2px)	valid	chromium
+--space-card	calc(1px + 2px)	valid	chromium
+--x	calc(1px + 2px)	valid	chromium
 accent-color	calc(1)	invalid	chromium
 accent-color	calc(10%)	invalid	chromium
 accent-color	calc(1deg)	invalid	chromium
@@ -964,7 +964,7 @@ grid-template-columns	calc(1)	invalid	chromium
 grid-template-columns	calc(10% + 1px) 1fr	valid	chromium
 grid-template-columns	calc(10%)	valid	chromium
 grid-template-columns	calc(1deg)	invalid	chromium
-grid-template-columns	calc(1fr) 1fr	invalid	chromium
+grid-template-columns	calc(1fr) 1fr	valid	spec: the drafts, as in value_verdicts.tsv
 grid-template-columns	calc(1px + 10%)	valid	chromium
 grid-template-columns	calc(1px / 0) 1fr	valid	chromium
 grid-template-columns	calc(1px)	valid	chromium
@@ -2089,85 +2089,85 @@ stroke	calc(1deg)	invalid	chromium
 stroke	calc(1px + 10%)	invalid	chromium
 stroke	calc(1px)	invalid	chromium
 stroke	calc(1s)	invalid	chromium
-tab-size	CALC(2)	valid	chromium	the editor has no grammar for this property yet
-tab-size	CALC(2px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	Min(2px, 1px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	abs(-2)	valid	chromium	the editor has no grammar for this property yet
+tab-size	CALC(2)	valid	chromium
+tab-size	CALC(2px)	valid	chromium
+tab-size	Min(2px, 1px)	valid	chromium
+tab-size	abs(-2)	valid	chromium
 tab-size	abs(10%)	invalid	chromium
-tab-size	abs(1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	abs(1px)	valid	chromium
 tab-size	abs(1px, 2px)	invalid	chromium
 tab-size	asin(1)	invalid	chromium
 tab-size	atan2(1px, 2px)	invalid	chromium
-tab-size	calc((1px + 2px) * 2)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc((1px + 2px) * 2)	valid	chromium
 tab-size	calc()	invalid	chromium
-tab-size	calc(-infinity * 1px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(0 / 0)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(1 / 0)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(-infinity * 1px)	valid	chromium
+tab-size	calc(0 / 0)	valid	chromium
+tab-size	calc(1 / 0)	valid	chromium
 tab-size	calc(10% + 1)	invalid	chromium
 tab-size	calc(10% + 1px)	invalid	chromium
 tab-size	calc(10% / 1%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
 tab-size	calc(10% / 1px)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
 tab-size	calc(10%)	invalid	chromium
 tab-size	calc(1deg + 1turn)	invalid	chromium
-tab-size	calc(1e308 * 10)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(1e999px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1e308 * 10)	valid	chromium
+tab-size	calc(1e999px)	valid	chromium
 tab-size	calc(1foo)	invalid	chromium
 tab-size	calc(1fr)	invalid	chromium
-tab-size	calc(1hz / 1khz)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1hz / 1khz)	valid	chromium
 tab-size	calc(1px	invalid	editor: an open function would take in what follows it in the stylesheet
 tab-size	calc(1px * 1px)	invalid	chromium
 tab-size	calc(1px + )	invalid	chromium
 tab-size	calc(1px + 1)	invalid	chromium
-tab-size	calc(1px + 2px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1px + 2px)	valid	chromium
 tab-size	calc(1px +2px)	invalid	chromium
-tab-size	calc(1px - -2px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1px - -2px)	valid	chromium
 tab-size	calc(1px -(2px))	invalid	chromium
-tab-size	calc(1px / 0)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(1px / 0)	valid	chromium
 tab-size	calc(1px) 2px	invalid	chromium
 tab-size	calc(1px+2px)	invalid	chromium
 tab-size	calc(1s + 1ms)	invalid	chromium
-tab-size	calc(2*3px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(2px * 2px / 1px / 1px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(2px * 2px / 1px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(2px / 2px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(3px*2)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(NaN * 1px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(e * 1px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(infinity * 1px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(pi)	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(sign(1px))	valid	chromium	the editor has no grammar for this property yet
-tab-size	calc(sin(30deg) * 10px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	calc(2*3px)	valid	chromium
+tab-size	calc(2px * 2px / 1px / 1px)	valid	chromium
+tab-size	calc(2px * 2px / 1px)	valid	chromium
+tab-size	calc(2px / 2px)	valid	chromium
+tab-size	calc(3px*2)	valid	chromium
+tab-size	calc(NaN * 1px)	valid	chromium
+tab-size	calc(e * 1px)	valid	chromium
+tab-size	calc(infinity * 1px)	valid	chromium
+tab-size	calc(pi)	valid	chromium
+tab-size	calc(sign(1px))	valid	chromium
+tab-size	calc(sin(30deg) * 10px)	valid	chromium
 tab-size	clamp(1px)	invalid	chromium
-tab-size	clamp(1px, 2px, 3px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	clamp(1px, 2px, 3px)	valid	chromium
 tab-size	clamp(1px, none, 3px)	invalid	chromium
-tab-size	clamp(none, 2px, 3px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	clamp(none, 2px, none)	valid	chromium	the editor has no grammar for this property yet
-tab-size	exp(1)	valid	chromium	the editor has no grammar for this property yet
-tab-size	hypot(3, 4)	valid	chromium	the editor has no grammar for this property yet
-tab-size	hypot(3px, 4px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	log(8, 2)	valid	chromium	the editor has no grammar for this property yet
+tab-size	clamp(none, 2px, 3px)	valid	chromium
+tab-size	clamp(none, 2px, none)	valid	chromium
+tab-size	exp(1)	valid	chromium
+tab-size	hypot(3, 4)	valid	chromium
+tab-size	hypot(3px, 4px)	valid	chromium
+tab-size	log(8, 2)	valid	chromium
 tab-size	max()	invalid	chromium
-tab-size	max(1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	max(1px)	valid	chromium
 tab-size	min(10%, 5px)	invalid	chromium
-tab-size	min(2)	valid	chromium	the editor has no grammar for this property yet
+tab-size	min(2)	valid	chromium
 tab-size	min(2px, 3s)	invalid	chromium
-tab-size	mod(18px, 5px)	valid	chromium	the editor has no grammar for this property yet
-tab-size	pow(2, 3)	valid	chromium	the editor has no grammar for this property yet
+tab-size	mod(18px, 5px)	valid	chromium
+tab-size	pow(2, 3)	valid	chromium
 tab-size	pow(2px, 2)	invalid	chromium
-tab-size	rem(18, 5)	valid	chromium	the editor has no grammar for this property yet
-tab-size	round(1.5)	valid	chromium	the editor has no grammar for this property yet
+tab-size	rem(18, 5)	valid	chromium
+tab-size	round(1.5)	valid	chromium
 tab-size	round(1.5px)	invalid	chromium
-tab-size	round(10px, 3px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	round(10px, 3px)	valid	chromium
 tab-size	round(15%, 10%)	invalid	chromium
 tab-size	round(down)	invalid	chromium
-tab-size	round(line-width, 1.5px)	invalid	chromium
+tab-size	round(line-width, 1.5px)	valid	spec: CSS Values 4 10.3, round(line-width, <length>)
 tab-size	round(line-width, 2)	invalid	chromium
-tab-size	round(up, 10px, 3px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	round(up, 10px, 3px)	valid	chromium
 tab-size	sign(10%)	invalid	spec: CSS Values 4 10.9, percentages have no meaning here
-tab-size	sign(1px)	valid	chromium	the editor has no grammar for this property yet
+tab-size	sign(1px)	valid	chromium
 tab-size	sin(1px)	invalid	chromium
-tab-size	sin(30deg)	valid	chromium	the editor has no grammar for this property yet
-tab-size	sqrt(4)	valid	chromium	the editor has no grammar for this property yet
+tab-size	sin(30deg)	valid	chromium
+tab-size	sqrt(4)	valid	chromium
 text-align	calc(1)	invalid	chromium
 text-align	calc(10%)	invalid	chromium
 text-align	calc(1deg)	invalid	chromium

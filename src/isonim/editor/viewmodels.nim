@@ -14958,6 +14958,29 @@ const EmptyProposalValueReason = "A value cannot be empty: typed into its " &
   "row, an empty value is a Reset, which removes the declaration, and a " &
   "proposal states that as a removal."
 
+func writtenToken(tokens: openArray[FoundationTokenEntry];
+    entry: WorkspaceEditableSchemaEntry; plan: SourceEditPlan): int =
+  ## Which of ``tokens`` the token edit ``plan`` changes, written through
+  ## ``entry``; -1 when it writes another declaration. The entry decides, not
+  ## the name the plan carries: through a class rule's entry it writes that
+  ## rule. An entry for a whole file says nothing of what is written in it;
+  ## there the plan's own key, or its custom property, does.
+  template first(condition: untyped): untyped =
+    for i, token {.inject.} in tokens:
+      if condition: return i
+  first token.schemaKey.len > 0 and
+    entry.key in [token.schemaKey, "schema:" & token.schemaKey]
+  first token.key.sameTokenKey(entry.key) or ("token:" & token.key).sameTokenKey(entry.key)
+  if entry.property.len > 0:
+    first token.property == entry.property
+    if entry.kind != wskToken: return -1
+  elif plan.schemaKey.len > 0 or plan.property.startsWith("--"):
+    first token.schemaKey.len > 0 and token.schemaKey == plan.schemaKey
+    first token.property.len > 0 and token.property == plan.property
+    return -1
+  first token.key.sameTokenKey(plan.tokenName)
+  -1
+
 proc proposalValueRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   ## Why the value ``plan`` would write is refused, or "": the validation a
   ## typed edit of the same declaration passes (editor spec "Planned
@@ -14996,20 +15019,9 @@ proc proposalValueRefusal(editor: EditorVM; plan: SourceEditPlan): string =
   var named = plan.property
   var reasons: seq[string] = @[]
   var judged = false
-  # A token plan is judged by the declaration it writes, not by the name it
-  # carries: with the key of a class rule it writes that rule.
   let tokens = editor.foundations.tokens.val
-  var owner = -1
-  if plan.planKind == cspTokenUpdate:
-    for i, token in tokens:
-      if token.schemaKey.len > 0 and token.schemaKey == resolved.entry.key:
-        owner = i
-        break
-    if owner < 0 and resolved.entry.kind == wskToken:
-      for i, token in tokens:
-        if token.key.sameTokenKey(plan.tokenName):
-          owner = i
-          break
+  let owner =
+    if plan.planKind == cspTokenUpdate: tokens.writtenToken(resolved.entry, plan) else: -1
   if owner >= 0:
     judged = true
     named = "the " & tokens[owner].key & " token"

@@ -51,6 +51,7 @@
 ## `-d:isonimStyleBindingStrict` it is a compile error instead.
 
 import std/strutils
+import ../css/values/tokenizer
 import ./style_provenance
 import ./tailwind
 
@@ -124,9 +125,24 @@ func styleAttrBinding*(cssName, value: string): StyleBinding =
   ## turns into `setStyle`. `poSetStyle` is the editor's name for this.
   constantOrTokenBinding(cssName, value, "attr:" & cssName, sbkStyleAttr)
 
+func inlineDeclarations(styleStr: string): seq[string] =
+  ## Split as CSS does (CSS Syntax 3 §5): a `;` that is escaped, quoted or in
+  ## brackets belongs to its value.
+  var start, depth = 0
+  for token in cssTokens(styleStr):
+    case token.kind
+    of ctkFunction, ctkOpenParen, ctkOpenSquare, ctkOpenBrace: inc depth
+    of ctkCloseParen, ctkCloseSquare, ctkCloseBrace: depth = max(0, depth - 1)
+    of ctkSemicolon:
+      if depth == 0:
+        result.add styleStr[start ..< token.first]
+        start = token.after
+    else: discard
+  result.add styleStr[start .. ^1]
+
 func inlineStyleBindings*(styleStr: string): seq[StyleBinding] =
   ## Declarations inside a literal `style="a: b; c: d"`.
-  for decl in styleStr.split(';'):
+  for decl in styleStr.inlineDeclarations:
     let text = decl.strip()
     if text.len == 0:
       continue

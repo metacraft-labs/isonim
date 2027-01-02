@@ -448,6 +448,17 @@ suite "DSE the binding readers and the wire format":
   # The compile-time readers (`style_binding`) and the payload codec
   # (`style_provenance`) called directly, on the inputs an author writes.
 
+  test "a `;` inside a value does not end it":
+    for value in [r"var(--a\;b)", "url(data:image/png;base64,AA)", "\"a;b\"", "var(--a, {b;c})"]:
+      let bindings = inlineStyleBindings("padding: " & value & "; color: red")
+      checkpoint value
+      check bindings.len == 2
+      check bindings[0].value == value
+      check bindings[1].value == "red"
+    # And where the markup is compiled.
+    const compiled = inlineStyleBindings(r"padding: var(--a\;b); color: red").len
+    check compiled == 2
+
   test "an inline style splits on `;`, trims, and skips empty declarations":
     let bindings = inlineStyleBindings("  color :  red ; ;padding:4px;")
     check bindings.len == 2

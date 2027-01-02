@@ -20,6 +20,10 @@ import std/parseutils
 
 import isonim/css/values/tokenizer
 
+const substitutionFunctions* = ["var", "env", "attr", "if", "inherit"]
+  ## Replaced before the value is used (CSS Values 5 §7), so what one stands
+  ## for in a calculation is not known here.
+
 type
   CssBaseType* = enum
     ## The base types of CSS Typed OM §4.3.2.
@@ -194,7 +198,7 @@ func valueType(p: var Parser; depth: int): CssMathType =
     inner
   of ctkFunction:
     let name = asciiLower(token.value)
-    if name == "var":
+    if name in substitutionFunctions:
       if p.skipCall(): CssMathType(ok: true, unknown: true) else: failure()
     elif name in mathFunctions and depth < maxDepth:
       callType(p, name, depth + 1)

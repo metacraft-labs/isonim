@@ -15,6 +15,8 @@ import isonim/css/values/math
 import isonim/css/values/tokenizer
 import isonim/css/values/types
 
+export math.substitutionFunctions
+
 type
   CssReferences* = enum
     crNone         ## The value holds no substitution function.
@@ -23,7 +25,6 @@ type
     crUnsupported  ## One is known to CSS and not to this module.
 
 const
-  substitutionFunctions* = ["var", "env", "attr", "if", "inherit"]
   otherSubstitutions = ["first-valid", "random-item"]
   syntaxTypes = ["angle", "color", "custom-ident", "image", "integer", "length",
     "length-percentage", "number", "percentage", "resolution", "string", "time",

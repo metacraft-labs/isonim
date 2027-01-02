@@ -59,6 +59,12 @@ suite "Fields for one part of a CSS value":
       r.typeInto(blur, "-1px")
       check textContent(message) == "Shadow blur cannot take '-1px'. It cannot be " &
         "negative. It takes a length of 0 or more."
+      # Fine in the row, where the whole shadow is read.
+      for text in ["var(--a)", "2px/* tight */", "$space.card", "token(space.card)"]:
+        checkpoint text
+        r.typeInto(blur, text)
+        check textContent(message) == "Shadow blur cannot take '" & text &
+          "'. Write it as text, in the box-shadow row."
       dispose()
 
   test "a shadow length takes every length, calculated ones too":
@@ -67,6 +73,8 @@ suite "Fields for one part of a CSS value":
           ("Shadow X offset", "-2em", "-2em 2px 3px 4px red"),
           ("Shadow Y offset", "calc(1px + 2em)", "1px calc(1px + 2em) 3px 4px red"),
           ("Shadow blur", "CALC(1px + var(--blur))", "1px 2px CALC(1px + var(--blur)) 4px red"),
+          ("Shadow X offset", "calc(8px + env(safe-area-inset-left))",
+            "calc(8px + env(safe-area-inset-left)) 2px 3px 4px red"),
           ("Shadow spread", "max(1px, 2rem)", "1px 2px 3px max(1px, 2rem) red")]:
         checkpoint label & ": " & text
         let r = MockRenderer()

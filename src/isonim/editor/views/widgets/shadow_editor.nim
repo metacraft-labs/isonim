@@ -402,6 +402,12 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
       commit: proc(text: string): bool =
         # The part is judged by itself: in the list a keyword would be read
         # as another part, and move the lengths after it.
+        proc asText(): bool =
+          reject(ariaLabel & " cannot take '" & text & "'. Write it as text, " &
+            "in the " & shadowProperty & " row.")
+        if text.startsWith("$") or text.toLowerAscii().startsWith("token("):
+          # A design token's name, which the row reads and a length is not.
+          return asText()
         let verdict = validateCssPart(
           if minimum.isSome: "<length [0,∞]>" else: "<length>", text)
         if verdict.kind != cvkValid:
@@ -409,15 +415,13 @@ proc mountShadowContents*[R, E](r: R; panel: E; vm: EditorVM;
           return false
         var layer = untrack(base)[untrack(layerIndex)]
         put(layer, text)
-        # A variable may stand for any part, or several (`var(--a) red`), so
-        # the list would not read back as it was written.
+        # A variable may stand for any part, or several (`var(--a) red`), and
+        # a comment would be lost: such a list does not read back as written.
         let written = serializeCssShadowLayer(layer)
         var checked = parseCssShadowList(written)
         if checked.ok and checked.layers.len == 1: put(checked.layers[0], text)
         if not checked.ok or serializeCssShadowList(checked.layers) != written:
-          reject(ariaLabel & " cannot take '" & text & "'. A value with a " &
-            "variable is written as text, in the " & shadowProperty & " row.")
-          return false
+          return asText()
         commitLayers(withLayer(layer), label),
       draft: proc(text: string) =
         let layers = untrack(base)

@@ -51,6 +51,52 @@ suite "CSS values an agent proposes":
         discard vm.applyWorkspaceFileEdits()
         check source[] == DemoFoundationInitialSource
 
+  test "a token's own rules hold however the project names where it is kept":
+    # The plan the Foundations page makes, and the entry a project may have
+    # for it: the token's, one by the token's name, one for the whole file.
+    proc entries(token: FoundationTokenEntry): seq[WorkspaceEditableSchemaEntry] =
+      for kind in [wskSourceMap, wskToken]:
+        for (key, property) in [(token.schemaKey, token.property), (token.key, ""),
+            ("token:" & token.key, ""), ("design-system", ""),
+            ("design-system", token.property)]:
+          result.add WorkspaceEditableSchemaEntry(key: key, kind: kind,
+            file: DemoFoundationSource, property: property)
+    for (name, wrong, right) in [("color.blue.600", "banana", "#123456"),
+        ("space.card", "red", "20px"),
+        ("semantic.action.primary", "token(semantic.action.primary)", "token(color.blue.600)")]:
+      for token in demoFoundationTokens():
+        if token.key != name: continue
+        for entry in token.entries:
+          for (value, fits) in [(wrong, false), (right, true)]:
+            checkpoint name & ": " & value & " through " & $entry.kind & " " &
+              entry.key & " " & entry.property
+            let (vm, _) = cssValueVm(exposed)
+            vm.workspaceEditAdapter.schema = @[entry]
+            let id = vm.propose(SourceEditPlan(file: token.sourceFile,
+              property: token.property, oldValue: token.value, newValue: value,
+              scope: pesShared, sourceScope: sskGlobalPrimitiveToken,
+              planKind: cspTokenUpdate, schemaKey: token.schemaKey,
+              tokenName: token.key, reversible: true, expectedOldValue: token.value))
+            discard vm.acceptAgentProposedEdit(id)
+            check (("The proposed value of the " & name & " token, `" & value &
+              "`, is refused: ") in vm.refusal(id)) == not fits
+            if not fits: check vm.inspector.pendingSourceEdits.val.len == 0
+
+  test "a rule's value is judged as the rule's in a file kept as a whole":
+    for kind in [wskSourceMap, wskToken]:
+      checkpoint $kind
+      let (vm, source) = cssValueVm(exposed)
+      vm.workspaceEditAdapter.schema = @[WorkspaceEditableSchemaEntry(
+        key: "design-system", kind: kind, file: DemoFoundationSource)]
+      var plan = planned("4px")
+      plan.newValue = "sideways"
+      plan.planKind = cspTokenUpdate
+      plan.tokenName = "motion.fast"
+      let id = vm.propose(plan)
+      check not vm.acceptAgentProposedEdit(id).ok
+      check "The proposed value of margin-top, `sideways`, is refused: " in vm.refusal(id)
+      check source[] == DemoFoundationInitialSource
+
   test "a value the property takes is written, whatever the proposal calls itself":
     for asToken in [false, true]:
       for value in ["round(10px, 3px)", "env(safe-area-inset-top)", "-1em"]:
