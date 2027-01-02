@@ -131,8 +131,31 @@ suite "CSS values an agent proposes":
         check "The proposed value of the " notin vm.refusal(id)
         if not fits: check source[] == DemoFoundationInitialSource
 
+  test "the token a plan names by its key is judged where others share its property":
+    for (shared, ownKey) in [("--bg", "theme.dark"), ("surface", "theme.dark")]:
+      for (value, fits) in [("red", false), ("20px", true)]:
+        checkpoint shared & ": " & value
+        let (vm, _) = cssValueVm(exposed)
+        var tokens = vm.foundations.tokens.val
+        # A colour first, and the length the plan is for.
+        for token in tokens.mitems:
+          if token.key in ["color.blue.600", "space.card"]: token.property = shared
+          if token.key == "space.card": token.schemaKey = ownKey
+        vm.foundations.tokens.val = tokens
+        vm.workspaceEditAdapter.schema = @[WorkspaceEditableSchemaEntry(key: "theme",
+          kind: wskSourceMap, file: DemoFoundationSource, property: shared)]
+        let id = vm.propose(SourceEditPlan(file: DemoFoundationSource,
+          property: shared, newValue: value, scope: pesShared,
+          sourceScope: sskGlobalPrimitiveToken, planKind: cspTokenUpdate,
+          schemaKey: ownKey, tokenName: "space.card", reversible: true))
+        discard vm.acceptAgentProposedEdit(id)
+        check ("The proposed value of the space.card token, `" & value &
+          "`, is refused: " in vm.refusal(id)) == not fits
+        if fits: check "The proposed value of " notin vm.refusal(id)
+
   test "in a file kept as a whole one thing the plan says of the token is enough":
-    for (planKey, planProperty) in [("wanderlust.foundation.space.card", "padding"),
+    for (planKey, planProperty) in [("space.card", "padding"),
+        ("wanderlust.foundation.space.card", "padding"),
         ("", "--wl-space-card"), ("", "padding")]:
       checkpoint planKey & " " & planProperty
       let (vm, _) = cssValueVm(exposed)

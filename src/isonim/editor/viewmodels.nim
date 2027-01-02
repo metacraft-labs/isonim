@@ -14974,10 +14974,14 @@ func writtenToken(tokens: openArray[FoundationTokenEntry];
     entry.key in [token.schemaKey, "schema:" & token.schemaKey]
   first token.key.sameTokenKey(entry.key) or ("token:" & token.key).sameTokenKey(entry.key)
   if entry.property.len > 0:
+    # The plan's own token first, where several have the entry's property.
+    first token.schemaKey.len > 0 and token.schemaKey == plan.schemaKey and
+      token.property == entry.property
     if entry.property.startsWith("--"): first token.property == entry.property
     if entry.kind != wskToken: return -1
   elif plan.schemaKey.len > 0 or plan.property.startsWith("--"):
     first token.schemaKey.len > 0 and token.schemaKey == plan.schemaKey
+    first plan.schemaKey.len > 0 and token.key.sameTokenKey(plan.schemaKey)
     if plan.property.startsWith("--"): first token.property == plan.property
     return -1
   first token.key.sameTokenKey(plan.tokenName)
