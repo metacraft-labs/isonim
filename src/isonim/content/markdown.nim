@@ -24,7 +24,8 @@
 ## consumer of either path sees one `Block` and one `InlineSpan`.
 
 import ../core/large_text
-import std/[strutils, algorithm]
+import std/[strutils, algorithm, tables]
+from std/unicode import Rune, runeAt, toLower
 import ./anchors
 import ./fragments
 export fragments
@@ -54,6 +55,8 @@ type
              ## (`references.checkPageReferences`) with source provenance.
     ikStrike
     ikFootnoteRef
+    ikEm
+    ikStrong
 
   LinkOrigin* = enum
     loUnspecified ## Programmatically constructed span; `text` supplies its label.
@@ -164,6 +167,7 @@ type
     bkFigure
     bkFootnotes
     bkExcerptBreak
+    bkThematicBreak
 
   CardItem* = object
     ## metacraft-theme-parity M2: one `:::card title="…" icon="…" href="…"`
@@ -246,6 +250,10 @@ type
       listKind*: ListKind
       items*: seq[seq[InlineSpan]]
       tasks*: seq[TaskState] ## Empty for legacy lists; otherwise parallels items.
+      itemBlocks*: seq[seq[Block]] ## Empty for legacy flat lists; otherwise full nested blocks per item.
+      loose*: bool
+      hasListStart*: bool
+      listStart*: int
     of bkCodeFence:
       lang*: string
       code*: string
@@ -340,6 +348,12 @@ type
       footnotes*: seq[Footnote]
     of bkExcerptBreak:
       discard
+    of bkThematicBreak:
+      discard
+
+  LinkDefinition* = object
+    href*: string
+    title*: string
 
   Footnote* = object
     label*: string
@@ -366,6 +380,7 @@ type
   ParseContext = ref object
     anchors: AnchorIdRegistry
     definitions: seq[Footnote]
+    linkDefs: Table[string, LinkDefinition]
     footnotes: bool
     tableCaptions: bool
     renderers: ContentRenderers
@@ -733,7 +748,267 @@ proc explicitLink(text: string; start: int):
   result.href = target.href
   result.title = target.title
 
-proc opaqueInlineEnd(text: string; start: int): int =
+proc normalizeRefLabel*(label: string): string =
+  ## CommonMark 0.31.2 §4.7: strip outer whitespace, collapse internal
+  ## whitespace runs to a single space, and case-fold.
+  unicode.toLower(label.strip().splitWhitespace().joinLarge(" "))
+
+proc isMarkdownSpace(r: Rune): bool =
+  let c = int(r)
+  if c <= 0x20:
+    return char(c) in {' ', '\t', '\n', '\r', '\f', '\v'}
+  c == 0x00A0 or c == 0x1680 or (c >= 0x2000 and c <= 0x200A) or
+    c == 0x202F or c == 0x205F or c == 0x3000
+
+proc isMarkdownPunct(r: Rune): bool =
+  ## CommonMark 0.31.2 §2.1 ASCII punctuation plus common Unicode punctuation/symbols.
+  let c = int(r)
+  if c < 128:
+    return char(c) in PunctuationChars
+  (c >= 0x00A1 and c <= 0x00BF and c notin {0x00AA, 0x00AD, 0x00B2, 0x00B3, 0x00B5, 0x00B9, 0x00BA}) or
+    c == 0x00D7 or c == 0x00F7 or
+    (c >= 0x2010 and c <= 0x2027) or (c >= 0x2030 and c <= 0x205E) or
+    (c >= 0x20A0 and c <= 0x20CF) or (c >= 0x2190 and c <= 0x2BFF) or
+    (c >= 0x3001 and c <= 0x303F) or
+    (c >= 0xFF01 and c <= 0xFF0F) or (c >= 0xFF1A and c <= 0xFF20) or
+    (c >= 0xFF3B and c <= 0xFF40) or (c >= 0xFF5B and c <= 0xFF65)
+
+proc firstRuneOf(s: string; pos: int): Rune =
+  if pos >= s.len: return Rune(' ')
+  runeAt(s, pos)
+
+proc lastRuneOf(s: string; endPos: int): Rune =
+  if endPos <= 0: return Rune(' ')
+  var p = endPos - 1
+  while p > 0 and (ord(s[p]) and 0xC0) == 0x80: dec p
+  runeAt(s, p)
+
+proc coalescePlainText(spans: seq[InlineSpan]): seq[InlineSpan] =
+  for s in spans:
+    if s.kind == ikText and not s.escaped and s.generated.isEmpty and
+        result.len > 0 and result[^1].kind == ikText and not result[^1].escaped and
+        result[^1].generated.isEmpty:
+      result[^1].text.addLarge s.text
+    else:
+      result.add s
+
+type
+  EmTokenKind = enum
+    etSpan
+    etDelim
+
+  EmToken = object
+    kind: EmTokenKind
+    id: int
+    span: InlineSpan
+    ch: char
+    count: int
+    origLen: int
+    canOpen: bool
+    canClose: bool
+
+proc processEmphasis(rawSpans: seq[InlineSpan]): seq[InlineSpan] =
+  ## CommonMark 0.31.2 §6.2 inline emphasis and strong emphasis delimiter stack.
+  var hasCandidate = false
+  for s in rawSpans:
+    if s.kind == ikText and not s.escaped and s.generated.isEmpty and
+        ('*' in s.text or '_' in s.text):
+      hasCandidate = true
+      break
+  if not hasCandidate: return rawSpans
+
+  var tokens: seq[EmToken] = @[]
+  var nextId = 1
+  for idx, s in rawSpans:
+    if s.kind != ikText or s.escaped or not s.generated.isEmpty:
+      tokens.add EmToken(kind: etSpan, id: nextId, span: s)
+      inc nextId
+      continue
+    let txt = s.text
+    var i = 0
+    var plainStart = 0
+    while i < txt.len:
+      let ch = txt[i]
+      if ch in {'*', '_'}:
+        if i > plainStart:
+          tokens.add EmToken(kind: etSpan, id: nextId,
+            span: InlineSpan(kind: ikText, text: txt[plainStart ..< i]))
+          inc nextId
+        var j = i
+        while j < txt.len and txt[j] == ch: inc j
+        let beforeRune =
+          if i > 0: lastRuneOf(txt, i)
+          elif idx > 0:
+            let ps = rawSpans[idx - 1]
+            if ps.kind == ikText and ps.generated.isEmpty and ps.text.len > 0:
+              lastRuneOf(ps.text, ps.text.len)
+            elif ps.kind == ikLink and ps.linkOrigin == loBareAutolink and ps.text.len > 0:
+              lastRuneOf(ps.text, ps.text.len)
+            else: Rune(')')
+          else: Rune(' ')
+        let afterRune =
+          if j < txt.len: firstRuneOf(txt, j)
+          elif idx + 1 < rawSpans.len:
+            let ns = rawSpans[idx + 1]
+            if ns.kind == ikText and ns.generated.isEmpty and ns.text.len > 0:
+              firstRuneOf(ns.text, 0)
+            elif ns.kind == ikLink and ns.linkOrigin == loBareAutolink and ns.text.len > 0:
+              firstRuneOf(ns.text, 0)
+            else: Rune('(')
+          else: Rune(' ')
+        let beforeSpace = isMarkdownSpace(beforeRune)
+        let afterSpace = isMarkdownSpace(afterRune)
+        let beforePunct = isMarkdownPunct(beforeRune)
+        let afterPunct = isMarkdownPunct(afterRune)
+        let leftFlanking = not afterSpace and (not afterPunct or beforeSpace or beforePunct)
+        let rightFlanking = not beforeSpace and (not beforePunct or afterSpace or afterPunct)
+        let canOpen =
+          if ch == '_': leftFlanking and (not rightFlanking or beforePunct)
+          else: leftFlanking
+        let canClose =
+          if ch == '_': rightFlanking and (not leftFlanking or afterPunct)
+          else: rightFlanking
+        let runLen = j - i
+        if canOpen or canClose:
+          tokens.add EmToken(kind: etDelim, id: nextId, ch: ch,
+            count: runLen, origLen: runLen, canOpen: canOpen, canClose: canClose)
+        else:
+          tokens.add EmToken(kind: etSpan, id: nextId,
+            span: InlineSpan(kind: ikText, text: txt[i ..< j]))
+        inc nextId
+        i = j
+        plainStart = i
+      else:
+        inc i
+    if plainStart < txt.len:
+      tokens.add EmToken(kind: etSpan, id: nextId,
+        span: InlineSpan(kind: ikText, text: txt[plainStart .. ^1]))
+      inc nextId
+
+  var openersBottom: array[2, array[3, array[2, int]]]
+  var closerIdx = 0
+  while closerIdx < tokens.len:
+    if tokens[closerIdx].kind != etDelim or not tokens[closerIdx].canClose or
+        tokens[closerIdx].count <= 0:
+      inc closerIdx
+      continue
+    let closer = tokens[closerIdx]
+    let chKey = if closer.ch == '_': 1 else: 0
+    let modKey = closer.origLen mod 3
+    let openKey = if closer.canOpen: 1 else: 0
+    let bottomId = openersBottom[chKey][modKey][openKey]
+
+    var found = -1
+    var o = closerIdx - 1
+    while o >= 0 and tokens[o].id > bottomId:
+      if tokens[o].kind == etDelim and tokens[o].canOpen and
+          tokens[o].count > 0 and tokens[o].ch == closer.ch:
+        let oddMatch = (tokens[o].canClose or closer.canOpen) and
+          ((tokens[o].origLen + closer.origLen) mod 3 == 0) and
+          (tokens[o].origLen mod 3 != 0 or closer.origLen mod 3 != 0)
+        if not oddMatch:
+          found = o
+          break
+      dec o
+
+    if found < 0:
+      openersBottom[chKey][modKey][openKey] =
+        if closerIdx > 0: tokens[closerIdx - 1].id else: 0
+      if not closer.canOpen:
+        tokens[closerIdx] = EmToken(kind: etSpan, id: closer.id,
+          span: InlineSpan(kind: ikText, text: repeat(closer.ch, closer.count)))
+      inc closerIdx
+      continue
+
+    let use = if tokens[found].count >= 2 and tokens[closerIdx].count >= 2: 2 else: 1
+    let emKind = if use == 2: ikStrong else: ikEm
+    var innerRaw: seq[InlineSpan] = @[]
+    for k in (found + 1) ..< closerIdx:
+      if tokens[k].kind == etSpan:
+        innerRaw.add tokens[k].span
+      elif tokens[k].count > 0:
+        innerRaw.add InlineSpan(kind: ikText, text: repeat(tokens[k].ch, tokens[k].count))
+    let inner = coalescePlainText(innerRaw)
+    let emSpan = InlineSpan(kind: emKind, text: spansText(inner), children: inner)
+    tokens[found].count -= use
+    tokens[closerIdx].count -= use
+
+    var rebuilt: seq[EmToken] = @[]
+    for k in 0 ..< found: rebuilt.add tokens[k]
+    if tokens[found].count > 0: rebuilt.add tokens[found]
+    rebuilt.add EmToken(kind: etSpan, id: tokens[found].id, span: emSpan)
+    let nextCloser = rebuilt.len
+    if tokens[closerIdx].count > 0: rebuilt.add tokens[closerIdx]
+    for k in (closerIdx + 1) ..< tokens.len: rebuilt.add tokens[k]
+    tokens = rebuilt
+    closerIdx = nextCloser
+
+  var finalRaw: seq[InlineSpan] = @[]
+  for tok in tokens:
+    if tok.kind == etSpan:
+      finalRaw.add tok.span
+    elif tok.count > 0:
+      finalRaw.add InlineSpan(kind: ikText, text: repeat(tok.ch, tok.count))
+  coalescePlainText(finalRaw)
+
+proc scanRefBracketLabel(text: string; start: int): int =
+  ## Scan a reference link label starting right after `[` at `start`.
+  ## Returns the index of the closing `]`, or -1 if invalid (contains unescaped `[`
+  ## or exceeds 999 chars).
+  var i = start
+  while i < text.len and i - start <= 999:
+    if text[i] == '\\' and i + 1 < text.len:
+      i += 2
+      continue
+    if text[i] == '[': return -1
+    if text[i] == ']': return i
+    inc i
+  -1
+
+proc referenceLink(text: string; start: int; linkDefs: Table[string, LinkDefinition]):
+    tuple[stop: int, label, href, title: string, image: bool] =
+  ## CommonMark 0.31.2 §6.3 / §6.4 full (`[text][ref]`), collapsed (`[text][]`),
+  ## and shortcut (`[text]`) reference links and images.
+  result.stop = -1
+  if linkDefs.len == 0: return
+  result.image = text.continuesWith("![", start)
+  if not result.image and text[start] != '[': return
+  let content = start + (if result.image: 2 else: 1)
+  let close = closingBracket(text, content)
+  if close < 0: return
+  let label = text[content ..< close]
+  # Full or collapsed reference: `[text][ref]` or `[text][]`.
+  if close + 1 < text.len and text[close + 1] == '[':
+    if close + 2 < text.len and text[close + 2] == ']':
+      let key = normalizeRefLabel(label)
+      if key.len > 0 and linkDefs.hasKey(key):
+        let def = linkDefs[key]
+        result.stop = close + 3
+        result.label = label
+        result.href = def.href
+        result.title = def.title
+      return
+    let refClose = scanRefBracketLabel(text, close + 2)
+    if refClose > close + 2:
+      let key = normalizeRefLabel(text[close + 2 ..< refClose])
+      if key.len > 0 and linkDefs.hasKey(key):
+        let def = linkDefs[key]
+        result.stop = refClose + 1
+        result.label = label
+        result.href = def.href
+        result.title = def.title
+      return
+  # Shortcut reference: `[text]` (not followed by a valid `[...]`).
+  let key = normalizeRefLabel(label)
+  if key.len > 0 and linkDefs.hasKey(key):
+    let def = linkDefs[key]
+    result.stop = close + 1
+    result.label = label
+    result.href = def.href
+    result.title = def.title
+
+proc opaqueInlineEnd(text: string; start: int;
+    linkDefs: Table[string, LinkDefinition] = initTable[string, LinkDefinition]()): int =
   ## A complete already-recognized inline token owns its internal punctuation.
   ## Reuse the token recognizers so strike cannot mistake a URL/title/code's
   ## `~~` for its own closing delimiter, while incomplete syntax stays literal.
@@ -750,6 +1025,8 @@ proc opaqueInlineEnd(text: string; start: int): int =
       return close + 1
   let link = explicitLink(text, start)
   if link.stop >= 0: return link.stop
+  let refLink = referenceLink(text, start, linkDefs)
+  if refLink.stop >= 0: return refLink.stop
   if text[start] == '<':
     let close = text.find('>', start + 1)
     if close >= 0 and autoTarget(text[start + 1 ..< close]).len > 0:
@@ -799,14 +1076,20 @@ proc requireFragment(fragment: ContentFragment; location: SourceLocation): Conte
   if fragment.isEmpty: raise contentError(location, "content renderer returned an empty fragment")
   fragment
 
+proc hasRichInline(spans: seq[InlineSpan]): bool =
+  for s in spans:
+    if s.kind != ikText or not s.generated.isEmpty: return true
+
 proc parseInlineSpans*(text: string; sourceRelPath: string = "";
                         resolveContentPath: proc(contentRelPath: string): string {.closure.} = nil;
                         resolveSymbol: proc(sym: string): string {.closure.} = nil;
                         renderers: ContentRenderers = ContentRenderers();
-                        firstLine: int = 1; literalLabel: bool = false): seq[InlineSpan] =
-  ## Inline syntax is deliberately bounded: code, links/images with optional
-  ## titles, symbol refs, strike and footnote refs, plus angle/bare autolinks.
-  ## Unknown and unmatched syntax remains literal; raw HTML is never trusted.
+                        firstLine: int = 1; literalLabel: bool = false;
+                        linkDefs: Table[string, LinkDefinition] = initTable[string, LinkDefinition]()): seq[InlineSpan] =
+  ## Inline syntax covers CommonMark emphasis/strong emphasis, code spans,
+  ## inline and reference-style links/images with optional titles, symbol refs,
+  ## strike, footnote refs, and angle/bare autolinks. Unknown and unmatched
+  ## syntax remains literal; raw HTML is never trusted.
   var i = 0
   var plain = ""
   template flushPlain() =
@@ -832,7 +1115,7 @@ proc parseInlineSpans*(text: string; sourceRelPath: string = "";
       if close >= 0:
         flushPlain()
         if literalLabel:
-          result.add InlineSpan(kind: ikText, text: unescapePunctuation(text[i ..< close + width]))
+          result.add InlineSpan(kind: ikText, text: unescapePunctuation(text[i ..< close + width]), escaped: true)
         else:
           result.add InlineSpan(kind: ikCode, text: codeSpanText(text[i + width ..< close]))
         i = close + width
@@ -874,7 +1157,10 @@ proc parseInlineSpans*(text: string; sourceRelPath: string = "";
           result.add InlineSpan(kind: ikFootnoteRef, text: label)
           i = close + 1
           continue
-    let link = explicitLink(text, i)
+    let link = block:
+      let exp = explicitLink(text, i)
+      if exp.stop >= 0: exp
+      else: referenceLink(text, i, linkDefs)
     if link.stop >= 0:
       flushPlain()
       let (href, relative) = normalizeRelativeLink(link.href, sourceRelPath, resolveContentPath)
@@ -882,13 +1168,19 @@ proc parseInlineSpans*(text: string; sourceRelPath: string = "";
       # information (see `InlineSpan.decorative`); anywhere else the text
       # stays literal.
       let decorative = link.image and text.continuesWith(decorativeMarker, link.stop)
+      var labelChildren: seq[InlineSpan] = @[]
+      var displayText = unescapePunctuation(link.label)
+      if not link.image:
+        let parsedLabel = parseInlineSpans(link.label, sourceRelPath, resolveContentPath, resolveSymbol,
+          renderers, lineAt(text, i, firstLine), literalLabel = true, linkDefs = linkDefs)
+        if renderers.math != nil or hasRichInline(parsedLabel):
+          labelChildren = parsedLabel
+          displayText = spansText(parsedLabel)
       result.add InlineSpan(kind: (if link.image: ikImage else: ikLink),
-        text: unescapePunctuation(link.label), href: href, title: link.title,
+        text: displayText, href: href, title: link.title,
         isRelative: relative, linkOrigin: loExplicit, labelSource: link.label,
         decorative: decorative, line: (if link.image: lineAt(text, i, firstLine) else: 0),
-        children: (if not link.image and renderers.math != nil:
-          parseInlineSpans(link.label, sourceRelPath, resolveContentPath, resolveSymbol,
-            renderers, lineAt(text, i, firstLine), literalLabel = true) else: @[]))
+        children: labelChildren)
       i = link.stop + (if decorative: decorativeMarker.len else: 0)
       continue
     if text.continuesWith("~~", i) and (i == 0 or text[i - 1] != '~') and
@@ -904,7 +1196,7 @@ proc parseInlineSpans*(text: string; sourceRelPath: string = "";
           if mathClose >= 0:
             close = mathClose + width
             continue
-        let endToken = opaqueInlineEnd(text, close)
+        let endToken = opaqueInlineEnd(text, close, linkDefs)
         if endToken > close:
           close = endToken
           continue
@@ -914,7 +1206,7 @@ proc parseInlineSpans*(text: string; sourceRelPath: string = "";
       if close > i + 2 and close + 1 < text.len:
         flushPlain()
         let children = parseInlineSpans(text[i + 2 ..< close], sourceRelPath, resolveContentPath, resolveSymbol,
-          renderers, lineAt(text, i + 2, firstLine))
+          renderers, lineAt(text, i + 2, firstLine), linkDefs = linkDefs)
         result.add InlineSpan(kind: ikStrike, text: spansText(children), children: children)
         i = close + 2
         continue
@@ -937,24 +1229,127 @@ proc parseInlineSpans*(text: string; sourceRelPath: string = "";
     plain.add text[i]
     inc i
   flushPlain()
+  result = processEmphasis(result)
 
 # --- Block-level parsing --------------------------------------------------
 
-proc isOrderedListItem(line: string): bool =
+proc leadingIndent(line: string): int =
+  ## Leading indentation in columns (4-column tab stops per CommonMark §2.2).
+  for ch in line:
+    if ch == ' ': inc result
+    elif ch == '\t': result += 4 - (result mod 4)
+    else: break
+
+proc stripIndent(line: string; cols: int): string =
+  ## Strip up to `cols` leading indentation columns, expanding a partial tab.
+  var col = 0
   var i = 0
-  while i < line.len and line[i] in Digits: inc i
-  i > 0 and i + 1 < line.len and line[i] == '.' and line[i + 1] == ' '
+  while i < line.len and col < cols:
+    if line[i] == ' ':
+      inc col
+      inc i
+    elif line[i] == '\t':
+      let nextStop = col + (4 - (col mod 4))
+      if nextStop > cols:
+        return repeat(' ', nextStop - cols) & line[i + 1 .. ^1]
+      col = nextStop
+      inc i
+    else:
+      break
+  line[i .. ^1]
+
+proc isThematicBreak*(line: string): bool =
+  ## CommonMark 0.31.2 §4.1: up to 3 leading spaces, then 3 or more matching
+  ## `-`, `_`, or `*` characters with optional spaces/tabs between and after.
+  if leadingIndent(line) > 3: return false
+  let t = line.strip(chars = {' ', '\t'})
+  if t.len < 3 or t[0] notin {'-', '_', '*'}: return false
+  let marker = t[0]
+  var count = 0
+  for ch in t:
+    if ch == marker: inc count
+    elif ch notin {' ', '\t'}: return false
+  count >= 3
+
+proc setextUnderlineLevel(line: string): int =
+  ## CommonMark 0.31.2 §4.3: up to 3 leading spaces, one or more `=` (level 1)
+  ## or `-` (level 2), followed only by optional spaces/tabs (no internal spaces).
+  if leadingIndent(line) > 3: return 0
+  let t = line.strip(chars = {' ', '\t'})
+  if t.len == 0 or t[0] notin {'=', '-'}: return 0
+  for ch in t:
+    if ch != t[0]: return 0
+  if t[0] == '=': 1 else: 2
+
+type
+  ListMarker = object
+    ok: bool
+    indent: int
+    ordered: bool
+    ch: char
+    number: int
+    contentCol: int
+    text: string
+
+proc parseListMarker(line: string): ListMarker =
+  ## CommonMark 0.31.2 §5.2 list item marker (bullet `-`, `*`, `+` or ordered
+  ## 1..9 digits + `.` or `)`), up to 3 leading spaces, never a thematic break.
+  let ind = leadingIndent(line)
+  if ind > 3 or isThematicBreak(line): return
+  var j = 0
+  while j < line.len and line[j] == ' ': inc j
+  if j >= line.len: return
+  var r = ListMarker(indent: ind)
+  if line[j] in {'-', '*', '+'}:
+    r.ch = line[j]
+    inc j
+  elif line[j] in Digits:
+    let dStart = j
+    while j < line.len and line[j] in Digits and j - dStart < 9: inc j
+    if j >= line.len or line[j] notin {'.', ')'}: return
+    r.ordered = true
+    r.number = parseInt(line[dStart ..< j])
+    r.ch = line[j]
+    inc j
+  else:
+    return
+  let markerEndCol = ind + (j - (block:
+    var s = 0
+    while s < line.len and line[s] == ' ': inc s
+    s))
+  if j < line.len and line[j] notin {' ', '\t'}: return
+  var col = markerEndCol
+  var k = j
+  while k < line.len and line[k] in {' ', '\t'}:
+    if line[k] == ' ': inc col
+    else: col += 4 - (col mod 4)
+    inc k
+  let gap = col - markerEndCol
+  if k >= line.len:
+    r.contentCol = markerEndCol + 1
+    r.text = ""
+  elif gap > 4:
+    r.contentCol = markerEndCol + 1
+    r.text = repeat(' ', col - r.contentCol) & line[k .. ^1]
+  else:
+    r.contentCol = col
+    r.text = line[k .. ^1]
+  r.ok = true
+  r
+
+proc sameListMarker(a, b: ListMarker): bool =
+  a.ordered == b.ordered and a.ch == b.ch
+
+proc canInterruptParagraph(mk: ListMarker): bool =
+  mk.ok and mk.text.strip().len > 0 and (not mk.ordered or mk.number == 1)
+
+proc isOrderedListItem(line: string): bool =
+  let mk = parseListMarker(line)
+  mk.ok and mk.ordered
 
 proc isUnorderedListItem(line: string): bool =
-  line.len >= 2 and (line[0] == '-' or line[0] == '*') and line[1] == ' '
-
-proc listItemText(line: string): string =
-  if isOrderedListItem(line):
-    var i = 0
-    while line[i] in Digits: inc i
-    line[i + 2 .. ^1]
-  else:
-    line[2 .. ^1]
+  let mk = parseListMarker(line)
+  mk.ok and not mk.ordered
 
 proc isTableRow(line: string): bool =
   line.startsWith("|")
@@ -1158,7 +1553,8 @@ proc isDirectiveMarker(strippedLine, name: string): bool =
 proc parseBodyParagraphs(bodyLines: seq[string]; sourceRelPath: string;
                          resolveContentPath: proc(contentRelPath: string): string {.closure.};
                          resolveSymbol: proc(sym: string): string {.closure.};
-                         renderers: ContentRenderers; firstLine: int): seq[seq[InlineSpan]] =
+                         renderers: ContentRenderers; firstLine: int;
+                         linkDefs: Table[string, LinkDefinition] = initTable[string, LinkDefinition]()): seq[seq[InlineSpan]] =
   ## Splits a directive body into blank-line-separated paragraphs of inline
   ## spans -- the same shape `bkAdmonition.bodyParagraphs` uses, reused for
   ## card descriptions and FAQ answers.
@@ -1168,13 +1564,13 @@ proc parseBodyParagraphs(bodyLines: seq[string]; sourceRelPath: string;
     let s = raw.strip()
     if s.len == 0:
       if currentLines.len > 0:
-        result.add parseInlineSpans(currentLines.joinLarge(if renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, renderers, paragraphLine)
+        result.add parseInlineSpans(currentLines.joinLarge(if renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, renderers, paragraphLine, linkDefs = linkDefs)
         currentLines = @[]
     else:
       if currentLines.len == 0: paragraphLine = firstLine + index
       currentLines.add s
   if currentLines.len > 0:
-    result.add parseInlineSpans(currentLines.joinLarge(if renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, renderers, paragraphLine)
+    result.add parseInlineSpans(currentLines.joinLarge(if renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, renderers, paragraphLine, linkDefs = linkDefs)
 
 proc normalizeVariant(v: string): string =
   ## Buttons are either "secondary" (white) or "primary" (black, the
@@ -1255,7 +1651,8 @@ proc parseVideoDirective(args: string): tuple[id, src, title: string] =
 proc parseCardItems(bodyLines: seq[string]; sourceRelPath: string;
                     resolveContentPath: proc(contentRelPath: string): string {.closure.};
                     resolveSymbol: proc(sym: string): string {.closure.};
-                         renderers: ContentRenderers; firstLine: int): seq[CardItem] =
+                         renderers: ContentRenderers; firstLine: int;
+                         linkDefs: Table[string, LinkDefinition] = initTable[string, LinkDefinition]()): seq[CardItem] =
   ## Parses the body of a `:::cards` block into `:::card`-delimited items; a
   ## new `:::card` marker implicitly closes the previous card (mirroring how
   ## `@tab` delimits tab panels), so no per-card closing `:::` is required.
@@ -1265,7 +1662,7 @@ proc parseCardItems(bodyLines: seq[string]; sourceRelPath: string;
   var itemLines: seq[string] = @[]
   template flush() =
     if have:
-      cur.body = parseBodyParagraphs(itemLines, sourceRelPath, resolveContentPath, resolveSymbol, renderers, itemLine)
+      cur.body = parseBodyParagraphs(itemLines, sourceRelPath, resolveContentPath, resolveSymbol, renderers, itemLine, linkDefs)
       result.add cur
   for index, raw in bodyLines:
     let s = raw.strip()
@@ -1307,7 +1704,8 @@ proc parseButtonSpecs(bodyLines: seq[string]): seq[ButtonSpec] =
 proc parseFaqItems(bodyLines: seq[string]; sourceRelPath: string;
                    resolveContentPath: proc(contentRelPath: string): string {.closure.};
                    resolveSymbol: proc(sym: string): string {.closure.};
-                         renderers: ContentRenderers; firstLine: int): seq[FaqItem] =
+                         renderers: ContentRenderers; firstLine: int;
+                         linkDefs: Table[string, LinkDefinition] = initTable[string, LinkDefinition]()): seq[FaqItem] =
   ## Parses the body of a `:::faq` block into `:::q title="…"` items; a new
   ## `:::q` marker implicitly closes the previous question.
   var cur: FaqItem
@@ -1316,7 +1714,7 @@ proc parseFaqItems(bodyLines: seq[string]; sourceRelPath: string;
   var itemLines: seq[string] = @[]
   template flush() =
     if have:
-      cur.answer = parseBodyParagraphs(itemLines, sourceRelPath, resolveContentPath, resolveSymbol, renderers, itemLine)
+      cur.answer = parseBodyParagraphs(itemLines, sourceRelPath, resolveContentPath, resolveSymbol, renderers, itemLine, linkDefs)
       result.add cur
   for index, raw in bodyLines:
     let s = raw.strip()
@@ -1425,8 +1823,10 @@ proc quoteLine(line: string): bool =
   line.startsWith(">")
 
 proc italicCaption(line: string): bool =
-  line.len > 2 and line[0] in {'*', '_'} and line[^1] == line[0] and
-    line[1] != line[0] and line[^2] != line[0]
+  not isThematicBreak(line) and
+    line.len > 2 and line[0] in {'*', '_'} and line[^1] == line[0] and
+    line[1] != line[0] and line[^2] != line[0] and
+    line[1] notin {' ', '\t'} and line[^2] notin {' ', '\t'}
 
 proc headingLabel*(spans: seq[InlineSpan]): string =
   ## Keep heading display compatibility while deriving anchors/ToC from the
@@ -1452,15 +1852,393 @@ proc tableCaptionText(line: string): string =
   elif line.len >= 2 and line[0] == ':' and line[1] in {' ', '\t'}:
     result = line[2 .. ^1].strip()
 
-proc startsAnotherBlock(line: string): bool =
-  ## Whether `line` (already stripped) begins a *different* block kind,
-  ## so paragraph accumulation knows where to stop even without a
-  ## blank-line separator.
+proc startsAnotherBlock(rawLine: string; inParagraph = false): bool =
+  ## Whether `rawLine` begins a *different* block kind, so paragraph/item
+  ## accumulation knows where to stop even without a blank-line separator.
+  let line = rawLine.strip()
+  if isThematicBreak(rawLine): return true
+  let mk = parseListMarker(rawLine)
+  let listStarts = if inParagraph: canInterruptParagraph(mk) else: mk.ok
   fenceWidth(line) >= 3 or line.startsWith(":::") or
     quoteLine(line) or line.startsWith("<!--") or footnoteDefinition(line).label.len > 0 or
-    isUnorderedListItem(line) or isOrderedListItem(line) or
-    isTableRow(line) or headingMarkerLevel(line) > 0 or
+    listStarts or isTableRow(line) or headingMarkerLevel(line) > 0 or
     isComponentTagLine(line)
+
+proc parseLinkDef(lines: seq[string]; start: int; allowCaret: bool):
+    tuple[ok: bool, label, href, title: string, next: int] =
+  ## CommonMark 0.31.2 §4.7 link reference definition:
+  ## `[label]: destination "optional title"` (also `'title'`, `(title)`, `<dest>`).
+  if start >= lines.len or leadingIndent(lines[start]) > 3: return
+  var li = start
+  var col = 0
+  while col < lines[li].len and lines[li][col] == ' ': inc col
+  if col >= lines[li].len or lines[li][col] != '[': return
+  inc col
+  if not allowCaret and col < lines[li].len and lines[li][col] == '^': return
+  var rawLabel = ""
+  var closedLabel = false
+  while li < lines.len and rawLabel.len <= 999:
+    if col >= lines[li].len:
+      inc li
+      if li >= lines.len or lines[li].strip().len == 0: return
+      rawLabel.add '\n'
+      col = 0
+      continue
+    let ch = lines[li][col]
+    if ch == '\\' and col + 1 < lines[li].len:
+      rawLabel.add ch
+      rawLabel.add lines[li][col + 1]
+      col += 2
+      continue
+    if ch == '[': return
+    if ch == ']':
+      inc col
+      closedLabel = true
+      break
+    rawLabel.add ch
+    inc col
+  if not closedLabel or col >= lines[li].len or lines[li][col] != ':': return
+  let key = normalizeRefLabel(rawLabel)
+  if key.len == 0: return
+  inc col
+  while col < lines[li].len and lines[li][col] in {' ', '\t'}: inc col
+  if col >= lines[li].len:
+    inc li
+    if li >= lines.len or lines[li].strip().len == 0: return
+    col = 0
+    while col < lines[li].len and lines[li][col] in {' ', '\t'}: inc col
+  var href = ""
+  if lines[li][col] == '<':
+    inc col
+    let contentStart = col
+    while col < lines[li].len and lines[li][col] != '>':
+      if lines[li][col] == '<': return
+      if lines[li][col] == '\\' and col + 1 < lines[li].len: inc col
+      inc col
+    if col >= lines[li].len: return
+    href = unescapePunctuation(lines[li][contentStart ..< col])
+    inc col
+  else:
+    let contentStart = col
+    var depth = 0
+    while col < lines[li].len:
+      let ch = lines[li][col]
+      if ord(ch) <= 0x20 or ord(ch) == 0x7F: break
+      if ch == '\\' and col + 1 < lines[li].len:
+        col += 2
+        continue
+      if ch == '(': inc depth
+      elif ch == ')':
+        if depth == 0: return
+        dec depth
+      inc col
+    if col == contentStart or depth != 0: return
+    href = unescapePunctuation(lines[li][contentStart ..< col])
+
+  let destLine = li
+  let destCol = col
+  while col < lines[destLine].len and lines[destLine][col] in {' ', '\t'}: inc col
+  let destLineClean = col == lines[destLine].len
+
+  proc tryParseTitle(tLine, tCol: int): tuple[ok: bool, title: string, nextLine: int] =
+    if tLine >= lines.len or tCol >= lines[tLine].len: return
+    let opener = lines[tLine][tCol]
+    if opener notin {'"', '\'', '('}: return
+    let closer = if opener == '(': ')' else: opener
+    var tl = tLine
+    var tc = tCol + 1
+    var buf = ""
+    var closed = false
+    while tl < lines.len:
+      if tc >= lines[tl].len:
+        inc tl
+        if tl >= lines.len or lines[tl].strip().len == 0: return
+        buf.add '\n'
+        tc = 0
+        continue
+      let ch = lines[tl][tc]
+      if ch == '\\' and tc + 1 < lines[tl].len:
+        buf.add ch
+        buf.add lines[tl][tc + 1]
+        tc += 2
+        continue
+      if opener == '(' and ch == '(': return
+      if ch == closer:
+        inc tc
+        closed = true
+        break
+      buf.add ch
+      inc tc
+    if not closed: return
+    while tc < lines[tl].len and lines[tl][tc] in {' ', '\t'}: inc tc
+    if tc != lines[tl].len: return
+    (true, unescapePunctuation(buf), tl + 1)
+
+  if not destLineClean:
+    if col == destCol: return
+    let t = tryParseTitle(destLine, col)
+    if t.ok:
+      return (true, key, href, t.title, t.nextLine)
+    return
+
+  if destLine + 1 < lines.len and lines[destLine + 1].strip().len > 0:
+    var nextCol = 0
+    while nextCol < lines[destLine + 1].len and lines[destLine + 1][nextCol] in {' ', '\t'}:
+      inc nextCol
+    let t = tryParseTitle(destLine + 1, nextCol)
+    if t.ok:
+      return (true, key, href, t.title, t.nextLine)
+  (true, key, href, "", destLine + 1)
+
+type
+  RawListItem = object
+    lines: seq[string]
+    startLine: int
+    task: TaskState
+
+proc readListItems(lines: seq[string]; startIdx, firstLine: int; mathEnabled: bool):
+    tuple[ordered: bool, startNum: int, loose: bool, items: seq[RawListItem], next: int] =
+  ## Collect a CommonMark 0.31.2 list starting at `lines[startIdx]`, preserving
+  ## item content indentation so nested lists and multi-block items parse recursively.
+  let first = parseListMarker(lines[startIdx])
+  result.ordered = first.ordered
+  result.startNum = if first.ordered: first.number else: 1
+  var k = startIdx
+  var blankBetween = false
+
+  proc itemHasLooseBlocks(itemLines: seq[string]): bool =
+    var p = 0
+    var seen = false
+    var gap = false
+    while p < itemLines.len:
+      let s = itemLines[p].strip()
+      if s.len == 0:
+        if seen: gap = true
+        inc p
+        continue
+      if gap: return true
+      seen = true
+      let fw = fenceWidth(s)
+      if fw >= 3:
+        let fm = s[0]
+        inc p
+        while p < itemLines.len and not closesFence(itemLines[p], fm, fw): inc p
+        if p < itemLines.len: inc p
+      elif parseListMarker(itemLines[p]).ok:
+        let sub = readListItems(itemLines, p, 1, mathEnabled)
+        p = sub.next
+      else:
+        inc p
+    false
+
+  while k < lines.len:
+    let mk = parseListMarker(lines[k])
+    if not mk.ok or not sameListMarker(first, mk): break
+    let itemStartLine = firstLine + k
+    var firstText = mk.text
+    var task = tsNone
+    if firstText.len >= 3 and firstText[0] == '[' and firstText[1] in {' ', 'x', 'X'} and
+        firstText[2] == ']' and (firstText.len == 3 or firstText[3] in {' ', '\t'}):
+      task = if firstText[1] == ' ': tsUnchecked else: tsChecked
+      firstText = firstText[3 .. ^1].strip(leading = true, trailing = false)
+    var itemLines = @[firstText]
+    inc k
+    var inFence = false
+    var fenceMarker = '\0'
+    var fenceW = 0
+    let initFw = fenceWidth(firstText.strip())
+    if initFw >= 3:
+      inFence = true
+      fenceMarker = firstText.strip()[0]
+      fenceW = initFw
+    while k < lines.len:
+      let raw = lines[k]
+      if raw.strip().len == 0:
+        itemLines.add ""
+        inc k
+        continue
+      let ind = leadingIndent(raw)
+      if ind >= mk.contentCol:
+        let deindented = stripIndent(raw, mk.contentCol)
+        if inFence:
+          if closesFence(deindented, fenceMarker, fenceW): inFence = false
+        else:
+          let fw = fenceWidth(deindented.strip())
+          if fw >= 3:
+            inFence = true
+            fenceMarker = deindented.strip()[0]
+            fenceW = fw
+        itemLines.add deindented
+        inc k
+        continue
+      # Not indented to contentCol: check for lazy paragraph continuation.
+      if not inFence and itemLines.len > 0 and itemLines[^1].strip().len > 0:
+        let prevStripped = itemLines[^1].strip()
+        let prevIsPara = not startsAnotherBlock(itemLines[^1], inParagraph = false) or
+          (parseListMarker(itemLines[^1]).ok and parseListMarker(itemLines[^1]).text.strip().len > 0)
+        if prevIsPara and setextUnderlineLevel(raw) == 0 and
+            not isThematicBreak(raw) and not parseListMarker(raw).ok and
+            not startsAnotherBlock(raw, inParagraph = true) and
+            not (mathEnabled and raw.strip().startsWith("$$")) and
+            not (prevStripped.startsWith("```") or prevStripped.startsWith("~~~")):
+          itemLines.add raw.strip(leading = true, trailing = false)
+          inc k
+          continue
+      break
+    var trailing = 0
+    while itemLines.len > 1 and itemLines[^1].strip().len == 0:
+      itemLines.setLen(itemLines.len - 1)
+      inc trailing
+    if itemHasLooseBlocks(itemLines): result.loose = true
+    result.items.add RawListItem(lines: itemLines, startLine: itemStartLine, task: task)
+    if k < lines.len and trailing > 0:
+      let nextMk = parseListMarker(lines[k])
+      if nextMk.ok and sameListMarker(first, nextMk):
+        blankBetween = true
+      else:
+        k -= trailing
+        break
+    elif trailing > 0:
+      k -= trailing
+      break
+  if blankBetween: result.loose = true
+  result.next = k
+
+proc collectLinkDefs(body: string; ctx: ParseContext) =
+  ## Collect document-wide CommonMark §4.7 link reference definitions before
+  ## inline parsing, respecting code fences, directives, and paragraph boundaries.
+  let lines = body.splitLines()
+  var i = 0
+  while i < lines.len:
+    let stripped = lines[i].strip()
+    if stripped.len == 0:
+      inc i
+      continue
+    let width = fenceWidth(stripped)
+    if width >= 3:
+      let marker = stripped[0]
+      inc i
+      while i < lines.len and not closesFence(lines[i], marker, width): inc i
+      if i < lines.len: inc i
+      continue
+    if ctx.renderers.math != nil and stripped.startsWith("$$"):
+      let remaining = lines[i .. ^1].joinLarge("\n").strip(leading = true, trailing = false)
+      let close = mathEnd(remaining, 0, 2)
+      if close >= 0:
+        let tail = remaining[close + 2 .. ^1]
+        let newline = tail.find({'\r', '\n'})
+        let rest = if newline < 0: tail else: tail[0 ..< newline]
+        if rest.strip().len == 0:
+          i += lineAt(remaining, close + 2, 1)
+          continue
+    if stripped == "<!--more-->":
+      inc i
+      continue
+    if stripped.startsWith("<!--"):
+      if "-->" in stripped[4 .. ^1]:
+        if stripped[4 + stripped[4 .. ^1].find("-->") + 3 .. ^1].strip().len == 0:
+          inc i
+          continue
+      else:
+        var closeIdx = i + 1
+        while closeIdx < lines.len and "-->" notin lines[closeIdx]: inc closeIdx
+        if closeIdx < lines.len and lines[closeIdx][lines[closeIdx].find("-->") + 3 .. ^1].strip().len == 0:
+          i = closeIdx + 1
+          continue
+    let fnDef = footnoteDefinition(stripped)
+    if ctx.footnotes and fnDef.label.len > 0:
+      var bodyLines = @[fnDef.body]
+      inc i
+      while i < lines.len:
+        if lines[i].startsWith("    "):
+          bodyLines.add lines[i][4 .. ^1]
+          inc i
+        elif lines[i].strip().len == 0 and i + 1 < lines.len and lines[i + 1].startsWith("    "):
+          bodyLines.add ""
+          inc i
+        else: break
+      collectLinkDefs(bodyLines.joinLarge("\n"), ctx)
+      continue
+    let linkDef = parseLinkDef(lines, i, allowCaret = false)
+    if linkDef.ok:
+      if not ctx.linkDefs.hasKey(linkDef.label):
+        ctx.linkDefs[linkDef.label] = LinkDefinition(href: linkDef.href, title: linkDef.title)
+      i = linkDef.next
+      continue
+    if quoteLine(stripped):
+      var quoteLines: seq[string]
+      while i < lines.len and quoteLine(lines[i].strip()):
+        var line = lines[i].strip(leading = true, trailing = false)[1 .. ^1]
+        if line.len > 0 and line[0] == ' ': line = line[1 .. ^1]
+        quoteLines.add line
+        inc i
+      collectLinkDefs(quoteLines.joinLarge("\n"), ctx)
+      continue
+    if stripped.startsWith(":::"):
+      let dName = directiveName(stripped)
+      inc i
+      if dName == "video": continue
+      if dName == "tabs":
+        var panelLines: seq[string] = @[]
+        while i < lines.len and lines[i].strip() != ":::":
+          let ls = lines[i].strip()
+          if ls.startsWith("@tab") and (ls.len == 4 or ls[4] == ' '):
+            if panelLines.len > 0: collectLinkDefs(panelLines.joinLarge("\n"), ctx)
+            panelLines = @[]
+          else:
+            panelLines.add lines[i]
+          inc i
+        if panelLines.len > 0: collectLinkDefs(panelLines.joinLarge("\n"), ctx)
+        if i < lines.len: inc i
+      else:
+        while i < lines.len and lines[i].strip() != ":::": inc i
+        if i < lines.len: inc i
+      continue
+    if isComponentTagLine(stripped):
+      var lookahead = i
+      var openLine = stripped
+      while openLine.find('>') < 0 and lookahead + 1 < lines.len:
+        inc lookahead
+        openLine = openLine & " " & lines[lookahead].strip()
+      let gt = openLine.find('>')
+      if gt >= 0:
+        i = lookahead
+        let selfClosing = gt >= 1 and openLine[gt - 1] == '/'
+        if not selfClosing:
+          let tagBody = openLine[1 ..< gt]
+          var ni = 0
+          while ni < tagBody.len and tagBody[ni] notin {' ', '\t', '/', '>'}: inc ni
+          let closeTag = "</" & tagBody[0 ..< ni] & ">"
+          let afterGt = openLine[gt + 1 .. ^1]
+          if afterGt.find(closeTag) < 0:
+            inc i
+            while i < lines.len and lines[i].find(closeTag) < 0: inc i
+      inc i
+      continue
+    if headingMarkerLevel(stripped) > 0 or isThematicBreak(lines[i]):
+      inc i
+      continue
+    if startsTable(lines, i, ctx.renderers.math != nil):
+      i += 2
+      while i < lines.len and isTableRow(lines[i].strip()): inc i
+      continue
+    if parseListMarker(lines[i]).ok:
+      let listData = readListItems(lines, i, 1, ctx.renderers.math != nil)
+      for item in listData.items:
+        collectLinkDefs(item.lines.joinLarge("\n"), ctx)
+      i = listData.next
+      continue
+    # Paragraph (cannot be interrupted by a link definition).
+    inc i
+    while i < lines.len:
+      let nextStripped = lines[i].strip()
+      if nextStripped.len == 0 or (ctx.renderers.math != nil and nextStripped.startsWith("$$")): break
+      if setextUnderlineLevel(lines[i]) > 0:
+        inc i
+        break
+      if startsAnotherBlock(lines[i], inParagraph = true) and
+          (not isTableRow(nextStripped) or startsTable(lines, i, ctx.renderers.math != nil)): break
+      inc i
 
 proc captionParagraph(lines: seq[string]; start: int): tuple[text: string, next: int] =
   ## The caption paragraph opening at `lines[start]`, marker removed, and
@@ -1471,7 +2249,7 @@ proc captionParagraph(lines: seq[string]; start: int): tuple[text: string, next:
   result.next = start + 1
   while result.next < lines.len:
     let stripped = lines[result.next].strip()
-    if stripped.len == 0 or startsAnotherBlock(stripped): break
+    if stripped.len == 0 or startsAnotherBlock(lines[result.next], inParagraph = true): break
     result.text.addLarge "\n" & stripped
     inc result.next
 
@@ -1591,6 +2369,13 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
         ctx.definitions.add Footnote(label: definition.label, blocks: noteBlocks)
       continue
 
+    let linkDef = parseLinkDef(lines, i, allowCaret = false)
+    if linkDef.ok:
+      if not ctx.linkDefs.hasKey(linkDef.label):
+        ctx.linkDefs[linkDef.label] = LinkDefinition(href: linkDef.href, title: linkDef.title)
+      i = linkDef.next
+      continue
+
     if quoteLine(stripped):
       var quoteLines: seq[string]
       while i < lines.len and quoteLine(lines[i].strip()):
@@ -1612,7 +2397,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
           figureLineNumbers.add firstLine + i
         inc i
       if i < lines.len: inc i
-      let image = if figureLines.len > 0: parseInlineSpans(figureLines[0], sourceRelPath, resolveContentPath, resolveSymbol, firstLine = figureLineNumbers[0]) else: @[]
+      let image = if figureLines.len > 0: parseInlineSpans(figureLines[0], sourceRelPath, resolveContentPath, resolveSymbol, firstLine = figureLineNumbers[0], linkDefs = ctx.linkDefs) else: @[]
       if image.len == 1 and image[0].kind == ikImage:
         var caption = figureLines[1 .. ^1].joinLarge(" ")
         if ctx.renderers.math != nil and figureLines.len > 1:
@@ -1621,20 +2406,20 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
             caption.add repeat("\n", figureLineNumbers[n] - figureLineNumbers[n - 1]) & figureLines[n]
         if italicCaption(caption): caption = caption[1 ..< caption.len - 1]
         result.add Block(kind: bkFigure, figureImage: image[0],
-          caption: parseInlineSpans(caption, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, (if figureLineNumbers.len > 1: figureLineNumbers[1] else: blockLine + 1)))
+          caption: parseInlineSpans(caption, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, (if figureLineNumbers.len > 1: figureLineNumbers[1] else: blockLine + 1), linkDefs = ctx.linkDefs))
       else:
         # Malformed author input remains visible, never an empty figure.
-        result.add Block(kind: bkParagraph, spans: parseInlineSpans(figureLines.joinLarge("\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine + 1))
+        result.add Block(kind: bkParagraph, spans: parseInlineSpans(figureLines.joinLarge("\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine + 1, linkDefs = ctx.linkDefs))
       continue
 
     if stripped.startsWith("!["):
-      let image = parseInlineSpans(stripped, sourceRelPath, resolveContentPath, resolveSymbol, firstLine = blockLine)
+      let image = parseInlineSpans(stripped, sourceRelPath, resolveContentPath, resolveSymbol, firstLine = blockLine, linkDefs = ctx.linkDefs)
       var captionLine = i + 1
       if captionLine < lines.len and lines[captionLine].strip().len == 0: inc captionLine
       if image.len == 1 and image[0].kind == ikImage and captionLine < lines.len and italicCaption(lines[captionLine].strip()):
         let caption = lines[captionLine].strip()
         result.add Block(kind: bkFigure, figureImage: image[0],
-          caption: parseInlineSpans(caption[1 ..< caption.len - 1], sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, firstLine + captionLine))
+          caption: parseInlineSpans(caption[1 ..< caption.len - 1], sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, firstLine + captionLine, linkDefs = ctx.linkDefs))
         i = captionLine + 1
         continue
 
@@ -1681,7 +2466,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
         inc i
       if i < lines.len: inc i
       result.add Block(kind: bkCardGrid,
-        cards: parseCardItems(bodyLines, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine + 1),
+        cards: parseCardItems(bodyLines, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine + 1, ctx.linkDefs),
         gridVariant: normalizeCardVariant(gridProps.getStr("variant")))
       continue
 
@@ -1722,7 +2507,7 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
         inc i
       if i < lines.len: inc i
       result.add Block(kind: bkFaq,
-        faqItems: parseFaqItems(bodyLines, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine + 1))
+        faqItems: parseFaqItems(bodyLines, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine + 1, ctx.linkDefs))
       continue
 
     if stripped.startsWith(":::") and directiveName(stripped) == "form":
@@ -1839,14 +2624,14 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
         let bodyLine = lines[i].strip()
         if bodyLine.len == 0:
           if currentLines.len > 0:
-            paragraphs.add parseInlineSpans(currentLines.joinLarge(if ctx.renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, paragraphLine)
+            paragraphs.add parseInlineSpans(currentLines.joinLarge(if ctx.renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, paragraphLine, linkDefs = ctx.linkDefs)
             currentLines = @[]
         else:
           if currentLines.len == 0: paragraphLine = firstLine + i
           currentLines.add bodyLine
         inc i
       if currentLines.len > 0:
-        paragraphs.add parseInlineSpans(currentLines.joinLarge(if ctx.renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, paragraphLine)
+        paragraphs.add parseInlineSpans(currentLines.joinLarge(if ctx.renderers.math == nil: " " else: "\n"), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, paragraphLine, linkDefs = ctx.linkDefs)
       if i < lines.len: inc i
       result.add Block(kind: bkAdmonition, admonitionKind: admonitionKind, bodyParagraphs: paragraphs)
       continue
@@ -1854,9 +2639,14 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
     let level = headingMarkerLevel(stripped)
     if level > 0:
       let headingText = stripped[level + 1 .. ^1].strip()
-      let headingSpans = parseInlineSpans(headingText, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine)
+      let headingSpans = parseInlineSpans(headingText, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine, linkDefs = ctx.linkDefs)
       result.add Block(kind: bkHeading, level: level, headingText: headingText,
         headingSpans: headingSpans)
+      inc i
+      continue
+
+    if isThematicBreak(lines[i]):
+      result.add Block(kind: bkThematicBreak)
       inc i
       continue
 
@@ -1877,51 +2667,54 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
         while next < lines.len and lines[next].strip().len == 0: inc next
         if next < lines.len and tableCaptionText(lines[next].strip()).len > 0:
           let (text, after) = captionParagraph(lines, next)
-          caption = parseInlineSpans(text, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, firstLine + next)
+          caption = parseInlineSpans(text, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, firstLine + next, linkDefs = ctx.linkDefs)
           i = after
       # GFM cells hold inline content (https://github.github.com/gfm/#tables-extension-),
       # so they are parsed like a paragraph's text whatever extensions are on.
       var headerSpans: seq[seq[InlineSpan]]
       var cellSpans: seq[seq[seq[InlineSpan]]]
       for header in headers:
-        headerSpans.add parseInlineSpans(header, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine)
+        headerSpans.add parseInlineSpans(header, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine, linkDefs = ctx.linkDefs)
       for n, row in rows:
         var cells: seq[seq[InlineSpan]]
         for cell in row:
-          cells.add parseInlineSpans(cell, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine + 2 + n)
+          cells.add parseInlineSpans(cell, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine + 2 + n, linkDefs = ctx.linkDefs)
         cellSpans.add cells
       result.add Block(kind: bkTable, headers: headers, rows: rows,
         headerSpans: headerSpans, cellSpans: cellSpans, tableCaption: caption)
       continue
 
-    if isUnorderedListItem(stripped) or isOrderedListItem(stripped):
-      let ordered = isOrderedListItem(stripped)
+    if parseListMarker(lines[i]).ok:
+      let listData = readListItems(lines, i, firstLine, ctx.renderers.math != nil)
       var items: seq[seq[InlineSpan]] = @[]
-      var tasks: seq[TaskState]
+      var itemBlocks: seq[seq[Block]] = @[]
+      var tasks: seq[TaskState] = @[]
       var hasTasks = false
-      while i < lines.len:
-        let itemLine = lines[i].strip()
-        if itemLine.len == 0: break
-        if ordered != isOrderedListItem(itemLine): break
-        if not ordered and not isUnorderedListItem(itemLine): break
-        let itemStartLine = firstLine + i
-        var content = listItemText(itemLine)
-        var task = tsNone
-        if content.len >= 3 and content[0] == '[' and content[1] in {' ', 'x', 'X'} and content[2] == ']' and (content.len == 3 or content[3] in {' ', '\t'}):
-          task = if content[1] == ' ': tsUnchecked else: tsChecked
-          content = content[3 .. ^1].strip(leading = true, trailing = false)
-          hasTasks = true
-        inc i
-        while i < lines.len and lines[i].len > 0 and lines[i][0] in {' ', '\t'}:
-          let contStripped = lines[i].strip()
-          if contStripped.len == 0 or startsAnotherBlock(contStripped) or
-              (ctx.renderers.math != nil and contStripped.startsWith("$$")):
-            break
-          content = content.strip(leading = false, trailing = true) & " " & contStripped
-          inc i
-        tasks.add task
-        items.add parseInlineSpans(content, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, itemStartLine)
-      result.add Block(kind: bkList, listKind: (if ordered: lkOrdered else: lkUnordered), items: items, tasks: (if hasTasks: tasks else: @[]))
+      var needsItemBlocks = listData.loose
+      for rawItem in listData.items:
+        if rawItem.task != tsNone: hasTasks = true
+        tasks.add rawItem.task
+        let childBlocks = parseBlocks(rawItem.lines.joinLarge("\n"), ctx, sourceRelPath,
+          resolveContentPath, resolveSymbol, isComponentKnown, knownDirective, renderDirective,
+          rawItem.startLine)
+        itemBlocks.add childBlocks
+        if childBlocks.len == 1 and childBlocks[0].kind == bkParagraph:
+          items.add childBlocks[0].spans
+        else:
+          needsItemBlocks = true
+          if childBlocks.len > 0 and childBlocks[0].kind == bkParagraph:
+            items.add childBlocks[0].spans
+          else:
+            items.add @[]
+      i = listData.next
+      result.add Block(kind: bkList,
+        listKind: (if listData.ordered: lkOrdered else: lkUnordered),
+        items: items,
+        tasks: (if hasTasks: tasks else: @[]),
+        itemBlocks: (if needsItemBlocks: itemBlocks else: @[]),
+        loose: listData.loose,
+        hasListStart: listData.ordered and listData.startNum != 1,
+        listStart: listData.startNum)
       continue
 
     if ctx.tableCaptions and tableCaptionText(stripped).len > 0:
@@ -1932,22 +2725,37 @@ proc parseBlocks(body: string; ctx: ParseContext; sourceRelPath: string = "";
       var next = after
       while next < lines.len and lines[next].strip().len == 0: inc next
       if next < lines.len and startsTable(lines, next, ctx.renderers.math != nil):
-        pendingCaption = parseInlineSpans(text, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine)
+        pendingCaption = parseInlineSpans(text, sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine, linkDefs = ctx.linkDefs)
         i = next
         continue
 
     var paraLines: seq[string] = @[lines[i].strip(leading = true, trailing = false)]
     inc i
+    var setextLevel = 0
     while i < lines.len:
       let nextStripped = lines[i].strip()
       if nextStripped.len == 0 or (ctx.renderers.math != nil and nextStripped.startsWith("$$")): break
+      let underline = setextUnderlineLevel(lines[i])
+      if underline > 0:
+        setextLevel = underline
+        inc i
+        break
       # A row that starts no table (no delimiter row of its cell count
       # follows) is paragraph text, as GFM renders example 203.
-      if startsAnotherBlock(nextStripped) and
+      if startsAnotherBlock(lines[i], inParagraph = true) and
           (not isTableRow(nextStripped) or startsTable(lines, i, ctx.renderers.math != nil)): break
       paraLines.add lines[i]
       inc i
-    result.add Block(kind: bkParagraph, spans: parseInlineSpans(paraLines.joinLarge("\n").strip(), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine))
+    if setextLevel > 0:
+      var joinedHeading = ""
+      for idx, pl in paraLines:
+        if idx > 0: joinedHeading.add ' '
+        joinedHeading.add pl.strip()
+      let headingSpans = parseInlineSpans(paraLines.joinLarge("\n").strip(), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine, linkDefs = ctx.linkDefs)
+      result.add Block(kind: bkHeading, level: setextLevel, headingText: joinedHeading,
+        headingSpans: headingSpans)
+    else:
+      result.add Block(kind: bkParagraph, spans: parseInlineSpans(paraLines.joinLarge("\n").strip(), sourceRelPath, resolveContentPath, resolveSymbol, ctx.renderers, blockLine, linkDefs = ctx.linkDefs))
 
 proc hasGeneratedContent*(spans: seq[InlineSpan]): bool =
   ## Consumers with legacy literal headings can opt into resolved rendering
@@ -1975,7 +2783,10 @@ proc visitInlineSpans*(blocks: seq[Block]; visitor: proc(span: InlineSpan) {.clo
       if includeHeadingSpans == nil or includeHeadingSpans(blk): spans(blk.headingSpans)
     of bkParagraph: spans(blk.spans)
     of bkList:
-      for item in blk.items: spans(item)
+      if blk.itemBlocks.len > 0:
+        for itemBlks in blk.itemBlocks: visitInlineSpans(itemBlks, visitor, includeHeadingSpans)
+      else:
+        for item in blk.items: spans(item)
     of bkTable:
       for header in blk.headerSpans: spans(header)
       for row in blk.cellSpans:
@@ -2013,6 +2824,8 @@ proc assignHeadingAnchors(blocks: var seq[Block]; registry: var AnchorIdRegistry
         let label = if blk.headingSpans.len > 0: headingLabel(blk.headingSpans)
                     else: blk.headingText
         blk.headingId = registry.nextId(label)
+    of bkList:
+      for itemBlks in blk.itemBlocks.mitems: assignHeadingAnchors(itemBlks, registry)
     of bkBlockquote: assignHeadingAnchors(blk.quoteBlocks, registry)
     of bkTabs:
       for tab in blk.tabs.mitems: assignHeadingAnchors(tab.blocks, registry)
@@ -2050,7 +2863,13 @@ proc resolveFootnotes(blocks: var seq[Block]; ctx: ParseContext) =
       of bkHeading: resolveSpans(blk.headingSpans, assignIds)
       of bkParagraph: resolveSpans(blk.spans, assignIds)
       of bkList:
-        for item in blk.items.mitems: resolveSpans(item, assignIds)
+        if blk.itemBlocks.len > 0:
+          for n in 0 ..< blk.itemBlocks.len:
+            resolveBlocks(blk.itemBlocks[n], assignIds)
+            if n < blk.items.len and blk.itemBlocks[n].len > 0 and blk.itemBlocks[n][0].kind == bkParagraph:
+              blk.items[n] = blk.itemBlocks[n][0].spans
+        else:
+          for item in blk.items.mitems: resolveSpans(item, assignIds)
       of bkTable:
         for header in blk.headerSpans.mitems: resolveSpans(header, assignIds)
         for row in blk.cellSpans.mitems:
@@ -2114,7 +2933,9 @@ proc parseMarkdownBlocks*(body: string; sourceRelPath: string = "";
   ## paragraph next to a table a new meaning: a consumer whose renderer
   ## does not show captions would lose that text.
   let ctx = ParseContext(anchors: newAnchorIdRegistry(), footnotes: footnotes,
-    tableCaptions: tableCaptions, renderers: renderers)
+    tableCaptions: tableCaptions, renderers: renderers,
+    linkDefs: initTable[string, LinkDefinition]())
+  collectLinkDefs(body, ctx)
   result = parseBlocks(body, ctx, sourceRelPath, resolveContentPath, resolveSymbol,
     isComponentKnown, knownDirective, renderDirective, firstLine)
   resolveFootnotes(result, ctx)
@@ -2210,6 +3031,8 @@ proc parseMarkdownDoc*(body: string; sourceRelPath: string = "";
         let label = if blk.headingSpans.len > 0: headingLabel(blk.headingSpans)
                     else: headingLabel(blk.headingText)
         flat.add HeadingNode(level: blk.level, text: label, id: blk.headingId)
+      of bkList:
+        for itemBlks in blk.itemBlocks: headings(itemBlks)
       of bkBlockquote: headings(blk.quoteBlocks)
       of bkTabs:
         for tab in blk.tabs: headings(tab.blocks)

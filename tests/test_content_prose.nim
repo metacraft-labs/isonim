@@ -529,13 +529,19 @@ suite "long-form prose":
     check parseMarkdownBlocks("before\n<!--more-->\nafter").len == 3
 
   test "literal heading punctuation preserves old slugs and visible ToC labels":
-    let doc = parseMarkdownDoc("## foo_bar\n\n## a*b\n\n## **literal**")
+    let doc = parseMarkdownDoc("## foo_bar\n\n## a*b\n\n## \\*\\*literal\\*\\*\n\n## **strong** and *em*")
     check doc.blocks[0].headingId == "foo-bar"
     check doc.blocks[1].headingId == "a-b"
+    check doc.blocks[2].headingId == "literal"
+    check doc.blocks[3].headingId == "strong-and-em"
     check doc.headingTree[0].text == "foo_bar"
     check doc.headingTree[1].text == "a*b"
     check doc.headingTree[2].text == "**literal**"
-    check renderTocHtml(doc.headingTree) == "<ul><li><a href=\"#foo-bar\">foo_bar</a></li><li><a href=\"#a-b\">a*b</a></li><li><a href=\"#literal\">**literal**</a></li></ul>"
+    check doc.headingTree[3].text == "strong and em"
+    check renderTocHtml(doc.headingTree) ==
+      "<ul><li><a href=\"#foo-bar\">foo_bar</a></li><li><a href=\"#a-b\">a*b</a></li>" &
+      "<li><a href=\"#literal\">**literal**</a></li><li><a href=\"#strong-and-em\">strong and em</a></li></ul>"
+    check "<h2 id=\"strong-and-em\"><strong>strong</strong> and <em>em</em></h2>" in renderProseHtml(doc)
 
   test "heading HTML retains document link symbol and footnote resolution":
     let doc = parseMarkdownDoc("## [Guide](guide.md) [[sym:Thing]][^note]\n\n[^note]: detail", "posts/article.md",
@@ -696,3 +702,152 @@ suite "prose block rendering and scopes":
       discard renderProseHtml(doc, newProsePageScope(), contents, anchorPrefix = "p_")
     # Another prefix is fine.
     check "id=\"q_setup\"" in renderProseHtml(doc, newProsePageScope(), contents, anchorPrefix = "q_")
+
+suite "CommonMark 0.31.2 prose subset":
+  test "inline emphasis and strong emphasis follow CommonMark delimiter-run rules":
+    check renderProseHtml(parseMarkdownDoc("*italic* and _also italic_ and **bold** and __also bold__")) ==
+      "<p><em>italic</em> and <em>also italic</em> and <strong>bold</strong> and <strong>also bold</strong></p>"
+    check renderProseHtml(parseMarkdownDoc("***bold italic*** and ___both___")) ==
+      "<p><em><strong>bold italic</strong></em> and <em><strong>both</strong></em></p>"
+    check renderProseHtml(parseMarkdownDoc("**bold *and italic* text** and *italic **and bold** text*")) ==
+      "<p><strong>bold <em>and italic</em> text</strong> and <em>italic <strong>and bold</strong> text</em></p>"
+    check renderProseHtml(parseMarkdownDoc("**bold and *italic*** and foo*bar*baz and (_paren_) and _\"quoted\"_")) ==
+      "<p><strong>bold and <em>italic</em></strong> and foo<em>bar</em>baz and (<em>paren</em>) and <em>\"quoted\"</em></p>"
+    # Cross-span emphasis over code, links, footnotes, and emphasis inside link labels.
+    check renderProseHtml(parseMarkdownDoc("**see `code` and [link](https://example.test)** and [*em* link](https://example.test)")) ==
+      "<p><strong>see <code>code</code> and <a href=\"https://example.test\">link</a></strong> and <a href=\"https://example.test\"><em>em</em> link</a></p>"
+    let withNote = parseMarkdownDoc("**important[^n]**\n\n[^n]: *detail*")
+    check renderProseHtml(withNote).startsWith(
+      "<p><strong>important<sup id=\"fnref-1\"><a href=\"#fn-1\" role=\"doc-noteref\">1</a></sup></strong></p>")
+    check "<p><em>detail</em></p>" in renderProseHtml(withNote)
+
+  test "unmatched delimiters, intraword underscores, rule-of-3, escapes, and code stay literal":
+    check renderProseHtml(parseMarkdownDoc("foo_bar_baz and foo_bar_ and _foo_bar and a__b__c")) ==
+      "<p>foo_bar_baz and foo_bar_ and _foo_bar and a__b__c</p>"
+    check renderProseHtml(parseMarkdownDoc("2 * 3 * 4 and *not closed and **also open and a_\"foo\"_")) ==
+      "<p>2 * 3 * 4 and *not closed and **also open and a_\"foo\"_</p>"
+    check renderProseHtml(parseMarkdownDoc("foo**bar*baz and \\*escaped\\* and \\_also\\_ and `*code* __bold__`")) ==
+      "<p>foo**bar*baz and *escaped* and _also_ and <code>*code* __bold__</code></p>"
+
+  test "nested bullet and ordered lists preserve indentation, task labels, and tight/loose handling":
+    let nested = parseMarkdownDoc(
+      "- Outer 1\n" &
+      "  - Inner A\n" &
+      "  - Inner B\n" &
+      "    1. Deep 1\n" &
+      "    2. Deep 2\n" &
+      "- Outer 2")
+    check renderProseHtml(nested) ==
+      "<ul><li>Outer 1<ul><li>Inner A</li><li>Inner B<ol><li>Deep 1</li><li>Deep 2</li></ol></li></ul></li><li>Outer 2</li></ul>"
+    let orderedNested = parseMarkdownDoc(
+      "3. Third\n" &
+      "   + Plus child\n" &
+      "4. Fourth")
+    check renderProseHtml(orderedNested) ==
+      "<ol start=\"3\"><li>Third<ul><li>Plus child</li></ul></li><li>Fourth</li></ol>"
+    # Nested task lists keep accessible <label> wrapping each checkbox's own text.
+    let nestedTasks = parseMarkdownDoc(
+      "- [x] Parent task\n" &
+      "  - [ ] Child todo\n" &
+      "  - [x] Child *done*\n" &
+      "- [ ] Sibling")
+    check renderProseHtml(nestedTasks) ==
+      "<ul><li><label><input type=\"checkbox\" disabled checked> Parent task</label>" &
+      "<ul><li><label><input type=\"checkbox\" disabled> Child todo</label></li>" &
+      "<li><label><input type=\"checkbox\" disabled checked> Child <em>done</em></label></li></ul></li>" &
+      "<li><label><input type=\"checkbox\" disabled> Sibling</label></li></ul>"
+    # Loose lists wrap item paragraphs in <p>.
+    let loose = parseMarkdownDoc("- First\n\n- Second\n\n  Continuation")
+    check renderProseHtml(loose) ==
+      "<ul><li><p>First</p></li><li><p>Second</p><p>Continuation</p></li></ul>"
+    # Images and footnotes inside nested lists remain discoverable.
+    let nestedAssets = parseMarkdownDoc("- Top\n  - See ![pic](a.png) and note[^n]\n\n[^n]: Body", firstLine = 10)
+    check proseImages(nestedAssets.blocks).len == 1
+    check proseImages(nestedAssets.blocks)[0].line == 11
+    check "<sup id=\"fnref-1\">" in renderProseHtml(nestedAssets)
+
+  test "reference-style links resolve full, collapsed, and shortcut forms and omit definitions":
+    let doc = parseMarkdownDoc(
+      "Read [the *guide*][Guide Ref], [Collapsed][], and [Shortcut].\n" &
+      "Also [angle][Angle] and [paren][Paren] and [relative][Rel].\n\n" &
+      "[guide   ref]: https://example.test/guide \"Guide Title\"\n" &
+      "[guide ref]: https://example.test/ignored \"Duplicate\"\n" &
+      "[collapsed]: https://example.test/col 'Single Title'\n" &
+      "[shortcut]: https://example.test/short\n" &
+      "[angle]: <https://example.test/a b> \"Spaced\"\n" &
+      "[paren]: https://example.test/paren\n" &
+      "  (Next Line Title)\n" &
+      "[rel]: ./other.md\n",
+      sourceRelPath = "posts/entry.md")
+    check doc.blocks.len == 1
+    check renderProseHtml(doc) ==
+      "<p>Read <a href=\"https://example.test/guide\" title=\"Guide Title\">the <em>guide</em></a>, " &
+      "<a href=\"https://example.test/col\" title=\"Single Title\">Collapsed</a>, and " &
+      "<a href=\"https://example.test/short\">Shortcut</a>. " &
+      "Also <a href=\"https://example.test/a b\" title=\"Spaced\">angle</a> and " &
+      "<a href=\"https://example.test/paren\" title=\"Next Line Title\">paren</a> and " &
+      "<a href=\"/posts/other\">relative</a>.</p>"
+    # Negative controls: undefined references stay literal, full-ref failure does not
+    # fall back to shortcut, definitions cannot interrupt paragraphs, and fences stay code.
+    let neg = parseMarkdownDoc(
+      "Keep [unknown][missing], [nope][], [defined][missing], and [bare].\n\n" &
+      "Paragraph\n[notdef]: https://example.test/no\n\n" &
+      "```\n[fenced]: https://example.test/fenced\n```\n\n" &
+      "[defined]: https://example.test/ok")
+    let negHtml = renderProseHtml(neg)
+    check "<p>Keep [unknown][missing], [nope][], [defined][missing], and [bare].</p>" in negHtml
+    check "<p>Paragraph [notdef]: <a href=\"https://example.test/no\">https://example.test/no</a></p>" in negHtml
+    check "[fenced]: https://example.test/fenced" in negHtml
+
+  test "thematic breaks render <hr> and stay distinct from setext headings and indented lines":
+    let doc = parseMarkdownDoc(
+      "Main Title\n===\n\n" &
+      "Sub Heading\n---\n\n" &
+      "Before\n\n---\n\n***\n\n___\n\n   - - -\n\nAfter\n***\n\n    ---\n\n" &
+      "```\n---\n```")
+    check renderProseHtml(doc) ==
+      "<h1 id=\"main-title\">Main Title</h1>" &
+      "<h2 id=\"sub-heading\">Sub Heading</h2>" &
+      "<p>Before</p><hr><hr><hr><hr>" &
+      "<p>After</p><hr>" &
+      "<p>---</p>" &
+      "<pre tabindex=\"0\"><code>---</code></pre>"
+    # A thematic break directly under an image is <hr>, not an italic figure caption.
+    check renderProseHtml(parseMarkdownDoc("![alt](a.png)\n* * *")) ==
+      "<p><img src=\"/a.png\" alt=\"alt\"></p><hr>"
+
+  test "raw HTML tags stay strictly escaped by default":
+    let doc = parseMarkdownDoc(
+      "<script>alert(1)</script>\n\n" &
+      "Inline <div onclick=\"alert(1)\">hi</div> and <img src=x onerror=alert(1)> and <b>bold</b>.")
+    check renderProseHtml(doc) ==
+      "<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>" &
+      "<p>Inline &lt;div onclick=\"alert(1)\"&gt;hi&lt;/div&gt; and " &
+      "&lt;img src=x onerror=alert(1)&gt; and &lt;b&gt;bold&lt;/b&gt;.</p>"
+
+  test "review edge cases: wide list padding, non-text flanking, empty tasks, footnote-off, shortcut fallback":
+    # >4 columns after a list marker must not recurse infinitely.
+    check renderProseHtml(parseMarkdownDoc("-     wide\n-\t\ttabbed")) ==
+      "<ul><li>wide</li><li>tabbed</li></ul>"
+    # Emphasis flanking adjacent to inline code / links follows CommonMark punctuation rules.
+    check renderProseHtml(parseMarkdownDoc("`code`_foo_ and _bar_`code` and [a](https://example.test)_baz_")) ==
+      "<p><code>code</code><em>foo</em> and <em>bar</em><code>code</code> and <a href=\"https://example.test\">a</a><em>baz</em></p>"
+    check renderProseHtml(parseMarkdownDoc("a*`code`* and *`code`*")) ==
+      "<p>a*<code>code</code>* and <em><code>code</code></em></p>"
+    # Empty task items still emit their labelled checkbox.
+    check renderProseHtml(parseMarkdownDoc("- [x]\n- [ ] next")) ==
+      "<ul><li><label><input type=\"checkbox\" disabled checked></label></li>" &
+      "<li><label><input type=\"checkbox\" disabled> next</label></li></ul>"
+    # footnotes = false keeps [^label]: definitions literal rather than dropping them as link defs.
+    let noFoot = parseMarkdownBlocks("[^n]: https://example.test\n\nSee [^n].", footnotes = false)
+    check noFoot.len == 2
+    check noFoot[0].kind == bkParagraph
+    # Failed explicit link falls back to shortcut reference; definitions inside component bodies are ignored.
+    let refEdge = parseMarkdownDoc(
+      "[defined](not a valid url) and [inside]\n\n" &
+      "<Note>\n[inside]: https://example.test/no\n</Note>\n\n" &
+      "[defined]: https://example.test/ok")
+    check refEdge.blocks.len == 2
+    check refEdge.blocks[1].kind == bkComponent
+    check proseSpansHtml(refEdge.blocks[0].spans) ==
+      "<a href=\"https://example.test/ok\">defined</a>(not a valid url) and [inside]"

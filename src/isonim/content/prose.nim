@@ -120,7 +120,10 @@ proc parserIds(blocks: seq[Block]; found: var seq[string]) =
       spanIds(blk.headingSpans, found)
     of bkParagraph: spanIds(blk.spans, found)
     of bkList:
-      for item in blk.items: spanIds(item, found)
+      if blk.itemBlocks.len > 0:
+        for itemBlks in blk.itemBlocks: parserIds(itemBlks, found)
+      else:
+        for item in blk.items: spanIds(item, found)
     of bkTable:
       for header in blk.headerSpans: spanIds(header, found)
       for row in blk.cellSpans:
@@ -298,7 +301,10 @@ proc proseImages*(blocks: seq[Block]): seq[InlineSpan] =
     of bkHeading: spans(blk.headingSpans, result)
     of bkParagraph: spans(blk.spans, result)
     of bkList:
-      for item in blk.items: spans(item, result)
+      if blk.itemBlocks.len > 0:
+        for itemBlks in blk.itemBlocks: result.add proseImages(itemBlks)
+      else:
+        for item in blk.items: spans(item, result)
     of bkTable:
       for header in blk.headerSpans: spans(header, result)
       for row in blk.cellSpans:
@@ -355,6 +361,8 @@ proc spansHtml(spans: seq[InlineSpan]; anchorPrefix: string; inLink = false): st
       result.addLarge "<code>" & escapeHtml(span.text) & "</code>"
       if span.href.len > 0: result.add "</a>"
     of ikStrike: result.addLarge "<del>" & spansHtml(span.children, anchorPrefix, inLink) & "</del>"
+    of ikEm: result.addLarge "<em>" & spansHtml(span.children, anchorPrefix, inLink) & "</em>"
+    of ikStrong: result.addLarge "<strong>" & spansHtml(span.children, anchorPrefix, inLink) & "</strong>"
     of ikFootnoteRef:
       if span.footnoteNumber == 0:
         result.addLarge escapeHtml("[^" & span.text & "]")
@@ -388,6 +396,7 @@ proc extensionHtml(blk: Block;
       result.add "</li>"
     result.add "</ol></section>"
   of bkExcerptBreak: result = ""
+  of bkThematicBreak: result = "<hr>"
   else: raise newException(ValueError, "Not a prose extension: " & $blk.kind)
 
 proc renderProseExtensionHtml*(blk: Block;
@@ -431,20 +440,50 @@ proc renderBlocks(blocks: seq[Block]; scope: ProsePageScope): string =
     of bkParagraph: result.addLarge "<p>" & spansHtml(blk.spans, scope.anchorPrefix) & "</p>"
     of bkList:
       let tag = if blk.listKind == lkOrdered: "ol" else: "ul"
-      result.add "<" & tag & ">"
-      for n, item in blk.items:
-        result.add "<li>"
-        if n < blk.tasks.len and blk.tasks[n] != tsNone:
-          # The item's text labels its checkbox: a <label> wrapping the
-          # input gives it a programmatic accessible name (WCAG 2.2 SC 4.1.2,
-          # https://www.w3.org/TR/WCAG22/#name-role-value; HTML label
-          # element, https://html.spec.whatwg.org/multipage/forms.html#the-label-element).
-          # Adjacent text alone does not name a control, disabled or not.
-          result.add "<label><input type=\"checkbox\" disabled"
-          if blk.tasks[n] == tsChecked: result.add " checked"
-          result.addLarge "> " & spansHtml(item, scope.anchorPrefix) & "</label></li>"
-        else:
-          result.addLarge spansHtml(item, scope.anchorPrefix) & "</li>"
+      let startAttr =
+        if blk.listKind == lkOrdered and blk.hasListStart and blk.listStart != 1:
+          " start=\"" & $blk.listStart & "\""
+        else: ""
+      result.add "<" & tag & startAttr & ">"
+      if blk.itemBlocks.len > 0:
+        for n, itemBlks in blk.itemBlocks:
+          result.add "<li>"
+          let task = if n < blk.tasks.len: blk.tasks[n] else: tsNone
+          if itemBlks.len == 0 and task != tsNone:
+            let checked = if task == tsChecked: " checked" else: ""
+            result.add "<label><input type=\"checkbox\" disabled" & checked & "></label>"
+          for idx, child in itemBlks:
+            if idx == 0 and task != tsNone:
+              let checked = if task == tsChecked: " checked" else: ""
+              if child.kind == bkParagraph:
+                if blk.loose:
+                  result.addLarge "<p><label><input type=\"checkbox\" disabled" & checked & "> " &
+                    spansHtml(child.spans, scope.anchorPrefix) & "</label></p>"
+                else:
+                  result.addLarge "<label><input type=\"checkbox\" disabled" & checked & "> " &
+                    spansHtml(child.spans, scope.anchorPrefix) & "</label>"
+              else:
+                result.add "<label><input type=\"checkbox\" disabled" & checked & "></label>"
+                result.addLarge renderBlocks(@[child], scope)
+            elif not blk.loose and child.kind == bkParagraph:
+              result.addLarge spansHtml(child.spans, scope.anchorPrefix)
+            else:
+              result.addLarge renderBlocks(@[child], scope)
+          result.add "</li>"
+      else:
+        for n, item in blk.items:
+          result.add "<li>"
+          if n < blk.tasks.len and blk.tasks[n] != tsNone:
+            # The item's text labels its checkbox: a <label> wrapping the
+            # input gives it a programmatic accessible name (WCAG 2.2 SC 4.1.2,
+            # https://www.w3.org/TR/WCAG22/#name-role-value; HTML label
+            # element, https://html.spec.whatwg.org/multipage/forms.html#the-label-element).
+            # Adjacent text alone does not name a control, disabled or not.
+            result.add "<label><input type=\"checkbox\" disabled"
+            if blk.tasks[n] == tsChecked: result.add " checked"
+            result.addLarge "> " & spansHtml(item, scope.anchorPrefix) & "</label></li>"
+          else:
+            result.addLarge spansHtml(item, scope.anchorPrefix) & "</li>"
       result.add "</" & tag & ">"
     of bkCodeFence:
       if not blk.generated.isEmpty:
@@ -472,7 +511,7 @@ proc renderBlocks(blocks: seq[Block]; scope: ProsePageScope): string =
       result.add "<aside>"
       for para in blk.bodyParagraphs: result.addLarge "<p>" & spansHtml(para, scope.anchorPrefix) & "</p>"
       result.add "</aside>"
-    of bkBlockquote, bkFigure, bkFootnotes, bkExcerptBreak:
+    of bkBlockquote, bkFigure, bkFootnotes, bkExcerptBreak, bkThematicBreak:
       let nested = proc(children: seq[Block]): string = renderBlocks(children, scope)
       let spans = proc(list: seq[InlineSpan]): string = spansHtml(list, scope.anchorPrefix)
       result.addLarge extensionHtml(blk, nested, spans, scope.anchorPrefix)
@@ -591,4 +630,5 @@ proc renderProseExtension*[R, E](r: R; blk: Block;
     r.appendChild(el, list)
     result = el
   of bkExcerptBreak: result = r.createTextNode("")
+  of bkThematicBreak: result = r.createElement("hr")
   else: raise newException(ValueError, "Not a prose extension: " & $blk.kind)
